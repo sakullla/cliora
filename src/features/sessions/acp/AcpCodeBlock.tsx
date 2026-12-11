@@ -3,6 +3,7 @@ import { Icon } from '../../../components/Icon';
 import { useTranslation } from 'react-i18next';
 import type { HighlightRun } from './acpHighlight';
 import { AcpCopyButton } from './AcpCopyButton';
+import { useAcpContextTarget } from './acpContextTarget';
 import { AcpSessionContext } from './acpImageCache';
 import { WrapIcon } from './AcpTerminalOutput';
 import { readHighlight, useViewMemory, writeHighlight } from './acpRenderCache';
@@ -123,12 +124,19 @@ const AcpSourceCodeBlock = memo(function AcpSourceCodeBlock({
   const folded = fold.foldable && !matches && (foldChoice ?? fold.report);
   const wrapLabel = t('sessions.acpCodeWrap');
   const wrapTitle = wrap ? t('sessions.acpCodeNoWrap') : wrapLabel;
+  // A right-click on the block copies or quotes its source and switches its wrap (ADR-6).
+  const contextRef = useAcpContextTarget<HTMLDivElement>(() => ({
+    kind: 'code',
+    text: code,
+    wrap: folded ? undefined : { on: wrap, toggle: () => setWrap((value) => !value) },
+    open: fold.foldable ? { on: !folded, toggle: () => setFoldChoice(!folded) } : undefined,
+  }));
   const head = <>
     <span className={styles.codeLanguage}>{language || t('sessions.acpCodePlain')}</span>
     {lineCount > 1 && <span className={styles.codeLines}>{t('sessions.acpCodeLines', { count: lineCount })}</span>}
     {mermaidStreaming && <span className={styles.codeLines} data-mermaid-streaming="true">{isZh ? '流式输出中…' : 'Streaming…'}</span>}
   </>;
-  return <div className={styles.codeBlock} data-acp-code="" data-language={language ?? undefined} data-wrap={wrap || undefined} data-folded={folded || undefined} data-report={fold.report || undefined} data-mermaid-streaming={mermaidStreaming ? 'true' : undefined}>
+  return <div ref={contextRef} className={styles.codeBlock} data-acp-code="" data-acp-ctx="code" data-language={language ?? undefined} data-wrap={wrap || undefined} data-folded={folded || undefined} data-report={fold.report || undefined} data-mermaid-streaming={mermaidStreaming ? 'true' : undefined}>
     <div className={styles.codeHead}>
       {fold.foldable
         ? <button

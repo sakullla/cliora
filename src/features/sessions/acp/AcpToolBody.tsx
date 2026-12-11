@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import { writeClipboard } from '../../../lib/clipboard';
@@ -6,11 +6,12 @@ import type { AcpToolCall, AcpToolContent } from '../../../types/acp';
 import type { AcpTimelineRowState } from './acpRenderCache';
 import { acpIsLive, acpTerminal } from '../acpSession';
 import { AcpCopyButton } from './AcpCopyButton';
+import { useAcpContextTarget } from './acpContextTarget';
 import { AcpDiff } from './AcpDiff';
 import { AcpImageFileCard, AcpToolImages } from './AcpImagePreview';
 import { AcpTerminalOutput, WrapIcon } from './AcpTerminalOutput';
 import { splitMatchRuns } from './acpSearch';
-import { displayPath, formatCommandDuration, insideDirectory, locationTarget, parseCommandOutput, shortSessionId, splitImageSources, stripOuterCodeFence, visibleControls, type SessionIdView } from './acpView';
+import { displayPath, formatCommandDuration, terminalText, insideDirectory, locationTarget, parseCommandOutput, shortSessionId, splitImageSources, stripOuterCodeFence, visibleControls, type SessionIdView } from './acpView';
 import styles from './acp.module.css';
 
 /** Text longer than this starts folded to a few lines, with "show all". */
@@ -141,8 +142,10 @@ export function renderRuns(text: string, query: string, caseSensitive: boolean) 
 
 /** Structured mini-console card for shell execution text output: parses exit code /
  *  duration metadata, separates output surface, disables ligatures, and offers wrap + copy. */
-function CommandOutputCard({ text, truncated, status, searchQuery = '', searchCase = false, forceExpand = false }: {
+function CommandOutputCard({ text, command, truncated, status, searchQuery = '', searchCase = false, forceExpand = false }: {
   text: string;
+  /** The command the call ran, for the context menu's "copy command". */
+  command?: string;
   truncated: boolean;
   status: AcpToolCall['status'];
   searchQuery?: string;
@@ -172,7 +175,15 @@ function CommandOutputCard({ text, truncated, status, searchQuery = '', searchCa
   // Running, success and failure read from the head alone (ADR-4): the exit chip stays
   // visible, while wrap and copy are a quiet icon group shown on hover or focus.
   const state = failed ? 'failed' : succeeded ? 'succeeded' : running ? 'running' : 'done';
-  return <div className={styles.cmdCard} data-acp-command-output="" data-state={state} data-failed={failed || undefined} data-succeeded={succeeded || undefined}>
+  // The printed output reads like a terminal's to a right-click (ADR-6).
+  const contextRef = useAcpContextTarget<HTMLDivElement>(() => ({
+    kind: 'terminal',
+    command: command || undefined,
+    output: copyText || undefined,
+    wrap: displayBody.trim() ? { on: wrap, toggle: () => setWrap((current) => !current) } : undefined,
+    open: long ? { on: all, toggle: () => setAll((value) => !value) } : undefined,
+  }));
+  return <div ref={contextRef} data-acp-ctx="terminal" className={styles.cmdCard} data-acp-command-output="" data-state={state} data-failed={failed || undefined} data-succeeded={succeeded || undefined}>
     <div className={styles.cmdHead}>
       <Icon name="terminal" size={12} className={styles.cmdHeadIcon} />
       <span className={styles.cmdLabel}>{t('sessions.acpCommandOutput')}</span>
@@ -253,6 +264,34 @@ function FoldedText({ text, truncated, label, searchQuery = '', searchCase = fal
   </div>;
 }
 
+/** Everything a call printed, as its own copy buttons copy each piece (ADR-6). */
+export function toolOutputText(call: AcpToolCall, snapshot: Pick<AcpTimelineRowState, 'terminals'>): string {
+  const parts: string[] = [];
+  for (const content of call.content) {
+    if (content.type === 'text') {
+      const body = splitImageSources(content.text).text;
+      if (call.toolKind === 'execute') {
+        const parsed = parseCommandOutput(body);
+        parts.push(parsed.body || parsed.raw);
+      } else {
+        parts.push(stripOuterCodeFence(body));
+      }
+    } else if (content.type === 'terminal') {
+      const terminal = acpTerminal(snapshot, content.terminalId);
+      if (terminal?.output) parts.push(terminalText(terminal.output));
+    }
+  }
+  if (!parts.some((part) => part.trim()) && call.output?.text) parts.push(call.output.text);
+  return parts.filter((part) => part.trim()).join('\n\n');
+}
+
+/** One place a call touched. A right-click copies the whole path, mentions it in the
+ *  message box, or opens it where the link itself may (ADR-6). */
+function LocationItem({ path, openPath, children }: { path: string; openPath?: () => void; children: ReactNode }) {
+  const contextRef = useAcpContextTarget<HTMLLIElement>(() => ({ kind: 'path', path, openPath }));
+  return <li ref={contextRef} data-acp-ctx="path" data-acp-ctx-path={path}>{children}</li>;
+}
+
 /** What a folded call still shows on its one line: the first place it touched,
  *  relative to the session directory when it lies inside (the opened body keeps the
  *  whole path). */
@@ -322,7 +361,7 @@ export function AcpToolBody({
       case 'text': {
         const split = splitImageSources(content.text);
         const renderText = (body: string) => (call.toolKind === 'execute'
-          ? <CommandOutputCard text={body} truncated={content.truncated} status={call.status} searchQuery={searchQuery} searchCase={searchCase} forceExpand={forceOpen} />
+          ? <CommandOutputCard text={body} command={call.title || undefined} truncated={content.truncated} status={call.status} searchQuery={searchQuery} searchCase={searchCase} forceExpand={forceOpen} />
           : <FoldedText text={body} truncated={content.truncated} searchQuery={searchQuery} searchCase={searchCase} forceExpand={forceOpen} />);
         if (!split.sources.length) return <div key={index} className={styles.toolTextGroup}>{renderText(content.text)}</div>;
         return <div key={index} className={styles.toolTextGroup}>
@@ -426,14 +465,17 @@ export function AcpToolBody({
         // The link reads relative to the session directory; its hover text and the
         // opener keep the whole path. While finding, the whole path shows every hit.
         const shown = searchQuery.trim() ? target : locationTarget(displayPath(snapshot.directory, location.path), location.line);
-        return <li key={index}>
+        return <LocationItem key={index} path={location.path} openPath={inside ? () => {
+          setOpenError('');
+          void onOpenPath?.(target).catch((value) => setOpenError(String((value as { message?: string })?.message ?? value)));
+        } : undefined}>
           {inside
             ? <button type="button" className={styles.locationLink} title={t('sessions.acpLocationOpen', { path: target })} onClick={() => {
               setOpenError('');
               void onOpenPath?.(target).catch((value) => setOpenError(String((value as { message?: string })?.message ?? value)));
             }}><Icon name="file" size={12} /><span className={styles.locationPath}>{renderRuns(shown, searchQuery, searchCase)}</span></button>
             : <span className={styles.locationText} title={t('sessions.acpLocationOutside')} data-outside="">{renderRuns(target, searchQuery, searchCase)}</span>}
-        </li>;
+        </LocationItem>;
       })}
       {hiddenLocations > 0 && <li>
         <button type="button" className={styles.linkAction} data-acp-locations-more="" onClick={() => setAllLocations(true)}>

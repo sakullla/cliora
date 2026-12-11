@@ -10,6 +10,7 @@ import { findTerminalLinks, oscTerminalLink } from '../terminalLinkDetection';
 import { AcpCodeBlock } from './AcpCodeBlock';
 import { AcpCollapseRail } from './AcpCollapseRail';
 import { AcpCopyButton } from './AcpCopyButton';
+import { useAcpContextTarget } from './acpContextTarget';
 import { AcpInboundImages, AcpUserImages } from './AcpImagePreview';
 import { AcpDetailContext } from './acpDetailContext';
 import { AcpSessionContext, AcpToolContext, imageFileName } from './acpImageCache';
@@ -410,6 +411,34 @@ export const AcpMessage = memo(function AcpMessage({
     () => (message.role === 'session' ? parseSessionMessageMeta(message.text, message.sender, message.recipient) : null),
     [message.role, message.text, message.sender, message.recipient],
   );
+  // A right-click on a message copies or quotes it; a session dispatch is an agent entry
+  // that also copies its whole session id (ADR-6). A code block or a path inside it
+  // answers for itself.
+  const contextRef = useAcpContextTarget<HTMLElement>(() => {
+    const agentEntry = classification.category === 'session';
+    const structured = agentEntry || (classification.collapsible && (classification.category === 'command' || classification.category === 'skill'));
+    const open = message.role === 'thought'
+      ? { on: thoughtOpen, toggle: () => setThoughtOpen(!thoughtOpen) }
+      : structured
+        ? { on: structuredOpen, toggle: () => setStructuredOpen(!structuredOpen) }
+        : message.role === 'user' && userFoldCandidate && userOverflows
+          ? { on: userOpen, toggle: () => setUserOpen(!userOpen) }
+          : undefined;
+    return {
+      kind: agentEntry ? 'agent' : 'message',
+      text: message.text || undefined,
+      id: agentEntry ? (sessionMeta?.sender?.full ?? sessionMeta?.recipient?.full ?? undefined) : undefined,
+      open,
+    };
+  });
+  const agentRootRef = useCallback((node: HTMLDivElement | null) => {
+    messageRef.current = node;
+    const release = contextRef(node);
+    return () => {
+      messageRef.current = null;
+      release?.();
+    };
+  }, [contextRef]);
   const markdownText = useStreamingMarkdownText(message.text, streaming && renderMarkdown && message.role === 'agent');
   const quiet = useQuietStream(message.text.length, streaming);
   const markdownHighlight = useMemo(
@@ -515,6 +544,8 @@ export const AcpMessage = memo(function AcpMessage({
   if (role === 'thought') {
     const preview = previewText(message.text);
     return <details
+      ref={contextRef}
+      data-acp-ctx="message"
       className={styles.thought}
       open={thoughtOpen}
       data-item-id={message.id}
@@ -600,6 +631,8 @@ export const AcpMessage = memo(function AcpMessage({
     const hasUserMedia = role === 'user' && (imageCount > 0 || userMediaRecords.length > 0 || files.length > 0);
     const plain = <PlainBody text={message.text} query={searchQuery} caseSensitive={searchCase} />;
     return <section
+      ref={contextRef}
+      data-acp-ctx={isSession ? 'agent' : 'message'}
       className={styles.structuredMessage}
       data-item-id={message.id}
       data-role={role}
@@ -705,6 +738,8 @@ export const AcpMessage = memo(function AcpMessage({
     const files = message.attachments?.filter((attachment) => attachment.type !== 'image') ?? [];
     const hasInlineBadge = classification.category === 'command' || classification.category === 'skill';
     return <div
+      ref={contextRef}
+      data-acp-ctx="message"
       className={styles.message}
       data-item-id={message.id}
       data-role={role}
@@ -814,7 +849,8 @@ export const AcpMessage = memo(function AcpMessage({
 
   const plain = <PlainBody text={message.text} query={searchQuery} caseSensitive={searchCase} />;
   return <div
-    ref={messageRef}
+    ref={agentRootRef}
+    data-acp-ctx="message"
     className={styles.message}
     data-item-id={message.id}
     data-role={role}

@@ -10,7 +10,8 @@ import { AcpDuration } from './AcpDuration';
 import { AcpInboundImages } from './AcpImagePreview';
 import { AcpDetailContext } from './acpDetailContext';
 import { stepRunning } from './acpStepMemory';
-import { AcpToolBody, renderRuns, toolSummaryOf } from './AcpToolBody';
+import { AcpToolBody, renderRuns, toolOutputText, toolSummaryOf } from './AcpToolBody';
+import { useAcpContextTarget } from './acpContextTarget';
 import { isAutoApprovalCode, stepSummaryShown, type ProcessItem } from './timelineModel';
 import { toolBodyPropsEqual, useViewMemory, type AcpTimelineRowState } from './acpRenderCache';
 import { acpInputStreaming, inlineRuns, parseCommandOutput, previewText, stripOuterCodeFence, toolKindOf, toolKindView, toolStatusKey } from './acpView';
@@ -192,6 +193,26 @@ export const AcpStep = memo(function AcpStep({
     if (forceOpen) setOverride(true);
   }
   const findState = findActive ? 'active' : undefined;
+  // A tool step answers a right-click like a tool card, interim text and thoughts like a
+  // message (ADR-6); a terminal or a path inside answers for itself. Read when a menu opens.
+  const contextRef = useAcpContextTarget<HTMLDivElement>(() => {
+    if (item.kind === 'message') {
+      const long = item.text.length > LONG_NOTE || item.text.split('\n').length > LONG_NOTE_LINES;
+      const shown = override ?? detail;
+      const foldable = item.role === 'thought' || long;
+      return { kind: 'message', text: item.text || undefined, open: foldable ? { on: shown, toggle: () => setOverride(!shown) } : undefined };
+    }
+    if (item.kind !== 'tool') return { kind: 'message' };
+    const shown = override ?? ((!!item.permission && acpCardAnswerable(snapshot, item.permission.requestId)) || detail);
+    const terminal = item.content.find((content) => content.type === 'terminal');
+    const terminalCommand = terminal && terminal.type === 'terminal' ? snapshot.terminals?.find((entry) => entry.terminalId === terminal.terminalId)?.command : undefined;
+    return {
+      kind: 'tool',
+      command: toolKindOf(item) === 'execute' ? (item.title || terminalCommand || undefined) : (terminalCommand || undefined),
+      output: toolOutputText(item, snapshot) || undefined,
+      open: { on: shown, toggle: () => setOverride(!shown) },
+    };
+  });
 
   if (item.kind === 'notice') {
     if (isAutoApprovalCode(item.code)) {
@@ -226,6 +247,8 @@ export const AcpStep = memo(function AcpStep({
     const long = item.text.length > LONG_NOTE || item.text.split('\n').length > LONG_NOTE_LINES;
     const all = override ?? detail;
     return <div
+      ref={contextRef}
+      data-acp-ctx="message"
       className={styles.stepNoteRow}
       data-item-id={item.id}
       data-step="text"
@@ -251,6 +274,8 @@ export const AcpStep = memo(function AcpStep({
     const open = override ?? detail;
     const preview = previewText(item.text);
     return <div
+      ref={contextRef}
+      data-acp-ctx="message"
       className={styles.step}
       data-item-id={item.id}
       data-step="thought"
@@ -306,6 +331,8 @@ export const AcpStep = memo(function AcpStep({
   const [titleRef, titleCut] = useTitleCut(open);
 
   return <div
+    ref={contextRef}
+    data-acp-ctx="tool"
     className={styles.step}
     data-item-id={call.id}
     data-step="tool"

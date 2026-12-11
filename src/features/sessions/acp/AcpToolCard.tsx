@@ -9,7 +9,8 @@ import { AcpDuration } from './AcpDuration';
 import { failedStatusLabel, failedStepHint, useTitleCut } from './AcpStep';
 import { AcpDetailContext } from './acpDetailContext';
 import { stepRunning } from './acpStepMemory';
-import { AcpToolBody, renderRuns, toolSummaryOf } from './AcpToolBody';
+import { AcpToolBody, renderRuns, toolOutputText, toolSummaryOf } from './AcpToolBody';
+import { useAcpContextTarget } from './acpContextTarget';
 import { toolBodyPropsEqual, useViewMemory, type AcpTimelineRowState } from './acpRenderCache';
 import { acpInputStreaming, toolKindOf, toolKindView, toolStatusIcon, toolStatusKey } from './acpView';
 import styles from './acp.module.css';
@@ -106,8 +107,22 @@ export const AcpToolCard = memo(function AcpToolCard({
   // A folded title cut to one line tells the whole of it on hover (bounded: a pasted script is not a tooltip).
   const titleHint = !open && title.length > 24 ? (title.length > TITLE_HINT_MAX ? `${title.slice(0, TITLE_HINT_MAX - 1)}…` : title) : undefined;
   const collapsedSummary = failedHint || summary;
+  // A right-click on the card copies its command or output and folds it (ADR-6); a
+  // terminal or a path inside answers for itself.
+  const contextRef = useAcpContextTarget<HTMLDivElement>(() => {
+    const terminal = call.content.find((content) => content.type === 'terminal');
+    const terminalCommand = terminal && terminal.type === 'terminal' ? snapshot.terminals?.find((item) => item.terminalId === terminal.terminalId)?.command : undefined;
+    return {
+      kind: 'tool',
+      command: kind === 'execute' ? (call.title || terminalCommand || undefined) : (terminalCommand || undefined),
+      output: toolOutputText(call, snapshot) || undefined,
+      open: { on: open, toggle: () => setOverride(!open) },
+    };
+  });
 
   return <div
+    ref={contextRef}
+    data-acp-ctx="tool"
     className={styles.tool}
     data-item-id={call.id}
     data-status={call.status}

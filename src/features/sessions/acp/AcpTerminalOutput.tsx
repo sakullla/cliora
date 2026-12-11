@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import type { AcpTerminal } from '../../../types/acp';
 import { AcpCopyButton } from './AcpCopyButton';
+import { useAcpContextTarget } from './acpContextTarget';
 import { splitMatchRuns } from './acpSearch';
 import { terminalText, visibleControls } from './acpView';
 import styles from './acp.module.css';
@@ -77,23 +78,46 @@ export function AcpTerminalOutput({ terminalId, terminal, live, active = false, 
     if (node && followRef.current) node.scrollTop = node.scrollHeight;
   }, [text]);
 
+  const exit = terminal?.exitStatus;
+  // Nothing more arrives for an agent's own command once its tool call ended.
+  const ended = !terminal || !!exit || terminal.released || (terminal.agentOwned && !active);
+  const running = !ended;
+  const killable = !!terminal && running && live && !terminal.agentOwned;
+  // An agent-owned terminal can only be stopped when the object itself published
+  // `cancel`; a withdrawal removes the button with the next snapshot.
+  const cancellable = !!terminal && running && live && terminal.agentOwned && !!terminal.cancel && !!onCancel;
+  function stop() {
+    if (busy || (!killable && !cancellable)) return;
+    setBusy(true);
+    setError('');
+    void (killable ? onKill(terminalId) : onCancel!(terminalId))
+      .catch((value) => setError(String((value as { message?: string })?.message ?? value)))
+      .finally(() => setBusy(false));
+  }
+  // A right-click on the terminal copies its command or output, unfolds a long log and
+  // stops it while it runs (ADR-6), through the same calls as its own buttons.
+  const contextRef = useAcpContextTarget<HTMLDivElement>(() => ({
+    kind: 'terminal',
+    command: terminal?.command || undefined,
+    output: text || undefined,
+    wrap: text ? { on: wrap, toggle: () => setWrap((current) => !current) } : undefined,
+    open: longOutput ? { on: expanded, toggle: () => setExpanded((current) => !current) } : undefined,
+    stop: (killable || cancellable) && !busy ? stop : undefined,
+  }));
+
   if (!terminal) {
     const state = omitted ? 'omitted' : live && active ? 'waiting' : 'empty';
     return <div className={styles.terminal} data-content="terminal" data-terminal-id={terminalId}>
       <p className={styles.note} data-terminal-state={state}>{t(state === 'omitted' ? 'sessions.acpTerminalOmitted' : state === 'waiting' ? 'sessions.acpTerminalWaiting' : 'sessions.acpTerminalNoOutput')}</p>
     </div>;
   }
-  const exit = terminal.exitStatus;
-  // Nothing more arrives for an agent's own command once its tool call ended.
-  const ended = !!exit || terminal.released || (terminal.agentOwned && !active);
-  const running = !ended;
   const status = exit
     ? exit.signal ? t('sessions.acpTerminalSignal', { signal: exit.signal }) : t('sessions.acpTerminalExit', { code: exit.exitCode ?? '?' })
     : terminal.agentOwned && ended ? t('sessions.acpTerminalEnded')
     : terminal.released ? t('sessions.acpTerminalReleased') : t('sessions.acpTerminalRunning');
   const failed = !!exit && (exit.signal != null || (exit.exitCode != null && exit.exitCode !== 0));
   const state = running ? 'running' : failed ? 'failed' : exit ? 'succeeded' : 'ended';
-  return <div className={styles.terminal} data-content="terminal" data-terminal-id={terminalId} data-state={state} data-running={running || undefined} data-failed={failed || undefined} data-agent-owned={terminal.agentOwned || undefined}>
+  return <div ref={contextRef} className={styles.terminal} data-content="terminal" data-acp-ctx="terminal" data-terminal-id={terminalId} data-state={state} data-running={running || undefined} data-failed={failed || undefined} data-agent-owned={terminal.agentOwned || undefined}>
     <div className={styles.terminalHead}>
       <Icon name="terminal" size={12} />
       {sameCommand(terminal.command, shownCommand)
@@ -117,22 +141,8 @@ export function AcpTerminalOutput({ terminalId, terminal, live, active = false, 
         </button>}
         <AcpCopyButton text={terminalText(terminal.output)} label={t('sessions.acpCopyOutput')} />
       </span>
-      {running && live && !terminal.agentOwned && <button type="button" className={styles.action} data-variant="danger" disabled={busy} onClick={() => {
-        setBusy(true);
-        setError('');
-        void onKill(terminalId)
-          .catch((value) => setError(String((value as { message?: string })?.message ?? value)))
-          .finally(() => setBusy(false));
-      }}><Icon name="square" size={11} />{t('sessions.acpTerminalKill')}</button>}
-      {/* An agent-owned terminal can only be stopped when the object itself published
-          `cancel`; a withdrawal removes the button with the next snapshot. */}
-      {running && live && terminal.agentOwned && terminal.cancel && onCancel && <button type="button" className={styles.action} data-variant="danger" data-work-cancel="terminal" disabled={busy} onClick={() => {
-        setBusy(true);
-        setError('');
-        void onCancel(terminalId)
-          .catch((value) => setError(String((value as { message?: string })?.message ?? value)))
-          .finally(() => setBusy(false));
-      }}><Icon name="square" size={11} />{t('sessions.acpCancelItem')}</button>}
+      {killable && <button type="button" className={styles.action} data-variant="danger" disabled={busy} onClick={stop}><Icon name="square" size={11} />{t('sessions.acpTerminalKill')}</button>}
+      {cancellable && <button type="button" className={styles.action} data-variant="danger" data-work-cancel="terminal" disabled={busy} onClick={stop}><Icon name="square" size={11} />{t('sessions.acpCancelItem')}</button>}
     </div>
     {terminal.truncated && <p className={styles.truncatedNote}>{t('sessions.acpTerminalTruncated')}</p>}
     <pre ref={outputRef} className={styles.terminalOutput} data-wrap={wrap || undefined} data-expanded={expanded || undefined} data-folded={(longOutput && !expanded && !running) || undefined} tabIndex={0} aria-label={t('sessions.acpTerminalOutput', { command: terminal.command })} onScroll={(event) => {

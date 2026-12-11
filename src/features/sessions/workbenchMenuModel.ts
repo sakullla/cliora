@@ -801,6 +801,134 @@ export function buildSessionRowMenu(ctx: SessionRowMenuContext): WorkbenchMenuNo
   return pruneMenuNodes(nodes);
 }
 
+/** The part of a conversation a right-click landed on (ADR-6). */
+export type ConversationTargetKind = 'code' | 'tool' | 'terminal' | 'path' | 'agent' | 'message';
+
+export type ConversationMenuTarget = {
+  kind: ConversationTargetKind;
+  /** Current wrap state; absent while the part cannot switch it. */
+  wrap?: boolean;
+  /** Current fold state; absent while the part has nothing to open or close. */
+  open?: boolean;
+};
+
+export type ConversationTargetLabels = {
+  copyCode: string;
+  quoteCode: string;
+  wrapOn: string;
+  wrapOff: string;
+  copyCommand: string;
+  copyOutput: string;
+  expand: string;
+  collapse: string;
+  stop: string;
+  copyPath: string;
+  mentionPath: string;
+  openPath: string;
+  copyId: string;
+  copyContent: string;
+  copyMessage: string;
+  quoteMessage: string;
+};
+
+/** An action is offered only where its callback is present: the caller leaves out what
+ *  the part, the session or the platform cannot do now. */
+export type ConversationTargetCallbacks = {
+  onCopyText?: () => void;
+  onQuoteText?: () => void;
+  onToggleWrap?: () => void;
+  onCopyCommand?: () => void;
+  onCopyOutput?: () => void;
+  onToggleOpen?: () => void;
+  onStop?: () => void;
+  onCopyPath?: () => void;
+  onMentionPath?: () => void;
+  onOpenPath?: () => void;
+  onCopyId?: () => void;
+};
+
+export type ConversationMenuContext = {
+  target: ConversationMenuTarget | null;
+  /** What acts on the selected text; listed first whenever there is a selection. */
+  selectionItems: readonly WorkbenchMenuNode[];
+  /** The conversation's own entries (find, prompts, session actions…), kept after a divider. */
+  generalItems: readonly WorkbenchMenuNode[];
+  labels: ConversationTargetLabels;
+  callbacks: ConversationTargetCallbacks;
+};
+
+/** The entries one kind of target offers, in reading order, before availability. */
+function conversationTargetItems(target: ConversationMenuTarget, labels: ConversationTargetLabels, callbacks: ConversationTargetCallbacks): WorkbenchMenuAction[] {
+  const action = (id: string, label: string, icon: IconName, onSelect: (() => void) | undefined, extra: Partial<WorkbenchMenuAction> = {}): WorkbenchMenuAction | null => (
+    onSelect ? { kind: 'action', id: `ctx-${id}`, label, icon, onSelect, dataAttrs: { 'data-acp-ctx-item': id }, ...extra } : null
+  );
+  const wrap = target.wrap === undefined ? null
+    : action('wrap', target.wrap ? labels.wrapOff : labels.wrapOn, 'list', callbacks.onToggleWrap);
+  const fold = target.open === undefined ? null
+    : action('toggle', target.open ? labels.collapse : labels.expand, target.open ? 'chevronDown' : 'chevronRight', callbacks.onToggleOpen);
+  let items: Array<WorkbenchMenuAction | null>;
+  switch (target.kind) {
+    case 'code':
+      items = [
+        action('copy-code', labels.copyCode, 'copy', callbacks.onCopyText),
+        action('quote-code', labels.quoteCode, 'quote', callbacks.onQuoteText),
+        wrap,
+        fold,
+      ];
+      break;
+    case 'tool':
+    case 'terminal':
+      items = [
+        action('copy-command', labels.copyCommand, 'terminal', callbacks.onCopyCommand),
+        action('copy-output', labels.copyOutput, 'copy', callbacks.onCopyOutput),
+        fold,
+        target.kind === 'terminal' ? wrap : null,
+        action('stop', labels.stop, 'square', callbacks.onStop, { danger: true }),
+      ];
+      break;
+    case 'path':
+      items = [
+        action('copy-path', labels.copyPath, 'copy', callbacks.onCopyPath),
+        action('mention-path', labels.mentionPath, 'atSign', callbacks.onMentionPath),
+        action('open-path', labels.openPath, 'arrowUpRight', callbacks.onOpenPath),
+      ];
+      break;
+    case 'agent':
+      items = [
+        action('copy-id', labels.copyId, 'copy', callbacks.onCopyId),
+        action('copy-content', labels.copyContent, 'clipboard', callbacks.onCopyText),
+        fold,
+      ];
+      break;
+    case 'message':
+      items = [
+        action('copy-message', labels.copyMessage, 'copy', callbacks.onCopyText),
+        action('quote-message', labels.quoteMessage, 'quote', callbacks.onQuoteText),
+        fold,
+      ];
+      break;
+  }
+  return items.filter((item): item is WorkbenchMenuAction => !!item);
+}
+
+/**
+ * The right-click menu of a conversation (ADR-6): what acts on the selection first, then
+ * what the clicked part (code block, tool card, terminal, path, agent entry, message)
+ * offers, then the conversation's own entries after a divider. A part that offers nothing
+ * now, or a click outside any part, leaves the menu the conversation always had, so the
+ * menu is never empty.
+ */
+export function buildConversationTargetMenu(ctx: ConversationMenuContext): WorkbenchMenuNode[] {
+  const targetItems = ctx.target ? conversationTargetItems(ctx.target, ctx.labels, ctx.callbacks) : [];
+  return pruneMenuNodes([
+    ...ctx.selectionItems,
+    { kind: 'divider', id: 'conv-selection-divider' },
+    ...targetItems,
+    { kind: 'divider', id: 'conv-target-divider' },
+    ...ctx.generalItems,
+  ]);
+}
+
 /** Clamps the root menu position inside the viewport with an 8px margin. */
 export function computeRootMenuPosition(
   anchor: { x: number; y: number },

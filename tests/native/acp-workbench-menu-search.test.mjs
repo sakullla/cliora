@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import {
+  buildConversationTargetMenu,
   buildSessionRowMenu,
   buildStageMoreMenu,
   computeRootMenuPosition,
@@ -579,4 +580,81 @@ test('SessionWorkbench & App wire R1 WorkbenchMenu, R2 onOpenRecords, R3 fork/su
     assert.ok(zhSrc.includes(`${key}:`), `zh sessions locale missing ${key}`);
     assert.ok(enSrc.includes(`${key}:`), `en sessions locale missing ${key}`);
   }
+});
+
+const CTX_LABELS = {
+  copyCode: '复制代码',
+  quoteCode: '引用代码到输入框',
+  wrapOn: '自动换行',
+  wrapOff: '取消换行',
+  copyCommand: '复制命令',
+  copyOutput: '复制输出',
+  expand: '展开',
+  collapse: '收起',
+  stop: '停止',
+  copyPath: '复制文件路径',
+  mentionPath: '引用为 @ 文件',
+  openPath: '在外部打开',
+  copyId: '复制完整会话 ID',
+  copyContent: '复制派发内容',
+  copyMessage: '复制消息',
+  quoteMessage: '引用这条消息',
+};
+const noop = () => {};
+const ALL_CALLBACKS = {
+  onCopyText: noop,
+  onQuoteText: noop,
+  onToggleWrap: noop,
+  onCopyCommand: noop,
+  onCopyOutput: noop,
+  onToggleOpen: noop,
+  onStop: noop,
+  onCopyPath: noop,
+  onMentionPath: noop,
+  onOpenPath: noop,
+  onCopyId: noop,
+};
+const SELECTION = [{ kind: 'action', id: 'conv-copy', label: '复制', icon: 'copy' }];
+const GENERAL = [
+  { kind: 'action', id: 'conv-find', label: '查找对话内容', icon: 'search' },
+  { kind: 'divider', id: 'conv-more-divider' },
+  { kind: 'action', id: 'conv-more-actions', label: '会话操作…', icon: 'more' },
+];
+const labelsOf = (nodes) => nodes.map((node) => (node.kind === 'divider' ? '|' : node.label));
+
+test('conversation target menu lists each part\'s own entries first (ADR-6)', () => {
+  const build = (target, callbacks = ALL_CALLBACKS, selectionItems = []) => buildConversationTargetMenu({
+    target, selectionItems, generalItems: GENERAL, labels: CTX_LABELS, callbacks,
+  });
+  assert.deepEqual(labelsOf(build({ kind: 'code', wrap: false })), ['复制代码', '引用代码到输入框', '自动换行', '|', '查找对话内容', '|', '会话操作…']);
+  assert.deepEqual(labelsOf(build({ kind: 'code', wrap: true, open: true })).slice(0, 4), ['复制代码', '引用代码到输入框', '取消换行', '收起']);
+  assert.deepEqual(labelsOf(build({ kind: 'tool', open: true })).slice(0, 4), ['复制命令', '复制输出', '收起', '停止']);
+  assert.deepEqual(labelsOf(build({ kind: 'terminal', open: false, wrap: true })).slice(0, 5), ['复制命令', '复制输出', '展开', '取消换行', '停止']);
+  assert.deepEqual(labelsOf(build({ kind: 'path' })).slice(0, 3), ['复制文件路径', '引用为 @ 文件', '在外部打开']);
+  assert.deepEqual(labelsOf(build({ kind: 'agent', open: false })).slice(0, 3), ['复制完整会话 ID', '复制派发内容', '展开']);
+  assert.deepEqual(labelsOf(build({ kind: 'message' })).slice(0, 2), ['复制消息', '引用这条消息']);
+  const stop = build({ kind: 'terminal' }).find((node) => node.id === 'ctx-stop');
+  assert.equal(stop.danger, true);
+  assert.deepEqual(stop.dataAttrs, { 'data-acp-ctx-item': 'stop' });
+});
+
+test('conversation target menu keeps selection entries on top and never comes out empty', () => {
+  const withSelection = buildConversationTargetMenu({
+    target: { kind: 'message' }, selectionItems: SELECTION, generalItems: GENERAL, labels: CTX_LABELS, callbacks: ALL_CALLBACKS,
+  });
+  assert.deepEqual(labelsOf(withSelection), ['复制', '|', '复制消息', '引用这条消息', '|', '查找对话内容', '|', '会话操作…']);
+
+  // Absent callbacks drop their entries: an ended session quotes nothing, an outside path opens nothing.
+  const readOnly = buildConversationTargetMenu({
+    target: { kind: 'path' }, selectionItems: [], generalItems: GENERAL, labels: CTX_LABELS, callbacks: { onCopyPath: noop },
+  });
+  assert.deepEqual(labelsOf(readOnly), ['复制文件路径', '|', '查找对话内容', '|', '会话操作…']);
+
+  // No part, or a part with nothing to offer: the menu the conversation always had.
+  for (const target of [null, { kind: 'tool' }]) {
+    const fallback = buildConversationTargetMenu({ target, selectionItems: [], generalItems: GENERAL, labels: CTX_LABELS, callbacks: {} });
+    assert.deepEqual(labelsOf(fallback), ['查找对话内容', '|', '会话操作…']);
+  }
+  const selectionOnly = buildConversationTargetMenu({ target: null, selectionItems: SELECTION, generalItems: [], labels: CTX_LABELS, callbacks: {} });
+  assert.deepEqual(labelsOf(selectionOnly), ['复制']);
 });

@@ -1033,6 +1033,8 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
   const logRef = useRef<HTMLDivElement | null>(null);
   const innerRef = useRef<HTMLDivElement | null>(null);
   const [selectionBar, setSelectionBar] = useState<{ text: string; top: number; left: number; below: boolean } | null>(null);
+  /** A context menu opened during this press: its release does not show the selection bar. */
+  const contextMenuReleaseRef = useRef(false);
   const [selectionCopied, setSelectionCopied] = useState(false);
   const selectionCopyTimerRef = useRef<number | undefined>(undefined);
   const lastTurnJumpRef = useRef<number | null>(null);
@@ -1501,11 +1503,22 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') setSelectionBar(null);
     };
+    // The context menu takes over from the bar (ADR-6): its first entries already act on
+    // the selection, so both never show at once. The pane opens its menu from the keyboard
+    // in its own capture phase, so the keys are read here before it stops them.
+    const onMenuKey = (event: KeyboardEvent) => {
+      if (event.key === 'ContextMenu' || (event.shiftKey && event.key === 'F10')) setSelectionBar(null);
+    };
+    const onContextMenu = () => setSelectionBar(null);
     document.addEventListener('selectionchange', onSelectionChange);
     document.addEventListener('keydown', onKeyDown);
+    document.addEventListener('keydown', onMenuKey, true);
+    document.addEventListener('contextmenu', onContextMenu, true);
     return () => {
       document.removeEventListener('selectionchange', onSelectionChange);
       document.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('keydown', onMenuKey, true);
+      document.removeEventListener('contextmenu', onContextMenu, true);
     };
   }, [selectionBar]);
 
@@ -2302,7 +2315,18 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
       aria-live={following ? 'polite' : 'off'}
       aria-label={t('sessions.acpLog', { tool: toolName })}
       tabIndex={0}
-      onMouseUp={readSelectionBar}
+      // Only the primary button finishes a selection: the release of a right-click comes
+      // after its menu opened, and must not bring the bar back over it.
+      // (A Ctrl+click on macOS is a primary-button release after a context menu.)
+      onMouseUp={(event) => {
+        const afterMenu = contextMenuReleaseRef.current;
+        contextMenuReleaseRef.current = false;
+        if (event.button === 0 && !afterMenu) readSelectionBar();
+      }}
+      onContextMenu={() => {
+        contextMenuReleaseRef.current = true;
+        setSelectionBar(null);
+      }}
       onKeyUp={(event) => {
         if (event.shiftKey && event.key.startsWith('Arrow')) readSelectionBar();
       }}
@@ -2328,6 +2352,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
         }
       }}
       onPointerDown={(event) => {
+        contextMenuReleaseRef.current = false;
         if (event.target === event.currentTarget) {
           const rect = event.currentTarget.getBoundingClientRect();
           const nearScrollbar = event.clientX >= rect.right - 22 || event.clientX <= rect.left + 22;

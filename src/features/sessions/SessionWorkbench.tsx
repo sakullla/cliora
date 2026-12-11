@@ -68,7 +68,8 @@ import { observeContextNoticeUsage, readAcpDetail, toggleAcpDetail } from './acp
 import { acpDisplayVars, acpNoticeAllowed, acpNoticeChime, acpNoticeEdge, acpZoomAction, type AcpNoticeState } from './acp/acpDisplay';
 import { searchOpenAcpSessions, type CrossSessionAcpMatch, type OpenAcpSearchSessionInput } from './acp/acpSearch';
 import { WorkbenchMenu } from './WorkbenchMenu';
-import { buildSessionRowMenu, buildStageMoreMenu, type WorkbenchMenuNode } from './workbenchMenuModel';
+import { buildConversationTargetMenu, buildSessionRowMenu, buildStageMoreMenu, type ConversationTargetCallbacks, type WorkbenchMenuNode } from './workbenchMenuModel';
+import { readAcpContextTarget, type AcpContextActions } from './acp/acpContextTarget';
 import type {
   AcpAttachment,
   AcpEndpointSummary,
@@ -462,8 +463,9 @@ type MenuState = (
   /** Unified top-bar ⋯ menu for both ACP conversations and terminal sessions. */
   | { kind: 'stage'; sessionId: string; x: number; y: number }
   | { kind: 'terminal'; sessionId: string; x: number; y: number; hasSelection: boolean; selection: string; findSelection: string; surface: boolean }
-  /** Right-click on a conversation: what acts on its text, then the session menu. */
-  | { kind: 'conversation'; sessionId: string; x: number; y: number; selection: string }
+  /** Right-click on a conversation: what acts on its text, then on the part clicked
+   *  (ADR-6), then the session menu. The part's actions are read when the menu opens. */
+  | { kind: 'conversation'; sessionId: string; x: number; y: number; selection: string; target: AcpContextActions | null }
 ) & {
   /** The control the menu was opened from, when it had one. Closing the menu gives the
    *  keyboard back to it, the same way a popup returns focus to its trigger. */
@@ -4749,7 +4751,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   }
 
   /** `surface` is a right-click or context key on the terminal/conversation itself; the title-bar button opens the unified stage menu. */
-  function openTerminalMenu(session: WorkbenchSession, x: number, y: number, trigger: HTMLElement | null = null, surface = false) {
+  function openTerminalMenu(session: WorkbenchSession, x: number, y: number, trigger: HTMLElement | null = null, surface = false, origin: Element | null = null) {
     setAppearanceOpen(false);
     setShortcutsOpen(false);
     setWorktreeMenuOpen(false);
@@ -4759,7 +4761,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       return;
     }
     if (conversationOf(session.id)) {
-      setMenu({ kind: 'conversation', sessionId: session.id, x, y, trigger, selection: conversationSelection(session.id) });
+      const pane = origin?.closest<HTMLElement>('[data-pane-session]');
+      const target = pane?.dataset.paneSession === session.id ? readAcpContextTarget(origin) : null;
+      setMenu({ kind: 'conversation', sessionId: session.id, x, y, trigger, selection: conversationSelection(session.id), target });
       return;
     }
     const handle = handles.current.get(session.id);
@@ -6558,7 +6562,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                   event.stopPropagation();
                   if (!target) return;
                   const rect = (host ?? canvasRef.current)?.getBoundingClientRect();
-                  openTerminalMenu(target, rect ? rect.left + 24 : 0, rect ? rect.top + 24 : 0, null, true);
+                  openTerminalMenu(target, rect ? rect.left + 24 : 0, rect ? rect.top + 24 : 0, null, true, event.target instanceof Element ? event.target : null);
                 }}
                 onPointerDownCapture={(event) => {
                   const id = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-pane-session]')?.dataset.paneSession : undefined;
@@ -6572,7 +6576,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                   // Read-only ACP peek also stays free of mutating session menus.
                   if (target && conversationOf(target.id) && (isEditableTarget(event.target) || target.id === peekSessionId)) return;
                   event.preventDefault();
-                  if (target) openTerminalMenu(target, event.clientX, event.clientY, null, true);
+                  if (target) openTerminalMenu(target, event.clientX, event.clientY, null, true, event.target instanceof Element ? event.target : null);
                 }}>
                 {mountedSessions.map((session) => {
                   const pane = visibleIds.indexOf(session.id);
@@ -6849,9 +6853,10 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
 
       let nodes: WorkbenchMenuNode[];
       if (menu.kind === 'conversation') {
-        nodes = [];
+        const selectionItems: WorkbenchMenuNode[] = [];
+        const generalItems: WorkbenchMenuNode[] = [];
         if (menu.selection) {
-          nodes.push({
+          selectionItems.push({
             kind: 'action',
             id: 'conv-copy',
             label: t('sessions.copySelection'),
@@ -6865,7 +6870,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
             },
           });
           if (acpLive(session.id)) {
-            nodes.push({
+            selectionItems.push({
               kind: 'action',
               id: 'conv-quote',
               label: t('sessions.acpQuoteSelection'),
@@ -6877,7 +6882,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
               },
             });
           }
-          nodes.push({
+          selectionItems.push({
             kind: 'action',
             id: 'conv-find-selection',
             label: t('sessions.findSelection', { text: findSelectionPreview(menu.selection) }),
@@ -6889,7 +6894,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
             },
           });
         } else {
-          nodes.push({
+          generalItems.push({
             kind: 'action',
             id: 'conv-find',
             label: t('sessions.acpFindConversation'),
@@ -6898,7 +6903,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
             onSelect: openFind,
           });
           if (acpLive(session.id)) {
-            nodes.push({
+            generalItems.push({
               kind: 'action',
               id: 'conv-prompts',
               label: t('sessions.acpQuickPrompts'),
@@ -6911,7 +6916,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           }
         }
         if (session.directory) {
-          nodes.push({
+          generalItems.push({
             kind: 'action',
             id: 'conv-copy-path',
             label: t('sessions.copyPath'),
@@ -6919,8 +6924,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
             onSelect: () => { void copySessionPath(session); },
           });
         }
-        nodes.push({ kind: 'divider', id: 'conv-more-divider' });
-        nodes.push({
+        generalItems.push({ kind: 'divider', id: 'conv-more-divider' });
+        generalItems.push({
           kind: 'action',
           id: 'conv-more-actions',
           label: t('sessions.moreSessionActions'),
@@ -6930,6 +6935,67 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
             refreshLedger();
             setMenu({ kind: 'stage', sessionId: session.id, x: menu.x, y: menu.y, trigger: null });
           },
+        });
+        // The part right-clicked (ADR-6): its actions were read when the menu opened, and
+        // the session decides what reaches its composer.
+        const part = menu.target;
+        const copy = (text: string) => () => {
+          void writeClipboard(text).then((ok) => {
+            if (!ok) setActionError(t('sessions.acpCopyFailed'));
+          });
+        };
+        const quotable = acpLive(session.id);
+        const intoComposer = (apply: (handle: AcpConversationHandle) => void) => () => {
+          selectSession(session.id, false);
+          const acpHandle = acpHandles.current.get(session.id);
+          if (acpHandle) apply(acpHandle);
+        };
+        const partCallbacks: ConversationTargetCallbacks = {};
+        if (part) {
+          if (part.text) {
+            const text = part.text;
+            partCallbacks.onCopyText = copy(text);
+            if (quotable && part.kind !== 'agent') {
+              const quoted = part.kind === 'code' ? `\`\`\`\n${text.replace(/\n+$/, '')}\n\`\`\`` : text;
+              partCallbacks.onQuoteText = intoComposer((acpHandle) => acpHandle.quoteIntoDraft(quoted));
+            }
+          }
+          if (part.command) partCallbacks.onCopyCommand = copy(part.command);
+          if (part.output) partCallbacks.onCopyOutput = copy(part.output);
+          if (part.wrap) partCallbacks.onToggleWrap = part.wrap.toggle;
+          if (part.open) partCallbacks.onToggleOpen = part.open.toggle;
+          if (part.stop) partCallbacks.onStop = part.stop;
+          if (part.path) {
+            const path = part.path;
+            partCallbacks.onCopyPath = copy(path);
+            if (quotable) partCallbacks.onMentionPath = intoComposer((acpHandle) => acpHandle.addPaths([path]));
+            if (part.openPath) partCallbacks.onOpenPath = part.openPath;
+          }
+          if (part.id) partCallbacks.onCopyId = copy(part.id);
+        }
+        nodes = buildConversationTargetMenu({
+          target: part ? { kind: part.kind, wrap: part.wrap?.on, open: part.open?.on } : null,
+          selectionItems,
+          generalItems,
+          labels: {
+            copyCode: t('sessions.acpCopyCode'),
+            quoteCode: t('sessions.acpCtxQuoteCode'),
+            wrapOn: t('sessions.acpCodeWrap'),
+            wrapOff: t('sessions.acpCodeNoWrap'),
+            copyCommand: t('sessions.acpStepCommandCopy'),
+            copyOutput: t('sessions.acpCopyOutput'),
+            expand: t('sessions.acpCtxExpand'),
+            collapse: t('sessions.acpCtxCollapse'),
+            stop: t('sessions.acpCtxStop'),
+            copyPath: t('sessions.acpCtxCopyPath'),
+            mentionPath: t('sessions.acpCtxMentionPath'),
+            openPath: t('sessions.acpCtxOpenPath'),
+            copyId: t('sessions.acpCtxCopyId'),
+            copyContent: t('sessions.acpCtxCopyContent'),
+            copyMessage: t('sessions.acpCtxCopyMessage'),
+            quoteMessage: t('sessions.acpCtxQuoteMessage'),
+          },
+          callbacks: partCallbacks,
         });
       } else if (menu.kind === 'terminal' && menu.surface) {
         nodes = [];
