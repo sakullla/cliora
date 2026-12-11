@@ -62,6 +62,16 @@ test('R2: default landing is Workbench, sessions lead the workbench sidebar, col
   expect(homeNavBox.y).toBeLessThan(railBox.y + 60);
   expect(homeNavBox.height).toBeGreaterThan(150);
   expect(Math.round((await page.locator('.sidebar').boundingBox())!.width)).toBe(216);
+  // The suite runs with reduced motion. That must not turn the context switch into a transition:
+  // the column has to change in the same frame, or the page-icon row is measured against the old
+  // width and a read right after a page switch still sees 248px.
+  expect(await page.locator('.shell').evaluate((shell) => {
+    const sidebar = shell.querySelector('.sidebar')!;
+    shell.setAttribute('data-context', 'workbench');
+    const docked = Math.round(sidebar.getBoundingClientRect().width);
+    shell.removeAttribute('data-context');
+    return [docked, Math.round(sidebar.getBoundingClientRect().width)];
+  })).toEqual([248, 216]);
 
   // Collapsed sidebar uses distinct SVG icons for local host (laptop) vs system theme (contrast),
   // and the sidebar toggle uses an inset focus ring so the edge is never clipped.

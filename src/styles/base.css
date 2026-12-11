@@ -179,6 +179,12 @@ details[open] > :not(summary) { animation: reveal var(--medium) var(--ease); }
 @keyframes shimmer { from { background-position: 100% 0; } to { background-position: -200% 0; } }
 @keyframes spin { to { transform: rotate(360deg); } }
 
+/* Reduced motion. Animations keep a tiny duration so animationend still fires (RowMenu waits on
+   it). Transitions get none: the default transition-property is `all`, so a nonzero duration here
+   would make every property change on every element, including layout such as the sidebar's grid
+   column, a transition that only lands on the next frame. Layout reads in between (overflow
+   measurement, ResizeObserver) would then see the previous size. Nothing listens for
+   transitionend. */
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { scroll-behavior: auto !important; animation-delay: 0ms !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-delay: 0ms !important; transition-duration: .01ms !important; }
+  *, *::before, *::after { scroll-behavior: auto !important; animation-delay: 0ms !important; animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-delay: 0ms !important; transition-duration: 0s !important; }
 }
