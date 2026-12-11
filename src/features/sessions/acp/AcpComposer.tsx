@@ -2276,7 +2276,8 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
         {!slashMatches.length && <p className={styles.menuEmpty} role="status" data-acp-commands-empty="">{t('sessions.acpCommandsEmpty')}</p>}
       </div> : <div className={styles.menuBody}><div ref={menuListRef} id={listId} role="listbox" aria-label={canListFiles ? t('sessions.acpFilesLabel') : (isZh ? '引用上下文' : 'Reference context')} aria-busy={(filesExpected && fileState.loading) || undefined} className={styles.menuList}>
         {mentionReady && mentionRows.map((option, index) => <div key={`${option.kind}:${option.sourceId ?? option.path}`} id={`${listId}-option-${index}`} role="option"
-          aria-selected={index === activeIndex} className={styles.menuOption} data-mention-kind={option.kind} data-mention-path={option.path}
+          aria-selected={index === activeIndex} aria-describedby={index === activeIndex && preview ? `${listId}-preview` : undefined}
+          className={styles.menuOption} data-mention-kind={option.kind} data-mention-path={option.path}
           onMouseDown={(event) => event.preventDefault()} onMouseMove={(event) => hoverSelect(index, event)} onClick={() => choose(index)}>
           <Icon name={mentionOptionIcon(option.kind)} size={12} className={styles.menuGlyph} />
           <span className={`${styles.menuLabel} ${styles.menuPath}`}>{option.runs.map((run, key) => run.hit ? <mark key={key}>{run.text}</mark> : run.text)}</span>
@@ -2305,7 +2306,8 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
       </div>
         {/* A fixed-size pane, so a long path or terminal output scrolls here instead of
             growing over the list or the input (ADR-7). */}
-        <div className={styles.menuPreview} data-acp-mention-preview="" aria-hidden={!preview || undefined}>
+        {/* The active option names this pane as its description, so a screen reader reads the whole path or command. */}
+        <div id={`${listId}-preview`} className={styles.menuPreview} data-acp-mention-preview="" aria-hidden={!preview || undefined}>
           {preview ? <>
             <p className={styles.menuPreviewKind}>
               <Icon name={mentionOptionIcon(preview.kind)} size={11} />

@@ -50,6 +50,7 @@ async function openConversation(page: Page, state = 'ready') {
         // The reply after the last tool call: a code block, an agent dispatch, a plain message.
         agentMessage('code-reply', '下面是脚本：\n\n```bash\necho hello\n```\n'),
         { kind: 'message', id: 'dispatch', role: 'session', text: 'role: reviewer\ndecision: proceed\n审查通过，可以合并', truncated: false, turnId: 'turn-1', subagent: null, sender: SENDER, recipient: RECIPIENT },
+        agentMessage('link-reply', '入口在 [main.ts](src/main.ts) 里。'),
         agentMessage('final', 'plain reply text'),
       ] as never,
     })],
@@ -178,6 +179,28 @@ test('a file path copies, mentions and opens the whole path', async ({ page }) =
   await item(page, '引用为 @ 文件').click();
   await expect(chip).toHaveCount(1);
   await expect(chip).toHaveAttribute('data-arrived', '');
+});
+
+test('a file link in a reply copies, mentions and opens its path', async ({ page }) => {
+  await openConversation(page);
+  const link = panelOf(page).locator('[data-item-id="link-reply"] [data-acp-ctx="path"][data-acp-ctx-path="src/main.ts"]');
+  await expect(link).toBeVisible();
+  await link.locator('a').click({ button: 'right' });
+  await expect(menu(page)).toBeVisible();
+  await expect(firstItem(page)).toHaveAccessibleName('复制文件路径');
+  await expect(item(page, '引用为 @ 文件')).toBeVisible();
+  // The conversation's own entries stay below the link's.
+  await expect(item(page, '会话操作…')).toBeVisible();
+  await item(page, '在外部打开').click();
+  await expect.poll(async () => (await testState(page)).opens).toEqual([['a1', 'src/main.ts']]);
+
+  await link.locator('a').click({ button: 'right' });
+  await item(page, '复制文件路径').click();
+  await expect.poll(() => copied(page)).toEqual(['src/main.ts']);
+
+  await link.locator('a').click({ button: 'right' });
+  await item(page, '引用为 @ 文件').click();
+  await expect(panelOf(page).locator('[data-acp-composer] [data-attachment="file"][data-attachment-path="src/main.ts"]')).toBeVisible();
 });
 
 test('an agent dispatch copies its whole session id and its content', async ({ page }) => {

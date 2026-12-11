@@ -340,10 +340,15 @@ test('the near-limit notice shows from 80%, offers a declared /compact and the s
 
   const chip = notice.locator('[data-acp-context-chip]');
   const popover = notice.locator('[data-acp-context-popover]');
+  // A mounted, empty live region waits below the threshold so the crossing is announced.
+  const announce = panel.locator('[data-acp-context-announce]');
+  await expect(announce).toHaveAttribute('role', 'status');
+  await expect(announce).toHaveText('');
   let seq = 10;
   await setUsage(page, 'c1', 162000, seq++);
   await expect(notice).toBeVisible();
   await expect(chip).toHaveAttribute('aria-label', '上下文已用 81%，接近上限');
+  await expect(announce).toHaveText('上下文已用 81%，接近上限');
   // No row of its own (ADR-3): the meter turns amber with the share, and the chip sits on
   // the input's action row beside it, inside the input card.
   const meter = panel.locator('[data-acp-actions] [data-acp-usage]');
@@ -376,6 +381,26 @@ test('the near-limit notice shows from 80%, offers a declared /compact and the s
   await expect(popover).toHaveCount(0);
   await expect(chip).toBeVisible();
 
+  // Tabbing through the popover keeps it open; tabbing past its last action closes it.
+  await chip.click();
+  await expect(popover).toBeVisible();
+  await chip.focus();
+  const dismiss = notice.locator('[data-acp-context-dismiss]');
+  for (let step = 0; step < 6; step += 1) {
+    if (await dismiss.evaluate((node) => node === document.activeElement)) break;
+    await page.keyboard.press('Tab');
+    await expect(popover).toBeVisible();
+  }
+  await expect(dismiss).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(popover).toHaveCount(0);
+  await expect(chip).toBeVisible();
+
+  // It is announced once: a later percentage change does not repeat it.
+  await setUsage(page, 'c1', 166000, seq++);
+  await expect(chip).toHaveAttribute('aria-label', /83%/);
+  await expect(announce).toHaveText('上下文已用 81%，接近上限');
+
   // "Don't remind me": hovering around the threshold, or between 60% and 80%, keeps it closed.
   await chip.click();
   await notice.locator('[data-acp-context-dismiss]').click();
@@ -392,6 +417,8 @@ test('the near-limit notice shows from 80%, offers a declared /compact and the s
   await setUsage(page, 'c1', 170000, seq++);
   await expect(notice).toBeVisible();
   await expect(chip).toHaveAttribute('aria-label', /85%/);
+  // A new crossing is announced again.
+  await expect(announce).toHaveText(/85%/);
 
   // The summary continuation opens the launcher with the summary.
   await chip.click();

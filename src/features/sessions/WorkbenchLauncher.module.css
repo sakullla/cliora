@@ -136,16 +136,11 @@
   min-width: 0;
   min-height: 0;
   overflow: auto;
+  /* The scroll viewport starts below the floating chrome band: content scrolling up is clipped at the
+     band's lower edge, so no control ever sits under the drag region and the title never enters it. */
+  margin-top: var(--chrome-h);
   padding: 0 var(--space-6);
-  /* The stage starts right under the window's top edge; the chrome band floats above it. */
-  --launcher-stage-top: var(--space-4);
-}
-
-/* When the centred column would run under the back button or the host chip, it starts below the band. */
-@container launcher (max-width: 1079px) {
-  .stageScroll {
-    --launcher-stage-top: calc(var(--chrome-h) + var(--space-1));
-  }
+  --launcher-stage-top: var(--space-2);
 }
 
 .stageInner {

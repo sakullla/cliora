@@ -549,7 +549,7 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
         {captionSlotRef && <span ref={captionSlotRef} className={styles.captionSlot} data-chrome={windowChrome ?? undefined} />}
       </header>
 
-      <div className={styles.stageScroll}>
+      <div className={styles.stageScroll} data-launcher-scroll="">
         <div className={styles.stageInner}>
           {terminalTools.length === 0 ? (
             <div className={styles.noToolsCard}>

@@ -49,16 +49,25 @@ export function AcpContextNotice({ sessionId, usage, canCompact, busy, onCompact
     if (!show) setOpen(false);
   }, [show]);
 
-  if (!show || state.ratio === null) return null;
-
-  const percent = Math.min(100, Math.round(state.ratio * 100));
+  const percent = state.ratio === null ? 0 : Math.min(100, Math.round(state.ratio * 100));
   const message = t('sessions.acpContextNotice', { percent });
+  // Crossing the threshold is announced once through a live region that stays mounted, so screen
+  // readers hear it when the chip appears; later percentage changes do not repeat it.
+  const [announcement, setAnnouncement] = useState('');
+  const messageRef = useRef(message);
+  messageRef.current = message;
+  useEffect(() => {
+    setAnnouncement(show ? messageRef.current : '');
+  }, [show]);
+  const liveRegion = <span className="sr-only" role="status" data-acp-context-announce="">{announcement}</span>;
+
+  if (!show || state.ratio === null) return liveRegion;
   const closeAnd = (action: () => void) => () => {
     setOpen(false);
     action();
   };
 
-  return <span
+  return <>{liveRegion}<span
     ref={rootRef}
     className={styles.contextNotice}
     data-acp-context-notice=""
@@ -70,6 +79,11 @@ export function AcpContextNotice({ sessionId, usage, canCompact, busy, onCompact
         setOpen(false);
         chipRef.current?.focus();
       }
+    }}
+    onBlur={(event) => {
+      // Tabbing out of the chip and popover closes the popover; focus moving inside keeps it open.
+      const next = event.relatedTarget as Node | null;
+      if (open && next && !event.currentTarget.contains(next)) setOpen(false);
     }}
   >
     <button
@@ -94,7 +108,7 @@ export function AcpContextNotice({ sessionId, usage, canCompact, busy, onCompact
       role="dialog"
       aria-label={message}
     >
-      <span className={styles.contextNoticeText} role="status">{message}</span>
+      <span className={styles.contextNoticeText}>{message}</span>
       <span className={styles.contextNoticeHint}>{t('sessions.acpContextNoticeHint')}</span>
       <span className={styles.contextNoticeActions}>
         {canCompact && <button type="button" className={styles.contextNoticeAction} data-variant="primary" data-acp-context-compact="" disabled={busy} onClick={closeAnd(onCompact)}>
@@ -116,5 +130,5 @@ export function AcpContextNotice({ sessionId, usage, canCompact, busy, onCompact
         </button>
       </span>
     </span>}
-  </span>;
+  </span></>;
 }

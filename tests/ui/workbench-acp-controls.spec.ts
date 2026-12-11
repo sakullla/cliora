@@ -751,9 +751,18 @@ test('the @ picker previews the active row in a fixed pane beside the list (belo
 
     // Keyboard behaviour is unchanged: arrows move the active row and the preview follows,
     // Enter attaches, Escape closes and keeps the text.
+    // The active option is described by the preview pane, so a screen reader reads the whole
+    // command; only the active option carries the relation.
+    const previewId = await preview.getAttribute('id');
+    expect(previewId).toBeTruthy();
+    await expect(options.first()).toHaveAttribute('aria-describedby', previewId!);
+    await expect(options.nth(1)).not.toHaveAttribute('aria-describedby', /.+/);
+    await expect(options.first()).toHaveAccessibleDescription(/node scripts\/run-every-suite\.mjs --with-a-very-long-flag/);
     await input.press('ArrowDown');
     await expect(options.nth(1)).toHaveAttribute('aria-selected', 'true');
     await expect(preview.locator('[data-acp-mention-preview-title]')).toHaveText('npm test');
+    await expect(options.nth(1)).toHaveAttribute('aria-describedby', previewId!);
+    await expect(options.first()).not.toHaveAttribute('aria-describedby', /.+/);
     await input.press('ArrowUp');
     await expect(preview.locator('[data-acp-mention-preview-title]')).toHaveText(longCommand);
     await input.press('Enter');

@@ -8,6 +8,7 @@ import 'katex/dist/katex.min.css';
 import { writeClipboard } from '../lib/clipboard';
 import { headingSlug, isFileLinkHref, isRelativeHref, looksLikeFilePath, scrollToAnchor, splitAnchor } from '../lib/markdownLinks';
 import { guardCurrencyMath, isAllowedMarkdownImageSrc, isSafeResolvedImageUrl, remarkMathGuard, renderLatexToHtml } from '../lib/mathGuard';
+import { useAcpContextTarget } from '../features/sessions/acp/acpContextTarget';
 import { TextLink } from './TextLink';
 import styles from './MarkdownView.module.css';
 
@@ -74,6 +75,15 @@ export type MarkdownFileLinks = {
   /** Also pass `file://` URLs and Windows drive paths to `resolve` (used in ACP chat replies). */
   acceptAbsolute?: boolean;
 };
+
+/**
+ * A local-file link in a chat reply, registered as a `path` context target (ADR-6/ADR-11) so a
+ * right-click offers copy path, mention as @ file and open, like a tool card's locations do.
+ */
+function ContextFileLink({ path, open, children }: { path: string; open: () => void; children: ReactNode }) {
+  const contextRef = useAcpContextTarget<HTMLSpanElement>(() => ({ kind: 'path', path, openPath: open }));
+  return <span ref={contextRef} data-acp-ctx="path" data-acp-ctx-path={path}>{children}</span>;
+}
 
 type HastNode = { type?: string; tagName?: string; value?: string; properties?: { className?: unknown }; children?: HastNode[] };
 function textOf(node: HastNode | undefined): string {
@@ -197,6 +207,10 @@ export default function MarkdownView({ text, resolve, onOpen, files, onOpenExter
   const heading = (Tag: 'h1' | 'h2' | 'h3' | 'h4' | 'h5' | 'h6') => ({ children, node }: { children?: ReactNode } & ExtraProps) =>
     <Tag data-anchor={headingSlug(textOf(node as HastNode))}>{hl(children)}</Tag>;
   const literalText = tone === 'chat' || tone === 'terminal';
+  // Only a chat reply sits inside a conversation whose context menu reads these targets.
+  const fileTarget = (path: string, open: () => void, link: ReactNode) => (tone === 'chat'
+    ? <ContextFileLink path={path} open={open}>{link}</ContextFileLink>
+    : link);
   const preparedText = guardCurrencyMath(wiki ? withWikiLinks(text) : text);
   const urlTransform = (files?.acceptAbsolute || resolveImage)
     ? (url: string) => {
@@ -222,7 +236,10 @@ export default function MarkdownView({ text, resolve, onOpen, files, onOpenExter
       if (files && (isRelativeHref(href) || (files.acceptAbsolute && isFileLinkHref(href)))) {
         const path = lookup(href, 'link');
         const { anchor } = splitAnchor(href);
-        if (path) return <TextLink href={href} className={styles.fileLink} title={t('records.markdown.openFile', { path })} onActivate={() => files.open(path, anchor)}>{content}</TextLink>;
+        if (path) {
+          const open = () => files.open(path, anchor);
+          return fileTarget(path, open, <TextLink href={href} className={styles.fileLink} title={t('records.markdown.openFile', { path })} onActivate={open}>{content}</TextLink>);
+        }
         if (path === null) return <TextLink href={href} className={styles.fileLink} missing title={t('records.markdown.missingFile', { target: decoded(href) })}>{content}</TextLink>;
       }
       if (onOpenExternal && /^https?:\/\//i.test(href)) {
@@ -244,7 +261,8 @@ export default function MarkdownView({ text, resolve, onOpen, files, onOpenExter
       if (!files || className || value === null || value.includes('\n') || !looksLikeFilePath(value)) return <code className={className}>{content}</code>;
       const path = lookup(value.trim(), 'code');
       if (!path) return <code>{content}</code>;
-      return <TextLink href={value} className={styles.codeLink} title={t('records.markdown.openFile', { path })} onActivate={() => files.open(path, splitAnchor(value.trim()).anchor)}><code>{content}</code></TextLink>;
+      const open = () => files.open(path, splitAnchor(value.trim()).anchor);
+      return fileTarget(path, open, <TextLink href={value} className={styles.codeLink} title={t('records.markdown.openFile', { path })} onActivate={open}><code>{content}</code></TextLink>);
     },
     p: ({ children }) => <p>{hl(children)}</p>,
     li: ({ children }) => <li>{hl(children)}</li>,

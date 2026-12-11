@@ -188,7 +188,10 @@ test('R3: the launcher has no separate back bar or eyebrow pill and its form sta
   expect(backBox.y - launcherBox.y).toBeLessThan(40);
   const title = launcher.getByRole('heading', { level: 2 }).first();
   const titleBox = (await title.boundingBox())!;
-  expect(titleBox.y - launcherBox.y).toBeLessThan(40);
+  const bandBox = (await band.boundingBox())!;
+  // The title sits right below the drag band, never inside it, and the form still starts near the top.
+  expect(titleBox.y).toBeGreaterThanOrEqual(bandBox.y + bandBox.height);
+  expect(titleBox.y - launcherBox.y).toBeLessThan(80);
   // No eyebrow pill above the title.
   expect(await title.evaluate((node) => node.previousElementSibling)).toBeNull();
   // The title never runs under the back button.
@@ -203,6 +206,27 @@ test('R3: the launcher has no separate back bar or eyebrow pill and its form sta
     const nextTitle = (await title.boundingBox())!;
     return nextTitle.y >= nextBack.y + nextBack.height;
   }).toBe(true);
+
+  // A short window scrolls the stage below the band: scrolled content is clipped at the band's lower
+  // edge, so the band never covers a control.
+  await page.setViewportSize({ width: 1360, height: 320 });
+  const scroller = launcher.locator('[data-launcher-scroll]');
+  await expect.poll(() => scroller.evaluate((node) => node.scrollHeight - node.clientHeight)).toBeGreaterThan(40);
+  await scroller.evaluate((node) => { node.scrollTop = 120; });
+  await expect.poll(() => scroller.evaluate((node) => node.scrollTop)).toBeGreaterThan(0);
+  const clipTop = await scroller.evaluate((node) => node.getBoundingClientRect().top);
+  const wideBand = (await band.boundingBox())!;
+  expect(clipTop).toBeGreaterThanOrEqual(wideBand.y + wideBand.height - 0.5);
+  const hitUnderBand = await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest('[data-launcher-scroll]') != null, {
+    x: wideBand.x + wideBand.width / 2,
+    y: wideBand.y + wideBand.height / 2,
+  });
+  expect(hitUnderBand).toBe(false);
+  const hitBelowBand = await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest('[data-launcher-scroll]') != null, {
+    x: wideBand.x + wideBand.width / 2,
+    y: clipTop + 4,
+  });
+  expect(hitBelowBand).toBe(true);
   await back.click();
   await expect(launcher).toHaveCount(0);
 });
