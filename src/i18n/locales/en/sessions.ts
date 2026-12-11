@@ -1338,7 +1338,6 @@ export default {
   acpDiffErrorReasonLabel: 'Reason',
   acpDiffErrorPathLabel: 'Path',
   acpDiffErrorRetry: 'Retry',
-  acpDiffErrorRetrying: 'Retrying…',
   acpDiffDrawerResize: 'Drag to resize diff preview, double-click to reset',
   acpDiffDrawerIndex: '{{current}} / {{total}}',
   acpComposerExpand: 'Expand input',

@@ -236,3 +236,141 @@ test('at 720px the Diff toolbar stays on one row and the secondary actions work 
   await expect(toolbar.locator('[data-acp-worktree-refresh]')).toBeVisible();
   await expectSingleRowToolbar(page, toolbar, '720 worktree');
 });
+
+const LONG_PATH = 'src/features/sessions/acp/components/review/AcpDiffDrawerToolbarOverflowRegressionFixture.tsx';
+
+/** Two files, one with a long name, as in the Inspector review that found the medium-width clipping. */
+async function installLongName(page: Page) {
+  await installAcpMock(page, {
+    interaction: 'acp',
+    conversations: [snapshot({
+      id: 'a1',
+      directory: 'C:/work/repo',
+      timeline: [
+        userMessage('u1', '修改两个文件'),
+        toolItem('edit-1', {
+          title: `Edit ${LONG_PATH}`,
+          toolKind: 'edit',
+          status: 'completed',
+          content: [{ type: 'diff', path: LONG_PATH, oldText: BASE, newText: CURRENT, truncated: false }],
+        }),
+        toolItem('edit-2', {
+          title: 'Edit README.md',
+          toolKind: 'edit',
+          status: 'completed',
+          content: [{ type: 'diff', path: 'README.md', oldText: 'a\n', newText: 'b\n', truncated: false }],
+        }),
+        agentMessage('m1', '已修改两个文件。'),
+        { kind: 'turn' as const, id: 'turn-end-1', turnId: 'turn-1', reason: 'end_turn' as const },
+      ] as never,
+    })],
+    checkpoints: {
+      a1: {
+        available: true,
+        reason: null,
+        items: [{ turnId: 'turn-1', promptPreview: '修改两个文件', createdAtMs: 1700000000000, changedFiles: 2, paths: [LONG_PATH, 'README.md'] }],
+      },
+    },
+    reviewFiles: {
+      [LONG_PATH]: { baseText: BASE, currentText: CURRENT },
+      'README.md': { baseText: 'a\n', currentText: 'b\n' },
+    },
+  });
+  await openWorkbench(page);
+  await expect(panelOf(page)).toBeVisible();
+}
+
+type Box = { left: number; right: number; top: number; bottom: number };
+const boxInside = (inner: Box, outer: Box) => inner.left >= outer.left - 1 && inner.right <= outer.right + 1
+  && inner.top >= outer.top - 1 && inner.bottom <= outer.bottom + 1;
+
+/**
+ * Medium widths (between the "⋯" fold and the labeled layout) used to clip the scope
+ * review actions and the status chip inside the start group instead of folding them.
+ */
+test('across medium widths the hovered Diff toolbar keeps keep/reject all and the status chip reachable and unclipped', async ({ page }) => {
+  await page.setViewportSize({ width: 1240, height: 820 });
+  await installLongName(page);
+  const inspector = panelOf(page).locator('[data-acp-inspector]');
+  if (!await inspector.isVisible()) await page.locator('[data-tool="inspector"]').click();
+  await expect(inspector).toBeVisible();
+  await inspector.locator('[data-acp-inspector-tab="changes"]').click();
+  await inspector.locator(`[data-acp-inspector-file="${LONG_PATH}"]`).first().click();
+  const drawer = inspector.locator('[data-acp-diff-drawer]');
+  await expect(drawer).toBeVisible();
+  const toolbar = drawer.locator('[data-acp-diff-toolbar]');
+  await expect(toolbar.locator('[data-acp-diff-toolbar-path]')).toContainText('AcpDiffDrawerToolbarOverflowRegressionFixture.tsx');
+  await expect(toolbar.locator('[data-acp-diff-drawer-counter]')).toHaveText('1 / 2');
+
+  for (const width of [960, 1060, 1140, 1240, 1360]) {
+    const label = `${width}px`;
+    await page.setViewportSize({ width, height: 820 });
+    await expect.poll(() => drawer.evaluate((node) => Math.round(node.getBoundingClientRect().width)), { message: `${label}: drawer settles` })
+      .toBeLessThan(width);
+    await toolbar.hover({ position: { x: 4, y: 4 } });
+    await expectSingleRowToolbar(page, toolbar, label);
+
+    const facts = await toolbar.evaluate((node) => {
+      const rect = (el: Element) => {
+        const value = el.getBoundingClientRect();
+        return { left: value.left, right: value.right, top: value.top, bottom: value.bottom };
+      };
+      const visible = (el: HTMLElement) => {
+        const value = el.getBoundingClientRect();
+        return value.width > 0 && value.height > 0 && getComputedStyle(el).visibility !== 'hidden';
+      };
+      const groups = Array.from(node.querySelectorAll<HTMLElement>(':scope > [data-acp-diff-toolbar-group]')).map((group) => ({
+        name: group.dataset.acpDiffToolbarGroup ?? '',
+        box: rect(group),
+        controls: Array.from(group.querySelectorAll<HTMLElement>('button, [data-acp-diff-toolbar-status]'))
+          .filter((item) => !item.closest('[role="menu"]') && visible(item))
+          .map((item) => ({ name: item.getAttribute('aria-label') || item.textContent?.trim() || item.tagName, box: rect(item) })),
+      }));
+      const inline = (selector: string) => {
+        const el = node.querySelector<HTMLElement>(selector);
+        return el && !el.closest('[role="menu"]') && visible(el) ? rect(el) : null;
+      };
+      return {
+        toolbar: rect(node),
+        groups,
+        chip: inline('[data-acp-diff-toolbar-status]'),
+        keep: inline('[data-acp-diff-scope-keep]'),
+        reject: inline('[data-acp-diff-scope-reject]'),
+      };
+    });
+
+    // No visible control is cut by its own group (or by the toolbar).
+    for (const group of facts.groups) {
+      for (const control of group.controls) {
+        expect(boxInside(control.box, group.box), `${label}: ${control.name} inside ${group.name} group`).toBe(true);
+        expect(boxInside(control.box, facts.toolbar), `${label}: ${control.name} inside the toolbar`).toBe(true);
+      }
+    }
+    const start = facts.groups.find((group) => group.name === 'start')!;
+    // The status chip always stays in the start group, whole.
+    expect(facts.chip, `${label}: status chip shown`).not.toBeNull();
+    expect(boxInside(facts.chip!, start.box), `${label}: status chip inside the start group`).toBe(true);
+    await expect(toolbar.locator('[data-acp-diff-toolbar-status]')).toHaveText('修改');
+
+    if (facts.keep) {
+      // Inline: both buttons whole inside the start group and the toolbar.
+      expect(facts.reject, `${label}: reject all inline with keep all`).not.toBeNull();
+      for (const box of [facts.keep, facts.reject!]) {
+        expect(boxInside(box, start.box), `${label}: scope action inside the start group`).toBe(true);
+        expect(boxInside(box, facts.toolbar), `${label}: scope action inside the toolbar`).toBe(true);
+      }
+      await expect(toolbar.locator('[data-acp-diff-scope-keep]')).toHaveText('保留全部');
+      await expect(toolbar.locator('[data-acp-diff-scope-reject]')).toHaveText('拒绝全部');
+    } else {
+      // Folded: both are reachable from the "⋯" menu.
+      const more = toolbar.locator('[data-acp-diff-drawer-more]');
+      await expect(more, `${label}: "⋯" offered when the scope actions fold`).toBeVisible();
+      await more.click();
+      const menu = toolbar.locator('[data-acp-diff-drawer-more-menu]');
+      await expect(menu.locator('[data-acp-diff-more-item="scope-keep"]')).toHaveText('保留全部');
+      await expect(menu.locator('[data-acp-diff-more-item="scope-reject"]')).toHaveText('拒绝全部');
+      await page.keyboard.press('Escape');
+      await expect(menu).toHaveCount(0);
+    }
+  }
+});

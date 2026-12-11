@@ -2480,6 +2480,25 @@
   flex: none;
 }
 
+/* The hover-only scope keep/reject actions keep their width while hidden (out of the
+   flow, invisible), so the toolbar can measure them and fold them into "⋯" before
+   they would be clipped. They join the row on hover or focus, as before. */
+.diffToolbar .diffToolbarScopeActions {
+  display: inline-flex;
+  position: absolute;
+  top: 0;
+  left: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.diffToolbar:hover .diffToolbarScopeActions,
+.diffToolbar:focus-within .diffToolbarScopeActions {
+  position: static;
+  visibility: visible;
+  pointer-events: auto;
+}
+
 .diffToolbarBranch {
   flex: 0 1 auto;
   min-width: 0;

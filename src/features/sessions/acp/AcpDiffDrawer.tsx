@@ -56,10 +56,21 @@ const DRAWER_FILTER_THRESHOLD = 12;
 /** Standalone docked drawer width bounds (matches CSS min/default and pointer resize). */
 const DIFF_DRAWER_MIN_WIDTH = 320;
 const DIFF_DRAWER_DEFAULT_MAX_WIDTH = 620;
-/** Below this drawer width the toolbar's secondary actions fold into the "⋯" menu (ADR-8). */
+/**
+ * Below this drawer width the toolbar's secondary actions always fold into the "⋯" menu
+ * (ADR-8). Above it the toolbar measures its start group and folds by need: first the
+ * scope keep/reject actions, then the whole compact layout (see `ToolbarFit`).
+ */
 export const DIFF_TOOLBAR_COMPACT_WIDTH = 760;
 /** Below this drawer width the inline secondary actions drop their labels except Twiglane's. */
 export const DIFF_TOOLBAR_LABELED_WIDTH = 1200;
+
+/**
+ * Measured fold widths of the toolbar for one content key: below `scopeAt` the scope
+ * keep/reject actions move into "⋯", below `compactAt` the toolbar turns compact.
+ * 0 means not measured yet (assume it fits). A content change resets both.
+ */
+type ToolbarFit = { key: string; scopeAt: number; compactAt: number };
 
 type DrawerSecondaryAction = {
   id: 'revert-file' | 'twiglane' | 'open-external' | 'scope-keep' | 'scope-reject';
@@ -213,6 +224,11 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
   useEffect(() => () => window.clearTimeout(copyCommentsTimerRef.current), []);
   const [drawerWidth, setDrawerWidth] = useState(0);
   const [moreOpen, setMoreOpen] = useState(false);
+  const [toolbarFit, setToolbarFit] = useState<ToolbarFit>({ key: '', scopeAt: 0, compactAt: 0 });
+  const toolbarStartRef = useRef<HTMLDivElement | null>(null);
+  const scopeActionsRef = useRef<HTMLSpanElement | null>(null);
+  /** What the last render laid out: its content key, drawer width and fold level (0 full, 1 scope folded, 2 compact). */
+  const toolbarLayoutRef = useRef<{ key: string; width: number; level: 0 | 1 | 2 } | null>(null);
   const moreButtonRef = useRef<HTMLButtonElement | null>(null);
   const moreMenuRef = useRef<HTMLDivElement | null>(null);
   const [errorCopyResult, setErrorCopyResult] = useState<'' | 'copied' | 'failed'>('');
@@ -400,6 +416,28 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
     observer.observe(drawer);
     return () => observer.disconnect();
   }, [open, hasActiveEntry]);
+
+  // Fold by need: when the start group's content (with the hover-only scope actions
+  // counted even while hidden) does not fit, remember the width it needs and fold one
+  // level. Runs before paint, so a too-wide layout is never shown.
+  useLayoutEffect(() => {
+    const layout = toolbarLayoutRef.current;
+    const start = toolbarStartRef.current;
+    if (!layout || !start || layout.level === 2 || layout.width <= 0) return;
+    // Lay the hidden scope actions out in the row (still invisible) just for this read,
+    // so the file name shrinks exactly as it would on hover; restored before paint.
+    const actions = scopeActionsRef.current;
+    if (actions) actions.style.position = 'static';
+    const shortfall = start.scrollWidth - start.clientWidth;
+    if (actions) actions.style.position = '';
+    if (shortfall <= 1) return;
+    const foldAt = layout.width + Math.ceil(shortfall);
+    setToolbarFit((prev) => {
+      const base = prev.key === layout.key ? prev : { key: layout.key, scopeAt: 0, compactAt: 0 };
+      if (layout.level === 0) return foldAt > base.scopeAt ? { ...base, scopeAt: foldAt } : base;
+      return foldAt > base.compactAt ? { ...base, compactAt: foldAt } : base;
+    });
+  });
 
   useEffect(() => {
     setMoreOpen(false);
@@ -668,8 +706,20 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
   const showMultiScopeSwitch = Boolean(availableScopes && availableScopes.length > 1 && onChangeScope && scope);
   const showToggleScope = Boolean(!showMultiScopeSwitch && onToggleScope && scope && allFilesCount > 0);
   const hasScopeControl = showMultiScopeSwitch || showToggleScope;
-  const compact = drawerWidth > 0 && drawerWidth < DIFF_TOOLBAR_COMPACT_WIDTH;
-  const iconOnly = compact || (drawerWidth > 0 && drawerWidth < DIFF_TOOLBAR_LABELED_WIDTH);
+  const labeledWidth = !(drawerWidth > 0 && drawerWidth < DIFF_TOOLBAR_LABELED_WIDTH);
+  // Everything that changes the start group's or the bar's natural width.
+  const toolbarFitKey = [
+    activeEntry.path, activeEntry.change, netRevertedAbsent, shownAdded, shownRemoved,
+    isWorktreeScope ? worktreeBranch ?? '' : '', review?.scope ?? '', Boolean(review?.onRejectScope), scopeKeeping,
+    hasScopeControl, scope ?? '', hasMultiple, activeIndex, filtered.length, labeledWidth, isZh,
+    Boolean(onBackToOverview), Boolean(onRevertFile), Boolean(onOpenTwiglane), openingTwiglane, Boolean(onOpenPath),
+    Boolean(canLocateEntry && onLocateStep), Boolean(isWorktreeScope && onRefreshWorktree),
+  ].join('\u0000');
+  const fit = toolbarFit.key === toolbarFitKey ? toolbarFit : null;
+  const compact = drawerWidth > 0 && (drawerWidth < DIFF_TOOLBAR_COMPACT_WIDTH || Boolean(fit && drawerWidth < fit.compactAt));
+  const foldScope = compact || Boolean(fit && drawerWidth < fit.scopeAt);
+  toolbarLayoutRef.current = { key: toolbarFitKey, width: drawerWidth, level: compact ? 2 : foldScope ? 1 : 0 };
+  const iconOnly = compact || !labeledWidth;
 
   // Right-hand group: refresh, locate and close stay in the bar; these fold into "⋯" when narrow.
   const secondaryActions: DrawerSecondaryAction[] = [];
@@ -703,9 +753,9 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
     });
   }
 
-  // Narrow: the hover-only scope review actions would crowd out the file name, so they
-  // join the "⋯" menu instead of the heading.
-  if (compact && review) {
+  // Narrow, or measured not to fit: the hover-only scope review actions would crowd out
+  // or be clipped with the file name, so they join the "⋯" menu instead of the heading.
+  if (foldScope && review) {
     const currentReview = review;
     secondaryActions.push({
       id: 'scope-keep',
@@ -731,6 +781,8 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
     }
   }
   const inlineActions = secondaryActions.filter((action) => !action.menuOnly);
+  // Compact: every secondary action; scope folded only: just the scope review actions.
+  const menuActions = compact ? secondaryActions : secondaryActions.filter((action) => action.menuOnly);
 
   function secondaryActionAttr(id: DrawerSecondaryAction['id']): Record<string, string> {
     if (id === 'revert-file') return { 'data-acp-diff-drawer-revert-file': '' };
@@ -832,7 +884,7 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
       data-compact={compact || undefined}
       data-icon-only={iconOnly || undefined}
     >
-      <div className={`${styles.diffDrawerHeading} ${inspectorStyles.diffToolbarStart}`} data-acp-diff-toolbar-group="start">
+      <div ref={toolbarStartRef} className={`${styles.diffDrawerHeading} ${inspectorStyles.diffToolbarStart}`} data-acp-diff-toolbar-group="start">
         {onBackToOverview && <button
           type="button"
           className={inspectorStyles.diffBackBtn}
@@ -866,7 +918,7 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
           {shownAdded > 0 && <span className={styles.changedFilesAdded}>{t('sessions.acpDiffAdded', { count: shownAdded })}</span>}
           {shownRemoved > 0 && <span className={styles.changedFilesRemoved}>{t('sessions.acpDiffRemoved', { count: shownRemoved })}</span>}
         </span>}
-        {review && !compact && <span className={styles.diffScopeReviewActions} data-acp-diff-scope-actions="">
+        {review && !foldScope && <span ref={scopeActionsRef} className={`${styles.diffScopeReviewActions} ${inspectorStyles.diffToolbarScopeActions}`} data-acp-diff-scope-actions="">
           <button
             type="button"
             className={styles.diffHunkActionBtn}
@@ -969,7 +1021,7 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
           {!iconOnly && <span>{t('sessions.acpDiffDrawerLocate')}</span>}
         </button>}
         {!compact && inlineActions.filter((action) => action.id === 'open-external').map(renderInlineAction)}
-        {compact && secondaryActions.length > 0 && <span className={inspectorStyles.diffMoreWrap}>
+        {menuActions.length > 0 && <span className={inspectorStyles.diffMoreWrap}>
           <button
             ref={moreButtonRef}
             type="button"
@@ -991,7 +1043,7 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
             aria-label={t('sessions.acpDiffDrawerMore')}
             onKeyDown={handleMoreMenuKeyDown}
           >
-            {secondaryActions.map((action) => <button
+            {menuActions.map((action) => <button
               key={action.id}
               type="button"
               role="menuitem"

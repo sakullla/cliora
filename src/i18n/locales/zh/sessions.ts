@@ -1338,7 +1338,6 @@ export default {
   acpDiffErrorReasonLabel: '原因',
   acpDiffErrorPathLabel: '路径',
   acpDiffErrorRetry: '重试',
-  acpDiffErrorRetrying: '正在重试…',
   acpDiffDrawerResize: '拖拽调整改动预览宽度，双击重置',
   acpDiffDrawerIndex: '{{current}} / {{total}}',
   acpComposerExpand: '展开输入框',
