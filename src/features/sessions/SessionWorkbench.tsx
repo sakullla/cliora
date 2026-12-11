@@ -33,7 +33,7 @@ import type { HistorySession } from '../../types/history';
 import type { TerminalSemantics } from '../../adapters/contract';
 import type { RemoteProject, RemoteTarget } from '../../types/remote';
 import { SessionTitle, stableTitle } from './SessionTitle';
-import { SessionTerminal, ActivityGlyph, backgroundScrollbackRows, cleanTerminalTitle, encodeBase64, popupOwnsFocus, publishActivityGlyph, type OutputChunk, type TerminalBridge, type TerminalHandle, type TerminalMatch } from './SessionTerminal';
+import { SessionTerminal, ActivityGlyph, backgroundScrollbackRows, cleanTerminalTitle, encodeBase64, keyboardMovedToField, popupOwnsFocus, publishActivityGlyph, type OutputChunk, type TerminalBridge, type TerminalHandle, type TerminalMatch } from './SessionTerminal';
 import { PendingTerminalOutput } from './pendingOutput';
 import { SessionActivityIcon } from './SessionActivityIcon';
 import { splitActivityGlyph } from './railTitle';
@@ -4717,8 +4717,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     setSelectedId(next);
     // The keyboard follows the selection: a terminal takes it back on its own, a conversation
     // has no terminal to do it, so the switch hands the keyboard over here.
+    const origin = document.activeElement;
     requestAnimationFrame(() => {
-      if (selectedIdRef.current === next && !popupOwnsFocus()) focusSession(next);
+      if (selectedIdRef.current === next && !popupOwnsFocus() && !keyboardMovedToField(origin)) focusSession(next);
     });
   }
 
@@ -5725,9 +5726,12 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     setWorktreeMenuOpen(false);
     setNewDialogOpen(false);
     setSelectedId(id);
-    if (focusTerminal) requestAnimationFrame(() => {
-      // The frame can run after a menu or dialog has taken the keyboard; it must not take it back.
-      if (selectedIdRef.current === id && !popupOwnsFocus()) focusSession(id);
+    if (!focusTerminal) return;
+    const origin = document.activeElement;
+    requestAnimationFrame(() => {
+      // The frame can run after a menu or dialog has taken the keyboard, or after the user has
+      // moved into a text field such as the quick input; it must not take either back.
+      if (selectedIdRef.current === id && !popupOwnsFocus() && !keyboardMovedToField(origin)) focusSession(id);
     });
   }
 

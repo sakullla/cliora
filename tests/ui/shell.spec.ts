@@ -1154,6 +1154,103 @@ test('workbench separates two sessions, marks a self-exit, and returns to manage
   await expect(page.getByRole('tab', { name: /Claude Code/ })).toHaveCount(0);
 });
 
+test('a late session-switch focus frame does not take the keyboard from the quick input', async ({ page }) => {
+  await page.addInitScript(() => {
+    const sessions = [
+      { id: 's1', toolId: 'codex', projectId: 'p1', directory: 'C:/alpha', mode: 'normal', running: true, exitCode: null },
+      { id: 's2', toolId: 'claude_code', projectId: 'p1', directory: 'C:/alpha', mode: 'normal', running: true, exitCode: null },
+    ];
+    const names: Record<string, string> = { codex: 'Codex', claude_code: 'Claude Code' };
+    const bridge: { handlers: Array<(event: { payload: unknown }) => void>; listens: Record<string, number> } = { handlers: [], listens: {} };
+    const writes: Array<{ sessionId: string; dataBase64: string }> = [];
+    // Frames requested while holding are kept until released. This stands in for a busy main
+    // thread whose next frame lands after the user (or a test) has already moved on.
+    const requestFrame = window.requestAnimationFrame.bind(window);
+    const cancelFrame = window.cancelAnimationFrame.bind(window);
+    const held = new Map<number, FrameRequestCallback>();
+    let holding = false;
+    let nextHeld = -1;
+    window.requestAnimationFrame = (callback) => {
+      if (!holding) return requestFrame(callback);
+      const id = nextHeld--;
+      held.set(id, callback);
+      return id;
+    };
+    window.cancelAnimationFrame = (id) => { if (id < 0) held.delete(id); else cancelFrame(id); };
+    Object.assign(window, {
+      isTauri: true, __writes: writes,
+      __holdFrames: () => { holding = true; },
+      __releaseFrames: () => {
+        holding = false;
+        const callbacks = [...held.values()];
+        held.clear();
+        for (const callback of callbacks) callback(performance.now());
+        return callbacks.length;
+      },
+      __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: () => {} },
+      __TAURI_INTERNALS__: {
+        transformCallback: (callback: (event: { payload: unknown }) => void) => { bridge.handlers.push(callback); return bridge.handlers.length - 1; },
+        invoke: async (command: string, args: Record<string, any> = {}) => {
+          if (command === 'get_bootstrap') return { preferences: { schema_version: 1, managed_tools: Object.keys(names), theme: 'light' }, tools: Object.entries(names).map(([id, name]) => ({ id, name, installation: 'not_checked', configuration: 'not_checked' })) };
+          if (command === 'list_cli_adapters') return { registered: Object.entries(names).map(([id, name]) => ({ id, name, interfaceFormats: [], yoloAvailable: true, projectModelOverride: false, launchForm: 'terminal', nativeConfig: { state: 'available', reason: '' }, launch: { state: 'available', reason: '' }, resume: { state: 'available', reason: '' }, resources: { state: 'available', reason: '' }, history: { state: 'available', reason: '' } })), managedIds: Object.keys(names), preservedUnknown: [] };
+          if (command === 'list_projects') return [{ id: 'p1', name: 'Alpha', path: 'C:/alpha', available: true, preferredTool: 'codex', lastOpened: 1, modelOverrides: {}, selectedProfiles: {}, appliedProfiles: {}, reapplyProfiles: {} }];
+          if (command === 'get_launch_settings') return { selected: 'workbench', terminals: [{ id: 'workbench', label: '工作台', available: true }], cliMode: 'normal', projectMode: 'normal' };
+          if (command === 'get_tray_status') return { available: false, error: null };
+          if (command === 'list_workbench_sessions') return sessions.map((item) => ({ ...item }));
+          if (command === 'replay_workbench_session') return btoa(args.sessionId === 's2' ? 'claude-ready' : 'codex-ready');
+          if (command === 'write_workbench_session') { writes.push({ sessionId: args.sessionId, dataBase64: args.dataBase64 }); return null; }
+          if (command === 'plugin:event|listen') { bridge.listens[args.event] = args.handler; return args.handler; }
+          if (command === 'list_library_items' || command === 'list_library_titles' || command === 'list_history_sessions') return [];
+          return null;
+        },
+      },
+    });
+  });
+  await page.goto('/');
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
+  const stage = page.getByRole('region', { name: '当前会话' });
+  const codex = page.getByRole('tab', { name: /Codex/ });
+  const claude = page.getByRole('tab', { name: /Claude Code/ });
+  await codex.click();
+  await expect(codex).toHaveAttribute('aria-selected', 'true');
+  await stage.getByRole('button', { name: '快捷输入', exact: true }).click();
+  const composerInput = stage.getByRole('region', { name: '多行输入与提示词投递' }).getByRole('textbox');
+  await composerInput.fill('earlier draft');
+  const writes = () => page.evaluate(() => (window as unknown as { __writes: Array<{ sessionId: string; dataBase64: string }> }).__writes.map((item) => ({ sessionId: item.sessionId, text: atob(item.dataBase64) })));
+
+  // Switch with the focus frames held, move into the quick input and type, then let the late
+  // frames run. The typed text must stay in the quick input and be what Enter sends.
+  await page.evaluate(() => (window as unknown as { __holdFrames: () => void }).__holdFrames());
+  await claude.click();
+  await expect(claude).toHaveAttribute('aria-selected', 'true');
+  await expect(composerInput).toHaveValue('');
+  await composerInput.fill('typed after switch');
+  expect(await page.evaluate(() => (window as unknown as { __releaseFrames: () => number }).__releaseFrames())).toBeGreaterThan(0);
+  await expect(composerInput).toBeFocused();
+  await expect(composerInput).toHaveValue('typed after switch');
+  await page.keyboard.press('Enter');
+  await expect(composerInput).toHaveValue('');
+  await expect.poll(writes).toEqual([{ sessionId: 's2', text: 'typed after switch\r' }]);
+
+  // The same for a switch back to a session with a saved draft that is replaced before the frame.
+  await page.evaluate(() => (window as unknown as { __holdFrames: () => void }).__holdFrames());
+  await codex.click();
+  await expect(codex).toHaveAttribute('aria-selected', 'true');
+  await expect(composerInput).toHaveValue('earlier draft');
+  await composerInput.fill('replacement');
+  expect(await page.evaluate(() => (window as unknown as { __releaseFrames: () => number }).__releaseFrames())).toBeGreaterThan(0);
+  await expect(composerInput).toBeFocused();
+  await page.keyboard.press('Enter');
+  await expect.poll(writes).toEqual([{ sessionId: 's2', text: 'typed after switch\r' }, { sessionId: 's1', text: 'replacement\r' }]);
+
+  // Without an editable field in between, the late frame still hands the keyboard to the terminal.
+  await page.evaluate(() => (window as unknown as { __holdFrames: () => void }).__holdFrames());
+  await claude.click();
+  await expect(claude).toHaveAttribute('aria-selected', 'true');
+  await page.evaluate(() => (window as unknown as { __releaseFrames: () => number }).__releaseFrames());
+  await expect(page.locator('.xterm-helper-textarea:visible')).toBeFocused();
+});
+
 test('workbench modal dialog scales to 40+ CLIs, supports on-demand composer, find, bell attention, and ended cleanup', async ({ page }) => {
   await page.addInitScript(() => {
     const sessions: Array<{ id: string; toolId: string; projectId: string | null; directory: string; mode: string; running: boolean; exitCode: number | null; startedAt: number }> = [];

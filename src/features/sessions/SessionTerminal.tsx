@@ -9,6 +9,7 @@ import { native, nativeAvailable } from '../../lib/native';
 import { uiAdapterFor } from '../../adapters';
 import type { TerminalSemantics } from '../../adapters/contract';
 import { writeClipboard } from '../../lib/clipboard';
+import { isEditableTarget } from '../../lib/shortcut';
 import { contrastFloor, terminalTheme, type TerminalTheme } from './terminalTheme';
 import { registerTerminalLinks, type TerminalLinks } from './terminalLinks';
 import { TerminalScrollbar } from './TerminalScrollbar';
@@ -390,6 +391,16 @@ function writeTerminalBytes(term: Terminal, bytes: Uint8Array, done?: () => void
  *  menu the user is already navigating and the next keypress goes to the running CLI. */
 export function popupOwnsFocus(): boolean {
   return !!document.querySelector('[role="menu"], dialog[open], [data-workbench-popover="open"]');
+}
+
+/** A switch hands the keyboard to the new session a frame later. Under load that frame can land
+ *  after the user has already moved into a text field, most often the quick input. Taking the
+ *  keyboard back then drops what they type or sends it to the running CLI, and Enter submits
+ *  the draft shown before they typed. `origin` is the focus when the frame was requested:
+ *  focus still there (the rail tab, a terminal) or lost with an unmounted element moves on. */
+export function keyboardMovedToField(origin: Element | null): boolean {
+  const current = document.activeElement;
+  return !!current && current !== origin && current !== document.body && isEditableTarget(current);
 }
 
 export type TerminalBridge = {
@@ -1554,6 +1565,7 @@ export function SessionTerminal({ sessionId, toolId, label, active, backgroundSc
       webglRef.current?.suspend(keepRendererWarm);
       return;
     }
+    const origin = document.activeElement;
     const frame = requestAnimationFrame(() => {
       const fit = fitRef.current;
       const node = host.current;
@@ -1565,7 +1577,7 @@ export function SessionTerminal({ sessionId, toolId, label, active, backgroundSc
       // the selected tab while React swaps the active terminal. Do not steal
       // it during that render; direct terminal activation still focuses here.
       const railTabFocused = document.activeElement?.matches('[role="tab"][data-session-id]');
-      if (running && focusedRef.current && !railTabFocused && !popupOwnsFocus()) term.focus();
+      if (running && focusedRef.current && !railTabFocused && !popupOwnsFocus() && !keyboardMovedToField(origin)) term.focus();
     });
     return () => cancelAnimationFrame(frame);
   }, [active, keepRendererWarm, running, fontSize, lineHeight, sessionId, bridge]);
@@ -1581,9 +1593,10 @@ export function SessionTerminal({ sessionId, toolId, label, active, backgroundSc
     const gained = focused && !wasFocusedRef.current;
     wasFocusedRef.current = focused;
     if (!gained || !active || !running) return;
+    const origin = document.activeElement;
     const frame = requestAnimationFrame(() => {
       const railTabFocused = document.activeElement?.matches('[role="tab"][data-session-id]');
-      if (!railTabFocused && !popupOwnsFocus()) termRef.current?.focus();
+      if (!railTabFocused && !popupOwnsFocus() && !keyboardMovedToField(origin)) termRef.current?.focus();
     });
     return () => cancelAnimationFrame(frame);
   }, [focused, active, running]);
