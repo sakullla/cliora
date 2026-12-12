@@ -2242,7 +2242,7 @@ test('R4 chat/ACP redesign contracts: 3-layer bottomDock, AcpContextRing, inline
   // 3-layer bottomDock + single conditional statusLayer
   assert.match(convTsx, /className=\{styles\.bottomDock\}/);
   assert.match(convTsx, /className=\{styles\.statusLayer\}/);
-  assert.doesNotMatch(convTsx, /AcpDetailContext|AcpDiffCommentsContext|AcpContextNotice/);
+  assert.doesNotMatch(convTsx, /AcpDetailContext|AcpContextNotice/);
   // Inline v1 plan inside timeline viewport (never clamped by legacy pinned max-height: 25%,
   // and sits naturally below non-empty rows instead of stretched to the bottom edge)
   const acpCss = read('src/features/sessions/acp/acp.module.css');
@@ -2267,8 +2267,6 @@ test('R4 chat/ACP redesign contracts: 3-layer bottomDock, AcpContextRing, inline
     'src/features/sessions/acp/acpRate.ts',
     'src/features/sessions/acp/AcpContextNotice.tsx',
     'src/features/sessions/acp/AcpGrantBadges.tsx',
-    'src/features/sessions/acp/diffCommentsModel.ts',
-    'src/features/sessions/acp/diffKeptModel.ts',
     'src/features/sessions/acp/turnOutlineModel.ts',
   ]) {
     assert.equal(existsSync(new URL(`../../${deletedRel}`, import.meta.url)), false, `${deletedRel} should be removed`);

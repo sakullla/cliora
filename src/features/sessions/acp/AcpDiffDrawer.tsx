@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import { writeClipboard } from '../../../lib/clipboard';
@@ -8,6 +8,14 @@ import { AcpDiff, type AcpDiffHunkReview } from './AcpDiff';
 import { displayPath, fileChipParts, insideDirectory } from './acpView';
 import { diffChangeLetter, filterChangedFiles, type AcpFilesScope, type ChangedFileEntry } from './changedFilesModel';
 import type { DiffHunkRange } from './diffHunksModel';
+import { AcpSessionContext } from './acpImageCache';
+import {
+  AcpDiffCommentsContext,
+  commentsToSend,
+  formatDiffReviewComments,
+  normalizeReviewPath,
+} from './diffCommentsModel';
+import { keepDiffHunks, unkeepDiffHunk, useKeptHunkHashes } from './diffKeptModel';
 import styles from './acp.module.css';
 import inspectorStyles from './AcpInspector.module.css';
 
@@ -161,6 +169,14 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
 }: AcpDiffDrawerProps) {
   const { t, i18n } = useTranslation();
   const isZh = (i18n.resolvedLanguage ?? i18n.language ?? 'zh').toLowerCase().startsWith('zh');
+  const sessionId = useContext(AcpSessionContext);
+  const commentsCtx = useContext(AcpDiffCommentsContext);
+  const comments = commentsCtx?.comments ?? [];
+  const [commentsListOpen, setCommentsListOpen] = useState(false);
+  const [commentsNotice, setCommentsNotice] = useState<'' | 'inserted' | 'failed'>('');
+  const [copyCommentsResult, setCopyCommentsResult] = useState<'' | 'copied' | 'failed'>('');
+  const copyCommentsTimerRef = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(copyCommentsTimerRef.current), []);
 
   const drawerRef = useRef<HTMLElement | null>(null);
   const fileListRef = useRef<HTMLDivElement | null>(null);
@@ -233,6 +249,7 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
   const netRevertedAbsent = Boolean(
     net && net.fileKey === netFileKey && net.data && !net.data.available && net.data.reason === 'not_found',
   );
+  const keptHashes = useKeptHunkHashes(sessionId, netDiff?.path ?? '');
 
   useEffect(() => {
     setPendingHash(null);
@@ -266,13 +283,29 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
 
   const hunkReview = useMemo<AcpDiffHunkReview | null>(() => {
     if (!netDiff || !review) return null;
+    const keptPath = netDiff.path;
     return {
+      kept: keptHashes,
       disabledReason: review.busyReason ?? null,
       pendingHash,
       onReject: rejectHunk,
+      onKeep: (range) => { keepDiffHunks(sessionId, [{ path: keptPath, hash: range.hash }]); },
+      onUnkeep: (range) => { unkeepDiffHunk(sessionId, keptPath, range.hash); },
       onHunks: setActiveHunks,
-      fileActions: activeHunks.length > 0 && !onRevertFile && review.onRejectFile ? (
+      fileActions: activeHunks.length > 0 ? <>
         <button
+          type="button"
+          className={styles.diffHunkActionBtn}
+          data-tone="keep"
+          data-diff-file-keep=""
+          title={t('sessions.acpDiffFileKeepHint')}
+          disabled={activeHunks.every((range) => keptHashes.has(range.hash))}
+          onClick={() => keepDiffHunks(sessionId, activeHunks.map((range) => ({ path: keptPath, hash: range.hash })))}
+        >
+          <Icon name="check" size={10} />
+          <span>{t('sessions.acpDiffFileKeep')}</span>
+        </button>
+        {!onRevertFile && review.onRejectFile && <button
           type="button"
           className={styles.diffHunkActionBtn}
           data-tone="danger"
@@ -283,10 +316,20 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
         >
           <Icon name="close" size={10} />
           <span>{t('sessions.acpDiffFileReject')}</span>
-        </button>
-      ) : undefined,
+        </button>}
+      </> : undefined,
     };
-  }, [netDiff, review, pendingHash, rejectHunk, activeHunks, activeEntry, onRevertFile, t]);
+  }, [netDiff, review, keptHashes, pendingHash, rejectHunk, activeHunks, sessionId, activeEntry, onRevertFile, t]);
+
+  useEffect(() => {
+    if (!comments.length) setCommentsListOpen(false);
+  }, [comments.length]);
+
+  useEffect(() => {
+    if (!commentsNotice) return undefined;
+    const timer = window.setTimeout(() => setCommentsNotice(''), 4000);
+    return () => window.clearTimeout(timer);
+  }, [commentsNotice]);
 
   useEffect(() => {
     if (!open || !activeEntry) return;
@@ -686,6 +729,119 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
     </button>;
   }
 
+  /** "发送全部批注": one Markdown block into the composer draft; nothing is sent. */
+  function handleSendAllComments() {
+    if (!commentsCtx?.onInsertDraft) return;
+    const batch = commentsToSend(commentsCtx.comments);
+    const markdown = formatDiffReviewComments(batch, directory ?? commentsCtx.directory);
+    if (!markdown) return;
+    if (commentsCtx.onInsertDraft(markdown)) {
+      commentsCtx.markSent(batch.map((comment) => comment.id));
+      setCommentsNotice('inserted');
+    } else {
+      setCommentsNotice('failed');
+    }
+  }
+
+  function handleCopyComments() {
+    if (!commentsCtx) return;
+    const markdown = formatDiffReviewComments(commentsToSend(commentsCtx.comments), directory ?? commentsCtx.directory);
+    if (!markdown) return;
+    void writeClipboard(markdown).then((ok) => {
+      setCopyCommentsResult(ok ? 'copied' : 'failed');
+      window.clearTimeout(copyCommentsTimerRef.current);
+      copyCommentsTimerRef.current = window.setTimeout(() => setCopyCommentsResult(''), 1600);
+    });
+  }
+
+  const sentCommentCount = comments.filter((comment) => comment.sentAt).length;
+  const commentsBar = commentsCtx && comments.length > 0 ? <div className={inspectorStyles.commentsBar} data-acp-diff-comments-bar="">
+    <div className={inspectorStyles.commentsBarMain}>
+      <button
+        type="button"
+        className={inspectorStyles.commentsBarToggle}
+        data-acp-diff-comments-toggle=""
+        aria-expanded={commentsListOpen}
+        onClick={() => setCommentsListOpen((value) => !value)}
+      >
+        <Icon name="chevronRight" size={11} className={inspectorStyles.commentsBarChevron} />
+        <Icon name="chat" size={12} />
+        <span className={inspectorStyles.commentsBarCount} data-acp-diff-comments-count={comments.length}>
+          {t('sessions.acpDiffCommentsCount', { count: comments.length })}
+        </span>
+        {sentCommentCount > 0 && <span className={inspectorStyles.commentsBarSent} data-acp-diff-comments-sent={sentCommentCount}>
+          {t('sessions.acpDiffCommentsSentCount', { count: sentCommentCount })}
+        </span>}
+      </button>
+      <div className={inspectorStyles.commentsBarActions}>
+        {commentsCtx.onInsertDraft && <button
+          type="button"
+          className={inspectorStyles.commentsBarBtn}
+          data-tone="primary"
+          data-acp-diff-comments-send=""
+          title={t('sessions.acpDiffCommentsSendAllHint')}
+          onClick={handleSendAllComments}
+        >
+          <Icon name="arrowRight" size={11} />
+          <span>{t('sessions.acpDiffCommentsSendAll')}</span>
+        </button>}
+        <button
+          type="button"
+          className={inspectorStyles.commentsBarBtn}
+          data-acp-diff-comments-copy=""
+          data-copy-result={copyCommentsResult || undefined}
+          aria-label={copyCommentsResult === 'copied' ? t('sessions.acpCopied') : copyCommentsResult === 'failed' ? t('sessions.acpCopyFailed') : t('sessions.acpDiffCommentsCopy')}
+          title={t('sessions.acpDiffCommentsCopy')}
+          onClick={handleCopyComments}
+        >
+          <Icon name={copyCommentsResult === 'copied' ? 'check' : 'copy'} size={11} />
+        </button>
+        <button
+          type="button"
+          className={inspectorStyles.commentsBarBtn}
+          data-tone="danger"
+          data-acp-diff-comments-clear=""
+          aria-label={t('sessions.acpDiffCommentsClearAria')}
+          title={t('sessions.acpDiffCommentsClearAria')}
+          onClick={() => commentsCtx.clearComments()}
+        >
+          <Icon name="trash" size={11} />
+          <span>{t('sessions.acpDiffCommentsClear')}</span>
+        </button>
+      </div>
+    </div>
+    {commentsNotice && <p className={inspectorStyles.commentsBarNotice} data-acp-diff-comments-notice={commentsNotice} role="status">
+      {t(commentsNotice === 'inserted' ? 'sessions.acpDiffCommentsInserted' : 'sessions.acpDiffCommentsInsertFailed')}
+    </p>}
+    {commentsListOpen && <ul className={inspectorStyles.commentsPreviewList} data-acp-diff-comments-list="">
+      {comments.map((comment) => {
+        const relPath = normalizeReviewPath(comment.path, directory);
+        const matchingFile = files.find((entry) => entry.path === comment.path || normalizeReviewPath(entry.path, directory) === relPath);
+        return <li key={comment.id} className={inspectorStyles.commentsPreviewItem} data-comment-id={comment.id} data-sent={comment.sentAt ? '' : undefined}>
+          <div className={inspectorStyles.commentsPreviewMeta}>
+            {matchingFile
+              ? <button type="button" className={inspectorStyles.commentsPreviewPathBtn} title={`${relPath}:${comment.line}`} onClick={() => onSelectPath(matchingFile.path)}>
+                {relPath}:{comment.line}
+              </button>
+              : <span className={inspectorStyles.commentsPreviewPath} title={`${relPath}:${comment.line}`}>{relPath}:{comment.line}</span>}
+            {comment.sentAt ? <span className={inspectorStyles.commentsPreviewSent}>{t('sessions.acpDiffCommentSent')}</span> : null}
+            <button
+              type="button"
+              className={inspectorStyles.miniIconBtn}
+              data-tone="danger"
+              aria-label={t('sessions.acpDiffCommentDelete')}
+              title={t('sessions.acpDiffCommentDelete')}
+              onClick={() => commentsCtx.removeComment(comment.id)}
+            >
+              <Icon name="close" size={10} />
+            </button>
+          </div>
+          <p className={inspectorStyles.commentsPreviewBody}>{comment.body}</p>
+        </li>;
+      })}
+    </ul>}
+  </div> : null;
+
   function handleCopyErrorPath() {
     void writeClipboard(shownPath).then((ok) => {
       setErrorCopyResult(ok ? 'copied' : 'failed');
@@ -757,7 +913,7 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
         </span>
         {isWorktreeScope && worktreeBranch && <span className={`${inspectorStyles.worktreeBranchChip} ${inspectorStyles.diffToolbarBranch}`} data-acp-worktree-branch="" title={worktreeBranch}>
           <Icon name="branch" size={10} />
-          <span>{worktreeBranch}</span>
+          <span className={inspectorStyles.worktreeBranchName} data-acp-worktree-branch-name="">{worktreeBranch}</span>
         </span>}
         {(shownAdded > 0 || shownRemoved > 0) && <span className={`${styles.changedFilesStats} ${inspectorStyles.diffToolbarStats}`} data-acp-diff-drawer-stats="">
           {shownAdded > 0 && <span className={styles.changedFilesAdded}>{t('sessions.acpDiffAdded', { count: shownAdded })}</span>}
@@ -909,6 +1065,8 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
         </button>
       </div>
     </div>
+
+    {commentsBar}
 
     {openError && <div className={styles.diffDrawerError} role="alert" data-acp-diff-drawer-error="">
       <Icon name="alert" size={13} />
@@ -1095,6 +1253,7 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
               onOpenTwiglane={onOpenTwiglane ? handleOpenTwiglane : undefined}
               twiglaneBusy={openingTwiglane}
               hunkReview={hunkReview}
+              commentsEnabled
             />
           </div>
           : netRevertedAbsent
@@ -1170,6 +1329,7 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
                     onOpenPath={onOpenPath}
                     onOpenTwiglane={onOpenTwiglane ? handleOpenTwiglane : undefined}
                     twiglaneBusy={openingTwiglane}
+                    commentsEnabled
                   />}
               </div>;
             })

@@ -53,7 +53,17 @@ import { queueOf } from './acp/acpQueue.ts';
 import { AcpRunStatus } from './acp/AcpRunStatus';
 import { AcpSessionContext, AcpToolContext } from './acp/acpImageCache';
 import type { AcpMessageEdit } from './acp/AcpMessage';
-import { readAcpDraft } from './acp/acpDraftStorage';
+import { readAcpDraft, writeAcpDraft } from './acp/acpDraftStorage';
+import {
+  AcpDiffCommentsContext,
+  addDiffComment,
+  clearDiffComments,
+  markDiffCommentsSent,
+  removeDiffComment,
+  updateDiffComment,
+  useSessionDiffComments,
+  type AcpDiffCommentsContextValue,
+} from './acp/diffCommentsModel';
 import { acpCanForkAt, buildAcpConversationSummary, buildBranchDraftFromMessage, planResendAttachments, type AcpRegenerateTarget } from './acp/acpSummary';
 import { AcpTimeline, type AcpTimelineHandle } from './acp/AcpTimeline';
 import { searchAcpTimeline, type AcpFindMatch } from './acp/acpSearch';
@@ -770,6 +780,32 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     }
     return result;
   }, [bridge, sessionId, filesChanged, offerUndo]);
+
+  // ADR-5: line-level diff review comments; "send all" only fills the composer draft.
+  const diffComments = useSessionDiffComments(sessionId);
+  const insertDiffComments = useCallback((markdown: string): boolean => {
+    if (!markdown.trim()) return false;
+    const join = (existing: string) => (existing.trim() ? `${existing.replace(/\s+$/, '')}\n\n${markdown}` : markdown);
+    const composer = composerRef.current;
+    if (composer) {
+      if (!composer.fillDraft(join(composer.draftText()), { allowHidden: true })) return false;
+      composer.focus();
+      return true;
+    }
+    writeAcpDraft(sessionId, join(readAcpDraft(sessionId)));
+    return true;
+  }, [sessionId]);
+  const diffCommentsValue = useMemo<AcpDiffCommentsContextValue>(() => ({
+    sessionId,
+    comments: diffComments,
+    directory: snapshot.directory,
+    addComment: (input) => addDiffComment(sessionId, input),
+    updateComment: (commentId, body) => updateDiffComment(sessionId, commentId, body),
+    removeComment: (commentId) => removeDiffComment(sessionId, commentId),
+    clearComments: () => clearDiffComments(sessionId),
+    markSent: (commentIds) => { markDiffCommentsSent(sessionId, commentIds); },
+    onInsertDraft: insertDiffComments,
+  }), [sessionId, diffComments, snapshot.directory, insertDiffComments]);
 
   // A finished turn may have rewritten the reviewed files.
   const wasTurnBusyForReviewRef = useRef(turnBusy);
@@ -1660,7 +1696,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
           </AcpAutoApproveContext.Provider>
         </div>
       </div>
-      <AcpInspector
+      <AcpDiffCommentsContext.Provider value={diffCommentsValue}><AcpInspector
         snapshot={snapshot}
         live={live}
         open={inspectorEffectiveOpen}
@@ -1687,7 +1723,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
         onReviewFileDiff={nativeAvailable ? handleReviewFileDiff : undefined}
         onRevertHunk={nativeAvailable ? handleRevertHunk : undefined}
         reviewRevision={reviewRevision}
-      />
+      /></AcpDiffCommentsContext.Provider>
       {showDropOverlay && <div className={styles.dropOverlay} data-acp-drop-overlay="" aria-hidden="true">
         <div className={styles.dropCard}>
           <span className={styles.dropGlyph}><Icon name="upload" size={22} /></span>

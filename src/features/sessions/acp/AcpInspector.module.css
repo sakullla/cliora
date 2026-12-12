@@ -962,6 +962,7 @@
   flex: 0 1 auto;
   align-items: center;
   gap: var(--space-1);
+  min-width: 0;
   max-width: 100%;
   padding: 0 var(--space-1_5);
   border-radius: var(--radius-pill);
@@ -971,6 +972,19 @@
   font-size: var(--fs-micro);
   font-weight: var(--fw-medium);
   line-height: 1.6;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The branch name truncates inside the chip: ellipsis only works on the element holding the text (D7). */
+.worktreeBranchChip > svg {
+  flex: none;
+}
+
+.worktreeBranchName,
+.worktreeBranchChip > span:last-child {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1286,4 +1300,232 @@
   .drawerScopeBtn {
     transition: none;
   }
+}
+
+/* ---------- Diff review comments bar (ADR-5): count, "send all" into the draft, copy, clear ---------- */
+
+.commentsBar {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: var(--space-1_5);
+  padding: var(--space-1_5) var(--space-3);
+  border-bottom: 1px solid color-mix(in srgb, var(--accent) 28%, var(--line));
+  background: color-mix(in srgb, var(--accent) 7%, var(--acp-canvas));
+}
+
+.commentsBarMain {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1_5);
+  min-width: 0;
+}
+
+.commentsBarToggle {
+  appearance: none;
+  box-shadow: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  min-height: 24px;
+  padding: 0 var(--space-1);
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  font-size: var(--fs-micro);
+  font-weight: var(--fw-semibold);
+  cursor: pointer;
+}
+
+.commentsBarToggle:hover {
+  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  box-shadow: none;
+}
+
+.commentsBarToggle:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.commentsBarChevron {
+  flex: none;
+  transition: transform var(--fast) var(--ease);
+}
+
+.commentsBarToggle[aria-expanded='true'] .commentsBarChevron {
+  transform: rotate(90deg);
+}
+
+.commentsBarCount {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.commentsBarSent {
+  color: var(--text-3);
+  font-weight: var(--fw-medium);
+  white-space: nowrap;
+}
+
+.commentsBarActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.commentsBarBtn {
+  appearance: none;
+  box-shadow: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: 24px;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-xs);
+  background: var(--acp-surface);
+  color: var(--text);
+  font: inherit;
+  font-size: var(--fs-micro);
+  font-weight: var(--fw-medium);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+
+.commentsBarBtn:hover:not(:disabled) {
+  background: var(--row-hover);
+  box-shadow: none;
+}
+
+.commentsBarBtn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.commentsBarBtn[data-tone='primary'] {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.commentsBarBtn[data-tone='primary']:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 88%, var(--text));
+}
+
+.commentsBarBtn[data-tone='danger'] {
+  border-color: color-mix(in srgb, var(--danger) 40%, var(--line));
+  color: var(--danger);
+}
+
+.commentsBarBtn[data-tone='danger']:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+}
+
+.commentsBarBtn[data-copy-result='copied'] {
+  border-color: color-mix(in srgb, var(--success) 50%, var(--line));
+  color: var(--success);
+}
+
+.commentsBarBtn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.commentsBarNotice {
+  margin: 0;
+  color: var(--text-2);
+  font-size: var(--fs-micro);
+  line-height: 1.45;
+}
+
+.commentsPreviewList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  max-height: 180px;
+  overflow-y: auto;
+  margin: 0;
+  padding: var(--space-1_5) 0 0;
+  border-top: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+  list-style: none;
+  scrollbar-width: thin;
+  scrollbar-color: var(--acp-thumb) transparent;
+}
+
+.commentsPreviewItem {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0_5);
+  padding: var(--space-1) var(--space-1_5);
+  border-radius: var(--radius-xs);
+  background: var(--acp-surface);
+}
+
+.commentsPreviewMeta {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.commentsPreviewPathBtn,
+.commentsPreviewPath {
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: var(--fs-micro);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.commentsPreviewPathBtn {
+  appearance: none;
+  box-shadow: none;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font-weight: var(--fw-medium);
+  text-align: left;
+  cursor: pointer;
+}
+
+.commentsPreviewPathBtn:hover {
+  text-decoration: underline;
+  box-shadow: none;
+}
+
+.commentsPreviewPathBtn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.commentsPreviewPath {
+  color: var(--text-2);
+}
+
+.commentsPreviewSent {
+  flex: none;
+  color: var(--text-3);
+  font-size: var(--fs-micro);
+}
+
+.commentsPreviewMeta > .miniIconBtn {
+  margin-left: auto;
+}
+
+.commentsPreviewBody {
+  margin: 0;
+  color: var(--text);
+  font-size: var(--fs-micro);
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }

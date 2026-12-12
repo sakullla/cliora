@@ -22,6 +22,7 @@ import {
   type DiffPiece,
   type NumberedDiffLineRow,
   type NumberedDiffSkipRow,
+  type SplitDiffCell,
 } from '../../../lib/textDiff';
 import { AcpCopyButton } from './AcpCopyButton';
 import type { HighlightRun } from './acpHighlight';
@@ -42,6 +43,15 @@ import {
   type AcpDiffViewMode,
   type DiffHunkRange,
 } from './diffHunksModel';
+import {
+  ACP_DIFF_COMMENT_BODY_MAX,
+  ACP_DIFF_COMMENTS_MAX,
+  AcpDiffCommentsContext,
+  commentsForPath,
+  type AcpDiffComment,
+  type AcpDiffCommentLineKind,
+  type AcpDiffCommentSide,
+} from './diffCommentsModel';
 import styles from './acp.module.css';
 import inspectorStyles from './AcpInspector.module.css';
 
@@ -60,15 +70,52 @@ const DIFF_HIGHLIGHT_MAX_SIDE_CHARS = 24_000;
 type DisplaySkipRow = NumberedDiffSkipRow & { skipKey: string };
 type DisplayRow = DisplaySkipRow | NumberedDiffLineRow;
 
+type CommentDraftTarget = {
+  side: AcpDiffCommentSide;
+  line: number;
+  lineKind: AcpDiffCommentLineKind;
+  codeExcerpt: string;
+};
+
+function commentKey(side: AcpDiffCommentSide, line: number): string {
+  return `${side}:${line}`;
+}
+
+function commentTargetForUnifiedRow(row: NumberedDiffLineRow): CommentDraftTarget | null {
+  if (row.kind === 'delete' && row.oldLine != null) {
+    return { side: 'old', line: row.oldLine, lineKind: 'delete', codeExcerpt: row.text };
+  }
+  if (row.kind === 'insert' && row.newLine != null) {
+    return { side: 'new', line: row.newLine, lineKind: 'add', codeExcerpt: row.text };
+  }
+  const line = row.newLine ?? row.oldLine;
+  if (line == null) return null;
+  return { side: row.newLine != null ? 'new' : 'old', line, lineKind: 'context', codeExcerpt: row.text };
+}
+
+function commentTargetForSplitCell(cell: SplitDiffCell | null, side: AcpDiffCommentSide): CommentDraftTarget | null {
+  if (!cell) return null;
+  const line = side === 'old' ? cell.oldLine : cell.newLine;
+  if (line == null) return null;
+  const lineKind: AcpDiffCommentLineKind = cell.kind === 'insert' ? 'add' : cell.kind === 'delete' ? 'delete' : 'context';
+  return { side, line, lineKind, codeExcerpt: cell.text };
+}
+
 /**
- * Hunk-level revert action on a checkpoint-net diff.
+ * Hunk-level review on a checkpoint-net diff (ADR-5): reject (revert on disk)
+ * and keep (a pure review mark). Each hunk has a header row holding its
+ * actions, so they never sit on top of the code; a kept hunk folds to that row.
  */
 export type AcpDiffHunkReview = {
+  /** Content hashes of the hunks marked kept. */
+  kept: ReadonlySet<string>;
   /** Why the reject action cannot run now (a turn is running); read on hover. */
   disabledReason?: string | null;
   /** Hash of the hunk being reverted right now. */
   pendingHash?: string | null;
   onReject: (hunk: DiffHunkRange) => void;
+  onKeep: (hunk: DiffHunkRange) => void;
+  onUnkeep: (hunk: DiffHunkRange) => void;
   /** File-level review actions shown in the diff header. */
   fileActions?: ReactNode;
   /** Reports the file's hunks so file actions can address them. */
@@ -236,6 +283,7 @@ export function AcpDiff({
   searchCase = false,
   defaultViewMode,
   hunkReview,
+  commentsEnabled = false,
 }: {
   path: string;
   oldText: string | null;
@@ -271,11 +319,18 @@ export function AcpDiff({
   searchCase?: boolean;
   /** Optional initial view mode override when no persisted preference exists. */
   defaultViewMode?: AcpDiffViewMode;
-  /** Hunk revert action for a checkpoint-net diff; absent everywhere else. */
+  /** Hunk reject/keep actions for a checkpoint-net diff; absent everywhere else. */
   hunkReview?: AcpDiffHunkReview | null;
+  /** Offers line-level review comments when an `AcpDiffCommentsContext` is provided. */
+  commentsEnabled?: boolean;
 }) {
   const { t, i18n } = useTranslation();
   const isZh = (i18n.resolvedLanguage ?? i18n.language ?? 'zh').toLowerCase().startsWith('zh');
+  const commentsCtx = useContext(AcpDiffCommentsContext);
+  const canComment = Boolean(commentsEnabled && commentsCtx);
+  const allComments = commentsCtx?.comments;
+  const commentDirectory = directory ?? commentsCtx?.directory;
+  const atCommentLimit = (allComments?.length ?? 0) >= ACP_DIFF_COMMENTS_MAX;
 
   const rootRef = useRef<HTMLDivElement | null>(null);
   const bodyId = useId();
@@ -292,6 +347,11 @@ export function AcpDiff({
   const [pendingScrollHunk, setPendingScrollHunk] = useState<{ index: number; nonce: number } | null>(null);
   const lastScrolledNonceRef = useRef(-1);
   const [wrap, setWrap] = useState(true);
+  const [revealedKept, setRevealedKept] = useState<ReadonlySet<string>>(() => new Set());
+  const [draftTarget, setDraftTarget] = useState<CommentDraftTarget | null>(null);
+  const [draftBody, setDraftBody] = useState('');
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingBody, setEditingBody] = useState('');
   const [openError, setOpenError] = useState('');
   const [patchResult, setPatchResult] = useState<'' | 'copied' | 'failed'>('');
   const patchTimerRef = useRef<number | undefined>(undefined);
@@ -347,6 +407,70 @@ export function AcpDiff({
     setPendingScrollHunk(null);
     lastScrolledNonceRef.current = -1;
   }, [path, oldText, newText]);
+
+  useEffect(() => {
+    setRevealedKept(new Set());
+    setDraftTarget(null);
+    setDraftBody('');
+    setEditingId(null);
+    setEditingBody('');
+  }, [path]);
+
+  const fileComments = useMemo(
+    () => (canComment && allComments ? commentsForPath(allComments, path, commentDirectory) : []),
+    [canComment, allComments, path, commentDirectory],
+  );
+  const commentsByRowKey = useMemo(() => {
+    const map = new Map<string, AcpDiffComment[]>();
+    for (const comment of fileComments) {
+      const key = commentKey(comment.side, comment.line);
+      const list = map.get(key);
+      if (list) list.push(comment);
+      else map.set(key, [comment]);
+    }
+    return map;
+  }, [fileComments]);
+
+  function openDraftComposer(target: CommentDraftTarget) {
+    setEditingId(null);
+    setEditingBody('');
+    setDraftTarget(target);
+    setDraftBody('');
+  }
+
+  function closeDraftComposer() {
+    setDraftTarget(null);
+    setDraftBody('');
+  }
+
+  function saveDraftComment() {
+    if (!commentsCtx || !draftTarget || !draftBody.trim() || atCommentLimit) return;
+    const created = commentsCtx.addComment({
+      path,
+      side: draftTarget.side,
+      line: draftTarget.line,
+      lineKind: draftTarget.lineKind,
+      codeExcerpt: draftTarget.codeExcerpt,
+      body: draftBody,
+    });
+    if (created) closeDraftComposer();
+  }
+
+  function saveEditedComment(commentId: string) {
+    if (!commentsCtx || !editingBody.trim()) return;
+    if (commentsCtx.updateComment(commentId, editingBody)) {
+      setEditingId(null);
+      setEditingBody('');
+    }
+  }
+
+  function deleteComment(commentId: string) {
+    commentsCtx?.removeComment(commentId);
+    if (editingId === commentId) {
+      setEditingId(null);
+      setEditingBody('');
+    }
+  }
 
   const canExpandSkip = oldText != null && !partial && !previousOmitted;
 
@@ -702,12 +826,195 @@ export function AcpDiff({
     </div>;
   }
 
+  function commentLineLabel(side: AcpDiffCommentSide, line: number): string {
+    return t(side === 'old' ? 'sessions.acpDiffCommentOldLine' : 'sessions.acpDiffCommentLine', { line });
+  }
+
+  function renderCommentTrigger(target: CommentDraftTarget): ReactNode {
+    const label = t(target.side === 'old' ? 'sessions.acpDiffCommentAddOldAria' : 'sessions.acpDiffCommentAddAria', { line: target.line });
+    return <button
+      type="button"
+      className={styles.diffCommentTrigger}
+      data-diff-comment-add=""
+      data-side={target.side}
+      data-line={target.line}
+      aria-label={label}
+      title={label}
+      onClick={() => openDraftComposer(target)}
+    >
+      <Icon name="plus" size={9} />
+      <span>{t('sessions.acpDiffCommentAdd')}</span>
+    </button>;
+  }
+
+  /** A line-number cell; with comments on, it also holds the "+ 批注" trigger shown on hover or focus. */
+  function renderLineNo(
+    value: number | null,
+    labelKey: string,
+    className: string,
+    target: CommentDraftTarget | null,
+    asCell: boolean,
+  ): ReactNode {
+    return <span
+      className={`${className}${target ? ` ${styles.diffLineNoCommentable}` : ''}`}
+      role={asCell ? 'cell' : undefined}
+      aria-label={t(labelKey)}
+    >
+      {value ?? ''}
+      {target && renderCommentTrigger(target)}
+    </span>;
+  }
+
+  function renderCommentCards(rowComments: readonly AcpDiffComment[], key: string): ReactNode {
+    if (!rowComments.length) return null;
+    return <div key={key} className={styles.diffCommentThread} data-diff-comment-thread="" role="row">
+      <div role="cell" className={styles.diffCommentThreadCell}>
+        {rowComments.map((comment) => {
+          const isEditing = editingId === comment.id;
+          return <div key={comment.id} className={styles.diffCommentCard} data-diff-comment-card={comment.id} data-sent={comment.sentAt ? '' : undefined}>
+            <div className={styles.diffCommentCardHead}>
+              <span className={styles.diffCommentLineTag} data-kind={comment.lineKind}>{commentLineLabel(comment.side, comment.line)}</span>
+              {comment.sentAt ? <span className={styles.diffCommentSentTag} data-diff-comment-sent="">{t('sessions.acpDiffCommentSent')}</span> : null}
+              <span className={styles.diffCommentCardActions}>
+                {!isEditing && <button
+                  type="button"
+                  className={styles.diffCommentActionBtn}
+                  data-diff-comment-edit={comment.id}
+                  aria-label={t('sessions.acpDiffCommentEdit')}
+                  title={t('sessions.acpDiffCommentEdit')}
+                  onClick={() => {
+                    closeDraftComposer();
+                    setEditingId(comment.id);
+                    setEditingBody(comment.body);
+                  }}
+                >
+                  <Icon name="pencil" size={11} />
+                </button>}
+                <button
+                  type="button"
+                  className={styles.diffCommentActionBtn}
+                  data-tone="danger"
+                  data-diff-comment-delete={comment.id}
+                  aria-label={t('sessions.acpDiffCommentDelete')}
+                  title={t('sessions.acpDiffCommentDelete')}
+                  onClick={() => deleteComment(comment.id)}
+                >
+                  <Icon name="trash" size={11} />
+                </button>
+              </span>
+            </div>
+            {isEditing
+              ? <div className={styles.diffCommentEditor}>
+                <textarea
+                  className={styles.diffCommentTextarea}
+                  data-diff-comment-edit-input={comment.id}
+                  value={editingBody}
+                  maxLength={ACP_DIFF_COMMENT_BODY_MAX}
+                  rows={2}
+                  autoFocus
+                  aria-label={t('sessions.acpDiffCommentEdit')}
+                  onChange={(event) => setEditingBody(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.nativeEvent.isComposing) return;
+                    if (event.key === 'Escape') {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      setEditingId(null);
+                      setEditingBody('');
+                    } else if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
+                      event.preventDefault();
+                      event.stopPropagation();
+                      saveEditedComment(comment.id);
+                    }
+                  }}
+                />
+                <div className={styles.diffCommentEditorActions}>
+                  <button type="button" className={styles.diffCommentCancelBtn} onClick={() => { setEditingId(null); setEditingBody(''); }}>
+                    {t('sessions.acpDiffCommentCancel')}
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.diffCommentSaveBtn}
+                    data-diff-comment-edit-save={comment.id}
+                    disabled={!editingBody.trim()}
+                    onClick={() => saveEditedComment(comment.id)}
+                  >
+                    {t('sessions.acpDiffCommentUpdate')}
+                  </button>
+                </div>
+              </div>
+              : <p className={styles.diffCommentBody} data-diff-comment-body="">{comment.body}</p>}
+          </div>;
+        })}
+      </div>
+    </div>;
+  }
+
+  function renderDraftComposer(target: CommentDraftTarget, key: string): ReactNode {
+    const lineTag = commentLineLabel(target.side, target.line);
+    return <div key={key} className={styles.diffCommentComposer} data-diff-comment-composer="" data-side={target.side} data-line={target.line} role="row">
+      <div role="cell" className={styles.diffCommentThreadCell}>
+        <div className={styles.diffCommentComposerHead}>
+          <span className={styles.diffCommentLineTag} data-kind={target.lineKind}>{lineTag}</span>
+          {atCommentLimit && <span className={styles.diffCommentLimitNote} role="status">
+            {t('sessions.acpDiffCommentLimit', { count: ACP_DIFF_COMMENTS_MAX })}
+          </span>}
+        </div>
+        <textarea
+          className={styles.diffCommentTextarea}
+          data-diff-comment-input=""
+          value={draftBody}
+          maxLength={ACP_DIFF_COMMENT_BODY_MAX}
+          rows={2}
+          autoFocus
+          disabled={atCommentLimit}
+          aria-label={t('sessions.acpDiffCommentPlaceholder', { target: lineTag })}
+          placeholder={t('sessions.acpDiffCommentPlaceholder', { target: lineTag })}
+          onChange={(event) => setDraftBody(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.nativeEvent.isComposing) return;
+            if (event.key === 'Escape') {
+              event.preventDefault();
+              event.stopPropagation();
+              closeDraftComposer();
+            } else if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') {
+              event.preventDefault();
+              event.stopPropagation();
+              saveDraftComment();
+            }
+          }}
+        />
+        <div className={styles.diffCommentEditorActions}>
+          <button type="button" className={styles.diffCommentCancelBtn} data-diff-comment-cancel="" onClick={closeDraftComposer}>
+            {t('sessions.acpDiffCommentCancel')}
+          </button>
+          <button
+            type="button"
+            className={styles.diffCommentSaveBtn}
+            data-diff-comment-save=""
+            disabled={atCommentLimit || !draftBody.trim()}
+            onClick={saveDraftComment}
+          >
+            {t('sessions.acpDiffCommentSave')}
+          </button>
+        </div>
+      </div>
+    </div>;
+  }
+
   function renderSplitRow(row: (typeof splitRows)[number], index: number): ReactNode {
     if (row.kind === 'skip') {
       return renderSkipRow(row.skip, true);
     }
+    const leftTarget = canComment ? commentTargetForSplitCell(row.left, 'old') : null;
+    const rightTarget = canComment ? commentTargetForSplitCell(row.right, 'new') : null;
     const leftSyntax = row.left?.oldLine != null ? syntaxLines.oldLines?.[row.left.oldLine - 1] : undefined;
     const rightSyntax = row.right?.newLine != null ? syntaxLines.newLines?.[row.right.newLine - 1] : undefined;
+    const leftComments = leftTarget ? (commentsByRowKey.get(commentKey('old', leftTarget.line)) ?? []) : [];
+    const rightComments = rightTarget ? (commentsByRowKey.get(commentKey('new', rightTarget.line)) ?? []) : [];
+    const rowComments = leftComments.length && rightComments.length ? [...leftComments, ...rightComments] : leftComments.length ? leftComments : rightComments;
+    const draftOnLeft = Boolean(draftTarget && leftTarget && draftTarget.side === 'old' && draftTarget.line === leftTarget.line);
+    const draftOnRight = Boolean(draftTarget && rightTarget && draftTarget.side === 'new' && draftTarget.line === rightTarget.line);
     const splitHunkStart = splitHunkLookup?.startByRow.get(index);
     const splitRowHunk = splitHunkLookup?.hunkByRow.get(index);
     const splitHunkEnd = splitHunkLookup?.endByRow.get(index) !== undefined;
@@ -725,9 +1032,7 @@ export function AcpDiff({
       >
         {row.left
           ? <div className={`${styles.diffSplitCell} ${inspectorStyles.diffRowRefined}`} data-side="old" data-op={row.left.kind} role="cell">
-            <span className={`${styles.diffLineNo} ${styles.diffSplitLineNo} ${inspectorStyles.diffLineNoRefined}`} aria-label={t('sessions.acpDiffOldLine')}>
-              {row.left.oldLine ?? ''}
-            </span>
+            {renderLineNo(row.left.oldLine, 'sessions.acpDiffOldLine', `${styles.diffLineNo} ${styles.diffSplitLineNo} ${inspectorStyles.diffLineNoRefined}`, leftTarget, false)}
             <span className={styles.diffSign} aria-hidden="true">
               {row.left.kind === 'delete' ? '−' : ' '}
             </span>
@@ -737,9 +1042,7 @@ export function AcpDiff({
 
         {row.right
           ? <div className={`${styles.diffSplitCell} ${inspectorStyles.diffRowRefined}`} data-side="new" data-op={row.right.kind} role="cell">
-            <span className={`${styles.diffLineNo} ${styles.diffSplitLineNo} ${inspectorStyles.diffLineNoRefined}`} aria-label={t('sessions.acpDiffNewLine')}>
-              {row.right.newLine ?? ''}
-            </span>
+            {renderLineNo(row.right.newLine, 'sessions.acpDiffNewLine', `${styles.diffLineNo} ${styles.diffSplitLineNo} ${inspectorStyles.diffLineNoRefined}`, rightTarget, false)}
             <span className={styles.diffSign} aria-hidden="true">
               {row.right.kind === 'insert' ? '+' : ' '}
             </span>
@@ -747,6 +1050,8 @@ export function AcpDiff({
           </div>
           : <div className={styles.diffSplitEmpty} data-side="new" data-empty="true" role="cell" aria-hidden="true" />}
       </div>
+      {renderCommentCards(rowComments, `split-comments:${index}`)}
+      {(draftOnLeft || draftOnRight) && draftTarget && renderDraftComposer(draftTarget, `split-draft:${index}`)}
     </Fragment>;
   }
 
@@ -757,10 +1062,19 @@ export function AcpDiff({
     const rowSyntax = row.kind === 'delete'
       ? (row.oldLine != null ? syntaxLines.oldLines?.[row.oldLine - 1] : undefined)
       : (row.newLine != null ? syntaxLines.newLines?.[row.newLine - 1] : undefined);
+    const target = canComment ? commentTargetForUnifiedRow(row) : null;
+    const rowComments = target ? (commentsByRowKey.get(commentKey(target.side, target.line)) ?? []) : [];
+    // Old-side comments on an unchanged line (added in Split view) show here too.
+    const extraOldComments = row.kind === 'equal' && row.oldLine != null && target?.side === 'new'
+      ? (commentsByRowKey.get(commentKey('old', row.oldLine)) ?? [])
+      : [];
+    const allRowComments = extraOldComments.length ? [...extraOldComments, ...rowComments] : rowComments;
+    const showDraft = Boolean(draftTarget && target && draftTarget.side === target.side && draftTarget.line === target.line);
     const unifiedHunkStart = unifiedHunkLookup.startByRow.get(index);
     const unifiedRowHunk = unifiedHunkLookup.hunkByRow.get(index);
     const unifiedHunkEnd = unifiedHunkLookup.endByRow.get(index) !== undefined;
     const isUnifiedHunkActive = unifiedRowHunk !== undefined && highlightedHunkIndex === unifiedRowHunk;
+    const lineNoClass = `${styles.diffLineNo} ${inspectorStyles.diffLineNoRefined}`;
     return <Fragment key={index}>
       <div
         className={`${styles.diffRow} ${inspectorStyles.diffRowRefined}`}
@@ -772,19 +1086,39 @@ export function AcpDiff({
         data-diff-hunk-end={isUnifiedHunkActive && unifiedHunkEnd ? 'true' : undefined}
         role="row"
       >
-        <span className={`${styles.diffLineNo} ${inspectorStyles.diffLineNoRefined}`} role="cell" aria-label={t('sessions.acpDiffOldLine')}>{row.oldLine ?? ''}</span>
-        <span className={`${styles.diffLineNo} ${inspectorStyles.diffLineNoRefined}`} role="cell" aria-label={t('sessions.acpDiffNewLine')}>{row.newLine ?? ''}</span>
+        {renderLineNo(row.oldLine, 'sessions.acpDiffOldLine', lineNoClass, target?.side === 'old' ? target : null, true)}
+        {renderLineNo(row.newLine, 'sessions.acpDiffNewLine', lineNoClass, target?.side === 'new' ? target : null, true)}
         <span className={styles.diffSign} role="cell" aria-label={t(row.kind === 'insert' ? 'sessions.acpDiffInsertLine' : row.kind === 'delete' ? 'sessions.acpDiffDeleteLine' : 'sessions.acpDiffSameLine')}>
           {row.kind === 'insert' ? '+' : row.kind === 'delete' ? '−' : ' '}
         </span>
         <span className={styles.diffText} role="cell">{renderRowContent(row, searchQuery, searchCase, rowSyntax)}</span>
       </div>
+      {renderCommentCards(allRowComments, `comments:${index}`)}
+      {showDraft && draftTarget && renderDraftComposer(draftTarget, `draft:${index}`)}
     </Fragment>;
   }
 
-  /** One hunk wrapped with its hover/focus revert action. */
+  function toggleKeptReveal(hash: string) {
+    setRevealedKept((current) => {
+      const next = new Set(current);
+      if (next.has(hash)) next.delete(hash);
+      else next.add(hash);
+      return next;
+    });
+  }
+
+  /**
+   * One hunk under its own header row: the label, its +N -N and the review
+   * actions sit in that row, never on top of the code. A kept hunk folds to
+   * the header row until it is shown again.
+   */
   function renderHunkGroup(range: DiffHunkRange, rows: ReactNode[]): ReactNode {
     if (!hunkReview) return rows;
+    const hunk = hunks[range.index];
+    const added = hunk?.added ?? range.newCount;
+    const removed = hunk?.removed ?? range.oldCount;
+    const kept = hunkReview.kept.has(range.hash);
+    const folded = kept && !revealedKept.has(range.hash);
     const pending = hunkReview.pendingHash === range.hash;
     const blocked = Boolean(hunkReview.disabledReason) || Boolean(hunkReview.pendingHash);
     const label = t('sessions.acpDiffHunkLabel', { index: range.index + 1, total: hunks.length });
@@ -792,29 +1126,75 @@ export function AcpDiff({
       key={`hunk:${range.index}`}
       className={styles.diffHunkGroup}
       data-diff-hunk-group={range.index}
+      data-kept={kept || undefined}
+      data-folded={folded || undefined}
       role="rowgroup"
       aria-label={label}
-      tabIndex={0}
     >
-      <div className={styles.diffHunkActions} data-diff-hunk-actions="" role="row">
-        <span role="cell" className={styles.diffHunkActionsCell}>
-          <button
-            type="button"
-            className={styles.diffHunkActionBtn}
-            data-tone="danger"
-            data-diff-hunk-reject=""
-            aria-disabled={blocked || undefined}
-            aria-busy={pending || undefined}
-            aria-label={`${t('sessions.acpDiffHunkReject')} · ${label}`}
-            title={hunkReview.disabledReason || t('sessions.acpDiffHunkRejectHint')}
-            onClick={() => { if (!blocked) hunkReview.onReject(range); }}
-          >
-            <Icon name="close" size={10} />
-            <span>{pending ? t('sessions.acpDiffHunkRejecting') : t('sessions.acpDiffHunkReject')}</span>
-          </button>
+      <div className={styles.diffHunkHead} data-diff-hunk-head="" data-diff-hunk-kept={folded ? range.index : undefined} role="row">
+        <span role="cell" className={styles.diffHunkHeadCell}>
+          {kept
+            ? <button
+              type="button"
+              className={styles.diffHunkHeadToggle}
+              data-diff-hunk-fold=""
+              aria-expanded={!folded}
+              title={folded ? t('sessions.acpDiffHunkKeptShow') : t('sessions.acpDiffHunkKeptHide')}
+              onClick={() => toggleKeptReveal(range.hash)}
+            >
+              <Icon name={folded ? 'chevronRight' : 'chevronDown'} size={11} />
+              <Icon name="check" size={11} className={styles.diffHunkKeptGlyph} />
+              <span>{t('sessions.acpDiffHunkKept')}</span>
+              <span className={styles.diffHunkHeadLabel}>{label}</span>
+            </button>
+            : <span className={styles.diffHunkHeadLabel}>{label}</span>}
+          <span className={styles.diffHunkHeadStats}>
+            {added > 0 && <span className={styles.diffAdded}>{t('sessions.acpDiffAdded', { count: added })}</span>}
+            {removed > 0 && <span className={styles.diffRemoved}>{t('sessions.acpDiffRemoved', { count: removed })}</span>}
+          </span>
+          <span className={styles.diffHunkActionsCell} data-diff-hunk-actions="">
+            {kept
+              ? <button
+                type="button"
+                className={styles.diffHunkActionBtn}
+                data-diff-hunk-unkeep=""
+                aria-label={`${t('sessions.acpDiffHunkUnkeep')} · ${label}`}
+                onClick={() => hunkReview.onUnkeep(range)}
+              >
+                {t('sessions.acpDiffHunkUnkeep')}
+              </button>
+              : <>
+                <button
+                  type="button"
+                  className={styles.diffHunkActionBtn}
+                  data-tone="danger"
+                  data-diff-hunk-reject=""
+                  aria-disabled={blocked || undefined}
+                  aria-busy={pending || undefined}
+                  aria-label={`${t('sessions.acpDiffHunkReject')} · ${label}`}
+                  title={hunkReview.disabledReason || t('sessions.acpDiffHunkRejectHint')}
+                  onClick={() => { if (!blocked) hunkReview.onReject(range); }}
+                >
+                  <Icon name="close" size={10} />
+                  <span>{pending ? t('sessions.acpDiffHunkRejecting') : t('sessions.acpDiffHunkReject')}</span>
+                </button>
+                <button
+                  type="button"
+                  className={styles.diffHunkActionBtn}
+                  data-tone="keep"
+                  data-diff-hunk-keep=""
+                  aria-label={`${t('sessions.acpDiffHunkKeep')} · ${label}`}
+                  title={t('sessions.acpDiffHunkKeepHint')}
+                  onClick={() => hunkReview.onKeep(range)}
+                >
+                  <Icon name="check" size={10} />
+                  <span>{t('sessions.acpDiffHunkKeep')}</span>
+                </button>
+              </>}
+          </span>
         </span>
       </div>
-      {rows}
+      {!folded && rows}
     </div>;
   }
 
@@ -842,6 +1222,26 @@ export function AcpDiff({
     }
     return out;
   }
+
+  const keptCount = hunkReview ? hunkRanges.filter((range) => hunkReview.kept.has(range.hash)).length : 0;
+  const reviewedChip = hunkReview && expanded && hunkRanges.length > 0 ? <span
+    className={styles.diffReviewedChip}
+    data-diff-reviewed={`${keptCount}/${hunkRanges.length}`}
+    data-complete={keptCount === hunkRanges.length || undefined}
+    title={t('sessions.acpDiffReviewedHint', { kept: keptCount, total: hunkRanges.length })}
+  >
+    <Icon name="check" size={10} />
+    <span>{t('sessions.acpDiffReviewedCount', { kept: keptCount, total: hunkRanges.length })}</span>
+  </span> : null;
+  const fileCommentChip = canComment && fileComments.length > 0 ? <span
+    className={styles.diffCommentBadge}
+    data-diff-file-comment-count={fileComments.length}
+    title={t('sessions.acpDiffFileCommentCount', { count: fileComments.length })}
+    aria-label={t('sessions.acpDiffFileCommentCount', { count: fileComments.length })}
+  >
+    <Icon name="chat" size={10} />
+    <span aria-hidden="true">{fileComments.length}</span>
+  </span> : null;
 
   function renderUnifiedBody(): ReactNode[] {
     return renderGroupedRows(shown, unifiedHunkLookup, renderUnifiedRow);
@@ -874,6 +1274,8 @@ export function AcpDiff({
             {diff.added > 0 && <span className={styles.diffAdded}>{t('sessions.acpDiffAdded', { count: diff.added })}</span>}
             {diff.removed > 0 && <span className={styles.diffRemoved}>{t('sessions.acpDiffRemoved', { count: diff.removed })}</span>}
           </span>}
+          {reviewedChip}
+          {fileCommentChip}
           {hunkNav}
           {viewModeToggle}
           {wrapButton}
