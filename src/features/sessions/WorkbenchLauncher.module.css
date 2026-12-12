@@ -50,6 +50,11 @@
     padding-right: calc(var(--caption-w) + var(--space-2));
   }
 
+  .chromeBar[data-window-titlebar='macos'] {
+    background: var(--sidebar);
+    border-bottom: 1px solid var(--sidebar-edge);
+  }
+
   :global(.shell[data-sidebar-collapsed='true']) .chromeBar[data-window-titlebar='macos'] {
     padding-left: calc(var(--mac-lights-w) - var(--rail-folded-w) + var(--space-2_5));
   }

@@ -281,6 +281,17 @@ main.content:focus, main.content:focus-visible { outline: none; }
   html:not([data-native]) .shell[data-sidebar-collapsed="true"]:not([data-context="workbench"]) .content {
     margin-left: var(--canvas-gap);
   }
+  html[data-native="macos"] .shell[data-sidebar-collapsed="true"] .content {
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+  }
+  html[data-native="macos"] .shell[data-sidebar-collapsed="true"] .window-bar {
+    height: var(--chrome-h);
+    background: var(--sidebar);
+    border-bottom: 1px solid var(--sidebar-edge);
+  }
   .shell[data-focus="true"] .content {
     margin: 0;
     border: 0;
@@ -331,7 +342,7 @@ html[data-native="macos"] .content-workbench > .content-inner { padding-top: 0; 
   .shell[data-sidebar-collapsed="true"] { grid-template-columns: var(--rail-folded-w) minmax(0, 1fr); }
   .shell[data-sidebar-collapsed="true"] .sidebar { align-items: center; padding-inline: var(--space-1_5); border-right-color: var(--sidebar-edge); }
   html[data-native="macos"] .shell[data-sidebar-collapsed="true"] .sidebar { border-right-color: transparent; }
-  html[data-native="macos"] .shell[data-sidebar-collapsed="true"][data-context="workbench"] .sidebar::after { content: ''; position: absolute; z-index: 1; top: var(--chrome-h); right: 0; bottom: 0; width: 1px; background: var(--sidebar-edge); pointer-events: none; }
+  html[data-native="macos"] .shell[data-sidebar-collapsed="true"] .sidebar::after { content: ''; position: absolute; z-index: 1; top: var(--chrome-h); right: 0; bottom: 0; width: 1px; background: var(--sidebar-edge); pointer-events: none; }
   .shell[data-sidebar-collapsed="true"] .brand { justify-content: center; width: 100%; padding: 0; }
   .shell[data-sidebar-collapsed="true"] .brandmark { display: none; }
   .shell[data-sidebar-collapsed="true"] .sidebar-toggle { width: 32px; height: 32px; min-height: 32px; margin: 0; }
