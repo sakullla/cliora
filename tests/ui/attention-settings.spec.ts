@@ -77,7 +77,6 @@ test('notification switches persist through the shared preferences command and s
   await expect(section.getByText('系统通知：系统允许发送通知。')).toBeVisible();
   await expect(section.getByText('角标：托盘/Dock 显示数字角标。')).toBeVisible();
   await section.scrollIntoViewIfNeeded();
-  await page.screenshot({ path: testInfo.outputPath('settings-notifications-light.png') });
 
   await section.getByRole('switch', { name: '开启系统通知' }).click();
   await expect.poll(async () => (await lastSettings(page))?.enabled).toBe(false);

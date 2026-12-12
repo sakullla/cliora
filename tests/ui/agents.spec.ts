@@ -136,7 +136,6 @@ test('definition edit import lifecycle keeps context and package ownership', asy
   const editor = page.getByRole('textbox', { name: '原生 Agent 定义', exact: true });
   await expect(editor).toContainText('custom: preserved');
   await editor.fill('---\nname: reviewer\ndescription: Updated\ncustom: preserved\n---\nReview carefully.');
-  await page.screenshot({ path: 'test-results/native-agents-editor.png', fullPage: true });
   await page.getByRole('button', { name: '保存定义' }).click();
   await expect(page.getByRole('list', { name: 'Agent 定义' })).toBeVisible();
   await card.getByRole('switch', { name: '启用', exact: true }).click(); await expect(card.getByRole('switch', { name: '启用', exact: true })).toHaveAttribute('aria-checked', 'false');
@@ -145,7 +144,6 @@ test('definition edit import lifecycle keeps context and package ownership', asy
   await expect(page.getByLabel('Agent 文件名')).toHaveValue('imported'); await page.getByRole('button', { name: '保存定义' }).click();
   await expect(row(page, 'imported')).toBeVisible();
   await expect(page.getByRole('heading', { name: 'imported', exact: true })).toBeVisible();
-  await page.screenshot({ path: 'test-results/native-agents.png', fullPage: true });
   await row(page, 'reviewer').getByRole('button').click();
   await page.getByRole('article', { name: 'reviewer' }).getByRole('button', { name: '删除', exact: true }).click();
   await page.getByRole('dialog').getByRole('button', { name: '删除', exact: true }).click();

@@ -54,25 +54,26 @@ test('a global-only plugin capability disappears in project scope and returns in
 
 test('a scope switch replaces the context, the list and the read target without leftovers', async ({ page }) => {
   await setup(page);
-  const context = page.locator('[data-tools-context]');
+  const scopeButton = page.getByRole('button', { name: '配置范围' });
   const items = page.getByRole('list', { name: '配置项' });
-  await expect(context).toContainText('本机');
-  await expect(context).toContainText('配置 · 全局配置');
+  await expect(page.locator('[data-tools-page]')).toHaveAttribute('data-host-target', 'local');
+  await expect(page.getByRole('tab', { name: '配置', exact: true })).toHaveAttribute('aria-selected', 'true');
+  await expect(scopeButton).toContainText('全局配置');
   await expect(items.getByRole('listitem')).toHaveCount(1);
   await expect(items).toContainText('全局配置项');
 
-  await page.getByRole('button', { name: '配置范围' }).click();
+  await scopeButton.click();
   await page.getByRole('option', { name: '测试项目' }).click();
-  await expect(context).toContainText('配置 · 测试项目');
+  await expect(scopeButton).toContainText('测试项目');
   await expect(items).toContainText('项目配置项');
   await expect(items).not.toContainText('全局配置项');
   const scoped = await page.evaluate(() => (window as any).capabilitiesHarness.calls.filter((call: any) => call.command === 'get_registered_tool_workspace' && call.args?.scope === 'project'));
   expect(scoped.length).toBeGreaterThan(0);
   expect(scoped.every((call: any) => call.args.projectPath === '/fixture/project')).toBe(true);
 
-  await page.getByRole('button', { name: '配置范围' }).click();
+  await scopeButton.click();
   await page.getByRole('option', { name: '全局配置' }).click();
-  await expect(context).toContainText('配置 · 全局配置');
+  await expect(scopeButton).toContainText('全局配置');
   await expect(items).toContainText('全局配置项');
   await expect(items).not.toContainText('项目配置项');
 });

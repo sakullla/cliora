@@ -10,10 +10,8 @@ test('legacy model combobox fetches catalog inside the dropdown', async ({ page 
   await expect(model).toHaveAttribute('role', 'combobox');
   await model.click();
   await expect(dialog.getByRole('button', { name: '获取模型目录' })).toBeVisible();
-  await page.screenshot({ path: 'test-results/legacy-model-closed.png' });
   await dialog.getByRole('button', { name: '获取模型目录' }).click();
   await expect(dialog.getByRole('option', { name: 'new-1' })).toBeVisible();
-  await page.screenshot({ path: 'test-results/legacy-model-open.png' });
   await dialog.getByRole('option', { name: 'new-1' }).click();
   await expect(model).toHaveValue('new-1');
   await model.click();

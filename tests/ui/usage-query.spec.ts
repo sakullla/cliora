@@ -131,7 +131,6 @@ test('profile quota preserves overage, missing values, expiry and last success a
   await expect(page.getByText('数据已过期', { exact: true })).toBeVisible();
   await expect(page.getByText(/最近成功：/)).toBeVisible();
   await expect(page.getByRole('button', { name: /秒后可刷新/ })).toBeDisabled();
-  await page.screenshot({ path: 'test-results/quota-card.png', fullPage: true });
 });
 
 test('preset and script editor test current draft without saving or refreshing, then save only', async ({ page }) => {
@@ -147,7 +146,6 @@ test('preset and script editor test current draft without saving or refreshing, 
   await expect(dialog.getByText(/耗时 12 ms/)).toBeVisible();
   await expect(dialog.getByText(/请求目标（不含路径及参数）：https:\/\/quota.example/)).toBeVisible();
   expect(await harness(page, `window.quotaHarness.calls.filter(c => ['save_usage_query', 'refresh_usage_query'].includes(c.command)).length`)).toBe(0);
-  await page.screenshot({ path: 'test-results/quota-editor.png', fullPage: true });
   await dialog.getByLabel('查询名称').fill('保存的新名称');
   await expect(dialog.getByLabel('草稿测试结果')).toHaveCount(0);
   await dialog.getByRole('button', { name: '保存查询' }).click();
@@ -241,7 +239,6 @@ test('official quota selects only profile OAuth identity and hides script creden
   await expect(dialog.getByRole('button', { name: '添加凭据' })).toHaveCount(0);
   await expect(dialog.getByRole('button', { name: '复制为自定义脚本' })).toHaveCount(0);
   await dialog.getByLabel('官方查询账号').selectOption('account-a:context-a');
-  await page.screenshot({ path: 'test-results/official-quota-editor.png', fullPage: true });
   await dialog.getByRole('button', { name: '保存查询' }).click();
   const draft = await harness(page, `window.quotaHarness.calls.find(c => c.command === 'save_usage_query').args.draft`);
   expect(draft.config.program).toEqual({ kind: 'official', tool: 'codex', adapterVersion: 1 });
@@ -280,7 +277,6 @@ test('burn-down curve shows sampled history and a linear depletion estimate', as
   await seedSamples(page, [[3, 70], [2, 60], [1, 50]]);
   await expect(page.getByRole('img', { name: /燃尽曲线/ })).toHaveCount(1);
   await expect(page.getByText('预计 4 小时后耗尽', { exact: true })).toBeVisible();
-  await page.screenshot({ path: 'test-results/quota-burn-down.png', fullPage: true });
 });
 
 test('quota summary stacks a long remaining count and reset so neither wraps mid-phrase', async ({ page }) => {
@@ -314,7 +310,6 @@ test('quota summary stacks a long remaining count and reset so neither wraps mid
     expect(line.whiteSpace).toBe('nowrap');
     expect(line.singleLine).toBe(true);
   }
-  await page.screenshot({ path: 'test-results/quota-summary-stack.png', fullPage: true });
 });
 
 test('depletion estimate stays hidden with short segments, resets or no consumption', async ({ page }) => {

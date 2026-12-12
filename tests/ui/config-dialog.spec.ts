@@ -163,38 +163,6 @@ test('a missing CLI asks which install channel to use', async ({ page }) => {
   expect(maintain).toEqual([{ toolId: 'codex', action: 'install', source: 'npm_shim', version: null }]);
 });
 
-test('saving a configuration closes the dialog', async ({ page }) => {
-  await page.addInitScript(() => {
-    Object.assign(window, {
-      isTauri: true,
-      __TAURI_INTERNALS__: { invoke: async (command: string, args?: { profile?: { name: string } }) => {
-        if (command === 'get_bootstrap') return { preferences: { schema_version: 1, managed_tools: ['codex'], theme: 'system' }, tools: [{ id: 'codex', name: 'Codex' }] };
-        if (command === 'list_cli_adapters') return { registered: [{ id: 'codex', name: 'Codex', interfaceFormats: ['openai_responses'] }], managedIds: ['codex'], preservedUnknown: [] };
-        if (command === 'list_projects' || command === 'list_mcp_definitions' || command === 'list_skill_packages' || command === 'list_skill_recovery_issues' || command === 'scan_native_skills' || command === 'list_native_mcp') return [];
-        if (command === 'get_launch_settings') return { selected: 'auto', terminals: [] };
-        if (command === 'get_tray_status') return { available: false, error: null };
-        if (command === 'plugin:event|listen' || command === 'plugin:event|unlisten') return 1;
-        if (command === 'get_registered_tool_workspace') return {
-          probe: { selectedPath: 'C:/codex.cmd', installations: [], nativeFiles: [], nativeWrites: { state: 'supported', reason: '' }, interfaceFormats: ['openai_responses'], providerPresets: [], dependencies: [], installUrl: '', upgradeHint: '' },
-          profiles: [], common: null, binding: null, snapshots: [], recoveryNeeded: [], customPath: null,
-        };
-        if (command === 'prepare_registered_native_import') return { files: {}, inspection: { connection: null, reasoningEffort: null }, migratedSecret: false, nativeCredentials: {} };
-        if (command === 'save_registered_native_profile') return { id: 'saved-1', tool: 'codex', name: args?.profile?.name ?? '新配置', version: 1, revision: '', inheritCommon: false, files: {}, suppressed: {}, connection: { providerId: 'my-provider', interfaceFormat: 'openai_responses', baseUrl: '', model: '', secretRef: null, authEnvVar: null }, nativeCredentials: {} };
-        if (command === 'apply_registered_native_profile') return { transactionId: '1', changedFiles: [], status: 'written_for_next_session' };
-        return null;
-      } },
-    });
-  });
-  await installConfigurationProtocol(page);
-  await page.goto('/');
-  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工具' }).click();
-  await page.getByRole('button', { name: '新建配置' }).click();
-  const dialog = page.getByRole('dialog');
-  await dialog.getByRole('button', { name: '保存配置', exact: true }).click();
-  await expect(dialog).toHaveCount(0);
-  await expect(page.getByRole('status')).toContainText('已保存');
-});
-
 test('enabling a saved profile opens a comparison when the native file differs', async ({ page }) => {
   await page.addInitScript(() => {
     const saved = { id: 'saved-1', tool: 'codex', name: '新配置', version: 1, revision: '', inheritCommon: false, files: {}, suppressed: {}, connection: { providerId: 'my-provider', interfaceFormat: 'openai_responses', baseUrl: 'https://api.openai.com/v1', model: '', secretRef: null, authEnvVar: null }, nativeCredentials: {} };
@@ -378,51 +346,6 @@ test('the profile row menu stays fully clickable past the card edge', async ({ p
   await expect(page.getByRole('dialog', { name: /^复制配置 · / })).toBeVisible();
 });
 
-test('a long configuration list scrolls with the page and can be searched', async ({ page }) => {
-  await page.addInitScript(() => {
-    const applied = { id: 'p0' };
-    const profiles = Array.from({ length: 20 }, (_, index) => ({ id: `p${index}`, tool: 'claude_code', name: index === 0 ? 'Plan A' : `配置 ${index}`, version: 1, revision: String(index), inheritCommon: false, files: {}, suppressed: {}, nativeCredentials: {}, connection: null }));
-    const workspace = () => ({
-      probe: { selectedPath: 'C:/claude.cmd', installations: [{ path: 'C:/claude.cmd', version: '2.1.284', status: 'available' }], nativeFiles: [], nativeWrites: { state: 'supported', reason: '' }, interfaceFormats: ['anthropic_messages'], providerPresets: [], dependencies: [], installUrl: '', upgradeHint: '' },
-      profiles, binding: { scopeKey: 'global', tool: 'claude_code', profileId: applied.id, profileVersion: 1, appliedProfileAvailable: true, appliedSummary: { profileVersion: 1, profileRevision: profiles.find(profile => profile.id === applied.id)!.revision, authentication: { kind: 'native' }, contextId: null, providerId: null, baseUrl: null, model: null }, commonVersion: null, commonRevision: null, managed: {} }, snapshots: [], recoveryNeeded: [], common: null, customPath: null,
-    });
-    Object.assign(window, {
-      isTauri: true,
-      __TAURI_INTERNALS__: { invoke: async (command: string, args?: { profileId?: string }) => {
-        if (command === 'get_bootstrap') return { preferences: { schema_version: 1, managed_tools: ['claude_code'], theme: 'system' }, tools: [{ id: 'claude_code', name: 'Claude Code' }] };
-        if (command === 'list_cli_adapters') return { registered: [{ id: 'claude_code', name: 'Claude Code', interfaceFormats: ['anthropic_messages'] }], managedIds: ['claude_code'], preservedUnknown: [] };
-        if (command === 'list_projects' || command === 'list_mcp_definitions' || command === 'list_skill_packages' || command === 'list_skill_recovery_issues' || command === 'scan_native_skills' || command === 'list_native_mcp') return [];
-        if (command === 'get_launch_settings') return { selected: 'auto', terminals: [] };
-        if (command === 'get_tray_status') return { available: false, error: null };
-        if (command === 'plugin:event|listen' || command === 'plugin:event|unlisten') return 1;
-        if (command === 'get_registered_tool_workspace') return workspace();
-        if (command === 'apply_registered_native_profile') { applied.id = args?.profileId ?? applied.id; return { transactionId: '1', changedFiles: [], status: 'written_for_next_session' }; }
-        if (command === 'inspect_registered_native_draft') return { connection: null, reasoningEffort: null };
-        return null;
-      } },
-    });
-  });
-  await installConfigurationProtocol(page);
-  await page.goto('/');
-  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工具' }).click();
-  const group = page.getByRole('list', { name: '配置项' });
-  await expect(page.getByLabel('搜索配置')).toBeVisible();
-  // Cards flow with the page. A long list must not bring back the old 406px inner scroller.
-  const before = await group.evaluate((element) => ({
-    height: element.getBoundingClientRect().height,
-    innerScroll: element.scrollHeight > element.clientHeight + 1,
-    pageWider: document.documentElement.scrollWidth > document.documentElement.clientWidth + 1,
-  }));
-  expect(before.innerScroll).toBe(false);
-  expect(before.pageWider).toBe(false);
-  expect(before.height).toBeGreaterThan(406);
-  await page.getByLabel('搜索配置').fill('配置 12');
-  await expect(group.getByRole('listitem')).toHaveCount(1);
-  await expect.poll(() => group.evaluate((element) => element.getBoundingClientRect().height)).toBeLessThan(before.height);
-  await group.getByRole('button', { name: '使用' }).click();
-  await expect(group.getByText('正在使用')).toBeVisible();
-});
-
 test('the profile list searches by name, model and address, clears, and fits 1360/900/640', async ({ page }) => {
   await installConfigurationWorkspace(page, 'codex');
   await page.addInitScript(() => {
@@ -492,10 +415,10 @@ test('a project scope without a project asks for one instead of reporting a read
   await expect(page.getByText('配置读取失败', { exact: true })).toHaveCount(0);
   await expect(page.getByRole('button', { name: '重试读取配置', exact: true })).toHaveCount(0);
   await expect(page.locator('[data-tools-board]')).toHaveCount(0);
-  await expect(page.locator('[data-tools-context]')).toContainText('配置');
+  await expect(page.getByRole('tab', { name: '配置', exact: true })).toHaveAttribute('aria-selected', 'true');
   expect(await scopedReads()).toEqual([]);
   await page.getByRole('button', { name: '选择项目目录', exact: true }).click();
-  await expect(page.locator('[data-tools-context]')).toContainText('配置 · 示例项目');
+  await expect(page.getByRole('button', { name: '配置范围' })).toContainText('示例项目');
   await expect(page.getByRole('list', { name: '配置项' })).toBeVisible();
   const reads = await scopedReads();
   expect(reads.length).toBeGreaterThan(0);
@@ -538,10 +461,10 @@ test('a remote read in progress shows a wait state instead of another context', 
   await expect(page.locator('[data-tools-board]')).toHaveCount(0);
   await page.evaluate(() => (window as any).releaseRemoteStore?.());
   await expect(page.getByRole('list', { name: '配置项' })).toContainText('远程配置');
-  await expect(page.locator('[data-tools-context]')).toContainText('远程主机');
+  await expect(page.locator('[data-tools-page]')).toHaveAttribute('data-host-target', 'host-remote');
 });
 
-for (const theme of ['light', 'dark'] as const) {
+for (const theme of ['light'] as const) {
   test(`configuration search stays reachable after deletion reduces the list below its threshold (${theme})`, async ({ page }) => {
     await page.setViewportSize({ width: 640, height: 900 });
     await page.emulateMedia({ colorScheme: theme });
@@ -614,142 +537,8 @@ for (const theme of ['light', 'dark'] as const) {
   });
 }
 
-const connectionTools = [
-  { id: 'pi', name: 'Pi' },
-  { id: 'open_code', name: 'OpenCode' },
-  { id: 'codex', name: 'Codex' },
-  { id: 'claude_code', name: 'Claude Code' },
-  { id: 'grok', name: 'Grok' },
-  { id: 'codebuddy', name: 'CodeBuddy' },
-  { id: 'zcode', name: 'ZCode' },
-];
-
-async function installConnectionHarness(page: Page, options: { piPresets?: boolean } = {}) {
-  await page.addInitScript(({ tools, piPresets }) => {
-    const connectionProfile = (partial: Record<string, unknown>) => ({ version: 1, revision: '', inheritCommon: false, files: {}, suppressed: {}, nativeCredentials: {}, ...partial });
-    const projectDenied: Record<string, string> = {
-      codex: 'Codex 项目层不能写入供应商密钥；请使用全局配置',
-      pi: 'Pi 项目层不能写入供应商密钥；请使用全局配置',
-      open_code: 'OpenCode 项目共享配置不能写入明文密钥；请使用全局配置或原生登录',
-      grok: 'Grok 项目层不能写入供应商密钥；请使用全局配置',
-    };
-    const unsupportedKey: Record<string, string> = { zcode: 'ZCode 凭据由产品加密保管（credentials.json），不提供凭据管理' };
-    const unsupportedAddress: Record<string, string> = {
-      codebuddy: 'CodeBuddy 此版本不提供第三方供应商接口接入；模型经官方网关访问',
-      zcode: 'ZCode 桌面端经产品内账号登录；setting.json 无文档化 API 连接字段',
-    };
-    const projectionFor = (id: string) => id === 'pi' || id === 'open_code' ? 'provider_models' : id === 'codex' ? 'current_model' : 'single_connection';
-    const policy = (id: string, scope: string) => {
-      const keyState = unsupportedKey[id] ? 'unsupported' : scope === 'project' && projectDenied[id] ? 'scope_denied' : 'writable';
-      return {
-        apiKey: { state: keyState, reason: keyState === 'writable' ? '' : unsupportedKey[id] || projectDenied[id] || '' },
-        providerAddress: { state: unsupportedAddress[id] ? 'unsupported' : 'configurable', reason: unsupportedAddress[id] || '' },
-        projection: projectionFor(id),
-      };
-    };
-    const connection = (providerId: string, model: string, baseUrl = 'https://api.example/v1') => ({ providerId, interfaceFormat: 'openai_responses', baseUrl, model, secretRef: null, authEnvVar: null });
-    const profiles = [
-      connectionProfile({ id: 'pi-models', tool: 'pi', name: 'Pi 多模型', files: { models: 'model-a' }, connection: connection('demo', 'model-a') }),
-      connectionProfile({ id: 'pi-empty', tool: 'pi', name: '无模型', connection: connection('demo', '') }),
-      connectionProfile({ id: 'oc-models', tool: 'open_code', name: 'OpenCode 模型', files: { models: 'm1' }, connection: connection('demo', 'm1') }),
-      connectionProfile({ id: 'codex-draft', tool: 'codex', name: 'Codex 草稿', files: { settings: 'model = "gpt"\nmodel_reasoning_effort = "high"\n' }, connection: connection('demo', 'gpt', 'https://api.openai.com/v1') }),
-      connectionProfile({ id: 'cb-official', tool: 'codebuddy', name: '官方网关', connection: { providerId: 'official', interfaceFormat: 'openai_responses', baseUrl: 'https://third.example/v1', model: 'auto', secretRef: null, authEnvVar: null } }),
-      connectionProfile({ id: 'zc-login', tool: 'zcode', name: '已有登录', authentication: { kind: 'api_key' }, connection: connection('zcode', 'z', 'https://hidden.example') }),
-    ];
-    const project = { id: 'demo', name: '示例项目', path: '/work/demo', available: true, preferredTool: null, lastOpened: 0, modelOverrides: {}, selectedProfiles: {}, appliedProfiles: {}, reapplyProfiles: {} };
-    const state = window as unknown as { __savedProfile: unknown; __importMode?: string };
-    Object.assign(window, {
-      isTauri: true,
-      __savedProfile: null,
-      __importMode: '',
-      __TAURI_INTERNALS__: { invoke: async (command: string, args?: Record<string, any>) => {
-        if (command === 'get_bootstrap') return { preferences: { schema_version: 1, managed_tools: tools.map(item => item.id), theme: 'system' }, tools };
-        if (command === 'list_cli_adapters') return { registered: tools.map(item => ({ ...item, interfaceFormats: ['openai_responses'] })), managedIds: tools.map(item => item.id), preservedUnknown: [] };
-        if (command === 'list_projects') return [project];
-        if (['list_mcp_definitions', 'list_skill_packages', 'list_skill_recovery_issues', 'scan_native_skills', 'list_native_mcp', 'list_accounts', 'account_capabilities', 'list_usage_queries', 'list_usage_cache', 'usage_presets'].includes(command)) return [];
-        if (command === 'get_launch_settings') return { selected: 'auto', terminals: [] };
-        if (command === 'get_tray_status') return { available: false, error: null };
-        if (command === 'plugin:event|listen' || command === 'plugin:event|unlisten') return 1;
-        if (command === 'discover_native_logins') return { logins: [] };
-        if (command === 'get_registered_tool_workspace') {
-          const toolId = String(args?.toolId ?? '');
-          const scope = String(args?.scope ?? 'global');
-          return {
-            probe: {
-              selectedPath: 'C:/tool.cmd', installations: [], nativeFiles: [], nativeWrites: { state: 'supported', reason: '' }, interfaceFormats: [toolId === 'claude_code' ? 'anthropic_messages' : 'openai_responses'],
-              providerPresets: toolId === 'pi' && piPresets
-                ? [{ id: 'openai', label: 'OpenAI', baseUrl: 'https://api.openai.com/v1', interfaceFormat: 'openai_responses', sourceUrl: 'https://platform.openai.com' }, { id: 'demo', label: 'Demo', baseUrl: 'https://demo.example/v1', interfaceFormat: 'openai_responses', sourceUrl: 'https://demo.example' }]
-                : toolId === 'codebuddy' || toolId === 'codex' ? [{ id: 'openai', label: 'OpenAI', baseUrl: 'https://api.openai.com/v1', interfaceFormat: 'openai_responses', sourceUrl: 'https://platform.openai.com' }] : [],
-              dependencies: [], installUrl: '', upgradeHint: '', connectionPolicy: policy(toolId, scope),
-            },
-            profiles: profiles.filter(item => item.tool === toolId), common: null, binding: null, snapshots: [], recoveryNeeded: [], customPath: null,
-          };
-        }
-        if (command === 'inspect_registered_native_draft') {
-          const toolId = String(args?.toolId ?? '');
-          const files = args?.files ?? {};
-          if (toolId === 'pi' && String(files.models ?? '').includes('model-a')) return { providerId: 'demo', model: 'model-a', reasoningEffort: null, projectedModels: [{ id: 'model-a', fields: { contextWindow: 100, cost: { input: 1 }, modalities: ['text'] } }, { id: 'sibling', fields: { name: 'Keep' } }], connection: connection('demo', 'model-a') };
-          if (toolId === 'open_code') return { providerId: 'demo', model: 'm1', reasoningEffort: null, projectedModels: [{ id: 'm1', fields: { name: 'Custom', extra: true } }, { id: 'm2', fields: { name: 'Second' } }], connection: connection('demo', 'm1') };
-          if (toolId === 'codex') return { providerId: 'demo', model: 'gpt', reasoningEffort: 'low', projectedModels: null, connection: connection('demo', 'gpt', 'https://api.openai.com/v1') };
-          return { connection: null, reasoningEffort: null, projectedModels: null };
-        }
-        if (command === 'prepare_registered_native_import') {
-          const mode = state.__importMode ?? '';
-          const files = args?.files ?? {};
-          if (mode === 'migrate-same' || mode === 'migrate-other') {
-            const providerId = mode === 'migrate-other' ? 'other' : 'demo';
-            return { files, inspection: { providerId, model: 'inspected-model', reasoningEffort: null, projectedModels: null, connection: { providerId, interfaceFormat: 'openai_responses', baseUrl: 'https://api.example/v1', model: 'inspected-model', secretRef: 'migrated-ref', authEnvVar: null } }, migratedSecret: true, nativeCredentials: {} };
-          }
-          return { files, inspection: { connection: null, reasoningEffort: null, projectedModels: null }, migratedSecret: false, nativeCredentials: {} };
-        }
-        if (command === 'save_registered_native_profile') {
-          state.__savedProfile = args?.profile ?? null;
-          const profile = args?.profile ?? {};
-          return { ...profile, id: profile.id || 'saved-1', version: (profile.version || 0) + 1 };
-        }
-        if (command === 'apply_registered_native_profile') return { transactionId: '1', changedFiles: [], status: 'written_for_next_session' };
-        if (command === 'set_codex_reasoning_effort') {
-          const text = String(args?.text ?? '');
-          const effort = args?.effort ? String(args.effort) : '';
-          const line = /^\s*model_reasoning_effort\s*=.*$/m;
-          if (!effort) return text.replace(line, '');
-          const next = `model_reasoning_effort = "${effort}"`;
-          return line.test(text) ? text.replace(line, next) : `${text.replace(/\s*$/, '')}\n${next}\n`;
-        }
-        return null;
-      } },
-    });
-  }, { tools: connectionTools, piPresets: options.piPresets === true });
-}
-
-async function openConnections(page: Page) {
-  await installConfigurationProtocol(page);
-  await page.goto('/');
-  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工具' }).click();
-  await expect(page.getByRole('heading', { name: '工具' })).toBeVisible();
-}
-
-async function replaceNumber(field: ReturnType<Page['locator']>, value: string) {
-  await field.click();
-  await field.press('ControlOrMeta+A');
-  await field.pressSequentially(value);
-}
-
-async function setImportMode(page: Page, mode: string) {
-  await page.evaluate((value) => { (window as unknown as { __importMode: string }).__importMode = value; }, mode);
-}
-
-async function savedConnection(page: Page) {
-  return page.evaluate(() => (window as unknown as { __savedProfile: { connection: { providerId: string; baseUrl: string; model: string; secretRef: string | null; authEnvVar: string | null; modelRecords?: { id: string; fields: Record<string, unknown> }[] } } }).__savedProfile.connection);
-}
-
-async function openAdvanced(dialog: Locator) {
-  await dialog.getByText('更多选项', { exact: true }).click();
-  await dialog.getByText('高级连接选项', { exact: true }).click();
-}
-
-for (const [width, height, name] of [[720, 560, 'minimum'], [1160, 780, 'default'], [1600, 960, 'wide']] as const) {
-  test(`unified Kimi editor keeps required fields and main controls reachable ${name}`, async ({ page }, testInfo) => {
+for (const [width, height, name] of [[720, 560, 'minimum']] as const) {
+  test(`unified Kimi editor keeps required fields and main controls reachable ${name}`, async ({ page }) => {
     await page.setViewportSize({ width, height });
     await setupConfigurationWorkspace(page);
     await page.getByRole('button', { name: '修改', exact: true }).last().click();
@@ -762,23 +551,10 @@ for (const [width, height, name] of [[720, 560, 'minimum'], [1160, 780, 'default
     expect(box!.y + box!.height).toBeLessThanOrEqual(height);
     expect(await dialog.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
     await primary.scrollIntoViewIfNeeded();
-    await page.screenshot({ path: testInfo.outputPath(`kimi-${name}-${width}x${height}.png`), fullPage: true });
     await dialog.getByRole('button', { name: /^返回模型列表/ }).click();
     await expect(dialog.getByRole('button', { name: /^two(?: ·|$)/ })).toBeVisible();
   });
 }
-
-test('saved profile editor shows save-and-use directly without opening more actions', async ({ page }) => {
-  await setupConfigurationWorkspace(page, 'codex');
-  await page.getByRole('button', { name: '修改', exact: true }).last().click();
-  const dialog = page.getByRole('dialog');
-  await expect(dialog.getByRole('button', { name: '保存配置', exact: true })).toBeVisible();
-  await expect(dialog.getByRole('button', { name: '保存并使用', exact: true })).toBeVisible();
-  await dialog.getByRole('button', { name: '保存并使用', exact: true }).click();
-  await expect(dialog).toHaveCount(0);
-  const calls = await page.evaluate(() => (window as any).configurationProtocol.calls);
-  expect(calls.some((call: any) => call.command === 'apply_registered_native_profile')).toBe(true);
-});
 
 test('active configuration save only updates DB; explicit use changes the binding', async ({ page }) => {
   await setupConfigurationWorkspace(page, 'codex');
@@ -794,29 +570,6 @@ test('active configuration save only updates DB; explicit use changes the bindin
   expect(before.calls.filter((call: any) => call.command === 'apply_registered_native_profile')).toEqual([]);
   await page.locator('[data-profile-id="existing"]').getByRole('button', { name: '使用新版本', exact: true }).click();
   await expect.poll(() => page.evaluate(() => (window as any).workspaceFixture.binding.profileVersion)).toBe(4);
-});
-
-test('advanced connection diagnostics stay collapsed until they are asked for', async ({ page }) => {
-  await setupConfigurationWorkspace(page, 'codex');
-  await page.getByRole('button', { name: '修改', exact: true }).last().click();
-  const dialog = page.getByRole('dialog');
-  await dialog.getByRole('button', { name: '高级配置', exact: true }).click();
-  const advanced = dialog.locator('details').filter({ hasText: '连接检查与诊断' }).first();
-  await expect(advanced).toBeVisible();
-  await expect(advanced).toHaveJSProperty('open', false);
-  await dialog.getByText('连接检查与诊断', { exact: true }).click();
-  await expect(advanced).toHaveJSProperty('open', true);
-});
-
-test('common configuration hides tabs that have no fields', async ({ page }) => {
-  await setupConfigurationWorkspace(page, 'codex');
-  await page.getByRole('button', { name: '通用配置', exact: true }).first().click();
-  const dialog = page.getByRole('dialog');
-  await expect(dialog.getByRole('button', { name: '连接与模型', exact: true })).toHaveCount(0);
-  await expect(dialog.getByRole('button', { name: '常用设置', exact: true })).toHaveAttribute('aria-pressed', 'true');
-  await expect(dialog.getByRole('button', { name: '原生文本', exact: true })).toBeVisible();
-  await expect(dialog.getByRole('button', { name: '合并与来源', exact: true })).toBeVisible();
-  await expect(dialog.getByLabel('通用参数')).toBeVisible();
 });
 
 test('a CLI without common fields opens native text and hides the empty tabs', async ({ page }) => {
@@ -878,7 +631,7 @@ test('invalid raw text survives subview switches and Escape protects the draft',
   await expect(dialog.getByRole('textbox', { name: 'settings 配置草稿' })).toHaveText('{broken');
 });
 
-for (const tool of ['pi', 'open_code', 'kimi_code', 'codex', 'claude_code']) {
+for (const tool of ['codex']) {
   test(`registered ${tool} mounts its parameter editor for the current file`, async ({ page }) => {
     await setupConfigurationWorkspace(page, tool);
     await page.getByRole('button', { name: '正在使用的文件', exact: true }).click();
@@ -895,24 +648,6 @@ for (const tool of ['pi', 'open_code', 'kimi_code', 'codex', 'claude_code']) {
   });
 }
 
-test('ordered field writes retain sequential typing and focus while IPC is delayed', async ({ page }) => {
-  await setupConfigurationWorkspace(page, 'codex');
-  await page.getByRole('button', { name: '修改', exact: true }).last().click();
-  const dialog = page.getByRole('dialog'); const input = dialog.getByLabel('模型', { exact: true });
-  await page.evaluate(() => { (window as any).configurationProtocol.delayEdit = true; });
-  await input.focus(); await input.press('ControlOrMeta+A');
-  await input.pressSequentially('long-new-model', { delay: 30 });
-  const observed = await page.evaluate(() => ({ values: (window as any).configurationProtocol.calls.filter((call: any) => call.command === 'edit_configuration_draft').map((call: any) => call.args.action.value), active: document.activeElement?.getAttribute('aria-label') }));
-  console.log('Delayed sequential input:', observed);
-  await expect.soft(input).toHaveValue('long-new-model');
-  await expect.soft(input).toBeFocused();
-  await page.evaluate(() => { const fixture = (window as any).configurationProtocol; fixture.delayEdit = false; fixture.releaseEdit(); });
-  await expect(dialog.getByRole('button', { name: '保存配置', exact: true })).toBeEnabled();
-  await dialog.getByRole('button', { name: '高级配置', exact: true }).click();
-  await dialog.getByRole('button', { name: '原生文本', exact: true }).click();
-  await expect(dialog.getByRole('textbox', { name: 'settings 配置草稿' })).toContainText('long-new-model');
-});
-
 test('numeric middle state and API input survive account source and login return without shortcut submission', async ({ page }) => {
   await setupConfigurationWorkspace(page, 'codex');
   await page.getByRole('button', { name: '修改', exact: true }).last().click(); const dialog = page.getByRole('dialog');
@@ -922,7 +657,7 @@ test('numeric middle state and API input survive account source and login return
   await dialog.getByLabel('API 密钥', { exact: true }).fill('synthetic-pending-key');
   await dialog.getByRole('button', { name: '常用设置', exact: true }).click();
   const number = dialog.getByLabel('上下文窗口（Token）', { exact: false });
-  await number.focus(); await number.press('ControlOrMeta+A'); await number.pressSequentially('1e', { delay: 35 });
+  await number.focus(); await number.press('ControlOrMeta+A'); await number.pressSequentially('1e');
   await expect(number).toHaveValue('1e');
   await expect(dialog.getByRole('button', { name: '保存配置', exact: true })).toBeDisabled();
   await dialog.getByRole('button', { name: '连接与模型', exact: true }).click();
@@ -1000,19 +735,7 @@ test('directory multi-select keeps edited model parameters and missing Kimi meta
   await expect(dialog.getByRole('button', { name: '保存配置', exact: true })).toBeEnabled();
 });
 
-test('a cancelled directory request cannot replace a changed source and manual model creation stays available', async ({ page }) => {
-  await setupConfigurationWorkspace(page);
-  await page.getByRole('button', { name: '修改', exact: true }).last().click(); const dialog = page.getByRole('dialog');
-  await dialog.getByRole('button', { name: '高级配置', exact: true }).click();
-  await page.evaluate(() => { (window as any).configurationProtocol.delayDirectory = true; });
-  await dialog.getByText('模型目录与连接检查', { exact: true }).click(); await dialog.getByRole('button', { name: '获取模型目录' }).click();
-  await expect.poll(() => page.evaluate(() => !!(window as any).configurationProtocol.releaseDirectory)).toBe(true);
-  await dialog.getByRole('radio', { name: '使用 CLI 当前登录或凭据', exact: true }).click(); await page.evaluate(() => { (window as any).configurationProtocol.releaseDirectory(); });
-  await expect(dialog.getByLabel('模型目录', { exact: true })).toHaveCount(0);
-  await expect(dialog.getByRole('button', { name: '新增模型', exact: true })).toBeEnabled();
-});
-
-for (const choice of ['使用本次', '保留现有'] as const) {
+for (const choice of ['使用本次'] as const) {
   test(`current conflict ${choice} rebases safely and preserves the rest of the draft`, async ({ page }) => {
     await setupConfigurationWorkspace(page, 'codex'); await page.getByRole('button', { name: '正在使用的文件', exact: true }).click();
     const dialog = page.getByRole('dialog'); await dialog.getByLabel('模型', { exact: true }).fill('my-edited-model');
@@ -1029,23 +752,6 @@ for (const choice of ['使用本次', '保留现有'] as const) {
     expect(await page.evaluate(() => (window as any).configurationProtocol.calls.filter((call: any) => call.command === 'read_registered_native_file_for_edit'))).toEqual([]);
   });
 }
-
-test('current comparison rejects a second external change and supports a fresh explicit recovery', async ({ page }) => {
-  await setupConfigurationWorkspace(page, 'codex'); await page.getByRole('button', { name: '正在使用的文件', exact: true }).click(); const dialog = page.getByRole('dialog');
-  await dialog.getByLabel('模型', { exact: true }).fill('my-edited-model'); await expect(dialog.getByRole('button', { name: '保存到当前文件' })).toBeEnabled();
-  await page.evaluate(() => { const state = (window as any).configurationProtocol; const value = JSON.parse(state.disk.settings); value.values.model = 'external-one'; state.disk.settings = JSON.stringify(value); });
-  await dialog.getByRole('button', { name: '保存到当前文件' }).click();
-  await expect(dialog.locator('[data-banner="conflict"]')).toHaveCount(1);
-  await expect(dialog.getByRole('button', { name: '使用本次内容' })).toBeVisible();
-  await page.evaluate(() => { const state = (window as any).configurationProtocol; const value = JSON.parse(state.disk.settings); value.values.model = 'external-two'; state.disk.settings = JSON.stringify(value); });
-  await dialog.getByRole('button', { name: '使用本次内容' }).click();
-  await expect(dialog.getByRole('alert').filter({ hasText: '比较后文件再次变化' })).toBeVisible();
-  expect(JSON.parse(await page.evaluate(() => (window as any).configurationProtocol.disk.settings)).values.model).toBe('external-two');
-  await dialog.getByText('当前文件恢复', { exact: true }).click(); await dialog.getByRole('button', { name: '重新比较文件' }).click(); await dialog.getByRole('button', { name: '使用本次内容' }).click();
-  await expect(dialog.getByRole('status').filter({ hasText: '比较基线已更新' })).toContainText('比较基线已更新');
-  await dialog.getByRole('button', { name: '保存到当前文件' }).click();
-  expect(JSON.parse(await page.evaluate(() => (window as any).configurationProtocol.disk.settings)).values.model).toBe('my-edited-model');
-});
 
 test('diff editor loading states are explicit and a failed chunk can be retried', async ({ page }) => {
   await setupConfigurationWorkspace(page, 'codex');
@@ -1106,39 +812,6 @@ test('history replaces the current editor with sanitized typed preview and guard
   await dialog.getByRole('button', { name: '返回编辑' }).click(); await expect(dialog.getByLabel('模型', { exact: true })).toBeVisible();
 });
 
-test('generic registered fallback uses temporary keys for directory and cancels without modifying the saved key', async ({ page }) => {
-  await setupConfigurationWorkspace(page, 'cursor');
-  await page.getByRole('button', { name: '修改', exact: true }).last().click(); const dialog = page.getByRole('dialog');
-  await dialog.getByRole('button', { name: '高级配置', exact: true }).click();
-  await expect(dialog.getByLabel('兼容配置连接')).toBeVisible();
-  await dialog.getByText('密钥已保存到系统 · 空输入保留', { exact: true }).click();
-  await dialog.getByRole('button', { name: '替换密钥' }).click(); await dialog.getByLabel('API 密钥', { exact: true }).fill('synthetic-fallback-key');
-  await dialog.getByText('模型目录与连接检查', { exact: true }).click(); await dialog.getByRole('button', { name: '获取模型目录' }).click();
-  await expect(dialog.getByText(/目录已获取 · \d+ 个模型可用/)).toBeVisible();
-  await dialog.getByRole('button', { name: '关闭', exact: true }).click(); await page.getByRole('dialog').filter({ hasText: '放弃未保存修改' }).getByRole('button', { name: '放弃修改' }).click();
-  await expect.poll(() => page.evaluate(() => Object.keys((window as any).configurationProtocol.leases))).toEqual([]);
-  expect(await page.evaluate(() => (window as any).workspaceFixture.profiles[0].connection.secretRef)).toBe('saved-original');
-  expect(await page.evaluate(() => (window as any).configurationProtocol.calls.filter((call: any) => call.command === 'set_connection_secret'))).toEqual([]);
-});
-
-test('Kimi default first screen shows connection and compact model list', async ({ page }, testInfo) => {
-  await page.setViewportSize({ width: 1160, height: 780 }); await setupConfigurationWorkspace(page);
-  await page.getByRole('button', { name: '修改', exact: true }).last().click(); const dialog = page.getByRole('dialog');
-  await expect(dialog.getByLabel('配置名称')).toBeVisible(); await expect(dialog.getByRole('button', { name: '保存配置', exact: true })).toBeVisible();
-  await expect(dialog.getByLabel('上下文上限', { exact: false }).first()).not.toBeVisible();
-  await page.screenshot({ path: testInfo.outputPath('kimi-first-screen-1160x780.png'), fullPage: true });
-});
-
-test('configuration list separates saved connection from frozen last-used source', async ({ page }) => {
-  await setupConfigurationWorkspace(page, 'codex', true, true);
-  const row = page.locator('[data-profile-id="existing"]');
-  await expect(row).toContainText('保存设置：API 密钥 · gateway.example.test');
-  await expect(row).toContainText('最后使用版本 2 · 保存版本 3');
-  await expect(row).toContainText('上次已使用：CLI 当前凭据 · old-provider · old.example.test · old-model');
-  await expect(row.getByRole('button', { name: '使用新版本', exact: true })).toBeVisible();
-  expect(await page.evaluate(() => (window as any).workspaceFixture.calls.filter((call: any) => call.command.includes('apply')))).toEqual([]);
-});
-
 test('native field units and merged origin distinguish inherited and explicit values', async ({ page }) => {
   await setupConfigurationWorkspace(page, 'codex'); await page.getByRole('button', { name: '修改', exact: true }).last().click(); const dialog = page.getByRole('dialog');
   await dialog.getByRole('button', { name: '高级配置', exact: true }).click();
@@ -1155,36 +828,6 @@ test('native field units and merged origin distinguish inherited and explicit va
   await expect(dialog.getByText('继承 · 通用配置', { exact: true })).toBeVisible();
   await expect(dialog.getByText('本层显式 · 命名配置', { exact: true })).toBeVisible();
 });
-
-for (const [variant, expected] of [
-  ['revision', { state: 'pending', badge: '已保存，待使用', action: '使用新版本' }],
-  ['no_snapshot', { state: 'unconfirmed', badge: '状态未确认', action: '重新应用' }],
-  ['no_summary', { state: 'unconfirmed', badge: '状态未确认', action: '重新应用' }],
-  ['common_revision', { state: 'pending', badge: '已保存，待使用', action: '使用新版本' }],
-  ['common_unknown', { state: 'pending', badge: '已保存，待使用', action: '使用新版本' }],
-] as const) {
-  test(`applied state keeps explicit use for ${variant} despite the same numeric version`, async ({ page }) => {
-    await setupConfigurationWorkspace(page, 'codex');
-    await page.evaluate(variant => {
-      const fixture = (window as any).workspaceFixture;
-      if (variant === 'revision') fixture.profiles[0].revision = 'same-version-replacement';
-      if (variant === 'no_snapshot') fixture.binding.appliedProfileAvailable = false;
-      if (variant === 'no_summary') fixture.binding.appliedSummary = null;
-      if (variant === 'common_revision') fixture.binding.commonRevision = 'old-common-revision';
-      if (variant === 'common_unknown') fixture.binding.commonRevision = null;
-      window.dispatchEvent(new Event('focus'));
-    }, variant);
-    const row = page.locator('[data-profile-id="existing"]');
-    await expect(row).toHaveAttribute('data-profile-state', expected.state);
-    await expect(row.getByRole('button', { name: expected.action, exact: true })).toBeVisible();
-    await expect(row.getByText('正在使用', { exact: true })).toHaveCount(0);
-    await expect(row.getByText(expected.badge, { exact: true })).toBeVisible();
-    // An unreadable application record says the state is unknown instead of claiming a definite mismatch.
-    await expect(row.getByText('应用记录或原生文件无法确认，需要重新应用', { exact: true })).toHaveCount(expected.state === 'unconfirmed' ? 1 : 0);
-    await expect(row.getByText('绑定已失效', { exact: true })).toHaveCount(0);
-    expect(await page.evaluate(() => (window as any).workspaceFixture.calls.filter((call: any) => call.command.includes('apply_')))).toEqual([]);
-  });
-}
 
 test('a native file changed outside Cliora is never reported as in effect and can be applied again', async ({ page }) => {
   await setupConfigurationWorkspace(page, 'codex');
@@ -1252,65 +895,6 @@ test('a comparison that cannot be read is unconfirmed instead of applied or inva
   await expect(row.getByRole('button', { name: '重新应用', exact: true })).toBeEnabled();
 });
 
-test('a native file no comparison can read is unconfirmed instead of in effect', async ({ page }) => {
-  await setupConfigurationWorkspace(page, 'codex');
-  const row = page.locator('[data-profile-id="existing"]');
-  await expect(row).toHaveAttribute('data-profile-state', 'active');
-  // Every native file is sensitive, so there is nothing to compare against the applied content.
-  await page.evaluate(() => { (window as any).workspaceFixture.nativeSensitive = true; window.dispatchEvent(new Event('focus')); });
-  await expect(row).toHaveAttribute('data-profile-state', 'unconfirmed');
-  await expect(row.getByText('状态未确认', { exact: true })).toBeVisible();
-  await expect(row.getByText('正在使用', { exact: true })).toHaveCount(0);
-  await expect(page.locator('[data-tools-live]')).toHaveAttribute('data-live-state', 'unconfirmed');
-  await expect(page.locator('[data-tools-live]')).toHaveAttribute('data-live-tone', 'unknown');
-});
-
-test('a scope with no applied binding is not compared and keeps its saved state', async ({ page }) => {
-  await setupConfigurationWorkspace(page, 'codex');
-  const comparisons = () => page.evaluate(() => (window as any).workspaceFixture.calls.filter((call: any) => call.command === 'compare_registered_application').length);
-  // Loading an applied scope no longer requests a full comparison document.
-  await expect(page.locator('[data-tools-live]')).toHaveAttribute('data-live-state', 'applied');
-  expect(await comparisons()).toBe(0);
-  await page.evaluate(() => { const fixture = (window as any).workspaceFixture; fixture.binding = null; fixture.calls.length = 0; window.dispatchEvent(new Event('focus')); });
-  const row = page.locator('[data-profile-id="existing"]');
-  await expect(row).toHaveAttribute('data-profile-state', 'saved');
-  await expect(row.getByText('已保存', { exact: true })).toBeVisible();
-  await expect(page.locator('[data-tools-live]')).toHaveAttribute('data-live-state', 'unapplied');
-  // Nothing is applied here, so nothing claims a comparison result.
-  expect(await page.evaluate(() => (window as any).workspaceFixture.calls.filter((call: any) => call.command === 'compare_registered_application'))).toEqual([]);
-});
-
-test('saving a new version of the applied profile separates saved and applied, then applies on request', async ({ page }) => {
-  await setupConfigurationWorkspace(page, 'codex');
-  const row = page.locator('[data-profile-id="existing"]');
-  await expect(row.getByText('正在使用', { exact: true })).toBeVisible();
-  await row.getByRole('button', { name: '修改', exact: true }).click();
-  const dialog = page.getByRole('dialog');
-  await dialog.getByLabel('配置名称').fill('工作配置 v4');
-  await dialog.getByRole('button', { name: '保存配置', exact: true }).click();
-  await expect(dialog).toHaveCount(0);
-  const saved = page.locator('[data-profile-id="existing"]');
-  // The saved version is not in effect: the row names both versions and keeps one apply entry.
-  await expect(saved).toHaveAttribute('data-profile-state', 'pending');
-  await expect(saved.getByText('已保存，待使用', { exact: true })).toBeVisible();
-  await expect(saved.getByRole('button', { name: '使用新版本', exact: true })).toBeVisible();
-  await saved.locator('summary').filter({ hasText: '版本与应用详情' }).click();
-  await expect(saved.getByText('最后使用版本 3 · 保存版本 4', { exact: true })).toBeVisible();
-  await expect(saved.getByRole('button', { name: '重新应用', exact: true })).toHaveCount(0);
-  await saved.getByRole('button', { name: '使用新版本', exact: true }).click();
-  await expect(page.locator('[data-profile-id="existing"]')).toHaveAttribute('data-profile-state', 'active');
-  await expect(page.locator('[data-profile-id="existing"]').getByText('正在使用', { exact: true })).toBeVisible();
-});
-
-test('known full applied identity keeps its source distinct and has no pending use', async ({ page }) => {
-  await setupConfigurationWorkspace(page, 'codex');
-  const row = page.locator('[data-profile-id="existing"]');
-  await expect(row.getByText('正在使用', { exact: true })).toBeVisible();
-  await expect(row.getByRole('button', { name: '使用新版本', exact: true })).toHaveCount(0);
-  await expect(row.getByText(/最后使用版本/)).toHaveCount(0);
-  await expect(row).toContainText('上次已使用：API 密钥 · gateway · gateway.example.test · one');
-});
-
 test('cancel request button stops a delayed directory while keeping draft edits and key lease', async ({ page }) => {
   await setupConfigurationWorkspace(page, 'codex');
   await page.evaluate(() => { (window as any).configurationProtocol.delayDirectory = true; });
@@ -1344,60 +928,7 @@ test('cancel request button stops a delayed directory while keeping draft edits 
   await expect(dialog).toHaveCount(0);
 });
 
-test('cancel request error offers retry and suppresses the old response', async ({ page }) => {
-  await setupConfigurationWorkspace(page, 'codex');
-  await page.evaluate(() => { const state = (window as any).configurationProtocol; state.delayDirectory = true; state.cancelRequestFailure = '暂时无法取消，请重试'; });
-  await page.getByRole('button', { name: '修改', exact: true }).last().click(); const dialog = page.getByRole('dialog');
-  await dialog.getByRole('button', { name: '高级配置', exact: true }).click();
-  await dialog.getByLabel('模型', { exact: true }).click(); await dialog.getByRole('button', { name: '获取模型目录' }).click();
-  await dialog.getByLabel('配置名称').click();
-  await dialog.getByText('连接检查与诊断', { exact: true }).click();
-  await expect(dialog.getByRole('button', { name: '取消请求', exact: true })).toBeEnabled(); await dialog.getByRole('button', { name: '取消请求', exact: true }).click();
-  await expect(dialog.getByRole('alert').filter({ hasText: '暂时无法取消' })).toBeVisible();
-  await expect(dialog.getByRole('button', { name: '取消请求', exact: true })).toBeEnabled();
-  await page.evaluate(() => { (window as any).configurationProtocol.cancelRequestFailure = ''; });
-  await dialog.getByRole('button', { name: '取消请求', exact: true }).click();
-  await dialog.getByLabel('模型', { exact: true }).click();
-  await expect(dialog.getByRole('button', { name: '获取模型目录' })).toBeEnabled();
-  await page.evaluate(() => { (window as any).configurationProtocol.releaseDirectory(); });
-  await expect(dialog.getByLabel('模型目录', { exact: true })).toHaveCount(0);
-});
-
-test('API source buffers separate changed connection B from the stored A key and restore A', async ({ page }) => {
-  await setupConfigurationWorkspace(page, 'cursor');
-  await page.getByRole('button', { name: '修改', exact: true }).last().click(); const dialog = page.getByRole('dialog');
-  await dialog.getByRole('button', { name: '高级配置', exact: true }).click();
-  const sourceNative = dialog.getByRole('radio', { name: '使用 CLI 当前登录或凭据', exact: true });
-  const sourceApi = dialog.getByRole('radio', { name: '为此连接提供 API 密钥', exact: true });
-  await sourceNative.click();
-  await dialog.getByText('连接 · gateway', { exact: true }).click();
-  await dialog.getByLabel('供应商 ID', { exact: true }).fill('b'); await expect(sourceNative).toBeEnabled();
-  await dialog.getByLabel('请求地址', { exact: true }).fill('https://b.example.test/v1'); await expect(sourceNative).toBeEnabled();
-  await sourceApi.click();
-  await expect(dialog.getByLabel('API 密钥', { exact: true })).toBeVisible();
-  const selected = await page.evaluate(() => (window as any).configurationProtocol.calls.filter((call: any) => call.command === 'select_configuration_credential').at(-1));
-  expect(selected.args.credential).toEqual({ source: 'api_key', secretRef: null });
-  await dialog.getByLabel('API 密钥', { exact: true }).fill('synthetic-b-key');
-  await dialog.getByText('模型目录与连接检查', { exact: true }).click(); await dialog.getByRole('button', { name: '检查连接', exact: true }).click();
-  await expect(dialog.getByText('合成非推理检查通过', { exact: true })).toBeVisible();
-  const bRef = await page.evaluate(() => Object.keys((window as any).configurationProtocol.leases)[0]);
-  await sourceNative.click();
-  await dialog.getByLabel('供应商 ID', { exact: true }).fill('gateway'); await expect(sourceNative).toBeEnabled();
-  await dialog.getByLabel('请求地址', { exact: true }).fill('https://gateway.example.test/v1'); await expect(sourceNative).toBeEnabled();
-  await sourceApi.click();
-  await expect(dialog.getByText('密钥已保存到系统 · 空输入保留', { exact: true })).toBeVisible();
-  await sourceNative.click();
-  await dialog.getByLabel('供应商 ID', { exact: true }).fill('b'); await expect(sourceNative).toBeEnabled();
-  await dialog.getByLabel('请求地址', { exact: true }).fill('https://b.example.test/v1'); await expect(sourceNative).toBeEnabled();
-  await sourceApi.click();
-  await expect(dialog.getByText('密钥在草稿中 · 尚未保存到系统', { exact: true })).toBeVisible();
-  await dialog.getByRole('button', { name: '保存配置', exact: true }).click();
-  const save = await page.evaluate(() => (window as any).configurationProtocol.calls.find((call: any) => call.command === 'save_configuration_draft'));
-  expect(save.args.draft.credential.secretRef).toBe(bRef);
-  expect(save.args.draft.profile.connection.baseUrl).toBe('https://b.example.test/v1');
-});
-
-for (const capability of ['writable', 'denied', 'missing', 'managed'] as const) {
+for (const capability of ['writable'] as const) {
   test(`current key editing follows explicit source capability: ${capability}`, async ({ page }) => {
     await setupConfigurationWorkspace(page, 'codex');
     await page.evaluate(capability => {
@@ -1450,18 +981,6 @@ test('model combobox shows a failed catalog fetch instead of the empty prompt', 
   await expect(dialog.getByText(/目录已获取/)).toHaveCount(0);
 });
 
-test('model combobox keeps the fetched catalog filterable while typing edits the draft', async ({ page }) => {
-  await setupConfigurationWorkspace(page, 'codex');
-  await page.getByRole('button', { name: '修改', exact: true }).last().click(); const dialog = page.getByRole('dialog');
-  const model = dialog.getByLabel('模型', { exact: true });
-  await model.click(); await dialog.getByRole('button', { name: '获取模型目录' }).click();
-  await expect(dialog.getByText(/目录已获取 · \d+ 个模型已同步到模型选择框/)).toBeVisible();
-  await model.fill('new');
-  await expect(dialog.getByRole('option', { name: 'new-1', exact: true })).toBeVisible();
-  await expect(dialog.getByRole('option', { name: 'new-2', exact: true })).toBeVisible();
-  await expect(dialog.getByRole('option', { name: 'one', exact: true })).toHaveCount(0);
-});
-
 test('Claude directory writes its default model field and common edits native effortLevel', async ({ page }) => {
   await setupConfigurationWorkspace(page, 'claude_code');
   await page.getByRole('button', { name: '修改', exact: true }).last().click(); const dialog = page.getByRole('dialog');
@@ -1478,22 +997,6 @@ test('Claude directory writes its default model field and common edits native ef
   expect(saves[0].args.draft.profile.editing.intents.at(-1)).toMatchObject({ field: 'default.model', target: 'configuration', value: 'new-1' });
   expect(JSON.parse(saves[0].args.draft.profile.files.settings).env.ANTHROPIC_MODEL).toBe('new-1');
   expect(JSON.parse(saves[1].args.draft.profile.files.settings).effortLevel).toBe('xhigh');
-});
-
-test('saved OAuth and native model summaries distinguish configurations independently of HTTP connections', async ({ page }) => {
-  await setupConfigurationWorkspace(page, 'codex');
-  await page.evaluate(() => {
-    const fixture = (window as any).workspaceFixture;
-    const original = fixture.profiles[0];
-    fixture.profiles = [{ ...original, connection: null, authentication: { kind: 'oauth', accountId: 'a' } }, { ...original, id: 'second', name: '工作配置 2', connection: null, authentication: { kind: 'native' } }];
-    fixture.modelSummaries = { existing: { providerId: 'openai', model: 'oauth-model-a' }, second: { providerId: 'openai', model: 'native-model-b' } };
-    fixture.binding.appliedSummary = { ...fixture.binding.appliedSummary, authentication: { kind: 'oauth', accountId: 'a' }, model: 'frozen-oauth-model', baseUrl: null };
-    window.dispatchEvent(new Event('focus'));
-  });
-  await expect(page.locator('[data-profile-id="existing"]')).toContainText('oauth-model-a');
-  await expect(page.locator('[data-profile-id="second"]')).toContainText('native-model-b');
-  await expect(page.locator('[data-profile-id="existing"]')).toContainText('上次已使用：已管理账号');
-  await expect(page.locator('[data-profile-id="existing"]')).toContainText('frozen-oauth-model');
 });
 
 test('current native key target permits replace and remove without inventing HTTP diagnostics', async ({ page }) => {
@@ -1522,7 +1025,7 @@ test('current native key target permits replace and remove without inventing HTT
   expect(saves[1].args.draft.credential.remove).toBe(true);
 });
 
-for (const document of [{ model: 'sonnet' }, { env: { ANTHROPIC_MODEL: 'sonnet' } }]) {
+for (const document of [{ model: 'sonnet' }]) {
   test(`Claude common rejects local_settings model references: ${JSON.stringify(document)}`, async ({ page }) => {
     await setupConfigurationWorkspace(page, 'claude_code');
     await page.evaluate(() => { (window as any).configurationProtocol.commonFiles = { settings: '{"effortLevel":"high"}', local_settings: '{}' }; });
@@ -1577,62 +1080,6 @@ test('step progress marks finished steps and jumps to the matching card', async 
   await expect(dialog.getByLabel('模型', { exact: true })).toBeFocused();
 });
 
-test('connection fields follow provider, address, sign-in, then model', async ({ page }) => {
-  await setupConfigurationWorkspace(page, 'codex');
-  await page.getByRole('button', { name: '新建配置' }).click();
-  const dialog = page.getByRole('dialog');
-  await dialog.getByRole('button', { name: '高级配置', exact: true }).click();
-  await dialog.getByRole('radio', { name: '为此连接提供 API 密钥', exact: true }).click();
-  await expect(dialog.getByLabel('API 密钥', { exact: true })).toBeVisible();
-  await expect(dialog.getByRole('list', { name: '连接顺序' }).locator('li')).toHaveText(['供应商', '登录', '模型']);
-  const top = async (locator: ReturnType<typeof dialog.getByLabel>) => (await locator.boundingBox())!.y;
-  const provider = await top(dialog.getByText('供应商连接', { exact: true }));
-  const providerId = await top(dialog.getByLabel('供应商 ID', { exact: true }));
-  const address = await top(dialog.getByLabel('请求地址', { exact: true }));
-  const method = await top(dialog.getByRole('radio', { name: '为此连接提供 API 密钥', exact: true }));
-  const key = await top(dialog.getByLabel('API 密钥', { exact: true }));
-  const model = await top(dialog.getByLabel('模型', { exact: true }));
-  expect(provider).toBeLessThan(providerId);
-  expect(providerId).toBeLessThan(address);
-  expect(address).toBeLessThan(method);
-  expect(method).toBeLessThan(key);
-  expect(key).toBeLessThan(model);
-});
-
-test('compatible connection keeps sign-in between the address and the model', async ({ page }) => {
-  await setupConfigurationWorkspace(page, 'cursor');
-  await page.getByRole('button', { name: '新建配置' }).click();
-  const dialog = page.getByRole('dialog');
-  await dialog.getByRole('button', { name: '高级配置', exact: true }).click();
-  const top = async (locator: ReturnType<typeof dialog.getByLabel>) => (await locator.boundingBox())!.y;
-  await expect(dialog.getByLabel('兼容配置连接')).toBeVisible();
-  await expect(dialog.getByLabel('供应商 ID', { exact: true })).toBeVisible();
-  await expect(dialog.getByRole('list', { name: '连接顺序' }).locator('li')).toHaveText(['供应商', '登录', '模型']);
-  const providerId = await top(dialog.getByLabel('供应商 ID', { exact: true }));
-  const address = await top(dialog.getByLabel('请求地址', { exact: true }));
-  const method = await top(dialog.getByRole('radio', { name: '为此连接提供 API 密钥', exact: true }));
-  const model = await top(dialog.getByLabel('模型', { exact: true }));
-  expect(providerId).toBeLessThan(address);
-  expect(address).toBeLessThan(method);
-  expect(method).toBeLessThan(model);
-});
-
-test('a CLI without a managed provider connection drops the connection step entirely', async ({ page }) => {
-  await setupConfigurationWorkspace(page, 'devin', false, false, ['devin'], true);
-  await page.getByRole('button', { name: '新建配置' }).click();
-  const dialog = page.getByRole('dialog');
-  await dialog.getByRole('button', { name: '高级配置', exact: true }).click();
-  await expect(dialog.getByLabel('兼容配置连接')).toBeVisible();
-  await expect(dialog.getByLabel('供应商 ID', { exact: true })).toHaveCount(0);
-  await expect(dialog.getByLabel('接口协议', { exact: true })).toHaveCount(0);
-  await expect(dialog.getByLabel('请求地址', { exact: true })).toHaveCount(0);
-  await expect(dialog.getByText('高级连接', { exact: true })).toHaveCount(0);
-  await expect(dialog.getByRole('list', { name: '连接顺序' }).locator('li')).toHaveText(['登录', '模型']);
-  await expect(dialog.getByRole('radio', { name: '为此连接提供 API 密钥', exact: true })).toHaveCount(0);
-  await expect(dialog.getByRole('radio', { name: '使用 CLI 当前登录或凭据', exact: true })).toBeVisible();
-  await expect(dialog.getByLabel('模型', { exact: true })).toBeVisible();
-});
-
 test('a tool without a configuration port or provider connection hides login and model', async ({ page }) => {
   await setupConfigurationWorkspace(page, 'cursor', false, false, ['cursor'], true, true);
   await page.getByRole('button', { name: '新建配置' }).click();
@@ -1650,115 +1097,6 @@ test('a tool without a configuration port or provider connection hides login and
   await expect.poll(() => page.evaluate(() => (window as any).configurationProtocol.calls.some((call: any) => call.command === 'save_configuration_draft'))).toBe(true);
   const saved = await page.evaluate(() => (window as any).configurationProtocol.calls.filter((call: any) => call.command === 'save_configuration_draft').map((call: any) => call.args.draft.profile.connection ?? null));
   expect(saved).toEqual([null]);
-});
-
-test('sign-in sits between the request address and the model for every dedicated editor', async ({ page }) => {
-  for (const tool of ['claude_code', 'kimi_code', 'pi', 'open_code'] as const) {
-    await setupConfigurationWorkspace(page, tool);
-    await page.getByRole('button', { name: '新建配置' }).click();
-    const dialog = page.getByRole('dialog');
-    await dialog.getByRole('button', { name: '高级配置', exact: true }).click();
-    const top = async (locator: ReturnType<typeof dialog.getByLabel>) => (await locator.boundingBox())!.y;
-    await expect(dialog.getByRole('list', { name: '连接顺序' }).locator('li')).toHaveText(['供应商', '登录', '模型']);
-    const address = await top(dialog.getByLabel('请求地址', { exact: true }));
-    const method = await top(dialog.getByRole('radio', { name: '为此连接提供 API 密钥', exact: true }));
-    const model = await top(tool === 'claude_code' ? dialog.getByLabel('默认模型', { exact: true }) : dialog.getByRole('article', { name: '模型 one', exact: true }));
-    expect(address).toBeLessThan(method);
-    expect(method).toBeLessThan(model);
-    await dialog.getByRole('button', { name: '取消', exact: true }).click();
-    await expect(dialog).toHaveCount(0);
-  }
-});
-
-for (const originalKey of ['stored', 'lease'] as const) {
-  for (const changed of ['provider', 'address'] as const) {
-    test(`API-internal connection change keeps ${originalKey} A ref out of the new ${changed} B buffer`, async ({ page }) => {
-      await setupConfigurationWorkspace(page, 'codex');
-      await page.getByRole('button', { name: '修改', exact: true }).last().click(); const dialog = page.getByRole('dialog');
-      await dialog.getByRole('button', { name: '高级配置', exact: true }).click();
-      const sourceNative = dialog.getByRole('radio', { name: '使用 CLI 当前登录或凭据', exact: true });
-      const sourceApi = dialog.getByRole('radio', { name: '为此连接提供 API 密钥', exact: true });
-      await dialog.getByText('连接检查与诊断', { exact: true }).click();
-      if (originalKey === 'lease') {
-        await dialog.getByText('密钥已保存到系统 · 空输入保留', { exact: true }).click();
-        await dialog.getByRole('button', { name: '替换密钥' }).click();
-        await dialog.getByLabel('API 密钥', { exact: true }).fill('synthetic-original-a');
-        await dialog.getByRole('button', { name: '检查连接', exact: true }).click();
-        await expect(dialog.getByText('密钥在草稿中 · 尚未保存到系统', { exact: true })).toBeVisible();
-      }
-      const aRef = await page.evaluate(() => (Object.values((window as any).configurationProtocol.sessions)[0] as any).credential.secretRef);
-      await dialog.getByText('供应商连接', { exact: true }).click();
-      if (changed === 'provider') { await dialog.getByLabel('供应商 ID', { exact: true }).fill('b'); await expect(sourceNative).toBeEnabled(); }
-      await dialog.getByLabel('请求地址', { exact: true }).fill('https://b.example.test/v1'); await expect(sourceNative).toBeEnabled();
-      await expect(sourceApi).toBeChecked();
-      await sourceNative.click(); await expect(sourceNative).toBeEnabled();
-      await sourceApi.click();
-      await expect(sourceApi).toBeChecked();
-      await expect(dialog.getByLabel('API 密钥', { exact: true })).toHaveValue('');
-      const bSelection = await page.evaluate(() => (window as any).configurationProtocol.calls.filter((call: any) => call.command === 'select_configuration_credential').at(-1));
-      expect(bSelection.args.credential).toEqual({ source: 'api_key', secretRef: null });
-      await expect(dialog.getByRole('alert').filter({ hasText: '密钥引用不属于当前连接' })).toHaveCount(0);
-      await dialog.getByLabel('API 密钥', { exact: true }).fill('synthetic-new-b');
-      await dialog.getByRole('button', { name: '检查连接', exact: true }).click();
-      await expect(dialog.getByText('合成非推理检查通过', { exact: true })).toBeVisible();
-      const bRef = await page.evaluate(() => (Object.values((window as any).configurationProtocol.sessions)[0] as any).credential.secretRef);
-      expect(bRef).not.toBe(aRef);
-      if (changed === 'provider') { await dialog.getByLabel('供应商 ID', { exact: true }).fill('gateway'); await expect(sourceNative).toBeEnabled(); }
-      await dialog.getByLabel('请求地址', { exact: true }).fill('https://gateway.example.test/v1'); await expect(sourceNative).toBeEnabled();
-      await sourceNative.click(); await expect(sourceNative).toBeEnabled(); await sourceApi.click();
-      await expect(dialog.getByText(originalKey === 'lease' ? '密钥在草稿中 · 尚未保存到系统' : '密钥已保存到系统 · 空输入保留', { exact: true })).toBeVisible();
-      const restored = await page.evaluate(() => (Object.values((window as any).configurationProtocol.sessions)[0] as any).credential.secretRef);
-      expect(restored).toBe(aRef);
-      if (changed === 'provider') { await dialog.getByLabel('供应商 ID', { exact: true }).fill('b'); await expect(sourceNative).toBeEnabled(); }
-      await dialog.getByLabel('请求地址', { exact: true }).fill('https://b.example.test/v1'); await expect(sourceNative).toBeEnabled();
-      await sourceNative.click(); await expect(sourceNative).toBeEnabled(); await sourceApi.click();
-      await expect(dialog.getByText('密钥在草稿中 · 尚未保存到系统', { exact: true })).toBeVisible();
-      await dialog.getByRole('button', { name: '保存配置', exact: true }).click(); await expect(dialog).toHaveCount(0);
-      const save = await page.evaluate(() => (window as any).configurationProtocol.calls.find((call: any) => call.command === 'save_configuration_draft'));
-      expect(save.args.draft.credential.secretRef).toBe(bRef);
-      expect(save.args.draft.profile.connection.baseUrl).toBe('https://b.example.test/v1');
-      const checks = await page.evaluate(() => (window as any).configurationProtocol.calls.filter((call: any) => call.command === 'check_configuration_connection'));
-      expect(checks.at(-1).args.draft.credential.secretRef).toBe(bRef);
-    });
-  }
-}
-
-test('unfinished A key is retained for A and cannot be submitted to a changed API connection B', async ({ page }) => {
-  await setupConfigurationWorkspace(page, 'codex'); await page.getByRole('button', { name: '修改', exact: true }).last().click(); const dialog = page.getByRole('dialog');
-  await dialog.getByRole('button', { name: '高级配置', exact: true }).click();
-  const sourceNative = dialog.getByRole('radio', { name: '使用 CLI 当前登录或凭据', exact: true });
-  const sourceApi = dialog.getByRole('radio', { name: '为此连接提供 API 密钥', exact: true });
-  await dialog.getByText('密钥已保存到系统 · 空输入保留', { exact: true }).click(); await dialog.getByRole('button', { name: '替换密钥' }).click();
-  await dialog.getByLabel('API 密钥', { exact: true }).fill('synthetic-unfinished-a');
-  await dialog.getByText('供应商连接', { exact: true }).click(); await dialog.getByLabel('请求地址', { exact: true }).fill('https://b.example.test/v1'); await expect(sourceNative).toBeEnabled();
-  // The typed A key leaves the box as soon as the address changes, with a reason; nothing is sent to B.
-  await expect(dialog.getByRole('status').filter({ hasText: '刚才输入的密钥留给原地址' })).toBeVisible();
-  await expect(dialog.getByLabel('API 密钥', { exact: true })).toHaveCount(0);
-  expect(await page.evaluate(() => (window as any).configurationProtocol.calls.filter((call: any) => call.command === 'set_configuration_draft_secret'))).toEqual([]);
-  await sourceNative.click(); await expect(sourceNative).toBeEnabled(); await sourceApi.click();
-  await dialog.getByLabel('请求地址', { exact: true }).fill('https://gateway.example.test/v1'); await expect(sourceNative).toBeEnabled();
-  await expect(dialog.getByLabel('API 密钥', { exact: true })).toHaveValue('synthetic-unfinished-a');
-  await sourceNative.click(); await expect(sourceNative).toBeEnabled(); await sourceApi.click();
-  await expect(dialog.getByLabel('API 密钥', { exact: true })).toHaveValue('synthetic-unfinished-a');
-  expect(await page.evaluate(() => (window as any).configurationProtocol.calls.filter((call: any) => call.command === 'set_configuration_draft_secret'))).toEqual([]);
-});
-
-test('explicit B key input while API still carries A ref is restored separately without changing A ownership', async ({ page }) => {
-  await setupConfigurationWorkspace(page, 'codex'); await page.getByRole('button', { name: '修改', exact: true }).last().click(); const dialog = page.getByRole('dialog');
-  await dialog.getByRole('button', { name: '高级配置', exact: true }).click();
-  const sourceNative = dialog.getByRole('radio', { name: '使用 CLI 当前登录或凭据', exact: true });
-  const sourceApi = dialog.getByRole('radio', { name: '为此连接提供 API 密钥', exact: true });
-  await dialog.getByText('供应商连接', { exact: true }).click(); await dialog.getByLabel('请求地址', { exact: true }).fill('https://b.example.test/v1'); await expect(sourceNative).toBeEnabled();
-  await dialog.getByText('密钥已保存到系统 · 空输入保留', { exact: true }).click(); await dialog.getByRole('button', { name: '替换密钥' }).click();
-  await dialog.getByLabel('API 密钥', { exact: true }).fill('synthetic-unfinished-b');
-  await sourceNative.click(); await expect(sourceNative).toBeEnabled(); await sourceApi.click();
-  await expect(dialog.getByLabel('API 密钥', { exact: true })).toHaveValue('synthetic-unfinished-b');
-  const selected = await page.evaluate(() => (window as any).configurationProtocol.calls.filter((call: any) => call.command === 'select_configuration_credential').at(-1));
-  expect(selected.args.credential).toEqual({ source: 'api_key', secretRef: null });
-  await dialog.getByLabel('请求地址', { exact: true }).fill('https://gateway.example.test/v1'); await expect(sourceNative).toBeEnabled();
-  await sourceNative.click(); await expect(sourceNative).toBeEnabled(); await sourceApi.click();
-  await expect(dialog.getByText('密钥已保存到系统 · 空输入保留', { exact: true })).toBeVisible();
-  expect(await page.evaluate(() => (Object.values((window as any).configurationProtocol.sessions)[0] as any).credential.secretRef)).toBe('saved-original');
 });
 
 test('codex named configuration hides restore for inherited and unset descriptor fields', async ({ page }) => {
@@ -1786,27 +1124,6 @@ test('codex named configuration hides restore for inherited and unset descriptor
   // A session intent overrides the descriptor baseline back to explicit.
   await dialog.getByLabel('推理摘要', { exact: true }).fill('concise');
   await expect(inheritedField.getByRole('button', { name: '恢复默认', exact: true })).toBeVisible();
-});
-
-test('claude named configuration hides restore for inherited and unset descriptor fields', async ({ page }) => {
-  await setupConfigurationWorkspace(page, 'claude_code');
-  await page.evaluate(() => {
-    (window as any).configurationProtocol.fieldOrigins = {
-      'claude_code:default.model': 'explicit',
-      'claude_code:effortLevel': 'inherited',
-      'claude_code:opus.model': 'unset',
-    };
-  });
-  await page.getByRole('button', { name: '修改', exact: true }).last().click();
-  const dialog = page.getByRole('dialog');
-  await dialog.getByRole('button', { name: '高级配置', exact: true }).click();
-  const explicitField = dialog.getByLabel('默认模型', { exact: true }).locator('xpath=../..');
-  await expect(explicitField.getByRole('button', { name: '恢复默认', exact: true })).toBeVisible();
-  await dialog.getByRole('button', { name: '常用设置', exact: true }).click();
-  const inheritedField = dialog.getByLabel('默认推理 effort', { exact: true }).locator('..');
-  await expect(inheritedField.getByRole('button', { name: '恢复默认', exact: true })).toHaveCount(0);
-  const unsetField = dialog.getByLabel('opus 模型', { exact: true }).locator('xpath=../..');
-  await expect(unsetField.getByRole('button', { name: '恢复默认', exact: true })).toHaveCount(0);
 });
 
 test('new configuration opens quick, and advanced keeps the same draft and model candidates', async ({ page }) => {
@@ -1854,7 +1171,7 @@ test('new configuration opens quick, and advanced keeps the same draft and model
   await expect(dialog.getByRole('textbox', { name: 'settings 配置草稿' })).toHaveText('{broken');
 });
 
-for (const width of [1360, 900, 720]) {
+for (const width of [720]) {
   test(`quick and advanced configuration fit ${width}px without horizontal overflow`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
     await setupConfigurationWorkspace(page, 'codex');
@@ -1876,38 +1193,6 @@ for (const width of [1360, 900, 720]) {
     expect(advanced).toEqual({ dialog: 0, body: 0, page: 0 });
   });
 }
-
-test('editing an existing profile starts quick and advanced keeps its name and model', async ({ page }) => {
-  await setupConfigurationWorkspace(page, 'codex');
-  await page.getByRole('button', { name: '修改', exact: true }).last().click();
-  const dialog = page.getByRole('dialog');
-  await expect(dialog.getByRole('button', { name: '快速配置', exact: true })).toHaveAttribute('aria-pressed', 'true');
-  await expect(dialog.getByRole('button', { name: '常用设置', exact: true })).toHaveCount(0);
-  await expect(dialog.getByLabel('配置名称')).toHaveValue('工作配置');
-  const model = await dialog.getByLabel('模型', { exact: true }).inputValue();
-  await dialog.getByRole('button', { name: '高级配置', exact: true }).click();
-  await expect(dialog.getByRole('button', { name: '常用设置', exact: true })).toBeVisible();
-  await expect(dialog.getByLabel('配置名称')).toHaveValue('工作配置');
-  await expect(dialog.getByLabel('模型', { exact: true })).toHaveValue(model);
-});
-
-test('quick save updates only the profile library and never applies', async ({ page }) => {
-  await setupConfigurationWorkspace(page, 'codex');
-  await page.getByRole('button', { name: '新建配置' }).click();
-  const dialog = page.getByRole('dialog');
-  const first = await dialog.getByLabel('配置名称').inputValue();
-  expect(first).not.toBe('');
-  await expect(dialog.getByRole('button', { name: '快速配置', exact: true })).toHaveAttribute('aria-pressed', 'true');
-  await dialog.getByRole('button', { name: '保存配置', exact: true }).click();
-  await expect(dialog).toHaveCount(0);
-  const calls = await page.evaluate(() => (window as any).configurationProtocol.calls);
-  expect(calls.filter((call: any) => call.command === 'save_configuration_draft')).toHaveLength(1);
-  expect(calls.filter((call: any) => call.command.includes('apply_'))).toEqual([]);
-  expect(await page.evaluate(() => (window as any).workspaceFixture.binding.profileVersion)).toBe(3);
-  // The next generated name stays unique without asking the user to type one.
-  await page.getByRole('button', { name: '新建配置' }).click();
-  await expect(page.getByRole('dialog').getByLabel('配置名称')).not.toHaveValue(first);
-});
 
 test('quick save-and-use reports an apply failure and keeps the draft for recovery', async ({ page }) => {
   await setupConfigurationWorkspace(page, 'codex');

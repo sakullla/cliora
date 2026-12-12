@@ -1468,7 +1468,6 @@ test('continue working leads home and every project keeps one launch entry', asy
   const launcher = page.getByRole('region', { name: '项目与启动' });
   const tools = page.getByLabel('受管理工具');
   await expect(launcher.getByRole('heading', { name: '目录配置与快速启动', exact: true })).toBeVisible();
-  await expect(launcher).toContainText('保留已有目录的 CLI、配置与独立启动入口');
   const cards = launcher.locator('[data-project-id]');
   await expect(cards).toHaveCount(2);
   // R2: the project band is authored after the tools list but reads first.

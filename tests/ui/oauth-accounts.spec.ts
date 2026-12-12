@@ -101,7 +101,6 @@ test('account panel distinguishes pending, cancel, reauthentication, logout and 
   await expect(page.getByText('已将现有原生账号纳入管理；继续使用原目录，未复制令牌。')).toBeVisible();
   const adoption = await page.evaluate(() => (window as any).oauthHarness.calls.filter((call: any) => call.command === 'adopt_native_account'));
   expect(adoption).toEqual([{ command: 'adopt_native_account', args: { toolId: 'codex', label: '既有账号' } }]);
-  await page.screenshot({ path: 'test-results/oauth-accounts.png', fullPage: true });
 });
 
 test('native sign-in stays a read-only snapshot beside managed accounts', async ({ page }) => {
@@ -285,7 +284,6 @@ test('OAuth profile saves and applies the selected account without an API connec
   await setup(page); await page.getByRole('button', { name: '新建配置' }).click();
   const dialog = page.getByRole('dialog'); await dialog.getByRole('radio', { name: '选择已管理账号', exact: true }).click();
   await dialog.getByRole('listitem', { name: '个人账号' }).getByRole('button', { name: '选择并返回' }).click(); await dialog.getByLabel('配置名称').fill('个人订阅');
-  await page.screenshot({ path: 'test-results/oauth-binding.png', fullPage: true });
   await dialog.getByRole('button', { name: '保存配置', exact: true }).click(); await expect(dialog).toHaveCount(0);
   await page.getByRole('button', { name: '使用', exact: true }).first().click();
   await expect.poll(() => page.evaluate(() => (window as any).oauthHarness.binding?.contextId)).toBe('ctx-b');

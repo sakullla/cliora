@@ -27,12 +27,11 @@ jobs:
       matrix:
         include:
           - suite: application
-            files: '^(?!.*workbench-(terminal|webgl)\.spec\.ts).*$'
+            files: '^(?!.*workbench-(?:terminal-)?webgl\.spec\.ts).*$'
             workers: 8
-          # Start the software-GPU tests immediately on their own runner.
-          # They remain sequential so renderers cannot starve one another.
+          # Only true SwiftShader software-GPU WebGL tests run sequentially on 1 worker.
           - suite: terminal
-            files: 'workbench-(terminal|webgl)\.spec\.ts$'
+            files: 'workbench-(?:terminal-)?webgl\.spec\.ts$'
             workers: 1
 
     steps:

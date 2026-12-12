@@ -42,7 +42,7 @@ test('Windows titlebar drag regions trigger window_start_dragging without lockin
   // so Tauri's built-in drag.js never touches tao's broken dragging flag.
   await expect(page.locator('[data-tauri-drag-region]:not([data-tauri-drag-region="false"])')).toHaveCount(0);
 
-  // Top chrome heights remain unchanged (R11): --chrome-h = 50px, --window-bar-h = 40px.
+  // Compact top chrome heights: --chrome-h = 40px, --window-bar-h = 40px.
   const brand = page.locator('.brand');
   const windowBar = page.locator('.window-bar');
   await expect(brand).toBeVisible();
@@ -51,7 +51,7 @@ test('Windows titlebar drag regions trigger window_start_dragging without lockin
   const windowBarBox = await windowBar.boundingBox();
   expect(brandBox).not.toBeNull();
   expect(windowBarBox).not.toBeNull();
-  expect(Math.round(brandBox!.height)).toBe(50);
+  expect(Math.round(brandBox!.height)).toBe(40);
   expect(Math.round(windowBarBox!.height)).toBe(40);
 
   // 1. Non-workbench page: clicking .window-bar blank area and .brand blank area triggers dragging.
@@ -103,7 +103,7 @@ test('Windows titlebar drag regions trigger window_start_dragging without lockin
   await expect(stageBar).toBeVisible();
   const stageBox = await stageBar.boundingBox();
   expect(stageBox).not.toBeNull();
-  expect(Math.round(stageBox!.height)).toBe(50);
+  expect(Math.round(stageBox!.height)).toBe(40);
 
   // Still no active data-tauri-drag-region in Windows mode on the workbench.
   await expect(page.locator('[data-tauri-drag-region]:not([data-tauri-drag-region="false"])')).toHaveCount(0);
@@ -116,7 +116,7 @@ test('Windows titlebar drag regions trigger window_start_dragging without lockin
 
   // Click .brand blank area while on workbench.
   const wbBrandBox = (await brand.boundingBox())!;
-  expect(Math.round(wbBrandBox.height)).toBe(50);
+  expect(Math.round(wbBrandBox.height)).toBe(40);
   await page.mouse.click(wbBrandBox.x + wbBrandBox.width - 55, wbBrandBox.y + wbBrandBox.height / 2);
   counts = await dragCounters(page);
   expect(counts.dragStarts).toBe(dragsBeforeStage + 2);
@@ -147,7 +147,7 @@ test('Windows titlebar drag regions trigger window_start_dragging without lockin
   const launcherBar = page.locator('header[data-window-titlebar="windows"]').filter({ has: page.locator('[data-launcher-back]') });
   await expect(launcherBar).toBeVisible();
   const launcherBox = (await launcherBar.boundingBox())!;
-  expect(Math.round(launcherBox.height)).toBe(50);
+  expect(Math.round(launcherBox.height)).toBe(40);
 
   const dragsBeforeLauncher = (await dragCounters(page)).dragStarts;
   await page.mouse.click(launcherBox.x + launcherBox.width * 0.5, launcherBox.y + launcherBox.height / 2);
@@ -189,4 +189,16 @@ test('macOS keeps native data-tauri-drag-region attributes and does not invoke c
   await page.mouse.click(windowBarBox.x + 60, windowBarBox.y + windowBarBox.height / 2);
   const counts = await dragCounters(page);
   expect(counts.dragStarts).toBe(0);
+
+  // macOS compact 40px top chrome and 48px folded rail with clean traffic-light clearance.
+  const stageBar = page.locator('header[data-window-titlebar="macos"]').first();
+  await expect(stageBar).toBeVisible();
+  expect(Math.round((await stageBar.boundingBox())!.height)).toBe(40);
+  await page.locator('.sidebar-toggle').click();
+  await expect(page.locator('.shell')).toHaveAttribute('data-sidebar-collapsed', 'true');
+  const foldedSidebar = (await page.locator('.sidebar').boundingBox())!;
+  expect(Math.round(foldedSidebar.width)).toBe(48);
+  const stageIconBox = (await stageBar.locator('[data-stage-icon]').boundingBox())!;
+  // Traffic lights occupy x <= 76px; the stage icon must sit cleanly to their right.
+  expect(stageIconBox.x).toBeGreaterThanOrEqual(76);
 });

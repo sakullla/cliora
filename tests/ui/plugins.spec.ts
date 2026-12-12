@@ -190,7 +190,6 @@ test('native plugin lifecycle retains context, policy, ownership and load distin
   await card.getByRole('button').click();
   await details.getByRole('button', { name: '更新' }).click();
   await page.getByRole('dialog').getByRole('button', { name: '更新', exact: true }).click();
-  await page.screenshot({ path: 'test-results/native-plugins.png', fullPage: true });
   await details.getByRole('button', { name: '卸载' }).click(); await page.getByRole('dialog').getByRole('button', { name: '卸载', exact: true }).click(); await expect(page.getByText('Fixture plugin', { exact: true })).toHaveCount(0);
   const actions = await page.evaluate(() => (window as any).pluginsHarness.calls.filter((c: any) => c.command === 'operate_native_plugin').map((c: any) => c.args.request.action));
   expect(actions).toEqual(['disable', 'enable', 'install', 'update', 'uninstall']);

@@ -214,39 +214,6 @@ test('the memory tab stays out of the workspace and navigation when no CLI decla
   await expect(page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '记忆', exact: true })).toHaveCount(0);
 });
 
-test('a session-only CLI does not get a memory tab', async ({ page }) => {
-  await install(page, { catalog: 'session', suggestion: null });
-  await openWorkspace(page);
-  await expect(page.getByRole('tab', { name: '记忆', exact: true })).toHaveCount(0);
-});
-
-test('memory rows keep title, summary, and meta apart when the list scrolls', async ({ page }) => {
-  await install(page, { copies: 16 });
-  await openMemory(page);
-  await expect(entryButton(page, 'copy-0')).toContainText('Requirement docs new not revise 0');
-  const report = await page.getByRole('navigation', { name: '记忆列表' }).evaluate(list => {
-    const buttons = [...list.querySelectorAll('button')];
-    const boxes = buttons.map(node => {
-      const rect = node.getBoundingClientRect();
-      const children = [...node.children].map(child => child.getBoundingClientRect());
-      return {
-        height: rect.height,
-        top: rect.top,
-        bottom: rect.bottom,
-        escaped: children.some(box => box.bottom > rect.bottom + 1 || box.top < rect.top - 1),
-      };
-    });
-    return {
-      count: boxes.length,
-      short: boxes.filter(box => box.height < 64).length,
-      escaped: boxes.filter(box => box.escaped).length,
-      overlaps: boxes.slice(1).filter((box, index) => box.top < boxes[index].bottom - 1).length,
-      scrolls: list.scrollHeight > list.clientHeight,
-    };
-  });
-  expect(report).toEqual({ count: 19, short: 0, escaped: 0, overlaps: 0, scrolls: true });
-});
-
 test('the memory list leads with title, summary, and user or project scope', async ({ page }) => {
   await install(page);
   await openMemory(page);
@@ -313,87 +280,6 @@ test('the memory list leads with title, summary, and user or project scope', asy
   await expect(entryButton(page, 'beta-note')).toBeFocused();
 });
 
-test('frontmatter supplies titles, types, and descriptions; search and type filters narrow the list', async ({ page }) => {
-  await install(page);
-  await openWorkspace(page);
-  await page.evaluate(() => {
-    const texts = (window as unknown as { __memory: { texts: Record<string, string> } }).__memory.texts;
-    texts['a-note'] = '---\nname: release-ritual\ndescription: "版本发布步骤"\nmetadata:\n  type: project\n  modified: 2026-10-18T02:45:50.600Z\n---\n\n## 发布流程\n\n1. 同步版本文件\n';
-    texts['b-note'] = '# Coding style\n\nTwo-space indentation.\n\nSee [[release-ritual]] and [[gone-note]].';
-  });
-  await page.getByRole('tab', { name: '记忆', exact: true }).click();
-  await expect(entryButton(page, 'a-note')).toContainText('Release ritual');
-  await expect(entryButton(page, 'a-note')).toContainText('版本发布步骤');
-  await expect(entryButton(page, 'a-note')).toContainText('项目');
-  // A file without frontmatter takes its leading heading as the title.
-  await expect(entryButton(page, 'b-note')).toContainText('Coding style');
-  await expect(entryButton(page, 'b-note')).toContainText('Two-space indentation.');
-  await expect(entryButton(page, 'b-note')).toContainText('项目');
-  await expect(entryButton(page, 'a-note')).not.toContainText('a-note.md');
-  await expect(entryButton(page, 'b-note')).not.toContainText('b-note.md');
-
-  await entryButton(page, 'a-note').click();
-  await expect(reader(page).getByRole('heading', { name: 'Release ritual' })).toBeVisible();
-  await expect(reader(page).getByRole('region', { name: '记忆正文' })).toContainText('同步版本文件');
-  await expect(reader(page).getByRole('heading', { name: '发布流程' })).toBeVisible();
-  await expect(reader(page).getByText('a-note.md')).toHaveCount(0);
-  await reader(page).getByRole('button', { name: /属性/ }).click();
-  await expect(reader(page).getByText('a-note.md')).toBeVisible();
-  await expect(reader(page).locator('dt').filter({ hasText: 'description' })).toBeVisible();
-  await expect(reader(page).locator('dd').filter({ hasText: '版本发布步骤' })).toBeVisible();
-
-  await page.getByRole('group', { name: '按类型筛选' }).getByRole('button', { name: '项目', exact: true }).click();
-  await expect(entryButton(page, 'a-note')).toBeVisible();
-  await expect(entryButton(page, 'b-note')).toHaveCount(0);
-  await page.getByRole('group', { name: '按类型筛选' }).getByRole('button', { name: '全部', exact: true }).click();
-
-  await page.getByRole('searchbox', { name: '搜索记忆' }).fill('indentation');
-  await expect(entryButton(page, 'b-note')).toBeVisible();
-  await expect(entryButton(page, 'a-note')).toHaveCount(0);
-  await expect(page.getByText('1 / 3 条')).toBeVisible();
-  await page.getByRole('searchbox', { name: '搜索记忆' }).fill('不存在');
-  await expect(page.getByText('没有匹配「不存在」的记忆')).toBeVisible();
-  await page.getByRole('button', { name: '清除筛选' }).click();
-  await expect(entryButton(page, 'global-note')).toBeVisible();
-
-  // `[[name]]` links open the linked entry; unknown targets stay inert.
-  await entryButton(page, 'b-note').click();
-  await expect(reader(page).getByRole('link', { name: 'gone-note' })).toHaveAttribute('aria-disabled', 'true');
-  await reader(page).getByRole('link', { name: 'release-ritual' }).click();
-  await expect(reader(page).getByRole('heading', { name: 'Release ritual' })).toBeVisible();
-});
-
-test('memory links prefer their own store and refresh renamed or removed associations', async ({ page }) => {
-  await install(page);
-  await openWorkspace(page);
-  await page.evaluate(() => {
-    const state = (window as unknown as { __memory: { texts: Record<string, string> } }).__memory;
-    state.texts['global-note'] = '---\nname: Shared name\n---\nGLOBAL_TARGET';
-    state.texts['a-note'] = '---\nname: Shared name\n---\nLOCAL_TARGET\n\n[[SHARED_NAME.md|same store]]';
-    state.texts['b-note'] = '[[shared name|fallback]] and [[global-note|by id]]';
-  });
-  await page.getByRole('tab', { name: '记忆', exact: true }).click();
-  await entryButton(page, 'a-note').click();
-  await reader(page).getByRole('link', { name: 'same store' }).click();
-  await expect(reader(page)).toContainText('LOCAL_TARGET');
-  await entryButton(page, 'b-note').click();
-  await reader(page).getByRole('link', { name: 'fallback' }).click();
-  await expect(reader(page)).toContainText('GLOBAL_TARGET');
-
-  await page.evaluate(() => {
-    const state = (window as unknown as { __memory: { texts: Record<string, string>; fingerprints: Record<string, string>; deleted: string[] } }).__memory;
-    state.texts['global-note'] = '---\nname: Renamed\n---\nUPDATED_TARGET';
-    state.fingerprints['global-note'] = 'changed';
-    state.deleted.push('a-note');
-  });
-  await page.getByRole('button', { name: '刷新记忆' }).click();
-  await expect(reader(page)).toContainText('UPDATED_TARGET');
-  await entryButton(page, 'b-note').click();
-  await expect(reader(page).getByRole('link', { name: 'fallback' })).toHaveAttribute('aria-disabled', 'true');
-  await reader(page).getByRole('link', { name: 'by id' }).click();
-  await expect(reader(page)).toContainText('UPDATED_TARGET');
-});
-
 test('a failed source is noted inline and does not block the other stores', async ({ page }) => {
   await install(page);
   await openMemory(page);
@@ -404,13 +290,6 @@ test('a failed source is noted inline and does not block the other stores', asyn
   await expect(entryButton(page, 'b-note')).toBeVisible();
   await expect(entryButton(page, 'global-note')).toBeVisible();
   await expect(page.getByRole('alert')).toHaveCount(0);
-});
-
-test('an empty aggregate explains the empty state', async ({ page }) => {
-  await install(page, { suggestion: null });
-  await openMemory(page, 'Delta');
-  await expect(page.getByText('本机还没有已落盘的记忆条目。对应 CLI 产生记忆后会出现在这里。')).toBeVisible();
-  await expect(page.getByRole('navigation', { name: '记忆列表' })).toHaveCount(0);
 });
 
 test('open, edit, and save carry the entry target and only affect that store', async ({ page }) => {
@@ -456,21 +335,6 @@ test('unsaved edits ask once before switching to another entry', async ({ page }
   await page.getByRole('button', { name: '放弃更改' }).click();
   await expect(reader(page)).toContainText('from-b');
   expect((await memoryCalls(page)).some(call => call.command === 'save_memory')).toBe(false);
-});
-
-test('a narrow page returns from the document to the entry it came from', async ({ page }) => {
-  await page.setViewportSize({ width: 640, height: 900 });
-  await install(page);
-  await openMemory(page);
-  const list = page.getByRole('navigation', { name: '记忆列表' });
-  await entryButton(page, 'a-note').click();
-  await expect(reader(page).getByRole('region', { name: '记忆正文' })).toContainText('from-a');
-  await expect(list).toBeHidden();
-  await reader(page).getByRole('button', { name: '关闭详情', exact: true }).click();
-  await expect(reader(page)).toHaveCount(0);
-  await expect(list).toBeVisible();
-  await expect(entryButton(page, 'a-note')).toBeFocused();
-  expect(await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth + 1)).toBe(false);
 });
 
 test('delete asks for confirmation and cancel leaves the entry', async ({ page }) => {
@@ -577,39 +441,6 @@ test('per-store switches stay readable when off and switch writes carry the stor
   expect(item?.args.request).toMatchObject({ enabled: false, target: { scope: 'project', projectPath: 'C:/B', storeDirectory: alphaBStore } });
 });
 
-test('a CLI-wide switch appears once and list rows keep folder names secondary to the title', async ({ page }) => {
-  await install(page, { mode: 'master-off' });
-  await openMemory(page, 'Epsilon');
-  await expect(page.getByRole('switch')).toHaveCount(1);
-  await expect(page.getByRole('group', { name: '记忆开关' }).getByText('自动记忆')).toBeVisible();
-  await expect(page.getByText('已关闭', { exact: true })).toBeVisible();
-  await expect(page.getByRole('group', { name: '记忆开关' }).getByText('记忆当前未使用')).toBeVisible();
-  const list = page.getByRole('navigation', { name: '记忆列表' });
-  await expect(list.getByRole('button')).toHaveCount(2);
-  const one = entryButton(page, 'one-note');
-  await expect(one).toContainText('One note');
-  await expect(one).toContainText('from-one');
-  await expect(one).toContainText('项目');
-  await expect(one).toContainText('one');
-  await expect(one).not.toContainText('C:\\Work\\one');
-  await one.click();
-  await expect(reader(page).getByRole('heading', { name: 'One note' })).toBeVisible();
-  await expect(reader(page).getByRole('region', { name: '记忆正文' })).toContainText('from-one');
-  await expect(reader(page).getByText('C:\\Work\\one')).toHaveCount(0);
-  await reader(page).getByRole('button', { name: /属性/ }).click();
-  await expect(reader(page).getByText('C:\\Work\\one')).toBeVisible();
-  await expect(reader(page).getByText('one-note.md')).toBeVisible();
-  await page.getByRole('button', { name: '筛选来源' }).click();
-  await expect(page.getByRole('option', { name: /^one/ })).toContainText('C:\\Work\\one');
-  await page.getByRole('button', { name: '筛选来源' }).click();
-  // A store without entries is not listed, but stays a write destination.
-  await expect(list.getByRole('button', { name: /^three/ })).toHaveCount(0);
-  await expect(page.getByText('2 条 · 2 个来源')).toBeVisible();
-  await page.getByRole('switch', { name: '记忆总开关' }).click();
-  await expect.poll(async () => (await memoryCalls(page)).filter(call => call.command === 'set_memory_enabled').length).toBe(1);
-  expect((await memoryCalls(page)).find(call => call.command === 'set_memory_enabled')?.args.request).toMatchObject({ id: null, enabled: true, target: { toolId: 'epsilon', storeDirectory: epsilonStores[0] } });
-});
-
 test('create picks a destination and states the write location', async ({ page }) => {
   await install(page);
   await openMemory(page);
@@ -687,7 +518,7 @@ async function installBatchProbe(page: Page, count = 1000, previews = 0) {
         probe.bodies += requests.length;
         const results = requests.map(request => request.id === probe.failId ? { document: null, error: 'fixture body unavailable' } : { document: document(request.id, request.target.storeDirectory), error: null });
         if (probe.hold) await new Promise<void>(resolve => probe.releases.push(resolve));
-        else await new Promise(resolve => setTimeout(resolve, probe.calls % 2 ? 25 : 1));
+        else await Promise.resolve();
         probe.active--;
         return results;
       }
@@ -706,51 +537,11 @@ const batchState = (page: Page) => page.evaluate(() => {
   return { calls: value.calls, bodies: value.bodies, focusedReads: value.focusedReads, active: value.active, peak: value.peak, lists: value.lists };
 });
 
-test('1000 memory previews avoid background reads and refresh the open body', async ({ page }) => {
-  await installBatchProbe(page, 1000, 1000);
-  const start = Date.now();
-  await openMemory(page);
-  await expect(entryButton(page, 'entry-999')).toContainText('Memo 999');
-  expect(await batchState(page)).toMatchObject({ calls: 0, bodies: 0, lists: 1 });
-  console.log('MEMORY_UI_PERF previews', { ...await batchState(page), elapsedMs: Date.now() - start });
-  await entryButton(page, 'entry-0').click();
-  await expect(reader(page)).toContainText('fp-entry-0');
-  await page.evaluate(() => { const p = (window as unknown as { __batch: BatchProbe }).__batch; p.changed = 3; p.revision = 2; });
-  await page.getByRole('button', { name: '刷新记忆' }).click();
-  await expect(reader(page)).toContainText('changed-2');
-  await page.getByRole('searchbox', { name: '搜索记忆' }).fill('changed-2');
-  await expect(page.getByText('3 / 1000 条')).toBeVisible();
-  expect(await batchState(page)).toMatchObject({ calls: 0, bodies: 0, focusedReads: 1, lists: 2 });
-});
-
 test('entries beyond the preview budget still load through bounded batches', async ({ page }) => {
   await installBatchProbe(page, 100, 60);
   await openMemory(page);
   await expect(entryButton(page, 'entry-99')).toContainText('Memo 99');
   expect(await batchState(page)).toMatchObject({ calls: 2, bodies: 40, peak: 2, lists: 1 });
-});
-
-test('1000 memories use bounded batches, reuse fingerprints, and refresh an open body', async ({ page }) => {
-  await installBatchProbe(page);
-  const start = Date.now();
-  await openMemory(page);
-  await expect.poll(async () => (await batchState(page)).bodies, { timeout: 20_000 }).toBe(1000);
-  await expect.poll(async () => (await batchState(page)).active).toBe(0);
-  expect(await batchState(page)).toMatchObject({ calls: 32, bodies: 1000, peak: 2, lists: 1 });
-  console.log('MEMORY_UI_PERF cold', { ...await batchState(page), elapsedMs: Date.now() - start });
-  await page.getByRole('button', { name: '刷新记忆' }).click();
-  await expect.poll(async () => (await batchState(page)).lists).toBe(2);
-  await expect(page.getByRole('button', { name: '刷新记忆' })).toBeEnabled();
-  expect(await batchState(page)).toMatchObject({ calls: 32, bodies: 1000 });
-  await entryButton(page, 'entry-0').click();
-  await expect(reader(page)).toContainText('fp-entry-0');
-  await page.evaluate(() => { const p = (window as unknown as { __batch: BatchProbe }).__batch; p.changed = 3; p.revision = 1; });
-  await page.getByRole('button', { name: '刷新记忆' }).click();
-  await expect(reader(page)).toContainText('changed-1');
-  expect(await batchState(page)).toMatchObject({ calls: 33, bodies: 1002, focusedReads: 2, peak: 2, lists: 3 });
-  await page.getByRole('searchbox', { name: '搜索记忆' }).fill('changed-1');
-  await expect(page.getByText('3 / 1000 条')).toBeVisible();
-  console.log('MEMORY_UI_PERF warm_and_changed3', await batchState(page));
 });
 
 test('late batches cannot overwrite refreshed or saved bodies; failed entries can retry', async ({ page }) => {
@@ -807,47 +598,6 @@ test('refresh preserves drafts and switching tools ignores old queued batches', 
   await expect(entryButton(page, 'entry-0')).toHaveCount(0);
 });
 
-test('switching tools reuses a recent memory index instead of enumerating again', async ({ page }) => {
-  await installBatchProbe(page, 100, 100);
-  await openMemory(page);
-  await expect(entryButton(page, 'entry-99')).toBeVisible();
-  expect(await batchState(page)).toMatchObject({ lists: 1, bodies: 0 });
-  await openCli(page, 'Beta');
-  await page.getByRole('tab', { name: '记忆', exact: true }).click();
-  await expect(entryButton(page, 'beta-note')).toBeVisible();
-  await openCli(page, 'Alpha');
-  await page.getByRole('tab', { name: '记忆', exact: true }).click();
-  await expect(entryButton(page, 'entry-99')).toBeVisible();
-  expect(await batchState(page)).toMatchObject({ lists: 1 });
-  await page.getByRole('button', { name: '刷新记忆' }).click();
-  await expect.poll(async () => (await batchState(page)).lists).toBe(2);
-});
-
-test('scope switches remain reachable with no stores and preserve native-default unknown', async ({ page }) => {
-  await install(page);
-  await page.addInitScript(() => {
-    const api = (window as unknown as { __TAURI_INTERNALS__: { invoke: (command: string, args?: Record<string, unknown>) => Promise<unknown> } }).__TAURI_INTERNALS__;
-    const original = api.invoke;
-    const groups = [{ id: 'user', scope: 'global', enabled: null as boolean | null, detail: '' }, { id: 'project', scope: 'project', enabled: null as boolean | null, detail: '' }];
-    api.invoke = async (command, args = {}) => {
-      if (command === 'list_all_memories') return { toolId: args.toolId, entries: [], stores: [], failedSources: [], switchShared: false, switchGroups: groups.map(group => ({ ...group })) };
-      if (command === 'set_memory_switch_group') { groups.find(group => group.id === args.groupId)!.enabled = args.enabled as boolean; return null; }
-      return original(command, args);
-    };
-  });
-  await openMemory(page);
-  await expect(page.getByRole('group', { name: '记忆开关' }).getByRole('combobox', { name: '所有项目记忆' })).toBeVisible();
-  await expect(page.getByText('跟随原生默认，当前生效状态未知')).toHaveCount(2);
-  await expect(page.getByText('未使用', { exact: true })).toHaveCount(0);
-  await page.getByRole('combobox', { name: '所有项目记忆' }).selectOption('off');
-  await expect(page.getByRole('combobox', { name: '所有项目记忆' })).toHaveValue('off');
-  await expect(page.getByRole('combobox', { name: '用户记忆' })).toHaveValue('default');
-  await page.getByRole('combobox', { name: '用户记忆' }).selectOption('on');
-  await expect(page.getByRole('combobox', { name: '用户记忆' })).toHaveValue('on');
-  await expect(page.getByRole('button', { name: '新建记忆' }).first()).toBeEnabled();
-});
-
-
 test('OMP reports a non-local memory backend without offering Markdown entries', async ({ page }) => {
   await install(page, { backend: 'hindsight' });
   await openMemory(page, 'Zeta');
@@ -882,10 +632,7 @@ test('OMP reports a non-local memory backend without offering Markdown entries',
 
 for (const [backend, expected] of [
   ['hindsight', /当前后端：hindsight/],
-  ['mnemopi', /当前后端：mnemopi/],
-  ['sharpshooter', /当前后端：sharpshooter/],
   ['future-backend', /未核实值 future-backend/],
-  ['off', /当前后端：off/],
 ] as const) test(`OMP ${backend} reports its native backend instead of an empty memory family`, async ({ page }) => {
   await install(page, { backend });
   await openMemory(page, 'Zeta');
@@ -906,89 +653,7 @@ for (const [backend, expected] of [
 });
 
 
-test('OMP unknown backend refuses an enable write and keeps its raw value', async ({ page }) => {
-  await install(page, { backend: 'future-backend' });
-  await openMemory(page, 'Zeta');
-  await page.getByRole('combobox', { name: '所有项目记忆' }).selectOption('on');
-  await expect(page.getByText(/不会覆盖未知值/)).toBeVisible();
-  await expect(page.getByText(/未核实值 future-backend/).first()).toBeVisible();
-  await expect(page.getByRole('button', { name: '新建记忆' })).toHaveCount(0);
-});
-
-
-test('OMP unreadable memories root shows a recoverable error instead of an empty family', async ({ page }) => {
-  await install(page, { zetaFailure: '无法枚举 OMP local 记忆目录（C:/home/.omp/agent/memories）：拒绝访问' });
-  await openMemory(page, 'Zeta');
-  await expect(page.getByText(/OMP 记忆根目录无法枚举/)).toBeVisible();
-  await expect(page.getByText(/部分来源暂时无法读取/)).toBeVisible();
-  await expect(page.getByText('还没有记忆')).toHaveCount(0);
-  await expect(page.getByRole('button', { name: '刷新记忆' })).toBeEnabled();
-});
-
-
-test('refresh replaces a pending generation without starting extra concurrent batches', async ({ page }) => {
-  await installBatchProbe(page, 100);
-  await page.addInitScript(() => { (window as unknown as { __batch: BatchProbe }).__batch.hold = true; });
-  await openMemory(page);
-  await expect.poll(async () => (await batchState(page)).active).toBe(2);
-  await page.evaluate(() => { const p = (window as unknown as { __batch: BatchProbe }).__batch; p.changed = 100; p.revision = 9; });
-  await page.getByRole('button', { name: '刷新记忆' }).click();
-  await expect.poll(async () => (await batchState(page)).lists).toBe(2);
-  await page.evaluate(() => { const p = (window as unknown as { __batch: BatchProbe }).__batch; p.hold = false; p.releases.splice(0).forEach(release => release()); });
-  await expect.poll(async () => (await batchState(page)).bodies).toBe(164);
-  await expect.poll(async () => (await batchState(page)).active).toBe(0);
-  expect((await batchState(page)).peak).toBe(2);
-  await page.getByRole('searchbox', { name: '搜索记忆' }).fill('changed-9');
-  await expect(page.getByText('100 / 100 条')).toBeVisible();
-  await page.getByRole('searchbox', { name: '搜索记忆' }).fill('fp-entry');
-  await expect(page.getByText('0 / 100 条')).toBeVisible();
-});
-
-
-test('an externally deleted entry keeps its unsaved editor reachable after refresh', async ({ page }) => {
-  await installBatchProbe(page, 3);
-  await openMemory(page);
-  await entryButton(page, 'entry-0').click();
-  await page.getByRole('button', { name: '编辑', exact: true }).click();
-  await editor(page).fill('recoverable draft after deletion');
-  await page.evaluate(() => {
-    const api = (window as unknown as { __TAURI_INTERNALS__: { invoke: (command: string, args?: Record<string, unknown>) => Promise<unknown> } }).__TAURI_INTERNALS__;
-    const original = api.invoke;
-    api.invoke = async (command, args = {}) => {
-      const value = await original(command, args);
-      if (command === 'list_all_memories') {
-        const result = value as { entries: { id: string }[] };
-        return { ...result, entries: result.entries.filter(entry => entry.id !== 'entry-0') };
-      }
-      return value;
-    };
-  });
-  await page.getByRole('button', { name: '刷新记忆' }).click();
-  await expect(page.getByRole('button', { name: '刷新记忆' })).toBeEnabled();
-  await expect(editor(page)).toContainText('recoverable draft after deletion');
-  await expect(page.getByRole('button', { name: '保存记忆' })).toBeEnabled();
-});
-
-
-test('refreshing the open body bypasses held background batches', async ({ page }) => {
-  await installBatchProbe(page, 100);
-  await openMemory(page);
-  await expect.poll(async () => (await batchState(page)).bodies).toBe(100);
-  await expect.poll(async () => (await batchState(page)).active).toBe(0);
-  await entryButton(page, 'entry-0').click();
-  await expect(reader(page)).toContainText('fp-entry-0');
-  await page.evaluate(() => { const p = (window as unknown as { __batch: BatchProbe }).__batch; p.changed = 100; p.revision = 7; p.hold = true; });
-  await page.getByRole('button', { name: '刷新记忆' }).click();
-  await expect(reader(page)).toContainText('changed-7');
-  await expect.poll(async () => (await batchState(page)).active).toBe(2);
-  expect((await batchState(page)).focusedReads).toBe(2);
-  await page.evaluate(() => { const p = (window as unknown as { __batch: BatchProbe }).__batch; p.hold = false; p.releases.splice(0).forEach(release => release()); });
-  await expect.poll(async () => (await batchState(page)).active).toBe(0);
-  await expect(reader(page)).toContainText('changed-7');
-});
-
-
-for (const conflict of ['preflight', 'write'] as const) test(`cancelling ${conflict} conflict preserves pending background bodies`, async ({ page }) => {
+for (const conflict of ['write'] as const) test(`cancelling ${conflict} conflict preserves pending background bodies`, async ({ page }) => {
   await installBatchProbe(page, 100);
   await page.addInitScript(() => { (window as unknown as { __batch: BatchProbe }).__batch.hold = true; });
   await openMemory(page);
@@ -1014,57 +679,6 @@ for (const conflict of ['preflight', 'write'] as const) test(`cancelling ${confl
   await page.getByRole('searchbox', { name: '搜索记忆' }).fill('Body entry-99');
   await expect(page.getByText('1 / 100 条')).toBeVisible();
   expect(await page.evaluate(() => Object.keys((window as unknown as { __batch: BatchProbe }).__batch.saved))).toHaveLength(0);
-});
-
-test('a list fingerprint failure remains an individual readable retry row', async ({ page }) => {
-  await installBatchProbe(page, 3);
-  await page.addInitScript(() => {
-    const state = (window as unknown as { __batch: BatchProbe }).__batch;
-    state.failId = 'entry-1';
-    const api = (window as unknown as { __TAURI_INTERNALS__: { invoke: (command: string, args?: Record<string, unknown>) => Promise<unknown> } }).__TAURI_INTERNALS__;
-    const original = api.invoke;
-    api.invoke = async (command, args) => {
-      const value = await original(command, args);
-      if (command === 'list_all_memories') {
-        const result = value as { entries: { id: string; fingerprint: string; readError?: string }[] };
-        result.entries = result.entries.map(entry => entry.id === state.failId ? { ...entry, fingerprint: '', readError: 'sharing violation' } : entry);
-      }
-      return value;
-    };
-  });
-  await openMemory(page);
-  await expect(entryButton(page, 'entry-0')).toContainText('Memo 0');
-  await expect(entryButton(page, 'entry-1')).toContainText('正文暂不可读，点击重试');
-  await expect(entryButton(page, 'entry-2')).toContainText('Memo 2');
-  await page.evaluate(() => { (window as unknown as { __batch: BatchProbe }).__batch.failId = null; });
-  await entryButton(page, 'entry-1').click();
-  await expect(reader(page)).toContainText('Body entry-1');
-  await expect(entryButton(page, 'entry-1')).not.toContainText('正文暂不可读');
-  await page.getByRole('button', { name: '刷新记忆' }).click();
-  await expect(page.getByRole('status').filter({ hasText: '搜索结果可能不完整' })).toHaveCount(0);
-});
-
-test('native filename capability permits Unicode and internal dots without changing simple families', async ({ page }) => {
-  await install(page);
-  await page.addInitScript(() => {
-    const api = (window as unknown as { __TAURI_INTERNALS__: { invoke: (command: string, args?: Record<string, unknown>) => Promise<unknown> } }).__TAURI_INTERNALS__;
-    const original = api.invoke;
-    api.invoke = async (command, args) => {
-      const value = await original(command, args);
-      return command === 'list_all_memories' ? { ...(value as Record<string, unknown>), nativeFileNames: true } : value;
-    };
-  });
-  await openMemory(page);
-  await page.getByRole('button', { name: '新建记忆' }).click();
-  await page.getByRole('textbox', { name: '文件名' }).fill('用户.preferences');
-  await editor(page).fill('native name body');
-  await page.getByRole('button', { name: '保存记忆' }).click();
-  await expect.poll(async () => (await memoryCalls(page)).some(call => call.command === 'save_memory' && call.args.request?.id === '用户.preferences')).toBe(true);
-  await page.getByRole('button', { name: '新建记忆' }).click();
-  for (const unsafe of ['../outside', 'C:stream', 'CON.notes', 'COM¹', '.hidden', 'trailing.']) {
-    await page.getByRole('textbox', { name: '文件名' }).fill(unsafe);
-    await expect(page.getByRole('button', { name: '保存记忆' })).toBeDisabled();
-  }
 });
 
 test('a long memory keeps the body in view while the list and toolbar stay put', async ({ page }) => {

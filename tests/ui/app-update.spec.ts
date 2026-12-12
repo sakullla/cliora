@@ -55,7 +55,6 @@ test('an automatic update offer surfaces in the sidebar and opens the settings c
   await expect(card.getByRole('heading', { name: '新功能' })).toBeVisible();
   await expect(card.getByRole('listitem').filter({ hasText: '全新安装进度窗口' })).toBeVisible();
   await expect(card.getByRole('button', { name: '下载并安装' })).toBeEnabled();
-  await page.screenshot({ path: testInfo.outputPath('app-update.png') });
 });
 
 test('a manual check without a release reports the current version is latest', async ({ page }) => {

@@ -1,0 +1,306 @@
+import { expect, test } from './sharedPage';
+import { agentMessage, installAcpMock, openPaneMenuItem, openWorkbench, planItem, snapshot, toolItem } from './acpMock';
+
+const PNG_1X1_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a8b8AAAAASUVORK5CYII=';
+
+test('empty launcher starts a direct-prompt ACP session and opens the single-panel advanced modal', async ({ page }) => {
+  await installAcpMock(page, {
+    conversations: [],
+    endpoints: [{ id: 'ep-1', name: 'Local Bridge', url: 'http://127.0.0.1:4312', auth: 'none', enabled: true }],
+  });
+  await openWorkbench(page);
+
+  const input = page.locator('[data-launcher-input]');
+  await expect(input).toBeVisible();
+  await expect(page.locator('[data-launcher-interaction]')).toBeVisible();
+
+  // Single-panel advanced options modal replaces the legacy 5-tab AcpAdvancedConfig drawer.
+  await page.locator('[data-launcher-advanced]').click();
+  const drawer = page.locator('[data-launcher-advanced-drawer]');
+  await expect(drawer).toBeVisible();
+  await expect(drawer.getByRole('tablist')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(drawer).toHaveCount(0);
+
+  await input.fill('Summarize the current architecture');
+  await page.locator('[data-launcher-submit]').click();
+  await expect(page.locator('[data-acp-body="a1"]')).toBeVisible();
+
+  const launches = await page.evaluate(() => (window as any).__acpTest.launches);
+  expect(launches).toHaveLength(1);
+  expect(launches[0].interaction).toBe('acp');
+  expect(launches[0].initialPrompt).toBe('Summarize the current architecture');
+});
+
+test('conversation-first reading column renders Markdown, code copy, tables, images, and compact expandable process pills without legacy chrome', async ({ page }) => {
+  const sample = snapshot({
+    id: 'a1',
+    directory: 'C:/work',
+    info: { title: '架构梳理', updatedAt: null, usage: null },
+    timeline: [
+      { kind: 'message', id: 'u1', role: 'user', text: '请帮我检查缓存实现并输出对比表', truncated: false, turnId: 'turn-1', subagent: null },
+      { kind: 'message', id: 'th1', role: 'thought', text: '先检查缓存模块和对应测试文件', truncated: false, turnId: 'turn-1', subagent: null },
+      toolItem('call-1', {
+        title: '读取 cache.ts',
+        toolKind: 'read',
+        status: 'completed',
+        content: [{ type: 'text', text: 'export const TTL_MS = 60_000;' }],
+        locations: [{ path: 'C:/work/src/cache.ts', line: 1 }],
+      }),
+      toolItem('call-2', {
+        title: '编辑 cache.ts',
+        toolKind: 'edit',
+        status: 'completed',
+        content: [{ type: 'diff', path: 'C:/work/src/cache.ts', oldText: 'const TTL = 10;\n', newText: 'const TTL = 60;\n' }],
+      }),
+      planItem('p1', [
+        { content: '检查缓存 TTL', priority: 'high', status: 'completed' },
+        { content: '补充单元测试', priority: 'medium', status: 'in_progress' },
+      ]),
+      agentMessage('m1', [
+        '## 缓存检查结论',
+        '',
+        '```ts',
+        'export const TTL_MS = 60_000;',
+        '```',
+        '',
+        '| 模块 | 当前值 | 建议 |',
+        '| --- | --- | --- |',
+        '| cache.ts | 10s | 60s |',
+      ].join('\n')),
+      { kind: 'image', id: 'img-1', mimeType: 'image/png', mediaId: 'media-1', name: 'diagram.png', source: 'agent', turnId: 'turn-1', subagent: null } as any,
+    ],
+  });
+
+  await installAcpMock(page, {
+    conversations: [sample],
+    mediaData: { 'media-1': PNG_1X1_BASE64 },
+  });
+  await page.addInitScript(() => {
+    const copied: string[] = [];
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: async (text: string) => { copied.push(text); } },
+    });
+    (window as any).__copiedText = copied;
+  });
+
+  await openWorkbench(page);
+  const body = page.locator('[data-acp-body="a1"]');
+  await expect(body).toBeVisible();
+
+  // Conversation-first: assistant Markdown heading, code block, and table lead visually.
+  await expect(body.getByRole('heading', { name: '缓存检查结论' })).toBeVisible();
+  await expect(body.locator('table')).toContainText('cache.ts');
+  await expect(body.locator('pre code')).toContainText('export const TTL_MS = 60_000;');
+
+  // Legacy heavy chrome is gone: no AcpCollapseRail, no Ctrl+O detail toggle, no duplicate pinned plan header.
+  await expect(page.locator('[data-acp-collapse-rail]')).toHaveCount(0);
+  await expect(page.locator('[data-acp-detail-toggle]')).toHaveCount(0);
+
+  // Compact process pill starts folded and expands cleanly on click to reveal tool details.
+  const process = body.locator('[data-acp-process]').first();
+  await expect(process).toBeVisible();
+  await expect(process.getByText('export const TTL_MS = 60_000;')).toHaveCount(0);
+  await process.locator('button[aria-expanded]').first().click();
+  await expect(process.locator('button[aria-expanded="true"]').first()).toBeVisible();
+  await expect(process).toContainText('读取 cache.ts');
+
+  // Code block copy button writes exact source text.
+  await body.locator('pre').locator('..').getByRole('button', { name: /复制/ }).first().click();
+  await expect.poll(() => page.evaluate(() => (window as any).__copiedText)).toEqual(['export const TTL_MS = 60_000;']);
+
+  // Layer-2 calm status strip surfaces changed files pill linking to diff drawer.
+  await expect(page.locator('[data-acp-session-files]')).toBeVisible();
+});
+
+test('auto-follow scroll stays pinned while streaming, yields when scrolled up, and jumps back to latest', async ({ page }) => {
+  const longTimeline = Array.from({ length: 24 }, (_, idx) => ([
+    { kind: 'message' as const, id: `u-${idx}`, role: 'user' as const, text: `问题 ${idx + 1}`, truncated: false, turnId: `turn-${idx}`, subagent: null },
+    agentMessage(`a-${idx}`, `第 ${idx + 1} 轮回答：\n\n` + '这是用于验证虚拟化滚动和自动跟底行为的正文段落。'.repeat(6), { turnId: `turn-${idx}` }),
+  ])).flat();
+
+  await installAcpMock(page, {
+    conversations: [snapshot({ id: 'a1', state: 'running', timeline: longTimeline })],
+  });
+  await openWorkbench(page);
+
+  const body = page.locator('[data-acp-body="a1"]');
+  await expect(body).toBeVisible();
+  await expect(body.getByText('第 24 轮回答')).toBeVisible();
+
+  // Scroll manually upward via wheel: follow pauses and jump-to-latest appears.
+  const log = body.getByRole('log');
+  await expect(log).toBeVisible();
+  const box = (await log.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.wheel(0, -1200);
+  await log.evaluate((el) => {
+    el.scrollTop = 0;
+    el.dispatchEvent(new Event('scroll'));
+  });
+
+  const jumpBtn = page.locator('[data-acp-jump-latest]');
+  await expect(jumpBtn).toBeVisible();
+
+  // Incoming streamed message does not steal the user's reading position.
+  await page.evaluate(() => {
+    const conv = (window as any).__acpTest.conversations.find((item: any) => item.id === 'a1');
+    const nextTimeline = [
+      ...conv.timeline,
+      { kind: 'message', id: 'a-25', role: 'agent', text: '流式新增的最新回复 STREAM_TAIL_MARKER', truncated: false, turnId: 'turn-24', subagent: null },
+    ];
+    (window as any).__acpSessionState('a1', { timeline: nextTimeline, seq: 2 });
+  });
+  await expect(jumpBtn).toBeVisible();
+
+  // Clicking jump-to-latest scrolls smoothly to the bottom and shows the latest reply.
+  await jumpBtn.click();
+  await expect(body.getByText('STREAM_TAIL_MARKER')).toBeVisible();
+  await expect(jumpBtn).toBeHidden();
+});
+
+test('message actions quote into composer, reuse prompt, and edit-fork when supported', async ({ page }) => {
+  const conv = snapshot({
+    id: 'a1',
+    agent: {
+      protocolVersion: 1,
+      agentInfo: null,
+      promptCapabilities: { image: false, audio: false, embeddedContext: false },
+      sessionCapabilities: { list: true, resume: true, delete: false, close: false, fork: true },
+      loadSession: true,
+      authMethods: [],
+      systemPrompt: { append: false, override: false },
+      logout: false,
+    },
+    timeline: [
+      { kind: 'message', id: 'u1', role: 'user', text: '优化登录重试策略', truncated: false, turnId: 'turn-1', subagent: null, protocolBound: true },
+      agentMessage('m1', '建议采用指数退避并限制最大重试次数。', { turnId: 'turn-1' }),
+    ],
+  });
+  await installAcpMock(page, { conversations: [conv] });
+  await openWorkbench(page);
+
+  const body = page.locator('[data-acp-body="a1"]');
+  const input = page.locator('[data-acp-input-wrap] textarea');
+  await expect(body.getByText('建议采用指数退避')).toBeVisible();
+
+  // Quote assistant message into composer draft.
+  await body.locator('[data-acp-quote]').first().click();
+  await expect(input).toHaveValue(/> 建议采用指数退避/);
+
+  // Reuse user prompt populates composer.
+  await body.locator('[data-acp-reuse]').first().click();
+  await expect(input).toHaveValue(/优化登录重试策略/);
+
+  // Edit & resend (protocol fork) opens inline editor and submits fork request on Enter.
+  await body.locator('[data-acp-edit-resend]').first().click();
+  const editInput = body.locator('[data-acp-edit-input]');
+  await expect(editInput).toBeVisible();
+  await editInput.fill('优化登录重试策略并记录指标');
+  await editInput.press('Enter');
+  await expect.poll(() => page.evaluate(() => (window as any).__acpTest.forks.length)).toBeGreaterThan(0);
+});
+
+test('session rail groups, searches, pins, renames, switches sessions, and removes legacy review-mark and collapsed group', async ({ page }) => {
+  await installAcpMock(page, {
+    conversations: [
+      snapshot({ id: 'a1', directory: 'C:/work/alpha', info: { title: '重构路由', updatedAt: null, usage: null }, timeline: [agentMessage('m1', 'Alpha reply')] }),
+      snapshot({ id: 'a2', directory: 'C:/work/beta', info: { title: '修复样式', updatedAt: null, usage: null }, timeline: [agentMessage('m2', 'Beta reply')] }),
+      snapshot({ id: 'a3', directory: 'C:/work/gamma', info: { title: '性能调优', updatedAt: null, usage: null }, timeline: [agentMessage('m3', 'Gamma reply')] }),
+      snapshot({ id: 'a4', directory: 'C:/work/delta', info: { title: '日志清理', updatedAt: null, usage: null }, timeline: [agentMessage('m4', 'Delta reply')] }),
+    ],
+  });
+  await openWorkbench(page);
+
+  await expect(page.locator('[data-acp-body="a1"]')).toContainText('Alpha reply');
+
+  // Switch between sessions via rail tabs.
+  const betaTab = page.locator('[role="tab"][data-session-id="a2"]');
+  await betaTab.click();
+  await expect(page.locator('[data-acp-body="a2"]')).toContainText('Beta reply');
+
+  // Rail search filters sessions cleanly (visible once session count >= RAIL_SEARCH_MIN = 4).
+  const railSearch = page.locator('aside input[type="search"]').first();
+  await expect(railSearch).toBeVisible();
+  await railSearch.fill('重构');
+  await expect(page.locator('[role="tab"][data-session-id="a1"]')).toBeVisible();
+  await expect(betaTab).toHaveCount(0);
+  await railSearch.fill('');
+  await expect(betaTab).toBeVisible();
+
+  // Flattened stage menu exposes History, Export Markdown, Diagnostics, Pin, Rename without nested submenus or legacy Review Mark / Collapse actions.
+  await page.getByRole('region', { name: '当前会话' }).getByRole('button', { name: '更多终端操作', exact: true }).click();
+  const rootMenu = page.locator('[data-workbench-menu="root"]');
+  await expect(rootMenu).toBeVisible();
+  await expect(rootMenu.locator('[aria-haspopup="menu"]')).toHaveCount(0);
+  await expect(rootMenu.getByRole('menuitem', { name: /整理与视图|标记已审阅|折叠会话/ })).toHaveCount(0);
+  await expect(rootMenu.getByRole('menuitem', { name: /导出 Markdown/ })).toBeVisible();
+  await expect(rootMenu.getByRole('menuitem', { name: /诊断/ })).toBeVisible();
+  await rootMenu.getByRole('menuitem', { name: /导出 Markdown/ }).click();
+  await expect(page.getByRole('dialog')).toBeVisible();
+  await page.keyboard.press('Escape');
+});
+
+test('in-session find highlights matches, steps through hits, and closes cleanly with Escape', async ({ page }) => {
+  await installAcpMock(page, {
+    conversations: [
+      snapshot({
+        id: 'a1',
+        timeline: [
+          { kind: 'message', id: 'u1', role: 'user', text: '检查 token 刷新逻辑', truncated: false, turnId: 'turn-1', subagent: null },
+          agentMessage('m1', '已经确认 token 过期前 5 分钟会自动刷新 token。', { turnId: 'turn-1' }),
+        ],
+      }),
+    ],
+  });
+  await openWorkbench(page);
+
+  await expect(page.locator('[data-acp-body="a1"]')).toContainText('自动刷新 token');
+  await page.getByRole('region', { name: '当前会话' }).getByRole('button', { name: /查找|搜索/ }).first().click();
+
+  const findInput = page.locator('[data-acp-find] input, input[aria-label*="会话内查找"], input[placeholder*="查找"]').first();
+  await expect(findInput).toBeVisible();
+  await findInput.fill('token');
+  await expect(page.locator('[data-acp-body="a1"] mark').first()).toBeVisible();
+
+  await page.keyboard.press('Enter');
+  await page.keyboard.press('Escape');
+  await expect(findInput).toBeHidden();
+});
+
+test('stage menu opens ACP history dialog and diagnostics dialog', async ({ page }) => {
+  const conv = snapshot({
+    id: 'a1',
+    agent: {
+      protocolVersion: 1,
+      agentInfo: null,
+      promptCapabilities: { image: false, audio: false, embeddedContext: false },
+      sessionCapabilities: { list: true, resume: true, delete: true, close: false, fork: false },
+      loadSession: true,
+      authMethods: [],
+      systemPrompt: { append: false, override: false },
+      logout: false,
+    },
+    diagnostics: ['[info] connected via stdio'],
+    timeline: [agentMessage('m1', 'Ready to help.')],
+  });
+  await installAcpMock(page, {
+    conversations: [conv],
+    nativeSessions: [[{ sessionId: 'hist-1', title: '历史会话一', updatedAt: '2026-12-10T10:00:00Z', cwd: 'C:/work' }]],
+  });
+  await openWorkbench(page);
+
+  await openPaneMenuItem(page, /历史会话|历史记录/);
+  const historyDialog = page.getByRole('dialog');
+  await expect(historyDialog).toBeVisible();
+  await expect(historyDialog).toContainText('历史会话一');
+  await page.keyboard.press('Escape');
+  await expect(historyDialog).toHaveCount(0);
+
+  await openPaneMenuItem(page, /诊断/);
+  const diagDialog = page.getByRole('dialog');
+  await expect(diagDialog).toBeVisible();
+  await expect(diagDialog).toContainText('connected via stdio');
+  await page.keyboard.press('Escape');
+});

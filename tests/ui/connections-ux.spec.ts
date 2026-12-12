@@ -61,9 +61,9 @@ test('the configuration board states the applied profile of the current scope', 
   await mockWorkspace(page, 3);
   const region = page.getByRole('region', { name: '工具' });
   const live = region.locator('[data-tools-live]');
-  const context = region.locator('[data-tools-context]');
-  await expect(context).toContainText('本机');
-  await expect(context).toContainText('配置 · 全局配置');
+  await expect(region).toHaveAttribute('data-host-target', 'local');
+  await expect(region.getByRole('tab', { name: '配置', exact: true })).toHaveAttribute('aria-selected', 'true');
+  await expect(region.getByRole('button', { name: '配置范围' })).toContainText('全局配置');
   await expect(live).toContainText('当前生效');
   await expect(live).toContainText('Plan A');
   await expect(live).toHaveAttribute('data-live-profile', 'p0');
@@ -131,7 +131,7 @@ test('a project scope without its own binding says so and never claims a configu
   const appliedDot = await live.evaluate((node) => getComputedStyle(node.querySelector('span')!).backgroundColor);
   await page.getByRole('button', { name: '配置范围' }).click();
   await page.getByRole('option', { name: '测试项目' }).click();
-  await expect(page.getByRole('region', { name: '工具' }).locator('[data-tools-context]')).toContainText('配置 · 测试项目');
+  await expect(page.getByRole('region', { name: '工具' }).getByRole('button', { name: '配置范围' })).toContainText('测试项目');
   await expect(live).toHaveAttribute('data-live-state', 'project_unbound');
   await expect(live).toHaveAttribute('data-live-tone', 'neutral');
   await expect(live).toContainText('未设置项目绑定');
@@ -267,8 +267,10 @@ async function mockRemoteWorkspace(page: Page) {
 
 test('a remote target is unconfirmed instead of empty or in effect', async ({ page }) => {
   await mockRemoteWorkspace(page);
-  await expect(page.getByRole('region', { name: '工具' }).locator('[data-tools-context]')).toContainText('远程主机');
-  const live = page.getByRole('region', { name: '工具' }).locator('[data-tools-live]');
+  const region = page.getByRole('region', { name: '工具' });
+  await expect(region).toHaveAttribute('data-host-target', 'host-live');
+  await expect(page.locator('.host-switcher-trigger')).toContainText('远程主机');
+  const live = region.locator('[data-tools-live]');
   await expect(live).toHaveAttribute('data-live-state', 'unconfirmed');
   await expect(live).toHaveAttribute('data-live-tone', 'unknown');
   await expect(live).toContainText('无法确认');

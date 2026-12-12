@@ -101,7 +101,6 @@ test('version lookup retries and background installation can cancel then retry',
   await expect(progress.getByText('正在后台安装，请稍候…')).toBeVisible();
   for (const width of [1360, 640]) {
     await page.setViewportSize({ width, height: 900 });
-    await page.screenshot({ path: testInfo.outputPath(`maintenance-${width}.png`), fullPage: true });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBeTruthy();
   }
   await progress.getByRole('button', { name: '取消安装' }).click();

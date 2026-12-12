@@ -67,17 +67,14 @@ test('remote loading can be cancelled and retried without showing zero sessions 
   await expect(page.getByRole('tab', { name: '用量', exact: true })).toHaveCount(0);
   await expect(page.getByText('正在读取本机记录。', { exact: true })).toHaveCount(0);
   await expect(page.getByRole('button', { name: '只看收藏' })).toHaveCount(0);
-  await page.screenshot({ path: testInfo.outputPath('remote-loading.png') });
   await page.getByRole('button', { name: '取消读取', exact: true }).click();
   await expect(page.getByRole('heading', { name: '已取消读取' })).toBeVisible();
-  await page.screenshot({ path: testInfo.outputPath('remote-cancelled.png') });
   await expect.poll(() => page.evaluate(() => window.__remoteRecords.calls.filter(call => call.name === 'cancel_remote_operation').length)).toBeGreaterThan(0);
   await page.evaluate(() => { window.__remoteRecords.hold = false; window.__remoteRecords.releases.splice(0).forEach(release => release()); });
   await expect(page.getByText('远程正文版本 1')).toHaveCount(0);
   await page.getByRole('button', { name: '重新读取列表', exact: true }).click();
   await expect(page.getByText('远程正文版本 1')).toBeVisible();
   await expect(page.getByRole('button', { name: '收藏会话', exact: true })).toHaveCount(0);
-  await page.screenshot({ path: testInfo.outputPath('remote-ready.png') });
   expect(await page.evaluate(() => window.__remoteRecords.calls.filter(call => call.name === 'get_usage_report' || call.name === 'refresh_history'))).toEqual([]);
 });
 
@@ -104,7 +101,6 @@ test('remote filters reuse the snapshot and refreshing preserves reading without
   await page.getByPlaceholder('搜索标题、路径或模型').fill('fixture');
   await expect(page.getByText('远程正文版本 1')).toBeVisible();
   await expect(page.getByRole('button', { name: '取消读取', exact: true })).toBeVisible();
-  await page.screenshot({ path: testInfo.outputPath('remote-refresh.png') });
   await page.evaluate(() => { window.__remoteRecords.hold = false; window.__remoteRecords.releases.splice(0).forEach(release => release()); });
   await expect(page.getByText('远程正文版本 2')).toBeVisible();
   expect(await page.evaluate(() => window.__remoteRecords.calls.filter(call => call.name === 'cancel_remote_operation').length)).toBe(cancelled);

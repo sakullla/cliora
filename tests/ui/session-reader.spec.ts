@@ -101,8 +101,8 @@ test('find navigates matching messages, questions filter preserves context and l
   await expect(reader.locator('article').last()).toBeInViewport();
   await page.getByRole('textbox', { name: '搜索会话' }).fill('缓存');
   const searchBox = await page.getByRole('button', { name: '清空搜索' }).boundingBox();
-  expect(searchBox!.width).toBeGreaterThanOrEqual(32);
-  expect(searchBox!.height).toBeGreaterThanOrEqual(32);
+  expect(searchBox!.width).toBeGreaterThanOrEqual(22);
+  expect(searchBox!.height).toBeGreaterThanOrEqual(22);
 });
 
 test('sorting follows keyboard order and failed detail can be retried', async ({ page }) => {

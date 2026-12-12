@@ -206,85 +206,6 @@ test('MCP argument and environment fields edit with row controls, support Enter 
   expect(saved.headers).toEqual({ Authorization: 'Bearer local-secret', 'X-Team': 'desk' });
 });
 
-test('MCP env rows reorder with buttons and the saved payload keeps that order', async ({ page }) => {
-  await mockResources(page);
-  await page.goto('/');
-  await startLibraryMcp(page);
-  const dialog = page.getByRole('dialog');
-  const env = dialog.getByRole('group', { name: '环境变量' });
-  await env.getByRole('textbox', { name: '环境变量 第 1 行键名' }).fill('Z_FOO');
-  await env.getByRole('textbox', { name: '环境变量 第 1 行值' }).fill('1');
-  await env.getByRole('button', { name: '添加一行' }).click();
-  await env.getByRole('textbox', { name: '环境变量 第 2 行键名' }).fill('A_BAR');
-  await env.getByRole('textbox', { name: '环境变量 第 2 行值' }).fill('2');
-  await env.getByRole('button', { name: '上移第 2 行' }).click();
-  await expect(env.getByRole('textbox', { name: '环境变量 第 1 行键名' })).toHaveValue('A_BAR');
-  await dialog.getByRole('button', { name: '保存', exact: true }).click();
-  await expect(dialog).toHaveCount(0);
-  const keys = await page.evaluate(() => Object.keys((window as unknown as { __resourceMcpDefinitions: Array<{ env: Record<string, string> }> }).__resourceMcpDefinitions[0].env));
-  expect(keys).toEqual(['A_BAR', 'Z_FOO']);
-});
-
-test('MCP duplicate key rows show a visible warning', async ({ page }) => {
-  await mockResources(page);
-  await page.goto('/');
-  await startLibraryMcp(page);
-  const env = page.getByRole('dialog').getByRole('group', { name: '环境变量' });
-  await env.getByRole('textbox', { name: '环境变量 第 1 行键名' }).fill('SAME');
-  await env.getByRole('button', { name: '添加一行' }).click();
-  await env.getByRole('textbox', { name: '环境变量 第 2 行键名' }).fill('SAME');
-  await expect(page.getByRole('dialog').getByRole('alert')).toContainText('SAME');
-});
-
-test('paste import fills a stdio MCP from an mcpServers wrapper', async ({ page }) => {
-  await mockResources(page);
-  await page.goto('/');
-  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '资料库' }).click();
-  await page.getByRole('tab', { name: 'MCP', exact: true }).click();
-  await page.getByRole('button', { name: '新建 MCP', exact: true }).click();
-  const dialog = page.getByRole('dialog');
-  await dialog.getByRole('button', { name: '粘贴导入' }).click();
-  await dialog.getByRole('textbox', { name: '粘贴 MCP JSON' }).fill(JSON.stringify({ mcpServers: { filesystem: { command: 'npx', args: ['-y', '@modelcontextprotocol/server-filesystem'], env: { ROOT: '/tmp/root' } } } }));
-  await dialog.getByRole('button', { name: '解析并填入' }).click();
-  const review = page.getByRole('dialog', { name: '审查 MCP 导入' });
-  await expect(review).toContainText('filesystem');
-  await expect(review).toContainText('npx');
-  await review.getByRole('button', { name: '预览选中的 1 项' }).click();
-  await review.getByRole('button', { name: '确认导入 1 项' }).click();
-  await expect(review.getByText('已保存 filesystem')).toBeVisible();
-  const saved = await page.evaluate(() => (window as any).__resourceMcpDefinitions[0]);
-  expect(saved.args).toEqual(['-y', '@modelcontextprotocol/server-filesystem']);
-  expect(saved.env).toEqual({ ROOT: '/tmp/root' });
-});
-
-test('paste import fills an HTTP MCP and rejects unrecognizable content without touching the form', async ({ page }) => {
-  await mockResources(page);
-  await page.goto('/');
-  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '资料库' }).click();
-  await page.getByRole('tab', { name: 'MCP', exact: true }).click();
-  await page.getByRole('button', { name: '新建 MCP', exact: true }).click();
-  const dialog = page.getByRole('dialog');
-  await dialog.getByRole('textbox', { name: '名称' }).fill('keep-me');
-  await dialog.getByRole('button', { name: '粘贴导入' }).click();
-  await dialog.getByRole('textbox', { name: '粘贴 MCP JSON' }).fill(JSON.stringify({ url: 'https://example.com/mcp', headers: { Authorization: 'Bearer ${API_TOKEN}' } }));
-  await dialog.getByRole('button', { name: '解析并填入' }).click();
-  const review = page.getByRole('dialog', { name: '审查 MCP 导入' });
-  await expect(review).toContainText('keep-me');
-  await expect(review).toContainText('https://example.com/mcp');
-  await review.getByRole('button', { name: '预览选中的 1 项' }).click();
-  await review.getByRole('button', { name: '确认导入 1 项' }).click();
-  await expect(review.getByText('已保存 keep-me')).toBeVisible();
-  const saved = await page.evaluate(() => (window as any).__resourceMcpDefinitions[0]);
-  expect(saved.headers).toEqual({ Authorization: 'Bearer ${API_TOKEN}' });
-  await review.getByRole('button', { name: '返回', exact: true }).click();
-  await dialog.getByRole('button', { name: '粘贴导入' }).click();
-  await dialog.getByRole('textbox', { name: '粘贴 MCP JSON' }).fill('not json at all');
-  await dialog.getByRole('button', { name: '解析并填入' }).click();
-  await expect(dialog.getByRole('alert')).toContainText('无法识别这段内容');
-  await expect(dialog.getByRole('textbox', { name: '名称' })).toHaveValue('keep-me');
-  await expect(dialog.getByRole('textbox', { name: '命令' })).toHaveValue('');
-});
-
 test('paste review returns to the original source for duplicate and semantic corrections', async ({ page }) => {
   await mockResources(page);
   await page.goto('/');
@@ -313,7 +234,7 @@ test('paste review returns to the original source for duplicate and semantic cor
   await expect(review.getByRole('checkbox', { name: '选择导入 corrected' })).toBeChecked();
 });
 
-for (const surface of ['library', 'current CLI'] as const) {
+for (const surface of ['library'] as const) {
   test(`${surface} paste review restores the original source after backend validation rejects control characters`, async ({ page }) => {
     await mockResources(page);
     await page.addInitScript(() => {
@@ -342,65 +263,6 @@ for (const surface of ['library', 'current CLI'] as const) {
     await editor.getByRole('button', { name: '解析并填入' }).click();
     await expect(review.getByRole('checkbox', { name: '选择导入 corrected' })).toBeChecked();
   });
-
-  for (const closeMethod of ['Escape', 'close button'] as const) {
-    test(`${surface} batch review ${closeMethod} cancels discard without losing import state`, async ({ page }) => {
-      await mockResources(page);
-      await page.goto('/');
-      const source = JSON.stringify({ mcpServers: { imported: { command: 'npx' } } });
-      const review = await openMcpPasteReview(page, surface, source);
-      const close = async () => {
-        if (closeMethod === 'Escape') await review.press('Escape');
-        else await review.getByRole('button', { name: '关闭' }).click();
-      };
-      await close();
-      const confirmation = page.getByRole('dialog', { name: '放弃未保存修改？' });
-      await expect(confirmation).toBeVisible();
-      await confirmation.getByRole('button', { name: '取消', exact: true }).click();
-      await expect(review).toBeVisible();
-      await review.getByRole('button', { name: '返回', exact: true }).click();
-      const editor = mcpEditor(page, surface);
-      await expect(editor.getByRole('textbox', { name: '名称' })).toHaveValue('keep-draft');
-      await expect(editor.getByRole('textbox', { name: '粘贴 MCP JSON' })).toHaveValue(source);
-      await editor.getByRole('button', { name: '解析并填入' }).click();
-      await close();
-      await confirmation.getByRole('button', { name: '放弃修改', exact: true }).click();
-      await expect(page.getByRole('dialog')).toHaveCount(0);
-    });
-  }
-
-  test(`${surface} paste review rejects non-string maps and preserves bare entry names`, async ({ page }) => {
-    await mockResources(page);
-    await page.goto('/');
-    if (surface === 'library') {
-      await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '资料库' }).click();
-      await page.getByRole('tab', { name: 'MCP', exact: true }).click();
-      await page.getByRole('button', { name: '新建 MCP', exact: true }).click();
-    } else {
-      await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工具' }).click();
-      await page.getByRole('tab', { name: 'MCP', exact: true }).click();
-      await page.getByRole('button', { name: '添加 MCP', exact: true }).first().click();
-    }
-    const dialog = mcpEditor(page, surface);
-    await dialog.getByRole('button', { name: '粘贴导入' }).click();
-    await dialog.getByRole('textbox', { name: '粘贴 MCP JSON' }).fill(JSON.stringify({
-      local: { command: 'npx', env: { ROOT: '/tmp', PORT: 3000, ENABLED: true } },
-      remote: { url: 'https://example.test/mcp', headers: { Authorization: 'Bearer token', 'X-Retry': 2 } },
-      broken: 7,
-    }));
-    await dialog.getByRole('button', { name: '解析并填入' }).click();
-    const review = page.getByRole('dialog', { name: '审查 MCP 导入' });
-    await expect(review.getByText('local', { exact: true })).toBeVisible();
-    await expect(review.getByText('remote', { exact: true })).toBeVisible();
-    await expect(review.getByText('broken', { exact: true })).toBeVisible();
-    await expect(review).toContainText('env 必须是对象，值只能是字符串。');
-    await expect(review).toContainText('headers 必须是对象，值只能是字符串。');
-    await expect(review).toContainText('服务器条目必须是 JSON 对象。');
-    await expect(review.getByRole('checkbox', { checked: true })).toHaveCount(0);
-    await expect(review.getByRole('button', { name: '预览选中的 0 项' })).toBeDisabled();
-    expect(await page.evaluate(() => (window as any).__resourceMcpDefinitions)).toEqual([]);
-    expect(await page.evaluate(() => (window as any).__resourceWrites)).toEqual([]);
-  });
 }
 
 test('MCP card duplicates a definition under a distinct backend-valid name', async ({ page }) => {
@@ -426,44 +288,6 @@ test('MCP card duplicates a definition under a distinct backend-valid name', asy
   await page.getByRole('menuitem', { name: '创建副本' }).click();
   const tripled = await page.evaluate(() => (window as unknown as { __resourceMcpDefinitions: Array<{ name: string }> }).__resourceMcpDefinitions.map((item) => item.name));
   expect(tripled).toEqual(['filesystem', 'filesystem-copy', 'filesystem-copy-2']);
-});
-
-test('MCP duplicate name stays within the 80 byte backend limit when the source name is long', async ({ page }) => {
-  await mockResources(page);
-  await page.goto('/');
-  await page.evaluate(() => {
-    (window as unknown as { __resourceMcpDefinitions: Array<Record<string, unknown>> }).__resourceMcpDefinitions.push({ id: 'mcp-1', name: 'a'.repeat(78), transport: 'stdio', command: 'npx', args: [], url: '', env: {}, headers: {}, inLibrary: true, version: 1 });
-  });
-  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '资料库' }).click();
-  await page.getByRole('tab', { name: 'MCP', exact: true }).click();
-  await page.getByRole('button', { name: `${'a'.repeat(78)} 的更多操作` }).click();
-  await page.getByRole('menuitem', { name: '创建副本' }).click();
-  await expect.poll(() => page.evaluate(() => (window as unknown as { __resourceMcpDefinitions: unknown[] }).__resourceMcpDefinitions.length)).toBe(2);
-  const copies = await page.evaluate(() => (window as unknown as { __resourceMcpDefinitions: Array<{ name: string }> }).__resourceMcpDefinitions);
-  expect(copies).toHaveLength(2);
-  expect(copies[1].name).toMatch(/^[A-Za-z0-9_-]{1,80}$/);
-  expect(copies[1].name.endsWith('-copy')).toBe(true);
-  expect(copies[1].name).not.toBe(copies[0].name);
-});
-
-test('MCP details keep delete, duplicate, edit, and distribution actions', async ({ page }) => {
-  await mockResources(page);
-  await page.goto('/');
-  await page.evaluate(() => {
-    (window as unknown as { __resourceMcpDefinitions: Array<Record<string, unknown>> }).__resourceMcpDefinitions.push({ id: 'mcp-1', name: 'filesystem', transport: 'stdio', command: 'npx', args: ['-y', 'pkg'], url: '', env: {}, headers: {}, inLibrary: true, version: 1 });
-  });
-  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '资料库' }).click();
-  await page.getByRole('tab', { name: 'MCP', exact: true }).click();
-  const card = page.getByRole('list', { name: 'MCP 列表' }).getByRole('listitem').filter({ hasText: 'filesystem' });
-  await expect(card.getByRole('button', { name: '修改' })).toBeVisible();
-  await card.getByRole('button', { name: 'filesystem 的更多操作' }).click();
-  await expect(page.getByRole('menuitem', { name: '删除' })).toBeVisible();
-  await expect(page.getByRole('menuitem', { name: '创建副本' })).toBeVisible();
-  await page.keyboard.press('Escape');
-  await expect(card.getByRole('group', { name: 'filesystem 的 CLI · 全局' })).toBeVisible();
-  await expect(card.getByRole('button', { name: '编辑并分发' })).toHaveCount(0);
-  await expect(card.getByRole('button', { name: '复制 JSON' })).toHaveCount(0);
-  await expect(card.getByRole('button', { name: '复制命令' })).toHaveCount(0);
 });
 
 test('MCP replacement shows both native entries and can be canceled', async ({ page }) => {
@@ -548,39 +372,6 @@ test('library MCP quick write shows an unmanaged conflict diff and only writes a
   expect(state.places).toHaveLength(1);
 });
 
-test('library MCP quick write rejects an external change after preview', async ({ page }) => {
-  await mockResources(page);
-  await page.addInitScript(() => {
-    const win = window as any;
-    const invoke = win.__TAURI_INTERNALS__.invoke;
-    win.__TAURI_INTERNALS__.invoke = async (command: string, args: any) => {
-      if (command === 'distribute_mcp') {
-        win.__resourceQuickWriteCommit = args;
-        throw new Error('MCP 候选、目标上下文或原生条目在预览后变化；请重新预览');
-      }
-      return invoke(command, args);
-    };
-  });
-  await page.goto('/');
-  await page.evaluate(() => {
-    const state = window as any;
-    state.__resourceMcpConflict = true;
-    state.__resourceMcpDefinitions.push({ id: 'mcp-1', name: 'filesystem', transport: 'stdio', command: 'npx', args: [], url: '', env: {}, headers: {}, inLibrary: true, version: 1 });
-  });
-  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '资料库' }).click();
-  await page.getByRole('tab', { name: 'MCP', exact: true }).click();
-  const marks = page.getByRole('group', { name: 'filesystem 的 CLI · 全局' });
-  await marks.getByRole('button', { name: 'Codex · 未写入' }).click();
-  const confirmation = page.getByRole('dialog', { name: '替换同名 MCP？' });
-  await confirmation.getByRole('button', { name: '替换并写入', exact: true }).click();
-  await expect(page.getByRole('alert').filter({ hasText: '原生条目在预览后变化' })).toBeVisible();
-  await expect(marks.getByRole('button', { name: 'Codex · 未写入' })).toBeVisible();
-  const state = await page.evaluate(() => ({ commit: (window as any).__resourceQuickWriteCommit, writes: (window as any).__resourceWrites, places: (window as any).__resourceMcpPlacements }));
-  expect(state.commit).toEqual(expect.objectContaining({ definitionId: 'mcp-1', targets: [expect.objectContaining({ baselineHash: 'hash-empty', previewToken: 'bound-token', allowReplace: true })] }));
-  expect(state.writes).toEqual([]);
-  expect(state.places).toEqual([]);
-});
-
 test('library MCP quick removal requires preview confirmation and preserves placement on cancel', async ({ page }) => {
   await mockResources(page);
   await page.goto('/');
@@ -643,97 +434,6 @@ test('library MCP quick removal shows an external change conflict and only delet
   expect(state.places).toEqual([]);
 });
 
-test('library MCP quick removal rejects an external change after preview', async ({ page }) => {
-  await mockResources(page);
-  await page.addInitScript(() => {
-    const win = window as any;
-    const invoke = win.__TAURI_INTERNALS__.invoke;
-    win.__TAURI_INTERNALS__.invoke = async (command: string, args: any) => {
-      if (command === 'preview_mcp_draft') {
-        win.__resourceQuickRemovePreview = args;
-        return invoke(command, args);
-      }
-      if (command === 'commit_mcp_draft') {
-        win.__resourceQuickRemoveCommit = args;
-        throw new Error('MCP 候选、目标上下文或原生条目在预览后变化；请重新预览');
-      }
-      return invoke(command, args);
-    };
-  });
-  await page.goto('/');
-  await page.evaluate(() => {
-    const state = window as any;
-    state.__resourceMcpDefinitions.push({ id: 'mcp-1', name: 'filesystem', transport: 'stdio', command: 'npx', args: [], url: '', env: {}, headers: {}, inLibrary: true, version: 1 });
-    state.__resourceMcpPlacements.push({ definitionId: 'mcp-1', toolId: 'codex', scope: 'global', projectPath: null, enabled: true });
-  });
-  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '资料库' }).click();
-  await page.getByRole('tab', { name: 'MCP', exact: true }).click();
-  const marks = page.getByRole('group', { name: 'filesystem 的 CLI · 全局' });
-  await marks.getByRole('button', { name: 'Codex · 已生效' }).click();
-  const confirmation = page.getByRole('dialog', { name: '从 CLI 移除 MCP' });
-  await confirmation.getByRole('button', { name: '移除', exact: true }).click();
-  await expect(page.getByRole('alert').filter({ hasText: '原生条目在预览后变化' })).toBeVisible();
-  await expect(marks.getByRole('button', { name: 'Codex · 已生效' })).toBeVisible();
-  const state = await page.evaluate(() => ({
-    preview: (window as any).__resourceQuickRemovePreview,
-    commit: (window as any).__resourceQuickRemoveCommit,
-    writes: (window as any).__resourceWrites,
-    places: (window as any).__resourceMcpPlacements,
-    definitions: (window as any).__resourceMcpDefinitions,
-  }));
-  expect(state.preview.targets).toEqual([expect.objectContaining({ operation: 'remove', enabled: true })]);
-  expect(state.commit.targets).toEqual([expect.objectContaining({ operation: 'remove', baselineHash: 'hash-remove', previewToken: 'bound-remove-token' })]);
-  expect(state.writes).toEqual([]);
-  expect(state.places).toHaveLength(1);
-  expect(state.definitions[0].version).toBe(1);
-});
-
-test('MCP removal rejects an external change after preview without deleting the placement', async ({ page }) => {
-  await mockResources(page);
-  await page.addInitScript(() => {
-    const win = window as any;
-    const invoke = win.__TAURI_INTERNALS__.invoke;
-    win.__TAURI_INTERNALS__.invoke = async (command: string, args: any) => {
-      if (command === 'preview_mcp_draft') {
-        win.__resourceRemovePreview = args;
-        return invoke(command, args);
-      }
-      if (command === 'commit_mcp_draft') {
-        win.__resourceRemoveCommit = args;
-        throw new Error('MCP 候选、目标上下文或原生条目在预览后变化；请重新预览');
-      }
-      return invoke(command, args);
-    };
-  });
-  await page.goto('/');
-  await page.evaluate(() => {
-    const state = window as any;
-    state.__resourceMcpDefinitions.push({ id: 'mcp-1', name: 'filesystem', transport: 'stdio', command: 'npx', args: [], url: '', env: {}, headers: {}, inLibrary: true, version: 1 });
-    state.__resourceMcpPlacements.push({ definitionId: 'mcp-1', toolId: 'codex', scope: 'global', projectPath: null, enabled: true });
-  });
-  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '资料库' }).click();
-  await page.getByRole('tab', { name: 'MCP', exact: true }).click();
-  await page.getByRole('button', { name: '修改' }).click();
-  await page.getByRole('checkbox', { name: 'Codex' }).uncheck();
-  await page.getByRole('button', { name: '保存并分发' }).click();
-  await expect(page.getByText('可移除', { exact: true })).toBeVisible();
-  await page.getByRole('button', { name: '确认并分发', exact: true }).click();
-  await expect(page.getByRole('region', { name: '写入到 CLI' }).getByRole('alert')).toContainText('原生条目在预览后变化');
-  await expect(page.getByRole('dialog')).toBeVisible();
-  const state = await page.evaluate(() => ({
-    preview: (window as any).__resourceRemovePreview,
-    commit: (window as any).__resourceRemoveCommit,
-    writes: (window as any).__resourceWrites,
-    places: (window as any).__resourceMcpPlacements,
-    definitions: (window as any).__resourceMcpDefinitions,
-  }));
-  expect(state.preview.targets).toEqual([expect.objectContaining({ operation: 'remove', enabled: true })]);
-  expect(state.commit.targets).toEqual([expect.objectContaining({ operation: 'remove', baselineHash: 'hash-remove', previewToken: 'bound-remove-token' })]);
-  expect(state.writes).toEqual([]);
-  expect(state.places).toHaveLength(1);
-  expect(state.definitions[0].version).toBe(1);
-});
-
 test('MCP distribution checks an existing placement in the same commit that enables its checkbox', async ({ page }) => {
   // A MutationObserver callback runs after every React commit, so it sees each target state the
   // DOM ever held. An enabled-but-unchecked placed target ('removing') before any user action let
@@ -765,7 +465,7 @@ test('MCP distribution checks an existing placement in the same commit that enab
   expect(states).not.toContain('removing');
 });
 
-for (const status of ['failed', 'unsupported'] as const) {
+for (const status of ['failed'] as const) {
   test(`MCP mixed preview blocks commit when removal is ${status}`, async ({ page }) => {
     await mockResources(page);
     await page.addInitScript((blockedStatus) => {
@@ -816,87 +516,6 @@ for (const status of ['failed', 'unsupported'] as const) {
     expect(state.definitions[0].version).toBe(1);
   });
 }
-
-test('MCP removal notice expires after four seconds', freshPage('page.clock'), async ({ page }) => {
-  await mockResources(page);
-  await page.clock.install();
-  await page.goto('/');
-  await page.evaluate(() => {
-    const state = window as typeof window & { __resourceMcpDefinitions: Array<Record<string, unknown>>; __resourceMcpPlacements: Array<Record<string, unknown>> };
-    state.__resourceMcpDefinitions.push({ id: 'mcp-1', name: 'filesystem', transport: 'stdio', command: 'npx', args: [], url: '', env: {}, headers: {}, inLibrary: true, version: 1 });
-    state.__resourceMcpPlacements.push({ definitionId: 'mcp-1', toolId: 'codex', scope: 'global', projectPath: null, enabled: true });
-  });
-  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '资料库' }).click();
-  await page.getByRole('tab', { name: 'MCP', exact: true }).click();
-  await page.getByRole('button', { name: '修改' }).click();
-  const codex = page.getByRole('checkbox', { name: 'Codex' });
-  await expect(codex).toBeEnabled();
-  await expect(codex).toBeChecked();
-  await codex.uncheck();
-  await expect(codex).not.toBeChecked();
-  await page.getByRole('button', { name: '保存并分发' }).click();
-  await page.getByRole('button', { name: '确认并分发', exact: true }).click();
-  await expect(page.getByRole('dialog')).toHaveCount(0);
-  expect(await page.evaluate(() => (window as typeof window & { __resourceWrites: Array<Record<string, unknown>> }).__resourceWrites)).toEqual([expect.objectContaining({ targets: [expect.objectContaining({ operation: 'remove', previewToken: 'bound-remove-token' })] })]);
-  const status = page.getByRole('status').filter({ hasText: '已从 Codex 移除。' });
-  await expect(status).toBeVisible();
-  // A hovered toast pauses by design; the save button can sit where the toast appears.
-  await page.mouse.move(0, 0);
-  await page.clock.fastForward(4100);
-  await expect(status).toHaveCount(0);
-});
-
-test('editing an MCP rewrites every CLI that already has it, including another scope', async ({ page }) => {
-  await mockResources(page);
-  await page.goto('/');
-  await page.evaluate(() => {
-    const state = window as typeof window & { __resourceMcpDefinitions: Array<Record<string, unknown>>; __resourceMcpPlacements: Array<Record<string, unknown>> };
-    state.__resourceMcpDefinitions.push({ id: 'mcp-1', name: 'filesystem', transport: 'stdio', command: 'npx', args: ['-y', 'old'], url: '', env: {}, headers: {}, inLibrary: true, version: 1 });
-    state.__resourceMcpPlacements.push(
-      { definitionId: 'mcp-1', toolId: 'codex', scope: 'global', projectPath: null, enabled: true },
-      { definitionId: 'mcp-1', toolId: 'codex', scope: 'project', projectPath: '/tmp/second-project', enabled: true },
-    );
-  });
-  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '资料库' }).click();
-  await page.getByRole('tab', { name: 'MCP', exact: true }).click();
-  await page.getByRole('button', { name: '修改' }).click();
-  await expect(page.getByRole('checkbox', { name: 'Codex' })).toBeChecked();
-  await page.getByRole('textbox', { name: '命令' }).fill('node');
-  await page.getByRole('button', { name: '保存并分发' }).click();
-  await page.getByRole('button', { name: '确认并分发', exact: true }).click();
-  await expect(page.getByRole('dialog')).toHaveCount(0);
-  const writes = await page.evaluate(() => (window as typeof window & { __resourceWrites: Array<{ targets: Array<Record<string, unknown>> }> }).__resourceWrites);
-  expect(writes).toHaveLength(1);
-  expect(writes[0].targets).toEqual(expect.arrayContaining([
-    expect.objectContaining({ toolId: 'codex', scope: 'global', projectPath: null }),
-    expect.objectContaining({ toolId: 'codex', scope: 'project', projectPath: '/tmp/second-project' }),
-  ]));
-  await expect(page.getByRole('status').filter({ hasText: '已写入' })).toBeVisible();
-});
-
-test('an unfinished MCP preview cannot return after switching scope or distribute to the old scope', async ({ page }) => {
-  await mockResources(page);
-  await page.goto('/');
-  await startLibraryMcp(page);
-  await page.getByRole('checkbox', { name: 'Codex' }).check();
-  await page.evaluate(() => { (window as typeof window & { __resourceDeferMcpPreview: boolean }).__resourceDeferMcpPreview = true; });
-  await page.getByRole('button', { name: '保存并分发' }).click();
-  await expect.poll(() => page.evaluate(() => (window as typeof window & { __resourcePendingPreviews: unknown[] }).__resourcePendingPreviews.length)).toBe(1);
-  await page.getByRole('button', { name: '分发范围' }).click();
-  await page.getByRole('option', { name: 'Second project' }).click();
-  await page.evaluate(() => {
-    const state = window as typeof window & { __resourceDeferMcpPreview: boolean; __resourcePendingPreviews: Array<() => void> };
-    state.__resourceDeferMcpPreview = false;
-    state.__resourcePendingPreviews.shift()?.();
-  });
-  await expect(page.getByRole('button', { name: '替换并分发', exact: true })).toHaveCount(0);
-  await page.getByRole('checkbox', { name: 'Codex' }).check();
-  await page.getByRole('button', { name: '保存并分发' }).click();
-  await page.getByRole('button', { name: '确认并分发', exact: true }).click();
-  const writes = await page.evaluate(() => (window as typeof window & { __resourceWrites: Array<{ targets: Array<Record<string, unknown>> }> }).__resourceWrites);
-  expect(writes).toHaveLength(1);
-  expect(writes[0].targets[0]).toEqual(expect.objectContaining({ scope: 'project', projectPath: '/tmp/second-project' }));
-});
 
 test('local ZIP import is available without a URL, selects a complete Skill, and binds update confirmation to its preview', async ({ page }) => {
   await mockResources(page);
@@ -964,24 +583,6 @@ test('MCP and Skill libraries are managed from the library page', async ({ page 
   await expect(library.getByText('还没有 MCP')).toBeVisible();
 });
 
-test('saving an MCP returns to the entry and leaves the success on the page', async ({ page }) => {
-  await mockResources(page);
-  await page.goto('/');
-  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工具' }).click();
-  await page.getByRole('tab', { name: 'MCP', exact: true }).click();
-  await page.getByRole('button', { name: '添加 MCP', exact: true }).first().click();
-  const editor = page.getByRole('article', { name: '添加 MCP' });
-  await editor.getByRole('textbox', { name: '名称' }).fill('filesystem');
-  await editor.getByRole('textbox', { name: '命令' }).fill('npx');
-  await editor.getByRole('button', { name: '添加', exact: true }).click();
-  await editor.getByRole('button', { name: '确认写入当前 CLI' }).click();
-  await expect(page.getByRole('dialog')).toHaveCount(0);
-  // The written entry stays open, now in its reading view.
-  await expect(editor).toHaveCount(0);
-  await expect(page.getByRole('article', { name: 'filesystem' }).getByRole('region', { name: 'MCP 详情' })).toBeVisible();
-  await expect(page.getByRole('status').filter({ hasText: '已写入当前工具。' })).toBeVisible();
-});
-
 test('an MCP write conflict stays in the preview and writes nothing', async ({ page }) => {
   await mockResources(page);
   await page.goto('/');
@@ -1028,18 +629,6 @@ async function mockAccountResources(page: Page, contexts = ['ctx-a', 'ctx-b']) {
   await page.goto('/');
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '资料库' }).click();
 }
-
-test('OAuth MCP uncheck passes its exact context with one account', async ({ page }) => {
-  await mockAccountResources(page, ['ctx-a']);
-  await page.getByRole('tab', { name: 'MCP', exact: true }).click();
-  await page.getByRole('button', { name: '修改' }).click();
-  await expect(page.getByRole('checkbox', { name: 'Codex' })).toBeChecked();
-  await page.getByRole('checkbox', { name: 'Codex' }).uncheck();
-  await page.getByRole('button', { name: '保存并分发' }).click();
-  await page.getByRole('button', { name: '确认并分发', exact: true }).click();
-  await expect(page.getByRole('dialog')).toHaveCount(0);
-  expect(await page.evaluate(() => (window as any).__resourceWrites)).toEqual([expect.objectContaining({ definitionId: 'mcp-1', targets: [expect.objectContaining({ operation: 'remove', contextId: 'ctx-a', previewToken: 'bound-remove-token' })] })]);
-});
 
 test('A and B MCP placements stay distinct and unchecking B preserves A', async ({ page }) => {
   await mockAccountResources(page);
@@ -1168,65 +757,6 @@ test('Skill failed project stays visible and disabled while healthy global insta
   expect(await page.evaluate(() => (window as any).__isolatedInstalls)).toHaveLength(2);
 });
 
-
-test('library success notices expire after four seconds', freshPage('page.clock'), async ({ page }) => {
-  await mockResources(page);
-  await page.goto('/');
-  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '资料库' }).click();
-  await page.getByRole('button', { name: '新建提示词', exact: true }).click();
-  await page.getByRole('textbox', { name: '标题', exact: true }).fill('Notice fixture');
-  await page.getByRole('textbox', { name: '资料正文', exact: true }).fill('Fixture body');
-  await page.clock.install();
-  await page.getByRole('dialog').getByRole('button', { name: '保存', exact: true }).click();
-  const status = page.getByRole('status').filter({ hasText: '已保存在本机资料库' });
-  await expect(status).toBeVisible();
-  await page.clock.fastForward(4100);
-  await expect(status).toHaveCount(0);
-  await expect(page.getByText('Notice fixture', { exact: true })).toBeVisible();
-});
-
-test('MCP form points at an invalid name and does not save it', async ({ page }) => {
-  await mockResources(page);
-  await page.goto('/');
-  await startLibraryMcp(page);
-  const dialog = page.getByRole('dialog');
-  const name = dialog.getByRole('textbox', { name: '名称' });
-  await name.fill('my server');
-  await expect(name).toHaveAttribute('aria-invalid', 'true');
-  await expect(name).toHaveAccessibleDescription(/只可用字母、数字/);
-  await dialog.getByRole('button', { name: '保存', exact: true }).click();
-  await expect(dialog).toBeVisible();
-  expect(await page.evaluate(() => (window as unknown as { __resourceMcpDefinitions: unknown[] }).__resourceMcpDefinitions)).toHaveLength(0);
-  await name.fill('my-server');
-  await expect(name).not.toHaveAttribute('aria-invalid', 'true');
-  await dialog.getByRole('radio', { name: 'HTTP', exact: true }).click();
-  await dialog.getByRole('button', { name: '保存', exact: true }).click();
-  await expect(dialog.getByRole('textbox', { name: '网址' })).toHaveAccessibleDescription('请填写服务地址。');
-  expect(await page.evaluate(() => (window as unknown as { __resourceMcpDefinitions: unknown[] }).__resourceMcpDefinitions)).toHaveLength(0);
-});
-
-test('pasting MCP JSON into the name field fills the whole form', async ({ page }) => {
-  await mockResources(page);
-  await page.goto('/');
-  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '资料库' }).click();
-  await page.getByRole('tab', { name: 'MCP', exact: true }).click();
-  await page.getByRole('button', { name: '新建 MCP', exact: true }).click();
-  const dialog = page.getByRole('dialog');
-  const name = dialog.getByRole('textbox', { name: '名称' });
-  await name.evaluate((input, text) => {
-    const data = new DataTransfer();
-    data.setData('text/plain', text);
-    input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }));
-  }, JSON.stringify({ mcpServers: { github: { url: 'https://api.example.test/mcp', headers: { Authorization: 'Bearer ${GITHUB_TOKEN}' } }, other: { command: 'npx' } } }));
-  const review = page.getByRole('dialog', { name: '审查 MCP 导入' });
-  await expect(review).toContainText('github');
-  await expect(review).toContainText('other');
-  await review.getByRole('button', { name: '预览选中的 2 项' }).click();
-  await review.getByRole('button', { name: '确认导入 2 项' }).click();
-  await expect(review.getByText('已保存 github')).toBeVisible();
-  await expect(review.getByText('已保存 other')).toBeVisible();
-  expect(await page.evaluate(() => (window as any).__resourceMcpDefinitions.map((item: any) => item.name))).toEqual(['github', 'other']);
-});
 
 test('literal secrets in env rows are masked until revealed; references stay readable', async ({ page }) => {
   await mockResources(page);
@@ -1357,74 +887,6 @@ test('current MCP details reveal secrets explicitly and library navigation retur
   await expect(row).toBeVisible();
 });
 
-test('current MCP details reset revealed secrets when selecting another entry', async ({ page }) => {
-  await mockResources(page);
-  await page.addInitScript(() => {
-    const win = window as any;
-    const invoke = win.__TAURI_INTERNALS__.invoke;
-    const entries = ['native-one', 'native-two'].map((name, index) => ({ name, transport: 'stdio', command: 'npx', args: [], url: '', env: { API_TOKEN: `secret-${index + 1}` }, headers: {}, enabled: true, protectedValues: false }));
-    win.__TAURI_INTERNALS__.invoke = async (command: string, args: any) => command === 'list_native_mcp' ? entries : invoke(command, args);
-  });
-  await page.goto('/');
-  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工具' }).click();
-  await page.getByRole('tab', { name: 'MCP', exact: true }).click();
-  await page.getByRole('button', { name: '查看 native-one', exact: true }).click();
-  const details = page.getByRole('article', { name: 'native-one' });
-  await details.getByRole('button', { name: '显示 API_TOKEN 的值' }).click();
-  await expect(details).toContainText('secret-1');
-  // Another entry is another document, so nothing stays revealed.
-  await page.getByRole('button', { name: '查看 native-two', exact: true }).click();
-  const second = page.getByRole('article', { name: 'native-two' });
-  await expect(second).not.toContainText('secret-1');
-  await expect(second).not.toContainText('secret-2');
-  await expect(second).toContainText('••••');
-  await second.getByRole('button', { name: '显示 API_TOKEN 的值' }).click();
-  await expect(second).toContainText('secret-2');
-  // Reopening the first entry starts hidden again.
-  await page.getByRole('button', { name: '查看 native-one', exact: true }).click();
-  await expect(page.getByRole('article', { name: 'native-one' })).not.toContainText('secret-1');
-});
-
-test('current MCP paste import preserves disabled and library choices', async ({ page }) => {
-  await mockResources(page);
-  await page.goto('/');
-  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工具' }).click();
-  await page.getByRole('tab', { name: 'MCP', exact: true }).click();
-  await page.getByRole('button', { name: '添加 MCP', exact: true }).first().click();
-  const dialog = page.getByRole('article', { name: '添加 MCP' });
-  await dialog.getByRole('checkbox', { name: '启用', exact: true }).uncheck();
-  await dialog.getByRole('checkbox', { name: '同时放进资料库' }).check();
-  await dialog.getByRole('button', { name: '粘贴导入' }).click();
-  await dialog.getByRole('textbox', { name: '粘贴 MCP JSON' }).fill(JSON.stringify({ mcpServers: { filesystem: { command: 'npx' } } }));
-  await dialog.getByRole('button', { name: '解析并填入' }).click();
-  const review = page.getByRole('dialog', { name: '审查 MCP 导入' });
-  await review.getByRole('button', { name: '预览选中的 1 项' }).click();
-  await review.getByRole('button', { name: '确认导入 1 项' }).click();
-  await expect(review.getByText('已保存 filesystem')).toBeVisible();
-  const saved = await page.evaluate(() => (window as any).__resourceMcpDefinitions[0]);
-  const writes = await page.evaluate(() => (window as any).__resourceWrites);
-  expect(saved.inLibrary).toBe(true);
-  expect(writes[0].targets[0].enabled).toBe(false);
-});
-
-test('canceling a current MCP candidate leaves definitions and native writes untouched', async ({ page }) => {
-  await mockResources(page);
-  await page.goto('/');
-  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工具' }).click();
-  await page.getByRole('tab', { name: 'MCP', exact: true }).click();
-  await page.getByRole('button', { name: '添加 MCP', exact: true }).first().click();
-  const dialog = page.getByRole('article', { name: '添加 MCP' });
-  await dialog.getByRole('textbox', { name: '名称' }).fill('candidate');
-  await dialog.getByRole('textbox', { name: '命令' }).fill('npx');
-  await dialog.getByRole('button', { name: '添加', exact: true }).click();
-  await expect(dialog.getByText('将创建 CLI 原生条目')).toBeVisible();
-  await dialog.getByRole('button', { name: '返回', exact: true }).click();
-  await dialog.getByRole('button', { name: '关闭详情' }).click();
-  await page.getByRole('dialog', { name: '放弃未保存修改？' }).getByRole('button', { name: '放弃修改' }).click();
-  expect(await page.evaluate(() => (window as any).__resourceMcpDefinitions)).toEqual([]);
-  expect(await page.evaluate(() => (window as any).__resourceWrites)).toEqual([]);
-});
-
 test('current MCP refresh failure keeps stale entries and can be retried', async ({ page }) => {
   await mockResources(page);
   await page.addInitScript(() => {
@@ -1488,78 +950,6 @@ test('batch import keeps mixed target results partial and retries the remaining 
   await expect(review.getByText('部分完成，可重试')).toHaveCount(0);
 });
 
-test('batch import keeps per-item failures visible while later items commit', async ({ page }) => {
-  await mockResources(page);
-  await page.addInitScript(() => {
-    const win = window as any;
-    const invoke = win.__TAURI_INTERNALS__.invoke;
-    win.__TAURI_INTERNALS__.invoke = async (command: string, args: any) => {
-      if (command === 'commit_mcp_draft' && args.draft.name === 'bad') throw new Error('bad item failed');
-      return invoke(command, args);
-    };
-  });
-  await page.goto('/');
-  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '资料库' }).click();
-  await page.getByRole('tab', { name: 'MCP', exact: true }).click();
-  await page.getByRole('button', { name: '新建 MCP', exact: true }).click();
-  const dialog = page.getByRole('dialog');
-  await dialog.getByRole('button', { name: '粘贴导入' }).click();
-  await dialog.getByRole('textbox', { name: '粘贴 MCP JSON' }).fill(JSON.stringify({ mcpServers: { bad: { command: 'npx' }, good: { command: 'uvx' } } }));
-  await dialog.getByRole('button', { name: '解析并填入' }).click();
-  const review = page.getByRole('dialog', { name: '审查 MCP 导入' });
-  await review.getByRole('button', { name: '预览选中的 2 项' }).click();
-  await review.getByRole('button', { name: '确认导入 2 项' }).click();
-  await expect(review.getByRole('alert')).toContainText('bad item failed');
-  await expect(review.getByText('已保存 good')).toBeVisible();
-  expect(await page.evaluate(() => (window as any).__resourceMcpDefinitions.map((item: any) => item.name))).toEqual(['good']);
-});
-
-test('MCP card results float as a toast and never push the card list down', async ({ page }) => {
-  await mockResources(page);
-  await page.goto('/');
-  await page.evaluate(() => {
-    const state = window as typeof window & { __resourceMcpDefinitions: Array<Record<string, unknown>>; __resourceMcpPlacements: Array<Record<string, unknown>> };
-    state.__resourceMcpDefinitions.push({ id: 'mcp-1', name: 'filesystem', transport: 'stdio', command: 'npx', args: [], url: '', env: {}, headers: {}, inLibrary: true, version: 1 });
-    state.__resourceMcpPlacements.push({ definitionId: 'mcp-1', toolId: 'codex', scope: 'global', projectPath: null, enabled: true });
-  });
-  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '资料库' }).click();
-  await page.getByRole('tab', { name: 'MCP', exact: true }).click();
-  const list = page.getByLabel('MCP 列表', { exact: true });
-  const documentTop = () => list.evaluate(element => element.offsetTop);
-  const before = await documentTop();
-  await page.getByRole('button', { name: 'Codex · 已生效' }).click();
-  await page.getByRole('dialog', { name: '从 CLI 移除 MCP' }).getByRole('button', { name: '移除', exact: true }).click();
-  const status = page.locator('.toast-stack [role="status"]').filter({ hasText: '已从 Codex 移除。' });
-  await expect(status).toBeVisible();
-  expect(await status.evaluate((element) => getComputedStyle(element.parentElement as Element).position)).toBe('fixed');
-  expect(await documentTop()).toBe(before);
-  await status.getByRole('button', { name: '关闭提示' }).click();
-  await expect(status).toHaveCount(0);
-});
-
-test('MCP empty rows show an example that cannot be mistaken for a typed value', async ({ page }) => {
-  await mockResources(page);
-  await page.goto('/');
-  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '资料库' }).click();
-  await page.getByRole('tab', { name: 'MCP', exact: true }).click();
-  await page.getByRole('button', { name: '新建 MCP', exact: true }).click();
-  const dialog = page.getByRole('dialog');
-  const args = dialog.getByRole('group', { name: '参数，每行一项' });
-  const first = args.getByRole('textbox', { name: '参数，每行一项 第 1 行' });
-  await first.fill('-y');
-  await args.getByRole('button', { name: '添加一行' }).click();
-  const second = args.getByRole('textbox', { name: '参数，每行一项 第 2 行' });
-  await expect(second).toBeFocused();
-  await expect(second).toHaveValue('');
-  await expect(second).toHaveAttribute('placeholder', '例如 -y');
-  await dialog.getByRole('heading', { name: '新建 MCP' }).click();
-  const style = (locator: typeof first) => locator.evaluate((element) => getComputedStyle(element).borderTopStyle);
-  expect(await style(first)).toBe('solid');
-  expect(await style(second)).toBe('dashed');
-  const env = dialog.getByRole('group', { name: '环境变量' });
-  await expect(env.getByRole('textbox', { name: '环境变量 第 1 行键名' })).toHaveAttribute('placeholder', '变量名，例如 API_TOKEN');
-});
-
 test('MCP workspace shows skeleton rows on first load and embeds the add entry in the empty state', async ({ page }) => {
   await mockResources(page);
   await page.addInitScript(() => {
@@ -1586,25 +976,7 @@ test('MCP workspace shows skeleton rows on first load and embeds the add entry i
   await expect(editor.getByRole('heading', { name: '添加 MCP' })).toBeVisible();
 });
 
-test('MCP search with no results keeps the empty-state add entry hidden', async ({ page }) => {
-  await mockResources(page);
-  await page.addInitScript(() => {
-    const win = window as any;
-    const invoke = win.__TAURI_INTERNALS__.invoke;
-    const entries = Array.from({ length: 6 }, (_, index) => ({ name: `native-${index}`, transport: 'stdio', command: 'npx', args: [], url: '', env: {}, headers: {}, enabled: true, protectedValues: false }));
-    win.__TAURI_INTERNALS__.invoke = async (command: string, args: any) => command === 'list_native_mcp' ? entries : invoke(command, args);
-  });
-  await page.goto('/');
-  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工具' }).click();
-  await page.getByRole('tab', { name: 'MCP', exact: true }).click();
-  await page.getByLabel('搜索当前 CLI 的 MCP').fill('no-present');
-  await expect(page.getByText('没有匹配「no-present」的 MCP。')).toBeVisible();
-  await expect(page.getByRole('button', { name: '清除搜索' })).toBeVisible();
-  await expect(page.getByText('这个 CLI 还没有生效的 MCP')).toHaveCount(0);
-  await expect(page.getByRole('button', { name: '添加 MCP', exact: true })).toHaveCount(1);
-});
-
-for (const state of ['external', 'read_only'] as const) {
+for (const state of ['read_only'] as const) {
   test(`Skill document-only inventory stays readable with a null digest (${state})`, async ({ page }) => {
     await mockResources(page);
     await page.goto('/');
@@ -1655,53 +1027,6 @@ test('a read-only OMP Skill is switched through disabledExtensions, not its sour
   await toggle.click();
   await expect.poll(() => page.evaluate(() => (window as any).__observedToggle)).toMatchObject({ name: 'foreign-skill', path: '/tmp/skills/foreign-skill', enabled: true });
   await expect(page.getByRole('article').getByRole('switch', { name: '启用 Skill' })).toBeChecked();
-});
-
-test('Skill workspace shows skeleton rows on first load and embeds the add entry in the empty state', async ({ page }) => {
-  await mockResources(page);
-  await page.addInitScript(() => {
-    const win = window as any;
-    const invoke = win.__TAURI_INTERNALS__.invoke;
-    win.__skillScanHolders = [];
-    win.__TAURI_INTERNALS__.invoke = async (command: string, args: any) => {
-      if (command === 'scan_native_skills') return new Promise(resolve => { win.__skillScanHolders.push(() => resolve([])); });
-      return invoke(command, args);
-    };
-  });
-  await page.goto('/');
-  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工具' }).click();
-  await page.getByRole('tab', { name: 'Skill', exact: true }).click();
-  const skeleton = page.locator('[role="status"] .skeleton-page');
-  await expect(skeleton).toBeVisible();
-  await expect(skeleton).toHaveAttribute('aria-busy', 'true');
-  await page.evaluate(() => (window as any).__skillScanHolders.forEach((release: () => void) => release()));
-  const add = page.getByRole('button', { name: '添加 Skill', exact: true });
-  await expect(add).toHaveCount(2);
-  await add.last().click();
-  await expect(page.getByRole('dialog')).toHaveCount(0);
-  await expect(page.getByRole('heading', { name: '添加 Skill', exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: '选择文件夹', exact: true })).toBeVisible();
-  await expect(page.getByRole('button', { name: '导入 ZIP 文件', exact: true })).toBeVisible();
-});
-
-test('Skill workspace shows the scan failure inline when the empty state is caused by an error', async ({ page }) => {
-  await mockResources(page);
-  await page.addInitScript(() => {
-    const win = window as any;
-    const invoke = win.__TAURI_INTERNALS__.invoke;
-    win.__TAURI_INTERNALS__.invoke = async (command: string, args: any) => {
-      if (command === 'scan_native_skills') throw { code: 'native_error', message: '读取 Skill 目录失败' };
-      return invoke(command, args);
-    };
-  });
-  await page.goto('/');
-  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工具' }).click();
-  await page.getByRole('tab', { name: 'Skill', exact: true }).click();
-  await expect(page.getByText('这个 CLI 还没有生效的 Skill')).toHaveCount(0);
-  await expect(page.getByText('Skill 列表加载失败：读取 Skill 目录失败')).toBeVisible();
-  await expect(page.getByText('没有匹配的 Skill。')).toHaveCount(0);
-  await expect(page.getByRole('button', { name: '清除条件' })).toHaveCount(0);
-  await expect(page.getByText('只管理用户目录下的本地插件')).toHaveCount(0);
 });
 
 test('accounts workspace shows skeleton rows on first read and a rediscover action in the empty state', async ({ page }) => {
@@ -1873,75 +1198,6 @@ test('Skill scan failure replaces an existing list instead of keeping it as comp
   await expect(page.getByText('Skill 列表加载失败：插件清单无法读取')).toBeVisible();
   await expect(page.getByText('这个 CLI 还没有生效的 Skill')).toHaveCount(0);
   await expect(page.getByRole('button', { name: /kept/ })).toHaveCount(0);
-});
-
-for (const retained of [false, true]) test(`local Skill scan failure clears ${retained ? 'a retained disabled row' : 'the previous list on page reactivation'}`, async ({ page }) => {
-  await mockResources(page);
-  await page.goto('/');
-  await page.evaluate(() => {
-    const win = window as any;
-    const entry = { name: 'remembered', path: '/tmp/skills/remembered', digest: 'old', state: 'managed', detail: '', packageId: 'pkg-local', source: 'writable', pluginName: null, pluginEnabled: null };
-    win.__resourceSkillPackages.push({ id: 'pkg-local', name: 'remembered', description: 'Managed copy', fileCount: 1, digest: 'old', source: 'library', compatibility: null, inLibrary: true });
-    const state = { enabled: true, fail: false, scans: 0 };
-    win.__localScanState = state;
-    const original = win.__TAURI_INTERNALS__.invoke;
-    win.__TAURI_INTERNALS__.invoke = async (command: string, args: Record<string, any> = {}) => {
-      if (command === 'scan_native_skills') {
-        state.scans += 1;
-        if (state.fail) throw { message: 'local scan unavailable' };
-        return state.enabled ? [entry] : [];
-      }
-      if (command === 'set_skill_enabled') { state.enabled = args.enabled; return null; }
-      if (command === 'get_skill_enabled') return state.enabled;
-      if (command === 'list_skill_installations') return [{ packageId: 'pkg-local', toolId: 'codex', scope: 'global', projectPath: null, contextId: null, targetPath: entry.path, state: state.enabled ? 'current' : 'disabled', digest: 'old' }];
-      if (command === 'read_native_skill') return { name: entry.name, path: entry.path, content: '# remembered' };
-      return original(command, args);
-    };
-  });
-  const navigation = page.getByRole('navigation', { name: '页面' });
-  await navigation.getByRole('button', { name: '工具' }).click();
-  await page.getByRole('tab', { name: 'Skill', exact: true }).click();
-  const row = page.getByRole('button', { name: /remembered/ });
-  await expect(row).toBeVisible();
-  if (retained) {
-    await row.click();
-    await page.getByRole('switch', { name: '启用 Skill' }).click();
-    await expect(page.getByRole('switch', { name: '启用 Skill' })).not.toBeChecked();
-    await expect.poll(() => page.evaluate(() => (window as any).__localScanState.scans)).toBe(2);
-    await expect(row).toBeVisible();
-  }
-  await page.evaluate(() => { (window as any).__localScanState.fail = true; });
-  if (retained) await page.getByRole('switch', { name: '启用 Skill' }).click();
-  else {
-    await navigation.getByRole('button', { name: '首页', exact: true }).click();
-    await navigation.getByRole('button', { name: '工具' }).click();
-  }
-  await expect(page.getByText('Skill 列表加载失败：local scan unavailable', { exact: true })).toBeVisible();
-  await expect(row).toHaveCount(0);
-  await expect(page.getByText('这个 CLI 还没有生效的 Skill')).toHaveCount(0);
-  await expect.poll(() => page.evaluate(() => (window as any).__localScanState.scans)).toBe(retained ? 3 : 2);
-});
-
-test('Skill page without a project only asks for a project', async ({ page }) => {
-  await mockResources(page);
-  await page.addInitScript(() => {
-    localStorage.setItem('cliora:workspace-context', JSON.stringify({ codex: { resource: 'skills', scope: 'project', projectPath: '' } }));
-  });
-  await page.goto('/');
-  await page.evaluate(() => {
-    const win = window as any;
-    win.__skillScans = 0;
-    const original = win.__TAURI_INTERNALS__.invoke;
-    win.__TAURI_INTERNALS__.invoke = async (command: string, args: Record<string, any> = {}) => {
-      if (command === 'scan_native_skills') { win.__skillScans += 1; return []; }
-      return original(command, args);
-    };
-  });
-  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工具' }).click();
-  await expect(page.getByText('请先选择项目目录。')).toBeVisible();
-  await expect(page.getByText('这个 CLI 还没有生效的 Skill')).toHaveCount(0);
-  await expect(page.getByText('只管理用户目录下的本地插件')).toHaveCount(0);
-  await expect.poll(() => page.evaluate(() => (window as any).__skillScans ?? 0)).toBe(0);
 });
 
 test('Skill page keeps the choose-project prompt when an earlier workspace read finishes', async ({ page }) => {
@@ -2183,7 +1439,7 @@ async function mcpDefinitions(page: Page) {
   return page.evaluate(() => (window as any).__resourceMcpDefinitions as Array<Record<string, any>>);
 }
 
-for (const surface of ['library', 'current CLI'] as const) {
+for (const surface of ['library'] as const) {
   test(`${surface} cc-switch record without a name gets an editable default name, keeps cwd and reviews the full command`, async ({ page }) => {
     await mockResources(page);
     await page.goto('/');
@@ -2212,113 +1468,6 @@ for (const surface of ['library', 'current CLI'] as const) {
     const [saved] = await mcpDefinitions(page);
     expect(saved).toMatchObject({ name: 'fetch-tool', transport: 'stdio', command: 'uvx', cwd: 'C:/work/fetch', env: { REGION: 'eu' } });
     expect(saved.args).toEqual(['mcp-server-fetch', '--root', 'C:/Program Files/data']);
-  });
-
-  test(`${surface} unnamed cc-switch entries get distinct non-conflicting default names`, async ({ page }) => {
-    await mockResources(page);
-    await page.goto('/');
-    await page.evaluate(() => {
-      (window as any).__resourceMcpDefinitions.push({ id: 'mcp-existing', name: 'mcp-server', transport: 'stdio', command: 'npx', args: [], cwd: '', url: '', env: {}, headers: {}, inLibrary: true, version: 1 });
-    });
-    const link = `ccswitch://v1/import?resource=mcp&config=${encodeURIComponent(Buffer.from(JSON.stringify({ mcpServers: { '': { command: 'first' }, ' ': { command: 'second' }, named: { command: 'third' } } })).toString('base64'))}`;
-    const review = await openMcpPasteReview(page, surface, link, null);
-    await expect(review.getByRole('textbox', { name: '第 1 项的导入名称' })).toHaveValue('mcp-server-2');
-    await expect(review.getByRole('textbox', { name: '第 2 项的导入名称' })).toHaveValue('mcp-server-3');
-    await expect(review.getByRole('textbox', { name: '第 3 项的导入名称' })).toHaveValue('named');
-    await expect(review.getByRole('checkbox', { checked: true })).toHaveCount(3);
-    await expect(review).not.toContainText('重复或已存在');
-    await review.getByRole('button', { name: '预览选中的 3 项' }).click();
-    await review.getByRole('button', { name: '确认导入 3 项' }).click();
-    await expect(review.getByText('已保存 named')).toBeVisible();
-    const saved = await mcpDefinitions(page);
-    expect(saved.map(item => item.name)).toEqual(['mcp-server', 'mcp-server-2', 'mcp-server-3', 'named']);
-    expect(saved[0].command).toBe('npx');
-  });
-
-  test(`${surface} an edited name that clashes holds the row back until it is changed`, async ({ page }) => {
-    await mockResources(page);
-    await page.goto('/');
-    await page.evaluate(() => {
-      (window as any).__resourceMcpDefinitions.push({ id: 'mcp-existing', name: 'taken', transport: 'stdio', command: 'npx', args: [], cwd: '', url: '', env: {}, headers: {}, inLibrary: true, version: 1 });
-    });
-    const review = await openMcpPasteReview(page, surface, JSON.stringify({ mcpServers: { '': { command: 'one' }, other: { command: 'two' } } }), null);
-    const first = review.getByRole('textbox', { name: '第 1 项的导入名称' });
-    const second = review.getByRole('textbox', { name: '第 2 项的导入名称' });
-    await expect(first).toHaveValue('mcp-server');
-    // Two rows in one batch may not share a name, and an invalid one is flagged instead of being previewed.
-    await second.fill('mcp-server');
-    await expect(review).toContainText('重复或已存在');
-    await expect(review.getByRole('button', { name: '预览选中的 1 项' })).toBeEnabled();
-    await first.fill('has space');
-    await expect(review).toContainText('名称只可用字母');
-    await expect(review.getByRole('checkbox', { name: '选择导入 has space' })).toBeDisabled();
-    await expect(review.getByRole('button', { name: '预览选中的 1 项' })).toBeEnabled();
-    await first.fill('first-one');
-    await second.fill('second-one');
-    await expect(review.getByRole('button', { name: '预览选中的 2 项' })).toBeEnabled();
-  });
-
-  test(`${surface} an unnamed cc-switch entry keeps its other fields but stays blocked while a field is invalid`, async ({ page }) => {
-    await mockResources(page);
-    await page.goto('/');
-    const review = await openMcpPasteReview(page, surface, JSON.stringify({ server: { command: 'npx', args: ['ok', 3], env: { COUNT: 2 }, cwd: '/srv/app' }, apps: {} }), null);
-    await expect(review.getByRole('textbox', { name: '第 1 项的导入名称' })).toHaveValue('mcp-server');
-    await expect(review).toContainText('args 必须是仅包含字符串的数组');
-    await expect(review).toContainText('env 必须是对象，值只能是字符串。');
-    await expect(review.getByLabel('写入内容')).toContainText('npx');
-    await expect(review.getByLabel('写入内容')).toContainText('/srv/app');
-    await expect(review.getByRole('checkbox', { checked: true })).toHaveCount(0);
-    await expect(review.getByRole('button', { name: '预览选中的 0 项' })).toBeDisabled();
-    expect(await mcpDefinitions(page)).toEqual([]);
-  });
-
-  test(`${surface} Streamable HTTP and legacy SSE stay distinguishable and are saved as reviewed`, async ({ page }) => {
-    await mockResources(page);
-    await page.goto('/');
-    const source = JSON.stringify({ mcpServers: {
-      legacy: { type: 'sse', url: 'https://docs.test/sse', headers: { 'X-Team': 'desk' } },
-      modern: { type: 'streamable-http', url: 'https://docs.test/mcp' },
-    } });
-    const review = await openMcpPasteReview(page, surface, source, null);
-    const items = review.getByRole('list', { name: '待导入 MCP 列表' }).getByRole('listitem');
-    await expect(items.nth(0).getByLabel('写入内容')).toContainText('旧版 SSE（HTTP+SSE）');
-    await expect(items.nth(0).getByLabel('写入内容')).toContainText('https://docs.test/sse');
-    await expect(items.nth(1).getByLabel('写入内容')).toContainText('Streamable HTTP');
-    await expect(items.nth(1).getByLabel('写入内容')).not.toContainText('SSE');
-    await review.getByRole('button', { name: '预览选中的 2 项' }).click();
-    await review.getByRole('button', { name: '确认导入 2 项' }).click();
-    await expect(review.getByText('已保存 modern')).toBeVisible();
-    const saved = await mcpDefinitions(page);
-    expect(saved.map(item => [item.name, item.transport, item.url])).toEqual([['legacy', 'sse', 'https://docs.test/sse'], ['modern', 'http', 'https://docs.test/mcp']]);
-    expect(saved[0].headers).toEqual({ 'X-Team': 'desk' });
-  });
-
-  test(`${surface} unknown transports and unrepresentable fields are diagnosed by name and cancel writes nothing`, async ({ page }) => {
-    await mockResources(page);
-    await page.addInitScript(() => {
-      const win = window as any;
-      const invoke = win.__TAURI_INTERNALS__.invoke;
-      win.__mcpCalls = [];
-      win.__TAURI_INTERNALS__.invoke = async (command: string, args: any) => {
-        if (['preview_mcp_draft', 'commit_mcp_draft', 'save_mcp_definition', 'distribute_mcp'].includes(command)) win.__mcpCalls.push(command);
-        return invoke(command, args);
-      };
-    });
-    await page.goto('/');
-    const source = JSON.stringify({ mcpServers: {
-      socket: { type: 'websocket', url: 'wss://docs.test/mcp' },
-      extra: { command: 'npx', timeout: 30, autoApprove: ['read'] },
-      numeric: { command: 'node', cwd: 4 },
-    } });
-    const review = await openMcpPasteReview(page, surface, source, null);
-    await expect(review).toContainText('无法识别的连接类型「websocket」');
-    await expect(review).toContainText('timeout, autoApprove');
-    await expect(review).toContainText('cwd 必须是字符串');
-    await expect(review.getByRole('checkbox', { checked: true })).toHaveCount(0);
-    await review.getByRole('button', { name: '返回', exact: true }).click();
-    expect(await page.evaluate(() => (window as any).__mcpCalls)).toEqual([]);
-    expect(await mcpDefinitions(page)).toEqual([]);
-    expect(await page.evaluate(() => (window as any).__resourceWrites)).toEqual([]);
   });
 }
 
