@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { CodeEditor } from '../../components/CodeEditor';
 import type { MarkdownFileLinks } from '../../components/MarkdownView';
 import { Icon } from '../../components/Icon';
+import { Button } from '../../components/ui';
 import { fileFormat, referenceCandidates, scrollToAnchor } from '../../lib/markdownLinks';
 import type { SkillFileListing, SkillFilePreview } from '../../types/resources';
 import { readModel } from './DocumentReader';
@@ -99,7 +100,7 @@ export function SkillFileView({ path, anchor, state, mode, label, links, regionR
     return () => cancelAnimationFrame(handle);
   }, [anchor, text, mode, path, regionRef]);
   if (!state || (!state.preview && !state.error)) return <div className={doc.body} role="status" aria-label={t('tools.skills.fileLoading')}><div className={doc.pending}><span /><span /><span /></div></div>;
-  if (state.error) return <div className={doc.body} role="region" aria-label={label}><div className={doc.readColumn}><div className={styles.fileProblem} role="alert"><Icon name="alert" size={16} /><span>{state.error}</span><button type="button" onClick={onRetry}>{t('tools.skills.fileRetry')}</button></div></div></div>;
+  if (state.error) return <div className={doc.body} role="region" aria-label={label}><div className={doc.readColumn}><div className={styles.fileProblem} role="alert"><Icon name="alert" size={16} /><span>{state.error}</span><Button size="sm" onClick={onRetry}>{t('tools.skills.fileRetry')}</Button></div></div></div>;
   const preview = state.preview!;
   if (text === null) return <div className={doc.body} role="region" aria-label={label}><div className={doc.readColumn}><div className={styles.fileProblem}><Icon name="info" size={16} /><span>{preview.digest ? t('tools.skills.fileBinary', { size: shortSize(preview.size) }) : t('tools.skills.fileTooLarge', { size: preview.size })}</span></div></div></div>;
   if (mode === 'edit' || !model) return <div className={doc.editor} data-readonly><CodeEditor format={format} label={label} documentId={path} value={text} readOnly /></div>;
