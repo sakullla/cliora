@@ -99,6 +99,8 @@ export function WorkbenchShortcuts({ open, hideTrigger = false, onToggle, onClos
       { keys: [[modLabel, 'Enter']], label: t('sessions.kbAcpSendNow') },
       { keys: [[modLabel, '.']], label: t('sessions.acpPendingLocate') },
       { keys: [[altLabel, '↑'], [altLabel, '↓']], label: t('sessions.acpOutlineTitle') },
+      // ADR-7: walks the local bookmarks, wrapping around; Shift goes back.
+      { keys: [[altLabel, 'B'], [altLabel, 'Shift', 'B']], label: t('sessions.kbAcpBookmarkJump') },
       { keys: [['↑']], label: t('sessions.kbAcpRecall') },
       { keys: [['Esc']], label: t('sessions.kbAcpStop') },
       { keys: [['@']], label: t('sessions.kbAcpMention') },

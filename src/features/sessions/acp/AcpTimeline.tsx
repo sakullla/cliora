@@ -30,6 +30,7 @@ import { splitMatchRuns } from './acpSearch';
 import { acpRegenerateTarget, acpRetryTarget, type AcpRegenerateTarget, type AcpRetryTarget } from './acpSummary';
 import type { AcpMessageEdit } from './AcpMessage';
 import { pendingApprovalItems, previewText, visibleControls } from './acpView';
+import { TURN_SCROLL_OPTIONS } from './turnOutlineModel';
 
 export { acpRetryTarget, type AcpRetryTarget };
 import type { ChangedFileEntry } from './changedFilesModel';
@@ -2129,7 +2130,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
       : (lastTurnJumpRef.current ?? (delta < 0 ? userTurns.length : -1));
     const next = Math.max(0, Math.min(userTurns.length - 1, base + delta));
     lastTurnJumpRef.current = next;
-    scrollToItem(userTurns[next].id, { focus: false, align: 'start' });
+    scrollToItem(userTurns[next].id, TURN_SCROLL_OPTIONS);
     scheduleActiveTurnReport();
     return true;
   }, [userTurns, visibleTurnIndex, scrollToItem, scheduleActiveTurnReport]);

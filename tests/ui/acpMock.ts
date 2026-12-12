@@ -240,6 +240,8 @@ export async function installAcpMock(page: Page, config: Config = {}) {
       undoRecord: null as null | { id: string; files: Array<{ path: string; before: string | null; after: string | null }> },
       undoSeq: 0,
       forks: [] as Array<[string, string | null, string | null]>,
+      /** The checkpoint, revert, undo and fork commands in the order they arrived (ADR-6). */
+      rewindCalls: [] as string[],
       /** The prompt each fork was asked to send once resumed, in fork order (ADR-4). */
       forkPrompts: [] as Array<{ text: string; attachments: unknown[] } | null>,
       exports: [] as Array<[string, string]>,
@@ -1002,6 +1004,7 @@ export async function installAcpMock(page: Page, config: Config = {}) {
           }
           if (command === 'acp_preview_revert') {
             state.revertPreviews.push([args.sessionId, args.turnId, args.path ?? null]);
+            state.rewindCalls.push('acp_preview_revert');
             const key = args.path ? `${args.turnId}:${args.path}` : String(args.turnId);
             return config.revertPreviews?.[key] ?? config.revertPreviews?.[String(args.turnId)] ?? {
               turnId: args.turnId,
@@ -1042,6 +1045,7 @@ export async function installAcpMock(page: Page, config: Config = {}) {
           }
           if (command === 'acp_undo_revert') {
             state.undos.push([args.sessionId, args.undoId]);
+            state.rewindCalls.push('acp_undo_revert');
             const refused = reviewUnavailable(args.sessionId);
             if (refused) return { status: 'unavailable', reason: refused, paths: [] };
             const record = state.undoRecord;
@@ -1056,10 +1060,14 @@ export async function installAcpMock(page: Page, config: Config = {}) {
           }
           if (command === 'acp_revert_checkpoint') {
             state.reverts.push([args.sessionId, args.turnId, args.path ?? null]);
+            state.rewindCalls.push('acp_revert_checkpoint');
             if (state.failRevert) throw { message: state.failRevert };
-            const touched = args.path ? [args.path] : [];
+            // A whole-turn revert touches what its configured preview listed (ADR-6).
+            const planned = args.path ? [] : (config.revertPreviews?.[String(args.turnId)]?.files ?? []);
+            const touched = args.path ? [args.path] : planned.filter((file) => file.action === 'restore').map((file) => file.path);
+            const removed = planned.filter((file) => file.action === 'delete').map((file) => file.path);
             state.undoSeq += 1;
-            state.undoRecord = touched.length ? { id: `undo-${state.undoSeq}`, files: touched.map((path: string) => {
+            state.undoRecord = touched.length || removed.length ? { id: `undo-${state.undoSeq}`, files: [...touched, ...removed].map((path: string) => {
               const file = state.reviewFiles[path];
               const before = file?.currentText ?? null;
               if (file) file.currentText = file.baseText;
@@ -1068,7 +1076,7 @@ export async function installAcpMock(page: Page, config: Config = {}) {
             const result: AcpRevertResult = {
               turnId: args.turnId,
               restored: touched,
-              deleted: [],
+              deleted: removed,
               undoId: state.undoRecord?.id ?? null,
             };
             const found = find(args.sessionId);
@@ -1092,6 +1100,7 @@ export async function installAcpMock(page: Page, config: Config = {}) {
           }
           if (command === 'acp_fork_session') {
             state.forks.push([args.sessionId, args.sourceNativeId ?? null, args.messageId ?? null]);
+            state.rewindCalls.push('acp_fork_session');
             const initialPrompt = (args.initialPrompt ?? null) as { text: string; attachments: unknown[] } | null;
             state.forkPrompts.push(initialPrompt ? JSON.parse(JSON.stringify(initialPrompt)) : null);
             if (state.failFork) throw { message: state.failFork };

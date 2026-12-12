@@ -63,6 +63,7 @@ import {
 } from './acp/acpDraftStorage';
 import { launchInitialSettings, readAcpConfigCatalog } from './acp/acpConfigCatalog';
 import { isAcpDetailChord, readAcpDetail, toggleAcpDetail } from './acp/acpDetailContext';
+import { clearBookmarks, remapBookmarks } from './acp/bookmarksModel';
 import { clearDiffComments, remapDiffComments } from './acp/diffCommentsModel';
 import { clearDiffKept, remapDiffKept } from './acp/diffKeptModel';
 import { acpDisplayVars, acpNoticeAllowed, acpNoticeChime, acpNoticeEdge, acpZoomAction, type AcpNoticeState } from './acp/acpDisplay';
@@ -2609,6 +2610,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       // The diff review (comments and kept hunks) follows the conversation to its new id.
       remapDiffComments(oldId, newId);
       remapDiffKept(oldId, newId);
+      // So do its local bookmarks (ADR-7).
+      remapBookmarks(oldId, newId);
     }
     setInspectorPrefs((current) => {
       let changed = false;
@@ -2948,6 +2951,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       // A closed conversation's diff review goes with it.
       clearDiffComments(id);
       clearDiffKept(id);
+      clearBookmarks(id);
     }
     setRenamingSessionId((current) => (current === id ? null : current));
     setInspectorPrefs((current) => {

@@ -30,6 +30,8 @@ import type {
   AcpWorktreeFileDiff,
 } from '../../../types/acp';
 import { AcpDiffDrawer, type AcpDiffDrawerReview } from './AcpDiffDrawer';
+import { useSessionBookmarks } from './bookmarksModel';
+import { bookmarkedTurns, extractTurnOutline, type TurnOutlineItem, type TurnOutlineStatus } from './turnOutlineModel';
 import { displayPath, fileChipParts } from './acpView';
 import {
   createChangedFilesExtractor,
@@ -85,6 +87,84 @@ function worktreeUnavailableMessage(reason: AcpWorktreeChanges['reason'], isZh: 
   }
 }
 
+/** What the drawer's overview shows: the changed files, or the conversation outline (ADR-7). */
+export type AcpInspectorView = 'changes' | 'outline';
+
+const OUTLINE_STATUS_KEYS: Record<Exclude<TurnOutlineStatus, 'done'>, string> = {
+  running: 'sessions.acpOutlineStatusRunning',
+  waiting: 'sessions.acpOutlineStatusWaiting',
+  failed: 'sessions.acpOutlineStatusFailed',
+  cancelled: 'sessions.acpOutlineStatusCancelled',
+};
+
+function hasMainPrompt(timeline: readonly AcpTimelineItem[]): boolean {
+  return timeline.some((item) => item.kind === 'message' && item.role === 'user' && !item.subagent);
+}
+
+/**
+ * The conversation outline: one row per turn (number, prompt, state when not plainly
+ * done, line changes). A click brings the turn's prompt to the top of the log, the same
+ * way Alt+↑/↓ does; with "only bookmarks" it lists the turns holding a bookmark and a
+ * click goes to the first bookmarked message in it.
+ */
+const InspectorOutline = memo(function InspectorOutline({
+  snapshot,
+  activeTurnId,
+  onLocateTurn,
+  onLocateItem,
+}: {
+  snapshot: AcpSessionSnapshot;
+  activeTurnId: string | null;
+  onLocateTurn: (itemId: string) => void;
+  onLocateItem: (itemId: string) => void;
+}) {
+  const { t } = useTranslation();
+  const bookmarks = useSessionBookmarks(snapshot.id);
+  const [onlyBookmarks, setOnlyBookmarks] = useState(false);
+  const turns = useMemo(() => extractTurnOutline(snapshot), [snapshot]);
+  const marked = useMemo(() => bookmarkedTurns(turns, new Set(bookmarks)), [turns, bookmarks]);
+  const filtering = onlyBookmarks && marked.length > 0;
+  const rows: readonly (TurnOutlineItem & { bookmarkItemId?: string })[] = filtering ? marked : turns;
+
+  return <div className={styles.body} data-acp-outline="">
+    {marked.length > 0 && <div className={styles.outlineBar}>
+      <button
+        type="button"
+        className={`${styles.retryBtn} ${styles.outlineFilter}`}
+        data-acp-outline-bookmarks=""
+        aria-pressed={filtering}
+        onClick={() => setOnlyBookmarks(!filtering)}
+      >
+        <Icon name="star" size={12} />
+        <span>{t('sessions.acpOutlineOnlyBookmarks', { count: marked.length })}</span>
+      </button>
+    </div>}
+    <ol className={styles.outlineList} aria-label={t('sessions.acpOutlineTab')}>
+      {rows.map((turn) => <li key={turn.itemId}>
+        <button
+          type="button"
+          className={styles.outlineRow}
+          data-acp-outline-turn={turn.itemId}
+          data-status={turn.status}
+          aria-current={activeTurnId === turn.itemId ? 'true' : undefined}
+          title={turn.prompt || undefined}
+          onClick={() => (filtering && turn.bookmarkItemId && turn.bookmarkItemId !== turn.itemId
+            ? onLocateItem(turn.bookmarkItemId)
+            : onLocateTurn(turn.itemId))}
+        >
+          <span className={styles.outlineIndex}>{turn.index}</span>
+          <span className={styles.outlinePrompt}>{turn.prompt || t('sessions.acpOutlineAttachmentsOnly', { count: turn.attachmentCount })}</span>
+          {turn.status !== 'done' && <span className={styles.outlineStatus} data-status={turn.status}>{t(OUTLINE_STATUS_KEYS[turn.status])}</span>}
+          {(turn.addedLines > 0 || turn.removedLines > 0) && <span className={styles.fileDelta}>
+            {turn.addedLines > 0 && <span className={acpStyles.changedFilesAdded}>{t('sessions.acpDiffAdded', { count: turn.addedLines })}</span>}
+            {turn.removedLines > 0 && <span className={acpStyles.changedFilesRemoved}>{t('sessions.acpDiffRemoved', { count: turn.removedLines })}</span>}
+          </span>}
+        </button>
+      </li>)}
+    </ol>
+  </div>;
+});
+
 export type AcpInspectorDiffState = {
   scope: AcpFilesScope;
   segmentId?: string | null;
@@ -119,6 +199,13 @@ export type AcpInspectorProps = {
   onReviewFileDiff?: (scope: AcpReviewScope, path: string) => Promise<AcpReviewFileDiff>;
   onRevertHunk?: (scope: AcpReviewScope, review: AcpReviewFileDiff, hunk: AcpHunkRange) => Promise<AcpHunkRevertResult>;
   reviewRevision?: number;
+  /** Changes or outline; the outline is offered once the conversation has a prompt. */
+  view?: AcpInspectorView;
+  onViewChange?: (view: AcpInspectorView) => void;
+  /** The turn in view, highlighted in the outline. */
+  activeTurnId?: string | null;
+  /** Brings a turn's prompt into view the way Alt+↑/↓ does. */
+  onLocateTurn?: (itemId: string) => void;
 };
 
 const InspectorFileRow = memo(function InspectorFileRow({
@@ -248,6 +335,10 @@ export const AcpInspector = memo(function AcpInspector({
   onReviewFileDiff,
   onRevertHunk,
   reviewRevision = 0,
+  view = 'changes',
+  onViewChange,
+  activeTurnId = null,
+  onLocateTurn,
 }: AcpInspectorProps) {
   const { t, i18n } = useTranslation();
   const isZh = (i18n.resolvedLanguage ?? i18n.language ?? 'zh').toLowerCase().startsWith('zh');
@@ -559,6 +650,8 @@ export const AcpInspector = memo(function AcpInspector({
   if (!open) return null;
 
   const isOverlay = layout === 'overlay' || diffActive;
+  const outlineOffered = Boolean(onViewChange && onLocateTurn) && hasMainPrompt(liveTimeline);
+  const showOutline = outlineOffered && view === 'outline';
 
   return (
     <>
@@ -661,9 +754,23 @@ export const AcpInspector = memo(function AcpInspector({
           <div className={styles.overview} data-acp-inspector-overview="">
             <div className={styles.head}>
               <div className={styles.headTitle}>
-                <Icon name="file" size={14} />
-                <strong>{t('sessions.acpChangedFilesTitle')}</strong>
-                {scopedSummary.files > 0 && (
+                {outlineOffered ? (
+                  <Segmented<AcpInspectorView>
+                    size="sm"
+                    role="tablist"
+                    label={t('sessions.acpInspectorViews')}
+                    value={showOutline ? 'outline' : 'changes'}
+                    options={[
+                      { value: 'changes', label: t('sessions.acpChangedFilesTitle') },
+                      { value: 'outline', label: t('sessions.acpOutlineTab') },
+                    ]}
+                    onChange={(next) => onViewChange?.(next)}
+                  />
+                ) : <>
+                  <Icon name="file" size={14} />
+                  <strong>{t('sessions.acpChangedFilesTitle')}</strong>
+                </>}
+                {!showOutline && scopedSummary.files > 0 && (
                   <span className={styles.headStats}>
                     {scopedSummary.added > 0 && <span className={acpStyles.changedFilesAdded}>{t('sessions.acpDiffAdded', { count: scopedSummary.added })}</span>}
                     {scopedSummary.removed > 0 && <span className={acpStyles.changedFilesRemoved}>{t('sessions.acpDiffRemoved', { count: scopedSummary.removed })}</span>}
@@ -671,7 +778,7 @@ export const AcpInspector = memo(function AcpInspector({
                 )}
               </div>
               <div className={styles.headActions}>
-                {onRefreshWorktree && (
+                {!showOutline && onRefreshWorktree && (
                   <button
                     type="button"
                     className={styles.iconBtn}
@@ -697,7 +804,16 @@ export const AcpInspector = memo(function AcpInspector({
               </div>
             </div>
 
-            {(availableScopes.length > 1 || onOpenTwiglane) && (
+            {showOutline && onLocateTurn && (
+              <InspectorOutline
+                snapshot={snapshot}
+                activeTurnId={activeTurnId}
+                onLocateTurn={onLocateTurn}
+                onLocateItem={onLocateItem}
+              />
+            )}
+
+            {!showOutline && (availableScopes.length > 1 || onOpenTwiglane) && (
               <div className={styles.scopeBar} data-acp-inspector-scopes="">
                 {availableScopes.length > 1 && (
                   <Segmented<AcpFilesScope>
@@ -724,7 +840,7 @@ export const AcpInspector = memo(function AcpInspector({
               </div>
             )}
 
-            {effectiveFilesScope === 'worktree' && worktreeChanges?.available && worktreeChanges.branch && (
+            {!showOutline && effectiveFilesScope === 'worktree' && worktreeChanges?.available && worktreeChanges.branch && (
               <div className={styles.branchRow}>
                 <span className={styles.worktreeBranchChip} data-acp-worktree-branch="">
                   <Icon name="branch" size={11} />
@@ -736,14 +852,14 @@ export const AcpInspector = memo(function AcpInspector({
               </div>
             )}
 
-            {actionError && (
+            {!showOutline && actionError && (
               <div className={styles.errorBanner} role="alert" data-acp-inspector-error="">
                 <Icon name="alert" size={12} />
                 <span>{actionError}</span>
               </div>
             )}
 
-            {scopedFiles.length > INSPECTOR_FILES_FILTER_THRESHOLD && (
+            {!showOutline && scopedFiles.length > INSPECTOR_FILES_FILTER_THRESHOLD && (
               <div className={styles.filterWrap}>
                 <div className={styles.filterBox} data-field-frame="">
                   <Icon name="search" size={12} />
@@ -770,7 +886,7 @@ export const AcpInspector = memo(function AcpInspector({
               </div>
             )}
 
-            <div id={scopePanelId} className={styles.body} data-acp-inspector-body="">
+            {!showOutline && <div id={scopePanelId} className={styles.body} data-acp-inspector-body="">
               {effectiveFilesScope === 'worktree' && worktreeLoading && !worktreeChanges ? (
                 <div className={styles.emptyState} data-acp-worktree-loading="">
                   <Icon name="refresh" size={16} />
@@ -831,7 +947,7 @@ export const AcpInspector = memo(function AcpInspector({
                   )}
                 </div>
               )}
-            </div>
+            </div>}
           </div>
         )}
       </aside>

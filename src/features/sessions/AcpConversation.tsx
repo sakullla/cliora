@@ -46,7 +46,21 @@ import type { ElicitationAction } from './acp/AcpElicitationForm';
 import { AcpEndedBar } from './acp/AcpEndedBar';
 import { AcpExportDialog } from './acp/AcpExportDialog';
 import { AcpHistoryDialog } from './acp/AcpHistoryDialog';
-import { AcpInspector, type AcpInspectorDiffState } from './acp/AcpInspector';
+import { AcpInspector, type AcpInspectorDiffState, type AcpInspectorView } from './acp/AcpInspector';
+import { AcpRewindDialog, type AcpRewindOutcome } from './acp/AcpRewindDialog';
+import {
+  AcpRewindContext,
+  rewindCodePart,
+  rewindConversationPart,
+  rewindOffered,
+  rewindOptions,
+  rewindTouchesCode,
+  rewindTouchesConversation,
+  type AcpRewindContextValue,
+  type AcpRewindMode,
+} from './acp/rewindModel';
+import { bookmarkJumpDelta, bookmarksInTimeline, cycleBookmark, readBookmarks } from './acp/bookmarksModel';
+import { TURN_SCROLL_OPTIONS } from './acp/turnOutlineModel';
 import { AcpPendingBar } from './acp/AcpPendingBar';
 import { AcpUnsentQueue } from './acp/AcpQueue.tsx';
 import { queueOf } from './acp/acpQueue.ts';
@@ -447,6 +461,12 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   const [dragOver, setDragOver] = useState(false);
   const [localInspectorOpen, setLocalInspectorOpen] = useState<boolean | null>(null);
   const [diffState, setDiffState] = useState<AcpInspectorDiffState | null>(null);
+  // ADR-7: the drawer's changes/outline switch, and the turn in view while the outline shows.
+  const [inspectorView, setInspectorView] = useState<AcpInspectorView>('changes');
+  const [activeTurnId, setActiveTurnId] = useState<string | null>(null);
+  // ADR-6: the prompt "回到此处" was opened on, and whether its checkpoints are being read.
+  const [rewindMessage, setRewindMessage] = useState<AcpMessage | null>(null);
+  const [rewindLoading, setRewindLoading] = useState(false);
   const [dockFocus, setDockFocus] = useState<{ requestId: string | null; nonce: number }>({ requestId: null, nonce: 0 });
   const [bodyWidth, setBodyWidth] = useState(0);
   const [inspectorDockedWidth, setInspectorDockedWidth] = useState(0);
@@ -633,6 +653,8 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     if (prevSnapshotIdRef.current === snapshot.id) return;
     prevSnapshotIdRef.current = snapshot.id;
     setDiffState(null);
+    setRewindMessage(null);
+    setActiveTurnId(null);
     setExportOpen(false);
     setDismissedResumeGen(null);
     worktreeSeqRef.current += 1;
@@ -1180,6 +1202,110 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     });
   }, [toolName, i18n.language, handleForkSession, handleNewWithSummary, t]);
 
+  // ADR-6: "回到此处". The code goes back through the turn's checkpoint first (undoable),
+  // then the conversation forks at the prompt with its text in the new draft, never sent.
+  const rewindTarget = snapshot.transport?.target ?? snapshot.connection?.target ?? null;
+  const rewindAvailable = live && !login && rewindOffered({ target: rewindTarget, fork: supportsFork, nativeSessionId: snapshot.nativeSessionId });
+  const openRewind = useCallback((message: AcpMessage) => {
+    const snap = snapshotRef.current;
+    if (!acpIsLive(snap) || acpNeedsLogin(snap) || snap.state === 'starting') return;
+    if (acpTurnActive(snap) || turnWaiting(snap) || pendingRef.current) return;
+    setRewindMessage(message);
+    setRewindLoading(true);
+    void refreshCheckpoints().finally(() => setRewindLoading(false));
+  }, [refreshCheckpoints]);
+  const rewindContext = useMemo<AcpRewindContextValue | null>(() => (rewindAvailable
+    ? { open: openRewind, disabledReason: branchDisabled ? branchTitle : null }
+    : null), [rewindAvailable, openRewind, branchDisabled, branchTitle]);
+  const rewindChoices = useMemo(() => (rewindMessage ? rewindOptions(
+    rewindCodePart({
+      turnId: rewindMessage.turnId,
+      target: rewindTarget,
+      checkpoints: rewindLoading ? null : checkpoints,
+      loading: rewindLoading,
+    }),
+    rewindConversationPart({ fork: supportsFork, nativeSessionId: snapshot.nativeSessionId, message: rewindMessage }),
+  ) : []), [rewindMessage, rewindTarget, rewindLoading, checkpoints, supportsFork, snapshot.nativeSessionId]);
+  const rewindTurnId = rewindMessage?.turnId ?? '';
+  const loadRewindPreview = useCallback(
+    () => bridge.current.previewRevert(sessionId, rewindTurnId, null),
+    [bridge, sessionId, rewindTurnId],
+  );
+  const closeRewind = useCallback(() => setRewindMessage(null), []);
+  async function executeRewind(message: AcpMessage, mode: AcpRewindMode, preview: AcpRevertPreview | null): Promise<AcpRewindOutcome> {
+    const reasonOf = (value: unknown) => String((value as { message?: string })?.message ?? value ?? '').trim();
+    if (pendingRef.current) return { ok: false, error: t('sessions.acpBranchDisabledBusy'), undoId: null, codeDone: false };
+    pendingRef.current = `rewind:${message.id}`;
+    setPending(pendingRef.current);
+    setError('');
+    let undoId: string | null = null;
+    let codeDone = false;
+    try {
+      if (rewindTouchesCode(mode) && preview && preview.files.length > 0) {
+        try {
+          const result = await bridge.current.revertCheckpoint(sessionId, message.turnId, null);
+          undoId = result.undoId ?? null;
+          codeDone = result.restored.length + result.deleted.length > 0;
+        } catch (value) {
+          return { ok: false, error: t('sessions.acpRewindCodeFailed', { reason: reasonOf(value) }), undoId: null, codeDone: false };
+        } finally {
+          filesChanged();
+        }
+      }
+      if (rewindTouchesConversation(mode)) {
+        const snap = snapshotRef.current;
+        // The prompt as it was sent, like "branch from here" puts it back.
+        const original = visibleControls(visibleMessageText(message)).trim();
+        try {
+          await handleForkSession(snap.nativeSessionId, message.id, { prefillDraft: original });
+        } catch (value) {
+          const reason = reasonOf(value) || t('sessions.acpForkFailed');
+          return {
+            ok: false,
+            error: codeDone ? t('sessions.acpRewindForkFailed', { reason }) : t('sessions.acpBranchFailed', { reason }),
+            undoId,
+            codeDone,
+          };
+        }
+      }
+      if (codeDone) {
+        const done = t('sessions.acpRewindDone');
+        const kept = undoId;
+        if (kept) toasts?.showAction(done, { label: t('sessions.acpRewindUndoCode'), run: () => { void undoRevert(kept); } });
+        else toasts?.showNotice(done);
+      }
+      return { ok: true };
+    } finally {
+      pendingRef.current = '';
+      setPending('');
+    }
+  }
+  const executeRewindRef = useRef(executeRewind);
+  executeRewindRef.current = executeRewind;
+  const confirmRewind = useCallback((mode: AcpRewindMode, preview: AcpRevertPreview | null): Promise<AcpRewindOutcome> => {
+    const message = rewindMessage;
+    if (!message) return Promise.resolve({ ok: true });
+    return executeRewindRef.current(message, mode, preview);
+  }, [rewindMessage]);
+
+  // ADR-7: one way of bringing a turn to the top, shared by the outline, bookmark jumps
+  // and Alt+↑/↓ (the timeline's own jumpTurn uses the same options).
+  const scrollToTurn = useCallback((itemId: string) => {
+    timelineRef.current?.scrollToItem(itemId, TURN_SCROLL_OPTIONS);
+  }, []);
+  const lastBookmarkRef = useRef<string | null>(null);
+  const jumpBookmark = useCallback((delta: -1 | 1): boolean => {
+    const timeline = snapshotRef.current.timeline;
+    const ordered = bookmarksInTimeline(timeline, readBookmarks(sessionId));
+    const next = cycleBookmark(ordered, lastBookmarkRef.current, delta);
+    if (!next) return false;
+    lastBookmarkRef.current = next;
+    const item = timeline.find((entry) => entry.id === next);
+    if (item?.kind === 'message' && item.role === 'user' && !item.subagent) scrollToTurn(next);
+    else timelineRef.current?.scrollToItem(next, { focus: false });
+    return true;
+  }, [sessionId, scrollToTurn]);
+
   useEffect(() => {
     if (!live || login || !viewActive) setDragOver(false);
   }, [live, login, viewActive]);
@@ -1439,6 +1565,15 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     timelineRef.current?.scrollToItem(itemId);
   }, [inspectorLayout, setInspectorPreference]);
 
+  const locateTurnFromInspector = useCallback((itemId: string) => {
+    if (inspectorLayout === 'overlay') {
+      setDiffState(null);
+      setInspectorPreference(false);
+    }
+    scrollToTurn(itemId);
+  }, [inspectorLayout, setInspectorPreference, scrollToTurn]);
+  const outlineShowing = inspectorEffectiveOpen && !inspectorShowingDiff && inspectorView === 'outline';
+
   const endedDraft = !live ? (composerRef.current?.draftText() || readAcpDraft(snapshot.id)) : '';
   // ADR-7: `/compact` is offered only where the agent declared it, sent like any prompt
   // (queued while a turn runs).
@@ -1458,7 +1593,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     || resumeKey,
   );
 
-  return <AcpSessionContext.Provider value={snapshot.id}><AcpToolContext.Provider value={snapshot.toolId}><ViewMemoryEpochContext.Provider value={detailView.epoch}><AcpDetailContext.Provider value={detailView.detail}><div className={workbenchStyles.terminalInstance} hidden={!viewActive} style={placement} data-pane-session={snapshot.id} data-acp="true" data-focused={(active && focused) || undefined} data-running={live || undefined}>
+  return <AcpSessionContext.Provider value={snapshot.id}><AcpToolContext.Provider value={snapshot.toolId}><ViewMemoryEpochContext.Provider value={detailView.epoch}><AcpDetailContext.Provider value={detailView.detail}><AcpRewindContext.Provider value={rewindContext}><div className={workbenchStyles.terminalInstance} hidden={!viewActive} style={placement} data-pane-session={snapshot.id} data-acp="true" data-focused={(active && focused) || undefined} data-running={live || undefined}>
     {header}
     <div
       ref={bodyRef}
@@ -1477,6 +1612,15 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
           if (timelineRef.current?.jumpTurn(event.key === 'ArrowUp' ? -1 : 1)) {
             event.preventDefault();
           }
+          return;
+        }
+        // ADR-7: Alt+B / Alt+Shift+B walk the bookmarks, wrapping around.
+        const bookmarkDelta = bookmarkJumpDelta(event.nativeEvent);
+        if (bookmarkDelta) {
+          if (isEditableTarget(event.target)) return;
+          const target = event.target as HTMLElement | null;
+          if (target?.closest('[data-acp-diff-drawer], [role="menu"], [role="listbox"]')) return;
+          if (jumpBookmark(bookmarkDelta)) event.preventDefault();
         }
       }}
       onDragOver={(event) => {
@@ -1542,6 +1686,8 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
           activeFindOccurrence={searchState.active?.occurrence ?? 0}
           findRevealRevision={searchState.revision}
           jumpDock={floatDock}
+          trackActiveTurn={outlineShowing}
+          onActiveTurnChange={setActiveTurnId}
         />}
         {timelineVisited && <div ref={setFloatDock} className={styles.floatDock} data-acp-float-dock="" />}
 
@@ -1693,6 +1839,10 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
         onReviewFileDiff={nativeAvailable ? handleReviewFileDiff : undefined}
         onRevertHunk={nativeAvailable ? handleRevertHunk : undefined}
         reviewRevision={reviewRevision}
+        view={inspectorView}
+        onViewChange={setInspectorView}
+        activeTurnId={activeTurnId}
+        onLocateTurn={locateTurnFromInspector}
       /></AcpDiffCommentsContext.Provider>
       {showDropOverlay && <div className={styles.dropOverlay} data-acp-drop-overlay="" aria-hidden="true">
         <div className={styles.dropCard}>
@@ -1704,6 +1854,16 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     </div>
     {diagnosticsOpen && createPortal(<AcpDiagnosticsDialog open={diagnosticsOpen} snapshot={snapshot} toolName={toolName} onClose={() => setDiagnosticsOpen(false)} onReconnect={onReconnect} onResumeHistory={onResumeHistory} />, document.body)}
     {historyOpen && createPortal(<AcpHistoryDialog open={historyOpen} snapshot={snapshot} toolName={toolName} onClose={() => { setHistoryOpen(false); void onCancelHistory?.(); }} onList={onNativeSessions} onDelete={onDeleteNativeSession} onResume={onResumeNative} onNewConversation={onNewConversation} onFork={supportsFork ? (sourceNativeId) => handleForkSession(sourceNativeId, null) : undefined} onNewWithSummary={(summaryPrompt) => handleNewWithSummary(summaryPrompt)} />, document.body)}
+    {rewindMessage && <AcpRewindDialog
+      key={rewindMessage.id}
+      prompt={visibleMessageText(rewindMessage)}
+      directory={snapshot.directory}
+      options={rewindChoices}
+      loadPreview={loadRewindPreview}
+      onConfirm={confirmRewind}
+      onUndo={undoRevert}
+      onClose={closeRewind}
+    />}
     {exportOpen && createPortal(<AcpExportDialog open={exportOpen} snapshot={snapshot} toolName={toolName} branch={worktreeChanges?.branch ?? null} onClose={() => setExportOpen(false)} onExportFile={onExportMarkdownFile} />, document.body)}
-  </div></AcpDetailContext.Provider></ViewMemoryEpochContext.Provider></AcpToolContext.Provider></AcpSessionContext.Provider>;
+  </div></AcpRewindContext.Provider></AcpDetailContext.Provider></ViewMemoryEpochContext.Provider></AcpToolContext.Provider></AcpSessionContext.Provider>;
 });

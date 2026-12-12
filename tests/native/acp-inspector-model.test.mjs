@@ -151,7 +151,10 @@ test('AcpInspector component stays focused on Changes & Diff without Activity ta
 
   assert.match(src, /data-acp-inspector=/);
   assert.match(src, /<Segmented<AcpFilesScope>/);
-  assert.doesNotMatch(src, /turnOutlineModel|diffCommentsModel|diffKeptModel|commentsBar/);
+  assert.doesNotMatch(src, /diffCommentsModel|diffKeptModel|commentsBar/);
+  // ADR-7: the outline is the drawer's second view, offered once the conversation has a prompt.
+  assert.match(src, /<Segmented<AcpInspectorView>/);
+  assert.match(src, /data-acp-outline=""/);
   // P1 regression guards: diff mode uses full-width overlay frame, omits docked width & resizer, and closes on scrim click.
   assert.match(src, /onDockedWidthChange\?\.\(open && layout === 'docked' && !diffActive \? resolvedWidth : 0\)/);
   assert.match(src, /style=\{layout === 'docked' && !diffActive \? \{ width: resolvedWidth \} : undefined\}/);

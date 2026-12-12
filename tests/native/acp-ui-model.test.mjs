@@ -2267,7 +2267,6 @@ test('R4 chat/ACP redesign contracts: 3-layer bottomDock, AcpContextRing, inline
     'src/features/sessions/acp/acpRate.ts',
     'src/features/sessions/acp/AcpContextNotice.tsx',
     'src/features/sessions/acp/AcpGrantBadges.tsx',
-    'src/features/sessions/acp/turnOutlineModel.ts',
   ]) {
     assert.equal(existsSync(new URL(`../../${deletedRel}`, import.meta.url)), false, `${deletedRel} should be removed`);
   }

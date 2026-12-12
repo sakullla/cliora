@@ -550,6 +550,8 @@ details[open] > summary > .disclosure,
 .message:hover .messageAction, .message:focus-within .messageAction,
 .message:hover .messageTools .iconAction, .message:focus-within .messageTools .iconAction,
 .messageCopy[data-copy-result] { opacity: 1; }
+/* A bookmarked message keeps its pressed bookmark in sight (ADR-7). */
+.messageHeadTools .messageAction[data-acp-bookmark][aria-pressed='true'], .messageTools .iconAction[data-acp-bookmark][aria-pressed='true'] { opacity: 1; }
 .message:hover .messageAction:disabled, .message:focus-within .messageAction:disabled,
 .message:hover .messageTools .iconAction:disabled, .message:focus-within .messageTools .iconAction:disabled { opacity: .45; }
 /* Replies without a head row float their hover actions just below the body's right edge

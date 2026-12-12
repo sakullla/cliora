@@ -584,6 +584,152 @@
   padding-top: var(--space-1);
 }
 
+/* ---------- 回到此处 (ADR-6) ---------- */
+
+.rewindOptions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1_5);
+  min-width: 0;
+}
+
+.rewindOption {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: var(--space-2) var(--space-2_5);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  color: var(--text);
+  font-size: var(--fs-caption);
+  cursor: pointer;
+}
+
+.rewindOption[data-checked] {
+  border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
+  background: color-mix(in srgb, var(--accent) 6%, transparent);
+}
+
+.rewindOption[data-disabled] {
+  color: var(--text-3);
+  cursor: not-allowed;
+}
+
+.rewindOption > input {
+  flex: none;
+  margin: var(--space-0_5) 0 0;
+  accent-color: var(--accent);
+}
+
+.rewindOptionCopy {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0_5);
+  min-width: 0;
+}
+
+.rewindOptionCopy > small {
+  color: var(--text-3);
+  font-size: var(--fs-micro);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.rewindFiles {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+/* ---------- Conversation outline (ADR-7) ---------- */
+
+.outlineBar {
+  display: flex;
+  flex: none;
+  justify-content: flex-end;
+}
+
+.outlineFilter[aria-pressed='true'] {
+  border-color: color-mix(in srgb, var(--accent) 50%, var(--line-strong));
+  color: var(--accent);
+}
+
+.outlineList {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0_5);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.outlineRow {
+  appearance: none;
+  box-shadow: none;
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  width: 100%;
+  min-width: 0;
+  padding: var(--space-1_5) var(--space-2);
+  border: 0;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: var(--fs-caption);
+  text-align: left;
+  cursor: pointer;
+}
+
+.outlineRow:hover {
+  background: var(--row-hover);
+}
+
+.outlineRow[aria-current='true'] {
+  background: color-mix(in srgb, var(--accent) 9%, transparent);
+}
+
+.outlineRow:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.outlineIndex {
+  flex: none;
+  min-width: 2ch;
+  color: var(--text-3);
+  font-family: var(--font-mono);
+  font-size: var(--fs-micro);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.outlinePrompt {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.outlineStatus {
+  flex: none;
+  color: var(--text-3);
+  font-size: var(--fs-micro);
+  white-space: nowrap;
+}
+
+.outlineStatus[data-status='failed'] {
+  color: var(--danger);
+}
+
+.outlineStatus[data-status='waiting'] {
+  color: var(--warning);
+}
+
 /* ==========================================================================
    Refined Embedded & Standalone Diff Drawer / Diff Viewer Upgrades
    ========================================================================== */

@@ -17,6 +17,8 @@ import { mediaFailure, readAcpMedia, useAcpMedia } from './acpMediaCache';
 import { useRevealOnce, useViewMemory } from './acpRenderCache';
 import { splitMatchRuns } from './acpSearch';
 import { acpCanForkAt } from './acpSummary';
+import { toggleBookmark, useMessageBookmarked } from './bookmarksModel';
+import { AcpRewindContext, rewindableMessage } from './rewindModel';
 import { AcpSessionIdChip } from './AcpToolBody';
 import { classifyAcpMessage, inlineRuns, parseSessionMessageMeta, previewText, visibleControls, visibleMessageText, type SessionMetaKind } from './acpView';
 import styles from './acp.module.css';
@@ -404,6 +406,9 @@ export const AcpMessage = memo(function AcpMessage({
   // Called on every render, before the per-role returns below, so the hook order
   // never depends on the message's role.
   const sessionId = useContext(AcpSessionContext);
+  // ADR-6/7: "回到此处" on the person's prompts, and a local bookmark on any message.
+  const rewind = useContext(AcpRewindContext);
+  const bookmarked = useMessageBookmarked(sessionId, message.id);
   const classification = useMemo(() => classifyAcpMessage(message), [message]);
   // A session-to-session message reads by its role and decision, not its raw ids (R7).
   const sessionMeta = useMemo(
@@ -599,6 +604,29 @@ export const AcpMessage = memo(function AcpMessage({
   >
     <Icon name="branch" size={12} />
   </button>;
+  const showRewind = !!rewind && rewindableMessage(message);
+  const rewindButton = (className: string) => (showRewind ? <button
+    type="button"
+    className={className}
+    data-acp-rewind=""
+    disabled={!!rewind.disabledReason}
+    aria-label={t('sessions.acpRewind')}
+    title={rewind.disabledReason || t('sessions.acpRewind')}
+    onClick={() => rewind.open(storedMessage)}
+  >
+    <Icon name="records" size={12} />
+  </button> : null);
+  const bookmarkButton = (className: string) => (sessionId && (role === 'user' || role === 'agent') ? <button
+    type="button"
+    className={className}
+    data-acp-bookmark=""
+    aria-pressed={bookmarked}
+    aria-label={t(bookmarked ? 'sessions.acpBookmarkRemove' : 'sessions.acpBookmarkAdd')}
+    title={t(bookmarked ? 'sessions.acpBookmarkRemove' : 'sessions.acpBookmarkAdd')}
+    onClick={() => toggleBookmark(sessionId, message.id)}
+  >
+    <Icon name="star" size={12} />
+  </button> : null);
 
   // Structured collapsible card for `role === 'session'` dispatches or long command/skill envelopes (R6).
   if (classification.category === 'session' || (classification.collapsible && (classification.category === 'command' || classification.category === 'skill'))) {
@@ -694,6 +722,8 @@ export const AcpMessage = memo(function AcpMessage({
             <Icon name="branch" size={12} />
           </button>}
           {forkable && editResendButton(styles.iconAction)}
+          {role === 'user' && rewindButton(styles.iconAction)}
+          {bookmarkButton(styles.iconAction)}
           {message.text && <AcpCopyButton text={message.text} label={t('sessions.acpCopyMessage')} />}
         </div>
       </div>
@@ -785,7 +815,7 @@ export const AcpMessage = memo(function AcpMessage({
           </li>)}
         </ul>}
       </div>
-      {(copy || showReuse || showBranch || forkable) && <div className={styles.messageTools}>
+      {(copy || showReuse || showBranch || forkable || showRewind || sessionId) && <div className={styles.messageTools}>
         {showReuse && <button
           type="button"
           className={`${styles.iconAction} ${styles.messageAction}`}
@@ -808,6 +838,8 @@ export const AcpMessage = memo(function AcpMessage({
           <Icon name="branch" size={12} />
         </button>}
         {forkable && editResendButton(`${styles.iconAction} ${styles.messageAction}`)}
+        {rewindButton(`${styles.iconAction} ${styles.messageAction}`)}
+        {bookmarkButton(`${styles.iconAction} ${styles.messageAction}`)}
         {copy}
       </div>}
     </div>;
@@ -842,7 +874,8 @@ export const AcpMessage = memo(function AcpMessage({
   >
     <Icon name="quote" size={12} />
   </button> : null;
-  const replyTools = (copy || quote) ? <>{quote}{copy}</> : null;
+  const bookmark = role === 'agent' && !streaming ? bookmarkButton(`${styles.iconAction} ${styles.messageAction}`) : null;
+  const replyTools = (copy || quote || bookmark) ? <>{quote}{bookmark}{copy}</> : null;
 
   const plain = <PlainBody text={message.text} query={searchQuery} caseSensitive={searchCase} />;
   return <div
