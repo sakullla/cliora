@@ -47,9 +47,22 @@ export function sceneTheme(themes, widths, width, index) {
   return themes[(widths.indexOf(width) + index) % themes.length];
 }
 
-/** Evaluable in-page check: visible elements crossing viewport edges, ignoring deliberately clipped scroll containers. */
-export function findOverflow() {
-  const hits = [...document.querySelectorAll('main,section,article,input,textarea,select,button')].filter((el) => {
+/**
+ * Evaluable in-page check, self-contained because Playwright serializes it into the page:
+ * 1. visible elements crossing the viewport edges (ignoring deliberately clipped scroll containers);
+ * 2. content cut inside its own container: an element whose overflow is hidden/clipped (or a
+ *    scroller whose scrollbar is hidden) and whose content is wider than its box, with no
+ *    ellipsis, line clamp or fade telling the reader there is more.
+ * `allow` lists the regions that scroll sideways by design (terminals, code, diffs, editors) and
+ * the CLI logo tiles, which crop scaled artwork on purpose. They and everything inside them are
+ * never reported, nor is a container whose only overflowing content lies in such a region.
+ */
+export function findOverflow({ allow = [
+  '.xterm', '[data-terminal]', 'pre', 'code', '.cm-editor', '.cm-scroller', '[data-code-block]',
+  '[data-acp-diff-drawer]', '[data-acp-diff]', '[data-diff-hunk-group]', '[data-acp-terminal]', 'table',
+  '.tool-logo', '[data-capture-clip-allow]',
+], viewport = true, clipping = true } = {}) {
+  const hits = !viewport ? [] : [...document.querySelectorAll('main,section,article,input,textarea,select,button')].filter((el) => {
     if (!el.getClientRects().length) return false;
     let { left, right } = el.getBoundingClientRect();
     for (let parent = el.parentElement; parent && parent !== document.body; parent = parent.parentElement) {
@@ -60,9 +73,42 @@ export function findOverflow() {
       }
     }
     return right > left && (right > innerWidth + 1 || left < -1);
-  }).map((el) => ({ tag: el.tagName, text: (el.textContent ?? '').trim().slice(0, 60) }));
-  if (document.documentElement.scrollWidth > document.documentElement.clientWidth + 1) {
-    hits.push({ tag: 'HTML', text: 'scrollWidth>clientWidth' });
+  }).map((el) => ({ kind: 'viewport', tag: el.tagName, text: (el.textContent ?? '').trim().slice(0, 60) }));
+  if (viewport && document.documentElement.scrollWidth > document.documentElement.clientWidth + 1) {
+    hits.push({ kind: 'viewport', tag: 'HTML', text: 'scrollWidth>clientWidth' });
+  }
+  if (!clipping) return hits;
+  const allowed = allow.join(',');
+  const describe = (el) => {
+    const marks = [...el.attributes].filter((attr) => attr.name.startsWith('data-') || attr.name === 'aria-label').map((attr) => attr.value ? `[${attr.name}="${attr.value.slice(0, 40)}"]` : `[${attr.name}]`).slice(0, 3).join('');
+    const className = typeof el.className === 'string' ? el.className.split(/\s+/).filter(Boolean).slice(0, 2).map((name) => `.${name}`).join('') : '';
+    return `${el.tagName.toLowerCase()}${className}${marks}`;
+  };
+  for (const el of document.body.querySelectorAll('*')) {
+    if (el.clientWidth < 8 || el.scrollWidth <= el.clientWidth + 1) continue;
+    if (allowed && el.closest(allowed)) continue;
+    const style = getComputedStyle(el);
+    if (style.visibility === 'hidden' || style.display === 'none' || style.display === 'contents') continue;
+    // Visually hidden text for screen readers is clipped on purpose.
+    if (style.position === 'absolute' && (style.clip === 'rect(0px, 0px, 0px, 0px)' || style.clipPath === 'inset(50%)')) continue;
+    const scroller = style.overflowX === 'auto' || style.overflowX === 'scroll';
+    const clipper = style.overflowX === 'hidden' || style.overflowX === 'clip';
+    if (!scroller && !clipper) continue;
+    // A scroller keeps its scrollbar (classic or overlay) to tell the reader the row scrolls; only one
+    // that hides it with `scrollbar-width: none` reads as cut.
+    if (scroller && style.scrollbarWidth !== 'none') continue;
+    // Ellipsis, a line clamp or a fading edge are the signs of deliberate truncation.
+    if (style.textOverflow === 'ellipsis' || style.webkitLineClamp !== 'none' && style.webkitLineClamp !== '') continue;
+    if (style.maskImage && style.maskImage !== 'none' || style.webkitMaskImage && style.webkitMaskImage !== 'none') continue;
+    const rect = el.getBoundingClientRect();
+    if (!rect.width || !rect.height || rect.bottom < 0 || rect.top > innerHeight || rect.right < 0 || rect.left > innerWidth) continue;
+    // What sticks out: when all of it belongs to an allowed region (a terminal's helper inside its host), it is not a cut.
+    const sources = [...el.querySelectorAll('*')].filter((child) => {
+      const box = child.getBoundingClientRect();
+      return box.width > 0 && (box.right > rect.right + 1 || box.left < rect.left - 1);
+    });
+    if (allowed && sources.length && sources.every((child) => child.closest(allowed))) continue;
+    hits.push({ kind: 'clip', tag: el.tagName, selector: describe(el), text: (el.textContent ?? '').trim().slice(0, 60), scrollWidth: el.scrollWidth, clientWidth: el.clientWidth });
   }
   return hits;
 }
@@ -122,6 +168,26 @@ export function compilePatterns(only) {
   return parts.map((pattern) => new RegExp('^' + pattern.split('').map((ch) => ch === '*' ? '.*' : ch === '?' ? '.' : ch.replace(/[\\^$+.[\]{}()|]/g, '\\$&')).join('') + '$'));
 }
 
+/**
+ * A scene marked `wideOnly: { minWidth, reason }` exists only from that window width up (the
+ * product hides or replaces the control below it); narrower requests are listed with the reason
+ * instead of being captured or counted as failures.
+ */
+export function planSkips(scenes, { widths, only = '' }) {
+  const patterns = compilePatterns(only);
+  const skipped = [];
+  for (const width of widths) {
+    for (const scene of scenes) {
+      const targetWidth = scene.fixedWidth ?? width;
+      if (!scene.wideOnly || targetWidth >= scene.wideOnly.minWidth) continue;
+      if (patterns.length && !patterns.some((re) => re.test(scene.name))) continue;
+      if (skipped.some((item) => item.name === scene.name && item.width === targetWidth)) continue;
+      skipped.push({ name: scene.name, title: scene.title ?? scene.name, width: targetWidth, minWidth: scene.wideOnly.minWidth, reason: scene.wideOnly.reason });
+    }
+  }
+  return skipped;
+}
+
 /** Plan exact (scene, theme, width) tasks without double-execution waste under --theme all. */
 export function planTasks(scenes, { themes, widths, full = false, only = '' }) {
   const patterns = compilePatterns(only);
@@ -129,6 +195,7 @@ export function planTasks(scenes, { themes, widths, full = false, only = '' }) {
   for (const width of widths) {
     for (const [index, scene] of scenes.entries()) {
       const targetWidth = scene.fixedWidth ?? width;
+      if (scene.wideOnly && targetWidth < scene.wideOnly.minWidth) continue;
       const candidateThemes = full || patterns.length
         ? themes
         : [scene.fixedTheme && themes.includes(scene.fixedTheme) ? scene.fixedTheme : sceneTheme(themes, widths, width, index)];
@@ -207,9 +274,11 @@ export async function startPreview(root, buildDir = path.resolve(root, process.e
 const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
 
 /** Write unified manifest JSON, index.html gallery, and README.md, then prune obsolete PNGs on success. */
-export function writeGallery(out, { title, manifestName, description = '', invocation = '', shots, failures, prune = null, extra = {} }) {
+export function writeGallery(out, { title, manifestName, description = '', invocation = '', shots, failures, skipped = [], prune = null, extra = {} }) {
   fs.mkdirSync(out, { recursive: true });
   const success = failures.length === 0 && shots.length > 0;
+  // Keep the gallery in a stable order regardless of which pool worker finished first.
+  shots = [...shots].sort((a, b) => String(a.file).localeCompare(String(b.file)));
   const manifest = {
     capturedAt: new Date().toISOString(),
     synthetic: true,
@@ -219,6 +288,7 @@ export function writeGallery(out, { title, manifestName, description = '', invoc
     imageCount: shots.length,
     shots,
     failures,
+    skipped,
     ...extra,
   };
   fs.writeFileSync(path.join(out, manifestName), JSON.stringify(manifest, null, 2) + '\n');
@@ -227,9 +297,10 @@ export function writeGallery(out, { title, manifestName, description = '', invoc
     const problem = (shot.pageErrors?.length || shot.overflow || shot.actionError) ? ' · problem' : '';
     return `<figure data-scenario="${escapeHtml(shot.name)}" data-theme="${escapeHtml(shot.theme)}" data-width="${shot.width}"><a href="${escapeHtml(shot.file)}" target="_blank" rel="noopener"><img loading="lazy" src="${escapeHtml(shot.file)}" alt="${escapeHtml(label)}"></a><figcaption>${escapeHtml(label)}<small>${escapeHtml(shot.theme)} · ${shot.width}px${problem}</small>${shot.state ? `<small>${escapeHtml(shot.state)}</small>` : ''}</figcaption></figure>`;
   }).join('\n');
-  fs.writeFileSync(path.join(out, 'index.html'), `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)}</title><style>body{margin:0;background:#111316;color:#eceef2;font:14px/1.5 system-ui}header{position:sticky;top:0;padding:18px 24px;background:#181b20;border-bottom:1px solid #2b303a;z-index:2}h1{font-size:20px;margin:0 0 6px}p{margin:4px 0;color:#9da5b4}a{color:#7dd3fc}main{padding:20px 24px;display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:18px}figure{margin:0;padding:10px;background:#181b20;border:1px solid #2b303a;border-radius:10px}img{width:100%;height:280px;object-fit:contain;background:#090a0d;border-radius:6px}figcaption{padding:8px 2px 0}small{display:block;color:#9da5b4;font-size:12px}</style></head><body><header><h1>${escapeHtml(title)}</h1><p>${success ? '捕获通过' : '捕获存在失败'} · ${shots.length} 张 · ${failures.length} 项失败 · <a href="${escapeHtml(manifestName)}">manifest</a></p><p>${escapeHtml(ACCEPTANCE_NOTE)}</p></header><main>${cards}</main></body></html>`);
+  fs.writeFileSync(path.join(out, 'index.html'), `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)}</title><style>body{margin:0;background:#111316;color:#eceef2;font:14px/1.5 system-ui}header{position:sticky;top:0;padding:18px 24px;background:#181b20;border-bottom:1px solid #2b303a;z-index:2}h1{font-size:20px;margin:0 0 6px}p{margin:4px 0;color:#9da5b4}a{color:#7dd3fc}main{padding:20px 24px;display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:18px}figure{margin:0;padding:10px;background:#181b20;border:1px solid #2b303a;border-radius:10px}img{width:100%;height:280px;object-fit:contain;background:#090a0d;border-radius:6px}figcaption{padding:8px 2px 0}small{display:block;color:#9da5b4;font-size:12px}</style></head><body><header><h1>${escapeHtml(title)}</h1><p>${success ? '捕获通过' : '捕获存在失败'} · ${shots.length} 张 · ${failures.length} 项失败 · <a href="${escapeHtml(manifestName)}">manifest</a></p><p>${escapeHtml(ACCEPTANCE_NOTE)}</p>${skipped.length ? `<p>仅宽屏场景（未在下列宽度截图）：${skipped.map((item) => `${escapeHtml(item.title)} @ ${item.width}px — ${escapeHtml(item.reason)}`).join('；')}</p>` : ''}</header><main>${cards}</main></body></html>`);
   const rows = shots.map((shot) => `| ${shot.title ?? shot.name} | ${shot.theme} | ${shot.width} | [${shot.file}](${shot.file}) |`).join('\n');
-  fs.writeFileSync(path.join(out, 'README.md'), `# ${title}\n\n[浏览图片画廊](index.html) · [机器可读清单](${manifestName})\n\n${description ? `${description}\n\n` : ''}${ACCEPTANCE_NOTE}\n\n本次共生成 ${shots.length} 张截图，${failures.length} 项失败。\n\n| 场景 | 主题 | 宽度 | 图片 |\n| --- | --- | --- | --- |\n${rows}\n`);
+  const skippedRows = skipped.length ? `\n## 仅宽屏场景\n\n| 场景 | 未截图宽度 | 最小宽度 | 理由 |\n| --- | --- | --- | --- |\n${skipped.map((item) => `| ${item.title} | ${item.width} | ${item.minWidth} | ${item.reason} |`).join('\n')}\n` : '';
+  fs.writeFileSync(path.join(out, 'README.md'), `# ${title}\n\n[浏览图片画廊](index.html) · [机器可读清单](${manifestName})\n\n${description ? `${description}\n\n` : ''}${ACCEPTANCE_NOTE}\n\n本次共生成 ${shots.length} 张截图，${failures.length} 项失败。\n\n| 场景 | 主题 | 宽度 | 图片 |\n| --- | --- | --- | --- |\n${rows}\n${skippedRows}`);
   if (success && prune) prune(shots.map((shot) => shot.file));
   return manifest;
 }

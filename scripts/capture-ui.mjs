@@ -27,6 +27,27 @@ function annotateCaptureHistoryTools() {
   };
 }
 
+/** The batch preview of the MCP named `bad` fails the way the host does when it cannot resolve the draft. */
+function failBadMcpPreview() {
+  const invoke = window.__TAURI_INTERNALS__.invoke;
+  window.__TAURI_INTERNALS__.invoke = async (command, args = {}) => {
+    if (command === 'preview_mcp_draft' && args.draft?.name === 'bad') throw { message: '找不到命令 uvx：请先安装 uv，或改用完整路径' };
+    return invoke(command, args);
+  };
+}
+
+/** Wait until the usage dashboard settled on the selected range: no skeleton, no refresh, KPI numbers painted. */
+async function waitUsageSettled(page) {
+  await page.getByRole('region', { name: '用量概览' }).locator('strong').first().waitFor();
+  await page.waitForFunction(() => {
+    const summary = document.querySelector('[aria-label="用量概览"]');
+    const dashboard = summary?.closest('[class*="dashboard"]');
+    if (!summary || !dashboard || dashboard.hasAttribute('data-loading') || dashboard.getAttribute('aria-busy') === 'true') return false;
+    if (document.querySelector('[role="status"][aria-label="正在加载用量"]')) return false;
+    return [...summary.querySelectorAll('strong')].some((value) => /\d/.test(value.textContent ?? ''));
+  });
+}
+
 export const uiAreaDefinitions = {
   home: {
     title: '首页与项目工作区捕获',
@@ -110,6 +131,8 @@ export const uiAreaDefinitions = {
           const details = page.getByRole('article', { name: '插件详情' });
           await details.getByRole('list', { name: '插件内容' }).getByRole('button', { name: /reviewer/ }).first().click();
           await page.getByText('检查改动影响').first().waitFor();
+          // The Markdown reader loads lazily; its fallback shows the raw text (`# Reviewer`). Wait for the rendered heading.
+          await page.getByRole('heading', { name: 'Reviewer', exact: true }).waitFor();
         },
       },
       {
@@ -118,7 +141,10 @@ export const uiAreaDefinitions = {
           await openCli(page, 'Claude Code');
           await page.getByRole('tab', { name: 'Agents', exact: true }).click();
           await page.getByRole('listitem').filter({ has: page.getByText('reviewer', { exact: true }) }).getByRole('button').click();
-          await page.getByRole('region', { name: 'Agent 定义预览' }).waitFor();
+          const preview = page.getByRole('region', { name: 'Agent 定义预览' });
+          await preview.waitFor();
+          // Rendered Markdown paragraph, not the lazy reader's raw-text <pre> fallback.
+          await preview.locator('p').filter({ hasText: '检查改动影响' }).waitFor();
         },
       },
       {
@@ -128,7 +154,10 @@ export const uiAreaDefinitions = {
           await page.getByRole('tab', { name: 'Skill', exact: true }).click();
           const list = page.getByRole('region', { name: 'Skill' });
           await list.getByRole('button', { name: /pdf-processing/ }).click();
-          await page.getByRole('region', { name: 'SKILL.md 预览' }).getByLabel('SKILL.md 字段').waitFor();
+          const preview = page.getByRole('region', { name: 'SKILL.md 预览' });
+          await preview.getByLabel('SKILL.md 字段').waitFor();
+          // Rendered Markdown, not the lazy reader's raw-text fallback (`# PDF 处理`).
+          await preview.getByRole('heading', { name: 'PDF 处理', exact: true }).waitFor();
         },
       },
       {
@@ -193,7 +222,8 @@ export const uiAreaDefinitions = {
         },
       },
       {
-        name: 'mcp-library-batch', daily: true, title: '资料库 · MCP 批量导入预览', state: 'library MCP batch import preview',
+        name: 'mcp-library-batch', daily: true, title: '资料库 · MCP 批量导入预览', state: 'library MCP batch import preview: good previewed, bad cannot be previewed',
+        setup: async (page) => { await page.addInitScript(failBadMcpPreview); },
         run: async (page) => {
           await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '资料库', exact: true }).click();
           await page.getByRole('tab', { name: /^MCP/ }).click();
@@ -204,7 +234,9 @@ export const uiAreaDefinitions = {
           await dialog.getByRole('button', { name: '解析并填入' }).click();
           const review = page.getByRole('dialog', { name: '审查 MCP 导入' });
           await review.getByRole('button', { name: '预览选中的 2 项' }).click();
-          await review.getByRole('button', { name: '确认导入 2 项' }).waitFor();
+          await review.locator('[data-preview-state="unavailable"]').filter({ hasText: '无法预览' }).waitFor();
+          await review.getByText('找不到命令 uvx', { exact: false }).waitFor();
+          await review.getByRole('button', { name: '预览选中的 2 项' }).and(page.locator(':enabled')).waitFor();
         },
       },
       {
@@ -250,6 +282,7 @@ export const uiAreaDefinitions = {
           await page.getByRole('tab', { name: '用量', exact: true }).click();
           await page.getByRole('radio', { name: '近 7 天', exact: true }).click();
           await page.getByRole('region', { name: '消耗最多的会话' }).waitFor();
+          await waitUsageSettled(page);
         },
       },
       {
@@ -268,7 +301,7 @@ export const uiAreaDefinitions = {
           await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '记录' }).click();
           await page.getByRole('button', { name: /Qoder CN · 原生 Credits 与会话/ }).click();
           await page.getByRole('tab', { name: '用量', exact: true }).click();
-          await page.getByRole('region', { name: '用量概览' }).waitFor();
+          await waitUsageSettled(page);
         },
       },
     ],

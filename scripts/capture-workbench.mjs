@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from '@playwright/test';
 import { installPromptFixtureBridge } from './capture-prompt-fixtures.mjs';
 import {
-  findOverflow, isMainModule, parseCaptureArgs, planTasks, previousCaptureCleanup,
+  findOverflow, isMainModule, parseCaptureArgs, planSkips, planTasks, previousCaptureCleanup,
   runPool, settleCapture, startPreview, writeGallery,
 } from './capture-ready.mjs';
 
@@ -34,6 +34,27 @@ const claudeTranscript = [
 
 const acpDiffMissing = 'docs/计划 (草稿)/missing.md';
 
+/** Two hunks far enough apart to stay separate: one changed value near the top, one added token further down. */
+const reviewTokensOld = [
+  ':root {',
+  '  --space-1: 6px;',
+  '  --space-2: 8px;',
+  '  --space-3: 12px;',
+  '  --space-4: 16px;',
+  '  --space-5: 20px;',
+  '  --space-6: 24px;',
+  '  --radius-sm: 4px;',
+  '  --radius: 6px;',
+  '  --radius-lg: 10px;',
+  '  --fast: 120ms;',
+  '  --ease: cubic-bezier(.2, 0, 0, 1);',
+  '}',
+  '',
+].join('\n');
+const reviewTokensNew = reviewTokensOld
+  .replace('  --space-1: 6px;', '  --space-1: 4px;')
+  .replace('  --radius-lg: 10px;\n', '  --radius-lg: 10px;\n  --radius-xl: 14px;\n');
+
 /** Paint macOS traffic-light stand-ins matching tauri.conf.json trafficLightPosition { x: 14, y: 20 } on 40px chrome. */
 async function installMacosChrome(page) {
   await page.addInitScript(() => {
@@ -56,9 +77,10 @@ async function installMacosChrome(page) {
   });
 }
 
-async function installWorkbenchFixture(page, { theme, empty = false, acpMode = null, remoteState = null, locale = 'zh-CN' }) {
+async function installWorkbenchFixture(page, { theme, empty = false, acpMode = null, remoteState = null, locale = 'zh-CN', bookmarks = null }) {
   const transcripts = { s1: b64(ptyTranscript), s2: b64(claudeTranscript), r1: b64(ptyTranscript) };
-  await page.addInitScript(({ theme, transcripts, blank, language, acpMode, remoteState, acpDiffMissing }) => {
+  await page.addInitScript(({ theme, transcripts, blank, language, acpMode, remoteState, acpDiffMissing, reviewTokensOld, reviewTokensNew, bookmarks }) => {
+    if (bookmarks) try { localStorage.setItem('cliora:acp-bookmarks', JSON.stringify(bookmarks)); } catch { /* ignore */ }
     try { localStorage.setItem('cliora:language', language); } catch { /* ignore */ }
     const names = { codex: 'Codex', claude_code: 'Claude Code', grok: 'Grok', pi: 'Pi', open_code: 'OpenCode' };
     const facet = { state: 'available', reason: '' };
@@ -91,6 +113,9 @@ async function installWorkbenchFixture(page, { theme, empty = false, acpMode = n
       turnId: 'turn-1', subagent: null, permission: null, ...extra,
     });
     const acpEnd = (turnId = 'turn-1', reason = 'end_turn') => ({ kind: 'turn', id: turnId + '-end', turnId, reason });
+    // A prompt the agent acknowledged by id, so the conversation can fork there (回到此处).
+    const acpPrompt = (id, text, turnId) => ({ ...acpMessage(id, 'user', text, turnId), protocolBound: true });
+    const reviewPath = 'C:\\Projects\\cliora\\src\\styles\\tokens.css';
     const sampleOld = '.toolbar {\n  display: flex;\n  padding: 6px 10px;\n  gap: 6px;\n}\n';
     const sampleNew = '.toolbar {\n  display: flex;\n  padding: var(--space-1) var(--space-2_5);\n  gap: var(--space-1_5);\n}\n';
     const permOptions = [
@@ -120,6 +145,26 @@ async function installWorkbenchFixture(page, { theme, empty = false, acpMode = n
         acpTool('e1', '运行 npm run test:unit', 'execute', 'failed', { rawInput: '{"command":"npm run test:unit"}' }),
         { kind: 'notice', id: 'n-exit', level: 'error', code: '', text: 'agent 进程已退出（退出码 1），连接已断开', turnId: 'turn-1' },
         acpEnd('turn-1', 'disconnected'),
+      ];
+      if (acpMode === 'review') return [
+        acpMessage('m1', 'user', '把间距令牌改成 4px 栅格，并补一个更大的圆角档。'),
+        acpTool('r1', '编辑 tokens.css', 'edit', 'completed', { locations: [{ path: reviewPath, line: 2 }], content: [{ type: 'diff', path: reviewPath, oldText: reviewTokensOld, newText: reviewTokensNew, truncated: false }] }),
+        acpMessage('m2', 'agent', '`--space-1` 改为 4px，并在 `--radius-lg` 之后加入 `--radius-xl: 14px`。'),
+        acpEnd('turn-1'),
+      ];
+      if (acpMode === 'rewind' || acpMode === 'outline') return [
+        acpPrompt('u1', '把工作台工具栏的固定像素间距改成共享令牌。', 'turn-1'),
+        acpTool('t1', '编辑 SessionWorkbench.module.css', 'edit', 'completed', { turnId: 'turn-1', locations: [{ path: acpStyles, line: 86 }], content: [{ type: 'diff', path: acpStyles, oldText: sampleOld, newText: sampleNew, truncated: false }] }),
+        acpMessage('m1', 'agent', '工具栏的 padding 与 gap 已改用 `--space-1` 和 `--space-2_5`。', 'turn-1'),
+        acpEnd('turn-1'),
+        acpPrompt('u2', '补一条 720px 下工具栏不溢出的回归测试。', 'turn-2'),
+        acpTool('t2', '运行 npx playwright test workbench-toolbar', 'execute', 'failed', { turnId: 'turn-2', rawInput: '{"command":"npx playwright test workbench-toolbar"}' }),
+        acpMessage('m2', 'agent', '新用例在 720px 下失败：右侧三个按钮超出工具栏 4px。', 'turn-2'),
+        acpEnd('turn-2', 'cancelled'),
+        acpPrompt('u3', '先把 gap 收紧到 `--space-1_5`，再跑一次。', 'turn-3'),
+        acpTool('t3', '编辑 SessionWorkbench.module.css', 'edit', 'completed', { turnId: 'turn-3', locations: [{ path: acpStyles, line: 88 }], content: [{ type: 'diff', path: acpStyles, oldText: sampleNew, newText: sampleNew.replace('gap: var(--space-1_5);', 'gap: var(--space-1);'), truncated: false }] }),
+        acpMessage('m3', 'agent', '收紧后 720px 与 1360px 下用例均通过。', 'turn-3'),
+        acpEnd('turn-3'),
       ];
       if (acpMode === 'queue') return [
         acpMessage('m1', 'user', '先检查工作台所有 CSS 文件并替换硬编码间距。'),
@@ -206,7 +251,11 @@ async function installWorkbenchFixture(page, { theme, empty = false, acpMode = n
       services: { kind: 'local', fs: true, terminal: true, files: true, reason: null },
       transport: { kind: 'stdio', target: 'local', name: null, host: null, scheme: null, secure: null, auth: 'none', generation: 1, phase: 'ready', error: null },
       queue: acpQueueObj,
-      suggestions: [],
+      suggestions: acpMode === 'suggestions' ? [
+        { label: '运行完整验证', prompt: '运行 npm run verify，确认深浅主题与窄屏无回归' },
+        { label: '写提交说明', prompt: '为本轮间距令牌替换写一段提交说明' },
+        { label: '检查其它样式', prompt: '找出 src/features 下仍在写死像素间距的样式文件' },
+      ] : [],
       autoApprove: false,
       autoApproveToggle: true,
       stoppingSince: null,
@@ -305,9 +354,17 @@ async function installWorkbenchFixture(page, { theme, empty = false, acpMode = n
           }
           if (command === 'acp_worktree_file_diff' && acpMode === 'diff-error' && args.path === acpDiffMissing) throw { message: '目标文件不存在于 HEAD 或工作区' };
           if (command === 'acp_worktree_file_diff') return { path: String(args.path ?? ''), oldPath: null, change: 'modify', oldText: sampleOld, newText: sampleNew, isBinary: false, truncated: false };
+          if (command === 'acp_checkpoints' && acpMode === 'review') return { available: true, reason: null, items: [{ turnId: 'turn-1', promptPreview: '把间距令牌改成 4px 栅格', createdAtMs: now - 60000, changedFiles: 1, paths: [reviewPath] }] };
+          if (command === 'acp_checkpoints' && (acpMode === 'rewind' || acpMode === 'outline')) {
+            return { available: true, reason: null, items: ['turn-1', 'turn-2', 'turn-3'].map((turnId, index) => ({ turnId, promptPreview: turnId, createdAtMs: now - (3 - index) * 60000, changedFiles: index === 1 ? 0 : 1, paths: index === 1 ? [] : [acpStyles] })) };
+          }
           if (command === 'acp_checkpoints') return { available: true, reason: null, items: [{ turnId: 'turn-1', promptPreview: '把工具栏间距改成共享令牌', createdAtMs: now - 60000, changedFiles: 1, paths: [acpStyles] }] };
+          if (command === 'acp_preview_revert' && acpMode === 'rewind') {
+            return { turnId: String(args.turnId ?? ''), path: args.path ?? null, files: [{ path: acpStyles, action: 'restore', externalModified: false }, { path: 'C:\\Projects\\cliora\\tests\\ui\\workbench-toolbar.spec.ts', action: 'delete', externalModified: false }], hasExternalConflicts: false };
+          }
           if (command === 'acp_preview_revert') return { turnId: String(args.turnId ?? ''), path: args.path ?? null, files: [], hasExternalConflicts: false };
           if (command === 'acp_revert_checkpoint') return { turnId: String(args.turnId ?? ''), restored: [], deleted: [], undoId: null };
+          if (command === 'acp_review_file_diff' && acpMode === 'review') return { available: true, reason: null, path: String(args.path ?? reviewPath), baseText: reviewTokensOld, currentText: reviewTokensNew, baseRef: 'cp-turn-1', currentHash: 'sha256:capture-review' };
           if (command === 'acp_review_file_diff') return { available: true, reason: null, path: String(args.path ?? acpStyles), baseText: sampleOld, currentText: sampleNew, baseRef: 'cp-turn-1', currentHash: 'sha256:capture' };
           if (command === 'acp_revert_hunk') return { status: 'unavailable', reason: 'not_found', path: String(args.path ?? ''), undoId: null };
           if (command === 'acp_undo_revert') return { status: 'expired', reason: null, paths: [] };
@@ -329,7 +386,20 @@ async function installWorkbenchFixture(page, { theme, empty = false, acpMode = n
           if (command === 'workbench_git_context') return { branch: 'feat/workbench-redesign', commit: null, worktree: 'cliora-polish', repository: 'cliora' };
           if (command === 'git_worktrees') return [{ name: 'cliora', branch: 'main', path: '/repo/cliora', current: false }, { name: 'cliora-polish', branch: 'feat/workbench-redesign', path: '/repo/cliora-polish', current: true }];
           if (command === 'worktree_status') return { worktreePath: args.directory, managed: true, environment: null, branch: 'feat/workbench-redesign', headOid: null, uncommittedFiles: 1, state: 'ready', reason: null };
-          if (['write_workbench_session', 'resize_workbench_session', 'close_workbench_session'].includes(command)) return null;
+          if (command === 'resize_workbench_session') {
+            // ConPTY repaints the screen after a resize, and xterm does not reflow under ConPTY
+            // (windowsPty). Without this repaint a pane narrowed by a split keeps the lines cut at
+            // the old width; that cut is a fixture artifact, not product behavior.
+            const raw = transcripts[args.sessionId];
+            if (raw) {
+              clearTimeout(bridge.repaint?.[args.sessionId]);
+              bridge.repaint = bridge.repaint ?? {};
+              const text = new TextDecoder().decode(Uint8Array.from(atob(raw), (ch) => ch.charCodeAt(0)));
+              bridge.repaint[args.sessionId] = setTimeout(() => window.__output(args.sessionId, '\u001b[H\u001b[2J\u001b[3J' + text), 30);
+            }
+            return null;
+          }
+          if (['write_workbench_session', 'close_workbench_session'].includes(command)) return null;
           if (command === 'list_library_items') return args.kind === 'prompt' ? [{ id: 'p1', kind: 'prompt', title: '代码审查', body: '检查代码变更是否正确、安全、易于维护。', category: '开发', projectId: null, version: 1, updatedAt: 1 }] : [];
           if (command === 'plugin:event|listen') { bridge.listens[args.event] = args.handler; return args.handler; }
           if (command === 'plugin:event|unlisten') return null;
@@ -343,7 +413,36 @@ async function installWorkbenchFixture(page, { theme, empty = false, acpMode = n
         bridge.handlers[bridge.listens['cliora:session-output']]?.({ payload: { sessionId, dataBase64: data } });
       },
     });
-  }, { theme, transcripts, blank: empty, language: String(locale).toLowerCase().startsWith('en') ? 'en' : 'zh', acpMode, remoteState, acpDiffMissing });
+  }, { theme, transcripts, blank: empty, language: String(locale).toLowerCase().startsWith('en') ? 'en' : 'zh', acpMode, remoteState, acpDiffMissing, reviewTokensOld, reviewTokensNew, bookmarks });
+}
+
+/** Open the inspector's 大纲 tab and return the outline list. */
+async function openOutline(page) {
+  await page.locator('[data-tool="inspector"]').click();
+  const inspector = page.locator('[data-acp-inspector]');
+  await inspector.waitFor();
+  await inspector.getByRole('tab', { name: '大纲' }).click();
+  const outline = inspector.locator('[data-acp-outline]');
+  await outline.locator('[data-acp-outline-turn]').first().waitFor();
+  return outline;
+}
+
+/** Throw when a control sits outside its card or a row scrolls: the clipping the scene exists to rule out. */
+async function assertInside(page, cardSelector, controlSelectors, rowSelector) {
+  const problems = await page.evaluate(({ cardSelector, controlSelectors, rowSelector }) => {
+    const card = document.querySelector(cardSelector)?.getBoundingClientRect();
+    if (!card) return [`missing ${cardSelector}`];
+    const out = [];
+    for (const selector of controlSelectors) {
+      const box = document.querySelector(selector)?.getBoundingClientRect();
+      if (!box || !box.width) out.push(`missing ${selector}`);
+      else if (box.left < card.left - 0.5 || box.right > card.right + 0.5 || box.top < card.top - 0.5 || box.bottom > card.bottom + 0.5) out.push(`${selector} outside ${cardSelector}`);
+    }
+    const row = document.querySelector(rowSelector);
+    if (row && row.scrollWidth > row.clientWidth + 1) out.push(`${rowSelector} scrolls (${row.scrollWidth}>${row.clientWidth})`);
+    return out;
+  }, { cardSelector, controlSelectors, rowSelector });
+  if (problems.length) throw new Error(problems.join('; '));
 }
 
 export const workbenchScenes = [
@@ -387,10 +486,22 @@ export const workbenchScenes = [
   { name: 'workbench-acp-diff-drawer', title: 'Chat/ACP · 变更与 Diff 审查抽屉', state: 'focused changes & diff review drawer', acpMode: 'conversation', run: async (page) => { await page.locator('[data-tool="inspector"]').click(); await page.locator('[data-acp-inspector]').waitFor(); const firstFile = page.locator('[data-acp-inspector-file]').first(); if (await firstFile.count()) { await firstFile.click(); await page.locator('[data-acp-diff-drawer]').waitFor(); } } },
   { name: 'workbench-acp-diff-error', title: 'Chat/ACP · Diff 读取失败清晰错误态', state: 'diff drawer file read error card', acpMode: 'diff-error', run: async (page) => { await page.locator('[data-tool="inspector"]').click(); await page.locator('[data-acp-inspector]').waitFor(); const scope = page.locator('[data-acp-inspector-scopes]').getByRole('radio', { name: /工作树|Git/i }).first(); if (await scope.count()) await scope.click(); await page.locator(`[data-acp-inspector-file="${acpDiffMissing}"]`).click(); await page.locator('[data-acp-diff-error-card]').waitFor(); } },
   { name: 'workbench-active', title: '工作台 · 活跃 PTY 终端与项目分组会话栏', state: 'active PTY session & project-grouped rail', fixedTheme: 'dark', run: async (page) => { await page.locator('.xterm-screen').first().waitFor(); } },
-  { name: 'workbench-split', title: '工作台 · 双窗格分屏协作', state: 'split pane workbench', run: async (page) => { await page.locator('[data-tool="split"]').click(); await page.getByRole('tab', { name: /Claude Code/ }).click(); await page.locator('.xterm-screen').nth(1).waitFor(); } },
+  {
+    name: 'workbench-split', title: '工作台 · 双窗格分屏协作', state: 'split pane workbench',
+    wideOnly: { minWidth: 1024, reason: '分屏按钮只在工作台框体宽度 ≥860px 时出现（SessionWorkbench splitRoom），窄于此时已有分屏会自动收起；720px 窗口没有分屏形态可截' },
+    run: async (page) => {
+      await page.locator('[data-tool="split"]').click();
+      await page.getByRole('tab', { name: /Claude Code/ }).click();
+      const screens = page.locator('.xterm-screen');
+      await screens.nth(1).waitFor();
+      // The right pane is narrower than the replayed transcript: wait for the repaint at its own width.
+      await page.waitForFunction(() => [...document.querySelectorAll('.xterm-rows')].some((rows) => /npm run build/.test(rows.textContent ?? '')));
+    },
+  },
   {
     name: 'workbench-macos-folded', title: 'macOS 原生顶栏 (40px) 与 48px 折叠侧栏', state: 'macOS {x:14,y:20} traffic lights + 40px chrome + 48px folded rail',
     acpMode: 'conversation', macos: true,
+    wideOnly: { minWidth: 761, reason: '窗口 ≤760px 时侧栏改为单行顶栏，没有折叠侧栏按钮（shell.css 窄屏布局），48px 折叠侧栏只存在于宽屏' },
     run: async (page) => {
       await page.locator('[data-acp-body="acp1"] table').waitFor();
       await page.getByRole('button', { name: '折叠侧栏', exact: true }).click();
@@ -413,12 +524,92 @@ export const workbenchScenes = [
     },
   },
   { name: 'workbench-acp-narrow', title: 'Chat/ACP · 720px 窄屏工作台适配', state: '720px minimum desktop width', acpMode: 'conversation', fixedWidth: 720, run: async (page) => { await page.locator('[data-acp-body="acp1"] table').waitFor(); } },
+  {
+    name: 'workbench-acp-suggestions', title: 'Chat/ACP · 建议下一句芯片（Tab 采纳）', state: 'agent-published follow-up suggestions above the composer', acpMode: 'suggestions',
+    run: async (page) => {
+      const body = page.locator('[data-acp-body="acp1"]');
+      await body.locator('table').waitFor();
+      await body.locator('[data-acp-suggestions] [data-acp-suggestion]').nth(2).waitFor();
+    },
+  },
+  {
+    name: 'workbench-acp-detail', title: 'Chat/ACP · 详细过程开启（Ctrl+O）', state: 'Ctrl+O detailed process: process, thoughts and tool steps open', acpMode: 'conversation',
+    run: async (page) => {
+      const body = page.locator('[data-acp-body="acp1"]');
+      await body.locator('table').waitFor();
+      await page.locator('[data-acp-input-wrap] textarea').focus();
+      await page.keyboard.press('Control+o');
+      await page.waitForFunction(() => document.querySelector('[data-acp-body="acp1"]')?.hasAttribute('data-acp-detail'));
+      await body.getByText('pass 2').first().waitFor();
+      await page.locator('[data-acp-input-wrap] textarea').blur();
+    },
+  },
+  {
+    name: 'workbench-acp-review-comments', title: 'Chat/ACP · Diff 审阅：保留 Hunk 与行级批注', state: 'first hunk kept and folded, line comment on the second, send-all bar', acpMode: 'review',
+    run: async (page) => {
+      await page.locator('[data-tool="inspector"]').click();
+      await page.locator('[data-acp-inspector]').waitFor();
+      await page.locator('[data-acp-inspector-file]').first().click();
+      const drawer = page.locator('[data-acp-diff-drawer]');
+      await drawer.locator('[data-diff-hunk-group="1"]').waitFor();
+      await drawer.locator('[data-diff-hunk-group="0"] [data-diff-hunk-keep]').click();
+      await drawer.locator('[data-diff-hunk-group="0"][data-folded="true"]').waitFor();
+      const row = drawer.locator('[data-diff-hunk-group="1"] [data-op="insert"]').first();
+      await row.hover();
+      await row.locator('[data-diff-comment-add]').click();
+      const input = drawer.locator('[data-diff-comment-input]');
+      await input.fill('新增的 --radius-xl 还没有使用方，先确认是否需要。');
+      await input.press('Control+Enter');
+      await drawer.locator('[data-diff-comment-card]').waitFor();
+      await drawer.locator('[data-acp-diff-comments-count]').waitFor();
+      await page.mouse.move(0, 0);
+    },
+  },
+  {
+    name: 'workbench-acp-rewind', title: 'Chat/ACP · 回到此处（代码与对话）', state: 'rewind dialog: both / code / conversation with file preview', acpMode: 'rewind',
+    run: async (page) => {
+      const message = page.locator('[data-acp-body="acp1"] [data-item-id="u2"]');
+      await message.waitFor();
+      await message.hover();
+      await message.locator('[data-acp-rewind]').click();
+      const dialog = page.locator('[data-acp-rewind-dialog]');
+      await dialog.locator('[data-acp-rewind-files]').getByText('workbench-toolbar.spec.ts').waitFor();
+    },
+  },
+  {
+    name: 'workbench-acp-outline', title: 'Chat/ACP · 对话大纲与书签', state: 'inspector outline with turn states, bookmarked messages starred in the log', acpMode: 'outline', bookmarks: { acp1: ['u2', 'm3'] },
+    run: async (page) => {
+      const outline = await openOutline(page);
+      await outline.locator('[data-acp-outline-bookmarks]').waitFor();
+      await page.locator('[data-acp-body="acp1"] [data-item-id="u2"] [data-acp-bookmark][aria-pressed="true"]').waitFor();
+    },
+  },
+  {
+    name: 'workbench-acp-outline-bookmarks', title: 'Chat/ACP · 大纲只看书签', state: 'outline filtered to bookmarked turns', acpMode: 'outline', bookmarks: { acp1: ['u2', 'm3'] },
+    run: async (page) => {
+      const outline = await openOutline(page);
+      await outline.locator('[data-acp-outline-bookmarks]').click();
+      await outline.locator('[data-acp-outline-bookmarks][aria-pressed="true"]').waitFor();
+      await page.waitForFunction(() => document.querySelectorAll('[data-acp-outline-turn]').length === 2);
+    },
+  },
+  {
+    name: 'workbench-acp-running-draft', title: 'Chat/ACP · 720px 运行中带草稿的动作行', state: 'running turn + draft: 加入队列 / 立即发送 / 停止 inside the card', acpMode: 'queue', fixedWidth: 720,
+    run: async (page) => {
+      await page.locator('[data-acp-state="running"]').waitFor();
+      await page.locator('[data-acp-input-wrap] textarea').fill('完成后把失败用例单独列出来');
+      const card = '[data-acp-body="acp1"] [data-acp-composer-card]';
+      await page.locator(`${card} [data-acp-send-now]`).waitFor();
+      await assertInside(page, card, [`${card} [data-acp-enqueue]`, `${card} [data-acp-send-now]`, `${card} [data-acp-primary] button[data-variant="stop"]`], `${card} [data-acp-actions-row]`);
+    },
+  },
 ];
 
 export async function runWorkbenchCapture({ browser, url, out, themes = ['light', 'dark'], widths = [1360], full = false, only = '', jobs = 3, locale = process.env.CLIORA_CAPTURE_LOCALE ?? 'zh-CN', invocation = 'node scripts/capture-workbench.mjs' }) {
   fs.mkdirSync(out, { recursive: true });
   const prune = previousCaptureCleanup(out, 'capture-workbench-manifest.json');
   const tasks = planTasks(workbenchScenes, { themes, widths, full, only });
+  const skipped = planSkips(workbenchScenes, { widths, only });
   const scale = Math.max(1, Number(process.env.CLIORA_CAPTURE_SCALE ?? '1') || 1);
   const shots = [];
   const failures = [];
@@ -439,7 +630,7 @@ export async function runWorkbenchCapture({ browser, url, out, themes = ['light'
       page = await context.newPage();
       page.setDefaultTimeout(30000);
       page.on('pageerror', (error) => shot.pageErrors.push(error.message));
-      await installWorkbenchFixture(page, { theme, empty: !!scene.empty, acpMode: scene.acpMode ?? null, remoteState: scene.remoteState ?? null, locale });
+      await installWorkbenchFixture(page, { theme, empty: !!scene.empty, acpMode: scene.acpMode ?? null, remoteState: scene.remoteState ?? null, locale, bookmarks: scene.bookmarks ?? null });
       await page.addInitScript(installPromptFixtureBridge);
       if (scene.macos) await installMacosChrome(page);
       await page.goto(url);
@@ -466,10 +657,11 @@ export async function runWorkbenchCapture({ browser, url, out, themes = ['light'
   return writeGallery(out, {
     title: '工作台与 Chat/ACP 捕获',
     manifestName: 'capture-workbench-manifest.json',
-    description: '覆盖新版启动器、对话优先主舞台、折叠/展开过程胶囊、现代输入卡、3 层零碰撞底栏、Diff 抽屉、PTY 分屏、macOS 48px 折叠侧栏与 720px 窄屏。',
+    description: '覆盖启动器、对话主栏、过程胶囊与 Ctrl+O 详细过程、输入卡与建议下一句、阻塞卡、Diff 抽屉（保留 Hunk 与批注）、回到此处、大纲与书签、PTY 分屏、macOS 48px 折叠侧栏与 720px 窄屏。',
     invocation,
     shots,
     failures,
+    skipped,
     prune,
   });
 }

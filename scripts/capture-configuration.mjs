@@ -97,7 +97,11 @@ async function driveConfigurationScene(page, scene) {
   else if (action === 'comparison') await page.getByRole('button', { name: '正在使用的文件', exact: true }).click();
   else await page.locator('[data-profile-id="existing"]').getByRole('button', { name: '修改', exact: true }).click();
   await dialog.waitFor();
-  if (action === 'advanced' || action === 'directory') {
+  // The editor opens on a skeleton while the draft loads; capture the form, not the placeholder.
+  await dialog.locator('[role="status"]').filter({ has: page.locator('.skeleton-block') }).waitFor({ state: 'detached' });
+  await dialog.locator('input:visible, textarea:visible, select:visible').first().waitFor();
+  // Quick mode hides the view tabs, so the raw-text tab is reached from advanced mode.
+  if (action === 'advanced' || action === 'directory' || action === 'raw') {
     const advanced = dialog.getByRole('button', { name: '高级配置', exact: true });
     if (await advanced.getAttribute('aria-pressed') !== 'true') await advanced.click();
   }

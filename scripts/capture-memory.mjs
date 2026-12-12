@@ -25,7 +25,8 @@ const fixtures = {
       { label: 'C--Users-dev-project-cliora', scope: 'project', directory: 'C:/Users/dev/.qoder-cn/projects/C--Users-dev-project-cliora/memory', inUse: false, entries: { architecture: doc('项目架构', '原生适配器与共享服务边界', 'project', 2, '配置、记忆目录和协议由适配器提供，共享事务服务负责安全写入。') } },
     ],
   },
-  claude: {
+  // Keys are registry ids: the page resolves the CLI icon from them.
+  claude_code: {
     name: 'Claude Code', switchShared: true,
     management: { scope: { global: false, project: true }, targets: ['project'], operations: ['list', 'open', 'create', 'edit', 'delete', 'master_switch'], limitation: 'Claude Code 无单条记忆启停；总开关映射用户级 settings.json 的 autoMemoryEnabled。' },
     stores: [
