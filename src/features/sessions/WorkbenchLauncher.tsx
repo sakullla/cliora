@@ -371,13 +371,13 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
 
   const advancedSections = useMemo(
     () => [
-      t('sessions.advancedSectionLaunch'),
-      acpOptions ? t('sessions.advancedSectionAcp') : null,
-      worktreeOptions ? t('sessions.advancedSectionWorktree') : null,
-      resumeOption ? t('sessions.advancedSectionResume') : null,
       endpointOption ? t('sessions.advancedSectionEndpoint') : null,
+      showSettingsEntry ? t('sessions.launcherSettingsLabel') : null,
+      acpOptions ? t('sessions.advancedSectionAcp') : null,
+      (worktreeOptions && Boolean(prepareDirectory)) ? t('sessions.advancedSectionWorktree') : null,
+      resumeOption ? t('sessions.advancedSectionResume') : null,
     ].filter((item): item is string => !!item),
-    [acpOptions, worktreeOptions, resumeOption, endpointOption, t],
+    [endpointOption, showSettingsEntry, acpOptions, worktreeOptions, prepareDirectory, resumeOption, t],
   );
 
   const showAdvancedDrawer = advancedOpen && advancedSections.length > 0;
@@ -1161,6 +1161,7 @@ function LauncherAdvancedModal({
   const [presets, setPresets] = useState<Awaited<ReturnType<AcpPresetStore['loadPresets']>>>([]);
   const [presetName, setPresetName] = useState('');
   const [presetBusy, setPresetBusy] = useState(false);
+  const [presetError, setPresetError] = useState('');
 
   useEffect(() => {
     if (!presetStore || !acpOptions) return undefined;
@@ -1383,10 +1384,16 @@ function LauncherAdvancedModal({
                     type="button"
                     className={styles.advancedPresetDelete}
                     aria-label={t('sessions.acpPresetDelete')}
+                    disabled={presetBusy}
                     onClick={() => {
+                      setPresetError('');
+                      setPresetBusy(true);
                       void presetStore.deletePreset(preset.id).then(() => {
                         setPresets((cur) => cur.filter((p) => p.id !== preset.id));
-                      }).catch(() => {});
+                      }).catch((err) => {
+                        const detail = String((err as { message?: string })?.message ?? err ?? '').trim();
+                        setPresetError(detail ? `${t('sessions.acpPresetDeleteFailed')}: ${detail}` : t('sessions.acpPresetDeleteFailed'));
+                      }).finally(() => setPresetBusy(false));
                     }}
                   >
                     <Icon name="trash" size={11} />
@@ -1400,13 +1407,17 @@ function LauncherAdvancedModal({
               type="text"
               value={presetName}
               placeholder={t('sessions.acpPresetNamePlaceholder')}
-              onChange={(event) => setPresetName(event.target.value)}
+              onChange={(event) => {
+                setPresetName(event.target.value);
+                if (presetError) setPresetError('');
+              }}
             />
             <Button
               size="sm"
               variant="secondary"
               disabled={!presetName.trim() || presetBusy}
               onClick={() => {
+                setPresetError('');
                 setPresetBusy(true);
                 void presetStore.savePreset(stateToPresetDraft({
                   protocol: acpProtocol,
@@ -1419,12 +1430,16 @@ function LauncherAdvancedModal({
                 }, presetName.trim())).then((saved) => {
                   setPresets((cur) => [...cur.filter((p) => p.id !== saved.id), saved]);
                   setPresetName('');
+                }).catch((err) => {
+                  const detail = String((err as { message?: string })?.message ?? err ?? '').trim();
+                  setPresetError(detail ? `${t('sessions.acpPresetSaveFailed')}: ${detail}` : t('sessions.acpPresetSaveFailed'));
                 }).finally(() => setPresetBusy(false));
               }}
             >
               {t('sessions.acpPresetSaveConfirm')}
             </Button>
           </div>
+          {presetError && <p className={styles.advancedError} role="alert">{presetError}</p>}
         </section>
       )}
 

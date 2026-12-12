@@ -272,6 +272,10 @@
 .scopeBar {
   display: flex;
   flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1_5) var(--space-2);
   padding: var(--space-2) var(--space-3) 0;
 }
 

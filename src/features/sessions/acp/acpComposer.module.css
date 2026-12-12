@@ -677,25 +677,7 @@
 .settingTrigger:hover:not(:disabled) .settingGlyph, .settingTrigger[aria-expanded='true'] .settingGlyph { opacity: 1; }
 .settingRow { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2_5); width: 100%; min-width: 0; }
 /* In the narrow pane's menu each setting shows its own bordered button. */
-.settingRow .settingPill {
-  appearance: none; box-shadow: none;
-  display: inline-flex; flex: 0 1 auto; align-items: center; gap: var(--space-1);
-  height: var(--composer-control-h, var(--control-h-sm)); padding: 0 var(--space-2);
-  border: 1px solid color-mix(in srgb, var(--line) 72%, transparent); border-radius: var(--radius-pill);
-  background: color-mix(in srgb, var(--acp-surface-subtle) 52%, transparent);
-  color: var(--text-2); font: inherit; font-size: var(--fs-micro); font-weight: var(--fw-medium);
-  line-height: 1.2; white-space: nowrap; cursor: pointer;
-  transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease);
-}
-.settingPill:hover:not(:disabled) { border-color: var(--line-strong); background: var(--row-hover); color: var(--text); }
-.settingPill[data-active='true'] {
-  border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-.settingPill:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.settingPill:disabled { opacity: .55; cursor: not-allowed; }
-.settingTrigger { border-color: var(--line); background: var(--acp-canvas); max-width: 16em; }
+.settingRow .settingTrigger { border-color: var(--line); background: var(--acp-canvas); max-width: 16em; }
 .srOnly { position: absolute; width: 1px; height: 1px; margin: 0; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; border: 0; }
 
 /* The open list (R19): modern floating command-style listbox inside the window. */

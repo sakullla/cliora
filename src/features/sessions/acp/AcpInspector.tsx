@@ -482,8 +482,8 @@ export const AcpInspector = memo(function AcpInspector({
   }, [activeCustomWidth, drawerMode, parentWidth]);
 
   useEffect(() => {
-    onDockedWidthChange?.(open && layout === 'docked' ? resolvedWidth : 0);
-  }, [open, layout, resolvedWidth, onDockedWidthChange]);
+    onDockedWidthChange?.(open && layout === 'docked' && !diffActive ? resolvedWidth : 0);
+  }, [open, layout, diffActive, resolvedWidth, onDockedWidthChange]);
 
   function startResize(event: ReactPointerEvent<HTMLDivElement>) {
     if (layout === 'overlay') return;
@@ -565,13 +565,18 @@ export const AcpInspector = memo(function AcpInspector({
       <aside
         ref={drawerRef}
         className={styles.inspector}
-        style={layout === 'docked' && !diffActive ? { width: resolvedWidth } : diffActive ? { width: resolvedWidth } : undefined}
+        style={layout === 'docked' && !diffActive ? { width: resolvedWidth } : undefined}
         data-acp-inspector=""
         data-layout={isOverlay ? 'overlay' : 'docked'}
         data-mode={drawerMode}
         data-resizing={resizing || undefined}
         role="region"
         aria-label={t('sessions.acpChangedFilesTitle')}
+        onClick={(event) => {
+          if (diffActive && event.target === event.currentTarget) {
+            onDiffStateChange(null);
+          }
+        }}
         onKeyDown={(event) => {
           if (event.key === 'Escape' && !diffActive) {
             event.preventDefault();
@@ -579,7 +584,7 @@ export const AcpInspector = memo(function AcpInspector({
           }
         }}
       >
-        {layout === 'docked' && (
+        {layout === 'docked' && !diffActive && (
           <div
             className={styles.resizer}
             data-acp-inspector-resizer=""
@@ -597,59 +602,61 @@ export const AcpInspector = memo(function AcpInspector({
         )}
 
         {diffActive && diffState ? (
-          <AcpDiffDrawer
-            open
-            embedded
-            files={resolvedDiffFiles}
-            activePath={activeDiffPath}
-            directory={snapshot.directory}
-            onBackToOverview={onOpenOverview}
-            scope={diffState.scope}
-            availableScopes={availableScopes}
-            allFilesCount={filesSection.all.length}
-            worktreeFilesCount={worktreeEntries.length}
-            worktreeBranch={worktreeChanges?.branch ?? null}
-            worktreeLoading={worktreeLoading}
-            worktreeDiffLoading={Boolean(activeDiffPath && worktreeDiffLoadingPath === activeDiffPath)}
-            worktreeDiffError={worktreeDiffError}
-            onRefreshWorktree={onRefreshWorktree}
-            onRetryWorktreeDiff={(path) => {
-              requestedWorktreeDiffRef.current = null;
-              setWorktreeRetryNonce((n) => n + 1);
-              onLoadWorktreeFileDiff?.(path);
-            }}
-            onChangeScope={(nextScope) => {
-              setFilesScope(nextScope);
-              const nextFiles = nextScope === 'worktree'
-                ? worktreeEntries
-                : nextScope === 'turn'
-                  ? filesSection.currentTurn
-                  : filesSection.all;
-              if (nextFiles.length === 0) {
-                onDiffStateChange(null);
-              } else {
-                onDiffStateChange({
-                  scope: nextScope,
-                  segmentId: null,
-                  files: nextScope === 'worktree' ? worktreeEntries : undefined,
-                  activePath: nextFiles[0]?.path ?? null,
-                });
+          <div className={styles.diffOverlayFrame} data-acp-diff-overlay-frame="">
+            <AcpDiffDrawer
+              open
+              embedded
+              files={resolvedDiffFiles}
+              activePath={activeDiffPath}
+              directory={snapshot.directory}
+              onBackToOverview={onOpenOverview}
+              scope={diffState.scope}
+              availableScopes={availableScopes}
+              allFilesCount={filesSection.all.length}
+              worktreeFilesCount={worktreeEntries.length}
+              worktreeBranch={worktreeChanges?.branch ?? null}
+              worktreeLoading={worktreeLoading}
+              worktreeDiffLoading={Boolean(activeDiffPath && worktreeDiffLoadingPath === activeDiffPath)}
+              worktreeDiffError={worktreeDiffError}
+              onRefreshWorktree={onRefreshWorktree}
+              onRetryWorktreeDiff={(path) => {
+                requestedWorktreeDiffRef.current = null;
+                setWorktreeRetryNonce((n) => n + 1);
+                onLoadWorktreeFileDiff?.(path);
+              }}
+              onChangeScope={(nextScope) => {
+                setFilesScope(nextScope);
+                const nextFiles = nextScope === 'worktree'
+                  ? worktreeEntries
+                  : nextScope === 'turn'
+                    ? filesSection.currentTurn
+                    : filesSection.all;
+                if (nextFiles.length === 0) {
+                  onDiffStateChange(null);
+                } else {
+                  onDiffStateChange({
+                    scope: nextScope,
+                    segmentId: null,
+                    files: nextScope === 'worktree' ? worktreeEntries : undefined,
+                    activePath: nextFiles[0]?.path ?? null,
+                  });
+                }
+              }}
+              onSelectPath={(path) => onDiffStateChange({ ...diffState, activePath: path })}
+              onClose={onClose}
+              onLocateStep={onLocateItem}
+              onOpenPath={onOpenPath}
+              onOpenTwiglane={onOpenTwiglane}
+              onRevertFile={
+                canRevert && diffState.scope !== 'worktree' && (diffState.scope === 'turn' ? latestCheckpointTurnId : earliestCheckpointTurnId)
+                  ? (path) => openRevertPreview((diffState.scope === 'turn' ? latestCheckpointTurnId : earliestCheckpointTurnId)!, path)
+                  : undefined
               }
-            }}
-            onSelectPath={(path) => onDiffStateChange({ ...diffState, activePath: path })}
-            onClose={onClose}
-            onLocateStep={onLocateItem}
-            onOpenPath={onOpenPath}
-            onOpenTwiglane={onOpenTwiglane}
-            onRevertFile={
-              canRevert && diffState.scope !== 'worktree' && (diffState.scope === 'turn' ? latestCheckpointTurnId : earliestCheckpointTurnId)
-                ? (path) => openRevertPreview((diffState.scope === 'turn' ? latestCheckpointTurnId : earliestCheckpointTurnId)!, path)
-                : undefined
-            }
-            revertBusy={Boolean(revertDialog?.reverting) || turnBusy}
-            review={activeDiffReview}
-            untrackedPaths={diffState.scope === 'worktree' ? untrackedPaths : undefined}
-          />
+              revertBusy={Boolean(revertDialog?.reverting) || turnBusy}
+              review={activeDiffReview}
+              untrackedPaths={diffState.scope === 'worktree' ? untrackedPaths : undefined}
+            />
+          </div>
         ) : (
           <div className={styles.overview} data-acp-inspector-overview="">
             <div className={styles.head}>
@@ -677,19 +684,6 @@ export const AcpInspector = memo(function AcpInspector({
                     <Icon name="refresh" size={13} />
                   </button>
                 )}
-                {onOpenTwiglane && (
-                  <button
-                    type="button"
-                    className={styles.twiglaneBtn}
-                    data-acp-inspector-twiglane=""
-                    disabled={openingTwiglane}
-                    title={t('sessions.reviewHint')}
-                    onClick={handleOpenTwiglane}
-                  >
-                    <Icon name="branch" size={12} />
-                    <span>{openingTwiglane ? t('sessions.acpDiffDrawerTwiglaneOpening') : t('sessions.acpDiffDrawerTwiglane')}</span>
-                  </button>
-                )}
                 <button
                   type="button"
                   className={styles.iconBtn}
@@ -703,15 +697,30 @@ export const AcpInspector = memo(function AcpInspector({
               </div>
             </div>
 
-            {availableScopes.length > 1 && (
+            {(availableScopes.length > 1 || onOpenTwiglane) && (
               <div className={styles.scopeBar} data-acp-inspector-scopes="">
-                <Segmented<AcpFilesScope>
-                  size="sm"
-                  label={t('sessions.acpChangedFilesTitle')}
-                  value={effectiveFilesScope}
-                  options={scopeOptions}
-                  onChange={setFilesScope}
-                />
+                {availableScopes.length > 1 && (
+                  <Segmented<AcpFilesScope>
+                    size="sm"
+                    label={t('sessions.acpChangedFilesTitle')}
+                    value={effectiveFilesScope}
+                    options={scopeOptions}
+                    onChange={setFilesScope}
+                  />
+                )}
+                {onOpenTwiglane && (
+                  <button
+                    type="button"
+                    className={styles.twiglaneBtn}
+                    data-acp-inspector-twiglane=""
+                    disabled={openingTwiglane}
+                    title={t('sessions.reviewHint')}
+                    onClick={handleOpenTwiglane}
+                  >
+                    <Icon name="branch" size={12} />
+                    <span>{openingTwiglane ? t('sessions.acpDiffDrawerTwiglaneOpening') : t('sessions.acpDiffDrawerTwiglane')}</span>
+                  </button>
+                )}
               </div>
             )}
 

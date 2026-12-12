@@ -35,7 +35,7 @@
 .floatDock > * { pointer-events: auto; }
 /* Keep the conversation timeline readable on 720px viewports whenever expandable docks
    (AskUser, action cards, or queued prompts) stack inside the bottom dock. */
-.acpMain:has([data-acp-ask-dock='expanded']) > [data-acp-timeline-frame] {
+.acpMain:has(> [data-acp-bottom-dock] > [data-acp-ask-dock='expanded']) > [data-acp-timeline-frame] {
   min-height: min(140px, 25%);
 }
 .bottomDock > [data-acp-ask-dock='expanded'] {
