@@ -109,20 +109,20 @@ test('checkpoint revert previews and applies cleanly, and single-hunk revert upd
   const inspector = page.locator('[data-acp-inspector]');
   await expect(inspector).toBeVisible();
 
-  // Open file diff and test single-hunk revert.
+  // Open file diff and unconditionally exercise single-hunk revert ([data-diff-hunk-reject]).
   await inspector.locator('[data-acp-inspector-file="C:/work/src/math.ts"]').click();
   const drawer = page.locator('[data-acp-diff-drawer]');
   await expect(drawer).toBeVisible();
 
-  const revertHunkBtn = drawer.locator('[data-acp-hunk-revert], button[aria-label*="撤销此块"], button[title*="撤销此块"]').first();
-  if (await revertHunkBtn.count()) {
-    await revertHunkBtn.click();
-    await expect.poll(() => page.evaluate(() => (window as any).__acpTest.hunkReverts.length)).toBe(1);
-  }
+  const revertHunkBtn = drawer.locator('[data-diff-hunk-reject]').first();
+  await expect(revertHunkBtn).toBeVisible();
+  await revertHunkBtn.click();
+  await expect.poll(() => page.evaluate(() => (window as any).__acpTest.hunkReverts.length)).toBe(1);
 
   // Return to overview and trigger checkpoint single-file revert preview + confirm.
   const backBtn = drawer.locator('[data-acp-inspector-back]');
-  if (await backBtn.count()) await backBtn.click();
+  await expect(backBtn).toBeVisible();
+  await backBtn.click();
   const fileRevertBtn = inspector.locator('[data-acp-checkpoint-revert-file="C:/work/src/math.ts"]');
   await expect(fileRevertBtn).toBeVisible();
   await fileRevertBtn.click();
@@ -133,35 +133,82 @@ test('checkpoint revert previews and applies cleanly, and single-hunk revert upd
   await expect.poll(() => page.evaluate(() => (window as any).__acpTest.reverts)).toContainEqual(['a1', 'turn-1', 'C:/work/src/math.ts']);
 });
 
-test('worktree scope reports clear non-Git, SSH unverified, unsupported endpoint, and diff read error states', async ({ page }) => {
+test('worktree scope reports clear non-Git, SSH unverified, and unsupported endpoint unavailable states', async ({ page }) => {
   await installAcpMock(page, {
-    conversations: [diffSnapshot()],
+    conversations: [
+      diffSnapshot({ id: 'a1', info: { title: '非 Git 目录', updatedAt: null, usage: null } }),
+      diffSnapshot({
+        id: 'a2',
+        info: { title: '未验证 SSH', updatedAt: null, usage: null },
+        transport: { kind: 'sshStdio', target: 'remote', name: null, host: 'ssh-fixture', scheme: null, secure: null, auth: 'none', generation: 1, phase: 'ready', error: null },
+        services: { kind: 'remote', fs: false, terminal: false, files: false, reason: 'sshTargetChannelUnverified' },
+      }),
+      diffSnapshot({
+        id: 'a3',
+        info: { title: '不支持的端点', updatedAt: null, usage: null },
+        transport: { kind: 'http', target: 'endpoint', name: 'Local Endpoint', host: '127.0.0.1:4312', scheme: null, secure: false, auth: 'none', generation: 1, phase: 'ready', error: null },
+        services: { kind: 'endpoint', fs: false, terminal: false, files: false, reason: 'endpointTransportNoTargetAccess' },
+      }),
+    ],
     worktreeChanges: {
-      available: false,
-      reason: 'not_git_repo',
-      branch: null,
-      files: [],
-      truncated: false,
+      a1: { available: false, reason: 'not_git_repo', branch: null, files: [], truncated: false },
+      a2: { available: false, reason: 'ssh_unverified', branch: null, files: [], truncated: false },
+      a3: { available: false, reason: 'endpoint_unsupported', branch: null, files: [], truncated: false },
     },
   });
   await openWorkbench(page);
 
-  await page.locator('[data-tool="inspector"]').click();
-  const inspector = page.locator('[data-acp-inspector]');
-  await inspector.locator('[data-acp-inspector-scopes]').getByRole('radio', { name: /工作树|Git/i }).click();
-  await expect(inspector.locator('[data-acp-worktree-unavailable="not_git_repo"]')).toBeVisible();
-  await expect(inspector).toContainText('不是 Git 仓库');
+  const checkUnavailable = async (sessionId: string, reason: string, expectedText: string) => {
+    await page.locator(`[role="tab"][data-session-id="${sessionId}"]`).click();
+    const inspector = page.locator(`[data-acp-body="${sessionId}"] [data-acp-inspector]`);
+    if (!(await inspector.isVisible())) {
+      await page.locator('[data-tool="inspector"]').click();
+      await expect(inspector).toBeVisible();
+    }
+    await inspector.locator('[data-acp-inspector-scopes]').getByRole('radio', { name: /工作树|Git/i }).click();
+    await expect(inspector.locator(`[data-acp-worktree-unavailable="${reason}"]`)).toBeVisible();
+    await expect(inspector).toContainText(expectedText);
+  };
+
+  await checkUnavailable('a1', 'not_git_repo', '不是 Git 仓库');
+  await checkUnavailable('a2', 'ssh_unverified', 'SSH');
+  await checkUnavailable('a3', 'endpoint_unsupported', '端点暂不支持');
 });
 
-test('worktree diff read failure displays error card with retry action', async ({ page }) => {
+test('worktree diff read failure displays error card and retries cleanly back to loaded diff', async ({ page }) => {
   await installAcpMock(page, {
     conversations: [diffSnapshot()],
     worktreeChanges: {
       available: true,
+      reason: null,
       branch: 'main',
-      files: [{ path: 'C:/work/src/missing.ts', change: 'modify', added: 1, removed: 0, untracked: false }],
+      files: [{ path: 'C:/work/src/missing.ts', oldPath: null, status: 'modify', staged: false, unstaged: true, additions: 1, deletions: 0 }],
+      truncated: false,
     },
-    worktreeDiffs: {},
+    worktreeDiffs: {
+      'C:/work/src/missing.ts': {
+        path: 'C:/work/src/missing.ts',
+        oldPath: null,
+        change: 'modify',
+        oldText: 'export const recovered = false;\n',
+        newText: 'export const recovered = true;\n',
+        isBinary: false,
+        truncated: false,
+      },
+    },
+  });
+  // Fail the first worktree diff read, then allow retry to succeed.
+  await page.addInitScript(() => {
+    const win = window as any;
+    let failedOnce = false;
+    const origInvoke = win.__TAURI_INTERNALS__.invoke;
+    win.__TAURI_INTERNALS__.invoke = async (command: string, args: any) => {
+      if (command === 'acp_worktree_file_diff' && !failedOnce) {
+        failedOnce = true;
+        throw { message: '临时读取工作树 Diff 失败' };
+      }
+      return origInvoke(command, args);
+    };
   });
   await openWorkbench(page);
 
@@ -172,5 +219,11 @@ test('worktree diff read failure displays error card with retry action', async (
 
   const errorCard = page.locator('[data-acp-diff-error-card]');
   await expect(errorCard).toBeVisible();
-  await expect(errorCard.getByRole('button', { name: /重试/ })).toBeVisible();
+  await expect(errorCard).toContainText('临时读取工作树 Diff 失败');
+  const retryBtn = errorCard.locator('[data-acp-diff-error-retry]');
+  await expect(retryBtn).toBeVisible();
+  await retryBtn.click();
+
+  await expect(errorCard).toHaveCount(0);
+  await expect(page.locator('[data-acp-diff-drawer]')).toContainText('export const recovered = true;');
 });

@@ -269,20 +269,52 @@ test('ended session shows recovery bar with Resume/New/Export and endpoint recon
         },
         timeline: [agentMessage('m1', '上次分析已完成。')],
       }),
+      snapshot({
+        id: 'ep-1',
+        state: 'ready',
+        nativeSessionId: 'ep-native-1',
+        connection: { preference: 'v1', requested: 1, version: 1, generation: 2, transport: 'http', target: 'endpoint', downgrade: null, limits: [] },
+        transport: { kind: 'http', target: 'endpoint', name: 'Remote Endpoint', host: '127.0.0.1:4312', scheme: null, secure: false, auth: 'none', generation: 2, phase: 'ready', error: null },
+        services: { kind: 'endpoint', fs: false, terminal: false, files: false, reason: 'endpointTransportNoTargetAccess' },
+        timeline: [
+          agentMessage('ep-m1', '断点前已完成第一阶段检查。'),
+          { kind: 'notice', id: 'n-reconnected', level: 'info', code: 'transportReconnected', text: '已建立第 2 代连接；继续历史请显式恢复', turnId: '', subagent: null },
+        ],
+      }),
     ],
   });
   await openWorkbench(page);
 
-  const ended = page.locator('[data-acp-ended]');
+  // First verify the reconnected endpoint session banner invokes acp_resume_session.
+  const resumeBanner = page.locator('[data-acp-body="ep-1"] [data-acp-endpoint-resume-banner]');
+  await expect(resumeBanner).toBeVisible();
+  await resumeBanner.locator('[data-acp-banner-resume-history]').click();
+  await expect.poll(() => page.evaluate(() => (window as any).__acpTest.resumes)).toEqual(['ep-1']);
+  await expect(resumeBanner).toHaveCount(0);
+
+  // Switch to ended session a1 (under ended group) and verify Export, Resume, and New conversation.
+  const endedTab = page.locator('[role="tab"][data-session-id="a1"]');
+  if (!(await endedTab.isVisible())) {
+    await page.getByRole('complementary', { name: '会话列表' }).getByRole('button', { name: /已结束/ }).click();
+  }
+  await endedTab.click();
+  const ended = page.locator('[data-acp-body="a1"] [data-acp-ended]');
   await expect(ended).toBeVisible();
   await expect(ended.locator('[data-acp-ended-resume]')).toBeVisible();
   await expect(ended.locator('[data-acp-ended-new]')).toBeVisible();
   await expect(ended.locator('[data-acp-ended-export]')).toBeVisible();
 
+  // Export Markdown dialog opens cleanly from ended bar.
   await ended.locator('[data-acp-ended-export]').click();
   await expect(page.getByRole('dialog')).toBeVisible();
   await page.keyboard.press('Escape');
 
+  // Resume ended session launches with the recorded nativeSessionId.
+  await ended.locator('[data-acp-ended-resume]').click();
+  await expect.poll(() => page.evaluate(() => (window as any).__acpTest.launches.map((entry: any) => entry.resumeNativeId ?? null))).toContain('native-ended-1');
+
+  // Switch back to ended a1 and verify New conversation launches cleanly.
+  await endedTab.click();
   await ended.locator('[data-acp-ended-new]').click();
-  await expect.poll(() => page.evaluate(() => (window as any).__acpTest.launches.length)).toBe(1);
+  await expect.poll(() => page.evaluate(() => (window as any).__acpTest.launches.length)).toBe(2);
 });

@@ -34,10 +34,9 @@ test('app shell renders cleanly across light and dark themes, 1360px and 720px w
       await page.setViewportSize(viewport);
       for (const navName of ['工作台', '首页', '工具', '资料库', '记录']) {
         const navBtn = page.locator(`.nav button[aria-label="${navName}"]`);
-        if (await navBtn.count()) {
-          await navBtn.click();
-          await assertCleanViewport(page, `${theme}-${viewport.width}-${navName}`);
-        }
+        await expect(navBtn).toBeVisible();
+        await navBtn.click();
+        await assertCleanViewport(page, `${theme}-${viewport.width}-${navName}`);
       }
     }
   }
@@ -145,17 +144,16 @@ test('macOS native chrome maintains 40px top bar, 48px folded rail, and zero tra
   expect(backBtnBox.x).toBeGreaterThanOrEqual(76);
   await assertCleanViewport(page, 'macos-launcher-collapsed');
 
-  // Return to session and verify focus mode clearance (x >= 76px).
+  // Return to session and unconditionally verify focus mode clearance (x >= 76px).
   await launcherBar.locator('[data-launcher-back]').click();
   await expect(stageBar).toBeVisible();
-  const focusBtn = stageBar.locator('[data-tool="focus"]');
-  if (await focusBtn.count()) {
-    await focusBtn.click();
-    await expect(page.locator('.shell')).toHaveAttribute('data-focus', 'true');
-    const stageIconFocus = (await stageBar.locator('[data-stage-icon]').boundingBox())!;
-    expect(stageIconFocus.x).toBeGreaterThanOrEqual(76);
-    await assertCleanViewport(page, 'macos-focus');
-  }
+  const focusBtn = stageBar.getByRole('button', { name: '专注模式（隐藏侧栏）', exact: true });
+  await expect(focusBtn).toBeVisible();
+  await focusBtn.click();
+  await expect(page.locator('.shell')).toHaveAttribute('data-focus', 'true');
+  const stageIconFocus = (await stageBar.locator('[data-stage-icon]').boundingBox())!;
+  expect(stageIconFocus.x).toBeGreaterThanOrEqual(76);
+  await assertCleanViewport(page, 'macos-focus');
 
   expect(pageErrors).toEqual([]);
 });

@@ -37,6 +37,9 @@ test('conversation-first reading column renders Markdown, code copy, tables, ima
     id: 'a1',
     directory: 'C:/work',
     info: { title: '架构梳理', updatedAt: null, usage: null },
+    media: [
+      { id: 'media-1', kind: 'image', mimeType: 'image/png', size: 68, messageId: 'm1', toolCallId: null, source: 'inbound', available: true, reason: null },
+    ],
     timeline: [
       { kind: 'message', id: 'u1', role: 'user', text: '请帮我检查缓存实现并输出对比表', truncated: false, turnId: 'turn-1', subagent: null },
       { kind: 'message', id: 'th1', role: 'thought', text: '先检查缓存模块和对应测试文件', truncated: false, turnId: 'turn-1', subagent: null },
@@ -68,7 +71,6 @@ test('conversation-first reading column renders Markdown, code copy, tables, ima
         '| --- | --- | --- |',
         '| cache.ts | 10s | 60s |',
       ].join('\n')),
-      { kind: 'image', id: 'img-1', mimeType: 'image/png', mediaId: 'media-1', name: 'diagram.png', source: 'agent', turnId: 'turn-1', subagent: null } as any,
     ],
   });
 
@@ -89,10 +91,13 @@ test('conversation-first reading column renders Markdown, code copy, tables, ima
   const body = page.locator('[data-acp-body="a1"]');
   await expect(body).toBeVisible();
 
-  // Conversation-first: assistant Markdown heading, code block, and table lead visually.
+  // Conversation-first: assistant Markdown heading, code block, table, and inbound image render cleanly.
   await expect(body.getByRole('heading', { name: '缓存检查结论' })).toBeVisible();
   await expect(body.locator('table')).toContainText('cache.ts');
   await expect(body.locator('pre code')).toContainText('export const TTL_MS = 60_000;');
+  const inboundImg = body.locator('img').first();
+  await expect(inboundImg).toBeVisible();
+  await expect.poll(() => inboundImg.evaluate((el) => (el as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
 
   // Legacy heavy chrome is gone: no AcpCollapseRail, no Ctrl+O detail toggle, no duplicate pinned plan header.
   await expect(page.locator('[data-acp-collapse-rail]')).toHaveCount(0);
