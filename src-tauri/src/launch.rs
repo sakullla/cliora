@@ -4434,7 +4434,14 @@ b".into()),
         // and refuse only an explicit Auto preference.
         let temp = tempfile::tempdir().unwrap();
         let db = Database::open(&temp.path().join("app.db")).unwrap();
-        let local_registry = Registry::builtins().with_fixture_installation("codex", "0.165.0");
+        // The bridge runs the bound installation without a shell. Windows
+        // refuses an extension-less entry as a script, so the fixture there is
+        // the native image an install publishes.
+        let local_registry = Registry::builtins().with_fixture_installation_at(
+            "codex",
+            "0.165.0",
+            format!("fixture-cli/codex{}", std::env::consts::EXE_SUFFIX),
+        );
         let work = temp.path().join("work");
         std::fs::create_dir(&work).unwrap();
         let mut terminal_env = envelope();
