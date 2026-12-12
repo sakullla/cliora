@@ -340,7 +340,9 @@ test('records keep search, show native resume command and only launch on request
   await expect(summary).toContainText('↑ 20%');
   await expect(summary).toContainText('较昨日同时段');
   await expect(summary).toContainText('$1.50');
-  await expect(summary).toContainText('22% token 未定价');
+  // The unpriced share is stated once, in the data-boundary bar, not again inside the cost card.
+  await expect(page.getByRole('group', { name: '数据边界' }).getByText('22% 的 token 没有价格', { exact: true })).toHaveCount(1);
+  await expect(summary).not.toContainText('未定价');
   const reportFilter = await page.evaluate(() => {
     const filters = (window as typeof window & { __reportFilters: Array<{ search: string | null; favoriteOnly: boolean }> }).__reportFilters;
     return filters[filters.length - 1];
@@ -740,7 +742,9 @@ test('Grok details preserve exact token buckets and show inferred clocks and unk
   await page.getByRole('tab', { name: '用量' }).click();
   const overview = page.getByRole('region', { name: '用量概览' });
   await expect(overview).toContainText('已知模型调用');
-  await expect(overview).toContainText('1 条记录次数未知');
+  // The unknown-count records are counted once, in the data-boundary bar.
+  await expect(page.getByRole('group', { name: '数据边界' })).toContainText('1 条记录次数未知');
+  await expect(overview).not.toContainText('次数未知');
   await expect(overview).not.toContainText('每次约');
   await expect(page.getByText('筛选：搜索「Token」 · 只看收藏', { exact: true })).toBeVisible();
   await expect.poll(() => page.evaluate(() => {
@@ -1452,7 +1456,9 @@ test('usage data boundaries keep unknown, partial and unpriced figures apart', a
   const boundaries = page.getByRole('group', { name: '数据边界' });
   await expect(boundaries).toBeVisible();
   await expect(boundaries).toContainText('的 token 没有价格');
-  await expect(boundaries).toContainText('1 条记录 token 未知');
+  // Records without tokens are counted once, in the CLI-units line that explains them.
+  await expect(boundaries).not.toContainText('token 未知');
+  await expect(page.getByText(/1 条记录没有 token/)).toHaveCount(1);
   await expect(boundaries).toContainText('2 条记录次数未知');
   await expect(boundaries).toContainText('2 个会话记录不完整');
   await expect(boundaries).toContainText('1 个会话源暂不可读');

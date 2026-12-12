@@ -327,3 +327,71 @@ test('depletion estimate stays hidden with short segments, resets or no consumpt
   await expect(page.getByRole('img', { name: /燃尽曲线/ })).toHaveCount(1);
   await expect(page.getByText(/后耗尽/)).toHaveCount(0);
 });
+
+/** Records → Usage with one day of usage and every data-boundary kind present. */
+async function setupUsageReport(page: Page) {
+  const base = { requests: 0, usageRecords: 0, unknownRequestRecords: 0, unknownTokenRecords: 0, sessions: 0, input: 0, cacheRead: 0, cacheWrite: 0, output: 0, total: 0, cost: null, unpricedTokens: 0 };
+  const sum = { ...base, requests: 12, usageRecords: 14, unknownRequestRecords: 2, unknownTokenRecords: 3, sessions: 4, input: 100_000, cacheRead: 600_000, cacheWrite: 10_000, output: 40_000, total: 750_000, cost: 1.25, unpricedTokens: 150_000 };
+  const day = new Date(); day.setHours(0, 0, 0, 0);
+  const start = day.getTime();
+  const report = {
+    generatedAt: start, from: start, to: start + 86_400_000, bucket: 'day', currency: 'USD', totals: sum, previous: null,
+    timeline: [{ start, end: start + 86_400_000, totals: sum }],
+    byModel: [], byTool: [], byProject: [], topSessions: [], models: [],
+    untimedRequests: 1, duplicateRequests: 5, partialSessions: 2, staleSessions: 0, mixedCurrency: false, latestEventAt: start + 1000, priceSources: [], scans: [],
+  };
+  await page.addInitScript((value) => {
+    Object.assign(window, {
+      isTauri: true,
+      __TAURI_INTERNALS__: { invoke: async (command: string) => {
+        if (command === 'get_bootstrap') return { preferences: { schema_version: 1, managed_tools: ['codex'], theme: 'system' }, tools: [{ id: 'codex', name: 'Codex' }] };
+        if (command === 'list_cli_adapters') return { registered: [{ id: 'codex', name: 'Codex', history: { state: 'available', reason: '' } }], managedIds: ['codex'], preservedUnknown: [] };
+        if (['list_projects', 'list_history_prices', 'refresh_history', 'list_history_sessions'].includes(command)) return [];
+        if (command === 'get_usage_report') return value;
+        if (command === 'get_history_scan_progress') return { running: false, toolId: '', completedSources: 0, totalSources: 0 };
+        if (command === 'get_tray_status') return { available: false, error: null };
+        if (command === 'plugin:event|listen' || command === 'plugin:event|unlisten') return 1;
+        return null;
+      } },
+    });
+  }, report);
+  await page.setViewportSize({ width: 1360, height: 900 });
+  await page.goto('/');
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '记录' }).click();
+  await page.getByRole('tab', { name: '用量', exact: true }).click();
+}
+
+test('usage boundaries are stated once with one count each, and a single day is one bar', async ({ page }) => {
+  await setupUsageReport(page);
+  const usage = page.getByRole('tabpanel', { name: '用量', exact: true });
+  const boundaries = usage.getByRole('group', { name: '数据边界' });
+  await expect(boundaries).toBeVisible();
+  const summary = usage.getByRole('region', { name: '用量概览' });
+  await expect(summary).toContainText('750K');
+  // Each boundary fact appears exactly once on the page, with the same count everywhere.
+  for (const text of ['20% 的 token 没有价格', '2 条记录次数未知', '2 个会话记录不完整', '1 条记录没有时间', '已合并 5 条重复记录']) {
+    await expect(boundaries.getByText(text, { exact: true })).toHaveCount(1);
+  }
+  await expect(usage.getByText(/3 条记录没有 token/)).toHaveCount(1);
+  await expect(boundaries).not.toContainText('token 未知');
+  await expect(summary).not.toContainText('未定价');
+  await expect(summary).not.toContainText('次数未知');
+  await usage.getByText('统计口径与数据来源', { exact: true }).click();
+  const notes = usage.locator('details').filter({ hasText: '统计口径与数据来源' });
+  await expect(notes).not.toContainText('已合并');
+  await expect(notes).not.toContainText('条用量记录缺少时间');
+  // The chips keep the longer explanation as their tooltip.
+  await expect(boundaries.getByText('已合并 5 条重复记录', { exact: true })).toHaveAttribute('title', /恢复或分叉/);
+
+  // One day of data is a single bar of bar width, not a block filling the plot.
+  const chart = usage.getByRole('group', { name: /用量趋势/ });
+  const bar = await chart.evaluate((element) => {
+    const stack = element.querySelector('[data-metric]')!.getBoundingClientRect();
+    const plot = element.querySelector('[data-metric]')!.parentElement!.parentElement!.getBoundingClientRect();
+    return { width: stack.width, plot: plot.width, center: stack.left + stack.width / 2 - (plot.left + plot.width / 2) };
+  });
+  expect(bar.width).toBeGreaterThan(0);
+  expect(bar.width).toBeLessThanOrEqual(72);
+  expect(bar.plot).toBeGreaterThan(bar.width * 4);
+  expect(Math.abs(bar.center)).toBeLessThanOrEqual(2);
+});

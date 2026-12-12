@@ -16,8 +16,9 @@
 .nameField input[aria-invalid='true'] { border-color: var(--danger); }
 .nameField small { color: var(--text-3); font-weight: var(--fw-regular); }
 /* The exact command, every argument and the working directory that will be written, never truncated. */
-.review { display: grid; gap: var(--space-1_5); margin: var(--space-2_5) 0 0; padding: var(--space-2) var(--space-3); border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-2); }
-.review > div { display: grid; grid-template-columns: minmax(72px, auto) minmax(0, 1fr); gap: var(--space-2); }
+/* One label column for the whole list, so every value starts at the same x. */
+.review { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--space-1_5) var(--space-3); margin: var(--space-2_5) 0 0; padding: var(--space-2) var(--space-3); border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-2); }
+.review > div { display: contents; }
 .review dt { color: var(--text-3); font-size: var(--fs-caption); font-weight: var(--fw-medium); }
 .review dd { min-width: 0; margin: 0; color: var(--text); font-size: var(--fs-caption); overflow-wrap: anywhere; }
 .review code { padding: 0; border: 0; background: none; color: var(--text); font-family: var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }

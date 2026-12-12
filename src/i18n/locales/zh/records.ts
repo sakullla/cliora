@@ -407,6 +407,7 @@ export default {
     unpricedNote: '{{percent}} token 未定价',
     knownCalls: '已知模型调用',
     calls: '模型调用',
+    sessionsOnly: '{{sessions}} 个会话',
     sessionsNote: '{{sessions}} 个会话 · {{detail}}',
     unknownCounts: '{{count}} 条记录次数未知',
     perRequest: '每次约 {{amount}}',

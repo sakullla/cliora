@@ -66,7 +66,7 @@ export default {
   },
   continue: {
     title: 'Projects & quick launch',
-    hint: 'Launch a recent project or add a folder to start work; each project keeps its tool and profile.',
+    hint: 'Launch a recent project or add a project to start work; each project keeps its tool and profile.',
     lastUsed: 'last used {{when}}',
     emptyNext: 'Add a local folder and every project appears here with its own tool and profile.',
   },
@@ -219,7 +219,10 @@ export default {
     banner: 'The file was modified elsewhere. Choose the content to keep.',
   },
   launcher: {
-    listToolsAria: 'Find and arrange directories',
+    listToolsAria: 'Find and arrange projects',
+    yoloDefault: 'YOLO',
+    yoloDefaultHint: 'Projects launch in YOLO mode by default; a CLI without YOLO support is marked and launches in normal mode.',
+    normalFallback: 'Normal',
     attention: 'Needs attention {{count}}',
     attentionHint: 'Missing directory, no tool chosen, or a profile waiting to be applied',
     sortLabel: 'Order',
@@ -342,7 +345,7 @@ export default {
     onceYolo: 'This time: YOLO',
     noMatch: 'No project matches "{{query}}".',
     emptyTitle: 'No projects yet',
-    emptyDetail: 'Add a local directory, then launch it with your chosen CLI in an external terminal.',
+    emptyDetail: 'Add a project directory on this remote host, then launch it with your chosen CLI.',
     addProject: 'Add project',
   },
 };

@@ -2,6 +2,11 @@ export default {
   marks: {
     account: 'Account',
   },
+  mcpBatch: {
+    unavailable: 'Cannot preview',
+    typeReadOnly: 'Type',
+    argsReadOnly: 'Arguments',
+  },
   contexts: {
     retired: '{{name}} · previous sign-in',
     unavailable: 'Unavailable context {{id}}',
@@ -73,6 +78,7 @@ export default {
     ruleTargetsOutdated: 'The rule was updated or deleted elsewhere, so nothing was retried. Close and reopen this rule.',
     ruleTargetsCheckFailed: 'Could not read the current rule version or its targets, so nothing was retried. Try again later.',
     ruleRetry: 'Retry unfinished targets',
+    rulePendingBadge: 'Pending confirmation',
     ruleRetryDirty: 'Save or discard the text changes before retrying the targets',
     confirmReplaceTool: 'The {{tool}} rule file that "{{title}}" would write was modified externally. Confirm to replace it with the merged result.',
     whereScope: '{{scope}} ',

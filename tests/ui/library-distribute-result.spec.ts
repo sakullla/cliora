@@ -841,14 +841,16 @@ test('a failed readback after the rule write is pending, not success, and recove
   await page.evaluate(() => { (window as any).__rules.readbackFailsAfterSync = true; });
   await dialog.locator('[data-dialog-save]').click();
   const panel = rulePanel(dialog);
-  await expect(panel).toHaveAttribute('data-tone', 'warning');
+  // Every target succeeded; only the read-back is open, so the result is a neutral pending state, not a warning.
+  await expect(panel).toHaveAttribute('data-tone', 'pending');
+  await expect(panel).toContainText('待确认');
   await expect(panel).toContainText('规则已写入，但写入状态读取失败');
   await expect(panel.getByRole('listitem')).toHaveCount(2);
   await expect(panel.getByRole('button', { name: '重试未完成的目标', exact: true })).toHaveCount(0);
   await expect(dialog.locator('[data-dialog-save]')).toBeDisabled();
   await page.evaluate(() => { const state = (window as any).__rules; state.readbackFailsAfterSync = false; state.readbackFails = false; });
   await dialog.getByRole('button', { name: '重试写入状态', exact: true }).click();
-  await expect(panel).not.toHaveAttribute('data-tone', 'warning');
+  await expect(panel).not.toHaveAttribute('data-tone');
   await expect(panel).not.toContainText('写入状态读取失败');
   const state = await ruleState(page);
   expect(state.syncs).toHaveLength(1);

@@ -309,7 +309,7 @@ export function UsageDashboard({ search, onSearchChange, favoriteOnly, onClearSe
   const average = timedBuckets.length ? timedBuckets.reduce((sum, bucket) => sum + metricValue(bucket.totals), 0) / timedBuckets.length : 0;
   // Unknown, partial and unpriced figures stay visible as their own badges instead of
   // being folded into the totals or silently zeroed.
-  const showBoundary = !!report && ((totals?.unpricedTokens ?? 0) > 0 || (totals?.unknownTokenRecords ?? 0) > 0
+  const showBoundary = !!report && ((totals?.unpricedTokens ?? 0) > 0 || (empty && (totals?.unknownTokenRecords ?? 0) > 0)
     || (totals?.unknownRequestRecords ?? 0) > 0 || report.partialSessions > 0 || report.staleSessions > 0
     || report.untimedRequests > 0 || report.duplicateRequests > 0 || report.mixedCurrency);
   const peak = report?.timeline.reduce<UsageBucket | null>((best, bucket) => metricValue(bucket.totals) > (best ? metricValue(best.totals) : 0) ? bucket : best, null) ?? null;
@@ -387,12 +387,13 @@ export function UsageDashboard({ search, onSearchChange, favoriteOnly, onClearSe
     {report && totals && showBoundary && <div className={styles.boundary} role="group" aria-label={t('records.usage.boundaryAria')}>
       <span className={styles.boundaryLead}><Icon name="info" size={14} />{t('records.usage.boundaryLead')}</span>
       {totals.unpricedTokens > 0 && <button type="button" className={styles.boundaryChip} data-tone="warning" onClick={() => openPrice()}>{t('records.usage.boundaryUnpriced', { percent: formatPercent(1 - pricedShare) })}</button>}
-      {(totals.unknownTokenRecords ?? 0) > 0 && <span className={styles.boundaryChip}>{t('records.usage.boundaryUnknownTokens', { count: totals.unknownTokenRecords })}</span>}
+      {/* Records without tokens are counted once, in the CLI-units line below that explains them; an empty dashboard has no such line. */}
+      {(totals.unknownTokenRecords ?? 0) > 0 && empty && <span className={styles.boundaryChip}>{t('records.usage.boundaryUnknownTokens', { count: totals.unknownTokenRecords })}</span>}
       {totals.unknownRequestRecords > 0 && <span className={styles.boundaryChip}>{t('records.usage.boundaryUnknownCalls', { count: totals.unknownRequestRecords })}</span>}
-      {report.partialSessions > 0 && <span className={styles.boundaryChip} data-tone="warning">{t('records.usage.boundaryPartial', { count: report.partialSessions })}</span>}
-      {report.staleSessions > 0 && <span className={styles.boundaryChip} data-tone="warning">{t('records.usage.boundaryStale', { count: report.staleSessions })}</span>}
-      {report.untimedRequests > 0 && <span className={styles.boundaryChip}>{t('records.usage.boundaryUntimed', { count: report.untimedRequests })}</span>}
-      {report.duplicateRequests > 0 && <span className={styles.boundaryChip}>{t('records.usage.boundaryMerged', { count: report.duplicateRequests })}</span>}
+      {report.partialSessions > 0 && <span className={styles.boundaryChip} data-tone="warning" title={`${t('records.usage.notePartial', { count: report.partialSessions })}${t('records.usage.notePartialSuffix')}`}>{t('records.usage.boundaryPartial', { count: report.partialSessions })}</span>}
+      {report.staleSessions > 0 && <span className={styles.boundaryChip} data-tone="warning" title={`${t('records.usage.noteStale', { count: report.staleSessions })}${t('records.usage.notePartialSuffix')}`}>{t('records.usage.boundaryStale', { count: report.staleSessions })}</span>}
+      {report.untimedRequests > 0 && <span className={styles.boundaryChip} title={t('records.usage.noteUntimed', { count: report.untimedRequests.toLocaleString() })}>{t('records.usage.boundaryUntimed', { count: report.untimedRequests })}</span>}
+      {report.duplicateRequests > 0 && <span className={styles.boundaryChip} title={t('records.usage.noteMerged', { count: report.duplicateRequests.toLocaleString() })}>{t('records.usage.boundaryMerged', { count: report.duplicateRequests })}</span>}
       {report.mixedCurrency && <span className={styles.boundaryChip} data-tone="warning">{t('records.usage.noteMixed', { currency: report.currency })}</span>}
     </div>}
     {staleRead && report && <div className={styles.staleRead} role="alert">
@@ -420,16 +421,15 @@ export function UsageDashboard({ search, onSearchChange, favoriteOnly, onClearSe
             <div className={styles.metric} data-focus={shownMetric === 'cost' || undefined} data-interactive={canSwitch || undefined} role={canSwitch ? 'button' : undefined} tabIndex={canSwitch ? 0 : undefined} title={canSwitch && shownMetric !== 'cost' ? t('records.usage.switchMetricCost') : undefined} onClick={canSwitch ? (event) => { if (!(event.target instanceof Element && event.target.closest('button'))) setMetric('cost'); } : undefined} onKeyDown={canSwitch ? (event) => { if (event.target === event.currentTarget && (event.key === 'Enter' || event.key === ' ')) { event.preventDefault(); setMetric('cost'); } } : undefined}>
               <small><Icon name="archive" size={16} />{t(totals.nativeCostUsd != null ? 'records.usage.cost' : 'records.usage.estCost')} <span className={styles.currency}>{report.currency}</span></small>
               <strong title={exactMoney(totals.cost, report.currency)} data-unpriced={totals.cost === null || undefined}>{formatMoney(totals.cost, report.currency)}</strong>
-              {totals.unpricedTokens > 0
-                ? <button type="button" className={styles.metricNote} onClick={() => openPrice()}>{t('records.usage.unpricedNote', { percent: formatPercent(1 - pricedShare) })}</button>
-                : <Delta current={totals.cost} previous={previous?.totals.cost ?? (previous ? 0 : undefined)} label={compare} title={compareTitle} />}
+              {/* The unpriced share is stated once, in the data-boundary bar; a partial cost has no fair comparison. */}
+              {totals.unpricedTokens === 0 && <Delta current={totals.cost} previous={previous?.totals.cost ?? (previous ? 0 : undefined)} label={compare} title={compareTitle} />}
             </div>
           </>;
         })()}
         <div className={styles.metric}>
           <small><Icon name="connections" size={16} />{totals.unknownRequestRecords ? t('records.usage.knownCalls') : t('records.usage.calls')}</small>
           <strong>{totals.requests.toLocaleString()}</strong>
-          <span className={styles.metricNote}>{t('records.usage.sessionsNote', { sessions: totals.sessions, detail: totals.unknownRequestRecords ? t('records.usage.unknownCounts', { count: totals.unknownRequestRecords.toLocaleString() }) : totals.unknownTokenRecords ? t('records.native.noTokens') : totals.requests ? t('records.usage.perRequest', { amount: formatTokens(totals.total / totals.requests) }) : t('records.usage.noRequests') })}</span>
+          <span className={styles.metricNote}>{totals.unknownRequestRecords ? t('records.usage.sessionsOnly', { sessions: totals.sessions }) : t('records.usage.sessionsNote', { sessions: totals.sessions, detail: totals.unknownTokenRecords ? t('records.native.noTokens') : totals.requests ? t('records.usage.perRequest', { amount: formatTokens(totals.total / totals.requests) }) : t('records.usage.noRequests') })}</span>
         </div>
         <div className={styles.metric}>
           <small><Icon name="leaf" size={16} />{t('records.usage.cacheHit')}</small>
@@ -486,10 +486,8 @@ export function UsageDashboard({ search, onSearchChange, favoriteOnly, onClearSe
       <ul>
         <li><b>{t('records.usage.totalTokens')}</b> = {t('records.usage.noteTotal')}</li>
         <li><b>{t('records.usage.timeLabel')}</b>{t('records.usage.noteTime')}</li>
-        {report.duplicateRequests > 0 && <li>{t('records.usage.noteMerged', { count: report.duplicateRequests.toLocaleString() })}</li>}
-        {report.untimedRequests > 0 && <li>{t('records.usage.noteUntimed', { count: report.untimedRequests.toLocaleString() })}</li>}
-        {(report.partialSessions > 0 || report.staleSessions > 0) && <li>{report.partialSessions ? t('records.usage.notePartial', { count: report.partialSessions }) : ''}{report.partialSessions && report.staleSessions ? t('records.usage.noteSep') : ''}{report.staleSessions ? t('records.usage.noteStale', { count: report.staleSessions }) : ''}{t('records.usage.notePartialSuffix')}</li>}
-        <li><b>{t('records.usage.costLabel')}</b>{t('records.usage.noteCost')}{report.mixedCurrency ? t('records.usage.noteMixed', { currency: report.currency }) : ''}</li>
+        {/* Merged, untimed, partial, stale and mixed-currency counts live only in the data-boundary bar above. */}
+        <li><b>{t('records.usage.costLabel')}</b>{t('records.usage.noteCost')}</li>
         {report.latestEventAt && <li>{t('records.usage.noteLatest', { time: new Date(report.latestEventAt).toLocaleString(dateLocale()) })}</li>}
         {!!report.scans.length && <li>{t('records.usage.noteIndexed', { count: report.scans.reduce((sum, item) => sum + item.sourceCount, 0).toLocaleString(), failed: report.scans.some((item) => item.failedCount) ? t('records.usage.noteIndexedFailed', { count: report.scans.reduce((sum, item) => sum + item.failedCount, 0) }) : '' })}</li>}
       </ul>

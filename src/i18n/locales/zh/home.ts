@@ -66,7 +66,7 @@ export default {
   },
   continue: {
     title: '项目与快速启动',
-    hint: '启动最近项目，或添加目录开始新工作；工具和配置沿用项目选择。',
+    hint: '启动最近项目，或添加项目开始新工作；工具和配置沿用项目选择。',
     lastUsed: '上次 {{when}}',
     emptyNext: '添加本机目录后，每个项目都会带着自己的工具与配置出现在这里。',
   },
@@ -219,7 +219,10 @@ export default {
     banner: '文件已在其他地方修改。请选择要保存的内容。',
   },
   launcher: {
-    listToolsAria: '查找与排列目录',
+    listToolsAria: '查找与排列项目',
+    yoloDefault: 'YOLO',
+    yoloDefaultHint: '项目默认以 YOLO 模式启动；不支持 YOLO 的 CLI 会单独标出并按普通模式启动。',
+    normalFallback: '普通',
     attention: '需处理 {{count}}',
     attentionHint: '目录失效、未选工具或有待应用的配置',
     sortLabel: '排列方式',
@@ -342,7 +345,7 @@ export default {
     onceYolo: '这次用 YOLO',
     noMatch: '没有匹配「{{query}}」的项目。',
     emptyTitle: '还没有项目',
-    emptyDetail: '添加一个本机目录，之后就能用所选 CLI 一键在外部终端启动。',
+    emptyDetail: '在这台远程主机上添加项目目录，之后就能用所选 CLI 一键启动。',
     addProject: '添加项目',
   },
 };

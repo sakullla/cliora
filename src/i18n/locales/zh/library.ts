@@ -2,6 +2,11 @@ export default {
   marks: {
     account: '账号',
   },
+  mcpBatch: {
+    unavailable: '无法预览',
+    typeReadOnly: '类型',
+    argsReadOnly: '参数',
+  },
   contexts: {
     retired: '{{name}} · 旧登录',
     unavailable: '不可用上下文 {{id}}',
@@ -73,6 +78,7 @@ export default {
     ruleTargetsOutdated: '规则已在别处更新或删除，没有重试写入。请关闭后重新打开这条规则。',
     ruleTargetsCheckFailed: '无法读取规则当前版本或写入目标，没有重试写入。可以稍后再试。',
     ruleRetry: '重试未完成的目标',
+    rulePendingBadge: '待确认',
     ruleRetryDirty: '先保存或放弃正文修改，再重试目标',
     confirmReplaceTool: '「{{title}}」要写入的 {{tool}} 规则文件已有外部修改。确认后用拼接结果替换。',
     whereScope: '{{scope}} 的 ',

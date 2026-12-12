@@ -113,6 +113,8 @@ export function McpBatchImport({ items, reservedNames = [], onPreview, onCommit,
       const unavailable = row.preview?.targets.filter(target => target.status === 'unsupported' || target.status === 'failed') ?? [];
       const complete = isComplete(row);
       const partial = !!row.result && !complete && row.result.targets.some(target => target.status === 'written');
+      // A preview that threw, or whose targets cannot be written, is not a preview: it is named as such, with its reason below.
+      const previewBlocked = !row.result && (!!row.error && !row.preview || unavailable.length > 0);
       const remote = isRemoteMcp(row.draft.transport);
       const args = keptMcpArgs(row.draft.args);
       const cwd = mcpCwdOf(row.draft);
@@ -122,17 +124,17 @@ export function McpBatchImport({ items, reservedNames = [], onPreview, onCommit,
             <input type="checkbox" aria-label={t('tools.mcp.batchSelect', { name: row.draft.name || index + 1 })} checked={row.selected} disabled={busy || !!issue || complete} onChange={event => patch(row.key, { selected: event.target.checked, preview: null, error: '', replace: false })} />
             <span><strong>{row.draft.name || t('tools.mcp.batchUnnamed', { index: index + 1 })}</strong><small>{mcpTransportBadge(row.draft.transport)}</small></span>
           </label>
-          <Badge className={styles.state} tone={row.pending ? 'info' : complete ? 'success' : partial ? 'warning' : row.error ? 'danger' : issue ? 'warning' : row.preview ? 'accent' : 'neutral'}>{row.pending ? t('tools.mcp.batchPending') : complete ? t('tools.mcp.batchDone') : partial ? t('tools.mcp.batchPartial') : row.error ? t('tools.mcp.batchFailed') : issue ? t('tools.mcp.batchNeedsInput') : row.preview ? t('tools.mcp.batchReady') : t('tools.mcp.batchWaiting')}</Badge>
+          <Badge className={styles.state} data-preview-state={previewBlocked ? 'unavailable' : undefined} tone={row.pending ? 'info' : complete ? 'success' : partial ? 'warning' : previewBlocked || row.error ? 'danger' : issue ? 'warning' : row.preview ? 'accent' : 'neutral'}>{row.pending ? t('tools.mcp.batchPending') : complete ? t('tools.mcp.batchDone') : partial ? t('tools.mcp.batchPartial') : previewBlocked ? t('library.mcpBatch.unavailable') : row.error ? t('tools.mcp.batchFailed') : issue ? t('tools.mcp.batchNeedsInput') : row.preview ? t('tools.mcp.batchReady') : t('tools.mcp.batchWaiting')}</Badge>
         </div>
         {!complete && !row.result && <label className={styles.nameField}>{t('tools.mcp.batchNameLabel')}
           <input aria-label={t('tools.mcp.batchNameAria', { index: index + 1 })} aria-invalid={!!issue || undefined} value={row.draft.name} disabled={busy} spellCheck={false} autoComplete="off" onChange={event => rename(row.key, event.target.value)} />
           {row.generatedName && <small>{t('tools.mcp.batchNameDefault')}</small>}
         </label>}
         <dl className={styles.review} aria-label={t('tools.mcp.batchReview')}>
-          <div><dt>{t('tools.mcp.type')}</dt><dd>{t('tools.mcp.transportName.' + row.draft.transport)}</dd></div>
+          <div><dt>{t('library.mcpBatch.typeReadOnly')}</dt><dd>{t('tools.mcp.transportName.' + row.draft.transport)}</dd></div>
           {remote ? <div><dt>{t('tools.mcp.urlAria')}</dt><dd><code>{row.draft.url.trim() || '—'}</code></dd></div> : <>
             <div><dt>{t('tools.mcp.command')}</dt><dd><code>{row.draft.command.trim() || '—'}</code></dd></div>
-            <div><dt>{t('tools.mcp.args')}</dt><dd>{args.length ? <ol>{args.map((arg, argIndex) => <li key={argIndex}><code>{arg}</code></li>)}</ol> : '—'}</dd></div>
+            <div><dt>{t('library.mcpBatch.argsReadOnly')}</dt><dd>{args.length ? <ol>{args.map((arg, argIndex) => <li key={argIndex}><code>{arg}</code></li>)}</ol> : '—'}</dd></div>
             <div><dt>{t('tools.mcp.cwd')}</dt><dd><code>{cwd || '—'}</code></dd></div>
           </>}
         </dl>

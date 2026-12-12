@@ -130,7 +130,11 @@
 .resultHead { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-width: 0; color: var(--text); font-size: var(--fs-body); font-weight: var(--fw-semibold); }
 .resultHead > svg { flex: none; color: var(--success); }
 .result[data-tone="warning"] .resultHead > svg { color: var(--warning); }
+/* Written but not yet read back: neutral, not a warning; the badge names the state. */
+.result[data-tone="pending"] { border-color: var(--line-strong); background: var(--surface-2); }
+.result[data-tone="pending"] .resultHead > svg { color: var(--text-3); }
 .resultHead > span { flex: 1 1 200px; min-width: 0; }
+.resultHead > .pendingBadge { flex: none; padding: 0 var(--space-2); border: 1px solid var(--line-strong); border-radius: var(--radius-pill); background: var(--surface); color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-medium); line-height: 20px; }
 .resultList { display: grid; gap: var(--space-1_5); margin: 0; padding: 0; list-style: none; }
 .resultList li { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); min-width: 0; color: var(--text-2); font-size: var(--fs-caption); }
 .resultList li[data-state="failed"],
@@ -150,7 +154,8 @@
 .resultList li[data-state="conflict"] .resultState { color: var(--warning); font-weight: var(--fw-semibold); }
 .resultFoot { display: flex; flex-wrap: wrap; gap: var(--space-2); }
 .resultList li .resultPath, .resultList li .resultDetail { flex: 1 1 100%; padding-left: calc(var(--space-3) + var(--space-2_5)); }
-.resultList li .resultPath { font-family: var(--font-mono); }
+/* Paths wrap at their separators (<wbr> after each slash), splitting a single name only when it alone is too long. */
+.resultList li .resultPath { font-family: var(--font-mono); overflow-wrap: break-word; word-break: normal; }
 .resultList li .resultDetail { color: var(--text-2); }
 .resultList li[data-state="failed"] .resultDetail { color: var(--danger); }
 .resultList li[data-state="conflict"] .resultDetail { color: var(--warning); }
@@ -164,7 +169,13 @@
 .bodyHead { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-2_5); }
 .charCount { color: var(--text-3); font-size: var(--fs-caption); font-weight: var(--fw-regular); }
 .fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: var(--space-3); }
-.groupTitle { grid-column: 1 / -1; margin: 0; color: var(--text-3); font-size: var(--fs-caption); font-weight: var(--fw-semibold); }
+.groupTitle { grid-column: 1 / -1; margin: 0; color: var(--text); font-size: var(--fs-title); font-weight: var(--fw-semibold); }
+/* Rule/prompt editor: the title takes the full row so it is never cut, project and tags share the next.
+   Field labels sit one step below the group heading. */
+.editorFields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.editorFields .titleField { grid-column: 1 / -1; }
+.fields.editorFields > label, .fields.editorFields > .tags { color: var(--text-2); font-size: var(--fs-control); }
+@media (max-width: 560px) { .editorFields { grid-template-columns: minmax(0, 1fr); } }
 .fields label, .launchModeField, .tags, .body { display: grid; gap: var(--space-1_5); min-width: 0; color: var(--text); font-size: var(--fs-body); font-weight: var(--fw-medium); }
 .launchModeField { grid-column: 1 / -1; justify-items: start; }
 .fields input, .fields select, .fields textarea { width: 100%; color: var(--text); font-size: var(--fs-body); font-weight: var(--fw-regular); }

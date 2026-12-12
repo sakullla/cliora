@@ -407,6 +407,7 @@ export default {
     unpricedNote: '{{percent}} of tokens unpriced',
     knownCalls: 'Known model calls',
     calls: 'Model calls',
+    sessionsOnly: '{{sessions}} sessions',
     sessionsNote: '{{sessions}} sessions · {{detail}}',
     unknownCounts: '{{count}} records with unknown counts',
     perRequest: 'about {{amount}} per request',

@@ -66,6 +66,16 @@
 .cardPath { min-width: 0; overflow: hidden; color: var(--text-3); font-family: var(--font-mono); font-size: var(--fs-micro); text-overflow: ellipsis; white-space: nowrap; }
 .lastUsed { flex: none; margin-left: auto; padding-left: var(--space-2); color: var(--text-3); font-size: var(--fs-micro); white-space: nowrap; }
 .remoteProject .projectIcon { color: var(--info, var(--accent)); }
+/* Remote rows keep fixed columns: badge, tool and host have the same width on every row, so the host
+   truncates the same way and every path starts at the same x whatever the tool name is. */
+.remoteProject .identity { grid-template-columns: minmax(0, 30em) minmax(0, 1fr); }
+.remoteProject .contextLine { display: grid; grid-template-columns: auto minmax(0, 8.5em) minmax(0, 1fr); max-width: none; }
+.remoteProject .contextTool { width: 100%; }
+/* Heading: the item count and, when it applies, the one project-default YOLO badge. */
+.headingBadges { display: inline-flex; align-items: center; gap: var(--space-1_5); }
+/* A row's own mode, shown only when it differs from the default stated in the heading. */
+.modeBadge { flex: none; margin-left: auto; }
+.modeBadge + .lastUsed { margin-left: 0; }
 .controls { display: flex; align-items: center; gap: var(--space-2); min-width: 0; }
 .controls .toolSelect { width: 168px; min-width: 0; }
 .controls .toolSelect > button { min-height: var(--control-h-sm); font-size: var(--fs-caption); }
@@ -176,6 +186,8 @@
   .metaLine { padding-left: calc(var(--space-5) + var(--space-0_5) + var(--space-2)); }
   .metaLine::before { content: none; }
   .lastUsed { margin-left: 0; }
+  .remoteProject .identity { grid-template-columns: minmax(0, 1fr); }
+  .modeBadge { margin-left: var(--space-1); }
 }
 @container project-list (max-width: 420px) {
   .main { grid-template-columns: minmax(0, 1fr); }

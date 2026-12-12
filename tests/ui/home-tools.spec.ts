@@ -1319,7 +1319,7 @@ test('home lists the tools in daily use first and folds the rest behind one togg
   const rows = tools.locator('[data-tool-row]');
   // R2: continue working is the first band, tool management follows it.
   const launcher = page.getByRole('region', { name: '项目与启动' });
-  await expect(launcher.getByRole('heading', { name: '目录配置与快速启动', exact: true })).toBeVisible();
+  await expect(launcher.getByRole('heading', { name: '项目与快速启动', exact: true })).toBeVisible();
   expect((await launcher.boundingBox())!.y).toBeLessThan((await tools.boundingBox())!.y);
 
   // Only the configured tool is listed; the other seven fold behind one toggle.
@@ -1467,7 +1467,7 @@ test('continue working leads home and every project keeps one launch entry', asy
   await openHome(page);
   const launcher = page.getByRole('region', { name: '项目与启动' });
   const tools = page.getByLabel('受管理工具');
-  await expect(launcher.getByRole('heading', { name: '目录配置与快速启动', exact: true })).toBeVisible();
+  await expect(launcher.getByRole('heading', { name: '项目与快速启动', exact: true })).toBeVisible();
   const cards = launcher.locator('[data-project-id]');
   await expect(cards).toHaveCount(2);
   // R2: the project band is authored after the tools list but reads first.
@@ -1485,8 +1485,8 @@ test('an empty project list offers the next step without hiding the tools band',
   await page.goto('/');
   await openHome(page);
   const launcher = page.getByRole('region', { name: '项目与启动' });
-  await expect(launcher).toContainText('尚未添加独立目录');
-  await expect(launcher.getByRole('button', { name: '添加目录', exact: true })).toBeVisible();
+  await expect(launcher).toContainText('还没有项目');
+  await expect(launcher.getByRole('button', { name: '添加项目', exact: true })).toBeVisible();
   // The already-managed tools stay reachable below the empty project band.
   await expect(page.getByLabel('受管理工具').getByRole('button', { name: '启动', exact: true })).toHaveCount(1);
 });
@@ -1513,8 +1513,8 @@ test('a failed project read shows the error alone and reports a failed retry', a
   await expect(launcher.getByRole('alert')).toContainText('无法打开本机数据库');
   // R2/R8: an unreadable list is not an empty list, so the empty state and its add action stay absent.
   await expect(launcher.getByText('还没有项目', { exact: true })).toHaveCount(0);
-  await expect(launcher).not.toContainText('添加本机目录后');
-  await expect(launcher.getByRole('button', { name: '添加目录', exact: true })).toHaveCount(0);
+  await expect(launcher).not.toContainText('添加本机目录作为项目');
+  await expect(launcher.getByRole('button', { name: '添加项目', exact: true })).toHaveCount(0);
   const reload = launcher.getByRole('button', { name: '重新读取项目', exact: true });
   await reload.click();
   // The retry itself is perceivable, and a repeated failure still says something new.
@@ -1715,4 +1715,64 @@ test('local project details show the full directory and never launch', async ({ 
   await expect(dialog.getByRole('button', { name: '复制目录', exact: true })).toBeEnabled();
   await page.keyboard.press('Escape');
   expect(await splitCalls(page)).toEqual([]);
+});
+
+/** Remote rows on one host with tools of different name lengths; the project default mode is YOLO. */
+async function installRemoteColumns(page: Page) {
+  await page.addInitScript(() => {
+    const host = { id: 'host-1', name: '产品开发主机', host: '192.0.2.10', port: 22, user: 'fixture', authMethod: 'key', identityFile: null, sshConfig: null, defaultPath: '/srv', enabled: true, createdAt: 1, updatedAt: 1 };
+    localStorage.setItem('cliora:remote-target', host.id);
+    const names: Record<string, string> = { codex: 'Codex', claude_code: 'Claude Code', grok: 'Grok' };
+    const ids = Object.keys(names);
+    const remote = [
+      { id: 'a', targetId: host.id, name: 'website', path: '/srv/projects/website', preferredTool: 'claude_code', updatedAt: 1 },
+      { id: 'b', targetId: host.id, name: 'cliora', path: '/srv/projects/cliora', preferredTool: 'codex', updatedAt: 1 },
+      { id: 'c', targetId: host.id, name: 'backend', path: '/srv/projects/backend', preferredTool: 'grok', updatedAt: 1 },
+    ];
+    Object.assign(window, {
+      isTauri: true,
+      __TAURI_INTERNALS__: { invoke: async (command: string, args: Record<string, any> = {}) => {
+        if (command === 'get_bootstrap') return { preferences: { schema_version: 1, managed_tools: ids, theme: 'light', remote_ssh_enabled: true }, tools: ids.map((id) => ({ id, name: names[id] })) };
+        if (command === 'list_cli_adapters') return { registered: ids.map((id) => ({ id, name: names[id], interfaceFormats: [], launchForm: 'terminal', yoloAvailable: id !== 'codex' })), managedIds: ids, preservedUnknown: [] };
+        if (command === 'list_remote_targets') return [host];
+        if (command === 'list_remote_projects') return remote;
+        if (command === 'probe_remote_clis') return (args.toolIds as string[]).map((toolId) => ({ targetId: host.id, toolId, executable: toolId, installed: true, version: '1.0.0', detail: null }));
+        if (command === 'get_registered_tool_workspace') return { probe: { selectedPath: `C:/${args.toolId}.cmd`, installations: [{ path: `C:/${args.toolId}.cmd`, version: '1.0.0', status: 'available' }], nativeFiles: [], nativeWrites: { state: 'supported', reason: '' } }, profiles: [], binding: null, snapshots: [], recoveryNeeded: [], common: null, customPath: null };
+        if (command === 'get_launch_settings') return { selected: 'auto', terminals: [{ id: 'auto', label: '系统默认', available: true }], cliMode: 'normal', projectMode: 'yolo' };
+        if (command === 'get_tray_status') return { available: false, error: null };
+        if (command === 'plugin:event|listen' || command === 'plugin:event|unlisten') return 1;
+        if (command.startsWith('list_')) return [];
+        return null;
+      } },
+    });
+  });
+}
+
+test('remote project rows keep stable columns and state the YOLO default once', async ({ page }) => {
+  await installRemoteColumns(page);
+  await page.setViewportSize({ width: 1360, height: 900 });
+  await page.goto('/');
+  await openHome(page);
+  const launcher = page.getByRole('region', { name: '项目与启动' });
+  // The same wording as the local list: projects, not directories.
+  await expect(launcher.getByRole('heading', { name: '项目与快速启动', exact: true })).toBeVisible();
+  await expect(launcher.getByRole('button', { name: '添加项目', exact: true })).toBeVisible();
+  const rows = launcher.locator('[data-project-id^="remote:"]');
+  await expect(rows).toHaveCount(3);
+  // YOLO is the project default: stated once next to the heading, not on every row.
+  await expect(launcher.locator('[data-launch-default="yolo"]')).toHaveCount(1);
+  await expect(rows.getByText('YOLO', { exact: true })).toHaveCount(0);
+  // Only the row whose CLI has no YOLO flag says it launches differently.
+  await expect(rows.locator('[data-launch-mode="normal"]')).toHaveCount(1);
+  await expect(launcher.locator('[data-project-id="remote:b"] [data-launch-mode="normal"]')).toHaveText('普通');
+  // Tool and host columns have the same width on every row, so paths start at the same x.
+  const geometry = await rows.evaluateAll((items) => items.map((item) => {
+    const box = (selector: string) => item.querySelector(selector)!.getBoundingClientRect();
+    return { tool: Math.round(box('[class*="contextTool"]').width), host: box('[class*="contextHost"]'), path: box('[class*="cardPath"]').left };
+  }));
+  expect(new Set(geometry.map((row) => row.tool)).size).toBe(1);
+  expect(new Set(geometry.map((row) => Math.round(row.host.left))).size).toBe(1);
+  expect(new Set(geometry.map((row) => Math.round(row.host.width))).size).toBe(1);
+  expect(new Set(geometry.map((row) => Math.round(row.path))).size).toBe(1);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
 });

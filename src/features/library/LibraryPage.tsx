@@ -3,7 +3,7 @@ import { notifyPromptsChanged } from '../prompts/usePromptQuery';
 import { useRemoteReads, RemoteReadStatus } from '../../lib/remoteReads';
 import { StatusBanner } from '../../components/StatusBanner';
 import { CodeEditor } from '../../components/CodeEditor';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { writeClipboard } from '../../lib/clipboard';
 import { useTranslation } from 'react-i18next';
 import { nativeAvailable, onLaunchSettingsChange } from '../../lib/native';
@@ -107,6 +107,14 @@ type RuleReport = {
 
 function ruleReportSettled(report: RuleReport) {
   return report.outcome === 'done' && report.rows.every((row) => row.status === 'written' || row.status === 'unchanged');
+}
+
+/** A path that may wrap after each separator instead of in the middle of a directory name. */
+function breakablePath(path: string) {
+  const parts = path.split(/([\\/])/);
+  const segments: string[] = [];
+  for (let index = 0; index < parts.length; index += 2) segments.push(parts[index] + (parts[index + 1] ?? ''));
+  return segments.filter(Boolean).map((segment, index, all) => <Fragment key={index}>{segment}{index < all.length - 1 && <wbr />}</Fragment>);
 }
 
 /** Locate request emitted by the command palette; consumed once per token. */
@@ -793,6 +801,10 @@ export function LibraryPage({ managedTools = [], remoteTargetId = 'local', activ
     const unconfirmed = report.readback === 'failed' && !bindingsKnown;
     const rowsSettled = ruleReportSettled(report);
     const settled = rowsSettled && !unconfirmed && !report.note;
+    // Every target reported success and only the follow-up placement read failed: nothing went wrong yet,
+    // the result is just unconfirmed, so it reads as a neutral pending state rather than a warning.
+    const pending = !settled && rowsSettled && unconfirmed && !report.note;
+    const tone = settled ? undefined : pending ? 'pending' : 'warning';
     const retryable = report.note ? report.note === 'checkFailed' : !rowsSettled;
     const parts = (['written', 'unchanged', 'failed', 'conflict'] as const).filter((status) => count(status) > 0)
       .map((status) => t(`library.page.ruleTargetCount.${status}`, { count: count(status) }));
@@ -804,8 +816,8 @@ export function LibraryPage({ managedTools = [], remoteTargetId = 'local', activ
     if (report.outcome === 'done' && !rowsSettled) notes.push(t('library.page.ruleTargetsPartial'));
     if (unconfirmed) notes.push(t(rowsSettled ? 'library.page.bindingsAfterWrite' : 'library.page.ruleTargetsPending'));
     const toolName = (toolId: string) => scopedTools.find((tool) => tool.id === toolId)?.name ?? toolId;
-    return <section className={styles.result} data-tone={settled ? undefined : 'warning'} role="status" aria-label={t('library.page.ruleResultAria')} data-rule-result>
-      <div className={styles.resultHead}><Icon name={settled ? 'check' : 'alert'} size={16} /><span>{t('library.page.ruleBodySaved')}{report.rows.length ? ` ${t('library.page.ruleTargetsSummary', { total: report.rows.length, parts: parts.join(t('library.page.ruleTargetJoin')) })}` : ''}</span>
+    return <section className={styles.result} data-tone={tone} role="status" aria-label={t('library.page.ruleResultAria')} data-rule-result>
+      <div className={styles.resultHead}><Icon name={settled ? 'check' : pending ? 'clock' : 'alert'} size={16} />{pending && <span className={styles.pendingBadge} data-rule-pending>{t('library.page.rulePendingBadge')}</span>}<span>{t('library.page.ruleBodySaved')}{report.rows.length ? ` ${t('library.page.ruleTargetsSummary', { total: report.rows.length, parts: parts.join(t('library.page.ruleTargetJoin')) })}` : ''}</span>
         {retryable && <Button size="sm" icon={<Icon name="refresh" size={14} />} disabled={busy || dirty} title={dirty ? t('library.page.ruleRetryDirty') : undefined} onClick={() => void retryRuleTargets()}>{t('library.page.ruleRetry')}</Button>}
       </div>
       {notes.map((note) => <p className={styles.resultText} key={note}>{note}</p>)}
@@ -813,7 +825,7 @@ export function LibraryPage({ managedTools = [], remoteTargetId = 'local', activ
         <Icon name={row.status === 'written' || row.status === 'unchanged' ? 'check' : 'alert'} size={14} />
         <strong title={toolName(row.toolId)}>{toolName(row.toolId)}</strong>
         <span className={styles.resultState}>{t(`library.page.ruleTargetState.${row.status}`)}</span>
-        {row.path && <small className={styles.resultPath}>{displayPath(row.path)}</small>}
+        {row.path && <small className={styles.resultPath} title={displayPath(row.path)}>{breakablePath(displayPath(row.path))}</small>}
         {(row.status === 'failed' || row.status === 'conflict') && row.detail && <small className={styles.resultDetail}>{row.detail}</small>}
       </li>)}</ul>}
     </section>;
@@ -927,9 +939,9 @@ export function LibraryPage({ managedTools = [], remoteTargetId = 'local', activ
         {dialogError && <div className={styles.error} role="alert">{dialogError}</div>}
         {dialogNotice && <div className={styles.notice} role="status">{dialogNotice}</div>}
         {draft.kind === 'rule' && ruleResult()}
-        <section className={styles.fields}>
+        <section className={`${styles.fields} ${styles.editorFields}`}>
           <h3 className={styles.groupTitle}>{t('library.page.editorDetails')}</h3>
-          <label>{t('library.page.title')}<input disabled={busy} autoFocus={!draft.id} value={draft.title} onChange={(event) => setDraft({ ...draft, title: event.target.value })} placeholder={t('library.page.titlePlaceholder')} /></label>
+          <label className={styles.titleField}>{t('library.page.title')}<input disabled={busy} autoFocus={!draft.id} value={draft.title} onChange={(event) => setDraft({ ...draft, title: event.target.value })} placeholder={t('library.page.titlePlaceholder')} /></label>
           <label>{t('library.page.project')}<FilterSelect disabled={busy} label={t('library.page.project')} value={draft.projectId ?? ''} options={[{ value: '', label: t('tools.apply.global') }, ...projects.map((project) => ({ value: project.id, label: project.name, detail: project.path ? shortPath(project.path) : undefined, note: project.available ? undefined : t('library.page.staleDir') }))]} searchLabel={t('home.launcher.searchLabel')} onChange={(value) => setDraft({ ...draft, projectId: value || null })} /></label>
           <div className={styles.tags}>{t('library.page.tags')}
             <div className={styles.tagList} data-field-frame="">
