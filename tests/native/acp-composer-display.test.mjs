@@ -40,7 +40,11 @@ import {
   inlineSettingBudget,
   nextRateFits,
   partitionAcpSettings,
+  compactSettingsSummary,
+  mentionHeadKey,
+  mentionLabelMono,
 } from '../../src/features/sessions/acp/composerModel.ts';
+import { translationResources } from '../../src/i18n/catalog.ts';
 
 const report = [
   'status: complete',
@@ -393,4 +397,37 @@ test('R6 / ADR-10: unsaved oversized draft attachment flag remaps on restore and
   } finally {
     delete globalThis.window;
   }
+});
+
+test('D4: the @ menu heading follows the selected category and only machine text is monospace', () => {
+  assert.equal(mentionHeadKey('all', true), 'sessions.acpMentionHeadAll');
+  assert.equal(mentionHeadKey('all', false), 'sessions.acpMentionHeadContext');
+  assert.equal(mentionHeadKey('files', true), 'sessions.acpMentionHeadFiles');
+  assert.equal(mentionHeadKey('git', true), 'sessions.acpMentionHeadGit');
+  assert.equal(mentionHeadKey('terminal', false), 'sessions.acpMentionHeadTerminal');
+  assert.equal(mentionHeadKey('prompts', false), 'sessions.acpMentionHeadPrompts');
+  const heads = new Set(['all', 'files', 'git', 'terminal', 'prompts'].map((category) => mentionHeadKey(category, true)));
+  assert.equal(heads.size, 5, 'each category names itself');
+  const zh = translationResources.zh.translation.sessions;
+  for (const key of heads) assert.ok(zh[key.replace('sessions.', '')], `${key} 有中文文案`);
+
+  assert.equal(mentionLabelMono({ kind: 'file', path: 'src/a.ts' }), true);
+  assert.equal(mentionLabelMono({ kind: 'directory', path: 'src' }), true);
+  assert.equal(mentionLabelMono({ kind: 'terminal', path: 'terminal:t1' }), true);
+  assert.equal(mentionLabelMono({ kind: 'git_diff', path: 'src/a.ts', sourceId: 'src/a.ts' }), true);
+  assert.equal(mentionLabelMono({ kind: 'git_diff', path: 'git:summary', sourceId: 'worktree:summary' }), false);
+  assert.equal(mentionLabelMono({ kind: 'prompt', path: 'prompt:p1', sourceId: 'p1' }), false);
+});
+
+test('D10: a folded settings trigger keeps the thought level marked so it reads with its sparkle', () => {
+  const value = (setting) => setting.value;
+  const thoughtOnly = compactSettingsSummary([makeSetting('thought', 'thought_level')], value);
+  assert.deepEqual(thoughtOnly.parts.map((part) => [part.key, part.thought]), [['thought', true]]);
+  assert.equal(thoughtOnly.thoughtLead, true);
+
+  const modeFirst = compactSettingsSummary([makeSetting('mode', 'mode'), makeSetting('thought', 'thought_level'), makeSetting('model', 'model')], value);
+  assert.deepEqual(modeFirst.parts.map((part) => [part.key, part.thought]), [['mode', false], ['thought', true]]);
+  assert.equal(modeFirst.thoughtLead, false);
+
+  assert.deepEqual(compactSettingsSummary([], value), { parts: [], thoughtLead: false });
 });

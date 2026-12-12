@@ -7,7 +7,7 @@ import { highlightRuns } from '../../../components/CommandPalette';
 import { Icon } from '../../../components/Icon';
 import { nativeAvailable } from '../../../lib/native';
 import { modLabel } from '../../../lib/shortcut';
-import type { AcpAttachment, AcpFileList, AcpImageFile, AcpSessionSnapshot, AcpWorktreeChanges, AcpWorktreeFileDiff } from '../../../types/acp';
+import type { AcpAttachment, AcpFileList, AcpImageFile, AcpPromptSuggestion, AcpSessionSnapshot, AcpWorktreeChanges, AcpWorktreeFileDiff } from '../../../types/acp';
 import type { PromptContext, PromptSummary } from '../../../types/prompts';
 import type { BusinessWorkspace } from '../../../types/workspaces';
 import { PromptPicker, type PromptPickerHandle } from '../PromptPicker';
@@ -17,6 +17,8 @@ import { AcpImagePreview } from './AcpImagePreview';
 // case-insensitive file system from resolving one for the other.
 import { AcpQueue, useAcpQueueSending } from './AcpQueue.tsx';
 import { AcpSettings } from './AcpSettings';
+import { AcpSuggestions } from './AcpSuggestions';
+import { suggestionKeyAction, suggestionsKey, visibleSuggestions } from './suggestionsModel';
 import { bindAcpImages, expectAcpImages, userMessageIds } from './acpImageCache';
 import {
   ACP_DRAFT_ATTACHMENTS_MOVED_EVENT,
@@ -43,7 +45,7 @@ function changeAcpQueue(sessionId: string, op: AcpQueueOp): Promise<AcpQueueChan
 import {
   ACP_IMAGE_BYTES, ACP_IMAGE_LIMIT, ACP_IMAGE_TYPES, attachmentPayload, availableMentionCategories, baseName, buildMultiCategoryMentions, composePromptWithContexts, composerAttachmentsFromDraft, composerPlaceholder, draftAttachmentsOf, draftReferences, expandTextBlock, expandTextBlocks, filesUnavailableKey, foldsPastedText,
   formatGitDiffContextContent, formatTerminalContextContent, submittedImageText, imageAttachmentLabel, imageDataUrl, imageReferenceTag, insertImageReference, insertMention, insertTextBlock, isImagePath, matchCommands,
-  mentionQuery, nextImageIndex, pastedFirstLine, promptHistory, readBase64, removeImageReference, removeMentionToken, removeReference, removeTextBlock, slashQuery, stripImageReferences, withImageDataUrl,
+  mentionHeadKey, mentionLabelMono, mentionQuery, nextImageIndex, pastedFirstLine, promptHistory, readBase64, removeImageReference, removeMentionToken, removeReference, removeTextBlock, slashQuery, stripImageReferences, withImageDataUrl,
   type ComposerAttachment, type MentionCategory, type MentionOption, type PastedTextBlock, type TextBlockLabels,
 } from './composerModel';
 import { acpRunPhase } from './acpView';
@@ -96,6 +98,12 @@ export type AcpComposerHandle = {
 
 function errorText(value: unknown): string {
   return String((value as { message?: string })?.message ?? value);
+}
+
+/** The first line of a suggested prompt, short enough to stand in as the placeholder. */
+function suggestionPreview(prompt: string): string {
+  const line = prompt.trim().split(/\r?\n/, 1)[0] ?? '';
+  return line.length > 96 ? `${line.slice(0, 95)}…` : line;
 }
 
 /** Concise human-readable byte size for image attachment hover details. */
@@ -586,6 +594,34 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
       return current;
     });
   }, [starting, live, imagesBusy]);
+
+  // Follow-up suggestions (G4): a list the person dismissed stays hidden, and the list
+  // that was showing when a turn started is retired until the agent publishes another.
+  const currentSuggestionsKey = suggestionsKey(snapshot.suggestions);
+  const suggestionsKeyRef = useRef(currentSuggestionsKey);
+  suggestionsKeyRef.current = currentSuggestionsKey;
+  const [suggestionsDismissed, setSuggestionsDismissed] = useState<string | null>(null);
+  const [suggestionsConsumed, setSuggestionsConsumed] = useState<string | null>(null);
+  useEffect(() => {
+    if (turnBusy) setSuggestionsConsumed(suggestionsKeyRef.current || null);
+  }, [turnBusy]);
+  useEffect(() => {
+    setSuggestionsDismissed(null);
+    setSuggestionsConsumed(null);
+  }, [sessionId]);
+  const shownSuggestions = visibleSuggestions({
+    suggestions: snapshot.suggestions,
+    idle: live && !hidden && !turnBusy && snapshot.state === 'ready',
+    draft,
+    hasAttachments: attachments.length > 0 || textBlocks.length > 0 || reading.length > 0 || pendingImages.length > 0,
+    dismissedKey: suggestionsDismissed,
+    consumedKey: suggestionsConsumed,
+  });
+  /** A suggestion only becomes the draft: the person still decides to send it. */
+  function acceptSuggestion(suggestion: AcpPromptSuggestion) {
+    setSuggestionsDismissed(currentSuggestionsKey);
+    setText(suggestion.prompt);
+  }
 
   const slash = commands.length ? slashQuery(draft, caret) : null;
   const slashMatches = useMemo(() => (slash == null ? [] : matchCommands(commands, slash)), [commands, slash]);
@@ -1957,6 +1993,28 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
         return;
       }
     }
+    // Tab takes the first suggestion into the draft (never sends); Esc puts them away.
+    // Neither applies while the `/` or `@` menu owns the keys or an IME composes.
+    const suggestionAction = suggestionKeyAction({
+      key: event.key,
+      shiftKey: event.shiftKey,
+      ctrlKey: event.ctrlKey,
+      altKey: event.altKey,
+      metaKey: event.metaKey,
+      composing: composing(event),
+      menuOpen,
+    }, shownSuggestions.length);
+    if (suggestionAction === 'accept') {
+      event.preventDefault();
+      acceptSuggestion(shownSuggestions[0]);
+      return;
+    }
+    if (suggestionAction === 'dismiss') {
+      event.preventDefault();
+      event.stopPropagation();
+      setSuggestionsDismissed(currentSuggestionsKey);
+      return;
+    }
     if (event.key === 'Escape' && notices.length) {
       event.preventDefault();
       setNotices([]);
@@ -2087,7 +2145,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     {menuOpen && <div className={`${styles.menu}${slashOpen ? '' : ` ${styles.menuMention}`}`} data-acp-menu={slashOpen ? 'commands' : canListFiles ? 'files' : 'context'}>
       <p className={styles.menuHead}>
         <Icon name={slashOpen ? 'command' : 'file'} size={12} />
-        <span>{slashOpen ? t('sessions.acpCommandsLabel') : canListFiles ? t('sessions.acpFilesLabel') : (isZh ? '引用上下文' : 'Reference context')}</span>
+        <span data-acp-menu-head={slashOpen ? 'commands' : mentionCategory}>{slashOpen ? t('sessions.acpCommandsLabel') : t(mentionHeadKey(mentionCategory, canListFiles))}</span>
         {!slashOpen && canListFiles && fileState.truncated && <span className={styles.menuNote}>{t('sessions.acpFilesTruncated')}</span>}
       </p>
       {!slashOpen && <div className={styles.menuTabsBar}><div className={styles.menuTabs} role="tablist" aria-label={isZh ? '引用类别' : 'Mention categories'} data-acp-mention-categories="">
@@ -2107,19 +2165,20 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
       </div></div>}
       {slashOpen ? <div ref={menuListRef} id={listId} role="listbox" aria-label={t('sessions.acpCommandsLabel')} className={styles.menuList}>
         {slashMatches.map((command, index) => <div key={`${command.name}:${index}`} id={`${listId}-option-${index}`} role="option" aria-selected={index === activeIndex} className={styles.menuOption}
+          data-acp-command={command.name}
           onMouseDown={(event) => event.preventDefault()} onMouseMove={(event) => hoverSelect(index, event)} onClick={() => choose(index)}>
-          <span className={styles.menuLabel}>/{highlightRuns(command.name, slash ?? '').map((run, key) => run.hit ? <mark key={key}>{run.text}</mark> : run.text)}</span>
+          <span className={styles.menuLabel} data-mono="">/{highlightRuns(command.name, slash ?? '').map((run, key) => run.hit ? <mark key={key}>{run.text}</mark> : run.text)}</span>
           {command.description && <span className={styles.menuDetail} title={command.description}>{command.description}</span>}
           {command.hint && <span className={styles.menuHint}>{command.hint}</span>}
         </div>)}
         {!slashMatches.length && <p className={styles.menuEmpty} role="status" data-acp-commands-empty="">{t('sessions.acpCommandsEmpty')}</p>}
-      </div> : <div ref={menuListRef} id={listId} role="listbox" aria-label={canListFiles ? t('sessions.acpFilesLabel') : (isZh ? '引用上下文' : 'Reference context')} aria-busy={(filesExpected && fileState.loading) || undefined} className={styles.menuList}>
+      </div> : <div ref={menuListRef} id={listId} role="listbox" aria-label={t(mentionHeadKey(mentionCategory, canListFiles))} aria-busy={(filesExpected && fileState.loading) || undefined} className={styles.menuList}>
         {mentionReady && mentionRows.map((option, index) => <div key={`${option.kind}:${option.sourceId ?? option.path}`} id={`${listId}-option-${index}`} role="option"
           aria-selected={index === activeIndex}
           className={styles.menuOption} data-mention-kind={option.kind} data-mention-path={option.path}
           onMouseDown={(event) => event.preventDefault()} onMouseMove={(event) => hoverSelect(index, event)} onClick={() => choose(index)}>
           <Icon name={mentionOptionIcon(option.kind)} size={12} className={styles.menuGlyph} />
-          <span className={`${styles.menuLabel} ${styles.menuPath}`} title={option.path}>{option.runs.map((run, key) => run.hit ? <mark key={key}>{run.text}</mark> : run.text)}</span>
+          <span className={`${styles.menuLabel} ${styles.menuPath}`} data-mono={mentionLabelMono(option) || undefined} title={option.label ?? option.path}>{option.runs.map((run, key) => run.hit ? <mark key={key}>{run.text}</mark> : run.text)}</span>
           {option.detail && <span className={styles.menuDetail} title={option.detail}>{option.detail}</span>}
           {option.recent && option.kind !== 'prompt' && <span className={styles.menuHint}>{t('sessions.acpFilesRecent')}</span>}
         </div>)}
@@ -2223,6 +2282,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
         <span className={styles.queuePendingBar} aria-hidden="true" />
       </div>;
     })()}
+    <AcpSuggestions suggestions={shownSuggestions} onAccept={acceptSuggestion} />
     <div className={styles.composerCard} data-acp-composer-card="">
       {hasContextChips && <ul
         className={styles.tray}
@@ -2370,7 +2430,8 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
         aria-expanded={commands.length || live ? menuOpen : undefined}
         aria-controls={menuOpen ? listId : undefined}
         aria-activedescendant={activeId}
-        placeholder={!live ? t('sessions.acpEndedPlaceholder') : starting ? t('sessions.acpStartingComposerHint') : placeholder}
+        placeholder={!live ? t('sessions.acpEndedPlaceholder') : starting ? t('sessions.acpStartingComposerHint')
+          : shownSuggestions.length ? t('sessions.acpSuggestionPlaceholder', { prompt: suggestionPreview(shownSuggestions[0].prompt) }) : placeholder}
         value={draft}
         rows={1}
         disabled={!live}
@@ -2396,6 +2457,8 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
           }
           setDismissed(null);
           setError('');
+          // Typing puts the suggestions away for good; they stand in only for an empty input.
+          if (nextValue && shownSuggestions.length) setSuggestionsDismissed(currentSuggestionsKey);
           // The next keystroke ends what the last submit said.
           setAnnouncement('');
           if (blocked) setBlocked(null);

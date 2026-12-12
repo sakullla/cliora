@@ -599,6 +599,21 @@ const GENERIC_ACTIVE_VALUES: ReadonlySet<string> = new Set([
   '开启', '开', '是', '启用',
 ]);
 
+/** The folded settings trigger's summary on a narrow composer (D10): the first two
+ *  selectors' values, each marked when it is the thought level, so the thought level
+ *  keeps the sparkle it reads with inline instead of turning into a generic sliders icon. */
+export function compactSettingsSummary(
+  settings: readonly AcpSetting[],
+  valueOf: (setting: AcpSetting) => string | boolean,
+): { parts: Array<{ key: string; text: string; thought: boolean }>; thoughtLead: boolean } {
+  const parts = settings
+    .filter((setting) => setting.type === 'select')
+    .slice(0, 2)
+    .map((setting) => ({ key: setting.key, text: settingTriggerLabel(setting, valueOf(setting)), thought: setting.category === 'thought_level' }))
+    .filter((part) => !!part.text);
+  return { parts, thoughtLead: parts.length > 0 && parts[0].thought };
+}
+
 /** Whether a config option belongs to a protocol primary category (`mode`, `model`, `thought_level`). */
 export function isPrimarySettingCategory(category: string | null): boolean {
   return !!category && PRIMARY_SETTING_CATEGORIES.has(category);
@@ -921,6 +936,27 @@ export type MentionPromptSource = {
 };
 
 /** Returns which `@` mention categories are enabled for the current session target. */
+/** The `@` menu's heading names what the selected category lists (D4). */
+export function mentionHeadKey(category: MentionCategory, canListFiles: boolean): string {
+  switch (category) {
+    case 'files': return 'sessions.acpMentionHeadFiles';
+    case 'git': return 'sessions.acpMentionHeadGit';
+    case 'terminal': return 'sessions.acpMentionHeadTerminal';
+    case 'prompts': return 'sessions.acpMentionHeadPrompts';
+    default: return canListFiles ? 'sessions.acpMentionHeadAll' : 'sessions.acpMentionHeadContext';
+  }
+}
+
+/** Only machine text reads in the monospace face: a path, a command line. A prompt
+ *  template's title or the Git summary row is prose and keeps the interface font (D4). */
+export function mentionLabelMono(option: Pick<MentionOption, 'kind' | 'path' | 'sourceId'>): boolean {
+  switch (option.kind) {
+    case 'prompt': return false;
+    case 'git_diff': return option.sourceId !== 'worktree:summary';
+    default: return true;
+  }
+}
+
 export function availableMentionCategories(input: {
   canListFiles: boolean;
   hasGit: boolean;

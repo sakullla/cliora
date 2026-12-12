@@ -116,8 +116,8 @@ test('conversation-first reading column renders Markdown, code copy, tables, ima
   await body.locator('pre').locator('..').getByRole('button', { name: /复制/ }).first().click();
   await expect.poll(() => page.evaluate(() => (window as any).__copiedText)).toEqual(['export const TTL_MS = 60_000;']);
 
-  // Layer-2 calm status strip surfaces changed files pill linking to diff drawer.
-  await expect(page.locator('[data-acp-session-files]')).toBeVisible();
+  // Changed files are said once, inline in the turn's process row: no floating total above the input (D13).
+  await expect(page.locator('[data-acp-session-files]')).toHaveCount(0);
 });
 
 test('auto-follow scroll stays pinned while streaming, yields when scrolled up, and jumps back to latest', async ({ page }) => {

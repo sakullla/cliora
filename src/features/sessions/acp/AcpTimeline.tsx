@@ -14,6 +14,7 @@ import { AcpAutoApproval } from './AcpAutoApproval';
 import { AcpCopyButton } from './AcpCopyButton';
 import { AcpDiffDrawer } from './AcpDiffDrawer';
 import { AcpElicitationForm, type ElicitationAction } from './AcpElicitationForm';
+import { unfinishedTurnEnd } from './AcpEndedBar';
 import { AcpAgentMark, AcpMessage } from './AcpMessage';
 import { AcpPlan } from './AcpPlan';
 import { AcpProcess } from './AcpProcess';
@@ -370,6 +371,9 @@ type SegmentRowProps = {
   editing?: AcpMessageEdit | null;
   /** Companion `prompt_failed` notice merged into a failed turn card, when present. */
   pairedNotice?: AcpNoticeItem;
+  /** This is the unfinished last turn of a conversation that has ended: the ended bar
+   *  says why (D14), so the row is only a quiet mark. */
+  endedTurn?: boolean;
   /** The agent's name opens the round here. */
   head: boolean;
   toolName: string;
@@ -430,6 +434,7 @@ const SegmentRow = memo(function SegmentRow({
   regenerate = null,
   editing = null,
   pairedNotice,
+  endedTurn = false,
   head,
   toolName,
   snapshot,
@@ -622,6 +627,13 @@ const SegmentRow = memo(function SegmentRow({
           return <p className={styles.turnStopped} data-item-id={item.id} data-reason={item.reason}>
             <Icon name="square" size={10} />
             <span>{t('sessions.acpTurnStopped')}</span>
+          </p>;
+        }
+        if ((item.reason === 'failed' || item.reason === 'disconnected') && endedTurn) {
+          return <p className={styles.turnStopped} data-item-id={item.id} data-reason={item.reason} data-acp-ended-turn=""
+            data-find-hit={isFindActive ? 'active' : undefined} data-located={isLocated || undefined}>
+            <Icon name="alert" size={10} />
+            <span>{t('sessions.acpTurnEndedMark')}</span>
           </p>;
         }
         if ((item.reason === 'failed' || item.reason === 'disconnected') && pairedNotice) {
@@ -1114,6 +1126,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
   const last = timeline[timeline.length - 1];
   const running = snapshot.state === 'running';
   const live = acpIsLive(snapshot);
+  const endedTurnId = useMemo(() => (live ? null : unfinishedTurnEnd(snapshot.timeline)?.turnItemId ?? null), [live, snapshot.timeline]);
   const login = acpNeedsLogin(snapshot);
   const canReuse = live && !login && snapshot.state !== 'starting' && !!onReuseMessage;
   const canBranch = !!onBranchMessage;
@@ -2536,6 +2549,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
               regenerate={canRegenerate && regenerateTarget && segment.kind === 'item' && segment.item.id === regenerateTarget.turnItemId ? regenerateTarget : null}
               editing={editingMessage && segment.kind === 'item' && segment.item.id === editingMessage.messageId ? editingMessage : null}
               pairedNotice={segment.kind === 'item' && segment.item.kind === 'turn' ? noticeByTurnItemId.get(segment.item.id) : undefined}
+              endedTurn={!!endedTurnId && segment.kind === 'item' && segment.item.id === endedTurnId}
               head={heads.has(key)}
               toolName={toolName}
               snapshot={rowSnapshot}

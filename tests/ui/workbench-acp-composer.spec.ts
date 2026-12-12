@@ -289,3 +289,181 @@ test('running turn supports queueing follow-ups, Stop, and 6-second Force-Stop e
   await forceBtn.click();
   await expect.poll(() => page.evaluate(() => (window as any).__acpTest.forceStops)).toEqual(['a1']);
 });
+
+test('suggested follow-ups fill the draft with Tab or a click, never send, hide on Esc or typing, and render nothing when absent', async ({ page }) => {
+  const suggestions = [
+    { label: '运行测试', prompt: '运行 npm test 并汇总失败用例' },
+    { label: '写提交说明', prompt: '为本轮改动写一段提交说明' },
+    { label: '解释改动', prompt: '逐个文件解释这次改了什么' },
+    { label: '第四条', prompt: '不会出现的第四条' },
+  ];
+  await installAcpMock(page, {
+    conversations: [
+      snapshot({ id: 'a1', suggestions, commands: [{ name: 'review', description: '审查当前改动', inputHint: null }], timeline: [agentMessage('m1', '已完成。')] }),
+      snapshot({ id: 'a2', timeline: [agentMessage('m2', '没有建议的 agent。')] }),
+    ],
+  });
+  await openWorkbench(page);
+  const body = page.locator('[data-acp-body="a1"]');
+  const input = body.locator('[data-acp-input-wrap] textarea');
+  const chips = body.locator('[data-acp-suggestions] [data-acp-suggestion]');
+  await expect(chips).toHaveCount(3);
+  await expect(chips.first()).toHaveAttribute('title', '运行 npm test 并汇总失败用例');
+  await expect(input).toHaveAttribute('placeholder', /运行 npm test 并汇总失败用例/);
+
+  // Tab takes the first suggestion into the draft; nothing is sent.
+  await input.focus();
+  await page.keyboard.press('Tab');
+  await expect(input).toHaveValue('运行 npm test 并汇总失败用例');
+  await expect(input).toBeFocused();
+  await expect(body.locator('[data-acp-suggestions]')).toHaveCount(0);
+  expect(await page.evaluate(() => (window as any).__acpTest.prompts)).toEqual([]);
+
+  // Clearing the draft does not bring the accepted list back.
+  await input.fill('');
+  await expect(body.locator('[data-acp-suggestions]')).toHaveCount(0);
+
+  // A new list shows again; a click fills the draft and does not send either.
+  await page.evaluate((list) => (window as any).__acpSessionState('a1', { suggestions: list, seq: 2 }), suggestions.slice(1));
+  await expect(chips).toHaveCount(3);
+  await chips.nth(1).click();
+  await expect(input).toHaveValue('逐个文件解释这次改了什么');
+  expect(await page.evaluate(() => (window as any).__acpTest.prompts)).toEqual([]);
+
+  // Esc puts a fresh list away; typing a character does too.
+  await input.fill('');
+  await page.evaluate(() => (window as any).__acpSessionState('a1', { suggestions: [{ label: '继续', prompt: '继续下一步' }], seq: 3 }));
+  await expect(chips).toHaveCount(1);
+  await input.focus();
+  await page.keyboard.press('Escape');
+  await expect(body.locator('[data-acp-suggestions]')).toHaveCount(0);
+  await page.evaluate(() => (window as any).__acpSessionState('a1', { suggestions: [{ label: '再来', prompt: '再来一次' }], seq: 4 }));
+  await expect(chips).toHaveCount(1);
+  await input.type('x');
+  await expect(body.locator('[data-acp-suggestions]')).toHaveCount(0);
+  await input.fill('');
+  await expect(body.locator('[data-acp-suggestions]')).toHaveCount(0);
+
+  // The `/` menu keeps its own Tab, and an IME composition keeps Tab as well.
+  await page.evaluate(() => (window as any).__acpSessionState('a1', { suggestions: [{ label: '审查', prompt: '请审查改动' }], seq: 5 }));
+  await expect(chips).toHaveCount(1);
+  await input.focus();
+  await input.dispatchEvent('compositionstart', { data: '' });
+  await input.evaluate((el) => el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true, isComposing: true })));
+  await input.dispatchEvent('compositionend', { data: '' });
+  await expect(input).toHaveValue('');
+  await input.type('/rev');
+  await expect(body.locator('[data-acp-menu="commands"]')).toBeVisible();
+  await page.keyboard.press('Tab');
+  await expect(input).toHaveValue('/review ');
+  expect(await page.evaluate(() => (window as any).__acpTest.prompts)).toEqual([]);
+
+  // An agent that publishes no suggestions shows no trace of them.
+  await page.locator('[role="tab"][data-session-id="a2"]').click();
+  const other = page.locator('[data-acp-body="a2"]');
+  await expect(other.locator('[data-acp-input-wrap] textarea')).toBeVisible();
+  await expect(other.locator('[data-acp-suggestions]')).toHaveCount(0);
+});
+
+test('suggestions retire while a turn runs and stay away for the list that turn answered', async ({ page }) => {
+  const list = [{ label: '运行测试', prompt: '运行 npm test' }];
+  await installAcpMock(page, { conversations: [snapshot({ id: 'a1', suggestions: list, timeline: [agentMessage('m1', '完成')] })] });
+  await openWorkbench(page);
+  const body = page.locator('[data-acp-body="a1"]');
+  await expect(body.locator('[data-acp-suggestion]')).toHaveCount(1);
+  await page.evaluate(() => (window as any).__acpSessionState('a1', { state: 'running', seq: 2 }));
+  await expect(body.locator('[data-acp-suggestions]')).toHaveCount(0);
+  await page.evaluate(() => (window as any).__acpSessionState('a1', { state: 'ready', seq: 3 }));
+  await expect(body.locator('[data-acp-input-wrap] textarea')).toBeEnabled();
+  await expect(body.locator('[data-acp-suggestions]')).toHaveCount(0);
+});
+
+test('the / and @ menus share one width with one-line rows; @ names its category and keeps prose out of monospace', async ({ page }) => {
+  await installAcpMock(page, {
+    conversations: [snapshot({
+      id: 'a1',
+      commands: [
+        { name: 'review', description: '审查当前工作区的所有改动，并按严重程度列出问题、建议与需要补充的测试，这是一段很长的说明', inputHint: null },
+        { name: 'compact', description: '压缩上下文', inputHint: null },
+      ],
+    })],
+    files: ['src/app.tsx', 'src/cache.ts'],
+    promptFixtures: [{ id: 'pr-1', title: '发布检查清单', body: '请按发布清单检查', tags: [] }],
+  });
+  await openWorkbench(page);
+  const input = page.locator('[data-acp-input-wrap] textarea');
+  await input.fill('/');
+  const slash = page.locator('[data-acp-menu="commands"]');
+  await expect(slash).toBeVisible();
+  const slashBox = (await slash.boundingBox())!;
+  expect(slashBox.width).toBeGreaterThanOrEqual(320);
+  const row = slash.locator('[data-acp-command="review"]');
+  const detail = row.locator('[title]').first();
+  // The description stays on one line beside the name and ellipsizes.
+  const metrics = await detail.evaluate((el) => ({ lines: Math.round(el.getBoundingClientRect().height / parseFloat(getComputedStyle(el).lineHeight || '16')), white: getComputedStyle(el).whiteSpace, overflow: getComputedStyle(el).textOverflow }));
+  expect(metrics.white).toBe('nowrap');
+  expect(metrics.overflow).toBe('ellipsis');
+  const nameBox = (await row.locator('[data-mono]').boundingBox())!;
+  const detailBox = (await detail.boundingBox())!;
+  expect(Math.abs((nameBox.y + nameBox.height / 2) - (detailBox.y + detailBox.height / 2))).toBeLessThanOrEqual(3);
+
+  await input.fill('@');
+  const mention = page.locator('[data-acp-menu="files"]');
+  await expect(mention).toBeVisible();
+  const mentionBox = (await mention.boundingBox())!;
+  expect(Math.abs(mentionBox.width - slashBox.width)).toBeLessThanOrEqual(1);
+  const head = mention.locator('[data-acp-menu-head]');
+  await expect(head).toHaveText('文件与上下文');
+  await mention.locator('[data-mention-category="files"]').click();
+  await expect(head).toHaveText('会话目录内的文件');
+  await expect(mention.locator('[data-mention-kind="directory"] [data-mono], [data-mention-kind="file"] [data-mono]').first()).toBeVisible();
+  await mention.locator('[data-mention-category="prompts"]').click();
+  await expect(head).toHaveText('Prompt 模板');
+  const promptLabel = mention.locator('[data-mention-kind="prompt"] span[title]').first();
+  await expect(promptLabel).toContainText('发布检查清单');
+  await expect(promptLabel).not.toHaveAttribute('data-mono', /.*/);
+  const family = await promptLabel.evaluate((el) => getComputedStyle(el).fontFamily);
+  const monoFamily = await mention.evaluate(() => getComputedStyle(document.documentElement).getPropertyValue('--font-mono'));
+  expect(family).not.toBe(monoFamily.trim());
+});
+
+test('at 720px the input, dock and timeline share edges, the thought level keeps its sparkle and auto-approve stays in sight while on', async ({ page }) => {
+  await page.setViewportSize({ width: 720, height: 860 });
+  await installAcpMock(page, {
+    conversations: [snapshot({
+      id: 'a1',
+      autoApprove: true,
+      autoApproveToggle: true,
+      config: {
+        modes: null,
+        models: null,
+        options: [{ id: 'effort', name: '思考强度', description: null, category: 'thought_level', type: 'select', currentValue: 'medium', options: [{ value: 'low', name: '低', description: null }, { value: 'medium', name: '中', description: null }] }],
+      },
+      timeline: [agentMessage('m1', '窄屏下的回复正文。')],
+    })],
+  });
+  await openWorkbench(page);
+  const body = page.locator('[data-acp-body="a1"]');
+  const card = body.locator('[data-acp-composer-card]');
+  await expect(card).toBeVisible();
+  const column = (await body.locator('[data-acp-rows]').boundingBox())!;
+  const input = (await card.boundingBox())!;
+  expect(Math.abs(input.x - column.x)).toBeLessThanOrEqual(1);
+  expect(Math.abs((input.x + input.width) - (column.x + column.width))).toBeLessThanOrEqual(1);
+
+  // Folded settings: the thought level reads with its sparkle; the switch that is on stays out of the menu.
+  const trigger = body.locator('[data-acp-settings="menu"] button[aria-haspopup="true"]');
+  await expect(trigger).toHaveAttribute('data-thought-lead', 'true');
+  const pill = body.locator('[data-acp-auto-approve-pill]');
+  await expect(pill).toBeVisible();
+  await expect(pill).toHaveAttribute('aria-pressed', 'true');
+  await trigger.click();
+  await expect(page.locator('[data-acp-auto-approve-switch]')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+
+  // Turning it off folds it into the menu.
+  await page.evaluate(() => (window as any).__acpSessionState('a1', { autoApprove: false, seq: 2 }));
+  await expect(pill).toHaveCount(0);
+  await trigger.click();
+  await expect(page.locator('[data-acp-auto-approve-switch]')).toBeVisible();
+});

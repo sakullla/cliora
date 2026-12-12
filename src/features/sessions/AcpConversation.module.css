@@ -56,7 +56,14 @@
 .bottomDock {
   position: relative; z-index: 4;
   display: flex; flex: none; flex-direction: column; gap: var(--space-2);
-  width: 100%; max-width: var(--acp-column, 820px); margin-inline: auto; min-width: 0;
+  /* The dock insets exactly as the timeline does (its side padding plus the scrollbar
+     gutter the conversation measures into --acp-scroll-gutter), so the input, the action
+     dock and the ended bar share the reading column's edges at every width (D9). Keep
+     --acp-dock-inset in step with .timeline's padding in acp.module.css. */
+  --acp-dock-inset: calc(var(--space-3) + var(--acp-scroll-gutter, 0px));
+  box-sizing: border-box;
+  width: 100%; max-width: calc(var(--acp-column, 820px) + 2 * var(--acp-dock-inset)); margin-inline: auto; min-width: 0;
+  padding-inline: var(--acp-dock-inset);
   --fs-body: var(--acp-fs-base, 14px);
   --fs-control: var(--acp-fs-base, 14px);
   --fs-caption: var(--acp-fs-code, 13px);
@@ -97,34 +104,6 @@
 @media (prefers-reduced-motion: reduce) {
   .acpResume, .acpResumeDismiss { transition: none; }
 }
-
-.acpDiagnosticsWrap {
-  display: flex; align-items: flex-start; gap: var(--space-2); min-width: 0;
-  padding: var(--space-2) var(--space-2_5) var(--space-2) var(--space-3);
-  border: 1px solid var(--line); border-radius: var(--radius);
-  background: var(--acp-surface-subtle);
-}
-.acpDiagnostics { flex: 1 1 auto; min-width: 0; color: var(--text-3); font-size: var(--fs-micro); }
-.acpDiagnosticsSummary {
-  display: flex; align-items: center; gap: var(--space-1_5); min-height: 24px;
-  list-style: none; cursor: pointer; border-radius: var(--radius-xs);
-  color: var(--text-2); font-weight: var(--fw-semibold);
-}
-.acpDiagnosticsSummary::-webkit-details-marker { display: none; }
-.acpDiagnosticsSummary::before { display: none; }
-.acpDiagnosticsSummary:hover { color: var(--text); }
-.acpDiagnosticsSummary:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.acpDiagnosticsChevron { flex: none; color: var(--text-3); transition: transform var(--fast) var(--ease); }
-.acpDiagnostics[open] > .acpDiagnosticsSummary > .acpDiagnosticsChevron { transform: rotate(90deg); }
-.acpDiagnosticsPre {
-  max-height: 160px; margin: var(--space-2) 0 0; padding: var(--space-2) var(--space-2_5);
-  overflow: auto; border: 1px solid color-mix(in srgb, var(--line) 80%, transparent); border-radius: var(--radius-sm);
-  background: var(--acp-code-bg); color: var(--text-2);
-  font-family: var(--font-mono); font-size: var(--fs-micro);
-  line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere;
-  scrollbar-width: thin; scrollbar-color: var(--acp-thumb) transparent;
-}
-.acpDiagnosticsCopy { flex: none; }
 
 .acpError {
   display: flex; align-items: center; gap: var(--space-2);
@@ -193,18 +172,13 @@
 .dropCard strong { font-size: var(--fs-title); font-weight: var(--fw-semibold); letter-spacing: -.01em; overflow-wrap: anywhere; }
 .dropCard > span:last-child { color: var(--text-3); font-size: var(--fs-caption); overflow-wrap: anywhere; }
 
-@container acp-body (max-width: 900px) {
-  .bottomDock { max-width: none; }
-}
-
 @container acp-body (max-width: 560px) {
   .acpMain { padding: var(--space-1_5) var(--space-2) var(--space-2); }
+  /* The timeline drops its side padding here; the dock follows it. */
+  .bottomDock { --acp-dock-inset: var(--acp-scroll-gutter, 0px); }
 }
 
 @media (max-width: 760px) {
   .acpMain { padding: var(--space-1_5) var(--space-2) var(--space-2); }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .acpDiagnosticsChevron { transition: none; }
-}

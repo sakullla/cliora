@@ -40,7 +40,6 @@ import { AcpActionDock, pendingActionDockItems } from './acp/AcpAskUserDock';
 import { AcpAuthPanel } from './acp/AcpAuthPanel';
 import { AcpAutoApproveContext, type AcpAutoApproveControl } from './acp/AcpAutoApproval';
 import { AcpComposer, type AcpComposerHandle } from './acp/AcpComposer';
-import { AcpCopyButton } from './acp/AcpCopyButton';
 import { AcpDetailContext, useAcpDetail } from './acp/acpDetailContext';
 import { AcpDiagnosticsDialog } from './acp/AcpDiagnosticsDialog';
 import type { ElicitationAction } from './acp/AcpElicitationForm';
@@ -70,7 +69,7 @@ import { acpCanForkAt, buildAcpConversationSummary, buildBranchDraftFromMessage,
 import { AcpTimeline, type AcpTimelineHandle } from './acp/AcpTimeline';
 import { searchAcpTimeline, type AcpFindMatch } from './acp/acpSearch';
 import { acpRunPhase, hasCompactCommand, pendingApprovalItems, pendingRequest, visibleControls, visibleMessageText } from './acp/acpView';
-import { createChangedFilesExtractor, summarizeChangedFiles, type ChangedFileEntry } from './acp/changedFilesModel';
+import { createChangedFilesExtractor, type ChangedFileEntry } from './acp/changedFilesModel';
 import {
   inspectorHasContent,
   resolveInspectorOpen,
@@ -161,10 +160,6 @@ export type AcpConversationHandle = AcpComposerHandle & {
   revealMatch: (match: AcpFindMatch | null, options?: { repeat?: boolean; suspend?: boolean }) => void;
   /** Jumps to the next pending approval or focuses/expands the live Action Dock. */
   locatePendingOrAsk: () => boolean;
-  /** Opens the session settings popover with its auto-approval switch (ADR-9). False
-   *  when this conversation has no such popover now; the caller then offers the switch
-   *  where it always lives (the More menu). */
-  openAutoApproval: () => boolean;
 };
 
 /**
@@ -508,7 +503,14 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     if (!viewActive) return undefined;
     const node = bodyRef.current;
     if (!node) return undefined;
-    const measure = () => setBodyWidth(node.clientWidth);
+    const measure = () => {
+      setBodyWidth(node.clientWidth);
+      // The dock under the timeline insets by the timeline's scrollbar gutter, so the
+      // input lines up with the reading column at every width (D9). Overlay scrollbars
+      // measure 0.
+      const log = node.querySelector<HTMLElement>('[data-acp-timeline-frame] [role="log"]');
+      if (log) node.style.setProperty('--acp-scroll-gutter', `${Math.max(0, (log.offsetWidth - log.clientWidth) / 2)}px`);
+    };
     measure();
     if (typeof ResizeObserver === 'undefined') return undefined;
     const observer = new ResizeObserver(measure);
@@ -533,7 +535,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   );
   const live = acpIsLive(snapshot);
   // ADR-9: the auto-approval switch, only for a live conversation that can change it.
-  // The settings popover registers its opener so the stage bar badge can open it.
+  // The input's pill is the switch's one home (the stage bar badge is gone, D10).
   const autoApproveOpener = useRef<(() => void) | null>(null);
   const registerAutoApproveOpener = useCallback((open: (() => void) | null) => { autoApproveOpener.current = open; }, []);
   const [autoApproveBusy, setAutoApproveBusy] = useState(false);
@@ -568,7 +570,6 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   const [extractAllChangedFiles] = useState(createChangedFilesExtractor);
   const needFiles = viewActive || !!diffState;
   const allChangedFiles = useMemo(() => extractAllChangedFiles(needFiles ? snapshot.timeline : []), [extractAllChangedFiles, needFiles, snapshot.timeline]);
-  const allChangedSummary = useMemo(() => summarizeChangedFiles(allChangedFiles), [allChangedFiles]);
   const dockItems = useMemo(
     () => (dockedApprovals
       ? pendingActionDockItems(snapshot, { includeApprovals: true, includeAccess: true })
@@ -604,6 +605,11 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   const hasVisiblePendingSurface = dockItems.length > 0 || waitingApprovals.length > 0;
   const hideDuplicateWaitingStatus = live && !login && hasVisiblePendingSurface
     && (runPhase.waitingFor === 'approval' || runPhase.waitingFor === 'answer');
+  // While prompts wait in the queue tray, the tray sits on the input and the running step
+  // already reads 执行中 in the timeline: the line above the tray would say it a second
+  // time (D12).
+  const hideRunStatus = hideDuplicateWaitingStatus
+    || (live && !login && runPhase.waitingFor === 'agent' && queueOf(snapshot).items.length > 0);
 
   const setInspectorPreference = useCallback((next: boolean) => {
     if (inspectorOpen !== undefined) {
@@ -1291,12 +1297,6 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
       });
     },
     locatePendingOrAsk: () => locatePendingOrAskRef.current(),
-    openAutoApproval: () => {
-      const open = autoApproveOpener.current;
-      if (!open) return false;
-      open();
-      return true;
-    },
   }), [onSend, onRevokeGrants, setInspectorPreference, handleForkSession, openSummaryNewForTurn]);
   handleRef.current = handle;
   useImperativeHandle(ref, () => handle, [handle]);
@@ -1444,9 +1444,6 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   }, [inspectorLayout, setInspectorPreference]);
 
   const endedDraft = !live ? (composerRef.current?.draftText() || readAcpDraft(snapshot.id)) : '';
-  const diagnosticsText = useMemo(() => live ? '' : snapshot.diagnostics.join('\n'), [live, snapshot.diagnostics]);
-  // A running conversation keeps them in the pane menu; once it ends they help explain why.
-  const showDiagnostics = !live && snapshot.diagnostics.length > 0;
   // ADR-7: `/compact` is offered only where the agent declared it, sent like any prompt
   // (queued while a turn runs).
   const canCompact = hasCompactCommand(snapshot.commands);
@@ -1459,12 +1456,10 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   const summaryFromNotice = useCallback(() => openSummaryNewForTurn(null), [openSummaryNewForTurn]);
 
   const showStatusBar = Boolean(
-    (!hideDuplicateWaitingStatus && live && snapshot.state !== 'ready' && snapshot.state !== 'starting' && snapshot.state !== 'auth_required')
-    || (!inspectorEffectiveOpen && allChangedFiles.length > 0)
+    (!hideRunStatus && live && snapshot.state !== 'ready' && snapshot.state !== 'starting' && snapshot.state !== 'auth_required')
     || (!dockedApprovals && waitingApprovals.length > 0 && offscreenApprovals.length > 0)
     || error
-    || resumeKey
-    || showDiagnostics,
+    || resumeKey,
   );
 
   return <AcpSessionContext.Provider value={snapshot.id}><AcpToolContext.Provider value={snapshot.toolId}><ViewMemoryEpochContext.Provider value={detailView.epoch}><AcpDetailContext.Provider value={detailView.detail}><div className={workbenchStyles.terminalInstance} hidden={!viewActive} style={placement} data-pane-session={snapshot.id} data-acp="true" data-focused={(active && focused) || undefined} data-running={live || undefined}>
@@ -1617,13 +1612,14 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
               onReconnect={snapshot.transport?.target === 'endpoint' ? onReconnect : undefined}
               onResumeHistory={snapshot.transport?.target === 'endpoint' ? onResumeHistory : undefined}
               onExportMarkdown={(snapshot.timeline?.length ?? 0) > 0 ? () => setExportOpen(true) : undefined}
+              onOpenDiagnostics={() => setDiagnosticsOpen(true)}
             />
           </>}
 
           {/* Layer 2: Single calm conditional status / error / changed-files bar */}
           {showStatusBar && <div className={styles.statusLayer} data-acp-status-layer="">
             <div className={acpStyles.statusDock} data-acp-dock="">
-              {!hideDuplicateWaitingStatus && <AcpRunStatus snapshot={snapshot} toolName={toolName} activity={activity} active={viewActive} />}
+              {!hideRunStatus && <AcpRunStatus snapshot={snapshot} toolName={toolName} activity={activity} active={viewActive} />}
               {resumeKey && <AcpResumeHint key={`${snapshot.resume}:${resumeKey}`} resume={snapshot.resume} resumeKey={resumeKey} mark={snapshot.timeline.length} busy={turnBusy} />}
               {error && <p className={styles.acpError} role="alert">
                 <span>{error}</span>
@@ -1632,37 +1628,10 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
                 </button>
               </p>}
               <div className={styles.statusDockPills} data-acp-dock-pills="">
-                {!inspectorEffectiveOpen && allChangedFiles.length > 0 && <button
-                  type="button"
-                  className={acpStyles.sessionFilesPill}
-                  data-acp-session-files=""
-                  data-active={(diffState?.scope === 'all') || undefined}
-                  title={t('sessions.acpSessionChangedFilesHint')}
-                  onClick={() => {
-                    setDiffState({ scope: 'all', segmentId: null, files: allChangedFiles, activePath: allChangedFiles[0].path });
-                  }}
-                >
-                  <Icon name="file" size={11} />
-                  <span>{t('sessions.acpSessionChangedFiles', { count: allChangedSummary.files })}</span>
-                  {(allChangedSummary.added > 0 || allChangedSummary.removed > 0) && <span className={acpStyles.changedFilesStats}>
-                    {allChangedSummary.added > 0 && <span className={acpStyles.changedFilesAdded}>{t('sessions.acpDiffAdded', { count: allChangedSummary.added })}</span>}
-                    {allChangedSummary.removed > 0 && <span className={acpStyles.changedFilesRemoved}>{t('sessions.acpDiffRemoved', { count: allChangedSummary.removed })}</span>}
-                  </span>}
-                  <Icon name="chevronRight" size={10} />
-                </button>}
+                {/* Changed files are said once, inline in the turn's process row (D13). */}
                 <AcpPendingBar count={dockedApprovals ? 0 : waitingApprovals.length} offscreen={dockedApprovals ? 0 : offscreenApprovals.length} onLocate={locatePending} />
               </div>
             </div>
-            {showDiagnostics && <div className={styles.acpDiagnosticsWrap} data-acp-diagnostics="">
-              <details className={styles.acpDiagnostics}>
-                <summary className={styles.acpDiagnosticsSummary}>
-                  <Icon name="chevronRight" size={12} className={styles.acpDiagnosticsChevron} />
-                  <span>{t('sessions.acpDiagnostics', { count: snapshot.diagnostics.length })}</span>
-                </summary>
-                <pre className={styles.acpDiagnosticsPre}>{diagnosticsText}</pre>
-              </details>
-              <AcpCopyButton className={styles.acpDiagnosticsCopy} text={diagnosticsText} label={t('sessions.acpCopyDiagnostics')} />
-            </div>}
           </div>}
 
           {/* Layer 3: Sleek floating AcpComposer (stays mounted while hidden so drafts survive login/end) */}

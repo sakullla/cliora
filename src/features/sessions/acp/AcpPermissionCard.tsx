@@ -29,14 +29,27 @@ type PermissionPreviewData = {
   hasExpandableDetails: boolean;
 };
 
-function buildPermissionPreview(options: {
+/** Whitespace-insensitive text for comparing a parameter with what the card already shows. */
+function squash(text: string): string {
+  return visibleControls(text).replace(/\s+/g, ' ').trim().toLowerCase();
+}
+
+export function buildPermissionPreview(options: {
   cleanTitle: string;
+  /** What the card body already says (the request's subject): parameters that only
+   *  repeat it, or the title, fold away (D6). */
+  shownText?: string;
   locations?: AcpToolLocation[];
   rawInput?: string | null;
   content?: AcpToolContent[];
   directory?: string;
 }): PermissionPreviewData | null {
-  const { cleanTitle, locations, rawInput, content, directory } = options;
+  const { cleanTitle, shownText = '', locations, rawInput, content, directory } = options;
+  const shownHaystack = squash(`${cleanTitle}\n${shownText}`);
+  const alreadyShown = (value: string) => {
+    const text = squash(value);
+    return !!text && shownHaystack.includes(text);
+  };
   const targetList: string[] = [];
   const seenTargets = new Set<string>();
   const addTarget = (rawPath: string, line?: number | null) => {
@@ -59,6 +72,11 @@ function buildPermissionPreview(options: {
       const parsed = JSON.parse(trimmedInput) as unknown;
       if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
         const record = parsed as Record<string, unknown>;
+        const values = Object.values(record)
+          .filter((value) => value != null && value !== '')
+          .map((value) => (typeof value === 'string' ? value : JSON.stringify(value) ?? ''));
+        // Every parameter is already the command or subject the card shows: say it once.
+        const redundant = values.length > 0 && values.every(alreadyShown);
         const parts: string[] = [];
         for (const [key, value] of Object.entries(record)) {
           if (value == null || value === '') continue;
@@ -69,22 +87,24 @@ function buildPermissionPreview(options: {
         }
         const summary = parts.join(' · ');
         const pretty = JSON.stringify(parsed, null, 2);
-        if (summary && summary !== cleanTitle) {
+        if (summary && summary !== cleanTitle && !redundant) {
           paramInline = clipPreview(summary, PREVIEW_PARAM_INLINE_MAX);
           if (pretty.length > PREVIEW_PARAM_INLINE_MAX || pretty.includes('\n')) {
             paramDetail = clipPreview(pretty, PREVIEW_PARAM_DETAIL_MAX);
           }
         }
-      } else {
+      } else if (!alreadyShown(trimmedInput)) {
         paramInline = clipPreview(trimmedInput.replace(/\s+/g, ' '), PREVIEW_PARAM_INLINE_MAX);
         if (trimmedInput.length > PREVIEW_PARAM_INLINE_MAX || trimmedInput.includes('\n')) {
           paramDetail = clipPreview(trimmedInput, PREVIEW_PARAM_DETAIL_MAX);
         }
       }
     } catch {
-      paramInline = clipPreview(trimmedInput.replace(/\s+/g, ' '), PREVIEW_PARAM_INLINE_MAX);
-      if (trimmedInput.length > PREVIEW_PARAM_INLINE_MAX || trimmedInput.includes('\n')) {
-        paramDetail = clipPreview(trimmedInput, PREVIEW_PARAM_DETAIL_MAX);
+      if (!alreadyShown(trimmedInput)) {
+        paramInline = clipPreview(trimmedInput.replace(/\s+/g, ' '), PREVIEW_PARAM_INLINE_MAX);
+        if (trimmedInput.length > PREVIEW_PARAM_INLINE_MAX || trimmedInput.includes('\n')) {
+          paramDetail = clipPreview(trimmedInput, PREVIEW_PARAM_DETAIL_MAX);
+        }
       }
     }
   }
@@ -134,15 +154,16 @@ function optionVariant(kind: string): 'primary' | 'secondary' | 'quiet' {
   return kind.startsWith('allow') ? 'primary' : 'quiet';
 }
 
-/** Digits 1..9 for the one-off options in their order; a lasting option gets none. */
+/** Digits 1..9 for every option in its order, so each badge names the key that reaches
+ *  it (D6). A one-off option's digit answers; a lasting option's digit only moves the
+ *  focus to it (see `digitAnswers`), so "always" still takes a deliberate Enter. */
 export function digitShortcuts(options: AcpPermissionRequest['options']): Array<number | null> {
-  let next = 1;
-  return options.map((option) => {
-    if (lastingOption(option.kind) || next > 9) return null;
-    const digit = next;
-    next += 1;
-    return digit;
-  });
+  return options.map((_, index) => (index < 9 ? index + 1 : null));
+}
+
+/** Whether pressing an option's digit answers with it, or only focuses it. */
+export function digitAnswers(option: Pick<AcpPermissionRequest['options'][number], 'kind'>): boolean {
+  return !lastingOption(option.kind);
 }
 
 /**
@@ -331,9 +352,9 @@ export function AcpPermissionCard({
 
   const dockedPreview = useMemo(
     () => (docked && !request.userQuestion
-      ? buildPermissionPreview({ cleanTitle: title.trim(), locations, rawInput, content, directory })
+      ? buildPermissionPreview({ cleanTitle: title.trim(), shownText: request.subject ?? '', locations, rawInput, content, directory })
       : null),
-    [docked, request.userQuestion, title, locations, rawInput, content, directory],
+    [docked, request.userQuestion, request.subject, title, locations, rawInput, content, directory],
   );
   void toolKind;
 
@@ -471,13 +492,15 @@ export function AcpPermissionCard({
     if (index < 0) return;
     event.preventDefault();
     permActionRefs.current[index]?.focus();
+    if (!digitAnswers(request.options[index])) return;
     void onAnswer(request.requestId, request.options[index].optionId);
   }
 
   if (docked) {
     const cleanTitle = title.trim();
     const cleanSubject = request.subject?.trim() ?? '';
-    const showDistinctSubject = !!cleanSubject && cleanSubject.toLowerCase() !== cleanTitle.toLowerCase();
+    // The command reads once (D6): a subject the title already contains is not repeated.
+    const showDistinctSubject = !!cleanSubject && !squash(cleanTitle).includes(squash(cleanSubject));
     return <section
       className={styles.askDockedForm}
       role="group"

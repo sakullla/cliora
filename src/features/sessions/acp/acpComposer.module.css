@@ -335,7 +335,8 @@
 /* `/` and `@` menus: elevated floating desktop palette above the input dock. */
 .menu {
   position: absolute; bottom: 100%; left: 0; z-index: 3; margin-bottom: var(--space-2);
-  display: flex; flex-direction: column; width: max-content; max-width: min(100%, 640px); max-height: min(320px, 50vh); min-width: 0; overflow: hidden;
+  /* One width for both menus (D3): wide enough for a name and its one-line description. */
+  display: flex; flex-direction: column; width: clamp(320px, 60%, 520px); max-width: 100%; max-height: min(320px, 50vh); min-width: 0; overflow: hidden;
   border: 1px solid color-mix(in srgb, var(--line-strong) 88%, transparent); border-radius: var(--radius-xl);
   background: var(--surface-raised); color: var(--text);
   box-shadow: 0 22px 48px -16px var(--acp-shadow), 0 4px 12px -4px color-mix(in srgb, var(--acp-shadow) 34%, transparent);
@@ -349,8 +350,8 @@
 }
 .menuHead > svg { flex: none; color: var(--accent); }
 .menuNote { font-weight: var(--fw-medium); color: var(--text-3); }
-/* `@` picker: clean single-column popover. */
-.menuMention { width: min(100%, 480px); }
+/* `@` picker: clean single-column popover, the same width as the `/` menu. */
+.menuMention { min-width: 0; }
 /* Category filter as a segmented control. */
 .menuTabsBar {
   flex: none; padding: var(--space-1_5) var(--space-2_5);
@@ -379,7 +380,6 @@
 .menuTab[aria-selected='true']:hover:not(:disabled) { background: var(--surface-raised); box-shadow: 0 0 0 1px var(--line-strong); }
 .menuTab:disabled { opacity: .42; cursor: not-allowed; }
 .menuTab:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.menuMention .menuPath { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
 .menuFoot {
   flex: none; margin: 0; padding: var(--space-1_5) var(--space-3_5);
   border-top: 1px solid var(--line);
@@ -388,7 +388,9 @@
 }
 .menuList { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: var(--space-1_5); scrollbar-width: thin; scrollbar-color: var(--acp-thumb) transparent; }
 .menuOption {
-  position: relative; display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--space-2_5); min-width: 0;
+  /* Every row reads the same (D3): name, then a one-line description that ellipsizes;
+     the whole text is in the hover title. */
+  position: relative; display: flex; flex-wrap: nowrap; align-items: center; gap: 0 var(--space-2_5); min-width: 0;
   padding: var(--space-2) var(--space-3); border-radius: var(--radius-sm); cursor: pointer;
   transition: background-color var(--fast) var(--ease);
 }
@@ -399,14 +401,22 @@
   content: ''; position: absolute; left: 3px; top: 6px; bottom: 6px; width: 3px;
   border-radius: var(--radius-pill); background: var(--accent);
 }
-.menuLabel { min-width: 0; color: var(--text); font-family: var(--font-mono); font-size: var(--fs-caption); font-weight: var(--fw-semibold); overflow-wrap: anywhere; }
+.menuLabel {
+  flex: 0 1 auto; min-width: 0; max-width: 100%; overflow: hidden;
+  color: var(--text); font-size: var(--fs-caption); font-weight: var(--fw-semibold);
+  text-overflow: ellipsis; white-space: nowrap;
+}
+/* Only machine text (a command name, a path, a command line) is monospace (D4); a
+   prompt title or a summary row keeps the interface face. */
+.menuLabel[data-mono] { font-family: var(--font-mono); }
+.menuLabel:has(+ .menuDetail) { max-width: 60%; }
 .menuLabel mark { background: none; color: var(--accent); font-weight: var(--fw-semibold); }
-.menuPath { flex: 1 1 auto; }
-/* Two lines per command keep a long list scannable; the whole description is in the hover text. */
-.menuDetail { display: -webkit-box; flex: 1 1 12em; min-width: 0; overflow: hidden; color: var(--text-2); font-size: var(--fs-micro); overflow-wrap: anywhere; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; }
-.menuHint { color: var(--text-3); font-size: var(--fs-micro); font-style: normal; overflow-wrap: anywhere; }
+.menuPath { flex: 0 1 auto; }
+.menuPath:not(:has(+ .menuDetail)) { flex: 1 1 auto; }
+/* One line per row keeps a long list scannable; the whole description is in the hover text. */
+.menuDetail { flex: 1 1 0; min-width: 0; overflow: hidden; color: var(--text-2); font-size: var(--fs-micro); text-overflow: ellipsis; white-space: nowrap; }
+.menuHint { flex: none; color: var(--text-3); font-size: var(--fs-micro); font-style: normal; white-space: nowrap; }
 .menuGlyph { flex: none; color: var(--text-3); }
-.menuOption[data-mention-kind] { align-items: center; }
 .menuOption[data-mention-kind='directory'] .menuLabel { color: var(--text-2); font-weight: var(--fw-medium); }
 .menuOption[aria-selected='true'] .menuGlyph { color: var(--accent); }
 .menuStatus { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1_5) var(--space-2); margin: 0; padding: var(--space-2_5) var(--space-3_5); color: var(--danger); font-size: var(--fs-micro); overflow-wrap: anywhere; }
@@ -422,6 +432,30 @@
   font-size: var(--fs-micro); overflow-wrap: anywhere;
 }
 .menuEmptyHint { color: var(--text-3); opacity: .85; }
+
+/* Follow-up suggestions above the empty input (G4): quiet chips, the first one marked
+   with the Tab key that takes it into the draft. */
+.suggestions {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1_5); min-width: 0;
+  padding: 0 var(--space-1);
+}
+.suggestionsGlyph { flex: none; color: var(--accent); }
+.suggestionChip {
+  appearance: none; box-shadow: none;
+  display: inline-flex; align-items: center; gap: var(--space-1_5); min-width: 0; max-width: min(100%, 36em);
+  min-height: 26px; padding: 0 var(--space-2_5);
+  border: 1px solid var(--line); border-radius: var(--radius-pill);
+  background: var(--acp-surface); color: var(--text-2);
+  font: inherit; font-size: var(--fs-micro); cursor: pointer;
+  transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+.suggestionChip:hover:not(:disabled) { border-color: color-mix(in srgb, var(--accent) 40%, var(--line-strong)); background: var(--row-hover); color: var(--text); box-shadow: none; }
+.suggestionChip:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.suggestionLabel { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.suggestionKey {
+  flex: none; padding: 0 var(--space-1); border: 1px solid var(--line); border-radius: var(--radius-xs);
+  color: var(--text-3); font-family: var(--font-mono); font-size: 10px; line-height: 1.5;
+}
 
 /* `@` references the draft holds but no tray attachment covers: removable chips, so a
    reference is deleted where it is written (R20). */
@@ -654,6 +688,8 @@
   color: var(--accent);
 }
 .settingPill:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+/* On a folded row auto-approve that is on stays in sight as a round icon (D10). */
+.settingPill[data-compact] { flex: none; justify-content: center; width: var(--composer-control-h, var(--control-h-sm)); padding: 0; }
 .settingPill:disabled { opacity: .55; cursor: not-allowed; }
 .settingTrigger {
   display: inline-flex; flex: 0 1 auto; align-items: center; gap: var(--space-1);
@@ -794,6 +830,11 @@
 .settingsTrigger:hover:not(:disabled),
 .settingsTrigger[aria-expanded='true'] { border-color: var(--line-strong); background: var(--row-hover); color: var(--text); box-shadow: none; }
 .settingsSummary { min-width: 0; max-width: 14ch; overflow: hidden; color: var(--text); text-overflow: ellipsis; white-space: nowrap; }
+.settingsSummaryPart { display: inline; }
+.settingsSummaryPart > svg { margin-right: var(--space-0_5); vertical-align: -1px; }
+.settingsSummarySep { padding: 0 var(--space-1); color: var(--text-3); }
+/* A summary that starts with the thought level leads with its sparkle, not with sliders. */
+.settingsTrigger[data-thought-lead] > .settingsLeadGlyph { display: none; }
 .settingsMenu {
   position: fixed; z-index: 30;
   display: flex; flex-direction: column; align-items: stretch; min-width: 0; overflow: hidden;
@@ -1061,6 +1102,34 @@
 .endedCopy { display: flex; flex: 1 1 14em; flex-direction: column; gap: var(--space-0_5); min-width: 0; }
 .endedTitle { color: var(--text); font-size: var(--fs-control); font-weight: var(--fw-semibold); line-height: 1.35; letter-spacing: -.01em; overflow-wrap: anywhere; }
 .endedDetail { margin: 0; color: var(--text-3); font-size: var(--fs-micro); line-height: 1.5; overflow-wrap: anywhere; }
+.endedTitleRow { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); min-width: 0; }
+.endedTag {
+  flex: none; padding: 0 var(--space-2); border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--acp-failed) 12%, transparent); color: var(--acp-failed);
+  font-size: var(--fs-micro); font-weight: var(--fw-semibold); line-height: 1.6;
+}
+/* The raw error text, folded (D14): prose above stays in the interface face, only the
+   host's or agent's original output reads in monospace. */
+.endedError { min-width: 0; padding-top: var(--space-2); border-top: 1px solid var(--line); color: var(--text-3); font-size: var(--fs-micro); }
+.endedErrorSummary {
+  display: inline-flex; align-items: center; gap: var(--space-1); min-height: 22px;
+  list-style: none; cursor: pointer; border-radius: var(--radius-xs); color: var(--text-2); font-weight: var(--fw-medium);
+}
+.endedErrorSummary::-webkit-details-marker { display: none; }
+.endedErrorSummary::before { display: none; }
+.endedErrorSummary:hover { color: var(--text); }
+.endedErrorSummary:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.endedErrorChevron { flex: none; color: var(--text-3); transition: transform var(--fast) var(--ease); }
+.endedError[open] .endedErrorChevron { transform: rotate(90deg); }
+.endedErrorBody { display: flex; align-items: flex-start; gap: var(--space-2); min-width: 0; margin-top: var(--space-1_5); }
+.endedErrorText {
+  flex: 1 1 auto; min-width: 0; max-height: 160px; margin: 0; padding: var(--space-2) var(--space-2_5); overflow: auto;
+  border: 1px solid color-mix(in srgb, var(--line) 80%, transparent); border-radius: var(--radius-sm);
+  background: var(--acp-code-bg); color: var(--text-2);
+  font-family: var(--font-mono); font-size: var(--fs-micro); line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere;
+  scrollbar-width: thin; scrollbar-color: var(--acp-thumb) transparent;
+}
+.endedErrorCopy { flex: none; }
 .endedActions { display: flex; flex: 0 1 auto; flex-wrap: wrap; align-items: center; gap: var(--space-1_5); margin-left: auto; min-width: 0; }
 /* What the hidden input still holds. It survives the end of the conversation, so the bar
    says so and offers the one action that needs no live session: copy. */
@@ -1075,24 +1144,22 @@
 }
 .endedDraftCopy { align-self: start; }
 
-/* The queue above the input card (R5, R11): light, low-weight tray tucked onto the composer top edge. */
+/* The queue above the input card (R5, R11, D12): a light tray exactly as wide as the
+   input, closed by its own hairline and set 6px above it (the composer's gap), so the
+   two read as one stack without one tucking under the other. */
 .queue {
   display: flex; flex-direction: column; gap: var(--space-0_5); min-width: 0;
-  margin: 0 var(--space-4) calc(var(--space-1_5) * -1);
-  padding: var(--space-1_25) var(--space-2_5) var(--space-2);
+  margin: 0;
+  padding: var(--space-1_25) var(--space-2_5) var(--space-1_5);
   border: 1px solid color-mix(in srgb, var(--line) 78%, transparent);
-  border-bottom: 0; border-radius: var(--radius-xl) var(--radius-xl) 0 0;
-  background: color-mix(in srgb, var(--acp-surface-subtle) 48%, var(--acp-canvas));
-}
-.queue:has(+ .queuePending) {
-  margin-bottom: 0; padding-bottom: var(--space-1_5); border-bottom: 1px solid color-mix(in srgb, var(--line-strong) 56%, var(--line));
   border-radius: var(--radius-xl);
+  background: color-mix(in srgb, var(--acp-surface-subtle) 48%, var(--acp-canvas));
 }
 /* Intermediate loading box while an enqueue (especially with image/file attachments) is in flight. */
 .queuePending {
   position: relative; overflow: hidden;
   display: flex; align-items: center; gap: var(--space-2_5); min-width: 0;
-  margin: 0 var(--space-3);
+  margin: 0;
   padding: var(--space-2_5) var(--space-3_5);
   border: 1px solid color-mix(in srgb, var(--accent) 36%, var(--line-strong));
   border-radius: var(--radius-xl);
@@ -1424,6 +1491,9 @@
 .askTab[data-action-kind='permission'] .askTabIcon { color: var(--acp-waiting); }
 .askTab[data-action-kind='access'] .askTabIcon { color: var(--info); }
 .askTabLabel { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The selected request reads in full in the card below (D6): its tab keeps the label
+   for assistive technology only. */
+.askTabLabel[data-selected] { position: absolute; width: 1px; height: 1px; margin: 0; padding: 0; overflow: hidden; clip-path: inset(50%); border: 0; }
 .askTabDot { flex: none; width: 5px; height: 5px; border-radius: 50%; background: var(--accent); }
 .askDockBody {
   max-height: min(40vh, 300px); overflow-y: auto; overscroll-behavior: contain; padding: var(--space-2) var(--space-3);
@@ -1588,10 +1658,6 @@
   .keyHint { display: none; }
 }
 
-@container acp-body (max-width: 900px) {
-  .composer, .auth, .endedBar, .unsent, .askDock, .askDockMinimized, .askExpiredBanner { max-width: none; }
-}
-
 @container acp-body (max-width: 680px) {
   .settingsMoreLabel { display: none; }
   .askShortcutHint { display: none; }
@@ -1611,6 +1677,7 @@
   .tools > .settings:not(:empty) { margin-left: var(--space-0_5); padding-left: var(--space-1_5); }
   .settingsTrigger { padding: 0 var(--space-2); }
   .settingsSummary { display: none; }
+  .settingsTrigger[data-thought-lead] > .settingsLeadGlyph { display: inline-block; }
   .primary .button { padding: 0 var(--space-2_5); }
 }
 
@@ -1716,6 +1783,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .composerCard, .button, .toolButton, .contextMenuItem, .contextMenuIcon, .iconButton, .settingsTrigger, .settingsMoreButton, .settingPill, .settingTrigger, .settingsInline .setting[data-type='boolean'], .pickerClose, .pickerFilterBox, .pickerFilterClear, .pickerOption, .menuOption, .menuTab, .historyFilterBox, .historyRow, .trayPreviewButton, .trayInsertRef, .trayRemove, .contextRingBtn, .contextRingAction, .telemetryBarFill, .queueItem, .queueActions, .fieldInput, .choiceCard, .askHeadAction, .askExpandButton, .askIconAction, .askTab, .customSwitchRow, .customSegmentOption, .customChoiceCard, .customSwitchRow input[type='checkbox'][role='switch'].settingSwitch, .customSwitchRow input[type='checkbox'][role='switch'].settingSwitch::after, .setting input[type='checkbox'][role='switch'].settingSwitch, .setting input[type='checkbox'][role='switch'].settingSwitch::after, .form input[type='checkbox'][role='switch'], .form input[type='checkbox'][role='switch']::after { transition: none; }
+  .composerCard, .button, .toolButton, .contextMenuItem, .contextMenuIcon, .iconButton, .settingsTrigger, .settingsMoreButton, .settingPill, .settingTrigger, .settingsInline .setting[data-type='boolean'], .pickerClose, .pickerFilterBox, .pickerFilterClear, .pickerOption, .menuOption, .menuTab, .historyFilterBox, .historyRow, .trayPreviewButton, .trayInsertRef, .trayRemove, .contextRingBtn, .contextRingAction, .telemetryBarFill, .queueItem, .queueActions, .fieldInput, .choiceCard, .askHeadAction, .askExpandButton, .askIconAction, .askTab, .customSwitchRow, .customSegmentOption, .customChoiceCard, .endedErrorChevron, .suggestionChip, .customSwitchRow input[type='checkbox'][role='switch'].settingSwitch, .customSwitchRow input[type='checkbox'][role='switch'].settingSwitch::after, .setting input[type='checkbox'][role='switch'].settingSwitch, .setting input[type='checkbox'][role='switch'].settingSwitch::after, .form input[type='checkbox'][role='switch'], .form input[type='checkbox'][role='switch']::after { transition: none; }
   .trayReading::after, .trayItem[data-arrived], .actionDockPulse, .buttonSpinner, .queuePendingSpinner, .queuePendingBar::after { animation: none; }
 }

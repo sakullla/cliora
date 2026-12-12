@@ -5,7 +5,7 @@ import type { AcpSessionSnapshot, AcpTimelineItem } from '../../../types/acp';
 import { acpCardAnswerable } from '../acpSession';
 import { AcpAccessCard, type AccessAnswer } from './AcpAccessCard';
 import { AcpElicitationForm, type ElicitationAction } from './AcpElicitationForm';
-import { AcpPermissionCard, digitShortcuts } from './AcpPermissionCard';
+import { AcpPermissionCard, digitAnswers, digitShortcuts } from './AcpPermissionCard';
 import { initialFormValues, normalizeElicitationCopy, type FormValue } from './composerModel';
 import { collectBatchablePermissions, runBatchApproval, type BatchApprovalResult } from './acpBatchApproval';
 import { accessTitleKey, displayPath, isAskUserItem, pendingRequest, previewText, visibleControls } from './acpView';
@@ -100,7 +100,23 @@ function actionKindMeta(
   if (item.permission?.userQuestion) {
     return { icon: 'user', label: t('sessions.taskNeedsAnswer') };
   }
-  return { icon: 'shield', label: t('sessions.acpCardPermission') };
+  return { icon: 'shield', label: t(permissionActionKey(item.toolKind)) };
+}
+
+/** The dock names a permission by what it would do ("运行命令"), so the command itself
+ *  reads once, in the card body (D6). */
+function permissionActionKey(kind: string | null | undefined): string {
+  switch (kind) {
+    case 'execute': return 'sessions.acpActionKindExecute';
+    case 'edit': return 'sessions.acpActionKindEdit';
+    case 'read': return 'sessions.acpActionKindRead';
+    case 'delete': return 'sessions.acpActionKindDelete';
+    case 'move': return 'sessions.acpActionKindMove';
+    case 'search': return 'sessions.acpActionKindSearch';
+    case 'fetch': return 'sessions.acpActionKindFetch';
+    case 'switch_mode': return 'sessions.acpActionKindSwitchMode';
+    default: return 'sessions.acpCardPermission';
+  }
 }
 
 function summarizeDockItem(
@@ -176,8 +192,8 @@ function isEditableOrOverlayTarget(target: EventTarget | null): boolean {
  *   Elicitation forms into one focused decision surface so approvals never scatter across
  *   long timelines or block the composer / Stop button.
  * - Multi-item tab & pager switching with per-requestId draft isolation.
- * - `1/2/3` quick approval for one-off options when focus is outside text inputs
- *   (lasting options like "allow always" / "allow session" never bind to a single key).
+ * - `1/2/3` quick approval for one-off options when focus is outside text inputs; a
+ *   lasting option ("allow always" / "allow session") has a digit that only focuses it.
  * - `Esc` minimizes the dock and NEVER denies/cancels a pending request.
  * - One-click "View context" scrolls the timeline to the corresponding step/anchor.
  */
@@ -449,6 +465,11 @@ export function AcpActionDock({
         const index = digits.indexOf(digit);
         if (index < 0) return;
         event.preventDefault();
+        // A lasting choice ("always") is only reached by its digit; Enter confirms it.
+        if (!digitAnswers(item.permission.options[index])) {
+          dock.querySelector<HTMLButtonElement>(`[data-card="permission"] [data-shortcut="${digit}"]`)?.focus();
+          return;
+        }
         trackAnswerPermission(item.permission.requestId, item.permission.options[index].optionId);
         return;
       }
@@ -780,7 +801,9 @@ export function AcpActionDock({
         >
           <span className={styles.askTabNum}>{index + 1}</span>
           <Icon name={itemMeta.icon} size={11} className={styles.askTabIcon} />
-          <span className={styles.askTabLabel}>{visibleControls(tabSummary)}</span>
+          {/* The selected request's text is the card below; its tab keeps only the
+              number and kind in sight so the command is not read twice (D6). */}
+          <span className={styles.askTabLabel} data-selected={selected || undefined}>{visibleControls(tabSummary)}</span>
           {dirty && <span className={styles.askTabDot} aria-hidden="true" />}
         </button>;
       })}

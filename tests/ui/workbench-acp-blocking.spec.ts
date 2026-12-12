@@ -318,3 +318,108 @@ test('ended session shows recovery bar with Resume/New/Export and endpoint recon
   await ended.locator('[data-acp-ended-new]').click();
   await expect.poll(() => page.evaluate(() => (window as any).__acpTest.launches.length)).toBe(2);
 });
+
+test('a docked permission names its action, shows the command once and badges every option with the key that reaches it', async ({ page }) => {
+  const options = [
+    { optionId: 'allow-once', name: '允许一次', kind: 'allow_once' },
+    { optionId: 'allow-always', name: '总是允许', kind: 'allow_always' },
+    { optionId: 'reject-once', name: '拒绝', kind: 'reject_once' },
+  ];
+  await installAcpMock(page, {
+    conversations: [
+      snapshot({
+        id: 'a1',
+        state: 'waiting_permission',
+        pending: ['perm-v'],
+        timeline: [
+          toolItem('call-v', { title: '运行 npm run verify', toolKind: 'execute', status: 'pending', rawInput: '{"command":"npm run verify"}', permission: { requestId: 'perm-v', subject: 'npm run verify', options, outcome: null } }),
+        ],
+      }),
+    ],
+  });
+  await openWorkbench(page);
+  const dock = page.locator('[data-acp-ask-dock="expanded"]');
+  await expect(dock).toBeVisible();
+  // The head names the kind of action; the command reads once, in the card body.
+  await expect(dock).toContainText('运行命令');
+  const occurrences = await dock.evaluate((el) => (el as HTMLElement).innerText.split('npm run verify').length - 1);
+  expect(occurrences).toBe(1);
+  await expect(dock.locator('[data-permission-params]')).toHaveCount(0);
+  await expect(dock.locator('[data-permission-subject]')).toHaveCount(0);
+
+  // Every option carries a digit badge in its order.
+  const card = dock.locator('[data-card="permission"]');
+  for (const [index, option] of options.entries()) {
+    const button = card.getByRole('button', { name: new RegExp(option.name) });
+    await expect(button).toHaveAttribute('data-shortcut', String(index + 1));
+    await expect(button.locator('kbd')).toHaveText(String(index + 1));
+  }
+
+  // The lasting option's digit only reaches it; Enter is still the deliberate answer.
+  await dock.locator('[data-acp-ask-context]').focus();
+  await page.keyboard.press('2');
+  await expect(card.locator('[data-shortcut="2"]')).toBeFocused();
+  expect(await page.evaluate(() => (window as any).__acpTest.answers)).toEqual([]);
+  await page.keyboard.press('3');
+  await expect.poll(() => page.evaluate(() => (window as any).__acpTest.answers)).toEqual([['a1', 'perm-v', 'reject-once']]);
+});
+
+test('an ended conversation says its end once: one bar with the unfinished turn, folded error details and diagnostics', async ({ page }) => {
+  await installAcpMock(page, {
+    conversations: [
+      snapshot({
+        id: 'a1',
+        state: 'closed',
+        endReason: 'exited',
+        lastTurnReason: 'disconnected',
+        nativeSessionId: 'native-ended-2',
+        diagnostics: ['[stderr] agent exited with code 1'],
+        agent: {
+          protocolVersion: 1,
+          agentInfo: null,
+          promptCapabilities: { image: false, audio: false, embeddedContext: false },
+          sessionCapabilities: { list: true, resume: true, delete: false, close: false, fork: false },
+          loadSession: true,
+          authMethods: [],
+          systemPrompt: { append: false, override: false },
+          logout: false,
+        },
+        timeline: [
+          { kind: 'message', id: 'u1', role: 'user', text: '运行测试', truncated: false, turnId: 'turn-1', subagent: null },
+          { kind: 'notice', id: 'n-exit', level: 'error', code: 'agent_exited', text: 'agent 进程已退出（退出码 1），连接已断开', turnId: 'turn-1', subagent: null },
+          { kind: 'turn', id: 'turn-end-1', reason: 'disconnected', turnId: 'turn-1', subagent: null },
+        ],
+      }),
+    ],
+  });
+  await openWorkbench(page);
+  const endedTab = page.locator('[role="tab"][data-session-id="a1"]');
+  await expect(endedTab).toBeVisible();
+  await endedTab.click();
+  const body = page.locator('[data-acp-body="a1"]');
+  const ended = body.locator('[data-acp-ended]');
+  await expect(ended).toBeVisible();
+  await expect(ended.locator('[data-acp-ended-turn="disconnected"]')).toHaveText('本轮未完成');
+
+  // No second red card in the timeline and no diagnostics strip under it: a quiet mark only.
+  await expect(body.locator('[data-reason="disconnected"][role="alert"]')).toHaveCount(0);
+  await expect(body.locator('[data-acp-ended-turn=""]')).toBeVisible();
+  await expect(body.locator('[data-acp-diagnostics]')).toHaveCount(0);
+  await expect(body.locator('[role="alert"]')).toHaveCount(0);
+
+  // The raw error is folded in the bar, in monospace; the prose detail is not.
+  const details = ended.locator('[data-acp-ended-error]');
+  await expect(details).not.toHaveAttribute('open', /.*/);
+  await details.locator('summary').click();
+  const raw = details.locator('pre');
+  await expect(raw).toHaveText('agent 进程已退出（退出码 1），连接已断开');
+  const proseFont = await ended.locator('p').first().evaluate((el) => getComputedStyle(el).fontFamily);
+  const rawFont = await raw.evaluate((el) => getComputedStyle(el).fontFamily);
+  expect(rawFont).not.toBe(proseFont);
+
+  // Recovery and diagnostics stay reachable from the one bar.
+  await expect(ended.locator('[data-acp-ended-resume]')).toBeVisible();
+  await expect(ended.locator('[data-acp-ended-export]')).toBeVisible();
+  await ended.locator('[data-acp-ended-diagnostics]').click();
+  await expect(page.locator('[data-acp-diagnostics-dialog]')).toContainText('agent exited with code 1');
+});

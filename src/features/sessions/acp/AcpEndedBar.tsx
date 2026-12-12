@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
-import type { AcpSessionSnapshot } from '../../../types/acp';
+import type { AcpSessionSnapshot, AcpTimelineItem } from '../../../types/acp';
 import { AcpCopyButton } from './AcpCopyButton';
 import { visibleControls } from './acpView';
 import styles from './acpComposer.module.css';
@@ -19,6 +19,45 @@ function latestFailureDetail(snapshot: AcpSessionSnapshot): string {
     }
   }
   return '';
+}
+
+type NoticeItem = Extract<AcpTimelineItem, { kind: 'notice' }>;
+
+/** The host's prefix on a failed turn's notice; the bar already says the turn failed. */
+function cleanTurnDetail(text: string): string {
+  return text.replace(/^(?:agent\s*未能完成本轮[：:]\s*|The agent could not finish this turn:\s*)/i, '').trim() || text.trim();
+}
+
+/**
+ * The conversation's last turn, when it ended without finishing (it failed or the
+ * connection dropped) and nothing was asked after it, with the host's own line about why.
+ * Once the conversation has ended, the ended bar says this once (D14), so the timeline
+ * keeps only a quiet mark where that turn stopped.
+ */
+export function unfinishedTurnEnd(timeline: readonly AcpTimelineItem[]): { turnItemId: string; reason: 'failed' | 'disconnected'; detail: string } | null {
+  for (let index = timeline.length - 1; index >= 0; index -= 1) {
+    const item = timeline[index];
+    if (item.kind === 'message' && item.role === 'user' && !item.subagent) return null;
+    if (item.kind !== 'turn') continue;
+    if (item.reason !== 'failed' && item.reason !== 'disconnected') return null;
+    let notice: NoticeItem | undefined;
+    if (item.reason === 'disconnected') {
+      const previous = timeline[index - 1];
+      if (previous?.kind === 'notice' && previous.level === 'error' && previous.code !== 'trimmed'
+        && (!previous.turnId || !item.turnId || previous.turnId === item.turnId)) notice = previous;
+    } else {
+      notice = timeline.find((entry): entry is NoticeItem => entry.kind === 'notice' && entry.code === 'prompt_failed'
+        && !!item.turnId && entry.turnId === item.turnId);
+      if (!notice) {
+        for (const offset of [-1, 1]) {
+          const neighbor = timeline[index + offset];
+          if (neighbor?.kind === 'notice' && neighbor.code === 'prompt_failed' && !neighbor.turnId) { notice = neighbor; break; }
+        }
+      }
+    }
+    return { turnItemId: item.id, reason: item.reason, detail: notice ? cleanTurnDetail(notice.text) : '' };
+  }
+  return null;
 }
 
 /**
@@ -39,6 +78,7 @@ export function AcpEndedBar({
   onReconnect,
   onResumeHistory,
   onExportMarkdown,
+  onOpenDiagnostics,
 }: {
   snapshot: AcpSessionSnapshot;
   busy?: boolean;
@@ -54,6 +94,8 @@ export function AcpEndedBar({
   onResumeHistory?: () => Promise<void> | void;
   /** Open Markdown export dialog when the ended timeline has content (R9). */
   onExportMarkdown?: () => void;
+  /** Opens the diagnostics dialog: the agent's error output, connection and protocol. */
+  onOpenDiagnostics?: () => void;
 }) {
   const { t, i18n } = useTranslation();
   const isZh = (i18n.language || '').toLowerCase().startsWith('zh');
@@ -67,6 +109,11 @@ export function AcpEndedBar({
   const unexpectedEnd = snapshot.endReason === 'exited' || snapshot.endReason === 'failed';
   const disconnected = !failed && (unexpectedEnd || snapshot.lastTurnReason === 'disconnected');
   const failureReason = failed ? latestFailureDetail(snapshot) : '';
+  // One bar for the whole end (D14): the turn that did not finish, why the conversation
+  // ended, and the raw error text folded below, in place of a red card in the timeline
+  // and a diagnostics strip under it.
+  const unfinished = unfinishedTurnEnd(snapshot.timeline ?? []);
+  const errorDetail = [...new Set([failureReason, unfinished?.detail ?? ''].map((text) => text.trim()).filter(Boolean))].join('\n');
   const hostedDisconnect = snapshot.hasSshOwner && snapshot.endReason === 'exited';
   const isEndpoint = snapshot.transport?.target === 'endpoint';
   const showEndpointReconnect = isEndpoint && !!onReconnect && snapshot.transport?.phase !== 'ready';
@@ -75,8 +122,8 @@ export function AcpEndedBar({
   const hasPrimaryRecovery = Boolean(onResume || showEndpointReconnect || showEndpointResumeHistory);
   const title = t(hostedDisconnect ? 'sessions.sshDisconnectedTitle'
     : failed ? 'sessions.acpFailedTitle' : 'sessions.acpEndedTitle');
-  const detail = failureReason
-    ? visibleControls(failureReason)
+  const detail = failed
+    ? t('sessions.acpEndedFailedDetail')
     : disconnected
       ? t(hostedDisconnect ? 'sessions.acpReattachHint' : 'sessions.acpEndedDisconnected')
       : t('sessions.acpEndedHint');
@@ -107,7 +154,10 @@ export function AcpEndedBar({
         <Icon name={failed || disconnected ? 'alert' : 'info'} size={15} />
       </span>
       <div className={styles.endedCopy}>
-        <strong className={styles.endedTitle}>{title}</strong>
+        <span className={styles.endedTitleRow}>
+          <strong className={styles.endedTitle}>{title}</strong>
+          {unfinished && <span className={styles.endedTag} data-acp-ended-turn={unfinished.reason}>{t('sessions.acpEndedTurnUnfinished')}</span>}
+        </span>
         <p className={styles.endedDetail}>{detail}</p>
       </div>
       <div className={styles.endedActions}>
@@ -181,8 +231,29 @@ export function AcpEndedBar({
           <Icon name="download" size={13} />
           {isZh ? '导出 Markdown' : 'Export Markdown'}
         </button>}
+        {onOpenDiagnostics && <button
+          type="button"
+          className={styles.button}
+          data-variant="quiet"
+          data-acp-ended-diagnostics=""
+          title={t('sessions.acpEndedDiagnosticsHint')}
+          onClick={onOpenDiagnostics}
+        >
+          <Icon name="info" size={13} />
+          {snapshot.diagnostics?.length ? t('sessions.acpDiagnostics', { count: snapshot.diagnostics.length }) : t('sessions.acpEndedDiagnostics')}
+        </button>}
       </div>
     </div>
+    {errorDetail && <details className={styles.endedError} data-acp-ended-error="">
+      <summary className={styles.endedErrorSummary}>
+        <Icon name="chevronRight" size={12} className={styles.endedErrorChevron} />
+        <span>{t('sessions.acpEndedErrorDetails')}</span>
+      </summary>
+      <div className={styles.endedErrorBody}>
+        <pre className={styles.endedErrorText}>{visibleControls(errorDetail)}</pre>
+        <AcpCopyButton className={styles.endedErrorCopy} text={errorDetail} label={t('sessions.acpCopyError')} />
+      </div>
+    </details>}
     {error && <p className={styles.error} role="alert">{visibleControls(error)}</p>}
     {draft.trim() && <div className={styles.endedDraft} data-acp-ended-draft="">
       <span className={styles.endedDraftLabel}>{t('sessions.acpEndedDraftLabel')}</span>

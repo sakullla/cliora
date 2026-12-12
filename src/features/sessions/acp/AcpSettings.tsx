@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import { ACP_LEGACY_MODEL_CONFIG, type AcpSessionConfig } from '../../../types/acp';
 import {
-  acpSettings, binarySwitchInfo, customSettingControlKind, isPrimarySettingCategory,
+  acpSettings, binarySwitchInfo, compactSettingsSummary, customSettingControlKind, isPrimarySettingCategory,
   listboxPlacement, partitionAcpSettings, selectableRows, settingInlineLabel, settingLabel, settingRows,
   settingTriggerLabel, typeaheadRow,
   type AcpSetting, type SettingRow,
@@ -82,7 +82,8 @@ export function AcpSettings({ config, compact, disabled, onSetMode, onSetConfig,
   const popoverReachable = hasPopover && (popoverSettings.length > 0 || Boolean(autoApprove));
   useEffect(() => {
     if (!registerOpener) return undefined;
-    if (!menuOnly && autoApprove) {
+    // The pill is on the row inline, and on a folded row while auto-approve is on (D10).
+    if (autoApprove && (!menuOnly || autoApprove.enabled)) {
       registerOpener(() => {
         autoApprovePillRef.current?.focus({ preventScroll: true });
       });
@@ -195,6 +196,10 @@ export function AcpSettings({ config, compact, disabled, onSetMode, onSetConfig,
     .map((setting) => settingTriggerLabel(setting, valueOf(setting)))
     .filter(Boolean)
     .join(' · ');
+  const compactSummary = compactSettingsSummary(settings, valueOf);
+  /** On a folded row the switch moves into the menu only while it is off: auto-approve
+   *  that is on stays in sight as a compact icon (D10). */
+  const autoApproveInMenu = menuOnly && !!autoApprove && !autoApprove.enabled;
   const openSetting = open ? settings.find((setting) => setting.key === open.key) ?? null : null;
 
   function reportError(message: string) {
@@ -479,6 +484,32 @@ export function AcpSettings({ config, compact, disabled, onSetMode, onSetConfig,
     </div>;
   }
 
+  /** The auto-approve switch as a pill: labelled inline, an icon on a folded row. */
+  function autoApprovePill(iconOnly: boolean) {
+    if (!autoApprove) return null;
+    return <button
+      ref={autoApprovePillRef}
+      type="button"
+      className={styles.settingPill}
+      data-acp-auto-approve-pill=""
+      data-compact={iconOnly || undefined}
+      data-active={autoApprove.enabled || undefined}
+      aria-pressed={autoApprove.enabled}
+      aria-busy={autoApprove.busy || undefined}
+      aria-label={iconOnly ? t('sessions.acpAutoApprove') : undefined}
+      disabled={disabled || autoApprove.busy}
+      title={t('sessions.acpAutoApproveHint')}
+      onClick={() => {
+        void autoApprove.toggle(!autoApprove.enabled).catch((reason) => {
+          reportError(t('sessions.acpAutoApproveFailed', { reason: errorText(reason) }));
+        });
+      }}
+    >
+      <Icon name="shield" size={12} />
+      {!iconOnly && <span>{t('sessions.acpAutoApprove')}</span>}
+    </button>;
+  }
+
   const compactTitle = summary ? t('sessions.acpSettingsSummary', { summary }) : t('sessions.acpSettings');
   const moreTitle = overflowActiveCount > 0
     ? t('sessions.acpSettingsMoreActive', { active: overflowActiveCount })
@@ -493,6 +524,7 @@ export function AcpSettings({ config, compact, disabled, onSetMode, onSetConfig,
         aria-label={t('sessions.acpSettings')}
         title={compactTitle}
         data-summary={summary || undefined}
+        data-thought-lead={compactSummary.thoughtLead || undefined}
         data-active-count={overflowActiveCount || undefined}
         aria-haspopup="true"
         aria-expanded={menuOpen}
@@ -500,30 +532,21 @@ export function AcpSettings({ config, compact, disabled, onSetMode, onSetConfig,
         onClick={() => { setOpen(null); setMenuOpen((value) => !value); }}
         onKeyDown={(event) => { if (event.key === 'Escape' && menuOpen) { event.preventDefault(); setMenuOpen(false); } }}
       >
-        <Icon name="sliders" size={13} />
-        {summary && <span className={styles.settingsSummary} aria-hidden="true">{summary}</span>}
+        {/* The thought level keeps its sparkle when the row folds (D10); the sliders
+            glyph leads only when the summary does not start with it. */}
+        <Icon name="sliders" size={13} className={styles.settingsLeadGlyph} />
+        {compactSummary.parts.length > 0 && <span className={styles.settingsSummary} aria-hidden="true">
+          {compactSummary.parts.map((part, index) => <span key={part.key} className={styles.settingsSummaryPart} data-thought={part.thought || undefined}>
+            {index > 0 && <span className={styles.settingsSummarySep}>·</span>}
+            {part.thought && <Icon name="sparkle" size={11} className={styles.settingGlyph} />}
+            {part.text}
+          </span>)}
+        </span>}
       </button>
+      {autoApprove?.enabled && autoApprovePill(true)}
     </> : <div className={styles.settingsInline} role="group" aria-label={t('sessions.acpSettings')}>
       {inline.map((setting) => trigger(setting, false))}
-      {autoApprove && <button
-        ref={autoApprovePillRef}
-        type="button"
-        className={styles.settingPill}
-        data-acp-auto-approve-pill=""
-        data-active={autoApprove.enabled || undefined}
-        aria-pressed={autoApprove.enabled}
-        aria-busy={autoApprove.busy || undefined}
-        disabled={disabled || autoApprove.busy}
-        title={t('sessions.acpAutoApproveHint')}
-        onClick={() => {
-          void autoApprove.toggle(!autoApprove.enabled).catch((reason) => {
-            reportError(t('sessions.acpAutoApproveFailed', { reason: errorText(reason) }));
-          });
-        }}
-      >
-        <Icon name="shield" size={12} />
-        <span>{t('sessions.acpAutoApprove')}</span>
-      </button>}
+      {autoApprove && autoApprovePill(false)}
       {overflow.length > 0 && <button
         type="button"
         ref={summaryRef}
@@ -543,7 +566,7 @@ export function AcpSettings({ config, compact, disabled, onSetMode, onSetConfig,
         {overflowActiveCount > 0 && <span className={styles.settingsMoreDot} aria-hidden="true" />}
       </button>}
     </div>}
-    {menuOpen && (popoverSettings.length > 0 || (menuOnly && autoApprove)) && <div
+    {menuOpen && (popoverSettings.length > 0 || autoApproveInMenu) && <div
       ref={menuRef}
       id={menuId}
       className={styles.settingsMenu}
@@ -614,7 +637,7 @@ export function AcpSettings({ config, compact, disabled, onSetMode, onSetConfig,
         </div>
       </div>}
       <div className={styles.settingsMenuBody}>
-        {menuOnly && autoApprove && <label
+        {autoApproveInMenu && autoApprove && <label
           className={styles.customSwitchRow}
           data-acp-auto-approve-switch=""
           data-checked={autoApprove.enabled || undefined}
@@ -654,7 +677,7 @@ export function AcpSettings({ config, compact, disabled, onSetMode, onSetConfig,
               || setting.options.some((opt) => opt.name.toLowerCase().includes(query) || (opt.description ?? '').toLowerCase().includes(query)))
             : popoverSettings;
           if (!visible.length) {
-            return menuOnly && autoApprove && !query ? null : <p className={styles.pickerEmpty} role="status">{t('sessions.acpSettingsFilterEmpty')}</p>;
+            return autoApproveInMenu && !query ? null : <p className={styles.pickerEmpty} role="status">{t('sessions.acpSettingsFilterEmpty')}</p>;
           }
           return visible.map(renderPopoverSetting);
         })()}
