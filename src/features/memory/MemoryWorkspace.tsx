@@ -1,6 +1,6 @@
 import { useRemoteReads, RemoteReadStatus } from '../../lib/remoteReads';
 import { BoundedCache } from '../../lib/boundedCache';
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { open as pickFolder } from '@tauri-apps/plugin-dialog';
 import { StatusBanner } from '../../components/StatusBanner';
@@ -98,6 +98,7 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
   const tool = toolName || toolId;
   const mounted = useRef(true);
   const listRef = useRef<HTMLElement>(null);
+  const storeSwitchId = useId();
   const [propertiesOpen, setPropertiesOpen] = useState(false);
   const [aggregate, setAggregate] = useState<MemoryAggregate | null>(null);
   const aggregateRef = useRef(aggregate); aggregateRef.current = aggregate;
@@ -797,15 +798,20 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
   const offWithoutSwitch = anyOff && !can('master_switch');
 
   const offDetail = ((detail: string) => detail && detail !== t('common.memory.notInUse') ? detail : t('common.memory.notInUseHint'))((master ? master.detail : stores.find(store => !store.inUse)?.detail) ?? '');
-  const storeSwitchRow = (store: Store) => {
+  const storeSwitchRow = (store: Store, index: number) => {
     const sample = rows.find(row => row.store === store.key);
     const scope = sample ? scopeOf(sample.entry, store) : { text: store.name, title: store.path || store.label };
     // The switch itself shows whether the store is in use; an "off" badge beside it would
-    // only repeat that. The native reason stays available on the row.
+    // only repeat that. The native reason stays on the row (hover) and describes the switch,
+    // so keyboard and screen-reader users reach it too.
     const off = !store.inUse && !master && !switchGroups.some(item => item.scope === store.target.scope && item.enabled === null);
-    return <div key={store.key} className={styles.storeSwitch} data-state={off ? 'off' : undefined} title={off ? store.detail || t('common.memory.notInUse') : undefined}>
+    const reason = off ? store.detail || t('common.memory.notInUse') : '';
+    const reasonId = `${storeSwitchId}-reason-${index}`;
+    const switchTitle = t('common.memory.masterFor', { source: store.label });
+    return <div key={store.key} className={styles.storeSwitch} data-state={off ? 'off' : undefined} title={reason || undefined}>
       <span className={styles.storeSwitchName} title={scope.title}><Icon name={store.target.scope === 'global' ? 'globe' : 'folder'} size={13} /><span>{scope.text}</span></span>
-      <Switch checked={store.inUse} aria-checked={store.inUse} aria-label={t('common.memory.masterFor', { source: store.label })} title={t('common.memory.masterFor', { source: store.label })} disabled={busy} onChange={value => void setEnabled(value, store.target)} />
+      <Switch checked={store.inUse} aria-checked={store.inUse} aria-label={switchTitle} aria-describedby={reason ? reasonId : undefined} title={reason ? `${switchTitle}\n${reason}` : switchTitle} disabled={busy} onChange={value => void setEnabled(value, store.target)} />
+      {reason && <span id={reasonId} className="sr-only">{reason}</span>}
     </div>;
   };
   const entryButton = (row: Row) => {

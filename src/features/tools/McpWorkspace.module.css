@@ -45,6 +45,13 @@
 .previewTarget p { margin: 0; color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere; }
 .previewTarget[data-status='failed'] p, .previewTarget[data-status='unsupported'] p { color: var(--danger); }
 .diff { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: var(--space-2); margin-top: var(--space-2_5); }
+/* Each side names itself ("on this device" / "to be written"); long values wrap inside the
+   column, and a wrapped line hangs under its own indentation instead of the left edge. */
+.conflictColumn { display: grid; grid-template-rows: auto minmax(0, 1fr); min-width: 0; margin: 0; overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
+.conflictColumn > figcaption { padding: var(--space-1_5) var(--space-3); border-bottom: 1px solid var(--line); background: var(--surface-2); color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-semibold); }
+.conflictColumn > pre { max-height: 320px; min-width: 0; margin: 0; padding: var(--space-2_5) var(--space-3); overflow: auto; color: var(--text); font-family: var(--font-mono); font-size: var(--fs-caption); line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+.conflictColumn > pre:focus-visible { outline: var(--focus-ring); outline-offset: -2px; }
+.conflictColumn > pre > span { display: block; }
 .replace { display: flex; align-items: center; gap: var(--space-2); color: var(--text); font-weight: var(--fw-medium); }
 .results { display: grid; gap: var(--space-1_5); min-width: 0; }
 .results p { margin: 0; color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere; }

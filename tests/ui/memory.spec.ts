@@ -426,6 +426,8 @@ test('per-store switches stay readable when off and switch writes carry the stor
   await expect(toolbar.getByText('未使用', { exact: true })).toHaveCount(0);
   await expect(toolbar.locator('[data-state="off"][title="记忆当前未使用"]').first()).toBeVisible();
   await expect(toolbar.getByRole('switch', { name: '全局 · 记忆总开关' })).toHaveAttribute('aria-checked', 'false');
+  // Keyboard and screen-reader users reach the reason through the switch's description.
+  await expect(toolbar.getByRole('switch', { name: '全局 · 记忆总开关' })).toHaveAccessibleDescription('记忆当前未使用');
   await expect(page.getByRole('navigation', { name: '记忆列表' }).getByRole('switch')).toHaveCount(0);
   await expect(page.getByRole('switch', { name: '项目 · 栖点 A · 记忆总开关' })).toHaveAttribute('aria-checked', 'false');
   await entryButton(page, 'a-note').click();

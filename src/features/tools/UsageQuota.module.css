@@ -55,21 +55,11 @@
 .quotaDetails[open] > summary::before { transform: rotate(90deg); }
 .quotaDetails > summary:hover { color: var(--accent); }
 .quotaDetails[open] > summary { margin-bottom: var(--space-2); }
-.quotaDetails > .metrics { color: var(--text); grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: var(--space-3) var(--space-5); padding: var(--space-1_5) 0 0; border: 0; border-radius: 0; background: transparent; }
 .metadata { display: flex; flex-wrap: wrap; gap: var(--space-0_5) var(--space-4); padding-top: var(--space-2_5); color: var(--text-3); overflow-wrap: anywhere; }
 .metadata small { font-size: var(--fs-caption); font-weight: var(--fw-regular); color: var(--text-3); }
-.metrics { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(215px, 100%), 1fr)); gap: var(--space-3_5) var(--space-5); }
-.metric { display: grid; align-content: start; gap: var(--space-1); min-width: 0; padding: var(--space-2) 0 0; border: 0; border-top: 1px solid var(--line); border-radius: 0; background: transparent; }
-.metric > .heading { flex-wrap: nowrap; }
-.metric .heading strong { font-size: var(--fs-control); font-weight: var(--fw-semibold); }
-.metric .heading span { font-variant-numeric: tabular-nums; font-weight: var(--fw-semibold); }
-.metric progress { width: 100%; height: 6px; accent-color: var(--accent); appearance: none; border-radius: var(--radius-pill); background: var(--surface-3); }
-.metric progress::-webkit-progress-bar { background: var(--surface-3); border-radius: var(--radius-pill); }
-.metric progress::-webkit-progress-value { background: var(--accent); border-radius: var(--radius-pill); }
-.metric[data-warning="true"] .heading span { color: var(--warning); }
-.metric[data-warning="true"] progress::-webkit-progress-value { background: var(--warning); }
-.values { display: flex; flex-wrap: wrap; gap: 0 var(--space-3); color: var(--text); font-size: var(--fs-control); font-weight: var(--fw-regular); font-variant-numeric: tabular-nums; }
-.metric > small { color: var(--text-3); font-size: var(--fs-caption); font-weight: var(--fw-regular); }
+/* Expanded details reuse the summary layout; only the readings below the bar differ. */
+.quotaDetails > .summaryMetrics { padding-top: var(--space-1_5); color: var(--text); }
+.values { display: flex; flex-wrap: wrap; gap: 0 var(--space-3); color: var(--text); font-size: var(--fs-caption); font-weight: var(--fw-regular); font-variant-numeric: tabular-nums; }
 .error { color: var(--danger); font-size: var(--fs-body); font-weight: var(--fw-regular); white-space: pre-wrap; margin: var(--space-1) 0; }
 .editor { display: grid; gap: var(--space-3); border: 0; padding: 0; min-width: 0; }
 .editor label { display: grid; gap: var(--space-1_5); font-size: var(--fs-body); font-weight: var(--fw-regular); }

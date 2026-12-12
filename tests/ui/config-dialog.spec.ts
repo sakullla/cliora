@@ -1064,10 +1064,11 @@ test('step progress marks finished steps and jumps to the matching card', async 
   await setupConfigurationWorkspace(page, 'codex');
   await page.getByRole('button', { name: '新建配置' }).click();
   const dialog = page.getByRole('dialog');
-  await dialog.getByRole('button', { name: '高级配置', exact: true }).click();
+  // The step rail guides the quick screen; advanced navigates with its section tabs instead.
   const chain = dialog.getByRole('list', { name: '连接顺序' });
-  await expect(chain.locator('li[data-done]')).toHaveCount(3);
+  await expect(chain.locator('li[data-done]')).toHaveCount(2);
   await dialog.getByRole('radio', { name: '为此连接提供 API 密钥', exact: true }).click();
+  await expect(chain.locator('li')).toHaveText(['供应商', '登录', '模型']);
   await expect(chain.getByRole('button', { name: '登录', exact: true })).toBeVisible();
   await expect(chain.locator('li[data-done]')).toHaveCount(2);
   const key = dialog.getByLabel('API 密钥', { exact: true });
