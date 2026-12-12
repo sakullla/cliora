@@ -125,9 +125,9 @@ test('a saved remote host stays the workbench target while its list is still loa
   const launcher = stage.locator('[data-workbench-launcher]');
   await expect(launcher).toBeVisible();
   const sidebarHost = page.locator('.sidebar-host').getByRole('button', { name: '运行位置：测试远程主机' });
-  const stageHost = stage.getByRole('button', { name: '运行位置：测试远程主机' });
   await expect(sidebarHost).toBeVisible();
-  await expect(stageHost).toBeVisible();
+  // A wide expanded sidebar keeps the only host switcher; the launcher does not repeat it.
+  await expect(stage.getByRole('button', { name: /^运行位置：/ })).toHaveCount(0);
   // A host uses the same direct-chat launcher as this computer; its home entry points at the host.
   await expect(launcher.getByRole('button', { name: '工作目录 / 项目' })).toHaveAttribute('title', '默认主目录 · 测试远程主机 · /srv/project');
   await expect(page.getByRole('dialog', { name: '选择远程文件夹' })).toHaveCount(0);
@@ -195,11 +195,12 @@ test('choosing a remote host in the sidebar makes the next new session remote', 
   const stage = page.getByRole('region', { name: '当前会话' });
   const launcher = stage.locator('[data-workbench-launcher]');
   await expect(launcher).toBeVisible();
-  await expect(stage.getByRole('button', { name: '运行位置：本机' })).toBeVisible();
+  await expect(page.locator('.sidebar-host').getByRole('button', { name: '运行位置：本机' })).toBeVisible();
+  await expect(stage.getByRole('button', { name: /^运行位置：/ })).toHaveCount(0);
 
   await page.locator('.sidebar-host').getByRole('button', { name: '运行位置：本机' }).click();
   await page.getByRole('menuitemradio', { name: /测试远程主机/ }).click();
-  await expect(stage.getByRole('button', { name: '运行位置：测试远程主机' })).toBeVisible();
+  await expect(page.locator('.sidebar-host').getByRole('button', { name: '运行位置：测试远程主机' })).toBeVisible();
   await expect(launcher.getByRole('button', { name: '工作目录 / 项目' })).toHaveAttribute('title', /测试远程主机/);
   await expect(page.getByRole('dialog', { name: '选择远程文件夹' })).toHaveCount(0);
 });
@@ -1084,4 +1085,22 @@ test('the settings screen shows ACP endpoints with their transport, host and cer
   await expect(row.getByRole('status')).toContainText('端点证书不受系统信任');
   await expect(row.getByRole('status')).toContainText('不会跳过校验');
   expect(await page.evaluate(() => (window as unknown as { __testedEndpoint?: string }).__testedEndpoint)).toBe('endpoint-1');
+});
+
+test('the launcher repeats the host switcher only while the sidebar switcher is folded or out of view', async ({ page }) => {
+  await installHostDesktop(page);
+  await page.goto('/');
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
+  const stage = page.getByRole('region', { name: '当前会话' });
+  const launcher = stage.locator('[data-workbench-launcher]');
+  await expect(launcher).toBeVisible();
+  const launcherHost = launcher.getByRole('button', { name: '运行位置：本机' });
+  // Wide with the sidebar expanded: one switcher, in the sidebar.
+  await expect(page.locator('.sidebar-host').getByRole('button', { name: '运行位置：本机' })).toBeVisible();
+  await expect(launcherHost).toHaveCount(0);
+  // Narrow: the sidebar collapses into the top bar, so the launcher offers the named chip again.
+  await page.setViewportSize({ width: 720, height: 800 });
+  await expect(launcherHost).toBeVisible();
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await expect(launcherHost).toHaveCount(0);
 });

@@ -5937,7 +5937,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                         </>}
                         <Icon name="chevronDown" size={11} className={styles.contextPillCaret} />
                       </button>
-                      {worktreeMenuOpen && active && !launcherOpen && createPortal(<div ref={worktreeMenuRef} className={styles.worktreeMenu} data-workbench-popover="open" role="menu" aria-label={remote ? t('sessions.reviewGroup') : t('sessions.worktreeMenu')} style={worktreeMenuBox ?? { top: 0, left: -10000 }}>
+                      {worktreeMenuOpen && active && !launcherOpen && createPortal(<div ref={worktreeMenuRef} className={styles.worktreeMenu} data-workbench-popover="open" role="menu" aria-label={remote ? t('sessions.reviewGroupTitle') : t('sessions.worktreeMenu')} style={worktreeMenuBox ?? { top: 0, left: -10000 }}>
                         {(!remote || !!git) && <div className={styles.gitMenuHead} role="presentation">
                           <span className={styles.gitMenuGlyph}><Icon name={git?.worktree ? 'gitWorktree' : 'branch'} size={14} /></span>
                           <span className={styles.gitMenuIdentity}>

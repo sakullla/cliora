@@ -682,7 +682,7 @@ test('a remote session reviews its own worktree, stays pending during installati
   await expect(chip).toHaveAttribute('aria-label', /Git 分支 feature\/twiglane · 仓库 alpha · 在 Twiglane 中审查$/);
   await expect(chip).toContainText('feature/twiglane');
   await chip.click();
-  const group = page.getByRole('menu', {name:'在 Twiglane 中审查'}).getByRole('group', {name:'改动审阅'});
+  const group = page.getByRole('menu', {name:'改动审阅'}).getByRole('group', {name:'改动审阅'});
   await expect(group).toContainText('Build box · /srv/alpha');
   await expect(page.getByRole('menuitem', {name:'新建工作树'})).toHaveCount(0);
   await group.getByRole('menuitem',{name:'在 Twiglane 中审查'}).click();
@@ -704,7 +704,7 @@ test('a Windows remote review can resend the exact merged URL after an unverifie
   await installDesktop(page, { sessions: 'remote', remotePath: repository });
   await openWorkbench(page);
   await page.getByRole('region', { name: '当前会话' }).locator('[data-stage-git-chip]').click();
-  const group = page.getByRole('menu', { name: '在 Twiglane 中审查' }).getByRole('group', { name: '改动审阅' });
+  const group = page.getByRole('menu', { name: '改动审阅' }).getByRole('group', { name: '改动审阅' });
   await expect(group).toContainText('Build box · ' + repository);
   await group.getByRole('menuitem', { name: '在 Twiglane 中审查' }).click();
   const url = await page.evaluate((oid) => {
@@ -1133,7 +1133,7 @@ test('a remote SSH ACP conversation reviews its worktree and jumps back to the l
   const reviewButton = page.getByRole('region', { name: '当前会话' }).locator('[data-stage-git-chip]');
   await expect(reviewButton).toBeVisible();
   await reviewButton.click();
-  const group = page.getByRole('menu', { name: '在 Twiglane 中审查' }).getByRole('group', { name: '改动审阅' });
+  const group = page.getByRole('menu', { name: '改动审阅' }).getByRole('group', { name: '改动审阅' });
   await expect(group).toContainText('Build box · /srv/alpha');
   await expect(group).toContainText('feature/twiglane · 4f3c2b1 · 46 个未提交文件');
   await group.getByRole('menuitem', { name: '在 Twiglane 中审查' }).click();
@@ -1239,7 +1239,7 @@ test('the review section stays inside its popover, names itself apart from its a
   await installDesktop(page, { sessions: 'remote', remotePath: repository });
   await openWorkbench(page);
   await page.getByRole('region', { name: '当前会话' }).locator('[data-stage-git-chip]').click();
-  const menu = page.getByRole('menu', { name: '在 Twiglane 中审查' });
+  const menu = page.getByRole('menu', { name: '改动审阅' });
   const group = menu.getByRole('group', { name: '改动审阅' });
   await expect(group).toBeVisible();
 

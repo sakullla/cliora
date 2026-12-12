@@ -82,10 +82,11 @@ test('switching workbench hosts defers hidden host pages until opened', async ({
   await expect(page.locator('[data-host-target="local"]')).toHaveCount(2);
   await nav(page, '工作台').click();
   const stage = page.getByRole('region', { name: '当前会话' });
-  await expect(stage.getByRole('button', { name: '运行位置：本机' })).toBeVisible();
+  await expect(stage).toBeVisible();
+  await expect(page.locator('.sidebar-host').getByRole('button', { name: '运行位置：本机' })).toBeVisible();
   for (const host of ['a', 'b']) {
     await changeHost(page, `开发主机 ${host}`);
-    await expect(stage.getByRole('button', { name: `运行位置：开发主机 ${host}` })).toBeVisible();
+    await expect(page.locator('.sidebar-host').getByRole('button', { name: `运行位置：开发主机 ${host}` })).toBeVisible();
     await expect(page.locator('[data-host-target]')).toHaveCount(0);
   }
   await nav(page, '资料库').click();

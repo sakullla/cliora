@@ -173,7 +173,7 @@ test('a worktree created mid-session appears and opens a new session there', asy
   await chip.click();
   const alone = page.getByRole('menu', { name: '在工作树中新开会话' });
   await expect(alone.getByRole('menuitemradio')).toHaveCount(1);
-  await expect(alone.getByRole('group', { name: '在 Twiglane 中审查' })).toBeVisible();
+  await expect(alone.getByRole('group', { name: '改动审阅' })).toBeVisible();
   await page.keyboard.press('Escape');
 
   await page.evaluate(() => (window as unknown as { __addWorktree: () => void }).__addWorktree());
