@@ -15,21 +15,21 @@
    The desktop window has no separate title bar: the sidebar's top row, the session title bar and,
    on other views, a quiet band at the top of the content are the title bar. --chrome-h is the
    session title bar height; the macOS traffic lights and the brand row are centred on it. */
-:root { --chrome-h: 50px; --sidebar-head-h: 52px; --window-bar-h: 0px; --caption-w: 0px; --mac-lights-w: 78px; --rail-folded-w: 52px; }
+:root { --chrome-h: 40px; --sidebar-head-h: 40px; --window-bar-h: 0px; --caption-w: 0px; --mac-lights-w: 76px; --rail-folded-w: 48px; }
 html[data-native] { --window-bar-h: 40px; --sidebar-head-h: var(--chrome-h); }
-html[data-native="macos"] { --window-bar-h: 28px; --rail-folded-w: 76px; }
+html[data-native="macos"] { --window-bar-h: 28px; }
 html[data-native="windows"] { --caption-w: 138px; }
 html[data-native="linux"] { --caption-w: 112px; }
 html[data-native] .titlebar-drag { display: block; position: absolute; z-index: -1; top: 0; right: 0; left: 0; height: var(--chrome-h); }
 html[data-native] .brand { position: relative; }
 /* macOS: the traffic lights are the brand row. The row keeps only the toggle at its right end,
-   as Finder and Notes do; folded, the lights take the row alone and the toggle sits below. */
+   as Finder and Notes do; folded, the lights take the top 40px band and the toggle sits snugly below. */
 html[data-native="macos"] .brandmark,
 html[data-native="macos"] .brand-name { display: none; }
 @media (min-width: 761px) {
   html[data-native="macos"] .shell:not([data-sidebar-collapsed="true"]) .brand { padding-left: var(--mac-lights-w); }
   html[data-native="macos"] .shell[data-sidebar-collapsed="true"] .sidebar { padding-top: var(--chrome-h); }
-  html[data-native="macos"] .shell[data-sidebar-collapsed="true"] .brand { height: 44px; }
+  html[data-native="macos"] .shell[data-sidebar-collapsed="true"] .brand { height: 36px; }
 }
 .window-bar { display: none; }
 html[data-native] .window-bar { position: sticky; z-index: var(--z-nav); top: 0; display: flex; flex: none; justify-content: flex-end; height: var(--window-bar-h); background: var(--bg); }
@@ -274,6 +274,13 @@ main.content:focus, main.content:focus-visible { outline: none; }
     border-radius: 0;
     box-shadow: none;
   }
+  html[data-native="windows"] .shell[data-sidebar-collapsed="true"]:not([data-context="workbench"]) .content,
+  html[data-native="linux"] .shell[data-sidebar-collapsed="true"]:not([data-context="workbench"]) .content {
+    border-left: 0;
+  }
+  html:not([data-native]) .shell[data-sidebar-collapsed="true"]:not([data-context="workbench"]) .content {
+    margin-left: var(--canvas-gap);
+  }
   .shell[data-focus="true"] .content {
     margin: 0;
     border: 0;
@@ -319,15 +326,17 @@ html[data-native="macos"] .content-workbench > .content-inner { padding-top: 0; 
   .content-inner { padding: var(--space-6) var(--space-6) var(--space-10); }
 }
 
-/* Folded sidebar: one centred icon column; primary nav stays fixed at the top across all pages. */
+/* Folded sidebar: one crisp 48px centred icon column; primary nav stays fixed at the top across all pages. */
 @media (min-width: 761px) {
   .shell[data-sidebar-collapsed="true"] { grid-template-columns: var(--rail-folded-w) minmax(0, 1fr); }
-  .shell[data-sidebar-collapsed="true"] .sidebar { align-items: center; padding-inline: var(--space-2); }
+  .shell[data-sidebar-collapsed="true"] .sidebar { align-items: center; padding-inline: var(--space-1_5); border-right-color: var(--sidebar-edge); }
+  html[data-native="macos"] .shell[data-sidebar-collapsed="true"] .sidebar { border-right-color: transparent; }
+  html[data-native="macos"] .shell[data-sidebar-collapsed="true"][data-context="workbench"] .sidebar::after { content: ''; position: absolute; z-index: 1; top: var(--chrome-h); right: 0; bottom: 0; width: 1px; background: var(--sidebar-edge); pointer-events: none; }
   .shell[data-sidebar-collapsed="true"] .brand { justify-content: center; width: 100%; padding: 0; }
   .shell[data-sidebar-collapsed="true"] .brandmark { display: none; }
-  .shell[data-sidebar-collapsed="true"] .sidebar-toggle { width: 34px; height: 34px; min-height: 34px; margin: 0; }
-  .shell[data-sidebar-collapsed="true"] .sidebar-host { flex: none; width: 36px; }
-  .shell[data-sidebar-collapsed="true"] .sidebar .host-switcher-trigger { justify-content: center; width: 36px; min-height: 34px; padding: 0; }
+  .shell[data-sidebar-collapsed="true"] .sidebar-toggle { width: 32px; height: 32px; min-height: 32px; margin: 0; }
+  .shell[data-sidebar-collapsed="true"] .sidebar-host { flex: none; width: 32px; }
+  .shell[data-sidebar-collapsed="true"] .sidebar .host-switcher-trigger { justify-content: center; width: 32px; height: 32px; min-height: 32px; padding: 0; }
   .shell[data-sidebar-collapsed="true"] .sidebar .host-switcher-trigger .host-switcher-glyph { background: transparent; color: var(--text-2); }
   .shell[data-sidebar-collapsed="true"] .sidebar .host-switcher-trigger .host-switcher-glyph[data-remote] { color: var(--info); }
   .shell[data-sidebar-collapsed="true"] .sidebar .host-switcher-trigger .host-switcher-copy,
@@ -335,19 +344,19 @@ html[data-native="macos"] .content-workbench > .content-inner { padding-top: 0; 
   .shell[data-sidebar-collapsed="true"] .nav { width: 100%; align-items: center; gap: var(--space-1); margin: 0; padding: 0; }
   .shell[data-sidebar-collapsed="true"] .nav-group { align-items: center; gap: var(--space-0_5); }
   .shell[data-sidebar-collapsed="true"] .nav-group[data-group="tools"],
-  .shell[data-sidebar-collapsed="true"] .nav-group[data-group="settingsGroup"] { width: 28px; padding-top: var(--space-1); }
-  .shell[data-sidebar-collapsed="true"] .nav button { justify-content: center; width: 36px; min-height: 32px; padding: 0; }
+  .shell[data-sidebar-collapsed="true"] .nav-group[data-group="settingsGroup"] { width: 24px; padding-top: var(--space-1); }
+  .shell[data-sidebar-collapsed="true"] .nav button { justify-content: center; width: 32px; height: 32px; min-height: 32px; padding: 0; }
   .shell[data-sidebar-collapsed="true"] .nav-live-pill { position: absolute; top: 4px; right: 4px; width: 8px; height: 8px; margin: 0; padding: 0; border-width: 1.5px; border-color: var(--sidebar); background: var(--success); font-size: 0; gap: 0; }
   .shell[data-sidebar-collapsed="true"] .nav-live-dot { display: none; }
-  .shell[data-sidebar-collapsed="true"] .sidebar-command { width: 36px; min-height: 32px; margin: var(--space-0_5) auto var(--space-2); padding: 0; justify-content: center; border-color: transparent; background: transparent; }
+  .shell[data-sidebar-collapsed="true"] .sidebar-command { width: 32px; height: 32px; min-height: 32px; margin: var(--space-1) auto var(--space-1_5); padding: 0; justify-content: center; border-color: transparent; background: transparent; }
   .shell[data-sidebar-collapsed="true"] .sidebar-command:hover:not(:disabled) { border-color: transparent; background: var(--row-hover); }
   /* One column, no wrapping: in a column the expanded footer's `flex: 1 1 100%` on the update chip is a
-     height basis, so it wrapped the chip (and the theme button) into extra columns outside the 52px rail. */
+     height basis, so it wrapped the chip (and the theme button) into extra columns outside the 48px rail. */
   .shell[data-sidebar-collapsed="true"] .sidebar-foot { flex-direction: column; flex-wrap: nowrap; align-items: center; width: 100%; gap: var(--space-1); padding-top: var(--space-1_5); }
-  .shell[data-sidebar-collapsed="true"] .sidebar-update { flex: none; width: 36px; min-height: 34px; padding: 0; justify-content: center; }
+  .shell[data-sidebar-collapsed="true"] .sidebar-update { flex: none; width: 32px; height: 32px; min-height: 32px; padding: 0; justify-content: center; }
   .shell[data-sidebar-collapsed="true"] .theme-switch,
   .shell[data-sidebar-collapsed="true"] .sidebar-status { display: none; }
-  .shell[data-sidebar-collapsed="true"] .theme-cycle { display: grid; width: 36px; min-height: 34px; }
+  .shell[data-sidebar-collapsed="true"] .theme-cycle { display: grid; width: 32px; height: 32px; min-height: 32px; }
   .shell[data-sidebar-collapsed="true"] .brand-name,
   .shell[data-sidebar-collapsed="true"] .nav-text,
   .shell[data-sidebar-collapsed="true"] .sidebar-command > span,
@@ -376,7 +385,7 @@ html[data-native="macos"] .content-workbench > .content-inner { padding-top: 0; 
   .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .sidebar-command > span,
   .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .sidebar-command > kbd { display: none; }
   .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .sidebar-context { margin: 0 calc(var(--space-2) * -1); }
-  .shell[data-context="workbench"][data-sidebar-collapsed="true"] .sidebar-context { align-self: stretch; margin: 0 calc(var(--space-2) * -1); }
+  .shell[data-context="workbench"][data-sidebar-collapsed="true"] .sidebar-context { align-self: stretch; margin: 0 calc(var(--space-1_5) * -1); }
   .shell[data-context="workbench"][data-sidebar-collapsed="true"] .nav { order: 1; flex: none; gap: var(--space-0_5); margin-top: var(--space-1_5); padding-top: var(--space-1_5); border-top: 1px solid var(--sidebar-divider); }
   .shell[data-context="workbench"][data-sidebar-collapsed="true"] .sidebar-command { order: 2; margin: var(--space-0_5) auto 0; }
   .shell[data-context="workbench"][data-sidebar-collapsed="true"] .sidebar-foot { order: 3; }
@@ -396,7 +405,7 @@ html[data-native="macos"] .content-workbench > .content-inner { padding-top: 0; 
     flex-flow: row nowrap;
     align-items: center;
     gap: var(--space-1_5);
-    height: 42px;
+    height: var(--chrome-h);
     max-width: 100%;
     padding: 0 var(--space-2_5);
     border-right: 0;
@@ -507,10 +516,10 @@ html[data-native="macos"] .content-workbench > .content-inner { padding-top: 0; 
   }
   .content-inner { padding: var(--space-5) var(--space-4) var(--space-8); }
   .content-workbench > .content-inner { padding: 0; }
-  /* The 42px sidebar is the top bar here: Windows/Linux caption buttons sit flush at its right end. */
-  html[data-native] .titlebar-drag { height: 42px; }
+  /* The 40px sidebar is the top bar here: Windows/Linux caption buttons sit flush at its right end. */
+  html[data-native] .titlebar-drag { height: var(--chrome-h); }
   html[data-native] .sidebar { padding-top: 0; padding-right: calc(var(--caption-w) + var(--space-2)); }
-  html[data-native] .window-bar { position: fixed; top: 0; right: 0; height: 42px; background: transparent; }
+  html[data-native] .window-bar { position: fixed; top: 0; right: 0; height: var(--chrome-h); background: transparent; }
   html[data-native="macos"] .window-bar { display: none; }
   html[data-native="macos"] .brand { display: none; }
   html[data-native="macos"] .sidebar { padding-left: var(--mac-lights-w); padding-right: var(--space-2_5); }

@@ -803,8 +803,8 @@
 .rail[data-docked] .railHead { padding: var(--space-1) var(--space-2_5) var(--space-1_5); }
 .rail[data-docked]:not([data-slim]) .railTitleRow { display: contents; }
 .rail[data-docked] .list { padding-right: var(--space-2); padding-left: var(--space-2_5); }
-.rail[data-docked][data-slim] .railHead { padding: var(--space-1) var(--space-2) var(--space-1_5); }
-.rail[data-docked][data-slim] .list { padding-inline: var(--space-2); }
+.rail[data-docked][data-slim] .railHead { padding: var(--space-1) var(--space-1_5) var(--space-1_5); }
+.rail[data-docked][data-slim] .list { padding-inline: var(--space-1); }
 .rail[data-docked] .railSearchField { border-color: transparent; background: var(--sidebar-well); }
 .rail[data-docked] .railSearchField:hover { border-color: var(--wb-card-border); background: var(--sidebar-well-hover); }
 .rail[data-docked] .railSearchField:focus-within { border-color: var(--accent); background: var(--surface); }
@@ -822,8 +822,8 @@
 .rail[data-docked] .groupLabel { padding-left: var(--space-2); letter-spacing: .02em; }
 .rail[data-docked] .row[data-selected] { --wb-row-action-bg: var(--sidebar-active); }
 
-/* Slim rail: icons, status and attention only. */
-.rail[data-slim] .railHead { justify-items: center; padding: var(--space-3) var(--space-2) var(--space-1_5); }
+/* Slim rail: crisp 48px icon column with centered 32px targets, status and attention only. */
+.rail[data-slim] .railHead { justify-items: center; padding: var(--space-2) var(--space-1_5) var(--space-1_5); }
 .rail[data-slim] .railTitleRow { justify-content: center; }
 .rail[data-slim] .newSessionBtn[data-size] {
   width: var(--wb-control-h);
@@ -831,13 +831,13 @@
   min-height: var(--wb-control-h);
   margin: 0;
   border: 1px solid color-mix(in srgb, var(--accent) 24%, var(--line));
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius);
   background: var(--accent-soft);
   color: var(--accent);
   box-shadow: var(--shadow-xs);
 }
 .rail[data-slim] .newSessionBtn[data-size]:hover:not(:disabled) { border-color: var(--accent); background: var(--accent); color: var(--on-accent); box-shadow: var(--shadow-accent); }
-.rail[data-slim] .list { align-items: center; padding: var(--space-1) var(--space-2) var(--space-2_5); overflow: hidden auto; }
+.rail[data-slim] .list { align-items: center; gap: var(--space-0_5); padding: var(--space-0_5) var(--space-1) var(--space-2); overflow: hidden auto; }
 .rail[data-slim] .sessionGroup { justify-items: center; }
 .rail[data-slim] .sessionGroup + .sessionGroup { margin-top: 0; }
 .rail[data-slim] .groupLabel { width: 16px; min-height: 0; height: 1px; margin: var(--space-1) 0; padding: 0; overflow: hidden; background: var(--wb-divider); color: transparent; }
@@ -845,12 +845,12 @@
 /* Each session is one clean tile: selection uses a soft neutral elevated surface + single
    2.5px emerald left bar; live/waiting/error state is expressed solely by the compact
    bottom-right state dot (no stacked green inner borders or pulsing rings). */
-.rail[data-slim] .row { width: 44px; }
-.rail[data-slim] .session { display: grid; place-items: center; width: 44px; height: 44px; min-height: 44px; padding: 0 !important; border-radius: var(--radius-lg); }
+.rail[data-slim] .row { width: 36px; }
+.rail[data-slim] .session { display: grid; grid-template-columns: 1fr; gap: 0; place-items: center; width: 36px; height: 36px; min-height: 36px; padding: 0 !important; border-radius: var(--radius); }
 .rail[data-slim] .session[aria-selected='true'],
 .rail[data-slim] .session[aria-selected='true']:hover:not(:disabled) { background: transparent; box-shadow: none; }
-.rail[data-slim] .session[aria-selected='true']::before { top: 50%; bottom: auto; left: -6px; width: 2.5px; height: 18px; border-radius: var(--radius-pill); background: var(--accent); transform: translateY(-50%); }
-.rail[data-slim] .sessionIconWrap { width: 36px; height: 36px; border-radius: var(--radius); background: transparent; box-shadow: none; }
+.rail[data-slim] .session[aria-selected='true']::before { top: 50%; bottom: auto; left: -4px; width: 2.5px; height: 16px; border-radius: var(--radius-pill); background: var(--accent); transform: translateY(-50%); }
+.rail[data-slim] .sessionIconWrap { width: 32px; height: 32px; border-radius: var(--radius); background: transparent; box-shadow: none; }
 .rail[data-slim] .session:hover:not(:disabled) .sessionIconWrap { background: var(--wb-row-hover); transform: none; }
 .rail[data-slim] .session[aria-selected='true'] .sessionIconWrap { background: var(--sidebar-active); box-shadow: var(--sidebar-active-ring); }
 .rail[data-slim] .sessionIconWrap[data-tone='bell'] { box-shadow: inset 0 0 0 1px var(--warning-line); }
@@ -1004,17 +1004,20 @@
 .root[data-compact] .stageBar[data-window-titlebar='linux'],
 .root[data-tight] .stageBar[data-window-titlebar='windows'],
 .root[data-tight] .stageBar[data-window-titlebar='linux'] { padding-right: calc(var(--caption-w) + var(--space-2)); }
-/* Collapsed rail on macOS can be narrower than the traffic lights: keep title clear of them. */
-:global(.shell[data-sidebar-collapsed='true']) .stageBar[data-window-titlebar='macos'],
-:global(.shell[data-sidebar-collapsed='true']) .root[data-compact] .stageBar[data-window-titlebar='macos'],
-:global(.shell[data-sidebar-collapsed='true']) .root[data-tight] .stageBar[data-window-titlebar='macos'] {
-  --mac-collapsed-pad: calc(max(0px, var(--mac-lights-w) - var(--rail-folded-w)) + var(--space-2_5));
-  padding-left: var(--mac-collapsed-pad);
+/* Collapsed rail on macOS is narrower than the traffic lights: keep title clear of them. */
+@media (min-width: 761px) {
+  :global(.shell[data-sidebar-collapsed='true']) .stageBar[data-window-titlebar='macos'],
+  :global(.shell[data-sidebar-collapsed='true']) .root[data-compact] .stageBar[data-window-titlebar='macos'],
+  :global(.shell[data-sidebar-collapsed='true']) .root[data-tight] .stageBar[data-window-titlebar='macos'] {
+    padding-left: calc(var(--mac-lights-w) - var(--rail-folded-w) + var(--space-2_5));
+  }
+  /* Focus mode hides the sidebar, so on macOS the traffic lights land on this bar. */
+  :global(.shell[data-focus='true']) .stageBar[data-window-titlebar='macos'],
+  :global(.shell[data-focus='true']) .root[data-compact] .stageBar[data-window-titlebar='macos'],
+  :global(.shell[data-focus='true']) .root[data-tight] .stageBar[data-window-titlebar='macos'] {
+    padding-left: calc(var(--mac-lights-w) + var(--space-2));
+  }
 }
-/* Focus mode hides the sidebar, so on macOS the traffic lights land on this bar. */
-:global(.shell[data-focus='true']) .stageBar[data-window-titlebar='macos'],
-:global(.shell[data-focus='true']) .root[data-compact] .stageBar[data-window-titlebar='macos'],
-:global(.shell[data-focus='true']) .root[data-tight] .stageBar[data-window-titlebar='macos'] { padding-left: calc(var(--mac-lights-w) + var(--space-2)); }
 .captionSlot { position: absolute; top: 0; right: 0; bottom: 0; display: flex; }
 .captionSlot:empty { display: none; }
 /* Native caption controls follow the application theme tokens. */
@@ -1226,7 +1229,7 @@
   align-items: center;
   gap: 0;
   min-width: 0;
-  padding: var(--space-0_75);
+  padding: var(--space-0_5);
   border-radius: var(--radius-xl);
   background: transparent;
   box-shadow: none;
@@ -1343,7 +1346,7 @@
 .runningActions:not([data-running]) { visibility: hidden; pointer-events: none; }
 .runningActions:not([data-running]) + .actionGroup::before { visibility: hidden; }
 .terminalActions:has(> .runningActions:not([data-running])) { background: transparent; box-shadow: none; }
-.terminalActions:has(> .runningActions:not([data-running])) > .actionGroup:last-child { margin-block: calc(var(--space-0_75) * -1); margin-left: calc(var(--group-space) + var(--group-space) - var(--space-0_75)); margin-right: calc(var(--space-0_75) * -1); padding: var(--space-0_75); border-radius: var(--radius-lg); background: transparent; box-shadow: none; }
+.terminalActions:has(> .runningActions:not([data-running])) > .actionGroup:last-child { margin-block: calc(var(--space-0_5) * -1); margin-left: calc(var(--group-space) + var(--group-space) - var(--space-0_5)); margin-right: calc(var(--space-0_5) * -1); padding: var(--space-0_5); border-radius: var(--radius-lg); background: transparent; box-shadow: none; }
 .terminalActions .composerTrigger[data-variant] { position: relative; gap: var(--space-1_5); padding: 0 var(--space-2_5); background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent-line); color: var(--accent); }
 .composerDraftDot {
   position: absolute;
@@ -1516,6 +1519,9 @@
   border-radius: var(--radius-xl);
   background: var(--surface);
   box-shadow: var(--shadow-canvas);
+}
+@media (min-width: 761px) {
+  :global(.shell[data-sidebar-collapsed='true']:not([data-focus='true'])) .screen { margin-left: var(--space-2); }
 }
 .root[data-tight] .screen { margin: 0 var(--space-1) var(--space-1); border-radius: var(--radius-lg); }
 .root[data-focus-mode] .screen { margin: 0 var(--space-1_5) var(--space-1_5); }
@@ -2609,7 +2615,7 @@
   padding: var(--space-1) var(--space-2) var(--space-2);
 }
 
-.root[data-tight] .stageBar { gap: var(--space-2); padding: var(--space-1) var(--space-2) var(--space-1) var(--space-2_5); }
+.root[data-tight] .stageBar { gap: var(--space-2); padding: 0 var(--space-2) 0 var(--space-2_5); }
 .root[data-tight] .stageLead { gap: var(--space-1_5); }
 .root[data-tight] .identityText { gap: var(--space-1_5); }
 .root[data-tight] .identitySub { padding-left: var(--space-2); }

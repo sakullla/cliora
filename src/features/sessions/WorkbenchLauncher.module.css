@@ -44,18 +44,19 @@
   pointer-events: auto;
 }
 
-.chromeBar[data-window-titlebar='windows'],
-.chromeBar[data-window-titlebar='linux'] {
-  padding-right: calc(var(--caption-w) + var(--space-2));
-}
+@media (min-width: 761px) {
+  .chromeBar[data-window-titlebar='windows'],
+  .chromeBar[data-window-titlebar='linux'] {
+    padding-right: calc(var(--caption-w) + var(--space-2));
+  }
 
-:global(.shell[data-sidebar-collapsed='true']) .chromeBar[data-window-titlebar='macos'] {
-  --mac-collapsed-pad: calc(max(0px, var(--mac-lights-w) - var(--rail-folded-w)) + var(--space-2_5));
-  padding-left: var(--mac-collapsed-pad);
-}
+  :global(.shell[data-sidebar-collapsed='true']) .chromeBar[data-window-titlebar='macos'] {
+    padding-left: calc(var(--mac-lights-w) - var(--rail-folded-w) + var(--space-2_5));
+  }
 
-:global(.shell[data-focus='true']) .chromeBar[data-window-titlebar='macos'] {
-  padding-left: calc(var(--mac-lights-w) + var(--space-2));
+  :global(.shell[data-focus='true']) .chromeBar[data-window-titlebar='macos'] {
+    padding-left: calc(var(--mac-lights-w) + var(--space-2));
+  }
 }
 
 .chromeLead {
