@@ -1,4 +1,4 @@
-import { forwardRef, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
+import { forwardRef, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react';
 import { displayPath } from '../../../lib/paths';
 import { createPortal } from 'react-dom';
 import { open as openFileDialog } from '@tauri-apps/plugin-dialog';
@@ -7,17 +7,16 @@ import { highlightRuns } from '../../../components/CommandPalette';
 import { Icon } from '../../../components/Icon';
 import { nativeAvailable } from '../../../lib/native';
 import { modLabel } from '../../../lib/shortcut';
-import type { AcpAccessKind, AcpAttachment, AcpFileList, AcpImageFile, AcpSessionSnapshot, AcpWorktreeChanges, AcpWorktreeFileDiff } from '../../../types/acp';
+import type { AcpAttachment, AcpFileList, AcpImageFile, AcpSessionSnapshot, AcpWorktreeChanges, AcpWorktreeFileDiff } from '../../../types/acp';
 import type { PromptContext, PromptSummary } from '../../../types/prompts';
 import type { BusinessWorkspace } from '../../../types/workspaces';
 import { PromptPicker, type PromptPickerHandle } from '../PromptPicker';
-import { AcpGrantBadges } from './AcpGrantBadges';
+import { AcpContextRing } from './AcpContextRing';
 import { AcpImagePreview } from './AcpImagePreview';
 // acpQueue.ts and AcpQueue.tsx differ only in case: their extensions keep a
 // case-insensitive file system from resolving one for the other.
 import { AcpQueue, useAcpQueueSending } from './AcpQueue.tsx';
 import { AcpSettings } from './AcpSettings';
-import { AcpTelemetryMeter } from './AcpTelemetryMeter';
 import { bindAcpImages, expectAcpImages, userMessageIds } from './acpImageCache';
 import {
   ACP_DRAFT_ATTACHMENTS_MOVED_EVENT,
@@ -42,9 +41,9 @@ function changeAcpQueue(sessionId: string, op: AcpQueueOp): Promise<AcpQueueChan
   return acp.queue(sessionId, op);
 }
 import {
-  ACP_IMAGE_BYTES, ACP_IMAGE_LIMIT, ACP_IMAGE_TYPES, INLINE_PILL_WIDTH, MORE_BUTTON_WIDTH, attachmentPayload, availableMentionCategories, baseName, buildMultiCategoryMentions, composePromptWithContexts, composerAttachmentsFromDraft, composerPlaceholder, draftAttachmentsOf, draftReferences, draftTokens, expandTextBlock, expandTextBlocks, filesUnavailableKey, foldsPastedText,
-  formatGitDiffContextContent, formatTerminalContextContent, submittedImageText, imageAttachmentLabel, imageDataUrl, imageReferenceTag, inlineSettingBudget, insertImageReference, insertMention, insertTextBlock, isImagePath, matchCommands,
-  mentionPreview, mentionQuery, nextImageIndex, nextRateFits, pastedFirstLine, promptHistory, readBase64, removeImageReference, removeMentionToken, removeReference, removeTextBlock, slashQuery, stripImageReferences, withImageDataUrl,
+  ACP_IMAGE_BYTES, ACP_IMAGE_LIMIT, ACP_IMAGE_TYPES, attachmentPayload, availableMentionCategories, baseName, buildMultiCategoryMentions, composePromptWithContexts, composerAttachmentsFromDraft, composerPlaceholder, draftAttachmentsOf, draftReferences, expandTextBlock, expandTextBlocks, filesUnavailableKey, foldsPastedText,
+  formatGitDiffContextContent, formatTerminalContextContent, submittedImageText, imageAttachmentLabel, imageDataUrl, imageReferenceTag, insertImageReference, insertMention, insertTextBlock, isImagePath, matchCommands,
+  mentionQuery, nextImageIndex, pastedFirstLine, promptHistory, readBase64, removeImageReference, removeMentionToken, removeReference, removeTextBlock, slashQuery, stripImageReferences, withImageDataUrl,
   type ComposerAttachment, type MentionCategory, type MentionOption, type PastedTextBlock, type TextBlockLabels,
 } from './composerModel';
 import { acpRunPhase } from './acpView';
@@ -52,45 +51,12 @@ import styles from './acpComposer.module.css';
 
 /** Below this pane width (one half of a split), or in a window this narrow, the
  *  selectors fold into the compact menu trigger. */
-const COMPACT_WIDTH = 560;
+const COMPACT_WIDTH = 540;
 const COMPACT_WINDOW = 760;
 
 /** Grace period (ms) before a stuck `stopping` button upgrades in place to
  *  "Force stop" (ADR-12). */
 export const FORCE_STOP_DELAY_MS = 6000;
-
-/**
- * Measures `.actionsMeta` width excluding all live output-rate elements
- * (`[data-acp-telemetry-sep]`, `[data-acp-telemetry-rate]` and their flex gaps, or the
- * entire telemetry pill when no context usage is shown). Keeping `meta` invariant across
- * streaming start/stop and `data-compact` flips breaks the ResizeObserver feedback loop
- * with `AcpSettings` (R12).
- */
-function measureStableMetaWidth(container: HTMLElement | null): number {
-  if (!container) return 0;
-  const metaGap = parseFloat(getComputedStyle(container).columnGap) || 0;
-  const widths: number[] = [];
-  for (const child of Array.from(container.children) as HTMLElement[]) {
-    const rectWidth = child.getBoundingClientRect().width;
-    if (!(rectWidth > 0)) continue;
-    if (child.hasAttribute('data-acp-telemetry')) {
-      if (!child.hasAttribute('data-acp-usage')) continue;
-      const telemetryGap = parseFloat(getComputedStyle(child).columnGap) || 0;
-      const sep = child.querySelector<HTMLElement>('[data-acp-telemetry-sep]');
-      const rate = child.querySelector<HTMLElement>('[data-acp-telemetry-rate]');
-      const sepWidth = sep ? sep.getBoundingClientRect().width : 0;
-      const rateWidth = rate ? rate.getBoundingClientRect().width : 0;
-      const subtracted = (sepWidth > 0 ? sepWidth + telemetryGap : 0)
-        + (rateWidth > 0 ? rateWidth + telemetryGap : 0);
-      const stableWidth = Math.max(0, rectWidth - subtracted);
-      if (stableWidth > 0) widths.push(stableWidth);
-      continue;
-    }
-    widths.push(rectWidth);
-  }
-  if (!widths.length) return 0;
-  return Math.round(widths.reduce((sum, w) => sum + w, 0) + (widths.length - 1) * metaGap);
-}
 
 export type AcpComposerHandle = {
   /** Attach pasted or dropped file objects (images; other files are refused with a reason). */
@@ -231,8 +197,6 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   onWithdrawAccess: (requestId: string) => Promise<void>;
   onSetMode: (modeId: string) => Promise<void>;
   onSetConfig: (configId: string, value: string | boolean) => Promise<void>;
-  /** Revokes session grants; the next access of each kind asks again. */
-  onRevokeGrants: (kinds: AcpAccessKind[]) => Promise<void>;
   /** Whether this conversation pane is currently visible/active. */
   active?: boolean;
   /** Scope context for the integrated prompt library picker. */
@@ -248,9 +212,10 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   onLoadWorktreeDiff?: (path: string) => Promise<AcpWorktreeFileDiff>;
   /** Optional refresh callback for Git worktree changes. */
   onRefreshWorktreeChanges?: () => Promise<AcpWorktreeChanges | null> | void;
-  /** The near-limit chip beside the usage meter (ADR-3): it replaces the row that used to
-   *  sit above the input. */
-  contextNotice?: ReactNode;
+  /** Context ring actions: `/compact` (when agent declares it) and summary continuation. */
+  canCompact?: boolean;
+  onCompact?: () => void;
+  onSummary?: () => void;
 }>(function AcpComposer({
   snapshot,
   toolName,
@@ -266,7 +231,6 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   onWithdrawAccess,
   onSetMode,
   onSetConfig,
-  onRevokeGrants,
   active = true,
   promptContext = null,
   workspaces = [],
@@ -275,19 +239,17 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   worktreeChanges = null,
   onLoadWorktreeDiff,
   onRefreshWorktreeChanges,
-  contextNotice = null,
+  canCompact = false,
+  onCompact,
+  onSummary,
 }, ref) {
   const { t, i18n } = useTranslation();
   const isZh = (i18n.language || '').toLowerCase().startsWith('zh');
   const listId = useId();
   const addMenuId = useId();
   const rootRef = useRef<HTMLDivElement | null>(null);
-  const toolIconsRef = useRef<HTMLDivElement | null>(null);
   const addMenuBtnRef = useRef<HTMLButtonElement | null>(null);
   const addMenuRef = useRef<HTMLDivElement | null>(null);
-  const toolsRef = useRef<HTMLDivElement | null>(null);
-  const rightMetaRef = useRef<HTMLDivElement | null>(null);
-  const noticeSlotRef = useRef<HTMLSpanElement | null>(null);
   const primaryRef = useRef<HTMLSpanElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
@@ -376,7 +338,6 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   const worktreeSeq = useRef(0);
   const [promptMentions, setPromptMentions] = useState<{ query: string; items: PromptSummary[]; loading: boolean }>({ query: '', items: [], loading: false });
   const promptMentionSeq = useRef(0);
-  const [dismissedSuggestionsKey, setDismissedSuggestionsKey] = useState('');
   /** Files referenced earlier in this session, so the `@` list offers them first. */
   const recentRef = useRef<string[]>([]);
   const [sent, setSent] = useState<string[]>([]);
@@ -402,14 +363,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   /** Monotonic 1-based sequence counter for numbered image attachments in the current draft (R9). */
   const imageSeqRef = useRef(0);
   const [compact, setCompact] = useState(false);
-  const [composerWidth, setComposerWidth] = useState<number | null>(null);
-  const [rateFits, setRateFits] = useState(true);
-  const [rowMetrics, setRowMetrics] = useState<{ tools: number; rightCore: number }>({ tools: 0, rightCore: 0 });
-  const [expandedInput, setExpandedInput] = useState(false);
-  /** The expanded state the next frame measures against. */
-  const expandedRef = useRef(expandedInput);
-  expandedRef.current = expandedInput;
-  const [tallDraft, setTallDraft] = useState(false);
+  const [wideComposer, setWideComposer] = useState(false);
   const sessionId = snapshot.id;
   const draftDirtyRef = useRef(false);
   const draftRestoringRef = useRef(false);
@@ -585,69 +539,24 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   /** The one phase the status line and the main button both read (R21). */
   const phase = acpRunPhase(snapshot);
 
-  /** The height the input takes for its content: it grows up to a comfortable bound,
+  /** The height the input takes for its content: grows cleanly up to a comfortable bound,
    *  then scrolls inside. */
-  function fitInput(node: HTMLTextAreaElement, expanded: boolean) {
+  function fitInput(node: HTMLTextAreaElement) {
     node.style.height = 'auto';
     const raw = node.scrollHeight + 2;
     const viewportH = typeof window !== 'undefined' ? window.innerHeight : 800;
-    const maxH = expanded
-      ? Math.min(460, Math.max(280, Math.round(viewportH * 0.48)))
-      : Math.min(260, Math.max(180, Math.round(viewportH * 0.3)));
+    const maxH = Math.min(240, Math.max(160, Math.round(viewportH * 0.28)));
     const height = Math.min(maxH, Math.max(40, raw));
     node.style.height = `${height}px`;
     node.style.overflowY = raw > height ? 'auto' : 'hidden';
-    setTallDraft(raw > 140 || expanded);
-    syncBackdrop();
   }
 
-  // Auto-grow up to a comfortable bound, then scroll inside; users with long prompts
-  // can expand the editor to ~50vh and collapse it back cleanly. The measurement
-  // waits for the next frame, so a keystroke costs one layout read per frame
-  // instead of a forced reflow on every render.
   useLayoutEffect(() => {
     const node = inputRef.current;
     if (!node) return;
-    if (!draft && expandedRef.current) setExpandedInput(false);
-    const frame = requestAnimationFrame(() => fitInput(node, expandedRef.current));
+    const frame = requestAnimationFrame(() => fitInput(node));
     return () => cancelAnimationFrame(frame);
   }, [draft]);
-
-  // Expanding (or collapsing) the editor is a deliberate action: its height follows
-  // at once instead of waiting for the next frame.
-  useLayoutEffect(() => {
-    const node = inputRef.current;
-    if (!node) return;
-    fitInput(node, expandedInput);
-  }, [expandedInput]);
-
-  /** The marked spans under the draft: a recognized `/command`, `@` files, `[图片 N]`. */
-  const commandNames = useMemo(() => commands.map((item) => item.name), [commands]);
-  const imagePrefix = t('sessions.acpImagePrefix');
-  const textPrefix = t('sessions.acpPastedTextPrefix');
-  const tokens = useMemo(() => draftTokens(draft, commandNames, [imagePrefix], [textPrefix]), [draft, commandNames, imagePrefix, textPrefix]);
-  const backdropRef = useRef<HTMLDivElement | null>(null);
-  /** Keeps the backdrop on the same lines as the input: its width without the
-   *  scrollbar, its height and its scroll position. */
-  function syncBackdrop() {
-    const input = inputRef.current;
-    const backdrop = backdropRef.current;
-    if (!input || !backdrop) return;
-    backdrop.style.width = `${input.clientWidth}px`;
-    backdrop.style.height = `${input.clientHeight}px`;
-    backdrop.scrollTop = input.scrollTop;
-  }
-  const marked = tokens.length > 0;
-  useLayoutEffect(() => {
-    const input = inputRef.current;
-    if (!marked || !input) return;
-    syncBackdrop();
-    if (typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(() => syncBackdrop());
-    observer.observe(input);
-    return () => observer.disconnect();
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [marked]);
 
   useLayoutEffect(() => {
     const node = rootRef.current;
@@ -655,44 +564,15 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     const measure = () => {
       if (node.clientWidth > 0) {
         const width = Math.round(node.clientWidth);
-        const tools = Math.round(toolIconsRef.current?.offsetWidth ?? 0);
-        // The live speed figure (sep + pulse dot + tok/s + flex gaps) comes and goes with every
-        // turn and toggles `data-compact`: strip its entire footprint so it never shifts
-        // `availableForSettings` or feeds back into `AcpSettings` (R12).
-        const meta = measureStableMetaWidth(rightMetaRef.current);
-        // The near-limit chip sits outside the clipped meta box so its popover can open.
-        const notice = Math.round(noticeSlotRef.current?.offsetWidth ?? 0);
-        const primary = Math.round(primaryRef.current?.offsetWidth ?? 0);
-        const rightParts = [notice, meta, primary].filter((part) => part > 0);
-        const rightCore = rightParts.reduce((sum, part) => sum + part, 0) + Math.max(0, rightParts.length - 1) * 6;
-        // The tools column stretches; what it uses is its children plus their gaps.
-        const children = Array.from(toolsRef.current?.children ?? []) as HTMLElement[];
-        const used = children.length
-          ? Math.round(children.reduce((sum, child) => sum + child.offsetWidth, 0) + (children.length - 1) * 8)
-          : tools;
-        const rateSlack = width - used - rightCore - 40;
-        setComposerWidth((prev) => (prev === width ? prev : width));
-        setRowMetrics((prev) => (prev.tools === tools && prev.rightCore === rightCore ? prev : { tools, rightCore }));
-        setRateFits((prev) => {
-          const next = nextRateFits(rateSlack, prev);
-          return prev === next ? prev : next;
-        });
         setCompact(width < COMPACT_WIDTH || window.innerWidth <= COMPACT_WINDOW);
+        setWideComposer(width >= 680);
       }
     };
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(node);
-    if (toolIconsRef.current) observer.observe(toolIconsRef.current);
-    if (toolsRef.current) observer.observe(toolsRef.current);
-    for (const child of Array.from(toolsRef.current?.children ?? [])) observer.observe(child);
-    if (rightMetaRef.current) observer.observe(rightMetaRef.current);
-    if (noticeSlotRef.current) observer.observe(noticeSlotRef.current);
-    if (primaryRef.current) observer.observe(primaryRef.current);
     return () => observer.disconnect();
-  // Re-observe when dynamically mounted toolbar controls (/, @, settings) appear or change.
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [commands.length > 0, canListFiles, snapshot.config]);
+  }, []);
 
   useEffect(() => { setSettingError(''); }, [snapshot.config]);
 
@@ -2159,23 +2039,8 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     ? <button type="button" className={styles.button} data-variant="force-stop" disabled={busy} aria-label={t('sessions.acpForceStop')} title={t('sessions.acpForceStopHint')} onClick={forceStopTurn}><Icon name="square" size={12} />{t('sessions.acpForceStop')}</button>
     : <button type="button" className={styles.button} data-variant="stop" disabled={stopDisabled} aria-label={isStopping ? t('sessions.acpStopping') : t('sessions.acpStop')} title={t('sessions.acpStopHint')} onClick={stopTurn}><Icon name="square" size={12} />{isStopping ? t('sessions.acpStopping') : t('sessions.acpStop')}</button>;
   const sendHint = t('sessions.acpSendHint', { mod: modLabel });
-  const declaredSettingCount = (snapshot.config?.options?.length ?? 0) > 0
-    ? snapshot.config.options.filter((option) => option.type === 'boolean' || option.options.length > 0).length
-    : Number((snapshot.config?.modes?.availableModes.length ?? 0) > 0)
-      + Number((snapshot.config?.models?.availableModels.length ?? 0) > 0);
-  const availableForSettings = composerWidth != null
-    ? Math.max(0, composerWidth - rowMetrics.tools - rowMetrics.rightCore - 40)
-    : null;
-  const maxInlineBudget = inlineSettingBudget(composerWidth, compact);
-  const inlineCount = Math.min(declaredSettingCount, maxInlineBudget);
-  const settingsReserve = declaredSettingCount === 0
-    ? 0
-    : inlineCount * INLINE_PILL_WIDTH + (declaredSettingCount > inlineCount ? MORE_BUTTON_WIDTH : 0);
-  const showKeyHint = !compact && live && hasDraft
-    && availableForSettings != null
-    && (availableForSettings - settingsReserve) >= 210;
-  // The longer hint also names the key that interrupts the running turn, so it needs more room.
-  const showStopKeyHint = availableForSettings != null && (availableForSettings - settingsReserve) >= 300;
+  const showKeyHint = !compact && wideComposer && live && hasDraft;
+  const showStopKeyHint = wideComposer;
   /** Why the input cannot send right now, said while it holds: a picture still being
    *  read, or the reason a refused Enter gave. A send in flight is not announced here:
    *  its own button already says so, and a line above the card would move the card. */
@@ -2195,20 +2060,6 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   const trayPaths = new Set(attachments.flatMap((item) => (item.type === 'file' ? [item.path] : item.type === 'image' && item.source ? [item.source] : [])));
   const activeMentionStart = mentionOpen && mention ? mention.start : -1;
   const looseReferences = references.filter((reference) => !trayPaths.has(reference.path) && reference.start !== activeMentionStart);
-  const suggestions = snapshot.suggestions ?? [];
-  const suggestionsKey = useMemo(
-    () => suggestions.map((item) => `${item.label}\0${item.prompt}`).join('\x01'),
-    [suggestions],
-  );
-  // Reset suggestion dismissal when switching sessions or when a new turn clears suggestions,
-  // so identical suggestions emitted after a later turn appear cleanly again.
-  useEffect(() => {
-    setDismissedSuggestionsKey('');
-  }, [sessionId]);
-  useEffect(() => {
-    if (!suggestions.length) setDismissedSuggestionsKey('');
-  }, [suggestions.length, sessionId]);
-  const showSuggestions = live && canSend && !turnBusy && !sending && suggestions.length > 0 && dismissedSuggestionsKey !== suggestionsKey;
   const mentionCategoryLabel = (id: MentionCategory): string => {
     switch (id) {
       case 'all': return isZh ? '全部' : 'All';
@@ -2225,18 +2076,6 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
       case 'terminal': return 'terminal' as const;
       case 'prompt': return 'sparkle' as const;
       default: return 'file' as const;
-    }
-  };
-
-  const activeMention = !slashOpen && mentionOpen && mentionReady ? mentionRows[activeIndex] : undefined;
-  const preview = activeMention ? mentionPreview(activeMention) : null;
-  const mentionKindLabel = (kind: MentionOption['kind']): string => {
-    switch (kind) {
-      case 'directory': return isZh ? '目录' : 'Directory';
-      case 'git_diff': return isZh ? 'Git 变更' : 'Git change';
-      case 'terminal': return isZh ? '终端输出' : 'Terminal output';
-      case 'prompt': return isZh ? 'Prompt 模板' : 'Prompt template';
-      default: return isZh ? '文件' : 'File';
     }
   };
 
@@ -2274,14 +2113,14 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
           {command.hint && <span className={styles.menuHint}>{command.hint}</span>}
         </div>)}
         {!slashMatches.length && <p className={styles.menuEmpty} role="status" data-acp-commands-empty="">{t('sessions.acpCommandsEmpty')}</p>}
-      </div> : <div className={styles.menuBody}><div ref={menuListRef} id={listId} role="listbox" aria-label={canListFiles ? t('sessions.acpFilesLabel') : (isZh ? '引用上下文' : 'Reference context')} aria-busy={(filesExpected && fileState.loading) || undefined} className={styles.menuList}>
+      </div> : <div ref={menuListRef} id={listId} role="listbox" aria-label={canListFiles ? t('sessions.acpFilesLabel') : (isZh ? '引用上下文' : 'Reference context')} aria-busy={(filesExpected && fileState.loading) || undefined} className={styles.menuList}>
         {mentionReady && mentionRows.map((option, index) => <div key={`${option.kind}:${option.sourceId ?? option.path}`} id={`${listId}-option-${index}`} role="option"
-          aria-selected={index === activeIndex} aria-describedby={index === activeIndex && preview ? `${listId}-preview` : undefined}
+          aria-selected={index === activeIndex}
           className={styles.menuOption} data-mention-kind={option.kind} data-mention-path={option.path}
           onMouseDown={(event) => event.preventDefault()} onMouseMove={(event) => hoverSelect(index, event)} onClick={() => choose(index)}>
           <Icon name={mentionOptionIcon(option.kind)} size={12} className={styles.menuGlyph} />
-          <span className={`${styles.menuLabel} ${styles.menuPath}`}>{option.runs.map((run, key) => run.hit ? <mark key={key}>{run.text}</mark> : run.text)}</span>
-          {option.detail && <span className={styles.menuDetail}>{option.detail}</span>}
+          <span className={`${styles.menuLabel} ${styles.menuPath}`} title={option.path}>{option.runs.map((run, key) => run.hit ? <mark key={key}>{run.text}</mark> : run.text)}</span>
+          {option.detail && <span className={styles.menuDetail} title={option.detail}>{option.detail}</span>}
           {option.recent && option.kind !== 'prompt' && <span className={styles.menuHint}>{t('sessions.acpFilesRecent')}</span>}
         </div>)}
         {filesExpected && fileState.error ? <div className={styles.menuStatus} role="alert">
@@ -2303,21 +2142,6 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
               {filesExpected && fileState.truncated && <span>{t('sessions.acpFilesTruncated')}</span>}
               {filesExpected && <span className={styles.menuEmptyHint}>{t('sessions.acpFilesNarrow')}</span>}
             </p> : null}
-      </div>
-        {/* A fixed-size pane, so a long path or terminal output scrolls here instead of
-            growing over the list or the input (ADR-7). */}
-        {/* The active option names this pane as its description, so a screen reader reads the whole path or command. */}
-        <div id={`${listId}-preview`} className={styles.menuPreview} data-acp-mention-preview="" aria-hidden={!preview || undefined}>
-          {preview ? <>
-            <p className={styles.menuPreviewKind}>
-              <Icon name={mentionOptionIcon(preview.kind)} size={11} />
-              <span>{mentionKindLabel(preview.kind)}</span>
-            </p>
-            <p className={styles.menuPreviewTitle} data-acp-mention-preview-title="">{preview.title}</p>
-            {preview.meta.map((line) => <p key={line} className={styles.menuPreviewMeta}>{line}</p>)}
-            {preview.lines.length > 0 && <pre className={styles.menuPreviewLines} data-acp-mention-preview-lines="">{preview.lines.join('\n')}</pre>}
-          </> : <p className={styles.menuPreviewEmpty}>{t('sessions.acpMentionPreviewEmpty')}</p>}
-        </div>
       </div>}
       <p className={styles.menuFoot} data-acp-menu-keys="" aria-hidden="true">{t('sessions.acpMenuKeys')}</p>
     </div>}
@@ -2399,37 +2223,6 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
         <span className={styles.queuePendingBar} aria-hidden="true" />
       </div>;
     })()}
-    {showSuggestions && <div className={styles.suggestionsBar} data-acp-suggestions="" role="region" aria-label={isZh ? '后续建议' : 'Follow-up suggestions'}>
-      <span className={styles.suggestionsIcon} aria-hidden="true"><Icon name="sparkle" size={12} /></span>
-      <div className={styles.suggestionsList}>
-        {suggestions.map((item, idx) => <button
-          key={`${idx}:${item.label}`}
-          type="button"
-          className={styles.suggestionChip}
-          data-acp-suggestion-chip=""
-          title={isZh ? `点击填入草稿 · ${modLabel}+点击直接发送\n${item.prompt}` : `Click to fill draft · ${modLabel}+Click to send\n${item.prompt}`}
-          onClick={(event) => {
-            if (event.ctrlKey || event.metaKey) {
-              void submitPlainText(item.prompt).catch((value) => setError(errorText(value)));
-            } else {
-              fillDraft(item.prompt);
-            }
-          }}
-        >
-          <span>{item.label || item.prompt}</span>
-        </button>)}
-      </div>
-      <button
-        type="button"
-        className={styles.suggestionsDismiss}
-        data-acp-suggestions-dismiss=""
-        aria-label={isZh ? '收起建议' : 'Dismiss suggestions'}
-        title={isZh ? '收起建议' : 'Dismiss suggestions'}
-        onClick={() => setDismissedSuggestionsKey(suggestionsKey)}
-      >
-        <Icon name="close" size={11} />
-      </button>
-    </div>}
     <div className={styles.composerCard} data-acp-composer-card="">
       {hasContextChips && <ul
         className={styles.tray}
@@ -2566,33 +2359,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
         <Icon name="info" size={12} />
         <span>{t(filesUnavailableKey(fileTargetReason))} {t('sessions.acpFilesTargetHint')}</span>
       </p>}
-      <div className={styles.inputWrap} data-acp-input-wrap="" data-expanded={expandedInput || undefined}>
-      {tallDraft && live && <button
-        type="button"
-        className={styles.inputExpandBtn}
-        data-acp-composer-expand=""
-        aria-pressed={expandedInput}
-        aria-label={t(expandedInput ? 'sessions.acpComposerCollapse' : 'sessions.acpComposerExpand')}
-        title={t(expandedInput ? 'sessions.acpComposerCollapse' : 'sessions.acpComposerExpand')}
-        onMouseDown={(event) => event.preventDefault()}
-        onClick={() => setExpandedInput((current) => !current)}
-      >
-        <Icon name={expandedInput ? 'minimize' : 'maximize'} size={11} />
-      </button>}
-      {tokens.length > 0 && <div ref={backdropRef} className={styles.inputBackdrop} aria-hidden="true" data-acp-draft-marks="">
-        {(() => {
-          const parts: ReactNode[] = [];
-          let at = 0;
-          for (const token of tokens) {
-            if (token.start > at) parts.push(draft.slice(at, token.start));
-            parts.push(<mark key={token.start} className={styles.draftMark} data-kind={token.kind}>{draft.slice(token.start, token.end)}</mark>);
-            at = token.end;
-          }
-          // A trailing newline needs a character after it to take its line.
-          parts.push(`${draft.slice(at)}\u200b`);
-          return parts;
-        })()}
-      </div>}
+      <div className={styles.inputWrap} data-acp-input-wrap="">
       <textarea
         ref={inputRef}
         className={styles.input}
@@ -2634,7 +2401,6 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
           if (blocked) setBlocked(null);
         }}
         onSelect={(event) => setCaret(event.currentTarget.selectionStart ?? 0)}
-        onScroll={syncBackdrop}
         onCompositionStart={() => { composingRef.current = true; }}
         onCompositionEnd={() => { composingRef.current = false; }}
         onBlur={() => {
@@ -2671,8 +2437,8 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
       </div>
       <div className={styles.actions} data-acp-actions="">
         <div className={styles.actionsRow}>
-          <div ref={toolsRef} className={styles.tools}>
-            <div ref={toolIconsRef} className={styles.toolIcons}>
+          <div className={styles.tools}>
+            <div className={styles.toolIcons}>
               {/* PromptPicker stays mounted in a hidden host so its portaled dialog opens cleanly
                   from the `+` context menu and external imperative triggers without consuming row width. */}
               <span hidden>
@@ -2849,8 +2615,6 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
             <AcpSettings
               config={snapshot.config}
               compact={compact}
-              containerWidth={composerWidth}
-              availableWidth={availableForSettings}
               disabled={!live || snapshot.state === 'starting'}
               onSetMode={onSetMode}
               onSetConfig={onSetConfig}
@@ -2858,11 +2622,16 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
             />
           </div>
           <div className={styles.actionsRight}>
-            <span ref={noticeSlotRef} className={styles.contextNoticeSlot} data-acp-context-slot="">{contextNotice}</span>
-            <div ref={rightMetaRef} className={styles.actionsMeta}>
-              <AcpTelemetryMeter snapshot={snapshot} live={live} compact={compact} inlineRate={rateFits} />
-              <AcpGrantBadges grants={live ? snapshot.grants ?? [] : []} onRevoke={onRevokeGrants} />
-            </div>
+            {live && (
+              <AcpContextRing
+                usage={snapshot.info?.usage}
+                compact={compact}
+                canCompact={canCompact}
+                busy={busy}
+                onCompact={onCompact}
+                onSummary={onSummary}
+              />
+            )}
             {/* Said once, beside the button, while there is ample room on the action row. */}
             {showKeyHint && phase.action === 'send' && <span className={styles.keyHint} data-acp-key-hint="send" aria-hidden="true">
               <kbd>Enter</kbd> {t('sessions.acpKeySend')} · <kbd>Shift</kbd>+<kbd>Enter</kbd> {t('sessions.acpKeyNewline')}

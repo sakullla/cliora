@@ -429,7 +429,7 @@ test('component contracts: submitPlainText isolation, capability-gated fork fall
   assert.match(composerSrc, /submitPlainText\??:\s*\(text:\s*string\)\s*=>\s*Promise<void>/);
   assert.match(composerSrc, /async function submitPlainText\(rawText:\s*string\)/);
   assert.match(composerSrc, /await deliver\(text,\s*\[\]\)/);
-  assert.match(composerSrc, /data-acp-suggestions=/);
+  assert.doesNotMatch(composerSrc, /data-acp-suggestions=/);
   // T5-A2 regression guards:
   // 1. Prompt insertion accepts explicit caret position and guards DOM selection & session identity.
   assert.match(composerSrc, /function insertPromptBody\(body:\s*string,\s*at\?:\s*number\)/);
@@ -437,9 +437,7 @@ test('component contracts: submitPlainText isolation, capability-gated fork fall
   assert.match(composerSrc, /insertPromptBody\(document\.body,\s*insertAt\)/);
   // 2. Retry matches composed context-prefixed prompt text sent by deliver().
   assert.match(composerSrc, /composePromptWithContexts\(submittedImageText\(record\.text,\s*record\.items\),\s*record\.items,\s*\{\s*zh:\s*isZh\s*\}\)\.trim\(\) === target\.text\.trim\(\)/);
-  // 3. Dismissed suggestions key resets when suggestions clear or session switches.
-  assert.match(composerSrc, /if \(!suggestions\.length\) setDismissedSuggestionsKey\(''\)/);
-  // 4. Endpoint/non-local prompt mention keeps menu open while debounced search is loading.
+  // 3. Endpoint/non-local prompt mention keeps menu open while debounced search is loading.
   assert.match(composerSrc, /promptMentions\.loading/);
   assert.match(composerSrc, /data-acp-prompts-loading=/);
 

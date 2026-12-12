@@ -11,7 +11,7 @@ import { placeParts, type PlaceParts } from './railTitle';
 import { ActivityGlyph } from './SessionTerminal';
 import type { WorkbenchSession } from '../../types/launch';
 import { remoteSessionMayExist, sessionConfirmedEnded } from './sessionState';
-import { partitionCollapsed, type TaskBucket, type TaskState } from './sessionTaskState';
+import type { TaskBucket, TaskState } from './sessionTaskState';
 import styles from './SessionWorkbench.module.css';
 
 export type SessionTone = 'live' | 'idle' | 'bell' | 'error' | 'ended' | 'warning';
@@ -69,9 +69,6 @@ export type RailSession = {
   taskHint: string | null;
   /** The terminal's own command phase or program progress, worded; null when there is nothing to say. */
   command: SessionCommand | null;
-  collapsed: boolean;
-  /** The user marked this round for review; a display mark only. */
-  marked: boolean;
   /** 0 or 1 while the session is on screen in a split; null otherwise. */
   pane: number | null;
   /** Whether this row is an ACP conversation or a terminal session. */
@@ -106,7 +103,6 @@ export function groupRailSessions(
   options: {
     kindFilter?: SessionKindFilter;
     endedCollapsed: boolean;
-    collapsedOpen: boolean;
     collapsedProjects?: ReadonlySet<string>;
     narrow: boolean;
     search: string;
@@ -118,15 +114,13 @@ export function groupRailSessions(
   const visibleSessions = kindFilter === 'all'
     ? sessions
     : sessions.filter((item) => kindFilter === 'acp' ? item.kind === 'acp' : item.kind !== 'acp');
-  const collapsedIds = new Set(visibleSessions.filter((item) => item.collapsed).map((item) => item.session.id));
-  const { active: activeSessions, collapsed: collapsedSessions } = partitionCollapsed(visibleSessions, (item) => item.session.id, collapsedIds);
 
   // Confirmed ended sessions (neither pinned nor unconfirmed remote) settle into the ended group.
-  const endedSessions = activeSessions.filter(
+  const endedSessions = visibleSessions.filter(
     (item) => !item.pinned && !remoteSessionMayExist(item.session) && item.bucket === 'ended',
   );
   const endedIds = new Set(endedSessions.map((item) => item.session.id));
-  const liveSessions = activeSessions.filter((item) => !endedIds.has(item.session.id));
+  const liveSessions = visibleSessions.filter((item) => !endedIds.has(item.session.id));
 
   // Group active threads by project / directory / endpoint; pinned threads float to the top of
   // their own group without jumping across groups when state changes.
@@ -172,26 +166,19 @@ export function groupRailSessions(
 
   // Searching temporarily expands folded groups so matches inside them are immediately reachable.
   const effectiveEndedCollapsed = options.endedCollapsed && !options.narrow && !hasSearch;
-  const effectiveCollapsedOpen = options.collapsedOpen || hasSearch;
   const endedVisible = effectiveEndedCollapsed ? endedSessions.filter((item) => item.session.id === options.selectedId) : endedSessions;
-  const collapsedVisible = effectiveCollapsedOpen ? collapsedSessions : collapsedSessions.filter((item) => item.session.id === options.selectedId);
   const renderedIds = [
     ...projectGroups.flatMap((group) => group.visibleItems),
     ...endedVisible,
-    ...collapsedVisible,
   ].map((item) => item.session.id);
 
   return {
     hasSearch,
     visibleSessions,
-    activeSessions,
-    collapsedSessions,
     projectGroups,
     endedSessions,
     endedVisible,
-    collapsedVisible,
     effectiveEndedCollapsed,
-    effectiveCollapsedOpen,
     renderedIds,
   };
 }
@@ -266,10 +253,6 @@ export type SessionRailProps = {
   busy: boolean;
   canLaunch: boolean;
   endedCollapsed: boolean;
-  /** The collapsed section is open; its own preference never reopens itself. */
-  collapsedOpen: boolean;
-  /** Collapsed rows kept even while a search filter hides them, so the section stays honest. */
-  collapsedCount: number;
   onSearch: (query: string) => void;
   onSelect: (id: string, focusTerminal?: boolean) => void;
   onNewSession: () => void;
@@ -278,7 +261,6 @@ export type SessionRailProps = {
   onClearEnded: () => void;
   onToggleSlim: () => void;
   onToggleEnded: () => void;
-  onToggleCollapsedOpen: () => void;
   /** A vertical list was rearranged inside one group; `ids` is the group's new order. */
   onReorder?: (group: string, ids: string[]) => void;
 };
@@ -287,7 +269,7 @@ export type SessionRailProps = {
  * The session list is memoised: the workbench re-renders for many reasons, and the list only
  * has to follow the facts it shows.
  */
-export const SessionRail = memo(function SessionRail({ sessions, total, kindFilter: controlledKindFilter, onKindFilterChange, collapsedProjects, onToggleProjectGroup, onNewSessionForProject, renamingSessionId = null, onCommitRename, onCancelRename, running, ended, search, selectedId, narrow, slim, docked = false, drawer = false, busy, canLaunch, endedCollapsed, collapsedOpen, collapsedCount, onSearch, onSelect, onNewSession, onOpenMenu, onRemove, onClearEnded, onToggleSlim, onToggleEnded, onToggleCollapsedOpen, onReorder }: SessionRailProps) {
+export const SessionRail = memo(function SessionRail({ sessions, total, kindFilter: controlledKindFilter, onKindFilterChange, collapsedProjects, onToggleProjectGroup, onNewSessionForProject, renamingSessionId = null, onCommitRename, onCancelRename, running, ended, search, selectedId, narrow, slim, docked = false, drawer = false, busy, canLaunch, endedCollapsed, onSearch, onSelect, onNewSession, onOpenMenu, onRemove, onClearEnded, onToggleSlim, onToggleEnded, onReorder }: SessionRailProps) {
   const { t } = useTranslation();
   const listRef = useRef<HTMLDivElement>(null);
   const press = useRef<DragPress | null>(null);
@@ -334,22 +316,17 @@ export const SessionRail = memo(function SessionRail({ sessions, total, kindFilt
   const grouped = groupRailSessions(sessions, {
     kindFilter: effectiveKindFilter,
     endedCollapsed,
-    collapsedOpen,
     collapsedProjects,
     narrow,
     search,
     selectedId,
   });
   const {
-    hasSearch,
     visibleSessions,
-    collapsedSessions,
     projectGroups,
     endedSessions,
     endedVisible,
-    collapsedVisible,
     effectiveEndedCollapsed,
-    effectiveCollapsedOpen,
     renderedIds,
   } = grouped;
   // Text search filters the list before the rail sees it, so a selected session hidden by search is absent.
@@ -394,16 +371,13 @@ export const SessionRail = memo(function SessionRail({ sessions, total, kindFilt
     target.focus();
   }
 
-  // A collapsed row leaves this list but keeps its state, process and restore record.
-  const allCollapsedIds = new Set(sessions.filter((item) => item.collapsed).map((item) => item.session.id));
-  const { active: allActiveSessions } = partitionCollapsed(sessions, (item) => item.session.id, allCollapsedIds);
+  const allActiveSessions = sessions;
   // Tasks that need a person (approval/question/bell/unread error) and are not on screen: top bar jumps straight to them.
   const waiting = allActiveSessions.filter((item) => item.bucket === 'attention' && item.session.id !== selectedId);
   const reorderGroups: { key: string; items: RailSession[] }[] = [
     ...projectGroups.map((group) => ({ key: group.key, items: group.visibleItems })),
     ...(endedVisible.length > 0 ? [{ key: 'ended', items: endedVisible }] : []),
   ];
-  const shownCollapsedCount = effectiveKindFilter === 'all' && !hasSearch ? collapsedCount : collapsedSessions.length;
 
   function cancelDrag() {
     const current = press.current;
@@ -505,7 +479,7 @@ export const SessionRail = memo(function SessionRail({ sessions, total, kindFilt
     const dragging = drag?.id === session.id;
     const dropMark = drag && !dragging && drag.group === group && drag.target === session.id ? (drag.after ? 'after' : 'before') : undefined;
     const showRemove = !session.running || (narrow && selected);
-    return <div key={session.id} className={styles.row} data-running={session.running || undefined} data-pending={pending || undefined} data-attention={item.attention || undefined} data-task={item.task} data-bucket={item.bucket} data-collapsed={item.collapsed || undefined} data-marked={item.marked || undefined} data-selected={selected || undefined} data-on-screen={item.pane != null || undefined} data-session-kind={item.kind || undefined} data-renaming={isRenaming || undefined}
+    return <div key={session.id} className={styles.row} data-running={session.running || undefined} data-pending={pending || undefined} data-attention={item.attention || undefined} data-task={item.task} data-bucket={item.bucket} data-selected={selected || undefined} data-on-screen={item.pane != null || undefined} data-session-kind={item.kind || undefined} data-renaming={isRenaming || undefined}
       data-drag-group={group} data-drag-id={session.id} data-dragging={dragging || undefined} data-drop={dropMark}
       style={dragging ? { transform: `translateY(${drag.offset}px)` } : undefined}>
       {isRenaming ? <div className={`${styles.session} ${styles.sessionRenaming}`} data-session-id={session.id} aria-selected={selected}>
@@ -591,7 +565,6 @@ export const SessionRail = memo(function SessionRail({ sessions, total, kindFilt
         </span>
         {/* What the session is doing now — only when it needs saying — then how long it has run. */}
         <span className={styles.sessionMeta} data-tone={pending ? 'pending' : rowTone} data-task={item.task} data-command={command?.tone} data-quiet={quietState || undefined} aria-hidden="true">
-          {item.marked && <span className={styles.markBadge} title={t('sessions.taskReviewMarked')}><Icon name="eye" size={11} /></span>}
           {!quietState && <span className={styles.sessionState}>{state}</span>}
           {session.running && item.elapsed && <span className={styles.sessionTime}>{item.elapsed}</span>}
         </span>
@@ -688,13 +661,6 @@ export const SessionRail = memo(function SessionRail({ sessions, total, kindFilt
           {!compact && !narrow && <button type="button" className={styles.groupAction} disabled={busy} aria-label={t('sessions.clearEnded')} title={t('sessions.clearEndedTitle')} onClick={onClearEnded}><Icon name="trash" size={12} /><span>{t('sessions.clearEndedShort')}</span></button>}
         </div>
         {endedVisible.map((item) => renderSession(item, 'ended'))}
-      </div>}
-      {/* Collapsed rows keep their state, their process and their restore record; only the list moves them. */}
-      {shownCollapsedCount > 0 && <div className={styles.sessionGroup} role="presentation" data-group="collapsed">
-        <div className={styles.groupLabel} role="presentation">
-          <button type="button" className={styles.groupToggle} aria-expanded={effectiveCollapsedOpen} title={effectiveCollapsedOpen ? t('sessions.collapsedCollapse') : t('sessions.collapsedExpand')} onClick={onToggleCollapsedOpen}><Icon name="chevronDown" size={11} /><span className={styles.groupLabelText}>{t('sessions.collapsedGroup')}</span><em>{shownCollapsedCount}</em></button>
-        </div>
-        {collapsedVisible.map((item) => renderSession(item, 'collapsed'))}
       </div>}
       {total > 0 && visibleSessions.length === 0 && <div className={styles.railNoMatch}>
         <Icon name="search" size={20} />

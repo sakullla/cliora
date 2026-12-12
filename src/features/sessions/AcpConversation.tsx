@@ -40,9 +40,7 @@ import { AcpActionDock, pendingActionDockItems } from './acp/AcpAskUserDock';
 import { AcpAuthPanel } from './acp/AcpAuthPanel';
 import { AcpAutoApproveContext, type AcpAutoApproveControl } from './acp/AcpAutoApproval';
 import { AcpComposer, type AcpComposerHandle } from './acp/AcpComposer';
-import { AcpContextNotice } from './acp/AcpContextNotice';
 import { AcpCopyButton } from './acp/AcpCopyButton';
-import { AcpDetailContext, observeContextNoticeUsage, useAcpDetail } from './acp/acpDetailContext';
 import { AcpDiagnosticsDialog } from './acp/AcpDiagnosticsDialog';
 import type { ElicitationAction } from './acp/AcpElicitationForm';
 import { AcpEndedBar } from './acp/AcpEndedBar';
@@ -50,35 +48,20 @@ import { AcpExportDialog } from './acp/AcpExportDialog';
 import { AcpHistoryDialog } from './acp/AcpHistoryDialog';
 import { AcpInspector, type AcpInspectorDiffState } from './acp/AcpInspector';
 import { AcpPendingBar } from './acp/AcpPendingBar';
-import { AcpPlan } from './acp/AcpPlan';
 import { AcpUnsentQueue } from './acp/AcpQueue.tsx';
 import { queueOf } from './acp/acpQueue.ts';
 import { AcpRunStatus } from './acp/AcpRunStatus';
-import { ViewMemoryEpochContext } from './acp/acpRenderCache';
 import { AcpSessionContext, AcpToolContext } from './acp/acpImageCache';
 import type { AcpMessageEdit } from './acp/AcpMessage';
-import { readAcpDraft, writeAcpDraft } from './acp/acpDraftStorage';
+import { readAcpDraft } from './acp/acpDraftStorage';
 import { acpCanForkAt, buildAcpConversationSummary, buildBranchDraftFromMessage, planResendAttachments, type AcpRegenerateTarget } from './acp/acpSummary';
 import { AcpTimeline, type AcpTimelineHandle } from './acp/AcpTimeline';
 import { searchAcpTimeline, type AcpFindMatch } from './acp/acpSearch';
 import { acpRunPhase, hasCompactCommand, pendingApprovalItems, pendingRequest, visibleControls, visibleMessageText } from './acp/acpView';
 import { createChangedFilesExtractor, summarizeChangedFiles, type ChangedFileEntry } from './acp/changedFilesModel';
 import {
-  AcpDiffCommentsContext,
-  addDiffComment,
-  clearDiffComments,
-  removeDiffComment,
-  updateDiffComment,
-  useSessionDiffComments,
-  type AcpDiffCommentInput,
-  type AcpDiffCommentsContextValue,
-} from './acp/diffCommentsModel';
-import {
-  extractInspectorBackgroundTasks,
   inspectorHasContent,
   resolveInspectorOpen,
-  type InspectorSectionId,
-  type InspectorTabId,
 } from './acp/inspectorModel';
 import type { ProcessActivity } from './acp/timelineModel';
 import acpStyles from './acp/acp.module.css';
@@ -154,8 +137,9 @@ export type AcpConversationHandle = AcpComposerHandle & {
   openExport: () => void;
   forkCurrent: (messageId?: string | null, options?: { prefillDraft?: string; notice?: string }) => Promise<void>;
   openNewWithSummary: (upToTurnId?: string | null) => void;
-  openInspector: (section?: InspectorSectionId | InspectorTabId) => void;
+  openInspector: () => void;
   toggleInspector: () => void;
+  revokeAllGrants: () => Promise<void>;
   findMatches: (query: string, caseSensitive?: boolean) => AcpFindMatch[];
   /** Shows a match. A background refresh that lands on the match already shown changes
    *  nothing; a new query or `repeat` (the person stepping with Enter/Shift+Enter) reveals
@@ -251,13 +235,9 @@ type AcpConversationProps = {
   toolName: string;
   active: boolean;
   focused?: boolean;
-  /** Read-only peek preview mounted over the workbench peek overlay (R5). */
-  peeking?: boolean;
-  /** Suppresses keyboard shortcuts and interactive dock hotkeys while obscured by Peek (R5). */
-  suspendInput?: boolean;
   pane?: number;
   header?: ReactNode;
-  /** Controlled right-hand Inspector preference: null/undefined = smart default, boolean = explicit user choice. */
+  /** Controlled right-hand Changes & Diff drawer preference: null/undefined = closed, boolean = explicit user choice. */
   inspectorOpen?: boolean | null;
   /** Scope context & workspace list for the integrated prompt library picker. */
   promptContext?: PromptContext | null;
@@ -333,7 +313,7 @@ export const AcpConversation = memo(forwardRef<AcpConversationHandle, AcpConvers
   store: AcpStore;
   sessionId: string;
 }>(function AcpConversation({ store, sessionId, ...props }, ref) {
-  const viewActive = props.active || Boolean(props.peeking);
+  const viewActive = props.active;
   const subscribe = useCallback((listener: () => void) => {
     if (viewActive) return store.subscribe(sessionId, listener);
     // While hidden, wake only when this conversation's summary (turn end,
@@ -343,7 +323,6 @@ export const AcpConversation = memo(forwardRef<AcpConversationHandle, AcpConvers
     let lastQueue = store.get(sessionId)?.snapshot.queue;
     return store.subscribe(sessionId, () => {
       const current = store.get(sessionId);
-      observeContextNoticeUsage(sessionId, current?.snapshot.info?.usage);
       const nextSummary = store.summaries().get(sessionId);
       const nextQueue = current?.snapshot.queue;
       if (nextSummary === lastSummary && nextQueue === lastQueue) return;
@@ -362,8 +341,6 @@ export const AcpConversation = memo(forwardRef<AcpConversationHandle, AcpConvers
   && prev.toolName === next.toolName
   && prev.active === next.active
   && prev.focused === next.focused
-  && prev.peeking === next.peeking
-  && prev.suspendInput === next.suspendInput
   && prev.pane === next.pane
   && prev.header === next.header
   && prev.inspectorOpen === next.inspectorOpen
@@ -388,8 +365,6 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   toolName,
   active,
   focused = active,
-  peeking = false,
-  suspendInput = false,
   pane,
   header,
   inspectorOpen,
@@ -406,8 +381,6 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
 }, ref) {
   const { t, i18n } = useTranslation();
   const snapshot = conversation.snapshot;
-  // R5: this conversation's "show detailed process" switch (ADR-5).
-  const detailView = useAcpDetail(snapshot.id);
   const snapshotRef = useRef(snapshot);
   snapshotRef.current = snapshot;
   const lastSnapshotRef = useRef({ id: snapshot.id, seq: snapshot.seq });
@@ -464,14 +437,9 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   const [dismissedResumeGen, setDismissedResumeGen] = useState<number | null>(null);
   const [dragOver, setDragOver] = useState(false);
   const [localInspectorOpen, setLocalInspectorOpen] = useState<boolean | null>(null);
-  const [inspectorSectionRequest, setInspectorSectionRequest] = useState<{
-    section: InspectorSectionId | InspectorTabId;
-    nonce: number;
-  } | null>(null);
   const [diffState, setDiffState] = useState<AcpInspectorDiffState | null>(null);
   const [dockFocus, setDockFocus] = useState<{ requestId: string | null; nonce: number }>({ requestId: null, nonce: 0 });
   const [bodyWidth, setBodyWidth] = useState(0);
-  const [activeTurnItemId, setActiveTurnItemId] = useState<string | null>(null);
   const [inspectorDockedWidth, setInspectorDockedWidth] = useState(0);
 
   // R3: Real Git worktree changes & lazy per-file diffs (isolated per session).
@@ -520,8 +488,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     else window.open(url, '_blank', 'noopener,noreferrer');
   }, []);
 
-  const viewActive = active || peeking;
-  const readOnly = peeking;
+  const viewActive = active;
 
   useEffect(() => {
     if (!viewActive) return undefined;
@@ -557,7 +524,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   const registerAutoApproveOpener = useCallback((open: (() => void) | null) => { autoApproveOpener.current = open; }, []);
   const [autoApproveBusy, setAutoApproveBusy] = useState(false);
   const autoApproveEnabled = !!snapshot.autoApprove;
-  const autoApproveAvailable = live && !peeking && !!snapshot.autoApproveToggle;
+  const autoApproveAvailable = live && !!snapshot.autoApproveToggle;
   const autoApproveControl = useMemo<AcpAutoApproveControl | null>(() => (autoApproveAvailable ? {
     enabled: autoApproveEnabled,
     busy: autoApproveBusy,
@@ -575,15 +542,15 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   // Waiting for an answer is still inside the turn: the main button stops it.
   const turnBusy = acpTurnActive(snapshot) || turnWaiting(snapshot);
   const resumeKey = acpResumeKey(snapshot.resume);
-  const placement = !peeking && pane != null && pane >= 0 ? { gridColumn: pane + 1, gridRow: 1 } : undefined;
+  const placement = pane != null && pane >= 0 ? { gridColumn: pane + 1, gridRow: 1 } : undefined;
   const dockedApprovals = live && !login;
   // Non-docked approvals (fallback when live Action Dock is inactive).
   const waitingApprovals = pendingApprovalItems(snapshot);
   // The bar is a way to find a card, so it shows only while one is out of sight (R3).
   const [visiblePending, setVisiblePending] = useState<ReadonlySet<string>>(() => new Set());
   const offscreenApprovals = waitingApprovals.filter((id) => !visiblePending.has(id));
-  const canSend = !readOnly && live && !login && snapshot.state !== 'starting';
-  const showDropOverlay = !readOnly && !suspendInput && live && !login && (dragOver || dropActive);
+  const canSend = live && !login && snapshot.state !== 'starting';
+  const showDropOverlay = live && !login && (dragOver || dropActive);
   const [extractAllChangedFiles] = useState(createChangedFilesExtractor);
   const needFiles = viewActive || !!diffState;
   const allChangedFiles = useMemo(() => extractAllChangedFiles(needFiles ? snapshot.timeline : []), [extractAllChangedFiles, needFiles, snapshot.timeline]);
@@ -594,36 +561,15 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
       : []),
     [snapshot, dockedApprovals],
   );
-  const inSplit = !peeking && pane != null;
+  const inSplit = pane != null;
   const narrowBody = bodyWidth > 0 && bodyWidth < 860;
   const inspectorLayout: 'docked' | 'overlay' = (inSplit || narrowBody) ? 'overlay' : 'docked';
   const hasInspectorContent = useMemo(
-    () => inspectorHasContent(snapshot, { live }),
-    [snapshot, live],
+    () => inspectorHasContent(snapshot),
+    [snapshot],
   );
-  const liveBackgroundTasks = useMemo(
-    () => extractInspectorBackgroundTasks(snapshot, { live }),
-    [snapshot, live],
-  );
-  const activeSubagentsCount = useMemo(
-    () => snapshot.timeline.reduce(
-      (count, item) => (item.kind === 'subagent' && (item.state === 'running' || item.state === 'requires_action') ? count + 1 : count),
-      0,
-    ),
-    [snapshot.timeline],
-  );
-  const pendingPlanSteps = useMemo(() => {
-    const v2 = snapshot.plans ?? [];
-    if (v2.length > 0) {
-      return v2.reduce((sum, plan) => sum + (plan.entries ?? []).filter((entry) => entry.status !== 'completed').length, 0);
-    }
-    return (snapshot.plan ?? []).filter((entry) => entry.status !== 'completed').length;
-  }, [snapshot.plans, snapshot.plan]);
-  const inspectorBadgeCount = (liveBackgroundTasks.length + activeSubagentsCount + allChangedFiles.length) || pendingPlanSteps;
-  const inspectorBadgeWarning = useMemo(
-    () => snapshot.timeline.some((item) => item.kind === 'subagent' && item.state === 'requires_action'),
-    [snapshot.timeline],
-  );
+  const inspectorBadgeCount = allChangedFiles.length;
+  const inspectorBadgeWarning = false;
   const explicitInspectorPref = inspectorOpen !== undefined ? inspectorOpen : localInspectorOpen;
   const inspectorShowingDiff = Boolean(
     diffState && (
@@ -635,8 +581,6 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     ),
   );
   const inspectorEffectiveOpen = resolveInspectorOpen(explicitInspectorPref, inspectorShowingDiff);
-  // Hide the pinned top v1 Plan when the docked Inspector overview is already rendering it (R6).
-  const hidePinnedV1Plan = inspectorEffectiveOpen && inspectorLayout === 'docked' && !inspectorShowingDiff;
   const reportedDockedWidth = inspectorEffectiveOpen && !inspectorShowingDiff && inspectorLayout === 'docked'
     ? inspectorDockedWidth
     : 0;
@@ -644,7 +588,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   // Hide the duplicate waiting status pill whenever an approval/question decision surface
   // (expanded or minimized Action Dock, or inline pending cards / AcpPendingBar) is already shown (R5).
   const hasVisiblePendingSurface = dockItems.length > 0 || waitingApprovals.length > 0;
-  const hideDuplicateWaitingStatus = live && !login && !readOnly && hasVisiblePendingSurface
+  const hideDuplicateWaitingStatus = live && !login && hasVisiblePendingSurface
     && (runPhase.waitingFor === 'approval' || runPhase.waitingFor === 'answer');
 
   const setInspectorPreference = useCallback((next: boolean) => {
@@ -673,8 +617,6 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     if (prevSnapshotIdRef.current === snapshot.id) return;
     prevSnapshotIdRef.current = snapshot.id;
     setDiffState(null);
-    setInspectorSectionRequest(null);
-    setActiveTurnItemId(null);
     setExportOpen(false);
     setDismissedResumeGen(null);
     worktreeSeqRef.current += 1;
@@ -858,54 +800,6 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     }
   }, [turnBusy, live, inspectorEffectiveOpen, sessionId, refreshCheckpoints]);
 
-  // R4: Session-isolated Diff review comments context & plain-text submission.
-  const [draftSyncNonce, setDraftSyncNonce] = useState(0);
-  const diffComments = useSessionDiffComments(snapshot.id);
-  const insertDiffComments = useCallback((markdown: string): boolean => {
-    if (!markdown.trim() || readOnly) return false;
-    const composer = composerRef.current;
-    if (composer) {
-      const existing = composer.draftText();
-      const next = existing.trim() ? `${existing.replace(/\s+$/, '')}\n\n${markdown}` : markdown;
-      const inserted = composer.fillDraft(next, { allowHidden: true });
-      if (!inserted) return false;
-      if (live && !login) composer.focus();
-      setDraftSyncNonce((value) => value + 1);
-      return true;
-    }
-    const existing = readAcpDraft(snapshotRef.current.id);
-    const next = existing.trim() ? `${existing.replace(/\s+$/, '')}\n\n${markdown}` : markdown;
-    writeAcpDraft(snapshotRef.current.id, next);
-    setDraftSyncNonce((value) => value + 1);
-    return true;
-  }, [readOnly, live, login]);
-
-  const sendDiffComments = useCallback(async (markdown: string) => {
-    const trimmed = markdown.trim();
-    if (!trimmed) return;
-    if (!canSend) throw new Error(t('sessions.acpDiffCommentsSendFailed'));
-    if (composerRef.current?.submitPlainText) {
-      timelineRef.current?.jumpToLatest();
-      await composerRef.current.submitPlainText(trimmed);
-      return;
-    }
-    timelineRef.current?.jumpToLatest();
-    await onSend(trimmed, []);
-  }, [canSend, onSend, t]);
-
-  const diffCommentsContextValue = useMemo<AcpDiffCommentsContextValue>(() => ({
-    sessionId: snapshot.id,
-    comments: diffComments,
-    directory: snapshot.directory,
-    canSend: readOnly ? false : canSend,
-    addComment: readOnly ? () => null : (input: AcpDiffCommentInput) => addDiffComment(snapshot.id, input),
-    updateComment: readOnly ? () => null : (commentId: string, body: string) => updateDiffComment(snapshot.id, commentId, body),
-    removeComment: readOnly ? () => false : (commentId: string) => removeDiffComment(snapshot.id, commentId),
-    clearComments: readOnly ? () => {} : () => clearDiffComments(snapshot.id),
-    onInsertDraft: readOnly ? undefined : insertDiffComments,
-    onSendReview: readOnly ? undefined : sendDiffComments,
-  }), [snapshot.id, snapshot.directory, diffComments, readOnly, canSend, insertDiffComments, sendDiffComments]);
-
   // R7: Controlled Markdown image preview resolver (safe local relative paths only; external URLs stay blocked).
   const canReadLocalImages = Boolean(
     nativeAvailable
@@ -981,7 +875,6 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   const needsEndpointResume = useMemo(() => {
     if (
       !live
-      || readOnly
       || snapshot.transport?.target !== 'endpoint'
       || snapshot.transport.phase !== 'ready'
       || !snapshot.nativeSessionId
@@ -1000,7 +893,6 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     return lastReconnected > lastResumed;
   }, [
     live,
-    readOnly,
     snapshot.transport?.target,
     snapshot.transport?.phase,
     snapshot.nativeSessionId,
@@ -1036,14 +928,12 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     void handleNewWithSummary(summary, { openDialog: true });
   }, [toolName, i18n.language, handleNewWithSummary]);
   const canProtocolForkNow = supportsFork && Boolean(snapshot.nativeSessionId);
-  const branchDisabled = readOnly || !live || login || snapshot.state === 'starting' || turnBusy || Boolean(pending);
-  const branchTitle = readOnly
-    ? t('sessions.acpBranchDisabledReadOnly')
-    : (!live || login || snapshot.state === 'starting')
-      ? t('sessions.acpBranchDisabledNotReady')
-      : (turnBusy || Boolean(pending))
-        ? t('sessions.acpBranchDisabledBusy')
-        : t('sessions.acpBranchSummaryHint');
+  const branchDisabled = !live || login || snapshot.state === 'starting' || turnBusy || Boolean(pending);
+  const branchTitle = (!live || login || snapshot.state === 'starting')
+    ? t('sessions.acpBranchDisabledNotReady')
+    : (turnBusy || Boolean(pending))
+      ? t('sessions.acpBranchDisabledBusy')
+      : t('sessions.acpBranchSummaryHint');
   // ADR-4: a fork-capable conversation edits a prompt the agent named in place and
   // resends it on a fork; the same reasons keep it unavailable as branching.
   const editResendTitle = branchDisabled ? branchTitle : t('sessions.acpEditResendHint');
@@ -1051,8 +941,8 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   const editingRef = useRef(editing);
   editingRef.current = editing;
   useEffect(() => {
-    if (readOnly || !live || login) setEditing(null);
-  }, [readOnly, live, login]);
+    if (!live || login) setEditing(null);
+  }, [live, login]);
   const resendTypeLabels = useMemo(() => ({
     image: t('sessions.acpAttachmentTypeImage'),
     audio: t('sessions.acpAttachmentTypeAudio'),
@@ -1107,7 +997,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   }, [handleForkSession, t]);
   const forkBlocked = () => {
     const snap = snapshotRef.current;
-    return readOnly || !acpIsLive(snap) || acpNeedsLogin(snap) || snap.state === 'starting'
+    return !acpIsLive(snap) || acpNeedsLogin(snap) || snap.state === 'starting'
       || acpTurnActive(snap) || turnWaiting(snap) || Boolean(pendingRef.current)
       || !snap.agent?.sessionCapabilities?.fork || !snap.nativeSessionId;
   };
@@ -1122,7 +1012,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
       busy: false,
       draft: { current: '' },
     });
-  }, [lostNotice, resendPlanOf, readOnly]);
+  }, [lostNotice, resendPlanOf]);
   const handleEditResendCancel = useCallback(() => {
     if (editingRef.current?.busy) return;
     setEditing(null);
@@ -1197,7 +1087,6 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     void regenerateTurnRef.current(target);
   }, []);
   const handleBranchFromMessage = useCallback((message: AcpMessage) => {
-    if (readOnly) return;
     const snap = snapshotRef.current;
     if (!acpIsLive(snap) || acpNeedsLogin(snap) || snap.state === 'starting') return;
     if (acpTurnActive(snap) || turnWaiting(snap) || pendingRef.current) return;
@@ -1247,11 +1136,11 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
         throw new Error(detail ? t('sessions.acpBranchFailed', { reason: detail }) : t('sessions.acpForkFailed'));
       }
     });
-  }, [readOnly, toolName, i18n.language, handleForkSession, handleNewWithSummary, t]);
+  }, [toolName, i18n.language, handleForkSession, handleNewWithSummary, t]);
 
   useEffect(() => {
-    if (!live || login || !viewActive || readOnly || suspendInput) setDragOver(false);
-  }, [live, login, viewActive, readOnly, suspendInput]);
+    if (!live || login || !viewActive) setDragOver(false);
+  }, [live, login, viewActive]);
 
   useEffect(() => {
     const previous = lastSnapshotRef.current;
@@ -1297,11 +1186,6 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     openPromptPicker: () => composerRef.current?.openPromptPicker(),
     draftText: () => composerRef.current?.draftText() ?? '',
     focus: () => {
-      if (suspendInput) return;
-      if (readOnly) {
-        bodyRef.current?.querySelector<HTMLElement>('[role="log"]')?.focus();
-        return;
-      }
       const current = snapshotRef.current;
       const isLive = acpIsLive(current);
       const needsLogin = acpNeedsLogin(current);
@@ -1314,17 +1198,19 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     openExport: () => setExportOpen(true),
     forkCurrent: (messageId = null, options) => handleForkSession(snapshotRef.current.nativeSessionId, messageId, options),
     openNewWithSummary: (upToTurnId = null) => openSummaryNewForTurn(upToTurnId),
-    openInspector: (section) => {
+    openInspector: () => {
       setDiffState(null);
-      if (section) {
-        setInspectorSectionRequest((current) => ({ section, nonce: (current?.nonce ?? 0) + 1 }));
-      }
       setInspectorPreference(true);
     },
     toggleInspector: () => {
       const next = !inspectorStateRef.current.open;
       if (!next) setDiffState(null);
       setInspectorPreference(next);
+    },
+    revokeAllGrants: async () => {
+      const kinds = snapshotRef.current.grants ?? [];
+      if (!kinds.length) return;
+      await onRevokeGrants(kinds);
     },
     findMatches: (query, caseSensitive = false) => {
       const snap = snapshotRef.current;
@@ -1371,7 +1257,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
       open();
       return true;
     },
-  }), [onSend, setInspectorPreference, readOnly, suspendInput, handleForkSession, openSummaryNewForTurn]);
+  }), [onSend, onRevokeGrants, setInspectorPreference, handleForkSession, openSummaryNewForTurn]);
   handleRef.current = handle;
   useImperativeHandle(ref, () => handle, [handle]);
   useEffect(() => {
@@ -1501,7 +1387,6 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
 
   const handleOpenOverviewFromDiff = useCallback(() => {
     setDiffState(null);
-    setInspectorSectionRequest((current) => ({ section: 'files', nonce: (current?.nonce ?? 0) + 1 }));
     setInspectorPreference(true);
   }, [setInspectorPreference]);
 
@@ -1519,7 +1404,6 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   }, [inspectorLayout, setInspectorPreference]);
 
   const endedDraft = !live ? (composerRef.current?.draftText() || readAcpDraft(snapshot.id)) : '';
-  void draftSyncNonce;
   const diagnosticsText = useMemo(() => live ? '' : snapshot.diagnostics.join('\n'), [live, snapshot.diagnostics]);
   // A running conversation keeps them in the pane menu; once it ends they help explain why.
   const showDiagnostics = !live && snapshot.diagnostics.length > 0;
@@ -1534,19 +1418,26 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   }, []);
   const summaryFromNotice = useCallback(() => openSummaryNewForTurn(null), [openSummaryNewForTurn]);
 
-  return <AcpSessionContext.Provider value={snapshot.id}><AcpToolContext.Provider value={snapshot.toolId}><ViewMemoryEpochContext.Provider value={detailView.epoch}><AcpDetailContext.Provider value={detailView.detail}><AcpDiffCommentsContext.Provider value={diffCommentsContextValue}><div className={workbenchStyles.terminalInstance} hidden={!viewActive} style={placement} data-pane-session={snapshot.id} data-acp="true" data-peeking={peeking || undefined} data-acp-peeking={peeking || undefined} data-focused={(active && focused && !suspendInput) || undefined} data-running={live || undefined}>
-    {!peeking && header}
+  const showStatusBar = Boolean(
+    (!hideDuplicateWaitingStatus && live && snapshot.state !== 'ready' && snapshot.state !== 'starting' && snapshot.state !== 'auth_required')
+    || (!inspectorEffectiveOpen && allChangedFiles.length > 0)
+    || (!dockedApprovals && waitingApprovals.length > 0 && offscreenApprovals.length > 0)
+    || error
+    || resumeKey
+    || showDiagnostics,
+  );
+
+  return <AcpSessionContext.Provider value={snapshot.id}><AcpToolContext.Provider value={snapshot.toolId}><div className={workbenchStyles.terminalInstance} hidden={!viewActive} style={placement} data-pane-session={snapshot.id} data-acp="true" data-focused={(active && focused) || undefined} data-running={live || undefined}>
+    {header}
     <div
       ref={bodyRef}
       className={styles.acpBody}
       data-acp-body={snapshot.id}
-      data-peeking={peeking || undefined}
-      data-acp-detail={detailView.detail ? '' : undefined}
       data-inspector-open={inspectorEffectiveOpen ? '' : undefined}
       data-diff-open={inspectorShowingDiff ? '' : undefined}
       data-drop-active={showDropOverlay || undefined}
       onKeyDown={(event) => {
-        if (event.defaultPrevented || suspendInput) return;
+        if (event.defaultPrevented) return;
         if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && (event.key === 'ArrowUp' || event.key === 'ArrowDown')) {
           if (isEditableTarget(event.target)) return;
           const target = event.target as HTMLElement | null;
@@ -1557,7 +1448,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
         }
       }}
       onDragOver={(event) => {
-        if (readOnly || suspendInput || !live || login || !event.dataTransfer?.types?.includes('Files')) return;
+        if (!live || login || !event.dataTransfer?.types?.includes('Files')) return;
         event.preventDefault();
         setDragOver(true);
       }}
@@ -1566,7 +1457,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
       }}
       onDrop={(event) => {
         setDragOver(false);
-        if (readOnly || suspendInput || !live || login) return;
+        if (!live || login) return;
         const files = Array.from(event.dataTransfer?.files ?? []);
         if (!files.length) return;
         event.preventDefault();
@@ -1574,42 +1465,34 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
       }}
     >
       <div className={styles.acpMain} data-acp-main="">
-        {/* The stage bar shows the session's state; this node keeps it for assistive
-            tech only, so the pane never shows two differently worded states. */}
         <span className={acpStyles.srOnly} data-acp-state={snapshot.state} role="status">{t(acpStateKey(snapshot.state))}</span>
-        {/* A plan with its own id shows where it happened, in the timeline. The
-            pinned panel is only for the id-less v1 plan, suppressed while the docked
-            Inspector overview already displays it (R6). */}
-        {(snapshot.plans ?? []).length === 0 && !hidePinnedV1Plan && <AcpPlan entries={snapshot.plan} />}
         {timelineVisited && <AcpTimeline
           ref={timelineRef}
           onActivity={setActivity}
           onPendingVisibility={setVisiblePending}
-          trackActiveTurn={inspectorEffectiveOpen && !inspectorShowingDiff}
-          onActiveTurnChange={setActiveTurnItemId}
           snapshot={snapshot}
           toolName={toolName}
           active={viewActive}
           busyKey={pending}
           dockedAskUser={dockedApprovals}
           dockedApprovals={dockedApprovals}
-          onFocusActionDock={readOnly ? undefined : focusActionDock}
-          onAnswer={readOnly ? () => {} : (requestId, optionId) => void run(requestId, () => onAnswer(requestId, optionId))}
-          onAnswerAccess={readOnly ? () => {} : (accessId, decision) => void run(accessId, () => onAnswerAccess(accessId, decision))}
-          onKillTerminal={readOnly ? async () => {} : onKillTerminal}
-          onCancelWorkItem={readOnly ? undefined : onCancelWorkItem}
+          onFocusActionDock={focusActionDock}
+          onAnswer={(requestId, optionId) => void run(requestId, () => onAnswer(requestId, optionId))}
+          onAnswerAccess={(accessId, decision) => void run(accessId, () => onAnswerAccess(accessId, decision))}
+          onKillTerminal={onKillTerminal}
+          onCancelWorkItem={onCancelWorkItem}
           onOpenPath={onOpenPath}
           onOpenExternal={openExternal}
           resolveImage={resolveMarkdownImage}
           onOpenDiff={openDiff}
-          onRespondElicitation={readOnly ? async () => {} : onRespondElicitation}
-          onRespondUrlElicitation={readOnly ? undefined : onRespondUrlElicitation}
-          onOpenUrlElicitation={readOnly ? undefined : onOpenUrlElicitation}
+          onRespondElicitation={onRespondElicitation}
+          onRespondUrlElicitation={onRespondUrlElicitation}
+          onOpenUrlElicitation={onOpenUrlElicitation}
           onReuseMessage={canSend ? (text) => composerRef.current?.fillDraft(text) : undefined}
           onBranchMessage={handleBranchFromMessage}
           branchDisabled={branchDisabled}
           branchTitle={branchTitle}
-          onEditResendMessage={canProtocolForkNow && !readOnly ? handleEditResendStart : undefined}
+          onEditResendMessage={canProtocolForkNow ? handleEditResendStart : undefined}
           editResendTitle={editResendTitle}
           editingMessage={editing}
           onEditResendSubmit={handleEditResendSubmit}
@@ -1619,176 +1502,163 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
           onRetryTurn={canSend && !turnBusy ? (target) => { void composerRef.current?.retry(target); } : undefined}
           onQuickTrigger={canSend ? (prefix) => composerRef.current?.triggerPrefix(prefix) : undefined}
           onOpenPromptPicker={canSend && promptContext ? () => composerRef.current?.openPromptPicker() : undefined}
-          findOpen={!peeking && (findOpen || Boolean(searchState.query))}
-          searchQuery={peeking ? '' : searchState.query}
+          findOpen={findOpen || Boolean(searchState.query)}
+          searchQuery={searchState.query}
           searchCase={searchState.caseSensitive}
-          activeFindItemId={peeking ? null : (searchState.active?.itemId ?? null)}
-          activeFindGroupId={peeking ? null : (searchState.active?.groupId ?? null)}
+          activeFindItemId={searchState.active?.itemId ?? null}
+          activeFindGroupId={searchState.active?.groupId ?? null}
           activeFindOccurrence={searchState.active?.occurrence ?? 0}
           findRevealRevision={searchState.revision}
           jumpDock={floatDock}
         />}
-        {/* "Back to latest" floats here, just above whatever sits under the timeline, so it
-            never covers the input card or the run status row (ADR-3). */}
         {timelineVisited && <div ref={setFloatDock} className={styles.floatDock} data-acp-float-dock="" />}
-        {(resumeKey || showDiagnostics) && <div className={styles.acpFooter}>
-          {resumeKey && <AcpResumeHint key={`${snapshot.resume}:${resumeKey}`} resume={snapshot.resume} resumeKey={resumeKey} mark={snapshot.timeline.length} busy={turnBusy} />}
-          {showDiagnostics && <div className={styles.acpDiagnosticsWrap} data-acp-diagnostics="">
-            <details className={styles.acpDiagnostics}>
-              <summary className={styles.acpDiagnosticsSummary}>
-                <Icon name="chevronRight" size={12} className={styles.acpDiagnosticsChevron} />
-                <span>{t('sessions.acpDiagnostics', { count: snapshot.diagnostics.length })}</span>
-              </summary>
-              <pre className={styles.acpDiagnosticsPre}>{diagnosticsText}</pre>
-            </details>
-            <AcpCopyButton className={styles.acpDiagnosticsCopy} text={diagnosticsText} label={t('sessions.acpCopyDiagnostics')} />
+
+        {/* 3-Layer Zero-Collision Bottom Dock */}
+        <div className={styles.bottomDock} data-acp-bottom-dock="">
+          {/* Layer 1: High-focus blocking & recovery cards (permissions 1/2/3, access, elicitation, auth, reconnect, ended) */}
+          {needsEndpointResume && <div className={styles.acpEndpointResumeBanner} data-acp-endpoint-resume-banner="" role="status">
+            <span className={styles.acpEndpointResumeCopy}>
+              <Icon name="clock" size={13} />
+              <span>{t('sessions.acpEndpointReconnectedBanner')}</span>
+            </span>
+            <div className={styles.acpEndpointResumeActions}>
+              <button
+                type="button"
+                className={styles.acpEndpointResumeBtn}
+                data-acp-banner-resume-history=""
+                disabled={!!pending || turnBusy}
+                onClick={() => void run('resumeHistory', onResumeHistory)}
+              >
+                <Icon name="clock" size={12} />
+                <span>{pending === 'resumeHistory' ? t('sessions.acpEndpointResuming') : t('sessions.acpResumeHistory')}</span>
+              </button>
+              <button
+                type="button"
+                className={styles.acpResumeDismiss}
+                aria-label={t('sessions.acpResumeDismiss')}
+                title={t('sessions.acpResumeDismiss')}
+                onClick={() => setDismissedResumeGen(endpointGeneration)}
+              >
+                <Icon name="close" size={11} />
+              </button>
+            </div>
           </div>}
-        </div>}
-        {/* One calm run-status row + lightweight Inspector shortcut pills (only while the
-            right-hand drawer is collapsed) and fallback pending bar when approvals are not docked. */}
-        <div className={acpStyles.statusDock} data-acp-dock="">
-          {!hideDuplicateWaitingStatus && <AcpRunStatus snapshot={snapshot} toolName={toolName} activity={activity} active={viewActive} />}
-          {!inspectorEffectiveOpen && (liveBackgroundTasks.length > 0 || allChangedFiles.length > 0) && <div className={styles.statusDockPills} data-acp-dock-pills="">
-            {liveBackgroundTasks.length > 0 && <button
-              type="button"
-              className={acpStyles.sessionFilesPill}
-              data-acp-background-pill=""
-              title={t('sessions.acpBackgroundTasks', { count: liveBackgroundTasks.length })}
-              onClick={() => {
-                setDiffState(null);
-                setInspectorSectionRequest((current) => ({ section: 'background', nonce: (current?.nonce ?? 0) + 1 }));
-                setInspectorPreference(true);
-              }}
-            >
-              <span className={styles.acpBgPillDot} aria-hidden="true" />
-              <span>{t('sessions.acpBackgroundTasks', { count: liveBackgroundTasks.length })}</span>
-              <Icon name="chevronRight" size={10} />
-            </button>}
-            {allChangedFiles.length > 0 && <button
-              type="button"
-              className={acpStyles.sessionFilesPill}
-              data-acp-session-files=""
-              data-active={(diffState?.scope === 'all') || undefined}
-              title={t('sessions.acpSessionChangedFilesHint')}
-              onClick={() => {
-                setDiffState({ scope: 'all', segmentId: null, files: allChangedFiles, activePath: allChangedFiles[0].path });
-              }}
-            >
-              <Icon name="file" size={11} />
-              <span>{t('sessions.acpSessionChangedFiles', { count: allChangedSummary.files })}</span>
-              {(allChangedSummary.added > 0 || allChangedSummary.removed > 0) && <span className={acpStyles.changedFilesStats}>
-                {allChangedSummary.added > 0 && <span className={acpStyles.changedFilesAdded}>{t('sessions.acpDiffAdded', { count: allChangedSummary.added })}</span>}
-                {allChangedSummary.removed > 0 && <span className={acpStyles.changedFilesRemoved}>{t('sessions.acpDiffRemoved', { count: allChangedSummary.removed })}</span>}
-              </span>}
-              <Icon name="chevronRight" size={10} />
-            </button>}
-          </div>}
-          <AcpPendingBar count={dockedApprovals || readOnly ? 0 : waitingApprovals.length} offscreen={dockedApprovals || readOnly ? 0 : offscreenApprovals.length} onLocate={locatePending} />
-        </div>
-        {error && <p className={styles.acpError} role="alert">{error}</p>}
-        {needsEndpointResume && <div className={styles.acpEndpointResumeBanner} data-acp-endpoint-resume-banner="" role="status">
-          <span className={styles.acpEndpointResumeCopy}>
-            <Icon name="clock" size={13} />
-            <span>{t('sessions.acpEndpointReconnectedBanner')}</span>
-          </span>
-          <div className={styles.acpEndpointResumeActions}>
-            <button
-              type="button"
-              className={styles.acpEndpointResumeBtn}
-              data-acp-banner-resume-history=""
-              disabled={!!pending || turnBusy}
-              onClick={() => void run('resumeHistory', onResumeHistory)}
-            >
-              <Icon name="clock" size={12} />
-              <span>{pending === 'resumeHistory' ? t('sessions.acpEndpointResuming') : t('sessions.acpResumeHistory')}</span>
-            </button>
-            <button
-              type="button"
-              className={styles.acpResumeDismiss}
-              aria-label={t('sessions.acpResumeDismiss')}
-              title={t('sessions.acpResumeDismiss')}
-              onClick={() => setDismissedResumeGen(endpointGeneration)}
-            >
-              <Icon name="close" size={11} />
-            </button>
-          </div>
-        </div>}
-        {live && login && !readOnly && <AcpAuthPanel snapshot={snapshot} toolName={toolName} onAuthenticate={onAuthenticate} onLoginTerminal={onLoginTerminal}
-          onPreviewTerminalLogin={onPreviewTerminalLogin} onLogout={onLogout} />}
-        {live && !login && !readOnly && <AcpActionDock
-          snapshot={snapshot}
-          toolName={toolName}
-          active={active && focused && !suspendInput}
-          busyKey={pending}
-          dockApprovals={dockedApprovals}
-          onAnswerPermission={answerDockedPermission}
-          onAllowAlways={allowDockedAlways}
-          onAnswerAccess={answerDockedAccess}
-          onRespondElicitation={onRespondElicitation}
-          onRespondUrlElicitation={onRespondUrlElicitation}
-          onOpenUrlElicitation={onOpenUrlElicitation}
-          onLocateContext={(itemId) => timelineRef.current?.scrollToItem(itemId, { focus: false })}
-          focusRequestId={dockFocus.requestId}
-          focusNonce={dockFocus.nonce}
-        />}
-        {/* Hidden rather than removed while a login stands in for it or the conversation has
-            ended, so the draft (and a prompt a failed turn gave back) is still there afterwards. */}
-        <AcpAutoApproveContext.Provider value={autoApproveControl}>
-        <AcpComposer
-          ref={composerRef}
-          hidden={login || !live || readOnly}
-          active={active && !suspendInput && !readOnly}
-          snapshot={snapshot}
-          toolName={toolName}
-          live={live}
-          turnBusy={turnBusy}
-          busy={!!pending}
-          canSend={canSend}
-          promptContext={promptContext}
-          workspaces={workspaces}
-          dragActive={showDropOverlay}
-          onSend={async (text, attachments) => {
-            timelineRef.current?.jumpToLatest();
-            await onSend(text, attachments);
-          }}
-          onStop={() => void run('stop', onStop)}
-          onForceStop={() => void run('forceStop', onForceStop)}
-          onListFiles={onListFiles}
-          onReadImage={onReadImage}
-          onWithdrawAccess={(requestId) => onAnswerAccess(requestId, 'deny')}
-          onSetMode={onSetMode}
-          onSetConfig={onSetConfig}
-          onRevokeGrants={onRevokeGrants}
-          worktreeChanges={worktreeChanges}
-          onLoadWorktreeDiff={loadWorktreeFileDiff}
-          onRefreshWorktreeChanges={refreshWorktreeChanges}
-          contextNotice={live && !login && !readOnly ? <AcpContextNotice
-            sessionId={snapshot.id}
-            usage={snapshot.info?.usage}
-            canCompact={canCompact}
-            busy={!!pending}
-            onCompact={compactContext}
-            onSummary={summaryFromNotice}
-          /> : null}
-        />
-        </AcpAutoApproveContext.Provider>
-        {!live && <>
-          <AcpUnsentQueue queue={queueOf(snapshot)} />
-          {!readOnly && <AcpEndedBar
+          {live && login && <AcpAuthPanel snapshot={snapshot} toolName={toolName} onAuthenticate={onAuthenticate} onLoginTerminal={onLoginTerminal}
+            onPreviewTerminalLogin={onPreviewTerminalLogin} onLogout={onLogout} />}
+          {live && !login && <AcpActionDock
             snapshot={snapshot}
-            reattaching={reattaching}
-            busy={!!pending}
-            draft={endedDraft}
-            onResume={snapshot.hasSshOwner && snapshot.nativeSessionId
-              ? onReattachRemote
-              : resumableId ? () => onResumeNative(resumableId) : undefined}
-            onNewConversation={onNewConversation}
-            onOpenTerminal={onOpenTerminal ?? onLoginTerminal}
-            onReconnect={snapshot.transport?.target === 'endpoint' ? onReconnect : undefined}
-            onResumeHistory={snapshot.transport?.target === 'endpoint' ? onResumeHistory : undefined}
-            onExportMarkdown={(snapshot.timeline?.length ?? 0) > 0 ? () => setExportOpen(true) : undefined}
+            toolName={toolName}
+            active={active && focused}
+            busyKey={pending}
+            dockApprovals={dockedApprovals}
+            onAnswerPermission={answerDockedPermission}
+            onAllowAlways={allowDockedAlways}
+            onAnswerAccess={answerDockedAccess}
+            onRespondElicitation={onRespondElicitation}
+            onRespondUrlElicitation={onRespondUrlElicitation}
+            onOpenUrlElicitation={onOpenUrlElicitation}
+            onLocateContext={(itemId) => timelineRef.current?.scrollToItem(itemId, { focus: false })}
+            focusRequestId={dockFocus.requestId}
+            focusNonce={dockFocus.nonce}
           />}
-        </>}
+          {!live && <>
+            <AcpUnsentQueue queue={queueOf(snapshot)} />
+            <AcpEndedBar
+              snapshot={snapshot}
+              reattaching={reattaching}
+              busy={!!pending}
+              draft={endedDraft}
+              onResume={snapshot.hasSshOwner && snapshot.nativeSessionId
+                ? onReattachRemote
+                : resumableId ? () => onResumeNative(resumableId) : undefined}
+              onNewConversation={onNewConversation}
+              onOpenTerminal={onOpenTerminal ?? onLoginTerminal}
+              onReconnect={snapshot.transport?.target === 'endpoint' ? onReconnect : undefined}
+              onResumeHistory={snapshot.transport?.target === 'endpoint' ? onResumeHistory : undefined}
+              onExportMarkdown={(snapshot.timeline?.length ?? 0) > 0 ? () => setExportOpen(true) : undefined}
+            />
+          </>}
+
+          {/* Layer 2: Single calm conditional status / error / changed-files bar */}
+          {showStatusBar && <div className={styles.statusLayer} data-acp-status-layer="">
+            <div className={acpStyles.statusDock} data-acp-dock="">
+              {!hideDuplicateWaitingStatus && <AcpRunStatus snapshot={snapshot} toolName={toolName} activity={activity} active={viewActive} />}
+              {resumeKey && <AcpResumeHint key={`${snapshot.resume}:${resumeKey}`} resume={snapshot.resume} resumeKey={resumeKey} mark={snapshot.timeline.length} busy={turnBusy} />}
+              {error && <p className={styles.acpError} role="alert">
+                <span>{error}</span>
+                <button type="button" className={styles.acpResumeDismiss} aria-label={t('sessions.acpNoticeDismiss')} onClick={() => setError('')}>
+                  <Icon name="close" size={11} />
+                </button>
+              </p>}
+              <div className={styles.statusDockPills} data-acp-dock-pills="">
+                {!inspectorEffectiveOpen && allChangedFiles.length > 0 && <button
+                  type="button"
+                  className={acpStyles.sessionFilesPill}
+                  data-acp-session-files=""
+                  data-active={(diffState?.scope === 'all') || undefined}
+                  title={t('sessions.acpSessionChangedFilesHint')}
+                  onClick={() => {
+                    setDiffState({ scope: 'all', segmentId: null, files: allChangedFiles, activePath: allChangedFiles[0].path });
+                  }}
+                >
+                  <Icon name="file" size={11} />
+                  <span>{t('sessions.acpSessionChangedFiles', { count: allChangedSummary.files })}</span>
+                  {(allChangedSummary.added > 0 || allChangedSummary.removed > 0) && <span className={acpStyles.changedFilesStats}>
+                    {allChangedSummary.added > 0 && <span className={acpStyles.changedFilesAdded}>{t('sessions.acpDiffAdded', { count: allChangedSummary.added })}</span>}
+                    {allChangedSummary.removed > 0 && <span className={acpStyles.changedFilesRemoved}>{t('sessions.acpDiffRemoved', { count: allChangedSummary.removed })}</span>}
+                  </span>}
+                  <Icon name="chevronRight" size={10} />
+                </button>}
+                <AcpPendingBar count={dockedApprovals ? 0 : waitingApprovals.length} offscreen={dockedApprovals ? 0 : offscreenApprovals.length} onLocate={locatePending} />
+              </div>
+            </div>
+            {showDiagnostics && <div className={styles.acpDiagnosticsWrap} data-acp-diagnostics="">
+              <details className={styles.acpDiagnostics}>
+                <summary className={styles.acpDiagnosticsSummary}>
+                  <Icon name="chevronRight" size={12} className={styles.acpDiagnosticsChevron} />
+                  <span>{t('sessions.acpDiagnostics', { count: snapshot.diagnostics.length })}</span>
+                </summary>
+                <pre className={styles.acpDiagnosticsPre}>{diagnosticsText}</pre>
+              </details>
+              <AcpCopyButton className={styles.acpDiagnosticsCopy} text={diagnosticsText} label={t('sessions.acpCopyDiagnostics')} />
+            </div>}
+          </div>}
+
+          {/* Layer 3: Sleek floating AcpComposer (stays mounted while hidden so drafts survive login/end) */}
+          <AcpAutoApproveContext.Provider value={autoApproveControl}>
+            <AcpComposer
+              ref={composerRef}
+              hidden={login || !live}
+              active={active}
+              snapshot={snapshot}
+              toolName={toolName}
+              live={live}
+              turnBusy={turnBusy}
+              busy={!!pending}
+              canSend={canSend}
+              promptContext={promptContext}
+              workspaces={workspaces}
+              dragActive={showDropOverlay}
+              onSend={async (text, attachments) => {
+                timelineRef.current?.jumpToLatest();
+                await onSend(text, attachments);
+              }}
+              onStop={() => void run('stop', onStop)}
+              onForceStop={() => void run('forceStop', onForceStop)}
+              onListFiles={onListFiles}
+              onReadImage={onReadImage}
+              onWithdrawAccess={(requestId) => onAnswerAccess(requestId, 'deny')}
+              onSetMode={onSetMode}
+              onSetConfig={onSetConfig}
+              worktreeChanges={worktreeChanges}
+              onLoadWorktreeDiff={loadWorktreeFileDiff}
+              onRefreshWorktreeChanges={refreshWorktreeChanges}
+              canCompact={canCompact}
+              onCompact={compactContext}
+              onSummary={summaryFromNotice}
+            />
+          </AcpAutoApproveContext.Provider>
+        </div>
       </div>
       <AcpInspector
         snapshot={snapshot}
@@ -1800,13 +1670,8 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
         onOpenOverview={handleOpenOverviewFromDiff}
         onClose={handleCloseInspector}
         onLocateItem={locateFromInspector}
-        activeItemId={activeTurnItemId}
-        onKillTerminal={readOnly ? undefined : onKillTerminal}
-        onCancelWorkItem={readOnly ? undefined : onCancelWorkItem}
         onOpenPath={onOpenPath}
         onOpenTwiglane={onOpenTwiglane}
-        initialSection={inspectorSectionRequest?.section}
-        sectionNonce={inspectorSectionRequest?.nonce}
         onDockedWidthChange={setInspectorDockedWidth}
         worktreeChanges={worktreeChanges}
         worktreeLoading={worktreeLoading}
@@ -1816,17 +1681,12 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
         worktreeDiffLoadingPath={worktreeDiffLoadingPath}
         worktreeDiffError={worktreeDiffError}
         onLoadWorktreeFileDiff={nativeAvailable ? (path) => { void loadWorktreeFileDiff(path).catch(() => {}); } : undefined}
-        canSendReview={canSend}
-        onInsertDiffComments={readOnly ? undefined : insertDiffComments}
-        onSendDiffComments={readOnly ? undefined : sendDiffComments}
         checkpoints={checkpoints}
-        onPreviewRevert={readOnly ? undefined : handlePreviewRevert}
-        onRevertCheckpoint={readOnly ? undefined : handleRevertCheckpoint}
-        onReviewFileDiff={readOnly || !nativeAvailable ? undefined : handleReviewFileDiff}
-        onRevertHunk={readOnly || !nativeAvailable ? undefined : handleRevertHunk}
+        onPreviewRevert={handlePreviewRevert}
+        onRevertCheckpoint={handleRevertCheckpoint}
+        onReviewFileDiff={nativeAvailable ? handleReviewFileDiff : undefined}
+        onRevertHunk={nativeAvailable ? handleRevertHunk : undefined}
         reviewRevision={reviewRevision}
-        onForkTurn={supportsFork && live && !readOnly ? (_turnId, anchorMessageId) => handleForkSession(snapshotRef.current.nativeSessionId, anchorMessageId) : undefined}
-        onSummaryFromTurn={!supportsFork && !readOnly ? (turnId) => openSummaryNewForTurn(turnId) : undefined}
       />
       {showDropOverlay && <div className={styles.dropOverlay} data-acp-drop-overlay="" aria-hidden="true">
         <div className={styles.dropCard}>
@@ -1839,5 +1699,5 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     {diagnosticsOpen && createPortal(<AcpDiagnosticsDialog open={diagnosticsOpen} snapshot={snapshot} toolName={toolName} onClose={() => setDiagnosticsOpen(false)} onReconnect={onReconnect} onResumeHistory={onResumeHistory} />, document.body)}
     {historyOpen && createPortal(<AcpHistoryDialog open={historyOpen} snapshot={snapshot} toolName={toolName} onClose={() => { setHistoryOpen(false); void onCancelHistory?.(); }} onList={onNativeSessions} onDelete={onDeleteNativeSession} onResume={onResumeNative} onNewConversation={onNewConversation} onFork={supportsFork ? (sourceNativeId) => handleForkSession(sourceNativeId, null) : undefined} onNewWithSummary={(summaryPrompt) => handleNewWithSummary(summaryPrompt)} />, document.body)}
     {exportOpen && createPortal(<AcpExportDialog open={exportOpen} snapshot={snapshot} toolName={toolName} branch={worktreeChanges?.branch ?? null} onClose={() => setExportOpen(false)} onExportFile={onExportMarkdownFile} />, document.body)}
-  </div></AcpDiffCommentsContext.Provider></AcpDetailContext.Provider></ViewMemoryEpochContext.Provider></AcpToolContext.Provider></AcpSessionContext.Provider>;
+  </div></AcpToolContext.Provider></AcpSessionContext.Provider>;
 });

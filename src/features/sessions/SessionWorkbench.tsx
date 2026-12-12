@@ -49,9 +49,8 @@ import { disambiguateDirectoryLabels, normalizeRailDirectoryKey, placeParts, pro
 import { uploadDisplayName, useSessionUploads, type SessionUploadTask } from './sessionUploads';
 import uploadStyles from './sessionUploads.module.css';
 import { AcpConversation, type AcpConversationBridge, type AcpConversationHandle, type AcpFindMatch, type AcpInspectorSummary } from './AcpConversation';
-import type { QuickProjectDirectory } from './AcpAdvancedConfig';
 import type { AcpPresetStore, AcpServerDraft } from './acpPresetModel';
-import { WorkbenchLauncher, type LauncherQuickProject } from './WorkbenchLauncher';
+import { WorkbenchLauncher, type LauncherQuickProject, type QuickProjectDirectory } from './WorkbenchLauncher';
 import { acpIsLive, acpRow, acpTurnActive } from './acpSession';
 import { createAcpStore, type AcpSummary } from './acpStore';
 import { releaseAcpMedia, retainAcpMedia } from './acp/acpMediaCache';
@@ -63,10 +62,7 @@ import {
   writeAcpDraft,
 } from './acp/acpDraftStorage';
 import { launchInitialSettings, readAcpConfigCatalog } from './acp/acpConfigCatalog';
-import { clearDiffComments, remapDiffComments } from './acp/diffCommentsModel';
-import { observeContextNoticeUsage, readAcpDetail, toggleAcpDetail } from './acp/acpDetailContext';
 import { acpDisplayVars, acpNoticeAllowed, acpNoticeChime, acpNoticeEdge, acpZoomAction, type AcpNoticeState } from './acp/acpDisplay';
-import { searchOpenAcpSessions, type CrossSessionAcpMatch, type OpenAcpSearchSessionInput } from './acp/acpSearch';
 import { WorkbenchMenu } from './WorkbenchMenu';
 import { buildConversationTargetMenu, buildSessionRowMenu, buildStageMoreMenu, type ConversationTargetCallbacks, type WorkbenchMenuNode } from './workbenchMenuModel';
 import { readAcpContextTarget, type AcpContextActions } from './acp/acpContextTarget';
@@ -286,10 +282,6 @@ function rememberLaunchTool(toolId: string) {
 type RailArrangement = {
   pinned: string[];
   order: string[];
-  /** Sessions moved out of the active list; they keep their process, restore record and state. */
-  collapsed: string[];
-  /** Rounds the user marked as worth reviewing. A display mark, never a process or Git fact. */
-  reviewMarks: string[];
 };
 const RAIL_ARRANGE_KEY = 'cliora:workbench-rail-arrange';
 /** Pure-frontend custom session display names, keyed by session id (R4, ADR-1). */
@@ -353,7 +345,7 @@ export function remapArrangement(current: RailArrangement, restored: Record<stri
       .filter((id): id is string => id !== null);
     return mapped.filter((id, index) => mapped.indexOf(id) === index);
   };
-  return { ...current, pinned: remap(current.pinned), order: remap(current.order), collapsed: remap(current.collapsed), reviewMarks: remap(current.reviewMarks) };
+  return { ...current, pinned: remap(current.pinned), order: remap(current.order) };
 }
 
 /** The session the user last had selected; a restore maps it to its new id. */
@@ -397,17 +389,13 @@ function readRailArrangement(): RailArrangement {
   try {
     const raw = JSON.parse(localStorage.getItem(RAIL_ARRANGE_KEY) ?? '') as Partial<RailArrangement> | null;
     if (raw && Array.isArray(raw.pinned) && Array.isArray(raw.order)) {
-      const ids = (value: unknown) => Array.isArray(value) ? value.filter((id): id is string => typeof id === 'string') : [];
       return {
         pinned: raw.pinned.filter((id) => typeof id === 'string'),
         order: raw.order.filter((id) => typeof id === 'string'),
-        // An older record has no collapsed or marked ids: nothing was hidden or marked then.
-        collapsed: ids((raw as { collapsed?: unknown }).collapsed),
-        reviewMarks: ids((raw as { reviewMarks?: unknown }).reviewMarks),
       };
     }
   } catch { /* Storage is optional. */ }
-  return { pinned: [], order: [], collapsed: [], reviewMarks: [] };
+  return { pinned: [], order: [] };
 }
 
 function currentAppTheme(): TerminalTheme {
@@ -560,7 +548,6 @@ type RailHandlers = {
   onRemove: (session: WorkbenchSession) => void;
   onClearEnded: () => void;
   onToggleSlim: () => void;
-  onToggleCollapsedOpen: () => void;
   onToggleProjectGroup: (groupKey: string) => void;
   onReorder: (group: string, ids: string[]) => void;
   onKindFilterChange: (filter: SessionKindFilter) => void;
@@ -700,9 +687,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   function registerConversation(snapshot: AcpSessionSnapshot | null | undefined) {
     if (snapshot && retiredSessionIds.current.has(snapshot.id)) return;
     acpStore.register(snapshot);
-    if (snapshot && acpStore.get(snapshot.id)?.snapshot === snapshot && snapshot.info?.usage) {
-      observeContextNoticeUsage(snapshot.id, snapshot.info.usage);
-    }
   }
   /** The summary of a session's native conversation, or null for a terminal session. */
   function conversationOf(id: string): AcpSummary | null {
@@ -874,13 +858,10 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   const [semanticsById, setSemanticsById] = useState<Map<string, TerminalSemantics | null>>(() => new Map());
   // 终端自己上报的命令阶段与程序进度（OSC 133 / 9;4）。它们描述命令，不参与 AI 任务状态。
   const [commandById, setCommandById] = useState<Map<string, TerminalCommandState | null>>(() => new Map());
-  const [collapsedOpen, setCollapsedOpen] = useState(false);
   const [activeOutputIds, setActiveOutputIds] = useState<Set<string>>(() => new Set());
   const [scrolledIds, setScrolledIds] = useState<Set<string>>(() => new Set());
   const [titles, setTitles] = useState<Map<string, string>>(() => new Map());
   const [menu, setMenu] = useState<MenuState | null>(null);
-  // A temporary look covers the current terminal. It is not a selection or a split pane.
-  const [peekSessionId, setPeekSessionId] = useState<string | null>(null);
   const [appearanceOpen, setAppearanceOpen] = useState(false);
   const worktreeMenuRef = useRef<HTMLDivElement>(null);
   const worktreeSwitchRef = useRef<HTMLSpanElement>(null);
@@ -1023,26 +1004,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     });
     setSplit((current) => current && current.every((id) => scopedSessions.some((item) => item.id === id)) ? current : null);
   }, [activeTargetId, scopedSessions]);
-  const peekSessionIdRef = useRef(peekSessionId);
-  peekSessionIdRef.current = peekSessionId;
-  // The looked-at session leaving the list closes the cover. A list error does not,
-  // and neither does keeping the original selection. Split replaces the cover.
-  useEffect(() => {
-    if (!peekSessionId) return;
-    if (split || peekSessionId === selectedId || !scopedSessions.some((item) => item.id === peekSessionId)) setPeekSessionId(null);
-  }, [peekSessionId, selectedId, scopedSessions, split]);
-  useEffect(() => {
-    if (!peekSessionId) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
-      event.preventDefault();
-      event.stopPropagation();
-      event.stopImmediatePropagation();
-      closePeek();
-    };
-    window.addEventListener('keydown', onKey, true);
-    return () => window.removeEventListener('keydown', onKey, true);
-  }, [peekSessionId]);
 
   useEffect(() => { setActiveTargetId(remoteTargetId); }, [remoteTargetId]);
   useEffect(() => { setQuickError(null); }, [activeTargetId]);
@@ -1077,12 +1038,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   }, [active, remoteIntent]);
 
   const [findOpen, setFindOpen] = useState(false);
-  const [findScope, setFindScope] = useState<'current' | 'all'>('current');
   const [findQuery, setFindQuery] = useState('');
-  const [crossFindQuery, setCrossFindQuery] = useState('');
-  const [crossFindRevision, setCrossFindRevision] = useState(0);
-  const [crossActiveHitKey, setCrossActiveHitKey] = useState('');
-  const [pendingCrossFindToken, setPendingCrossFindToken] = useState(0);
   const [findMatches, setFindMatches] = useState<WorkbenchFindMatch[]>([]);
   const [findIndex, setFindIndex] = useState(0);
   const [findRevision, setFindRevision] = useState(0);
@@ -1092,13 +1048,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   const findSessionRef = useRef<string | null>(null);
   const findMatchesCountRef = useRef(0);
   const findRefreshTimer = useRef(0);
-  const pendingCrossFindRef = useRef<{
-    sessionId: string;
-    query: string;
-    caseSensitive: boolean;
-    match: AcpFindMatch;
-    attempts: number;
-  } | null>(null);
 
   const [composerOpen, setComposerOpen] = useState(false);
   const [composerDrafts, setComposerDrafts] = useState<Record<string, string>>({});
@@ -1106,10 +1055,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   const [composerSendingIds, setComposerSendingIds] = useState<Set<string>>(() => new Set());
   const composerSending = useRef(new Set<string>());
   const composerInputRef = useRef<HTMLTextAreaElement>(null);
-  useLayoutEffect(() => {
-    const node = composerInputRef.current;
-    if (node) node.disabled = !!peekSessionId;
-  }, [peekSessionId, composerOpen, selectedId]);
   const [copiedState, setCopiedState] = useState<'path' | 'output' | 'selection' | 'empty' | 'branch' | null>(null);
   const copyTimerRef = useRef<number>(0);
   const linkErrorTimer = useRef<number>(0);
@@ -1182,9 +1127,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       await native.forgetWorkbenchRestore(savedId);
       dismissedRestoreIds.current.add(savedId);
       dropRestoreRow(savedId);
-      setArrangement((current) => (current.collapsed.includes(savedId) || current.reviewMarks.includes(savedId))
-        ? { ...current, collapsed: current.collapsed.filter((item) => item !== savedId), reviewMarks: current.reviewMarks.filter((item) => item !== savedId) }
-        : current);
       updateCustomSessionNames((current) => {
         if (!Object.hasOwn(current, savedId)) return current;
         const next = { ...current };
@@ -1192,7 +1134,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         return next;
       });
       clearAcpDraft(savedId);
-      clearDiffComments(savedId);
       forgetDraftAttachments(savedId);
     } catch (value) {
       setActionError(formatFailure(value, t('sessions.closeFailed'), t('sessions.closeNext')));
@@ -1450,19 +1391,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       if (!alive || !event || typeof event.sessionId !== 'string') return;
       if (acpStore.retired(event.sessionId) || retiredSessionIds.current.has(event.sessionId)) return;
       const known = acpStore.known(event.sessionId);
-      const existing = acpStore.get(event.sessionId);
-      // Track context usage drops below 0.6 even while a conversation is hidden,
-      // skipping stale seq snapshots/events that acpStore will discard (R7, ADR-10).
-      if (event.kind === 'snapshot') {
-        if (event.snapshot && event.snapshot.id === event.sessionId
-          && (!existing || event.seq >= existing.snapshot.seq)) {
-          observeContextNoticeUsage(event.sessionId, event.snapshot.info?.usage);
-        }
-      } else if (event.kind === 'info') {
-        if (existing ? event.seq > existing.snapshot.seq : known) {
-          observeContextNoticeUsage(event.sessionId, event.info?.usage);
-        }
-      }
       // Folded with the other events of this frame, then only that session's view renders.
       acpStore.push(event);
       // A conversation this window has not seen yet (another window started it): read the
@@ -1602,8 +1530,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   findOpenRef.current = findOpen;
   const findQueryRef = useRef(findQuery);
   findQueryRef.current = findQuery;
-  const findScopeRef = useRef(findScope);
-  findScopeRef.current = findScope;
 
   /**
    * 提示音 for conversations (R16), with the terminal's own rules: a finished turn, a
@@ -2056,15 +1982,12 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
 
   const scheduleFindRefresh = useCallback((id: string) => {
     if (!findOpenRef.current || !findQueryRef.current.trim() || findRefreshTimer.current) return;
-    const isCurrent = id === selectedIdRef.current;
-    const isCrossAcp = findScopeRef.current === 'all' && acpStore.has(id);
-    if (!isCurrent && !isCrossAcp) return;
+    if (id !== selectedIdRef.current) return;
     findRefreshTimer.current = window.setTimeout(() => {
       findRefreshTimer.current = 0;
-      if (isCurrent) setFindRevision((current) => current + 1);
-      if (findScopeRef.current === 'all') setCrossFindRevision((current) => current + 1);
+      setFindRevision((current) => current + 1);
     }, 140);
-  }, [acpStore]);
+  }, []);
 
   function openFind() {
     setAppearanceOpen(false);
@@ -2569,27 +2492,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     if (dialogInteraction === 'acp' && resumeLatest) setResumeLatest(false);
   }, [endpointId, selectedLaunchTool, launchMode, resumeLatest, dialogInteraction, dialogYolo]);
 
-  // Debounce cross-session ACP search (120ms) so fast typing across large open logs stays smooth.
-  useEffect(() => {
-    if (!findOpen || findScope !== 'all') {
-      setCrossFindQuery('');
-      return;
-    }
-    if (!findQuery.trim()) {
-      setCrossFindQuery('');
-      return;
-    }
-    const timer = window.setTimeout(() => setCrossFindQuery(findQuery), 120);
-    return () => window.clearTimeout(timer);
-  }, [findOpen, findScope, findQuery]);
-
-  // Fall back to current-session scope if all open ACP conversations have been closed.
-  useEffect(() => {
-    if (findScope === 'all' && conversationRows.length === 0) {
-      setFindScope('current');
-    }
-  }, [findScope, conversationRows.length]);
-
   useEffect(() => {
     const previousId = findSessionRef.current;
     if (previousId && previousId !== selectedId) {
@@ -2597,10 +2499,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       handles.current.get(previousId)?.revealMatch(null);
       // Paused, not cleared: coming back to the same match must not reopen what the reader folded.
       acpHandles.current.get(previousId)?.revealMatch(null, { suspend: true });
-    }
-    const pendingCross = pendingCrossFindRef.current;
-    if (pendingCross && pendingCross.sessionId !== selectedId && pendingSelectionId.current !== pendingCross.sessionId) {
-      pendingCrossFindRef.current = null;
     }
     if (!findOpen || !selectedId || !findQuery.trim()) {
       setFindMatches([]);
@@ -2619,31 +2517,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     findSessionRef.current = selectedId;
     const acpHandle = acpHandles.current.get(selectedId);
     if (acpHandle) {
-      const targetCross = pendingCrossFindRef.current?.sessionId === selectedId ? pendingCrossFindRef.current : null;
-      const effectiveQuery = targetCross ? targetCross.query : findQuery;
-      const effectiveCase = targetCross ? targetCross.caseSensitive : findCase;
-      const matches: WorkbenchFindMatch[] = acpHandle.findMatches(effectiveQuery, effectiveCase).map((match) => ({ kind: 'acp', match }));
-      const key = selectedId + '\n' + effectiveQuery + '\n' + effectiveCase;
-      if (targetCross) {
-        pendingCrossFindRef.current = null;
-        const exactIdx = matches.findIndex((entry) =>
-          entry.kind === 'acp'
-          && entry.match.itemId === targetCross.match.itemId
-          && entry.match.occurrence === targetCross.match.occurrence,
-        );
-        const itemIdx = exactIdx >= 0
-          ? exactIdx
-          : matches.findIndex((entry) => entry.kind === 'acp' && entry.match.itemId === targetCross.match.itemId);
-        const nextIndex = itemIdx >= 0 ? itemIdx : 0;
-        findKeyRef.current = key;
-        findIndexRef.current = nextIndex;
-        findMatchesCountRef.current = matches.length;
-        setFindMatches(matches);
-        setFindIndex(nextIndex);
-        const revealTarget = matches[nextIndex]?.kind === 'acp' ? matches[nextIndex].match : targetCross.match;
-        acpHandle.revealMatch(revealTarget, { repeat: true });
-        return;
-      }
+      const matches: WorkbenchFindMatch[] = acpHandle.findMatches(findQuery, findCase).map((match) => ({ kind: 'acp', match }));
+      const key = selectedId + '\n' + findQuery + '\n' + findCase;
       const nextIndex = key === findKeyRef.current ? Math.min(findIndexRef.current, Math.max(0, matches.length - 1)) : 0;
       findKeyRef.current = key;
       findIndexRef.current = nextIndex;
@@ -2652,14 +2527,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       setFindIndex(nextIndex);
       acpHandle.revealMatch(matches[nextIndex]?.kind === 'acp' ? matches[nextIndex].match : null);
       return;
-    }
-    if (pendingCrossFindRef.current?.sessionId === selectedId && conversations.has(selectedId)) {
-      if (pendingCrossFindRef.current.attempts < 12) {
-        pendingCrossFindRef.current.attempts += 1;
-        const frame = requestAnimationFrame(() => setPendingCrossFindToken((value) => value + 1));
-        return () => cancelAnimationFrame(frame);
-      }
-      pendingCrossFindRef.current = null;
     }
     const handle = handles.current.get(selectedId);
     if (!handle) {
@@ -2680,12 +2547,10 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     setFindMatches(matches);
     setFindIndex(nextIndex);
     handle.highlightMatches(terminalMatches, terminalMatches.length ? nextIndex : -1);
-    // Keep the reader's locked scroll position during live output refreshes of the same query;
-    // jump immediately when the query changes or the first match appears.
     if (!sameQuery || !hadMatches || !terminalMatches.length) {
       handle.revealMatch(terminalMatches[nextIndex] ?? null);
     }
-  }, [findOpen, findQuery, findCase, selectedId, findRevision, pendingCrossFindToken, activeTargetId, conversations]);
+  }, [findOpen, findQuery, findCase, selectedId, findRevision, activeTargetId, conversations]);
 
   useEffect(() => { if (!splitRoom) setSplit(null); }, [splitRoom]);
   useEffect(() => { if (!split) setSplitRatio(0.5); }, [split]);
@@ -2699,7 +2564,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   }
 
   function startRenameSession(id: string) {
-    setPeekSessionId(null);
     if (focusMode) setFocusMode(false);
     if (railHost && railSlim) onToggleRailSlim?.();
     if (!railHost) setNarrowRailOpen(true);
@@ -2739,7 +2603,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     for (const [oldId, newId] of entries) {
       remapAcpDraft(oldId, newId);
       void moveDraftAttachments(oldId, newId);
-      remapDiffComments(oldId, newId);
     }
     setInspectorPrefs((current) => {
       let changed = false;
@@ -2812,7 +2675,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     if (!others.length) return;
     const partner = recentSessionIds.find((id) => id !== current && others.some((item) => item.id === id))
       ?? (others.find((item) => item.running) ?? others[0]).id;
-    setPeekSessionId(null);
     setSplit([current, partner]);
     setInspectorPrefs((prefs) => {
       if (prefs[current] == null && prefs[partner] == null) return prefs;
@@ -2989,7 +2851,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         bell: false,
         outputActive: conversation.state === 'running',
         resting: conversation.state === 'ready',
-        marked: arrangement.reviewMarks.includes(session.id),
         verified: false,
         unread: unreadIds.has(session.id),
       };
@@ -3006,7 +2867,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       outputActive: activeOutputIds.has(session.id),
       resting: semantics?.inputReady === true,
       program: commandById.get(session.id)?.program,
-      marked: arrangement.reviewMarks.includes(session.id),
       // A returned result counts only after a real Git re-read recorded its own key.
       verified: !!review && review.status === 'returned' && reviewEvidenceVerified(reviewResultKey(review), codeStatusReviews.get(session.id)),
       unread: unreadIds.has(session.id),
@@ -3047,44 +2907,11 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     return hint ? { tone: hint.tone, label: t(hint.key, hint.params), activityTone: commandActivityTone(hint.tone) } : null;
   }
 
-  /** 远程会话跨重启重连会换本地 session.id，使用稳定的 remote:<remoteSessionId> 作为收起键。 */
-  function collapseKeyOf(session: Pick<WorkbenchSession, 'id' | 'remoteSessionId'>): string {
-    return session.remoteSessionId ? `remote:${session.remoteSessionId}` : session.id;
-  }
-
-  /** 收起只是列表动作：不调用 close、不清恢复记录、不停止本地或远程进程。 */
-  function toggleCollapseSession(id: string) {
-    const session = allSessionsRef.current.find((item) => item.id === id);
-    const stableKey = session ? collapseKeyOf(session) : id;
-    setArrangement((current) => {
-      const wasCollapsed = current.collapsed.includes(id) || current.collapsed.includes(stableKey);
-      const without = current.collapsed.filter((item) => item !== id && item !== stableKey);
-      return {
-        ...current,
-        collapsed: wasCollapsed ? without : [...without, stableKey],
-      };
-    });
-  }
-
-  /** 显式待审阅标记只改变任务展示，不改写进程、Git 或审阅结果。 */
-  function toggleReviewMark(id: string) {
-    setArrangement((current) => ({
-      ...current,
-      reviewMarks: current.reviewMarks.includes(id) ? current.reviewMarks.filter((item) => item !== id) : [...current.reviewMarks, id],
-    }));
-  }
-
   function forgetSession(id: string, options?: { preserveArrangement?: boolean }) {
     if (acpStore.known(id)) {
       acpStore.retire(id);
       releaseAcpMedia(id);
-      clearDiffComments(id);
     }
-    const forgotten = allSessionsRef.current.find((item) => item.id === id);
-    const remoteKey = forgotten?.remoteSessionId
-      && !allSessionsRef.current.some((item) => item.id !== id && item.remoteSessionId === forgotten.remoteSessionId)
-      ? `remote:${forgotten.remoteSessionId}`
-      : null;
     const retired = retiredSessionIds.current;
     retired.delete(id);
     retired.add(id);
@@ -3104,16 +2931,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     setSemanticsById((current) => { if (!current.has(id)) return current; const next = new Map(current); next.delete(id); return next; });
     setCommandById((current) => { if (!current.has(id)) return current; const next = new Map(current); next.delete(id); return next; });
     if (!options?.preserveArrangement) {
-      setArrangement((current) => {
-        const dropCollapsed = current.collapsed.includes(id) || (!!remoteKey && current.collapsed.includes(remoteKey));
-        const dropReview = current.reviewMarks.includes(id);
-        if (!dropCollapsed && !dropReview) return current;
-        return {
-          ...current,
-          collapsed: dropCollapsed ? current.collapsed.filter((item) => item !== id && item !== remoteKey) : current.collapsed,
-          reviewMarks: dropReview ? current.reviewMarks.filter((item) => item !== id) : current.reviewMarks,
-        };
-      });
       updateCustomSessionNames((current) => {
         if (!Object.hasOwn(current, id)) return current;
         const next = { ...current };
@@ -4411,7 +4228,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   }
 
   async function submitComposer() {
-    if (peekSessionIdRef.current) return;
     if (!selected || !selected.running || composerSending.current.has(selected.id)) return;
     const text = composerDrafts[selected.id] ?? '';
     if (!text.trim()) return;
@@ -4423,7 +4239,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       const conversation = !!conversationOf(selected.id);
       const local = !conversation && !selected.remoteSessionId && !selected.projectId?.startsWith('remote:');
       const outgoing = local ? await localSessionPrompt(text, selected.toolId) : text;
-      if (selectedIdRef.current !== selected.id || peekSessionIdRef.current) return;
+      if (selectedIdRef.current !== selected.id) return;
       const input = !conversation && outgoing.includes('\n') && handles.current.get(selected.id)?.bracketedPaste
         ? `\x1b[200~${outgoing.replace(/\x1b/g, '')}\x1b[201~` : outgoing;
       if (!await sendToSession(selected, input + '\r')) return;
@@ -4487,109 +4303,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     }
   }
 
-  const crossFindResult = useMemo(() => {
-    if (!findOpen || findScope !== 'all') return null;
-    const entries: OpenAcpSearchSessionInput[] = [];
-    for (const row of conversationRows) {
-      if (acpStore.retired(row.id)) continue;
-      const conv = acpStore.get(row.id);
-      if (!conv) continue;
-      const title = taskTitle(row) || conv.snapshot.info?.title || toolName(row);
-      entries.push({
-        sessionId: row.id,
-        title,
-        toolId: row.toolId,
-        toolName: toolName(row),
-        projectId: row.projectId ?? null,
-        directory: row.directory ?? '',
-        snapshot: conv.snapshot,
-        active: row.id === selectedId,
-      });
-    }
-    return searchOpenAcpSessions(entries, crossFindQuery, findCase, {
-      maxMatchesPerSession: 25,
-      maxTotalMatches: 120,
-      snippetRadius: 48,
-    });
-  }, [findOpen, findScope, conversationRows, acpStore, crossFindQuery, findCase, selectedId, crossFindRevision, customSessionNames, titles, projects, remoteProjects, gitContexts, tools]);
-
-  const crossFlatHits = useMemo(
-    () => (crossFindResult ? crossFindResult.groups.flatMap((group) => group.matches) : []),
-    [crossFindResult],
-  );
-
-  function crossFindRoleLabel(hit: CrossSessionAcpMatch): string {
-    if (hit.itemKind === 'message') {
-      if (hit.itemRole === 'user') return t('sessions.acpFindRoleUser');
-      if (hit.itemRole === 'thought') return t('sessions.acpFindRoleThought');
-      return t('sessions.acpFindRoleAgent');
-    }
-    if (hit.itemKind === 'tool' || hit.itemKind === 'subagent') return t('sessions.acpFindRoleTool');
-    if (hit.itemKind === 'plan') return t('sessions.acpFindRolePlan');
-    if (hit.itemKind === 'notice' || hit.itemKind === 'compaction') return t('sessions.acpFindRoleNotice');
-    return t('sessions.acpFindRoleOther');
-  }
-
-  function jumpToCrossMatch(hit: CrossSessionAcpMatch) {
-    const query = findQuery.trim() ? findQuery : crossFindQuery;
-    const targetMatch: AcpFindMatch = hit.groupId
-      ? { itemId: hit.itemId, occurrence: hit.occurrence, groupId: hit.groupId }
-      : { itemId: hit.itemId, occurrence: hit.occurrence };
-    setCrossActiveHitKey(`${hit.sessionId}:${hit.itemId}:${hit.occurrence}`);
-
-    if (hit.sessionId === selectedIdRef.current) {
-      const acpHandle = acpHandles.current.get(hit.sessionId);
-      if (acpHandle) {
-        const matches: WorkbenchFindMatch[] = acpHandle.findMatches(query, findCase).map((match) => ({ kind: 'acp', match }));
-        const matchedIdx = matches.findIndex((entry) =>
-          entry.kind === 'acp'
-          && entry.match.itemId === targetMatch.itemId
-          && entry.match.occurrence === targetMatch.occurrence,
-        );
-        const idx = matchedIdx >= 0
-          ? matchedIdx
-          : matches.findIndex((entry) => entry.kind === 'acp' && entry.match.itemId === targetMatch.itemId);
-        const safeIdx = idx >= 0 ? idx : 0;
-        findKeyRef.current = `${hit.sessionId}\n${query}\n${findCase}`;
-        findIndexRef.current = safeIdx;
-        findMatchesCountRef.current = matches.length;
-        setFindMatches(matches);
-        setFindIndex(safeIdx);
-        const revealTarget = matches[safeIdx]?.kind === 'acp' ? matches[safeIdx].match : targetMatch;
-        acpHandle.revealMatch(revealTarget, { repeat: true });
-        return;
-      }
-    }
-
-    pendingCrossFindRef.current = {
-      sessionId: hit.sessionId,
-      query,
-      caseSensitive: findCase,
-      match: targetMatch,
-      attempts: 0,
-    };
-    setPendingCrossFindToken((value) => value + 1);
-
-    const targetHost = targetIdOfProject(hit.projectId);
-    if (targetHost && targetHost !== activeTargetId) {
-      selectPendingSession(hit.sessionId, hit.projectId);
-    } else {
-      selectSession(hit.sessionId, false);
-    }
-  }
-
   function stepFindMatch(delta: -1 | 1) {
-    if (findScope === 'all' && selectedId && conversations.has(selectedId)) {
-      if (!crossFlatHits.length) return;
-      const currentIdx = crossFlatHits.findIndex(
-        (hit) => `${hit.sessionId}:${hit.itemId}:${hit.occurrence}` === crossActiveHitKey,
-      );
-      const next = currentIdx < 0
-        ? (delta > 0 ? 0 : crossFlatHits.length - 1)
-        : (currentIdx + delta + crossFlatHits.length) % crossFlatHits.length;
-      jumpToCrossMatch(crossFlatHits[next]);
-      return;
-    }
     if (!findMatches.length || !selectedId) return;
     const next = (findIndexRef.current + delta + findMatches.length) % findMatches.length;
     findIndexRef.current = next;
@@ -4611,8 +4325,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   }
 
   function closeFind() {
-    pendingCrossFindRef.current = null;
-    setCrossActiveHitKey('');
     setFindOpen(false);
     focusSession(selectedId);
   }
@@ -5292,7 +5004,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           return;
         }
       }
-      if (mod && event.shiftKey && !event.altKey && (event.key.toLowerCase() === 'e' || event.code === 'KeyE') && !peekSessionIdRef.current && selectedIdRef.current && acpStore.has(selectedIdRef.current)) {
+      if (mod && event.shiftKey && !event.altKey && (event.key.toLowerCase() === 'e' || event.code === 'KeyE') && selectedIdRef.current && acpStore.has(selectedIdRef.current)) {
         event.preventDefault();
         toggleInspectorFor(selectedIdRef.current);
         return;
@@ -5301,19 +5013,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         event.preventDefault();
         toggleSplit();
         return;
-      }
-      // ADR-5: Ctrl+O (every platform) shows or hides the conversation's detailed process
-      // while a conversation is on stage. A terminal keeps the key: a focused terminal
-      // pane of a split, or any xterm, sends it to its CLI instead.
-      if (event.ctrlKey && !event.metaKey && !event.shiftKey && !event.altKey && (event.key.toLowerCase() === 'o' || event.code === 'KeyO')
-        && !peekSessionIdRef.current && selectedIdRef.current && acpStore.has(selectedIdRef.current)) {
-        const target = event.target instanceof Element ? event.target : null;
-        const pane = target?.closest<HTMLElement>('[data-pane-session]');
-        if (!target?.closest('.xterm') && (!pane || pane.dataset.acp === 'true')) {
-          event.preventDefault();
-          toggleAcpDetail(pane?.dataset.paneSession ?? selectedIdRef.current);
-          return;
-        }
       }
       if (mod && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'b') {
         event.preventDefault();
@@ -5474,9 +5173,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     return value === '__home' ? t('sessions.workspaceHome') : value;
   }
 
-  const collapsedIds = useMemo(() => new Set(arrangement.collapsed), [arrangement.collapsed]);
-  const isSessionCollapsed = (session: Pick<WorkbenchSession, 'id' | 'remoteSessionId'>) =>
-    collapsedIds.has(session.id) || (!!session.remoteSessionId && collapsedIds.has(`remote:${session.remoteSessionId}`));
   /**
    * One shared task state per session; the rail, the title bar, the panes and the jump read it.
    * The list is memoised so the workbench can re-render for its own reasons without rebuilding
@@ -5546,8 +5242,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         taskLabel: taskLabelOf(session),
         taskHint: taskHintOf(session),
         command: commandOf(session),
-        collapsed: isSessionCollapsed(session),
-        marked: arrangement.reviewMarks.includes(session.id),
         pane: split ? (split.indexOf(session.id) >= 0 ? split.indexOf(session.id) : null) : null,
         kind: conversationOf(session.id) ? 'acp' : 'terminal',
         customName: customSessionNames[session.id],
@@ -5629,9 +5323,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       }).catch(() => {});
     }
   }, [railSessions, remoteProjects, conversations, inputReadyById, notificationSettings.completed]);
-  // A collapsed row hidden by the search filter still counts: the section never claims to be empty.
-  const collapsedCount = scopedSessions.filter((session) => isSessionCollapsed(session)).length;
-
   const copiedMessage = copiedState === 'branch' ? t('sessions.branchCopied') : copiedState === 'path' ? t('sessions.pathCopied')
     : copiedState === 'output' ? t('sessions.outputCopied')
       : copiedState === 'selection' ? t('sessions.selectionCopied') : t('sessions.outputEmpty');
@@ -5672,9 +5363,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
 
   // Conversations join the same mount set: a live one stays mounted so its stream keeps
   // arriving while another session is selected.
-  const mountedSessions = [...sessions, ...conversationRows].filter((session) => session.running || visibleIds.includes(session.id) || recentSessionIds.includes(session.id) || session.id === peekSessionId || session.id === menu?.sessionId);
+  const mountedSessions = [...sessions, ...conversationRows].filter((session) => session.running || visibleIds.includes(session.id) || recentSessionIds.includes(session.id) || session.id === menu?.sessionId);
   const backgroundScrollback = backgroundScrollbackRows(mountedSessions.filter(session =>
-    !conversations.has(session.id) && session.id !== peekSessionId && !(renderActive && visibleIds.includes(session.id)),
+    !conversations.has(session.id) && !(renderActive && visibleIds.includes(session.id)),
   ).length);
   // A pending selection has no input target until that identity has been listed.
   const stageSession = selected;
@@ -5702,27 +5393,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     ? []
     : railSessions.filter((item) => item.bucket === 'attention' && item.session.id !== selectedId);
   const stageAttentionTarget = stageAttention[0];
-  const peekOffered = !listError && !split && railSessions.length > 1;
-  const peekSession = peekSessionId ? scopedSessions.find((item) => item.id === peekSessionId) ?? null : null;
-  const peekTitle = peekSession ? taskTitle(peekSession) : '';
-  const peekTool = peekSession ? toolName(peekSession) : '';
-  function openPeek(id: string) {
-    if (!peekOffered || !id || id === selectedIdRef.current) return;
-    if (!scopedSessions.some((item) => item.id === id)) return;
-    setPeekSessionId(id);
-  }
-  // A deliberate close hands the keyboard back to the session the cover was hiding. Every other
-  // way the cover ends (a jump, split, or removal) leaves focus with that action instead.
-  function closePeek() {
-    setPeekSessionId(null);
-    requestAnimationFrame(() => {
-      const id = selectedIdRef.current;
-      if (id && !popupOwnsFocus()) focusSession(id);
-    });
-  }
   function selectSession(id: string, focusTerminal = true) {
     if (focusTerminal) setNarrowRailOpen(false);
-    setPeekSessionId(null);
     setWorktreeMenuOpen(false);
     setNewDialogOpen(false);
     setSelectedId(id);
@@ -5957,7 +5629,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     onRemove: () => {},
     onClearEnded: () => {},
     onToggleSlim: () => {},
-    onToggleCollapsedOpen: () => {},
     onToggleProjectGroup: () => {},
     onReorder: () => {},
     onKindFilterChange: () => {},
@@ -5972,7 +5643,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     onRemove: (session) => { void endSession(session); },
     onClearEnded: () => { void clearEndedSessions(); },
     onToggleSlim: toggleRail,
-    onToggleCollapsedOpen: () => setCollapsedOpen((value) => !value),
     onToggleProjectGroup: toggleProjectGroup,
     onReorder: reorderSessions,
     onKindFilterChange: (filter) => setKindFilterState({ scope: activeTargetId, filter }),
@@ -5986,7 +5656,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   const railRemove = useCallback((session: WorkbenchSession) => railHandlers.current.onRemove(session), []);
   const railClearEnded = useCallback(() => railHandlers.current.onClearEnded(), []);
   const railToggleSlim = useCallback(() => railHandlers.current.onToggleSlim(), []);
-  const railToggleCollapsedOpen = useCallback(() => railHandlers.current.onToggleCollapsedOpen(), []);
   const railToggleProjectGroup = useCallback((groupKey: string) => railHandlers.current.onToggleProjectGroup(groupKey), []);
   const railReorder = useCallback((group: string, ids: string[]) => railHandlers.current.onReorder(group, ids), []);
   const railKindFilterChange = useCallback((filter: SessionKindFilter) => railHandlers.current.onKindFilterChange(filter), []);
@@ -6006,15 +5675,14 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   const switchableSessionIds = useMemo(() => groupRailSessions(railSessions, {
     kindFilter: effectiveKindFilter,
     endedCollapsed,
-    collapsedOpen,
     collapsedProjects,
     narrow: false,
     search: railSearch,
     selectedId,
-  }).renderedIds, [railSessions, effectiveKindFilter, endedCollapsed, collapsedOpen, collapsedProjects, railSearch, selectedId]);
+  }).renderedIds, [railSessions, effectiveKindFilter, endedCollapsed, collapsedProjects, railSearch, selectedId]);
   switchableSessionIdsRef.current = switchableSessionIds;
   const rail = <SessionRail sessions={railSessions} total={scopedSessions.length} hasMixedKinds={scopedHasMixedKinds} scopeKey={activeTargetId} kindFilter={effectiveKindFilter} onKindFilterChange={railKindFilterChange} collapsedProjects={collapsedProjects} onToggleProjectGroup={railToggleProjectGroup} onNewSessionForProject={railNewSessionForProject} renamingSessionId={renamingSessionId} onCommitRename={railCommitRename} onCancelRename={railCancelRename} running={runningCount} ended={endedCount} search={railSearch} selectedId={selectedId} narrow={false} slim={railDocked && railSlim} docked={railDocked} drawer={!railDocked} busy={!!busy} canLaunch={terminalTools.length > 0}
-    endedCollapsed={endedCollapsed} collapsedOpen={collapsedOpen} collapsedCount={collapsedCount} onToggleCollapsedOpen={railToggleCollapsedOpen}
+    endedCollapsed={endedCollapsed}
     onToggleEnded={toggleEndedCollapsed} onSearch={setRailSearch} onSelect={railSelect} onNewSession={railNewSession} onOpenMenu={railOpenMenu} onRemove={railRemove} onClearEnded={railClearEnded} onToggleSlim={railToggleSlim} onReorder={railReorder} />;
 
   return <div ref={rootRef} className={styles.root} data-focus-mode={focusMode || undefined} data-empty={(showEmpty && !listError) || undefined} data-launcher-open={launcherOpen || undefined} data-narrow={narrowFrame || undefined} data-compact={compactFrame || undefined} data-tight={tightFrame || undefined} data-rail-docked={railDocked || undefined}>
@@ -6481,85 +6149,28 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                 </section>;
               })()}
               {current && findOpen && (() => {
-                const showAcpScope = currentIsAcp && conversationRows.length > 0;
-                const crossActive = showAcpScope && findScope === 'all';
-                const navDisabled = crossActive ? !crossFlatHits.length : !findMatches.length;
-                const findPlaceholder = crossActive
-                  ? t('sessions.acpFindAllPlaceholder')
-                  : t(currentIsAcp ? 'sessions.acpFindPlaceholder' : 'sessions.findPlaceholder');
-                const crossQueryReady = crossFindQuery.trim().length > 0;
-                const crossHasQuery = findQuery.trim().length > 0;
-                const crossSummaryText = crossActive && crossQueryReady && crossFindResult
-                  ? (crossFindResult.totalMatches > 0
-                    ? t('sessions.acpFindAllSummary', { sessions: crossFindResult.matchedSessionCount, matches: crossFindResult.totalMatches })
-                    : t('sessions.findNoMatch'))
-                  : '';
+                const navDisabled = !findMatches.length;
+                const findPlaceholder = t(currentIsAcp ? 'sessions.acpFindPlaceholder' : 'sessions.findPlaceholder');
                 return <div className={styles.findLayer} data-split={split ? 'true' : undefined} data-pane={split ? split.indexOf(current.id) : undefined} style={currentInspectorDockedWidth > 0 ? { '--find-right-inset': `${currentInspectorDockedWidth}px` } as CSSProperties : undefined}>
-                  <div className={styles.findPanel} role="search" data-find-mode={crossActive ? 'all' : 'current'}>
+                  <div className={styles.findPanel} role="search" data-find-mode="current">
                     <div className={styles.findBar}>
                       <div className={styles.findField} data-field-frame=""><Icon name="search" size={14} /><input ref={findInputRef} type="search" value={findQuery} placeholder={findPlaceholder} aria-label={findPlaceholder} onChange={(event) => setFindQuery(event.target.value)} onKeyDown={(event) => {
                         if (event.key === 'Enter') { event.preventDefault(); stepFindMatch(event.shiftKey ? -1 : 1); }
                         else if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closeFind(); }
-                      }} /><span className={styles.findCount} data-empty={(crossActive ? (crossQueryReady && crossFindResult && crossFindResult.totalMatches === 0) : (findQuery.trim() && !findMatches.length)) || undefined}>{crossActive ? crossSummaryText : (!findQuery.trim() ? '' : findMatches.length > 0 ? t('sessions.findMatchCount', { current: findIndex + 1, total: findMatches.length }) : t('sessions.findNoMatch'))}</span></div>
+                      }} /><span className={styles.findCount} data-empty={(findQuery.trim() && !findMatches.length) || undefined}>{!findQuery.trim() ? '' : findMatches.length > 0 ? t('sessions.findMatchCount', { current: findIndex + 1, total: findMatches.length }) : t('sessions.findNoMatch')}</span></div>
                       <Button variant="ghost" size="sm" className={styles.findToggle} aria-pressed={findCase} aria-label={t('sessions.findCase')} title={t('sessions.findCase')} onClick={() => { setFindCase((value) => !value); findInputRef.current?.focus(); }}>Aa</Button>
                       <span className={styles.findDivider} aria-hidden="true" />
                       <IconButton size="sm" className={styles.iconBtn} disabled={navDisabled} aria-label={t('sessions.findPrev')} title={t('sessions.findPrev') + ' (Shift+Enter)'} onClick={() => stepFindMatch(-1)} icon={<Icon name="arrowUp" size={14} />} />
                       <IconButton size="sm" className={styles.iconBtn} disabled={navDisabled} aria-label={t('sessions.findNext')} title={t('sessions.findNext') + ' (Enter)'} onClick={() => stepFindMatch(1)} icon={<Icon name="arrowDown" size={14} />} />
                       <IconButton size="sm" className={styles.iconBtn} aria-label={t('common.dialog.close')} title={t('common.dialog.close') + ' (Esc)'} onClick={closeFind} icon={<Icon name="close" size={14} />} />
                     </div>
-                    {showAcpScope && <div className={styles.findScopeBar} data-find-scope-bar="">
-                      <div className={styles.findScopeGroup} role="group" aria-label={t('sessions.acpFindConversation')}>
-                        <button type="button" className={styles.findScopeBtn} data-find-scope="current" aria-pressed={findScope === 'current'} onClick={() => { setFindScope('current'); findInputRef.current?.focus(); }}>{t('sessions.acpFindScopeCurrent')}</button>
-                        <button type="button" className={styles.findScopeBtn} data-find-scope="all" aria-pressed={findScope === 'all'} onClick={() => { setFindScope('all'); findInputRef.current?.focus(); }}>{t('sessions.acpFindScopeAllCount', { count: conversationRows.length })}</button>
-                      </div>
-                      {crossActive && crossQueryReady && crossFindResult?.truncated && <span className={styles.findScopeMeta}>{t('sessions.acpFindAllTruncated', { shown: crossFindResult.shownMatches, total: crossFindResult.totalMatches })}</span>}
-                    </div>}
-                    {crossActive && <div className={styles.findResults} data-cross-find-results="">
-                      {!crossHasQuery ? <div className={styles.findResultsEmpty}>
-                        <p>{t('sessions.acpFindAllHint', { count: conversationRows.length })}</p>
-                        {onOpenRecords && <button type="button" className={styles.findRecordsLink} data-cross-find-records="" onClick={() => { closeFind(); onOpenRecords(); }}><Icon name="records" size={13} /><span>{t('sessions.acpFindAllOpenRecords')}</span></button>}
-                      </div> : crossQueryReady && crossFindResult && crossFindResult.groups.length === 0 ? <div className={styles.findResultsEmpty} data-cross-find-empty="">
-                        <p>{t('sessions.acpFindAllEmpty', { count: crossFindResult.sessionCount })}</p>
-                        {onOpenRecords && <button type="button" className={styles.findRecordsLink} data-cross-find-records="" onClick={() => { closeFind(); onOpenRecords(); }}><Icon name="records" size={13} /><span>{t('sessions.acpFindAllOpenRecords')}</span></button>}
-                      </div> : crossFindResult && crossFindResult.groups.length > 0 ? <>
-                        <div className={styles.findResultsList}>
-                          {crossFindResult.groups.map((group) => <section key={group.sessionId} className={styles.findResultGroup} data-cross-find-group={group.sessionId}>
-                            <header className={styles.findResultGroupHead}>
-                              <span className={styles.findResultTool}><ToolIcon toolId={group.toolId} size={13} /></span>
-                              <strong className={styles.findResultTitle} title={group.title}>{group.title}</strong>
-                              <span className={styles.findResultToolName}>{group.toolName}</span>
-                              {group.sessionId === selectedId && <span className={styles.findResultCurrent}>{t('sessions.acpFindCurrentBadge')}</span>}
-                              <span className={styles.findResultGroupCount}>{group.truncated ? `${group.matches.length}/${group.totalMatches}` : group.totalMatches}</span>
-                            </header>
-                            <div className={styles.findResultItems}>
-                              {group.matches.map((hit) => {
-                                const hitKey = `${hit.sessionId}:${hit.itemId}:${hit.occurrence}`;
-                                const before = hit.snippet.slice(0, hit.matchStart);
-                                const matched = hit.snippet.slice(hit.matchStart, hit.matchStart + hit.matchLength);
-                                const after = hit.snippet.slice(hit.matchStart + hit.matchLength);
-                                return <button key={hitKey} type="button" className={styles.findResultItem} data-cross-find-hit="" data-session-id={hit.sessionId} data-item-id={hit.itemId} data-active={crossActiveHitKey === hitKey ? 'true' : undefined} onClick={() => jumpToCrossMatch(hit)}>
-                                  <span className={styles.findResultRole}>{crossFindRoleLabel(hit)}</span>
-                                  <span className={styles.findResultSnippet}>{before}<mark>{matched}</mark>{after}</span>
-                                </button>;
-                              })}
-                            </div>
-                          </section>)}
-                        </div>
-                        <footer className={styles.findResultsFoot}>
-                          <span>{t('sessions.acpFindAllFooter')}</span>
-                          {onOpenRecords && <button type="button" className={styles.findRecordsLink} data-cross-find-records="" onClick={() => { closeFind(); onOpenRecords(); }}><Icon name="records" size={12} /><span>{t('sessions.acpFindAllOpenRecords')}</span></button>}
-                        </footer>
-                      </> : null}
-                    </div>}
                   </div>
                 </div>;
               })()}
 
-              <div ref={canvasRef} className={styles.canvas} data-split={split ? 'true' : undefined} data-peek={peekSession ? '' : undefined}
+              <div ref={canvasRef} className={styles.canvas} data-split={split ? 'true' : undefined}
                 onKeyDownCapture={(event) => {
                   if (!menuKey(event)) return;
-                  // The keyboard path opens the same menu a right-click does, anchored on the pane it
-                  // acts on. Captured before xterm so the key never reaches the running CLI.
                   const host = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-pane-session]') : null;
                   const target = scopedSessions.find((item) => item.id === (host?.dataset.paneSession ?? selectedId)) ?? current;
                   event.preventDefault();
@@ -6575,10 +6186,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                 onContextMenu={(event) => {
                   const id = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-pane-session]')?.dataset.paneSession : undefined;
                   const target = scopedSessions.find((item) => item.id === id) ?? current;
-                  // A conversation's text fields (the composer, its forms) keep the system edit
-                  // menu: cut, copy and paste belong to the field, not to the session.
-                  // Read-only ACP peek also stays free of mutating session menus.
-                  if (target && conversationOf(target.id) && (isEditableTarget(event.target) || target.id === peekSessionId)) return;
+                  if (target && conversationOf(target.id) && isEditableTarget(event.target)) return;
                   event.preventDefault();
                   if (target) openTerminalMenu(target, event.clientX, event.clientY, null, true, event.target instanceof Element ? event.target : null);
                 }}>
@@ -6588,14 +6196,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                   const focused = renderActive && session.id === selectedId;
                   const failed = !session.running && session.exitCode != null && session.exitCode !== 0;
                   const remotePane = session.projectId?.startsWith('remote:') ? session.projectId : undefined;
-                  // 适配器只在支持该能力时才带对应端口；缺少 resume 端口不能让整个工作台崩掉。
                   const canResume = sessionResumable(session);
-                  // Clipboard files use the same queue; local sessions retain staged files.
-                  const peeking = peekSessionId === session.id;
-                  // A conversation renders its own panel: its content never reaches an xterm,
-                  // and a terminal never receives conversation text.
                   if (conversations.has(session.id)) return <AcpConversation key={session.id}
-                    store={acpStore} sessionId={session.id} toolName={toolName(session)} active={visible} focused={focused} peeking={peeking} suspendInput={!!peekSession && session.id === selectedId} pane={split ? pane : undefined} header={split && visible ? paneHeader(session) : null}
+                    store={acpStore} sessionId={session.id} toolName={toolName(session)} active={visible} focused={focused} pane={split ? pane : undefined} header={split && visible ? paneHeader(session) : null}
                     inspectorOpen={inspectorPrefs[session.id] ?? null}
                     promptContext={sessionPromptContext(session)} workspaces={businessWorkspaces} dropActive={visible && dropTarget === session.id} findOpen={findOpen && focused}
                     reattaching={restoringIds.has(session.id)}
@@ -6605,14 +6208,14 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                     bridge={acpBridge} handles={acpHandles} />;
                   const upload = uploads.tasks[session.id];
                   const uploadIncomplete = remotePane && upload && upload.uploaded < upload.total;
-                  return <SessionTerminal key={session.id} sessionId={session.id} toolId={session.toolId} label={t('sessions.terminalLabel', { tool: toolName(session) })} active={visible} backgroundScrollback={backgroundScrollback} suspendInput={!!peekSession && session.id === selectedId} peeking={peeking} keepRendererWarm={renderActive && scopedSessionIds.has(session.id)} focused={focused} pane={split ? pane : undefined} running={session.running} remote={!!remotePane} onFilesPaste={(inputs) => uploads.enqueueUpload(session.id, remotePane || null, inputs)} startedAt={session.startedAt ?? firstSeenAt.current.get(session.id)} fontSize={fontSize} lineHeight={TERMINAL_LINE_HEIGHT[density]} scrollSpeed={scrollSpeed} theme={terminalMode} cursorBlink={cursorBlink} writers={writers} pending={pending} handles={handles} bridge={bridge}
+                  return <SessionTerminal key={session.id} sessionId={session.id} toolId={session.toolId} label={t('sessions.terminalLabel', { tool: toolName(session) })} active={visible} backgroundScrollback={backgroundScrollback} keepRendererWarm={renderActive && scopedSessionIds.has(session.id)} focused={focused} pane={split ? pane : undefined} running={session.running} remote={!!remotePane} onFilesPaste={(inputs) => uploads.enqueueUpload(session.id, remotePane || null, inputs)} startedAt={session.startedAt ?? firstSeenAt.current.get(session.id)} fontSize={fontSize} lineHeight={TERMINAL_LINE_HEIGHT[density]} scrollSpeed={scrollSpeed} theme={terminalMode} cursorBlink={cursorBlink} writers={writers} pending={pending} handles={handles} bridge={bridge}
                     header={split && visible ? paneHeader(session) : null}
                     overlay={<>
                       {visible && scrolledIds.has(session.id) && <button type="button" className={styles.jumpLatest} aria-label={t('sessions.jumpToBottom')} title={t('sessions.jumpToBottom')} onClick={() => { const handle = handles.current.get(session.id); handle?.scrollToBottom(); handle?.focus(); }}><Icon name="arrowDown" size={14} /><span>{t('sessions.jumpToBottom')}</span></button>}
                       {visible && dropTarget === session.id && <div className={styles.dropOverlay} aria-hidden="true"><div className={styles.dropCard}><span className={styles.dropGlyph}><Icon name="upload" size={22} /></span><strong>{t('sessions.dropHint')}</strong><span>{t('sessions.dropHintDetail', { tool: toolName(session) })}</span></div></div>}
                       {upload && <SessionUploadNotice task={upload} progressLabel={t(remotePane ? 'sessions.uploadRunningLabel' : 'sessions.pasteFilesRunningLabel')} progressText={t(remotePane ? 'sessions.uploadProgress' : 'sessions.pasteFilesProgress', { done: upload.uploaded, total: upload.total })} failedTitle={t(uploadIncomplete ? 'sessions.uploadFailedTitle' : 'sessions.pasteFilesFailedTitle')} retryLabel={t(uploadIncomplete ? 'sessions.uploadRetry' : 'sessions.pasteFilesRetry')} dismissLabel={t('common.dismissError')} onRetry={() => uploads.retryUpload(session.id)} onDismiss={() => uploads.dismissUploadFailure(session.id)} />}
                     </>}
-                    footer={(visible || peeking) && !session.running ? <div className={styles.endedBar} data-failed={(failed && !session.reattachable) || undefined} data-connection={session.reattachable || undefined}>
+                    footer={visible && !session.running ? <div className={styles.endedBar} data-failed={(failed && !session.reattachable) || undefined} data-connection={session.reattachable || undefined}>
                       {/* A lost SSH link is a connection state to resume, not a CLI failure. */}
                       <span className={styles.endedGlyph}><Icon name={session.reattachable ? 'server' : failed ? 'alert' : 'info'} size={15} /></span>
                       <span className={styles.endedText}><strong>{session.reattachable ? t(session.connectionState === 'unknown' ? 'sessions.sshUnknown' : 'sessions.sshDisconnectedReattachable') : t('sessions.sessionEndedBanner')}</strong>{session.exitCode != null && !session.reattachable && <span className={styles.endedCode}>{t('sessions.exitCode', { code: session.exitCode })}</span>}<span className={styles.endedDetail} title={session.reattachable && session.exitCode != null ? t('sessions.sshExitCodeHint', { code: session.exitCode }) : undefined}>{session.reattachable ? t('sessions.reattachNext') : t('sessions.endedHintShort')}</span></span>
@@ -6647,21 +6250,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                   }}
                 />}
                 {copiedState && <div className={styles.toastPill} role="status"><Icon name={copiedState === 'empty' ? 'info' : 'check'} size={14} /><span>{copiedMessage}</span></div>}
-                {peekSession && <div className={styles.peekOverlay} role="dialog" aria-label={t('sessions.peekSession')}>
-                  <div className={styles.peekBar}>
-                    <span className={styles.stageIcon} role="img" aria-label={toolName(peekSession)} data-tone={sessionTone(peekSession)} data-peek-icon=""><ToolIcon toolId={peekSession.toolId} size={18} /><SessionActivityIcon tone={sessionTone(peekSession)} slot="stage" className={styles.stageIconDot} /></span>
-                    <h2 className={styles.peekTitle} title={peekTitle ? peekTool + ' · ' + stableTitle(peekTitle) : peekTool}>{peekTitle ? <><ActivityGlyph sessionId={peekSession.id} /><SessionTitle title={stableTitle(peekTitle)} /></> : peekTool}</h2>
-                    {/* The icon names the CLI for assistive tech; a session with its own title also
-                        says it visibly, so the cover names the same CLI the stage would. */}
-                    {peekTitle && <span className={styles.peekTool}>{peekTool}</span>}
-                    <span className={styles.peekState}>{stateLabel(peekSession, sessionTone(peekSession))}</span>
-                    <div className={styles.peekActions}>
-                      <Button size="sm" variant="primary" onClick={() => selectSession(peekSession.id)}>{t('sessions.peekOpen')}</Button>
-                      <Button size="sm" onClick={() => closePeek()}>{t('sessions.peekClose')}</Button>
-                    </div>
-                  </div>
-                  <div className={styles.peekBody} />
-                </div>}
               </div>
               {current?.running && !currentIsAcp && composerOpen && <div className={styles.terminalThemeScope} data-term-theme={terminalMode}><WorkbenchComposer active={active} toolId={current.toolId} toolName={toolName(current)} place={placeOf(current)} draft={composerDrafts[current.id] ?? ''} sending={composerSendingIds.has(current.id)} history={composerHistory[current.id] ?? []} promptContext={sessionPromptContext(current)} promptSourceKey={current.id} workspaces={businessWorkspaces} inputRef={composerInputRef} onChange={(text) => updateComposerDraft(current.id, text)} onFilesPaste={(files) => { const conversation = acpHandles.current.get(current.id); if (conversation) conversation.addFiles(files); else handles.current.get(current.id)?.pasteFiles(files); }} onSubmit={() => void submitComposer()} onClose={() => toggleComposer(false)} /></div>}
             </div>
@@ -6850,8 +6438,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       const turnInFlight = !!conversationSnapshot && (acpTurnActive(conversationSnapshot) || conversationSnapshot.state === 'waiting_permission');
       const isRemote = !!session.projectId?.startsWith('remote:');
       const pinned = pinnedIds.has(session.id);
-      const reviewMarked = arrangement.reviewMarks.includes(session.id);
-      const collapsed = isSessionCollapsed(session);
+      const grantsCount = conversationSnapshot?.grants?.length ?? 0;
       const diagnosticsLabel = diagnosticsCount > 0 ? t('sessions.acpDiagnostics', { count: diagnosticsCount }) : t('sessions.acpDiagnosticsMenuTitle');
       const diagnosticsBadge = diagnosticsCount > 0 ? t('sessions.menuDiagnosticsBadge', { count: diagnosticsCount }) : undefined;
 
@@ -7105,6 +6692,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           canDeleteHistory,
           turnInFlight,
           diagnosticsCount,
+          grantsCount,
           running: session.running,
           busy: !!busy,
           reviewBusy: !!reviewBusy,
@@ -7113,19 +6701,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           isRemote,
           worktreeCount: ledger.length,
           pinned,
-          reviewMarked,
-          collapsed,
-          // A read-only peek offers no view switch of its own.
-          detailView: conversation && peekSessionId !== session.id ? readAcpDetail(session.id) : undefined,
-          // ADR-9: offered only where the conversation can switch it while running.
-          autoApprove: conversation?.autoApproveToggle && peekSessionId !== session.id ? conversation.autoApprove : undefined,
+          autoApprove: conversation?.autoApproveToggle ? conversation.autoApprove : undefined,
           labels: {
-            groupNewAndBranch: t('sessions.menuGroupNewAndBranch'),
-            groupSessionAndDiagnostics: t('sessions.menuGroupSessionAndDiagnostics'),
-            groupDirectoryAndCode: t('sessions.menuGroupDirectoryAndCode'),
-            groupOrganizeAndView: t('sessions.menuGroupOrganizeAndView'),
-            acpDetailView: t('sessions.acpDetailView'),
-            acpDetailViewHint: t('sessions.acpDetailViewHint'),
             acpAutoApprove: t('sessions.acpAutoApprove'),
             acpAutoApproveHint: t('sessions.acpAutoApproveHint'),
             acpHistoryOpen: t('sessions.acpHistoryOpen'),
@@ -7141,6 +6718,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
             acpExportMarkdown: t('sessions.acpExportMarkdown'),
             acpDiagnosticsLabel: diagnosticsLabel,
             acpDiagnosticsBadge: diagnosticsBadge,
+            acpRevokeGrants: t('sessions.acpGrantsRevoke'),
             acpDeleteHistory: t('sessions.acpDeleteHistory'),
             acpDeleteHistoryHint: t('sessions.acpDeleteHistoryHint'),
             taskChanges: t('sessions.taskChanges'),
@@ -7150,10 +6728,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
             worktreeSetupOpen: t('sessions.worktreeSetupOpen'),
             renameSession: t('sessions.renameSession'),
             pinLabel: pinned ? t('sessions.unpinSession') : t('sessions.pinSession'),
-            reviewMarkLabel: reviewMarked ? t('sessions.taskClearReview') : t('sessions.taskMarkReview'),
-            reviewMarkHint: reviewMarked ? t('sessions.taskClearReviewHint') : t('sessions.taskMarkReviewHint'),
-            collapseLabel: collapsed ? t('sessions.taskRestore') : t('sessions.taskCollapse'),
-            collapseHint: t('sessions.taskCollapseHint'),
             menuAppearance: t('sessions.menuAppearance'),
             menuShortcuts: t('sessions.menuShortcuts'),
             acpEndTurn: t('sessions.acpEndTurn'),
@@ -7172,6 +6746,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
             onFallbackTerminal: () => { void launchInDirectory(session, 'terminal'); },
             onExportMarkdown: () => openConversationDialog((acpHandle) => acpHandle.openExport()),
             onDiagnostics: () => openConversationDialog((acpHandle) => acpHandle.openDiagnostics()),
+            onRevokeGrants: () => { void acpHandles.current.get(session.id)?.revokeAllGrants(); },
             onDeleteHistory: () => openConversationDialog((acpHandle) => acpHandle.openHistory()),
             onTaskChanges: () => { selectSession(session.id, false); void startReview(session); },
             onOpenFolder: () => { if (localFolderProjectId) void native.openProjectDirectory(localFolderProjectId).catch(() => {}); },
@@ -7179,8 +6754,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
             onWorktreeSetup: () => openWorktreeSetup(setupDirectoryOf(session)),
             onRename: () => startRenameSession(session.id),
             onTogglePin: () => togglePinSession(session.id),
-            onToggleReviewMark: () => toggleReviewMark(session.id),
-            onToggleCollapse: () => toggleCollapseSession(session.id),
             onAppearance: () => {
               if (menu.trigger?.isConnected) menu.trigger.focus({ preventScroll: true });
               setShortcutsOpen(false);
@@ -7191,7 +6764,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
               setAppearanceOpen(false);
               setShortcutsOpen(true);
             },
-            onToggleDetailView: () => { toggleAcpDetail(session.id); },
             onToggleAutoApprove: () => {
               if (!conversation) return;
               void acp.setAutoApprove(session.id, !conversation.autoApprove)
@@ -7215,6 +6787,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           canDeleteHistory,
           turnInFlight,
           diagnosticsCount,
+          grantsCount,
           running: session.running,
           busy: !!busy,
           hasDirectory: !!session.directory,
@@ -7222,14 +6795,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           isRemote,
           worktreeCount: ledger.length,
           pinned,
-          reviewMarked,
-          collapsed,
-          canPeek: peekOffered && session.id !== selectedId,
           canOpenBeside: !!besideTarget,
           labels: {
-            groupNewAndBranch: t('sessions.menuGroupNewAndBranch'),
-            groupSessionAndDiagnostics: t('sessions.menuGroupSessionAndDiagnostics'),
-            groupDirectoryAndCode: t('sessions.menuGroupDirectoryAndCode'),
             acpHistoryOpen: t('sessions.acpHistoryOpen'),
             acpForkConversation: t('sessions.acpForkConversation'),
             acpForkConversationHint: t('sessions.acpForkConversationHint'),
@@ -7243,6 +6810,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
             acpExportMarkdown: t('sessions.acpExportMarkdown'),
             acpDiagnosticsLabel: diagnosticsLabel,
             acpDiagnosticsBadge: diagnosticsBadge,
+            acpRevokeGrants: t('sessions.acpGrantsRevoke'),
             acpDeleteHistory: t('sessions.acpDeleteHistory'),
             acpDeleteHistoryHint: t('sessions.acpDeleteHistoryHint'),
             openFolder: t('sessions.openFolder'),
@@ -7250,11 +6818,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
             worktreeSetupOpen: t('sessions.worktreeSetupOpen'),
             renameSession: t('sessions.renameSession'),
             pinLabel: pinned ? t('sessions.unpinSession') : t('sessions.pinSession'),
-            reviewMarkLabel: reviewMarked ? t('sessions.taskClearReview') : t('sessions.taskMarkReview'),
-            reviewMarkHint: reviewMarked ? t('sessions.taskClearReviewHint') : t('sessions.taskMarkReviewHint'),
-            collapseLabel: collapsed ? t('sessions.taskRestore') : t('sessions.taskCollapse'),
-            collapseHint: t('sessions.taskCollapseHint'),
-            peekSession: t('sessions.peekSession'),
             openBeside: besideTarget ? t('sessions.openBeside', { name: toolName(besideTarget) }) : undefined,
             acpEndTurn: t('sessions.acpEndTurn'),
             acpEndTurnHint: t('sessions.acpEndTurnHint'),
@@ -7263,13 +6826,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           },
           callbacks: {
             onTogglePin: () => togglePinSession(session.id),
-            onToggleReviewMark: () => toggleReviewMark(session.id),
-            onToggleCollapse: () => toggleCollapseSession(session.id),
             onRename: () => startRenameSession(session.id),
-            onPeek: () => openPeek(session.id),
             onOpenBeside: () => {
               if (!besideTarget) return;
-              setPeekSessionId(null);
               setSelectedId(session.id);
               setSplit([besideTarget.id, session.id]);
             },
@@ -7283,6 +6842,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
             onHistory: () => openConversationDialog((acpHandle) => acpHandle.openHistory()),
             onExportMarkdown: () => openConversationDialog((acpHandle) => acpHandle.openExport()),
             onDiagnostics: () => openConversationDialog((acpHandle) => acpHandle.openDiagnostics()),
+            onRevokeGrants: () => { void acpHandles.current.get(session.id)?.revokeAllGrants(); },
             onDeleteHistory: () => openConversationDialog((acpHandle) => acpHandle.openHistory()),
             onCopyPath: () => { void copySessionPath(session); },
             onOpenFolder: () => { if (localFolderProjectId) void native.openProjectDirectory(localFolderProjectId).catch(() => {}); },

@@ -1,14 +1,12 @@
-import { memo, useCallback, useContext, useEffect, useId, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon, type IconName } from '../../../components/Icon';
 import type { AcpToolCall } from '../../../types/acp';
 import { acpCardAnswerable, acpTerminal } from '../acpSession';
 import { AcpAutoApproval } from './AcpAutoApproval';
-import { AcpCollapseRail } from './AcpCollapseRail';
 import { AcpCopyButton } from './AcpCopyButton';
 import { AcpDuration } from './AcpDuration';
 import { AcpInboundImages } from './AcpImagePreview';
-import { AcpDetailContext } from './acpDetailContext';
 import { stepRunning } from './acpStepMemory';
 import { AcpToolBody, renderRuns, toolOutputText, toolSummaryOf } from './AcpToolBody';
 import { useAcpContextTarget } from './acpContextTarget';
@@ -181,8 +179,6 @@ export const AcpStep = memo(function AcpStep({
   const bodyId = useId();
   const toggleRef = useRef<HTMLButtonElement | null>(null);
   const [override, setOverride] = useViewMemory<boolean | null>(`step:${item.id}`, null);
-  // The detailed process (ADR-5) opens thoughts, long interim text and tool steps.
-  const detail = useContext(AcpDetailContext);
   const [stopping, setStopping] = useState(false);
   const [stopError, setStopError] = useState('');
   // Starts unforced, so a step that mounts already targeted opens too, and repeated locateNonce re-opens.
@@ -198,12 +194,12 @@ export const AcpStep = memo(function AcpStep({
   const contextRef = useAcpContextTarget<HTMLDivElement>(() => {
     if (item.kind === 'message') {
       const long = item.text.length > LONG_NOTE || item.text.split('\n').length > LONG_NOTE_LINES;
-      const shown = override ?? detail;
+      const shown = override ?? false;
       const foldable = item.role === 'thought' || long;
       return { kind: 'message', text: item.text || undefined, open: foldable ? { on: shown, toggle: () => setOverride(!shown) } : undefined };
     }
     if (item.kind !== 'tool') return { kind: 'message' };
-    const shown = override ?? ((!!item.permission && acpCardAnswerable(snapshot, item.permission.requestId)) || detail);
+    const shown = override ?? (!!item.permission && acpCardAnswerable(snapshot, item.permission.requestId));
     const terminal = item.content.find((content) => content.type === 'terminal');
     const terminalCommand = terminal && terminal.type === 'terminal' ? snapshot.terminals?.find((entry) => entry.terminalId === terminal.terminalId)?.command : undefined;
     return {
@@ -245,7 +241,7 @@ export const AcpStep = memo(function AcpStep({
   if (item.kind === 'message' && item.role !== 'thought') {
     // Interim text reads whole as plain text; only a long one folds to a few lines.
     const long = item.text.length > LONG_NOTE || item.text.split('\n').length > LONG_NOTE_LINES;
-    const all = override ?? detail;
+    const all = override ?? false;
     return <div
       ref={contextRef}
       data-acp-ctx="message"
@@ -271,7 +267,7 @@ export const AcpStep = memo(function AcpStep({
   }
 
   if (item.kind === 'message') {
-    const open = override ?? detail;
+    const open = override ?? false;
     const preview = previewText(item.text);
     return <div
       ref={contextRef}
@@ -294,7 +290,6 @@ export const AcpStep = memo(function AcpStep({
         <span className={styles.stepPreview}>{open ? t('sessions.acpRoleThought') : preview ? renderRuns(preview, searchQuery, searchCase) : ' '}</span>
       </button>
       {open && <div id={bodyId} className={styles.stepBodyRail}>
-        <AcpCollapseRail label={t('sessions.acpRoleThought')} onCollapse={() => setOverride(false)} headerRef={toggleRef} className={styles.stepCollapseRail} />
         <div className={styles.stepThoughtWrap}>
           <p className={styles.stepThought}>
             {renderInline(item.text, searchQuery, searchCase)}
@@ -313,7 +308,7 @@ export const AcpStep = memo(function AcpStep({
   const status: StepStatus = ended && (call.status === 'pending' || call.status === 'in_progress') ? 'interrupted' : call.status;
   const answerable = !!call.permission && acpCardAnswerable(snapshot, call.permission.requestId);
   // Failed tool steps stay compact and folded by default unless carrying a live approval/question (R4).
-  const open = override ?? (answerable || detail);
+  const open = override ?? answerable;
   const title = call.title || call.callId;
   // A relative place reads at a glance; while finding, the whole path stays so every hit shows.
   const baseSummary = stepSummaryShown(call, toolSummaryOf(call, searchQuery.trim() ? null : snapshot.directory));
@@ -358,7 +353,6 @@ export const AcpStep = memo(function AcpStep({
         </span>}
     <AcpDuration sessionId={snapshot.id} id={call.id} running={!ended && stepRunning(call.status)} kind="step" />
     {open && <div className={styles.stepBodyRail}>
-      <AcpCollapseRail label={title} onCollapse={() => setOverride(false)} headerRef={toggleRef} className={styles.stepCollapseRail} />
       <ToolBody
         id={bodyId}
         call={call}

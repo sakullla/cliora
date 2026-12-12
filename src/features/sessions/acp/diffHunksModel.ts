@@ -281,3 +281,48 @@ export function netDiffHunkRanges(oldText: string | null, newText: string, lineL
   if (diff.tooLarge) return [];
   return diffHunkRanges(diff.rows, extractDiffHunks(diff.rows));
 }
+
+export type AcpDiffViewMode = 'unified' | 'split';
+
+export const ACP_DIFF_VIEW_MODE_STORAGE_KEY = 'cliora.acp.diffViewMode';
+export const ACP_DIFF_SPLIT_MIN_WIDTH = 560;
+
+const diffViewModeListeners = new Set<() => void>();
+
+export function readDiffViewMode(storage?: Pick<Storage, 'getItem'> | null): AcpDiffViewMode {
+  try {
+    const store = storage ?? (typeof window !== 'undefined' ? window.localStorage : null);
+    return store?.getItem(ACP_DIFF_VIEW_MODE_STORAGE_KEY) === 'split' ? 'split' : 'unified';
+  } catch {
+    return 'unified';
+  }
+}
+
+export function writeDiffViewMode(mode: AcpDiffViewMode, storage?: Pick<Storage, 'setItem'> | null): void {
+  try {
+    const store = storage ?? (typeof window !== 'undefined' ? window.localStorage : null);
+    store?.setItem(ACP_DIFF_VIEW_MODE_STORAGE_KEY, mode);
+  } catch {
+    // Ignore storage quota / privacy mode errors.
+  }
+  for (const listener of diffViewModeListeners) listener();
+}
+
+export function subscribeDiffViewMode(listener: () => void): () => void {
+  diffViewModeListeners.add(listener);
+  return () => {
+    diffViewModeListeners.delete(listener);
+  };
+}
+
+export function resolveEffectiveDiffViewMode(
+  preferred: AcpDiffViewMode,
+  containerWidth: number | null | undefined,
+  minSplitWidth = ACP_DIFF_SPLIT_MIN_WIDTH,
+): { mode: AcpDiffViewMode; autoFallback: boolean } {
+  if (preferred !== 'split') return { mode: 'unified', autoFallback: false };
+  if (containerWidth != null && containerWidth > 0 && containerWidth < minSplitWidth) {
+    return { mode: 'unified', autoFallback: true };
+  }
+  return { mode: 'split', autoFallback: false };
+}

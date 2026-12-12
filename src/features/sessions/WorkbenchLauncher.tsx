@@ -1,14 +1,15 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { open as openNativeDialog } from '@tauri-apps/plugin-dialog';
 import { nativeAvailable } from '../../lib/native';
 import { displayPath, shortPath } from '../../lib/paths';
 import { modLabel } from '../../lib/shortcut';
 import { FilterSelect, type FilterSelectOption } from '../../components/FilterSelect';
+import { GuideDialog } from '../../components/GuideDialog';
 import { HostSwitcher } from '../../components/HostSwitcher';
 import { Icon } from '../../components/Icon';
 import { ToolIcon } from '../../components/ToolIcon';
-import { Button, IconButton } from '../../components/ui';
+import { Button, IconButton, Segmented } from '../../components/ui';
 import { windowDragRegionProps, type WindowChrome } from '../../components/WindowControls';
 import type {
   AcpEndpointSummary,
@@ -26,12 +27,8 @@ import type { McpDefinition } from '../../types/resources';
 import type { BusinessWorkspace } from '../../types/workspaces';
 import { PromptPicker } from './PromptPicker';
 import {
-  AcpAdvancedConfig,
-  navigateRadioGroup,
-  type AcpAdvancedTab,
-  type QuickProjectDirectory,
-} from './AcpAdvancedConfig';
-import {
+  presetToAdvancedState,
+  stateToPresetDraft,
   summarizeLaunchOverview,
   type AcpAdvancedState,
   type AcpPresetStore,
@@ -39,7 +36,6 @@ import {
 } from './acpPresetModel';
 import {
   acpConfigCatalogVersion,
-  initialSettingsSummary,
   launchInitialSettings,
   readAcpConfigCatalog,
   subscribeAcpConfigCatalog,
@@ -47,6 +43,13 @@ import {
   type AcpConfigCatalog,
 } from './acp/acpConfigCatalog';
 import styles from './WorkbenchLauncher.module.css';
+
+export type QuickProjectDirectory = {
+  id: string;
+  name: string;
+  path: string;
+  group?: string;
+};
 
 export type LaunchAcpState = {
   capability: AcpCapability | null;
@@ -202,7 +205,6 @@ export type WorkbenchLauncherProps = {
   onPickAdditionalFolder?: () => Promise<string | null>;
   presetStore?: AcpPresetStore;
   loadMcpDefinitions?: () => Promise<McpDefinition[]>;
-  initialAdvancedTab?: AcpAdvancedTab;
 };
 
 export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
@@ -248,7 +250,6 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
     goneRemovable,
     pruningRemote,
     onPruneGoneRemote,
-    quickProjectDirectories,
     initialPrompt,
     onChangeInitialPrompt,
     promptContext,
@@ -265,51 +266,33 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
     resumeLatest,
     onChangeResumeLatest,
     prepareDirectory,
-    dialogTaskLine,
     basePreview,
     baseBusy,
     baseError,
-    baseStale,
     baseChoice,
     baseRef,
-    baseEditing,
     onChangeBaseRef,
-    onEditBase,
     onApplyBaseRef,
-    onCancelBaseEdit,
-    onSelectBaseCandidate,
     onUpdateBase,
     onUseCachedBase,
     branchDraft,
-    branchEditing,
     onChangeBranchDraft,
-    onStartBranchEdit,
-    onFinishBranchEdit,
-    onCancelBranchEdit,
-    onResetBranch,
     prepareCommand,
-    prepareLoading,
     prepareError,
     onChangePrepareCommand,
     advancedOpen,
     onToggleAdvanced,
     acpProtocol,
-    onChangeAcpProtocol,
     acpDirectories,
     acpDirectoryDraft,
     onChangeAcpDirectoryDraft,
     onAddAcpDirectory,
     onRemoveAcpDirectory,
-    onSetAcpDirectories,
     acpPrompt,
     onChangeAcpPrompt,
     acpPromptMode,
     onChangeAcpPromptMode,
     acpServers,
-    onAddAcpServer,
-    onUpdateAcpServer,
-    onRemoveAcpServer,
-    onSetAcpServers,
     endpointRows,
     endpointId,
     onChangeEndpointId,
@@ -318,13 +301,10 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
     onReplaceAcpState,
     onPickAdditionalFolder,
     presetStore,
-    loadMcpDefinitions,
-    initialAdvancedTab,
   } = props;
 
   const { t, i18n } = useTranslation();
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const [requestedTab, setRequestedTab] = useState<{ tab: AcpAdvancedTab; seq: number } | null>(null);
   const toolNameById = useMemo(
     () => new Map(terminalTools.map((item) => [item.id, item.name])),
     [terminalTools],
@@ -340,10 +320,6 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
     return relative.format(Math.round(minutes / 1440), 'day');
   }, [i18n.language, t]);
 
-  useEffect(() => {
-    if (!open) setRequestedTab(null);
-  }, [open]);
-
   // Focus the composer textarea when opening the launcher so the user can start typing immediately.
   useEffect(() => {
     if (!open || !active || terminalTools.length === 0) return;
@@ -355,7 +331,6 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
   }, [open, active, terminalTools.length]);
 
   const openAdvancedLaunchTab = useCallback(() => {
-    setRequestedTab((prev) => ({ tab: 'launch', seq: (prev?.seq ?? 0) + 1 }));
     if (!advancedOpen) onToggleAdvanced();
   }, [advancedOpen, onToggleAdvanced]);
 
@@ -823,142 +798,71 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
               {/* Grouped direct option pills below the composer card */}
               <div className={styles.optionsRow}>
                 <div className={styles.optionsGroup} data-options-group="runtime" aria-label={t('sessions.launcherGroupRuntime')}>
-                  {/* Chat / Terminal segmented pill */}
+                  {/* Chat / Terminal segmented control */}
                   {accessOption && (
-                    <div
-                      className={styles.segmented}
-                      role="radiogroup"
-                      aria-label={t('sessions.launchInteractionLabel')}
-                      data-launcher-interaction=""
-                      onKeyDown={navigateRadioGroup}
-                    >
-                      <button
-                        type="button"
-                        role="radio"
-                        className={styles.segOption}
-                        aria-checked={dialogInteraction === 'acp'}
-                        tabIndex={dialogInteraction === 'acp' ? 0 : -1}
-                        onClick={() => {
-                          onSelectInteraction('acp');
+                    <span data-launcher-interaction="">
+                      <Segmented<'acp' | 'terminal'>
+                        size="sm"
+                        label={t('sessions.launchInteractionLabel')}
+                        value={dialogInteraction}
+                        options={[
+                          { value: 'acp', label: t('sessions.acpModeChat'), icon: <Icon name="chat" size={12} /> },
+                          { value: 'terminal', label: t('sessions.acpModeTerminal'), icon: <Icon name="terminal" size={12} /> },
+                        ]}
+                        onChange={(next) => {
+                          onSelectInteraction(next);
                           onClearDialogError();
                         }}
-                      >
-                        <Icon name="chat" size={12} />
-                        <span>{t('sessions.acpModeChat')}</span>
-                      </button>
-                      <button
-                        type="button"
-                        role="radio"
-                        className={styles.segOption}
-                        aria-checked={dialogInteraction === 'terminal'}
-                        tabIndex={dialogInteraction === 'terminal' ? 0 : -1}
-                        onClick={() => {
-                          onSelectInteraction('terminal');
-                          onClearDialogError();
-                        }}
-                      >
-                        <Icon name="terminal" size={12} />
-                        <span>{t('sessions.acpModeTerminal')}</span>
-                      </button>
-                    </div>
+                      />
+                    </span>
                   )}
 
-                  {/* Normal / YOLO segmented pill (capability-gated) */}
-                  <div
-                    className={styles.segmented}
-                    role="radiogroup"
-                    aria-label={t('sessions.launchModeLabel')}
-                    data-launcher-mode=""
-                    onKeyDown={navigateRadioGroup}
-                  >
-                    <button
-                      type="button"
-                      role="radio"
-                      className={styles.segOption}
-                      aria-checked={launchMode === 'normal'}
-                      tabIndex={launchMode === 'normal' ? 0 : -1}
-                      onClick={() => onChooseMode('normal')}
-                    >
-                      <span>{t('sessions.modeNormal')}</span>
-                    </button>
-                    <button
-                      type="button"
-                      role="radio"
-                      className={styles.segOption}
-                      data-tone="warning"
-                      aria-checked={launchMode === 'yolo'}
-                      disabled={!dialogYolo.available}
-                      title={yoloDisabledHint}
-                      tabIndex={launchMode === 'yolo' ? 0 : -1}
-                      onClick={() => onChooseMode('yolo')}
-                    >
-                      <span>{t('sessions.modeYolo')}</span>
-                    </button>
-                  </div>
+                  {/* Normal / YOLO segmented control (capability-gated) */}
+                  <Segmented<LaunchMode>
+                    size="sm"
+                    label={t('sessions.launchModeLabel')}
+                    value={launchMode}
+                    options={[
+                      { value: 'normal', label: t('sessions.modeNormal') },
+                      { value: 'yolo', label: t('sessions.modeYolo'), disabled: !dialogYolo.available, title: yoloDisabledHint },
+                    ]}
+                    onChange={onChooseMode}
+                  />
 
-                  {/* Current folder / Worktree segmented pill */}
+                  {/* Current folder / Worktree segmented control */}
                   {showPlace && (
-                    <div
-                      className={styles.segmented}
-                      role="radiogroup"
-                      aria-label={t('sessions.worktreePlace')}
-                      data-launcher-place=""
-                      onKeyDown={navigateRadioGroup}
-                    >
-                      <button
-                        type="button"
-                        role="radio"
-                        className={styles.segOption}
-                        aria-checked={dialogPlace === 'direct'}
-                        tabIndex={dialogPlace === 'direct' ? 0 : -1}
-                        onClick={() => onChoosePlace('direct')}
-                      >
-                        <Icon name="folder" size={12} />
-                        <span>{t('sessions.launcherPlaceDirect')}</span>
-                      </button>
-                      <button
-                        type="button"
-                        role="radio"
-                        className={styles.segOption}
-                        aria-checked={dialogPlace === 'worktree'}
-                        tabIndex={dialogPlace === 'worktree' ? 0 : -1}
-                        onClick={() => onChoosePlace('worktree')}
-                      >
-                        <Icon name="gitWorktree" size={12} />
-                        <span>{t('sessions.launcherPlaceWorktree')}</span>
-                      </button>
-                    </div>
+                    <Segmented<'direct' | 'worktree'>
+                      size="sm"
+                      label={t('sessions.worktreePlace')}
+                      value={dialogPlace}
+                      options={[
+                        { value: 'direct', label: t('sessions.launcherPlaceDirect'), icon: <Icon name="folder" size={12} /> },
+                        { value: 'worktree', label: t('sessions.launcherPlaceWorktree'), icon: <Icon name="gitWorktree" size={12} /> },
+                      ]}
+                      onChange={onChoosePlace}
+                    />
                   )}
                 </div>
 
-                {/* Session tuning group: mode/model/thought pill + Advanced drawer trigger */}
-                {(showSettingsEntry || advancedSections.length > 0) && (
+                {/* Lightweight Advanced options modal trigger */}
+                {advancedSections.length > 0 && (
                   <div className={styles.optionsGroup} data-options-group="tuning" aria-label={t('sessions.launcherGroupTuning')}>
-                    {showSettingsEntry && settingsCatalog && onSetAcpInitialSettings && (
-                      <LaunchSettingsEntry
-                        catalog={settingsCatalog}
-                        settings={acpInitialSettings}
-                        onChange={onSetAcpInitialSettings}
-                      />
-                    )}
-                    {advancedSections.length > 0 && (
-                      <button
-                        type="button"
-                        className={styles.advancedTrigger}
-                        data-launcher-advanced=""
-                        aria-expanded={advancedOpen}
-                        aria-controls="new-session-advanced"
-                        onClick={onToggleAdvanced}
-                      >
-                        <Icon name="sliders" size={13} />
-                        <span>{t('sessions.launcherAdvancedDrawer')}</span>
-                        {launchSummary.activeCount > 0 && (
-                          <span className={styles.advancedDot} data-advanced-count={launchSummary.activeCount}>
-                            {launchSummary.activeCount}
-                          </span>
-                        )}
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      className={styles.advancedTrigger}
+                      data-launcher-advanced=""
+                      aria-expanded={advancedOpen}
+                      aria-controls="new-session-advanced"
+                      onClick={onToggleAdvanced}
+                    >
+                      <Icon name="sliders" size={13} />
+                      <span>{t('sessions.launcherAdvancedDrawer')}</span>
+                      {launchSummary.activeCount > 0 && (
+                        <span className={styles.advancedDot} data-advanced-count={launchSummary.activeCount}>
+                          {launchSummary.activeCount}
+                        </span>
+                      )}
+                    </button>
                   </div>
                 )}
               </div>
@@ -1107,123 +1011,55 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
         </div>
       </div>
 
-      {/* On-demand slide-over Advanced Config Drawer */}
-      {showAdvancedDrawer && (
-        <div
-          className={styles.drawerBackdrop}
-          data-workbench-popover="open"
-          onClick={(event) => {
-            if (event.target === event.currentTarget) onToggleAdvanced();
-          }}
-        >
-          <aside
-            className={styles.drawerPanel}
-            role="dialog"
-            aria-label={t('sessions.newSessionAdvanced')}
-            data-launcher-advanced-drawer=""
-          >
-            <header className={styles.drawerHead}>
-              <h3 className={styles.drawerTitle}>
-                <Icon name="sliders" size={14} />
-                <span>{t('sessions.newSessionAdvanced')}</span>
-              </h3>
-              <IconButton
-                size="sm"
-                aria-label={t('common.dialog.close')}
-                title={t('common.dialog.closeEsc')}
-                onClick={onToggleAdvanced}
-                icon={<Icon name="close" size={14} />}
-              />
-            </header>
-            <div className={styles.drawerBody}>
-              <AcpAdvancedConfig
-                active={active && open}
-                isRemote={!!activeRemoteTarget}
-                acpOptions={acpOptions}
-                worktreeOptions={worktreeOptions}
-                resumeOption={resumeOption}
-                endpointOption={endpointOption}
-                defaultProtocol={toolDefaultProtocol}
-                toolLabel={toolLabel}
-                accessOption={accessOption}
-                dialogInteraction={dialogInteraction}
-                savedInteraction={savedInteraction}
-                onSelectInteraction={(interaction) => {
-                  onSelectInteraction(interaction);
-                  onClearDialogError();
-                }}
-                launchAcp={launchAcp}
-                dialogPlace={dialogPlace}
-                onChoosePlace={onChoosePlace}
-                launchMode={launchMode}
-                onChooseMode={onChooseMode}
-                dialogYolo={dialogYolo}
-                prepareDirectory={prepareDirectory}
-                dialogTaskLine={dialogTaskLine}
-                basePreview={basePreview}
-                baseBusy={baseBusy}
-                baseError={baseError}
-                baseStale={baseStale}
-                baseChoice={baseChoice}
-                baseRef={baseRef}
-                baseEditing={baseEditing}
-                onChangeBaseRef={onChangeBaseRef}
-                onEditBase={onEditBase}
-                onApplyBaseRef={onApplyBaseRef}
-                onCancelBaseEdit={onCancelBaseEdit}
-                onSelectBaseCandidate={onSelectBaseCandidate}
-                onUpdateBase={onUpdateBase}
-                onUseCachedBase={onUseCachedBase}
-                branchDraft={branchDraft}
-                branchEditing={branchEditing}
-                onChangeBranchDraft={onChangeBranchDraft}
-                onStartBranchEdit={onStartBranchEdit}
-                onFinishBranchEdit={onFinishBranchEdit}
-                onCancelBranchEdit={onCancelBranchEdit}
-                onResetBranch={onResetBranch}
-                prepareCommand={prepareCommand}
-                prepareLoading={prepareLoading}
-                prepareError={prepareError}
-                onChangePrepareCommand={onChangePrepareCommand}
-                resumeLatest={resumeLatest}
-                onChangeResumeLatest={onChangeResumeLatest}
-                acpProtocol={acpProtocol}
-                onChangeAcpProtocol={onChangeAcpProtocol}
-                acpDirectories={acpDirectories}
-                acpDirectoryDraft={acpDirectoryDraft}
-                onChangeAcpDirectoryDraft={onChangeAcpDirectoryDraft}
-                onAddAcpDirectory={onAddAcpDirectory}
-                onRemoveAcpDirectory={onRemoveAcpDirectory}
-                onSetAcpDirectories={onSetAcpDirectories}
-                onPickFolder={canBrowseAdditionalFolder ? defaultPickAdditionalFolder : undefined}
-                quickProjectDirectories={quickProjectDirectories}
-                acpPrompt={acpPrompt}
-                onChangeAcpPrompt={onChangeAcpPrompt}
-                acpPromptMode={acpPromptMode}
-                onChangeAcpPromptMode={onChangeAcpPromptMode}
-                promptContext={promptContext}
-                promptSourceKey={`launcher:${workspaceValue}:${activeTargetId}`}
-                businessWorkspaces={businessWorkspaces}
-                acpServers={acpServers}
-                onAddAcpServer={onAddAcpServer}
-                onUpdateAcpServer={onUpdateAcpServer}
-                onRemoveAcpServer={onRemoveAcpServer}
-                onSetAcpServers={onSetAcpServers}
-                endpointRows={endpointRows}
-                endpointId={endpointId}
-                onChangeEndpointId={onChangeEndpointId}
-                acpInitialSettings={acpInitialSettings}
-                onSetAcpInitialSettings={onSetAcpInitialSettings}
-                onReplaceAcpState={onReplaceAcpState}
-                presetStore={presetStore}
-                loadMcpDefinitions={loadMcpDefinitions}
-                initialTab={initialAdvancedTab}
-                requestedTab={requestedTab}
-              />
-            </div>
-          </aside>
-        </div>
-      )}
+      {/* Lightweight single-panel Advanced Options dialog */}
+      <GuideDialog
+        open={showAdvancedDrawer}
+        title={t('sessions.newSessionAdvanced')}
+        onClose={onToggleAdvanced}
+      >
+        <LauncherAdvancedModal
+          acpOptions={acpOptions}
+          worktreeOptions={worktreeOptions}
+          resumeOption={resumeOption}
+          endpointOption={endpointOption}
+          endpointRows={endpointRows}
+          endpointId={endpointId}
+          onChangeEndpointId={onChangeEndpointId}
+          settingsCatalog={showSettingsEntry ? settingsCatalog : null}
+          acpInitialSettings={acpInitialSettings}
+          onSetAcpInitialSettings={onSetAcpInitialSettings}
+          acpDirectories={acpDirectories}
+          acpDirectoryDraft={acpDirectoryDraft}
+          onChangeAcpDirectoryDraft={onChangeAcpDirectoryDraft}
+          onAddAcpDirectory={onAddAcpDirectory}
+          onRemoveAcpDirectory={onRemoveAcpDirectory}
+          onPickFolder={canBrowseAdditionalFolder ? defaultPickAdditionalFolder : undefined}
+          acpPrompt={acpPrompt}
+          onChangeAcpPrompt={onChangeAcpPrompt}
+          acpPromptMode={acpPromptMode}
+          onChangeAcpPromptMode={onChangeAcpPromptMode}
+          resumeLatest={resumeLatest}
+          onChangeResumeLatest={onChangeResumeLatest}
+          prepareDirectory={prepareDirectory}
+          basePreview={basePreview}
+          baseBusy={baseBusy}
+          baseError={baseError}
+          baseRef={baseRef}
+          onChangeBaseRef={onChangeBaseRef}
+          onApplyBaseRef={onApplyBaseRef}
+          onUpdateBase={onUpdateBase}
+          branchDraft={branchDraft}
+          onChangeBranchDraft={onChangeBranchDraft}
+          prepareCommand={prepareCommand}
+          prepareError={prepareError}
+          onChangePrepareCommand={onChangePrepareCommand}
+          acpProtocol={acpProtocol}
+          acpServers={acpServers}
+          onReplaceAcpState={onReplaceAcpState}
+          presetStore={presetStore}
+          onClose={onToggleAdvanced}
+        />
+      </GuideDialog>
     </div>
   );
 }
@@ -1231,7 +1067,6 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
 const EMPTY_SETTINGS: AcpInitialSetting[] = [];
 const EMPTY_QUICK_PROJECTS: LauncherQuickProject[] = [];
 const EMPTY_QUICK_SESSIONS: HistorySession[] = [];
-const MIN_SETTINGS_SPACE_BELOW = 140;
 
 const SELECTOR_LABEL: Record<AcpInitialSettingSelector, string> = {
   mode: 'sessions.acpModeLabel',
@@ -1239,175 +1074,365 @@ const SELECTOR_LABEL: Record<AcpInitialSettingSelector, string> = {
   thought_level: 'sessions.acpThoughtLabel',
 };
 
-/**
- * The launcher's compact "Default" entry (ADR-3): one pill that names the chosen values
- * (or "Default") and, only when opened, up to three selects for the selectors the tool's
- * catalog remembers. Leaving it closed keeps the launch exactly as before.
- */
-function LaunchSettingsEntry({ catalog, settings, onChange }: {
-  catalog: AcpConfigCatalog;
-  settings: AcpInitialSetting[];
-  onChange: (settings: AcpInitialSetting[]) => void;
+function LauncherAdvancedModal({
+  acpOptions,
+  worktreeOptions,
+  resumeOption,
+  endpointOption,
+  endpointRows,
+  endpointId,
+  onChangeEndpointId,
+  settingsCatalog,
+  acpInitialSettings,
+  onSetAcpInitialSettings,
+  acpDirectories,
+  acpDirectoryDraft,
+  onChangeAcpDirectoryDraft,
+  onAddAcpDirectory,
+  onRemoveAcpDirectory,
+  onPickFolder,
+  acpPrompt,
+  onChangeAcpPrompt,
+  acpPromptMode,
+  onChangeAcpPromptMode,
+  resumeLatest,
+  onChangeResumeLatest,
+  prepareDirectory,
+  basePreview,
+  baseBusy,
+  baseError,
+  baseRef,
+  onChangeBaseRef,
+  onApplyBaseRef,
+  onUpdateBase,
+  branchDraft,
+  onChangeBranchDraft,
+  prepareCommand,
+  prepareError,
+  onChangePrepareCommand,
+  acpProtocol,
+  acpServers,
+  onReplaceAcpState,
+  presetStore,
+  onClose,
+}: {
+  acpOptions: boolean;
+  worktreeOptions: boolean;
+  resumeOption: boolean;
+  endpointOption: boolean;
+  endpointRows: AcpEndpointSummary[];
+  endpointId: string;
+  onChangeEndpointId: (endpointId: string) => void;
+  settingsCatalog: AcpConfigCatalog | null;
+  acpInitialSettings: AcpInitialSetting[];
+  onSetAcpInitialSettings?: (settings: AcpInitialSetting[]) => void;
+  acpDirectories: string[];
+  acpDirectoryDraft: string;
+  onChangeAcpDirectoryDraft: (value: string) => void;
+  onAddAcpDirectory: (directory: string) => void;
+  onRemoveAcpDirectory: (directory: string) => void;
+  onPickFolder?: () => Promise<string | null>;
+  acpPrompt: string;
+  onChangeAcpPrompt: (value: string) => void;
+  acpPromptMode: AcpSystemPromptMode;
+  onChangeAcpPromptMode: (mode: AcpSystemPromptMode) => void;
+  resumeLatest: boolean;
+  onChangeResumeLatest: (value: boolean) => void;
+  prepareDirectory: string | null;
+  basePreview: WorktreeBasePreview | null;
+  baseBusy: boolean;
+  baseError: string;
+  baseRef: string;
+  onChangeBaseRef: (value: string) => void;
+  onApplyBaseRef: () => void;
+  onUpdateBase: () => void;
+  branchDraft: string;
+  onChangeBranchDraft: (value: string) => void;
+  prepareCommand: string;
+  prepareError: string;
+  onChangePrepareCommand: (directory: string, value: string) => void;
+  acpProtocol: AcpProtocolPreference;
+  acpServers: AcpServerDraft[];
+  onReplaceAcpState?: (state: AcpAdvancedState) => void;
+  presetStore?: AcpPresetStore;
+  onClose: () => void;
 }) {
   const { t } = useTranslation();
-  const [open, setOpen] = useState(false);
-  const rootRef = useRef<HTMLDivElement>(null);
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const panelRef = useRef<HTMLDivElement>(null);
-  const panelId = useId();
-  const summary = initialSettingsSummary(settings, catalog);
-  const shown = launchInitialSettings(settings, catalog);
-  const label = summary.length ? summary.join(' · ') : t('sessions.launcherSettingsDefault');
-
-  useLayoutEffect(() => {
-    if (!open) return;
-    const scrollParent = triggerRef.current?.closest<HTMLElement>(`.${styles.stageScroll}`) ?? null;
-    const optionsBar = triggerRef.current?.closest<HTMLElement>(`.${styles.optionsBar}`) ?? null;
-    const positionPanel = () => {
-      const panel = panelRef.current;
-      const trigger = triggerRef.current;
-      const root = rootRef.current;
-      if (!panel || !trigger || !root) return;
-      const pad = 12;
-      const gap = 6;
-      const tRect = trigger.getBoundingClientRect();
-      const rRect = root.getBoundingClientRect();
-      const cRect = scrollParent?.getBoundingClientRect();
-      const minTop = Math.max(pad, (cRect?.top ?? 0) + pad);
-      const maxBottom = Math.min(window.innerHeight - pad, (cRect?.bottom ?? window.innerHeight) - pad);
-      const minLeft = Math.max(pad, (cRect?.left ?? 0) + pad);
-      const maxRight = Math.min(window.innerWidth - pad, (cRect?.right ?? window.innerWidth) - pad);
-      const spaceBelow = Math.max(0, maxBottom - tRect.bottom - gap);
-      const spaceAbove = Math.max(0, tRect.top - minTop - gap);
-      // Prefer opening downward so the composer textarea and submit button stay completely unobstructed.
-      // Only flip above when space below is genuinely too small (< 140px).
-      const above = spaceBelow < MIN_SETTINGS_SPACE_BELOW && spaceAbove > spaceBelow;
-      const availableHeight = above ? spaceAbove : spaceBelow;
-      // Switch to a compact two-column grid when vertical room is tight so all controls, hint, and reset remain unclipped.
-      const compact = availableHeight < 290 && (maxRight - minLeft) >= 340;
-      if (compact) panel.dataset.compact = 'true';
-      else delete panel.dataset.compact;
-      panel.style.maxHeight = `${Math.max(120, Math.floor(availableHeight))}px`;
-
-      const panelWidth = panel.offsetWidth;
-      let shiftX = 0;
-      const naturalRight = rRect.left + panelWidth;
-      if (naturalRight > maxRight) {
-        shiftX = maxRight - naturalRight;
-      }
-      if (rRect.left + shiftX < minLeft) {
-        shiftX = minLeft - rRect.left;
-      }
-
-      // If forced above on a very short viewport, horizontally dodge the primary submit button when room allows.
-      if (above) {
-        const launcher = trigger.closest('[data-workbench-launcher]');
-        const submit = launcher?.querySelector<HTMLElement>('[data-launcher-submit]');
-        if (submit) {
-          const sRect = submit.getBoundingClientRect();
-          const pLeft = rRect.left + shiftX;
-          const pRight = pLeft + panelWidth;
-          const overlapsSubmitX = pRight > sRect.left - 8 && pLeft < sRect.right + 8;
-          if (overlapsSubmitX) {
-            const leftCandidate = (sRect.left - 8 - panelWidth) - rRect.left;
-            if (rRect.left + leftCandidate >= minLeft) {
-              shiftX = leftCandidate;
-            }
-          }
-        }
-      }
-
-      panel.dataset.placement = above ? 'above' : 'below';
-      panel.style.setProperty('--panel-shift-x', `${Math.round(shiftX)}px`);
-    };
-    positionPanel();
-    const raf = requestAnimationFrame(positionPanel);
-    const observer = typeof ResizeObserver === 'function' ? new ResizeObserver(positionPanel) : null;
-    if (observer) {
-      if (panelRef.current) observer.observe(panelRef.current);
-      if (triggerRef.current) observer.observe(triggerRef.current);
-      if (optionsBar) observer.observe(optionsBar);
-      if (scrollParent) observer.observe(scrollParent);
-    }
-    window.addEventListener('resize', positionPanel);
-    scrollParent?.addEventListener('scroll', positionPanel, { passive: true });
-    return () => {
-      cancelAnimationFrame(raf);
-      observer?.disconnect();
-      window.removeEventListener('resize', positionPanel);
-      scrollParent?.removeEventListener('scroll', positionPanel);
-    };
-  }, [open, catalog, shown.length, label]);
+  const [presets, setPresets] = useState<Awaited<ReturnType<AcpPresetStore['loadPresets']>>>([]);
+  const [presetName, setPresetName] = useState('');
+  const [presetBusy, setPresetBusy] = useState(false);
 
   useEffect(() => {
-    if (!open) return;
-    const onPointer = (event: PointerEvent) => {
-      if (rootRef.current && event.target instanceof Node && !rootRef.current.contains(event.target)) setOpen(false);
-    };
-    document.addEventListener('pointerdown', onPointer, true);
-    return () => document.removeEventListener('pointerdown', onPointer, true);
-  }, [open]);
+    if (!presetStore || !acpOptions) return undefined;
+    let cancelled = false;
+    void presetStore.loadPresets().then((rows) => {
+      if (!cancelled) setPresets(rows);
+    }).catch(() => {});
+    return () => { cancelled = true; };
+  }, [presetStore, acpOptions]);
+
+  const shownInitial = settingsCatalog ? launchInitialSettings(acpInitialSettings, settingsCatalog) : [];
 
   return (
-    <div
-      ref={rootRef}
-      className={styles.settingsEntry}
-      data-launcher-settings=""
-      onKeyDown={(event) => {
-        if (event.key !== 'Escape' || !open || event.nativeEvent.isComposing) return;
-        // Esc closes this panel first; the launcher's own Escape handling sees defaultPrevented.
-        event.preventDefault();
-        event.stopPropagation();
-        setOpen(false);
-        triggerRef.current?.focus();
-      }}
-    >
-      <button
-        ref={triggerRef}
-        type="button"
-        className={styles.settingsTrigger}
-        data-launcher-settings-trigger=""
-        data-customized={summary.length > 0 ? '' : undefined}
-        aria-expanded={open}
-        aria-controls={open ? panelId : undefined}
-        aria-label={summary.length ? t('sessions.launcherSettingsSummary', { summary: label }) : `${t('sessions.launcherSettingsLabel')}: ${label}`}
-        title={t('sessions.launcherSettingsLabel')}
-        onClick={() => setOpen((value) => !value)}
-      >
-        <Icon name="sparkle" size={12} />
-        <span className={styles.settingsTriggerText}>{label}</span>
-        <Icon name="chevronDown" size={11} />
-      </button>
-      {open && (
-        <div ref={panelRef} id={panelId} className={styles.settingsPanel} role="group" aria-label={t('sessions.launcherSettingsLabel')} data-launcher-settings-panel="">
-          {catalog.selectors.map((entry) => {
-            const current = shown.find((item) => item.selector === entry.selector)?.value ?? '';
-            const known = !current || entry.options.some((choice) => choice.value === current);
-            return (
-              <label key={entry.selector} className={styles.settingsField}>
-                <span>{t(SELECTOR_LABEL[entry.selector])}</span>
-                <select
-                  data-launcher-setting={entry.selector}
-                  value={current}
-                  onChange={(event) => onChange(withInitialSetting(settings, entry.selector, event.target.value, entry.configId))}
-                >
-                  <option value="">{t('sessions.launcherSettingsDefault')}</option>
-                  {!known && <option value={current}>{current}</option>}
-                  {entry.options.map((choice) => <option key={choice.value} value={choice.value}>{choice.name}</option>)}
-                </select>
-              </label>
-            );
-          })}
-          <div className={styles.settingsFooter}>
-            <p className={styles.settingsHint}>{t('sessions.launcherSettingsHint')}</p>
-            {shown.length > 0 && (
-              <button type="button" className={styles.settingsReset} onClick={() => onChange([])}>
+    <div className={styles.advancedModal} data-launcher-advanced-drawer="">
+      {endpointOption && (
+        <section className={styles.advancedSection}>
+          <label className={styles.advancedField}>
+            <span className={styles.advancedLabel}>{t('sessions.advancedSectionEndpoint')}</span>
+            <select
+              data-launcher-endpoint=""
+              value={endpointId}
+              onChange={(event) => onChangeEndpointId(event.target.value)}
+            >
+              <option value="">{t('sessions.acpEndpointBack')}</option>
+              {endpointRows.map((ep) => (
+                <option key={ep.id} value={ep.id}>
+                  {ep.name}{ep.url ? ` (${ep.url})` : ''}
+                </option>
+              ))}
+            </select>
+          </label>
+        </section>
+      )}
+
+      {settingsCatalog && onSetAcpInitialSettings && (
+        <section className={styles.advancedSection}>
+          <div className={styles.advancedSectionHead}>
+            <span className={styles.advancedLabel}>{t('sessions.launcherSettingsLabel')}</span>
+            {shownInitial.length > 0 && (
+              <button type="button" className={styles.settingsReset} onClick={() => onSetAcpInitialSettings([])}>
                 {t('sessions.launcherSettingsReset')}
               </button>
             )}
           </div>
-        </div>
+          <div className={styles.advancedGrid}>
+            {settingsCatalog.selectors.map((entry) => {
+              const current = shownInitial.find((item) => item.selector === entry.selector)?.value ?? '';
+              const known = !current || entry.options.some((choice) => choice.value === current);
+              return (
+                <label key={entry.selector} className={styles.advancedField}>
+                  <span className={styles.advancedSubLabel}>{t(SELECTOR_LABEL[entry.selector])}</span>
+                  <select
+                    data-launcher-setting={entry.selector}
+                    value={current}
+                    onChange={(event) => onSetAcpInitialSettings(withInitialSetting(acpInitialSettings, entry.selector, event.target.value, entry.configId))}
+                  >
+                    <option value="">{t('sessions.launcherSettingsDefault')}</option>
+                    {!known && <option value={current}>{current}</option>}
+                    {entry.options.map((choice) => <option key={choice.value} value={choice.value}>{choice.name}</option>)}
+                  </select>
+                </label>
+              );
+            })}
+          </div>
+        </section>
       )}
+
+      {acpOptions && (
+        <section className={styles.advancedSection}>
+          <span className={styles.advancedLabel}>{t('sessions.acpAdditionalDirs')}</span>
+          <div className={styles.advancedRow}>
+            <input
+              type="text"
+              value={acpDirectoryDraft}
+              placeholder={t('sessions.acpAdditionalDirPlaceholder')}
+              onChange={(event) => onChangeAcpDirectoryDraft(event.target.value)}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && acpDirectoryDraft.trim()) {
+                  event.preventDefault();
+                  onAddAcpDirectory(acpDirectoryDraft.trim());
+                }
+              }}
+            />
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={!acpDirectoryDraft.trim()}
+              onClick={() => onAddAcpDirectory(acpDirectoryDraft.trim())}
+            >
+              {t('sessions.acpAdditionalDirAdd')}
+            </Button>
+            {onPickFolder && (
+              <Button
+                size="sm"
+                variant="secondary"
+                onClick={() => {
+                  void onPickFolder().then((picked) => {
+                    if (picked) onAddAcpDirectory(picked);
+                  });
+                }}
+              >
+                <Icon name="folder" size={12} />
+              </Button>
+            )}
+          </div>
+          {acpDirectories.length > 0 && (
+            <ul className={styles.advancedChipList}>
+              {acpDirectories.map((dir) => (
+                <li key={dir} className={styles.advancedChip}>
+                  <span title={dir}>{shortPath(displayPath(dir))}</span>
+                  <button type="button" aria-label={t('common.dialog.close')} onClick={() => onRemoveAcpDirectory(dir)}>
+                    <Icon name="close" size={11} />
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </section>
+      )}
+
+      {acpOptions && (
+        <section className={styles.advancedSection}>
+          <div className={styles.advancedSectionHead}>
+            <span className={styles.advancedLabel}>{t('sessions.acpSystemPrompt')}</span>
+            <Segmented<AcpSystemPromptMode>
+              size="sm"
+              label={t('sessions.acpSystemPromptMode')}
+              value={acpPromptMode}
+              options={[
+                { value: 'append', label: t('sessions.acpSystemPromptAppend') },
+                { value: 'override', label: t('sessions.acpSystemPromptOverride') },
+              ]}
+              onChange={onChangeAcpPromptMode}
+            />
+          </div>
+          <textarea
+            className={styles.advancedTextarea}
+            rows={3}
+            value={acpPrompt}
+            placeholder={t('sessions.acpSystemPromptPlaceholder')}
+            onChange={(event) => onChangeAcpPrompt(event.target.value)}
+          />
+        </section>
+      )}
+
+      {worktreeOptions && prepareDirectory && (
+        <section className={styles.advancedSection}>
+          <span className={styles.advancedLabel}>{t('sessions.advancedSectionWorktree')}</span>
+          <div className={styles.advancedGrid}>
+            <label className={styles.advancedField}>
+              <span className={styles.advancedSubLabel}>{t('sessions.worktreeBase')}</span>
+              <div className={styles.advancedRow}>
+                <input
+                  type="text"
+                  value={baseRef}
+                  placeholder={basePreview?.reference ?? 'HEAD'}
+                  onChange={(event) => onChangeBaseRef(event.target.value)}
+                  onBlur={onApplyBaseRef}
+                />
+                <Button size="sm" variant="secondary" disabled={baseBusy} onClick={onUpdateBase}>
+                  <Icon name="refresh" size={12} />
+                </Button>
+              </div>
+              {baseError && <small className={styles.advancedError}>{baseError}</small>}
+            </label>
+            <label className={styles.advancedField}>
+              <span className={styles.advancedSubLabel}>{t('sessions.worktreeBranch')}</span>
+              <input
+                type="text"
+                value={branchDraft}
+                placeholder={t('sessions.worktreeBranchPlaceholder')}
+                onChange={(event) => onChangeBranchDraft(event.target.value)}
+              />
+            </label>
+          </div>
+          <label className={styles.advancedField}>
+            <span className={styles.advancedSubLabel}>{t('sessions.worktreePrepare')}</span>
+            <input
+              type="text"
+              value={prepareCommand}
+              placeholder={t('sessions.worktreePreparePlaceholder')}
+              onChange={(event) => onChangePrepareCommand(prepareDirectory, event.target.value)}
+            />
+            {prepareError && <small className={styles.advancedError}>{prepareError}</small>}
+          </label>
+        </section>
+      )}
+
+      {resumeOption && (
+        <section className={styles.advancedSection}>
+          <label className={styles.advancedToggleRow}>
+            <span>{t('sessions.resumeLatest')}</span>
+            <input
+              type="checkbox"
+              role="switch"
+              checked={resumeLatest}
+              onChange={(event) => onChangeResumeLatest(event.target.checked)}
+            />
+          </label>
+        </section>
+      )}
+
+      {acpOptions && presetStore && onReplaceAcpState && (
+        <section className={styles.advancedSection}>
+          <span className={styles.advancedLabel}>{t('sessions.acpPresetLabel')}</span>
+          {presets.length > 0 && (
+            <div className={styles.advancedPresetList}>
+              {presets.map((preset) => (
+                <div key={preset.id} className={styles.advancedPresetItem}>
+                  <button
+                    type="button"
+                    className={styles.advancedPresetApply}
+                    onClick={() => {
+                      onReplaceAcpState(presetToAdvancedState(preset));
+                    }}
+                  >
+                    {preset.name}
+                  </button>
+                  <button
+                    type="button"
+                    className={styles.advancedPresetDelete}
+                    aria-label={t('sessions.acpPresetDelete')}
+                    onClick={() => {
+                      void presetStore.deletePreset(preset.id).then(() => {
+                        setPresets((cur) => cur.filter((p) => p.id !== preset.id));
+                      }).catch(() => {});
+                    }}
+                  >
+                    <Icon name="trash" size={11} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+          <div className={styles.advancedRow}>
+            <input
+              type="text"
+              value={presetName}
+              placeholder={t('sessions.acpPresetNamePlaceholder')}
+              onChange={(event) => setPresetName(event.target.value)}
+            />
+            <Button
+              size="sm"
+              variant="secondary"
+              disabled={!presetName.trim() || presetBusy}
+              onClick={() => {
+                setPresetBusy(true);
+                void presetStore.savePreset(stateToPresetDraft({
+                  protocol: acpProtocol,
+                  additionalDirectories: acpDirectories,
+                  systemPromptText: acpPrompt,
+                  systemPromptMode: acpPromptMode,
+                  mcpServers: acpServers,
+                  endpointId,
+                  initialSettings: acpInitialSettings,
+                }, presetName.trim())).then((saved) => {
+                  setPresets((cur) => [...cur.filter((p) => p.id !== saved.id), saved]);
+                  setPresetName('');
+                }).finally(() => setPresetBusy(false));
+              }}
+            >
+              {t('sessions.acpPresetSaveConfirm')}
+            </Button>
+          </div>
+        </section>
+      )}
+
+      <div className={styles.advancedFoot}>
+        <Button size="sm" variant="primary" onClick={onClose}>
+          {t('common.dialog.close')}
+        </Button>
+      </div>
     </div>
   );
 }

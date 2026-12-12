@@ -8,11 +8,9 @@ import { isUnclosedMermaidFence } from '../../../lib/mathGuard';
 import type { AcpMediaRecord, AcpMessage as Message } from '../../../types/acp';
 import { findTerminalLinks, oscTerminalLink } from '../terminalLinkDetection';
 import { AcpCodeBlock } from './AcpCodeBlock';
-import { AcpCollapseRail } from './AcpCollapseRail';
 import { AcpCopyButton } from './AcpCopyButton';
 import { useAcpContextTarget } from './acpContextTarget';
 import { AcpInboundImages, AcpUserImages } from './AcpImagePreview';
-import { AcpDetailContext } from './acpDetailContext';
 import { AcpSessionContext, AcpToolContext, imageFileName } from './acpImageCache';
 import { mediaFailure, readAcpMedia, useAcpMedia } from './acpMediaCache';
 import { useRevealOnce, useViewMemory } from './acpRenderCache';
@@ -364,10 +362,8 @@ export const AcpMessage = memo(function AcpMessage({
   const messageRef = useRef<HTMLDivElement | null>(null);
   const thoughtSummaryRef = useRef<HTMLElement | null>(null);
   const structuredHeadRef = useRef<HTMLButtonElement | null>(null);
-  // A thought folds unless the detailed process is shown (ADR-5) or the reader chose.
-  const detail = useContext(AcpDetailContext);
   const [thoughtChoice, setThoughtOpen] = useViewMemory<boolean | null>(`thought:${message.id}`, null);
-  const thoughtOpen = thoughtChoice ?? detail;
+  const thoughtOpen = thoughtChoice ?? false;
   const [structuredOpen, setStructuredOpen] = useViewMemory(`msg-fold:${message.id}`, false);
   const [userOpen, setUserOpen] = useViewMemory(`user-fold:${message.id}`, false);
   const [openError, setOpenError] = useState('');
@@ -571,7 +567,6 @@ export const AcpMessage = memo(function AcpMessage({
         </span>}
       </summary>
       {thoughtOpen && <div className={styles.thoughtBodyWrap}>
-        <AcpCollapseRail label={roleLabel} onCollapse={() => setThoughtOpen(false)} headerRef={thoughtSummaryRef} className={styles.thoughtCollapseRail} />
         <p className={styles.thoughtBody}>{renderInline(message.text, searchQuery, searchCase)}{truncated}</p>
         {message.text && <AcpCopyButton text={message.text} label={t('sessions.acpCopyThought')} className={styles.thoughtCopy} />}
       </div>}
@@ -710,7 +705,6 @@ export const AcpMessage = memo(function AcpMessage({
         </ul>}
       </div>}
       {structuredOpen && <div id={structuredBodyId} className={styles.structuredMessageBody}>
-        <AcpCollapseRail label={badgeText} onCollapse={() => setStructuredOpen(false)} headerRef={structuredHeadRef} className={styles.stepCollapseRail} />
         {role === 'user'
           ? <p className={styles.plainText}>{renderRuns(message.text, searchQuery, searchCase)}{truncated}</p>
           : <div className={styles.agentBody}>

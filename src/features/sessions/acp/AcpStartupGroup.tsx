@@ -2,7 +2,6 @@ import { memo, useId, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import type { AcpMediaRecord } from '../../../types/acp';
-import { AcpCollapseRail } from './AcpCollapseRail';
 import { AcpMessage } from './AcpMessage';
 import { carriesInboundImage } from './acpMediaModel';
 import { useRevealOnce, useViewMemory } from './acpRenderCache';
@@ -80,7 +79,6 @@ export const AcpStartupGroup = memo(function AcpStartupGroup({
       {!open && preview && <span className={styles.startupPreview}>{preview}</span>}
     </button>
     {open && <div id={bodyId} className={styles.startupBody}>
-      <AcpCollapseRail label={t('sessions.acpStartupTitle')} onCollapse={() => setOpen(false)} headerRef={toggleRef} />
       {items.map((item) => {
         const isFindActive = item.id === activeFindItemId;
         const isLocated = item.id === locatedId;

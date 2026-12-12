@@ -1,4 +1,4 @@
-import type { AcpDiffChange, AcpTimelineItem, AcpToolContent } from '../../../types/acp';
+import type { AcpDiffChange, AcpTimelineItem, AcpToolContent, AcpWorktreeChange, AcpWorktreeFileDiff } from '../../../types/acp';
 import { splitLines, trimCommonLines } from '../../../lib/textDiff.ts';
 import { displayPath } from './acpView.ts';
 
@@ -342,4 +342,106 @@ export function createChangedFilesExtractor(): (items: readonly AcpTimelineItem[
     lastResult = extractChangedFiles(tools);
     return lastResult;
   };
+}
+
+export type AcpFilesScope = 'turn' | 'all' | 'worktree';
+
+export function diffChangeLetter(change: AcpDiffChange, untracked = false): string {
+  if (untracked) return '?';
+  switch (change) {
+    case 'add': return 'A';
+    case 'delete': return 'D';
+    case 'rename': return 'R';
+    case 'copy': return 'C';
+    case 'binary': return 'B';
+    case 'patch': return 'P';
+    default: return 'M';
+  }
+}
+
+export function untrackedWorktreePaths(changes: readonly AcpWorktreeChange[] | null | undefined): ReadonlySet<string> {
+  const paths = new Set<string>();
+  for (const item of changes ?? []) {
+    if (item.status === 'untracked') paths.add(item.path);
+  }
+  return paths;
+}
+
+function mapWorktreeStatusToDiffChange(status: AcpWorktreeChange['status']): AcpDiffChange {
+  if (status === 'untracked') return 'add';
+  return status;
+}
+
+/**
+ * Converts backend `AcpWorktreeChange[]` + lazily loaded `AcpWorktreeFileDiff` map
+ * into `ChangedFileEntry[]` compatible with `AcpInspector` and `AcpDiffDrawer`.
+ */
+export function worktreeChangesToEntries(
+  changes: readonly AcpWorktreeChange[] | null | undefined,
+  loadedDiffs?: Readonly<Record<string, AcpWorktreeFileDiff>>,
+): ChangedFileEntry[] {
+  if (!changes?.length) return [];
+  return changes.map((item) => {
+    const loaded = loadedDiffs?.[item.path];
+    const baseChange = mapWorktreeStatusToDiffChange(item.status);
+    if (loaded) {
+      const change: AcpDiffChange = loaded.isBinary ? 'binary' : loaded.change;
+      const stats = estimateDiffStats(loaded.oldText, loaded.newText, {
+        isBinary: loaded.isBinary,
+        change,
+      });
+      const added = item.additions ?? stats.added;
+      const removed = item.deletions ?? stats.removed;
+      return {
+        path: item.path,
+        stepIds: [],
+        stepId: 'worktree',
+        lastStepId: 'worktree',
+        count: 1,
+        hasDiff: true,
+        change,
+        oldPath: loaded.oldPath ?? item.oldPath,
+        isBinary: loaded.isBinary,
+        truncated: loaded.truncated,
+        partial: false,
+        diffs: [
+          {
+            stepId: 'worktree',
+            stepTitle: 'Git Worktree',
+            path: loaded.path,
+            oldText: loaded.oldText,
+            newText: loaded.newText,
+            truncated: loaded.truncated,
+            change,
+            oldPath: loaded.oldPath ?? item.oldPath,
+            isBinary: loaded.isBinary,
+            partial: false,
+            added,
+            removed,
+          },
+        ],
+        added,
+        removed,
+        summaries: [],
+      };
+    }
+
+    return {
+      path: item.path,
+      stepIds: [],
+      stepId: 'worktree',
+      lastStepId: 'worktree',
+      count: 1,
+      hasDiff: false,
+      change: baseChange,
+      oldPath: item.oldPath,
+      isBinary: false,
+      truncated: false,
+      partial: false,
+      diffs: [],
+      added: item.additions ?? 0,
+      removed: item.deletions ?? 0,
+      summaries: [],
+    };
+  });
 }

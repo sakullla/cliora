@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import { ACP_LEGACY_MODEL_CONFIG, type AcpSessionConfig } from '../../../types/acp';
 import {
-  acpSettings, binarySwitchInfo, customSettingControlKind, fittedInlineBudget, inlineSettingBudget, isPrimarySettingCategory,
+  acpSettings, binarySwitchInfo, customSettingControlKind, isPrimarySettingCategory,
   listboxPlacement, partitionAcpSettings, selectableRows, settingInlineLabel, settingLabel, settingRows,
   settingTriggerLabel, typeaheadRow,
   type AcpSetting, type SettingRow,
@@ -30,21 +30,13 @@ type AnchorRect = { top: number; bottom: number; left: number; width: number };
 type OpenState = { key: string; filter: string; group: string; active: number; anchor: AnchorRect | null; fromPopover: boolean };
 
 /**
- * Capability-driven session selectors declared by the agent (R8, R19):
- * - High-priority protocol categories (`mode`, `model`, `thought_level`) stay inline
- *   up to the live width budget; extra negotiated options fold cleanly into a redesigned
- *   "More settings" panel anchored to its trigger with direct 1-click switches, inline
- *   segmented/choice controls (zero nested popovers), and viewport-safe listbox fallback
- *   for long 5+ option lists.
- * - Narrow panes fold all selectors into the compact summary menu trigger.
+ * Streamlined session controls: fixed core inline pills (mode, model, auto-approve)
+ * plus a clean overflow popover for extra negotiated options; collapses to a single
+ * compact menu trigger on narrow panes.
  */
-export function AcpSettings({ config, compact, containerWidth, availableWidth, disabled, onSetMode, onSetConfig, onError }: {
+export function AcpSettings({ config, compact, disabled, onSetMode, onSetConfig, onError }: {
   config: AcpSessionConfig;
   compact: boolean;
-  /** Live composer width used to adapt the inline selector budget. */
-  containerWidth?: number | null;
-  /** Measured width remaining for selectors after tool buttons and right-side controls (R8). */
-  availableWidth?: number | null;
   disabled: boolean;
   onSetMode: (modeId: string) => Promise<void>;
   onSetConfig: (configId: string, value: string | boolean) => Promise<void>;
@@ -68,45 +60,42 @@ export function AcpSettings({ config, compact, containerWidth, availableWidth, d
   const rootRef = useRef<HTMLDivElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const summaryRef = useRef<HTMLButtonElement | null>(null);
+  const autoApprovePillRef = useRef<HTMLButtonElement | null>(null);
   const menuFilterRef = useRef<HTMLInputElement | null>(null);
   const triggers = useRef(new Map<string, HTMLButtonElement | null>());
 
-  const settingsKey = settings.map((setting) => setting.key).join('|');
-  const prevBudgetRef = useRef<{ key: string; budget: number } | null>(null);
-  const previousBudget = prevBudgetRef.current && prevBudgetRef.current.key === settingsKey
-    ? prevBudgetRef.current.budget
-    : null;
   const valueOf = (setting: AcpSetting) => (Object.hasOwn(shown, setting.key) ? shown[setting.key] : setting.value);
-  const budget = fittedInlineBudget(settings, inlineSettingBudget(containerWidth, compact), availableWidth, previousBudget);
+  // Fixed core inline budget: show up to 2 primary pills (mode, model) inline on standard width,
+  // or fold everything cleanly into the compact menu on narrow panes.
+  const budget = compact ? 0 : 2;
   const { inline, overflow, overflowActiveCount } = partitionAcpSettings(settings, budget, valueOf);
-  const menuOnly = compact || inline.length === 0;
+  const autoApprove = useContext(AcpAutoApproveContext);
+  const menuOnly = compact || (inline.length === 0 && !autoApprove);
   const hasPopover = menuOnly || overflow.length > 0;
   const popoverSettings = menuOnly ? settings : overflow;
   const densePopover = popoverSettings.length >= 6;
 
-  useLayoutEffect(() => {
-    prevBudgetRef.current = !compact && availableWidth != null && Number.isFinite(availableWidth)
-      ? { key: settingsKey, budget }
-      : null;
-  }, [settingsKey, budget, availableWidth, compact]);
-
   // A config the host published replaces every value shown optimistically.
   useEffect(() => { setShown({}); }, [config]);
   useEffect(() => { if (!hasPopover) setMenuOpen(false); }, [hasPopover]);
-  // The running conversation's auto-approval switch (ADR-9) sits at the top of this
-  // popover. While the popover exists, the stage bar's badge opens it through here.
-  const autoApprove = useContext(AcpAutoApproveContext);
   const registerOpener = autoApprove?.registerOpener;
-  const popoverReachable = hasPopover && popoverSettings.length > 0;
+  const popoverReachable = hasPopover && (popoverSettings.length > 0 || Boolean(autoApprove));
   useEffect(() => {
-    if (!registerOpener || !popoverReachable) return undefined;
+    if (!registerOpener) return undefined;
+    if (!menuOnly && autoApprove) {
+      registerOpener(() => {
+        autoApprovePillRef.current?.focus({ preventScroll: true });
+      });
+      return () => registerOpener(null);
+    }
+    if (!popoverReachable) return undefined;
     registerOpener(() => {
       setOpen(null);
       setMenuOpen(true);
       requestAnimationFrame(() => menuRef.current?.querySelector<HTMLInputElement>('[data-acp-auto-approve-switch] input')?.focus({ preventScroll: true }));
     });
     return () => registerOpener(null);
-  }, [registerOpener, popoverReachable]);
+  }, [registerOpener, popoverReachable, menuOnly, autoApprove]);
   useEffect(() => {
     if (!menuOpen) {
       setMenuFilter('');
@@ -198,7 +187,7 @@ export function AcpSettings({ config, compact, containerWidth, availableWidth, d
     };
   }, [menuOpen, densePopover, hasDescribedCustom, popoverSettings.length]);
 
-  if (!settings.length) return null;
+  if (!settings.length && !autoApprove) return null;
 
   const summary = settings
     .filter((setting) => setting.type === 'select')
@@ -516,6 +505,25 @@ export function AcpSettings({ config, compact, containerWidth, availableWidth, d
       </button>
     </> : <div className={styles.settingsInline} role="group" aria-label={t('sessions.acpSettings')}>
       {inline.map((setting) => trigger(setting, false))}
+      {autoApprove && <button
+        ref={autoApprovePillRef}
+        type="button"
+        className={styles.settingPill}
+        data-acp-auto-approve-pill=""
+        data-active={autoApprove.enabled || undefined}
+        aria-pressed={autoApprove.enabled}
+        aria-busy={autoApprove.busy || undefined}
+        disabled={disabled || autoApprove.busy}
+        title={t('sessions.acpAutoApproveHint')}
+        onClick={() => {
+          void autoApprove.toggle(!autoApprove.enabled).catch((reason) => {
+            reportError(t('sessions.acpAutoApproveFailed', { reason: errorText(reason) }));
+          });
+        }}
+      >
+        <Icon name="shield" size={12} />
+        <span>{t('sessions.acpAutoApprove')}</span>
+      </button>}
       {overflow.length > 0 && <button
         type="button"
         ref={summaryRef}
@@ -535,7 +543,7 @@ export function AcpSettings({ config, compact, containerWidth, availableWidth, d
         {overflowActiveCount > 0 && <span className={styles.settingsMoreDot} aria-hidden="true" />}
       </button>}
     </div>}
-    {menuOpen && popoverSettings.length > 0 && <div
+    {menuOpen && (popoverSettings.length > 0 || (menuOnly && autoApprove)) && <div
       ref={menuRef}
       id={menuId}
       className={styles.settingsMenu}
@@ -606,7 +614,7 @@ export function AcpSettings({ config, compact, containerWidth, availableWidth, d
         </div>
       </div>}
       <div className={styles.settingsMenuBody}>
-        {autoApprove && <label
+        {menuOnly && autoApprove && <label
           className={styles.customSwitchRow}
           data-acp-auto-approve-switch=""
           data-checked={autoApprove.enabled || undefined}
@@ -646,7 +654,7 @@ export function AcpSettings({ config, compact, containerWidth, availableWidth, d
               || setting.options.some((opt) => opt.name.toLowerCase().includes(query) || (opt.description ?? '').toLowerCase().includes(query)))
             : popoverSettings;
           if (!visible.length) {
-            return <p className={styles.pickerEmpty} role="status">{t('sessions.acpSettingsFilterEmpty')}</p>;
+            return menuOnly && autoApprove && !query ? null : <p className={styles.pickerEmpty} role="status">{t('sessions.acpSettingsFilterEmpty')}</p>;
           }
           return visible.map(renderPopoverSetting);
         })()}

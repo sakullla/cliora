@@ -1,11 +1,9 @@
 /* ==========================================================================
-   ACP Right-Hand Engineering Inspector & Refined Diff / Timeline Surfaces
-   Linear / Claude Desktop / Codex App inspired minimalist desktop craft:
-   calm graphite surfaces, Cliora jade accent, crisp tabular metrics,
-   minimal borders, dual light/dark theme fidelity via native Quiet Studio tokens.
+   ACP Right-Hand Changes & Diff Review Drawer + Refined Diff / Timeline Surfaces
+   Calm graphite surfaces, Cliora jade accent, crisp tabular metrics,
+   minimal borders, dual light/dark theme fidelity via native tokens.
    ========================================================================== */
 
-/* A name for assistive tech only: the dot beside it says the same with colour. */
 .srOnly {
   position: absolute;
   width: 1px;
@@ -122,101 +120,72 @@
   background: var(--accent);
 }
 
-/* ---------- Inspector Overview Header ---------- */
+/* ---------- Focused Changes Drawer Overview (R4) ---------- */
 
-.header {
+.overview {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.head {
   display: flex;
   flex: none;
-  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
   gap: var(--space-2);
-  min-width: 0;
-  min-height: 38px;
-  padding: var(--space-1_5) var(--space-2_5) var(--space-1_5) var(--space-3);
+  min-height: 42px;
+  padding: var(--space-2) var(--space-2_5) var(--space-2) var(--space-3);
   border-bottom: 1px solid var(--line);
-  background: var(--acp-surface-subtle);
+  background: var(--acp-surface);
 }
 
-/* The panel may show the state from before the connection dropped. */
-.headerStale {
-  flex: 1 0 100%;
-  margin: 0;
-  padding: var(--space-1) var(--space-2);
-  border-radius: var(--radius-sm);
-  background: var(--acp-surface-subtle);
-  color: var(--text-3);
-  font-size: var(--fs-micro);
-  line-height: 1.45;
-  overflow-wrap: anywhere;
-}
-
-.headerTitleGroup {
+.headTitle {
   display: flex;
   flex: 1 1 auto;
   align-items: center;
   gap: var(--space-1_5);
   min-width: 0;
-}
-
-.headerIcon {
-  flex: none;
-  color: var(--accent);
-}
-
-.headerTitle {
-  flex: none;
   color: var(--text);
   font-size: var(--fs-caption);
   font-weight: var(--fw-semibold);
-  letter-spacing: -0.01em;
-  white-space: nowrap;
 }
 
-.headerSummaryPills {
-  display: inline-flex;
-  flex: 1 1 auto;
-  align-items: center;
-  gap: var(--space-1);
+.headTitle > svg {
+  flex: none;
+  color: var(--accent);
+}
+
+.headTitle > strong,
+.headTitle > span:first-of-type {
   min-width: 0;
   overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
-.headerPill {
+.headStats {
   display: inline-flex;
   flex: none;
   align-items: center;
   gap: var(--space-1);
-  padding: 0 var(--space-1_5);
-  border-radius: var(--radius-pill);
-  background: color-mix(in srgb, var(--acp-surface-subtle) 85%, transparent);
-  color: var(--text-3);
   font-family: var(--font-mono);
   font-size: var(--fs-micro);
-  font-weight: var(--fw-medium);
   font-variant-numeric: tabular-nums;
-  line-height: 1.6;
-  white-space: nowrap;
 }
 
-.headerPill[data-tone='running'] {
-  background: color-mix(in srgb, var(--accent) 13%, transparent);
-  color: var(--accent);
-}
-
-.headerPill[data-tone='accent'] {
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
-  color: var(--accent);
-}
-
-.headerActions {
+.headActions {
   display: inline-flex;
   flex: none;
   align-items: center;
-  gap: var(--space-0_5);
+  gap: var(--space-1);
 }
 
-.iconBtn {
+.iconBtn,
+.miniIconBtn {
   appearance: none;
   box-shadow: none;
   display: inline-grid;
@@ -234,114 +203,131 @@
   transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
 }
 
-.iconBtn:hover:not(:disabled) {
+.miniIconBtn {
+  width: 22px;
+  height: 22px;
+  border-radius: var(--radius-xs);
+}
+
+.iconBtn:hover:not(:disabled),
+.miniIconBtn:hover:not(:disabled) {
   background: var(--row-hover);
   color: var(--text);
-  box-shadow: none;
 }
 
-.iconBtn:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
+.miniIconBtn[data-tone='danger']:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger) 12%, transparent);
+  color: var(--danger);
 }
 
-.iconBtn:disabled {
-  opacity: 0.4;
+.iconBtn:disabled,
+.miniIconBtn:disabled {
+  opacity: 0.45;
   cursor: not-allowed;
 }
 
-/* ---------- Inspector 2-Tab Segmented Bar ---------- */
-
-.tabBar {
-  flex: none;
-  padding: var(--space-1_5) var(--space-2_5);
-  border-bottom: 1px solid var(--line);
-  background: var(--acp-surface-subtle);
-}
-
-.tabList {
-  display: flex;
-  align-items: center;
-  gap: var(--space-0_5);
-  padding: var(--space-0_5);
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: color-mix(in srgb, var(--text) 4%, var(--acp-surface-subtle));
-}
-
-.tabBtn {
-  appearance: none;
-  box-shadow: none;
-  display: inline-flex;
-  flex: 1 1 0;
-  align-items: center;
-  justify-content: center;
-  gap: var(--space-1);
-  min-width: 0;
-  min-height: 26px;
-  padding: 0 var(--space-2);
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--text-3);
-  font: inherit;
-  font-size: var(--fs-micro);
-  font-weight: var(--fw-medium);
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease), box-shadow var(--fast) var(--ease);
-}
-
-.tabBtn:hover {
-  color: var(--text);
-  box-shadow: none;
-}
-
-.tabBtn[data-active] {
-  background: var(--acp-surface);
-  color: var(--text);
-  font-weight: var(--fw-semibold);
-  box-shadow: var(--shadow-pill-active);
-}
-
-.tabBtn:focus-visible {
+.iconBtn:focus-visible,
+.miniIconBtn:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
 
-.tabLabel {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.tabCount {
+.twiglaneBtn {
+  appearance: none;
+  box-shadow: none;
   display: inline-flex;
   flex: none;
   align-items: center;
-  gap: var(--space-0_5);
-  padding: 0 var(--space-1_25);
+  gap: var(--space-1);
+  height: 26px;
+  min-height: 0;
+  padding: 0 var(--space-2);
+  border: 1px solid color-mix(in srgb, var(--accent) 34%, var(--line));
   border-radius: var(--radius-pill);
-  background: color-mix(in srgb, var(--acp-surface-subtle) 88%, transparent);
-  color: var(--text-3);
-  font-family: var(--font-mono);
-  font-size: var(--fs-micro);
-  font-weight: var(--fw-medium);
-  font-variant-numeric: tabular-nums;
-  line-height: 1.45;
-}
-
-.tabBtn[data-active] .tabCount {
-  background: var(--acp-surface-subtle);
-  color: var(--text-2);
-}
-
-.tabCount[data-tone='running'],
-.tabCount[data-tone='accent'] {
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  background: var(--accent-soft);
   color: var(--accent);
+  font: inherit;
+  font-size: var(--fs-micro);
+  font-weight: var(--fw-semibold);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease);
 }
 
-/* ---------- Scrollable Overview Body ---------- */
+.twiglaneBtn:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--accent) 56%, var(--line));
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+}
+
+.twiglaneBtn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.twiglaneBtn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.scopeBar {
+  display: flex;
+  flex: none;
+  padding: var(--space-2) var(--space-3) 0;
+}
+
+.branchRow {
+  display: flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1_5);
+  padding: var(--space-1_5) var(--space-3) 0;
+}
+
+.branchNote {
+  color: var(--warning);
+  font-size: var(--fs-micro);
+}
+
+.filterWrap {
+  flex: none;
+  padding: var(--space-2) var(--space-3) var(--space-1_5);
+}
+
+.filterBox {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1_5);
+  height: 28px;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--acp-surface);
+  color: var(--text-3);
+  transition: border-color var(--fast) var(--ease);
+}
+
+.filterBox:focus-within {
+  border-color: var(--accent);
+}
+
+.filterInput {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: var(--fs-micro);
+  outline: none;
+  box-shadow: none;
+}
+
+.filterInput::placeholder {
+  color: var(--text-3);
+}
 
 .body {
   display: flex;
@@ -351,284 +337,77 @@
   min-width: 0;
   min-height: 0;
   overflow-y: auto;
-  overscroll-behavior: contain;
-  padding: var(--space-2) var(--space-2_5) var(--space-3);
+  padding: var(--space-1_5) var(--space-2_5) var(--space-4);
   scrollbar-width: thin;
   scrollbar-color: var(--acp-thumb) transparent;
 }
 
-/* ---------- Tab 1: Changes Surface & Checkpoint Strip ---------- */
-
-.changesSurface {
-  display: flex;
-  flex: 1 1 auto;
-  flex-direction: column;
-  gap: var(--space-2);
-  min-width: 0;
-}
-
-.changesScopeHeading {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1_5);
-  min-width: 0;
-  color: var(--text);
-  font-size: var(--fs-micro);
-  font-weight: var(--fw-semibold);
-}
-
-.checkpointBar {
+.errorBanner {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
   gap: var(--space-1_5);
-  margin-top: var(--space-1);
-  padding-top: var(--space-2);
-  border-top: 1px solid color-mix(in srgb, var(--line) 62%, transparent);
-}
-
-.checkpointBarLabel {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  min-width: 0;
-  color: var(--text-3);
+  margin: 0;
+  padding: var(--space-2) var(--space-2_5);
+  border: 1px solid color-mix(in srgb, var(--danger) 30%, var(--line));
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--danger) 7%, var(--acp-canvas));
+  color: var(--danger);
   font-size: var(--fs-micro);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
 }
 
-.checkpointBarActions {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-}
-
-/* ---------- Tab 2: Quiet Collapsible Engineering Sections ---------- */
-
-.section {
-  display: flex;
-  flex: none;
-  flex-direction: column;
-  gap: var(--space-1_5);
-  min-width: 0;
-  padding: 0 0 var(--space-2);
-  border: 0;
-  border-bottom: 1px solid var(--line);
-  border-radius: 0;
-  background: transparent;
-  box-shadow: none;
-}
-
-.section:last-child {
-  padding-bottom: 0;
-  border-bottom: 0;
-}
-
-.sectionHead {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1_5);
-  min-width: 0;
-}
-
-.sectionToggle {
-  appearance: none;
-  box-shadow: none;
-  display: flex;
-  flex: 1 1 auto;
-  align-items: center;
-  justify-content: flex-start;
-  gap: var(--space-1_5);
-  min-width: 0;
-  min-height: 24px;
-  padding: var(--space-0_5) var(--space-1);
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--text-2);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
-}
-
-.sectionToggle:hover {
-  background: var(--row-hover);
-  color: var(--text);
-  box-shadow: none;
-}
-
-.sectionToggle:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-}
-
-.sectionChevron {
-  flex: none;
-  color: var(--text-3);
-  opacity: 0.72;
-  transition: transform var(--fast) var(--ease), opacity var(--fast) var(--ease);
-}
-
-.section[data-open] .sectionChevron {
-  transform: rotate(90deg);
-  opacity: 1;
-}
-
-.sectionIcon {
-  flex: none;
-  color: var(--text-3);
-}
-
-.section[data-section='plan'] .sectionIcon { color: var(--accent); }
-.section[data-section='files'] .sectionIcon { color: var(--warning); }
-.section[data-section='background'] .sectionIcon { color: var(--accent); }
-.section[data-section='subagents'] .sectionIcon { color: var(--info); }
-.section[data-section='turns'] .sectionIcon { color: var(--text-3); }
-
-.sectionTitle {
-  flex: 0 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  color: var(--text);
-  font-size: var(--fs-micro);
-  font-weight: var(--fw-semibold);
-  letter-spacing: 0.01em;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.sectionBadge {
-  flex: none;
-  padding: 0 var(--space-1_5);
-  border-radius: var(--radius-pill);
-  background: var(--acp-surface-subtle);
-  color: var(--text-3);
-  font-family: var(--font-mono);
-  font-size: var(--fs-micro);
-  font-weight: var(--fw-medium);
-  font-variant-numeric: tabular-nums;
-  line-height: 1.55;
-}
-
-.sectionBadge[data-tone='running'] {
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
-  color: var(--accent);
-}
-
-.sectionBadge[data-tone='done'] {
-  background: color-mix(in srgb, var(--success) 14%, transparent);
-  color: var(--success);
-}
-
-.sectionMetaRight {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: var(--space-1);
-  margin-left: auto;
-}
-
-.sectionActionBtn {
-  appearance: none;
-  box-shadow: none;
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: var(--space-1);
-  min-height: 22px;
-  padding: 0 var(--space-1_5);
-  border: 0;
-  border-radius: var(--radius-xs);
-  background: transparent;
-  color: var(--text-3);
-  font: inherit;
-  font-size: var(--fs-micro);
-  font-weight: var(--fw-medium);
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
-}
-
-.sectionActionBtn:hover:not(:disabled) {
-  background: var(--row-hover);
-  color: var(--text);
-  box-shadow: none;
-}
-
-.sectionActionBtn:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-}
-
-.sectionActionBtn[data-tone='accent'] {
-  color: var(--accent);
-}
-
-.sectionActionBtn[data-tone='accent']:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
-  color: var(--accent);
-}
-
-.sectionBody {
+.emptyState {
   display: flex;
   flex-direction: column;
-  gap: var(--space-1_5);
-  min-width: 0;
-}
-
-/* ---------- 1. Plan Section ---------- */
-
-.planBlock {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1_5);
-  min-width: 0;
-}
-
-.planBlock + .planBlock {
-  padding-top: var(--space-2);
-  border-top: 1px solid color-mix(in srgb, var(--line) 65%, transparent);
-}
-
-.planProgressRow {
-  display: flex;
   align-items: center;
+  justify-content: center;
   gap: var(--space-2);
-  min-width: 0;
-  padding: 0 var(--space-1);
-}
-
-.planProgressBar {
-  position: relative;
-  flex: 1 1 auto;
-  height: 4px;
-  overflow: hidden;
-  border-radius: var(--radius-pill);
-  background: color-mix(in srgb, var(--line) 85%, transparent);
-}
-
-.planProgressFill {
-  position: absolute;
-  inset: 0 auto 0 0;
-  border-radius: var(--radius-pill);
-  background: var(--accent);
-  transition: width var(--medium) var(--ease);
-}
-
-.planProgressBar[data-finished] .planProgressFill {
-  background: var(--success);
-}
-
-.planProgressPct {
-  flex: none;
+  margin: var(--space-4) var(--space-1);
+  padding: var(--space-6) var(--space-4);
+  border: 1px dashed var(--line);
+  border-radius: var(--radius-lg);
+  background: color-mix(in srgb, var(--acp-surface) 60%, transparent);
   color: var(--text-3);
-  font-family: var(--font-mono);
-  font-size: var(--fs-micro);
-  font-variant-numeric: tabular-nums;
+  text-align: center;
 }
 
-.planSteps {
+.emptyState > p {
+  margin: 0;
+  font-size: var(--fs-micro);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.retryBtn {
+  appearance: none;
+  box-shadow: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: 26px;
+  padding: 0 var(--space-2_5);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--acp-surface);
+  color: var(--text);
+  font: inherit;
+  font-size: var(--fs-micro);
+  font-weight: var(--fw-medium);
+  cursor: pointer;
+}
+
+.retryBtn:hover:not(:disabled) {
+  background: var(--row-hover);
+}
+
+.retryBtn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.fileList {
   display: flex;
   flex-direction: column;
   gap: var(--space-0_5);
@@ -637,252 +416,13 @@
   list-style: none;
 }
 
-.planStep {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--space-1_5);
-  min-width: 0;
-  padding: var(--space-1) var(--space-1_5);
-  border-radius: var(--radius-sm);
-  font-size: var(--fs-micro);
-  line-height: 1.45;
-  transition: background-color var(--fast) var(--ease);
-}
-
-.planStep[data-status='in_progress'] {
-  background: color-mix(in srgb, var(--accent) 9%, transparent);
-}
-
-.planStepGlyph {
-  display: inline-grid;
-  flex: none;
-  place-items: center;
-  width: 16px;
-  height: 16px;
-  margin-top: 1px;
-  border-radius: var(--radius-pill);
-  background: var(--acp-surface-subtle);
-  color: var(--text-3);
-}
-
-.planStep[data-status='in_progress'] .planStepGlyph {
-  background: color-mix(in srgb, var(--accent) 18%, transparent);
-  color: var(--accent);
-}
-
-.planStep[data-status='completed'] .planStepGlyph {
-  background: color-mix(in srgb, var(--success) 15%, transparent);
-  color: var(--success);
-}
-
-.planStepText {
-  flex: 1 1 auto;
-  min-width: 0;
-  color: var(--text);
-  overflow-wrap: anywhere;
-}
-
-.planStep[data-status='in_progress'] .planStepText {
-  font-weight: var(--fw-medium);
-}
-
-.planStep[data-status='completed'] .planStepText {
-  color: var(--text-3);
-  text-decoration: line-through;
-  text-decoration-color: color-mix(in srgb, var(--text-3) 45%, transparent);
-}
-
-.planPriorityTag {
-  flex: none;
-  padding: 0 var(--space-1);
-  border-radius: var(--radius-xs);
-  background: color-mix(in srgb, var(--warning) 13%, transparent);
-  color: var(--warning);
-  font-size: var(--fs-micro);
-  font-weight: var(--fw-medium);
-  white-space: nowrap;
-}
-
-.planMarkdownNote {
-  margin: 0;
-  padding: var(--space-1_5) var(--space-2);
-  border-radius: var(--radius-sm);
-  background: var(--acp-surface-subtle);
-  color: var(--text-2);
-  font-size: var(--fs-micro);
-  line-height: 1.5;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-/* ---------- 2. Changed Files Section ---------- */
-
-.filesToolbar {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-1_5);
-  min-width: 0;
-}
-
-.scopeTabs {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-0_5);
-  padding: var(--space-0_5);
-  border-radius: var(--radius-sm);
-  background: var(--acp-surface-subtle);
-}
-
-.scopeTab {
-  appearance: none;
-  box-shadow: none;
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  min-height: 22px;
-  padding: 0 var(--space-2);
-  border: 0;
-  border-radius: var(--radius-xs);
-  background: transparent;
-  color: var(--text-3);
-  font: inherit;
-  font-size: var(--fs-micro);
-  font-weight: var(--fw-medium);
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
-}
-
-.scopeTab:hover {
-  color: var(--text);
-  box-shadow: none;
-}
-
-.scopeTab[data-active] {
-  background: var(--acp-surface);
-  color: var(--text);
-  box-shadow: 0 1px 2px color-mix(in srgb, var(--acp-shadow) 32%, transparent);
-}
-
-.scopeTab:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-}
-
-.deltaStats {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: var(--space-1);
-  font-family: var(--font-mono);
-  font-size: var(--fs-micro);
-  font-weight: var(--fw-semibold);
-  font-variant-numeric: tabular-nums;
-}
-
-.deltaAdded { color: var(--acp-diff-add-ink); }
-.deltaRemoved { color: var(--acp-diff-del-ink); }
-
-.searchBox {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1_5);
-  min-height: 28px;
-  padding: 0 var(--space-1_5) 0 var(--space-2);
-  border-radius: var(--radius-sm);
-  background: var(--acp-surface-subtle);
-  color: var(--text-3);
-  transition: box-shadow var(--fast) var(--ease), background-color var(--fast) var(--ease);
-}
-
-.searchBox:focus-within {
-  background: var(--acp-canvas);
-  box-shadow: 0 0 0 1px var(--accent), 0 0 0 3px color-mix(in srgb, var(--accent) 16%, transparent);
-  color: var(--accent);
-}
-
-.searchInput,
-.searchInput:focus,
-.searchInput:focus-visible {
-  flex: 1 1 auto;
-  width: 100%;
-  min-width: 0;
-  min-height: 26px;
-  padding: 0;
-  border: 0;
-  border-radius: 0;
-  background: transparent;
-  color: var(--text);
-  font: inherit;
-  font-size: var(--fs-micro);
-  box-shadow: none;
-  outline: none;
-}
-
-.searchInput::placeholder {
-  color: var(--text-3);
-}
-
-.searchInput::-webkit-search-cancel-button {
-  appearance: none;
-}
-
-.fileList {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-0_5);
-  min-width: 0;
-}
-
-/* The scope tabs label the file list they switch. */
-.filesPanel {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1_5);
-  min-width: 0;
-}
-
-/* One more page of changed files, so a turn that edited hundreds stays bounded. */
-.filesMore {
-  appearance: none;
-  box-shadow: none;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 100%;
-  min-height: var(--space-6);
-  margin-top: var(--space-1);
-  padding: 0 var(--space-2);
-  border: 1px dashed var(--line);
-  border-radius: var(--radius);
-  background: color-mix(in srgb, var(--acp-canvas) 70%, transparent);
-  color: var(--text-2);
-  font: inherit;
-  font-size: var(--fs-micro);
-  cursor: pointer;
-  transition: border-color var(--fast) var(--ease), background-color var(--fast) var(--ease), color var(--fast) var(--ease);
-}
-
-.filesMore:hover:not(:disabled) {
-  border-color: var(--line-strong);
-  background: var(--row-hover);
-  color: var(--text);
-  box-shadow: none;
-}
-
-.filesMore:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-}
-
 .fileRow {
   position: relative;
   display: flex;
   align-items: center;
+  gap: var(--space-1);
   min-width: 0;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   transition: background-color var(--fast) var(--ease);
 }
 
@@ -890,629 +430,154 @@
   background: var(--row-hover);
 }
 
-.fileBtn {
+.fileMainBtn {
   appearance: none;
   box-shadow: none;
   display: flex;
   flex: 1 1 auto;
-  flex-direction: column;
-  align-items: stretch;
-  justify-content: flex-start;
-  gap: var(--space-0_5);
+  align-items: center;
+  gap: var(--space-2);
   min-width: 0;
-  padding: var(--space-1_25) var(--space-2);
+  padding: var(--space-1_5) var(--space-2);
   border: 0;
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-md);
   background: transparent;
   color: var(--text);
   font: inherit;
-  font-size: var(--fs-micro);
   text-align: left;
   cursor: pointer;
 }
 
-.fileBtn:hover {
-  box-shadow: none;
-}
-
-.fileBtn:focus-visible {
+.fileMainBtn:focus-visible {
   outline: 2px solid var(--accent);
-  outline-offset: 1px;
+  outline-offset: -2px;
 }
 
-.fileTop {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1_5);
-  min-width: 0;
-  width: 100%;
-}
-
-.changeDot {
+.fileDot {
   flex: none;
   width: 6px;
   height: 6px;
-  border-radius: var(--radius-pill);
-  background: var(--warning);
+  border-radius: 50%;
+  background: currentColor;
 }
 
-.changeDot[data-change='add'] { background: var(--success); }
-.changeDot[data-change='delete'] { background: var(--danger); }
-.changeDot[data-change='rename'],
-.changeDot[data-change='copy'] { background: var(--info); }
+.fileCopy {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+}
 
 .fileName {
-  flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   color: var(--text);
   font-family: var(--font-mono);
+  font-size: var(--fs-micro);
   font-weight: var(--fw-medium);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .fileFolder {
-  display: block;
-  width: 100%;
   min-width: 0;
-  padding-left: var(--space-3);
   overflow: hidden;
   color: var(--text-3);
   font-family: var(--font-mono);
+  font-size: 11px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.fileRowActions {
-  position: absolute;
-  right: var(--space-1);
-  top: 50%;
-  transform: translateY(-50%);
+.fileDelta {
   display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1);
+  font-family: var(--font-mono);
+  font-size: var(--fs-micro);
+  font-variant-numeric: tabular-nums;
+}
+
+.fileActions {
+  display: inline-flex;
+  flex: none;
   align-items: center;
   gap: var(--space-0_5);
-  padding: var(--space-0_5) var(--space-0_5) var(--space-0_5) var(--space-2);
-  border-radius: var(--radius-sm);
-  background: linear-gradient(90deg, transparent, var(--acp-surface) 24%, var(--acp-surface));
+  padding-right: var(--space-1);
   opacity: 0;
-  pointer-events: none;
   transition: opacity var(--fast) var(--ease);
 }
 
-.fileRow:hover .fileRowActions,
-.fileRow:focus-within .fileRowActions {
+.fileRow:hover .fileActions,
+.fileRow:focus-within .fileActions {
   opacity: 1;
-  pointer-events: auto;
 }
 
-.miniIconBtn {
-  appearance: none;
-  box-shadow: none;
-  display: inline-grid;
-  flex: none;
-  place-items: center;
-  width: var(--space-6);
-  height: var(--space-6);
-  min-height: 0;
-  padding: 0;
-  border: 0;
-  border-radius: var(--radius-xs);
-  background: transparent;
-  color: var(--text-3);
-  cursor: pointer;
-  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
+/* ---------- Checkpoint Revert Preview Dialog ---------- */
+
+.revertDialogBody {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
 }
 
-.miniIconBtn:hover:not(:disabled) {
-  background: var(--row-hover);
-  color: var(--text);
-  box-shadow: none;
+.revertNote {
+  margin: 0;
+  padding: var(--space-2_5);
+  border-radius: var(--radius-sm);
+  background: var(--acp-surface-subtle);
+  color: var(--text-2);
+  font-size: var(--fs-caption);
+  line-height: 1.5;
 }
 
-.miniIconBtn:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
+.revertGroup {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1_5);
+  padding: var(--space-2_5);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--acp-surface-subtle);
 }
 
-.miniIconBtn[data-tone='danger'] {
-  color: var(--danger);
+.revertGroup[data-tone='warning'] {
+  border-color: var(--warning-line);
+  background: var(--warning-soft);
+  color: var(--warning);
 }
 
-.miniIconBtn[data-tone='danger']:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--danger) 12%, transparent);
-  color: var(--danger);
+.revertGroup > strong {
+  font-size: var(--fs-micro);
+  font-weight: var(--fw-semibold);
 }
 
-.miniIconBtn[aria-expanded='true'] {
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
-  color: var(--accent);
-}
-
-/* ---------- 3. Background Tasks Section ---------- */
-
-.pulseDot {
-  flex: none;
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--accent);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 22%, transparent);
-  animation: inspectorPulse 1.6s ease-in-out infinite;
-}
-
-.bgList {
+.revertGroup > ul {
   display: flex;
   flex-direction: column;
   gap: var(--space-1);
+  max-height: 180px;
   margin: 0;
   padding: 0;
+  overflow-y: auto;
   list-style: none;
 }
 
-.bgItem {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1_5);
-  min-width: 0;
-  padding: var(--space-1_5) var(--space-2);
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--acp-surface);
-}
-
-.bgTop {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1_5);
-  min-width: 0;
-}
-
-.bgGlyph {
-  flex: none;
-  color: var(--text-3);
-}
-
-.bgItem[data-background-kind='terminal'] .bgGlyph { color: var(--accent); }
-.bgItem[data-background-kind='session'] .bgGlyph { color: var(--info); }
-
-.bgName {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  color: var(--text);
-  font-size: var(--fs-micro);
-  font-weight: var(--fw-medium);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.bgName[data-mono] {
+.revertGroup code {
   font-family: var(--font-mono);
-  font-variant-ligatures: none;
-}
-
-.bgState {
-  flex: none;
-  padding: 0 var(--space-1_5);
-  border-radius: var(--radius-pill);
-  background: var(--acp-surface-subtle);
-  color: var(--text-3);
-  font-size: var(--fs-micro);
-  font-weight: var(--fw-medium);
-  white-space: nowrap;
-}
-
-.bgState[data-running] {
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
-  color: var(--accent);
-}
-
-.bgActions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-1);
-}
-
-.bgActionBtn {
-  appearance: none;
-  box-shadow: none;
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  min-height: 22px;
-  padding: 0 var(--space-1_5);
-  border: 0;
-  border-radius: var(--radius-xs);
-  background: color-mix(in srgb, var(--acp-canvas) 72%, transparent);
-  color: var(--text-2);
-  font: inherit;
-  font-size: var(--fs-micro);
-  cursor: pointer;
-  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
-}
-
-.bgActionBtn:hover:not(:disabled) {
-  background: var(--row-hover);
-  color: var(--text);
-  box-shadow: none;
-}
-
-.bgActionBtn[aria-expanded='true'] {
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
-  color: var(--accent);
-}
-
-.bgActionBtn[data-tone='danger'] {
-  color: var(--danger);
-}
-
-.bgActionBtn[data-tone='danger']:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--danger) 12%, transparent);
-  color: var(--danger);
-}
-
-.bgActionBtn:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
-.bgConsole {
-  min-width: 0;
-  border-radius: var(--radius-sm);
-  overflow: hidden;
-}
-
-.inlineError {
-  margin: 0;
-  padding: var(--space-1) var(--space-1_5);
-  border-radius: var(--radius-xs);
-  background: color-mix(in srgb, var(--danger) 10%, transparent);
-  color: var(--danger);
   font-size: var(--fs-micro);
   overflow-wrap: anywhere;
 }
 
-/* ---------- 4. Subagents Live View ---------- */
-
-.subagentList {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-  min-width: 0;
-}
-
-.subagentCard {
-  position: relative;
-  display: flex;
-  align-items: stretch;
-  min-width: 0;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--acp-surface);
-  transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease);
-}
-
-.subagentCard:hover {
-  border-color: var(--line-strong);
-  background: var(--surface-hover);
-}
-
-.subagentCard[data-status='running'] {
-  border-color: var(--accent-line);
-  background: color-mix(in srgb, var(--accent) 5%, var(--acp-surface));
-}
-
-.subagentCard[data-status='failed'] {
-  border-color: var(--danger-line);
-  background: color-mix(in srgb, var(--danger) 5%, var(--acp-surface));
-}
-
-.subagentCardBtn {
-  appearance: none;
-  box-shadow: none;
-  display: flex;
-  flex: 1 1 auto;
-  flex-direction: column;
-  align-items: stretch;
-  justify-content: flex-start;
-  gap: var(--space-1);
-  min-width: 0;
-  padding: var(--space-1_5) var(--space-2);
-  border: 0;
-  border-radius: var(--radius);
-  background: transparent;
-  color: var(--text);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-
-.subagentCardBtn:hover {
-  box-shadow: none;
-}
-
-.subagentCardBtn:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-}
-
-.subagentCardTop {
-  display: flex;
-  align-items: center;
-  gap: var(--space-1_5);
-  min-width: 0;
-}
-
-.statusDot {
-  flex: none;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--text-3);
-}
-
-.statusDot[data-status='running'] {
-  background: var(--accent);
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 22%, transparent);
-  animation: inspectorPulse 1.6s ease-in-out infinite;
-}
-
-.statusDot[data-status='waiting'],
-.statusDot[data-status='action'] {
-  background: var(--warning);
-}
-
-.statusDot[data-status='done'] {
-  background: var(--success);
-}
-
-.statusDot[data-status='failed'] {
-  background: var(--danger);
-}
-
-.statusDot[data-status='cancelled'],
-.statusDot[data-status='idle'] {
-  background: color-mix(in srgb, var(--text-3) 65%, transparent);
-}
-
-.subagentCardTitle {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  color: var(--text);
-  font-size: var(--fs-micro);
-  font-weight: var(--fw-semibold);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.subagentCardStatus {
-  flex: none;
-  color: var(--text-3);
-  font-size: var(--fs-micro);
-  font-weight: var(--fw-medium);
-  white-space: nowrap;
-}
-
-.subagentCardStatus[data-status='running'] { color: var(--accent); }
-.subagentCardStatus[data-status='action'] { color: var(--warning); }
-.subagentCardStatus[data-status='done'] { color: var(--success); }
-.subagentCardStatus[data-status='failed'] { color: var(--danger); }
-
-.subagentCardPreview {
-  margin: 0;
-  overflow: hidden;
-  color: var(--text-3);
-  font-size: var(--fs-micro);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.subagentCardMetrics {
+.revertActions {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-1_5);
-  color: var(--text-3);
-  font-family: var(--font-mono);
-  font-size: var(--fs-micro);
-  font-variant-numeric: tabular-nums;
-}
-
-.subagentCardCancel {
-  flex: none;
-  align-self: center;
-  margin-right: var(--space-1);
-}
-
-/* ---------- 5. Turn Outline Section ---------- */
-
-.turnList {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-0_5);
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.turnBtn {
-  appearance: none;
-  box-shadow: none;
-  position: relative;
-  display: flex;
-  align-items: flex-start;
-  justify-content: flex-start;
-  gap: var(--space-1_5);
-  width: 100%;
-  min-width: 0;
-  padding: var(--space-1_5) var(--space-2);
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--text-2);
-  font: inherit;
-  font-size: var(--fs-micro);
-  text-align: left;
-  cursor: pointer;
-  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
-}
-
-.turnBtn:hover {
-  background: var(--row-hover);
-  color: var(--text);
-  box-shadow: none;
-}
-
-.turnBtn[data-active] {
-  background: color-mix(in srgb, var(--accent) 11%, transparent);
-  color: var(--text);
-}
-
-.turnBtn[data-active]::before {
-  content: '';
-  position: absolute;
-  left: 2px;
-  top: 6px;
-  bottom: 6px;
-  width: 2.5px;
-  border-radius: var(--radius-pill);
-  background: var(--accent);
-}
-
-.turnBtn:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-}
-
-.turnIndex {
-  flex: none;
-  min-width: 18px;
-  color: var(--text-3);
-  font-family: var(--font-mono);
-  font-size: var(--fs-micro);
-  font-variant-numeric: tabular-nums;
-}
-
-.turnBtn[data-active] .turnIndex {
-  color: var(--accent);
-  font-weight: var(--fw-semibold);
-}
-
-.turnMain {
-  display: flex;
-  flex: 1 1 auto;
-  flex-direction: column;
-  gap: var(--space-0_5);
-  min-width: 0;
-}
-
-.turnPrompt {
-  overflow: hidden;
-  color: var(--text);
-  font-weight: var(--fw-medium);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.turnMeta {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-1) var(--space-2);
-  color: var(--text-3);
-  font-size: var(--fs-micro);
-  font-variant-numeric: tabular-nums;
-}
-
-.turnMetaChip {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  padding: 0 var(--space-1_5);
-  border-radius: var(--radius-pill);
-  background: color-mix(in srgb, var(--acp-surface-subtle) 72%, transparent);
-  font-family: var(--font-mono);
-  line-height: 1.5;
-}
-
-.turnStatusWrap {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
   padding-top: var(--space-1);
-}
-
-/* ---------- Empty / Quiet Session Overview ---------- */
-
-.quietState {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  padding: var(--space-2_5) var(--space-3);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-lg);
-  background: var(--acp-surface);
-}
-
-.quietHead {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  color: var(--text);
-  font-size: var(--fs-caption);
-  font-weight: var(--fw-semibold);
-}
-
-.quietHint {
-  margin: 0;
-  color: var(--text-3);
-  font-size: var(--fs-micro);
-  line-height: 1.55;
-}
-
-.quietFacts {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1_5);
-  margin: 0;
-  padding-top: var(--space-2);
-  border-top: 1px solid color-mix(in srgb, var(--line) 64%, transparent);
-}
-
-.quietFact {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-  min-width: 0;
-  font-size: var(--fs-micro);
-}
-
-.quietFactLabel {
-  flex: none;
-  color: var(--text-3);
-}
-
-.quietFactValue {
-  flex: 1 1 auto;
-  min-width: 0;
-  overflow: hidden;
-  color: var(--text-2);
-  font-family: var(--font-mono);
-  text-align: right;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.emptyFilterNote {
-  margin: 0;
-  padding: var(--space-2);
-  color: var(--text-3);
-  font-size: var(--fs-micro);
-  text-align: center;
 }
 
 /* ==========================================================================
@@ -1667,7 +732,6 @@
   gap: var(--space-3);
 }
 
-/* Narrow diff overlay: full-bleed sheet + swap vertical sidebar for horizontal pill bar */
 @container acp-body (max-width: 680px) {
   .inspector[data-mode='diff'] {
     padding: 0;
@@ -1846,7 +910,6 @@
 
 /* ==========================================================================
    Refined Quiet Timeline Components (Plan / Subagent / Changed Files Strip)
-   Harmonized with the right-hand Inspector: soft surfaces, zero visual noise.
    ========================================================================== */
 
 .inlinePlanRefined {
@@ -1888,16 +951,7 @@
   border-radius: var(--radius-sm);
 }
 
-/* ---------- Worktree Changes & Scope Switcher (R3) ---------- */
-
-.worktreeMetaRow {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-1_5);
-  min-width: 0;
-}
+/* ---------- Worktree Branch Chip & Drawer Scope Switcher ---------- */
 
 .worktreeBranchChip {
   display: inline-flex;
@@ -1916,32 +970,6 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-.worktreeTruncatedHint {
-  color: var(--warning);
-  font-size: var(--fs-micro);
-  white-space: nowrap;
-}
-
-.worktreeNotice {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-start;
-  gap: var(--space-1_5);
-  padding: var(--space-2);
-  border-radius: var(--radius-sm);
-  background: color-mix(in srgb, var(--acp-surface-subtle) 72%, var(--acp-canvas));
-  color: var(--text-2);
-  font-size: var(--fs-micro);
-  line-height: 1.5;
-  overflow-wrap: anywhere;
-}
-
-.worktreeNoticeIcon {
-  flex: none;
-  margin-top: 1px;
-  color: var(--text-3);
 }
 
 .drawerScopeGroup {
@@ -1990,451 +1018,8 @@
   outline-offset: 1px;
 }
 
-/* ---------- Accumulated Cross-File Diff Review Comments Bar (R4) ---------- */
+/* ---------- Diff Toolbar, File Status Marks and Read Error Card ---------- */
 
-.commentsBar {
-  display: flex;
-  flex: none;
-  flex-direction: column;
-  gap: var(--space-1_5);
-  padding: var(--space-1_5) var(--space-3);
-  border-bottom: 1px solid color-mix(in srgb, var(--accent) 28%, var(--line));
-  background: color-mix(in srgb, var(--accent) 7%, var(--acp-canvas));
-}
-
-.commentsCard {
-  display: flex;
-  flex: none;
-  flex-direction: column;
-  gap: var(--space-1_5);
-  min-width: 0;
-  padding: var(--space-2) var(--space-2_5);
-  border: 1px solid color-mix(in srgb, var(--accent) 34%, var(--line));
-  border-radius: var(--radius-xl);
-  background: color-mix(in srgb, var(--accent) 7%, var(--acp-surface));
-}
-
-.commentsBarMain {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-1_5);
-  min-width: 0;
-}
-
-.commentsBarToggle {
-  appearance: none;
-  box-shadow: none;
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  min-height: 24px;
-  padding: 0 var(--space-1);
-  border: 0;
-  border-radius: var(--radius-xs);
-  background: transparent;
-  color: var(--accent);
-  font: inherit;
-  font-size: var(--fs-micro);
-  font-weight: var(--fw-semibold);
-  cursor: pointer;
-}
-
-.commentsBarToggle:hover {
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
-  box-shadow: none;
-}
-
-.commentsBarToggle:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-}
-
-.commentsBarChevron {
-  flex: none;
-  transition: transform var(--fast) var(--ease);
-}
-
-.commentsBarToggle[aria-expanded='true'] .commentsBarChevron {
-  transform: rotate(90deg);
-}
-
-.commentsBarCount {
-  font-variant-numeric: tabular-nums;
-}
-
-.commentsBarActions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-1);
-}
-
-.commentsBarBtn {
-  appearance: none;
-  box-shadow: none;
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  min-height: 24px;
-  padding: 0 var(--space-2);
-  border: 1px solid var(--line-strong);
-  border-radius: var(--radius-xs);
-  background: var(--acp-surface);
-  color: var(--text);
-  font: inherit;
-  font-size: var(--fs-micro);
-  font-weight: var(--fw-medium);
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease);
-}
-
-.commentsBarBtn:hover:not(:disabled) {
-  background: var(--row-hover);
-  box-shadow: none;
-}
-
-.commentsBarBtn:disabled {
-  opacity: 0.45;
-  cursor: not-allowed;
-}
-
-.commentsBarBtn[data-tone='primary'] {
-  border-color: var(--accent);
-  background: var(--accent);
-  color: var(--on-accent);
-}
-
-.commentsBarBtn[data-tone='primary']:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--accent) 88%, var(--text));
-}
-
-.commentsBarBtn[data-tone='danger'] {
-  border-color: color-mix(in srgb, var(--danger) 40%, var(--line));
-  color: var(--danger);
-}
-
-.commentsBarBtn[data-tone='danger']:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--danger) 12%, transparent);
-}
-
-.commentsBarBtn[data-copy-result='copied'] {
-  border-color: color-mix(in srgb, var(--success) 50%, var(--line));
-  color: var(--success);
-}
-
-.commentsBarBtn:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-}
-
-.commentsPreviewList {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-  max-height: 180px;
-  overflow-y: auto;
-  margin: 0;
-  padding: var(--space-1_5) 0 0;
-  border-top: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
-  list-style: none;
-  scrollbar-width: thin;
-  scrollbar-color: var(--acp-thumb) transparent;
-}
-
-.commentsPreviewItem {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-0_5);
-  padding: var(--space-1) var(--space-1_5);
-  border-radius: var(--radius-xs);
-  background: var(--acp-surface);
-}
-
-.commentsPreviewMeta {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-1);
-  min-width: 0;
-}
-
-.commentsPreviewPathBtn {
-  appearance: none;
-  box-shadow: none;
-  min-width: 0;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: var(--accent);
-  font-family: var(--font-mono);
-  font-size: var(--fs-micro);
-  font-weight: var(--fw-medium);
-  text-align: left;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.commentsPreviewPathBtn:hover {
-  text-decoration: underline;
-  box-shadow: none;
-}
-
-.commentsPreviewPathBtn:focus-visible {
-  outline: 2px solid var(--accent);
-  outline-offset: 1px;
-}
-
-.commentsPreviewPath {
-  min-width: 0;
-  color: var(--text-2);
-  font-family: var(--font-mono);
-  font-size: var(--fs-micro);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.commentsPreviewBody {
-  margin: 0;
-  color: var(--text);
-  font-size: var(--fs-micro);
-  line-height: 1.45;
-  white-space: pre-wrap;
-  overflow-wrap: anywhere;
-}
-
-.fileCommentPill {
-  flex: none;
-  padding: 0 var(--space-1);
-  border-radius: var(--radius-pill);
-  background: color-mix(in srgb, var(--accent) 16%, transparent);
-  color: var(--accent);
-  font-family: var(--font-mono);
-  font-size: var(--fs-micro);
-  font-weight: var(--fw-semibold);
-  font-variant-numeric: tabular-nums;
-  line-height: 1.45;
-}
-
-/* ---------- Turn Outline Checkpoint Revert & Preview Dialog (R5) ---------- */
-
-.turnRow {
-  position: relative;
-  display: flex;
-  align-items: center;
-  gap: var(--space-0_5);
-  min-width: 0;
-}
-
-.turnRevertBtn {
-  flex: none;
-  opacity: 0.65;
-  transition: opacity var(--fast) var(--ease), background-color var(--fast) var(--ease), color var(--fast) var(--ease);
-}
-
-.turnRow:hover .turnRevertBtn,
-.turnRow:focus-within .turnRevertBtn {
-  opacity: 1;
-}
-
-.checkpointUnavailableHint {
-  margin: var(--space-1) 0 0;
-  padding: 0 var(--space-1);
-  color: var(--text-3);
-  font-size: var(--fs-micro);
-  line-height: 1.45;
-}
-
-.revertDialogBody {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-3);
-  min-width: 0;
-}
-
-.revertTargetLine {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-1_5);
-  margin: 0;
-  color: var(--text-2);
-  font-size: var(--fs-caption);
-}
-
-.revertTargetLabel {
-  flex: none;
-  color: var(--text-3);
-}
-
-.revertTargetCode {
-  padding: 1px var(--space-1_5);
-  border-radius: var(--radius-xs);
-  background: var(--acp-surface-subtle);
-  color: var(--text);
-  font-family: var(--font-mono);
-  font-size: var(--fs-micro);
-  overflow-wrap: anywhere;
-}
-
-.revertLoadingNote,
-.revertEmptyNote {
-  margin: 0;
-  padding: var(--space-2_5);
-  border-radius: var(--radius-sm);
-  background: var(--acp-surface-subtle);
-  color: var(--text-2);
-  font-size: var(--fs-caption);
-  line-height: 1.5;
-}
-
-.revertConflictBanner {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--space-2);
-  padding: var(--space-2_5);
-  border: 1px solid color-mix(in srgb, var(--warning) 45%, transparent);
-  border-radius: var(--radius-sm);
-  background: color-mix(in srgb, var(--warning) 12%, transparent);
-  color: var(--warning);
-  font-size: var(--fs-caption);
-  font-weight: var(--fw-medium);
-  line-height: 1.5;
-}
-
-.revertConflictIcon {
-  flex: none;
-  margin-top: 1px;
-}
-
-.revertPlanWrap {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1_5);
-  min-width: 0;
-}
-
-.revertPlanSummary {
-  margin: 0;
-  color: var(--text-2);
-  font-size: var(--fs-micro);
-  font-weight: var(--fw-medium);
-}
-
-.revertFileList {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-  max-height: 240px;
-  overflow-y: auto;
-  margin: 0;
-  padding: var(--space-1_5);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-sm);
-  background: var(--acp-surface-subtle);
-  list-style: none;
-}
-
-.revertFileItem {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-1_5);
-  min-width: 0;
-  padding: var(--space-1) var(--space-1_5);
-  border-radius: var(--radius-xs);
-  background: var(--acp-canvas);
-}
-
-.revertActionTag {
-  flex: none;
-  padding: 0 var(--space-1_5);
-  border-radius: var(--radius-pill);
-  font-size: var(--fs-micro);
-  font-weight: var(--fw-semibold);
-  line-height: 1.55;
-}
-
-.revertActionTag[data-action='restore'] {
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
-  color: var(--accent);
-}
-
-.revertActionTag[data-action='delete'] {
-  background: color-mix(in srgb, var(--danger) 14%, transparent);
-  color: var(--danger);
-}
-
-.revertFilePath {
-  flex: 1 1 12em;
-  min-width: 0;
-  color: var(--text);
-  font-family: var(--font-mono);
-  font-size: var(--fs-micro);
-  overflow-wrap: anywhere;
-}
-
-.revertConflictTag {
-  flex: none;
-  padding: 0 var(--space-1_5);
-  border-radius: var(--radius-pill);
-  background: color-mix(in srgb, var(--warning) 16%, transparent);
-  color: var(--warning);
-  font-size: var(--fs-micro);
-  font-weight: var(--fw-semibold);
-  line-height: 1.55;
-}
-
-.revertDialogActions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: flex-end;
-  gap: var(--space-2);
-  padding-top: var(--space-2);
-  border-top: 1px solid var(--line);
-}
-
-@keyframes inspectorPulse {
-  0%, 100% {
-    opacity: 1;
-    transform: scale(1);
-  }
-  50% {
-    opacity: 0.52;
-    transform: scale(0.86);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .inspector,
-  .tabBtn,
-  .resizer::after,
-  .sectionChevron,
-  .planProgressFill,
-  .fileRow,
-  .fileRowActions,
-  .turnBtn,
-  .subagentCard,
-  .diffHunkBtn {
-    transition: none;
-  }
-
-  .pulseDot,
-  .statusDot[data-status='running'] {
-    animation: none;
-  }
-}
-
-/* ---------- Diff Toolbar, File Status Marks and Read Error Card (ADR-8) ---------- */
-
-/* Three groups on one row: file identity (start), scope and file stepping (center),
-   actions (end). The row never wraps; the start group gives up width first. */
 .diffToolbar {
   position: relative;
   flex-wrap: nowrap;
@@ -2463,12 +1048,12 @@
   justify-content: flex-end;
 }
 
-/* File name on top, its folder below in a quieter, truncated line. */
 .diffToolbar .diffToolbarPath {
   flex-direction: column;
   align-items: flex-start;
   gap: 0;
   flex: 0 1 auto;
+  min-width: min(72px, 100%);
   line-height: 1.3;
 }
 
@@ -2480,9 +1065,6 @@
   flex: none;
 }
 
-/* The hover-only scope keep/reject actions keep their width while hidden (out of the
-   flow, invisible), so the toolbar can measure them and fold them into "⋯" before
-   they would be clipped. They join the row on hover or focus, as before. */
 .diffToolbar .diffToolbarScopeActions {
   display: inline-flex;
   position: absolute;
@@ -2570,11 +1152,14 @@
 }
 
 .diffMoreItem:disabled {
-  opacity: .45;
+  opacity: 0.45;
   cursor: not-allowed;
 }
 
-/* Status: colored dot plus one letter (A, M, D, R, C, B, P, ?). */
+.diffMoreItem[data-tone='danger'] {
+  color: var(--danger);
+}
+
 .diffStatusMark {
   display: inline-flex;
   flex: none;
@@ -2607,10 +1192,9 @@
 .diffFileRow .diffFileFolder {
   padding-left: var(--space-6);
   font-size: 11px;
-  opacity: .9;
+  opacity: 0.9;
 }
 
-/* Read failure: one card with the reason, the path and the follow-up actions. */
 .diffErrorCard {
   display: flex;
   flex-direction: column;
@@ -2684,10 +1268,18 @@
   gap: var(--space-1_5);
 }
 
-.diffMoreItem[data-tone='danger'] {
-  color: var(--danger);
-}
-
-.diffToolbar .diffToolbarPath {
-  min-width: min(72px, 100%);
+@media (prefers-reduced-motion: reduce) {
+  .inspector,
+  .resizer::after,
+  .iconBtn,
+  .miniIconBtn,
+  .twiglaneBtn,
+  .fileRow,
+  .fileActions,
+  .diffBackBtn,
+  .diffFilePill,
+  .diffHunkBtn,
+  .drawerScopeBtn {
+    transition: none;
+  }
 }

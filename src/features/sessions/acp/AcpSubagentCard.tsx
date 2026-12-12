@@ -1,18 +1,16 @@
-import { memo, useContext, useId, useMemo, useRef, useState } from 'react';
+import { memo, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import type { AcpTimelineItem } from '../../../types/acp';
 import { acpCardAnswerable } from '../acpSession';
 import { AcpAccessCard, type AccessAnswer } from './AcpAccessCard';
 import { AcpChangedFilesStrip } from './AcpChangedFilesStrip';
-import { AcpCollapseRail } from './AcpCollapseRail';
 import { AcpDuration } from './AcpDuration';
 import { AcpElicitationForm, type ElicitationAction } from './AcpElicitationForm';
 import { AcpMessage } from './AcpMessage';
 import { AcpPlan } from './AcpPlan';
 import { AcpStep } from './AcpStep';
 import { AcpToolCard } from './AcpToolCard';
-import { AcpDetailContext } from './acpDetailContext';
 import { useRevealOnce, useViewMemory, type AcpTimelineRowState } from './acpRenderCache';
 import { splitMatchRuns } from './acpSearch';
 import { formatTokens, previewText, subagentStateKey, subagentSummaryView, visibleControls } from './acpView';
@@ -126,8 +124,7 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
     return false;
   }), [children, snapshot, dockedAskUser, dockedApprovals]);
 
-  const detail = useContext(AcpDetailContext);
-  const open = choice ?? (detail || hasLiveCard);
+  const open = choice ?? hasLiveCard;
 
   const summaryView = useMemo(() => subagentSummaryView(item.summary), [item.summary]);
   // A stopped or unreported run may still say how it ended in its own result.
@@ -391,7 +388,6 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
     </button>
 
     {open && <div id={bodyId} className={styles.subagentBody}>
-      <AcpCollapseRail label={title} onCollapse={() => setChoice(false)} headerRef={headRef} />
       {item.description && <p className={styles.subagentDesc}>{renderRuns(item.description, searchQuery, searchCase)}</p>}
       {item.summary && !children.length && <p className={styles.subagentSummary}>{renderRuns(item.summary, searchQuery, searchCase)}</p>}
       {item.plan.length > 0 && <div className={styles.subagentPlanWrap} aria-label={t('sessions.acpSubagentPlan')}>

@@ -1,27 +1,13 @@
-import { memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import { writeClipboard } from '../../../lib/clipboard';
 import type { AcpDiffChange, AcpHunkRange, AcpHunkRevertResult, AcpReviewFileDiff, AcpReviewScope } from '../../../types/acp';
 import { AcpCopyButton } from './AcpCopyButton';
 import { AcpDiff, type AcpDiffHunkReview } from './AcpDiff';
-import { AcpSessionContext } from './acpImageCache';
 import { displayPath, fileChipParts, insideDirectory } from './acpView';
-import { filterChangedFiles, type ChangedFileEntry } from './changedFilesModel';
-import {
-  AcpDiffCommentsContext,
-  clearDiffComments,
-  countCommentsByPath,
-  diffChangeLetter,
-  formatDiffReviewComments,
-  normalizeReviewPath,
-  removeDiffComment,
-  useSessionDiffComments,
-  type AcpDiffComment,
-  type AcpFilesScope,
-} from './diffCommentsModel';
-import { keepDiffHunks, unkeepDiffHunk, useKeptHunkHashes } from './diffKeptModel';
-import { netDiffHunkRanges, type DiffHunkRange } from './diffHunksModel';
+import { diffChangeLetter, filterChangedFiles, type AcpFilesScope, type ChangedFileEntry } from './changedFilesModel';
+import type { DiffHunkRange } from './diffHunksModel';
 import styles from './acp.module.css';
 import inspectorStyles from './AcpInspector.module.css';
 
@@ -48,9 +34,6 @@ export type AcpDiffDrawerReview = {
 
 type NetDiffState = { fileKey: string; revision: string; data: AcpReviewFileDiff | null };
 
-/** Upper bound of files the scope-wide "keep" reads in one go. */
-const SCOPE_KEEP_MAX_FILES = 200;
-
 /** Show file filter box in the drawer when more than this many files changed (R5). */
 const DRAWER_FILTER_THRESHOLD = 12;
 /** Standalone docked drawer width bounds (matches CSS min/default and pointer resize). */
@@ -73,10 +56,10 @@ export const DIFF_TOOLBAR_LABELED_WIDTH = 1200;
 type ToolbarFit = { key: string; scopeAt: number; compactAt: number };
 
 type DrawerSecondaryAction = {
-  id: 'revert-file' | 'twiglane' | 'open-external' | 'scope-keep' | 'scope-reject';
+  id: 'revert-file' | 'twiglane' | 'open-external' | 'scope-reject';
   label: string;
   title?: string;
-  icon: 'records' | 'branch' | 'arrowUpRight' | 'check' | 'close';
+  icon: 'records' | 'branch' | 'arrowUpRight' | 'close';
   disabled: boolean;
   /** Only offered from the "⋯" menu; wide toolbars show it elsewhere. */
   menuOnly?: boolean;
@@ -137,28 +120,15 @@ export type AcpDiffDrawerProps = {
   onOpenPath?: (target: string) => Promise<void>;
   /** Launches Twiglane review for this session's worktree (local or remote SSH). */
   onOpenTwiglane?: () => Promise<void>;
-  /** Optional cross-file review comments override; falls back to AcpDiffCommentsContext or session store. */
-  diffComments?: readonly AcpDiffComment[];
-  canSendReview?: boolean;
-  onInsertDiffComments?: (markdown: string) => boolean;
-  onSendDiffComments?: (markdown: string) => Promise<void> | void;
-  onClearDiffComments?: () => void;
-  onRemoveDiffComment?: (commentId: string) => void;
   /** Optional single-file checkpoint revert preview trigger (R5). */
   onRevertFile?: (path: string) => void;
   revertBusy?: boolean;
-  /** Hunk reject/keep on checkpoint-net diffs; absent for worktree scope and non-local sessions. */
+  /** Hunk revert on checkpoint-net diffs; absent for worktree scope and non-local sessions. */
   review?: AcpDiffDrawerReview | null;
   /** Worktree paths Git does not track yet; their status letter reads `?`. */
   untrackedPaths?: ReadonlySet<string>;
 };
 
-/**
- * Built-in Diff preview drawer (R3, R4, R5). Clicking any changed file opens this drawer
- * focused on that file, supporting multi-file switching (↑/↓, Esc, filter when > 12 files),
- * Myers Unified/Split diffs via AcpDiff, cross-file review comment bar, worktree diff refresh,
- * single-file checkpoint revert, step locate, Twiglane handoff, and explicit error reporting.
- */
 export const AcpDiffDrawer = memo(function AcpDiffDrawer({
   open,
   files,
@@ -184,12 +154,6 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
   onLocateStep,
   onOpenPath,
   onOpenTwiglane,
-  diffComments,
-  canSendReview,
-  onInsertDiffComments,
-  onSendDiffComments,
-  onClearDiffComments,
-  onRemoveDiffComment,
   onRevertFile,
   revertBusy = false,
   review = null,
@@ -197,15 +161,6 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
 }: AcpDiffDrawerProps) {
   const { t, i18n } = useTranslation();
   const isZh = (i18n.resolvedLanguage ?? i18n.language ?? 'zh').toLowerCase().startsWith('zh');
-  const sessionId = useContext(AcpSessionContext);
-  const commentsCtx = useContext(AcpDiffCommentsContext);
-  const storeComments = useSessionDiffComments(diffComments || commentsCtx ? '' : sessionId);
-  const comments = diffComments ?? commentsCtx?.comments ?? storeComments;
-  const effectiveCanSend = canSendReview ?? commentsCtx?.canSend ?? false;
-  const insertHandler = onInsertDiffComments ?? commentsCtx?.onInsertDraft;
-  const sendHandler = onSendDiffComments ?? commentsCtx?.onSendReview;
-  const clearHandler = onClearDiffComments ?? commentsCtx?.clearComments ?? (sessionId ? () => clearDiffComments(sessionId) : undefined);
-  const removeHandler = onRemoveDiffComment ?? commentsCtx?.removeComment ?? (sessionId ? (id: string) => { removeDiffComment(sessionId, id); } : undefined);
 
   const drawerRef = useRef<HTMLElement | null>(null);
   const fileListRef = useRef<HTMLDivElement | null>(null);
@@ -217,11 +172,6 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
   const [customWidth, setCustomWidth] = useState<number | null>(null);
   const [parentWidth, setParentWidth] = useState(0);
   const [resizing, setResizing] = useState(false);
-  const [commentsPreviewOpen, setCommentsPreviewOpen] = useState(false);
-  const [copyCommentsResult, setCopyCommentsResult] = useState<'' | 'copied' | 'failed'>('');
-  const [sendingComments, setSendingComments] = useState(false);
-  const copyCommentsTimerRef = useRef<number | undefined>(undefined);
-  useEffect(() => () => window.clearTimeout(copyCommentsTimerRef.current), []);
   const [drawerWidth, setDrawerWidth] = useState(0);
   const [moreOpen, setMoreOpen] = useState(false);
   const [toolbarFit, setToolbarFit] = useState<ToolbarFit>({ key: '', scopeAt: 0, compactAt: 0 });
@@ -234,11 +184,6 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
   const [errorCopyResult, setErrorCopyResult] = useState<'' | 'copied' | 'failed'>('');
   const errorCopyTimerRef = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(errorCopyTimerRef.current), []);
-
-  const commentCounts = useMemo(
-    () => countCommentsByPath(comments, directory),
-    [comments, directory],
-  );
 
   const filtered = useMemo(
     () => (files.length > DRAWER_FILTER_THRESHOLD ? filterChangedFiles(files, filter, directory) : [...files]),
@@ -265,7 +210,6 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
   const [reloadNonce, setReloadNonce] = useState(0);
   const [pendingHash, setPendingHash] = useState<string | null>(null);
   const [activeHunks, setActiveHunks] = useState<readonly DiffHunkRange[]>([]);
-  const [scopeKeeping, setScopeKeeping] = useState(false);
   const reviewScope = review?.scope ?? null;
   const netFileKey = open && reviewScope && activeEntry ? `${reviewScope}\u0000${activeEntry.path}` : '';
   const netRevision = `${review?.revision ?? 0}:${reloadNonce}`;
@@ -289,7 +233,6 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
   const netRevertedAbsent = Boolean(
     net && net.fileKey === netFileKey && net.data && !net.data.available && net.data.reason === 'not_found',
   );
-  const keptHashes = useKeptHunkHashes(sessionId, netDiff?.path ?? '');
 
   useEffect(() => {
     setPendingHash(null);
@@ -323,30 +266,13 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
 
   const hunkReview = useMemo<AcpDiffHunkReview | null>(() => {
     if (!netDiff || !review) return null;
-    const keepFile = () => {
-      keepDiffHunks(sessionId, activeHunks.map((range) => ({ path: netDiff.path, hash: range.hash })));
-    };
     return {
-      kept: keptHashes,
       disabledReason: review.busyReason ?? null,
       pendingHash,
       onReject: rejectHunk,
-      onKeep: (range) => { keepDiffHunks(sessionId, [{ path: netDiff.path, hash: range.hash }]); },
-      onUnkeep: (range) => { unkeepDiffHunk(sessionId, netDiff.path, range.hash); },
       onHunks: setActiveHunks,
-      fileActions: activeHunks.length > 0 ? <>
+      fileActions: activeHunks.length > 0 && !onRevertFile && review.onRejectFile ? (
         <button
-          type="button"
-          className={styles.diffHunkActionBtn}
-          data-diff-file-keep=""
-          title={t('sessions.acpDiffFileKeepHint')}
-          disabled={activeHunks.every((range) => keptHashes.has(range.hash))}
-          onClick={keepFile}
-        >
-          <Icon name="check" size={10} />
-          <span>{t('sessions.acpDiffFileKeep')}</span>
-        </button>
-        {!onRevertFile && review.onRejectFile && <button
           type="button"
           className={styles.diffHunkActionBtn}
           data-tone="danger"
@@ -357,35 +283,10 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
         >
           <Icon name="close" size={10} />
           <span>{t('sessions.acpDiffFileReject')}</span>
-        </button>}
-      </> : undefined,
+        </button>
+      ) : undefined,
     };
-  }, [netDiff, review, keptHashes, pendingHash, rejectHunk, activeHunks, sessionId, activeEntry, onRevertFile, t]);
-
-  /** Keep every hunk of every file in the scope: one batch of review marks. */
-  const keepScope = useCallback(async () => {
-    const current = reviewRef.current;
-    if (!current || scopeKeeping) return;
-    setScopeKeeping(true);
-    setOpenError('');
-    try {
-      const marks: Array<{ path: string; hash: string }> = [];
-      for (const entry of files.slice(0, SCOPE_KEEP_MAX_FILES)) {
-        const data = await current.load(current.scope, entry.path).catch(() => null);
-        if (!data?.available) continue;
-        for (const range of netDiffHunkRanges(data.baseText, data.currentText ?? '')) {
-          marks.push({ path: data.path, hash: range.hash });
-        }
-      }
-      keepDiffHunks(sessionId, marks);
-    } finally {
-      setScopeKeeping(false);
-    }
-  }, [files, scopeKeeping, sessionId]);
-
-  useEffect(() => {
-    if (!comments.length) setCommentsPreviewOpen(false);
-  }, [comments.length]);
+  }, [netDiff, review, pendingHash, rejectHunk, activeHunks, activeEntry, onRevertFile, t]);
 
   useEffect(() => {
     if (!open || !activeEntry) return;
@@ -667,42 +568,6 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
       .finally(() => setOpeningTwiglane(false));
   }
 
-  function handleCopyComments() {
-    const markdown = formatDiffReviewComments(comments, directory);
-    if (!markdown) return;
-    void writeClipboard(markdown).then((ok) => {
-      setCopyCommentsResult(ok ? 'copied' : 'failed');
-      window.clearTimeout(copyCommentsTimerRef.current);
-      copyCommentsTimerRef.current = window.setTimeout(() => setCopyCommentsResult(''), 1600);
-    });
-  }
-
-  function handleInsertComments() {
-    if (!insertHandler) return;
-    const markdown = formatDiffReviewComments(comments, directory);
-    if (!markdown) return;
-    if (insertHandler(markdown) !== true) return;
-    clearHandler?.();
-    setCommentsPreviewOpen(false);
-  }
-
-  async function handleSendComments() {
-    if (!sendHandler || !effectiveCanSend || sendingComments) return;
-    const markdown = formatDiffReviewComments(comments, directory);
-    if (!markdown) return;
-    setOpenError('');
-    setSendingComments(true);
-    try {
-      await sendHandler(markdown);
-      clearHandler?.();
-      setCommentsPreviewOpen(false);
-    } catch (value) {
-      setOpenError(String((value as { message?: string })?.message ?? value ?? ''));
-    } finally {
-      setSendingComments(false);
-    }
-  }
-
   const showMultiScopeSwitch = Boolean(availableScopes && availableScopes.length > 1 && onChangeScope && scope);
   const showToggleScope = Boolean(!showMultiScopeSwitch && onToggleScope && scope && allFilesCount > 0);
   const hasScopeControl = showMultiScopeSwitch || showToggleScope;
@@ -710,7 +575,7 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
   // Everything that changes the start group's or the bar's natural width.
   const toolbarFitKey = [
     activeEntry.path, activeEntry.change, netRevertedAbsent, shownAdded, shownRemoved,
-    isWorktreeScope ? worktreeBranch ?? '' : '', review?.scope ?? '', Boolean(review?.onRejectScope), scopeKeeping,
+    isWorktreeScope ? worktreeBranch ?? '' : '', review?.scope ?? '', Boolean(review?.onRejectScope),
     hasScopeControl, scope ?? '', hasMultiple, activeIndex, filtered.length, labeledWidth, isZh,
     Boolean(onBackToOverview), Boolean(onRevertFile), Boolean(onOpenTwiglane), openingTwiglane, Boolean(onOpenPath),
     Boolean(canLocateEntry && onLocateStep), Boolean(isWorktreeScope && onRefreshWorktree),
@@ -753,41 +618,26 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
     });
   }
 
-  // Narrow, or measured not to fit: the hover-only scope review actions would crowd out
-  // or be clipped with the file name, so they join the "⋯" menu instead of the heading.
-  if (foldScope && review) {
+  if (foldScope && review?.onRejectScope) {
     const currentReview = review;
     secondaryActions.push({
-      id: 'scope-keep',
-      label: scopeKeeping
-        ? t('sessions.acpDiffScopeKeeping')
-        : t(currentReview.scope === 'turn' ? 'sessions.acpDiffScopeKeepTurn' : 'sessions.acpDiffScopeKeepAll'),
-      icon: 'check',
-      disabled: scopeKeeping,
+      id: 'scope-reject',
+      label: t(currentReview.scope === 'turn' ? 'sessions.acpDiffScopeRejectTurn' : 'sessions.acpDiffScopeRejectAll'),
+      title: currentReview.busyReason || undefined,
+      icon: 'close',
+      disabled: Boolean(currentReview.busyReason),
       menuOnly: true,
-      run: () => { void keepScope(); },
+      tone: 'danger',
+      run: () => { currentReview.onRejectScope?.(currentReview.scope); },
     });
-    if (currentReview.onRejectScope) {
-      secondaryActions.push({
-        id: 'scope-reject',
-        label: t(currentReview.scope === 'turn' ? 'sessions.acpDiffScopeRejectTurn' : 'sessions.acpDiffScopeRejectAll'),
-        title: currentReview.busyReason || undefined,
-        icon: 'close',
-        disabled: Boolean(currentReview.busyReason),
-        menuOnly: true,
-        tone: 'danger',
-        run: () => { currentReview.onRejectScope?.(currentReview.scope); },
-      });
-    }
   }
   const inlineActions = secondaryActions.filter((action) => !action.menuOnly);
-  // Compact: every secondary action; scope folded only: just the scope review actions.
+  // Compact: every secondary action; scope folded only: just the scope review action.
   const menuActions = compact ? secondaryActions : secondaryActions.filter((action) => action.menuOnly);
 
   function secondaryActionAttr(id: DrawerSecondaryAction['id']): Record<string, string> {
     if (id === 'revert-file') return { 'data-acp-diff-drawer-revert-file': '' };
     if (id === 'twiglane') return { 'data-acp-diff-drawer-twiglane': '' };
-    if (id === 'scope-keep') return { 'data-acp-diff-scope-keep': '' };
     if (id === 'scope-reject') return { 'data-acp-diff-scope-reject': '' };
     return { 'data-acp-diff-drawer-open-external': '' };
   }
@@ -843,11 +693,6 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
       errorCopyTimerRef.current = window.setTimeout(() => setErrorCopyResult(''), 1600);
     });
   }
-  const copyCommentsLabel = copyCommentsResult === 'copied'
-    ? t('sessions.acpCopied')
-    : copyCommentsResult === 'failed'
-      ? t('sessions.acpCopyFailed')
-      : (isZh ? '复制' : 'Copy');
 
   return <aside
     ref={drawerRef}
@@ -918,20 +763,8 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
           {shownAdded > 0 && <span className={styles.changedFilesAdded}>{t('sessions.acpDiffAdded', { count: shownAdded })}</span>}
           {shownRemoved > 0 && <span className={styles.changedFilesRemoved}>{t('sessions.acpDiffRemoved', { count: shownRemoved })}</span>}
         </span>}
-        {review && !foldScope && <span ref={scopeActionsRef} className={`${styles.diffScopeReviewActions} ${inspectorStyles.diffToolbarScopeActions}`} data-acp-diff-scope-actions="">
+        {review?.onRejectScope && !foldScope && <span ref={scopeActionsRef} className={`${styles.diffScopeReviewActions} ${inspectorStyles.diffToolbarScopeActions}`} data-acp-diff-scope-actions="">
           <button
-            type="button"
-            className={styles.diffHunkActionBtn}
-            data-acp-diff-scope-keep=""
-            disabled={scopeKeeping}
-            onClick={() => { void keepScope(); }}
-          >
-            <Icon name="check" size={10} />
-            <span>{scopeKeeping
-              ? t('sessions.acpDiffScopeKeeping')
-              : t(review.scope === 'turn' ? 'sessions.acpDiffScopeKeepTurn' : 'sessions.acpDiffScopeKeepAll')}</span>
-          </button>
-          {review.onRejectScope && <button
             type="button"
             className={styles.diffHunkActionBtn}
             data-tone="danger"
@@ -942,7 +775,7 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
           >
             <Icon name="close" size={10} />
             <span>{t(review.scope === 'turn' ? 'sessions.acpDiffScopeRejectTurn' : 'sessions.acpDiffScopeRejectAll')}</span>
-          </button>}
+          </button>
         </span>}
       </div>
       {(hasScopeControl || hasMultiple) && <div className={inspectorStyles.diffToolbarCenter} data-acp-diff-toolbar-group="center">
@@ -1077,103 +910,6 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
       </div>
     </div>
 
-    {/* Cross-file accumulated diff review comments bar (R4) */}
-    {comments.length > 0 && <div className={inspectorStyles.commentsBar} data-acp-diff-comments-bar="">
-      <div className={inspectorStyles.commentsBarMain}>
-        <button
-          type="button"
-          className={inspectorStyles.commentsBarToggle}
-          data-acp-diff-comments-toggle=""
-          aria-expanded={commentsPreviewOpen}
-          onClick={() => setCommentsPreviewOpen((current) => !current)}
-        >
-          <Icon name="chevronRight" size={11} className={inspectorStyles.commentsBarChevron} />
-          <Icon name="chat" size={12} />
-          <span className={inspectorStyles.commentsBarCount} data-acp-diff-comments-count={comments.length}>
-            {isZh ? `${comments.length} 条待发批注` : `${comments.length} ${comments.length === 1 ? 'comment' : 'comments'}`}
-          </span>
-        </button>
-        <div className={inspectorStyles.commentsBarActions}>
-          <button
-            type="button"
-            className={inspectorStyles.commentsBarBtn}
-            data-acp-diff-comments-copy=""
-            data-copy-result={copyCommentsResult || undefined}
-            onClick={handleCopyComments}
-          >
-            <Icon name={copyCommentsResult === 'copied' ? 'check' : 'copy'} size={11} />
-            <span>{copyCommentsLabel}</span>
-          </button>
-          {insertHandler && <button
-            type="button"
-            className={inspectorStyles.commentsBarBtn}
-            data-acp-diff-comments-insert=""
-            onClick={handleInsertComments}
-          >
-            <Icon name="pencil" size={11} />
-            <span>{isZh ? '填入草稿' : 'Insert draft'}</span>
-          </button>}
-          {sendHandler && <button
-            type="button"
-            className={inspectorStyles.commentsBarBtn}
-            data-tone="primary"
-            data-acp-diff-comments-send=""
-            disabled={!effectiveCanSend || sendingComments}
-            title={!effectiveCanSend
-              ? (isZh ? '当前会话暂不可发送消息，仍可查看、编辑、删除或复制批注' : 'Session cannot accept messages right now; you can still view, edit, delete, or copy comments')
-              : (isZh ? '以纯文本直接发送审阅批注到对话' : 'Send review comments directly as plain text')}
-            onClick={() => { void handleSendComments(); }}
-          >
-            <Icon name="arrowRight" size={11} />
-            <span>{sendingComments ? (isZh ? '发送中…' : 'Sending…') : (isZh ? '直接发送' : 'Send review')}</span>
-          </button>}
-          {clearHandler && <button
-            type="button"
-            className={inspectorStyles.commentsBarBtn}
-            data-tone="danger"
-            data-acp-diff-comments-clear=""
-            aria-label={isZh ? '清空全部批注' : 'Clear all comments'}
-            title={isZh ? '清空全部批注' : 'Clear all comments'}
-            onClick={clearHandler}
-          >
-            <Icon name="trash" size={11} />
-            <span>{isZh ? '清空' : 'Clear'}</span>
-          </button>}
-        </div>
-      </div>
-      {commentsPreviewOpen && <ul className={inspectorStyles.commentsPreviewList} data-acp-diff-comments-list="">
-        {comments.map((comment) => {
-          const relPath = normalizeReviewPath(comment.path, directory);
-          const matchingFile = files.find((entry) => (
-            entry.path === comment.path || normalizeReviewPath(entry.path, directory) === relPath
-          ));
-          return <li key={comment.id} className={inspectorStyles.commentsPreviewItem} data-comment-id={comment.id}>
-            <div className={inspectorStyles.commentsPreviewMeta}>
-              {matchingFile
-                ? <button
-                  type="button"
-                  className={inspectorStyles.commentsPreviewPathBtn}
-                  onClick={() => onSelectPath(matchingFile.path)}
-                >
-                  {relPath}:{comment.line}
-                </button>
-                : <span className={inspectorStyles.commentsPreviewPath}>{relPath}:{comment.line}</span>}
-              {removeHandler && <button
-                type="button"
-                className={inspectorStyles.miniIconBtn}
-                data-tone="danger"
-                aria-label={isZh ? '删除批注' : 'Delete comment'}
-                onClick={() => removeHandler(comment.id)}
-              >
-                <Icon name="close" size={10} />
-              </button>}
-            </div>
-            <p className={inspectorStyles.commentsPreviewBody}>{comment.body}</p>
-          </li>;
-        })}
-      </ul>}
-    </div>}
-
     {openError && <div className={styles.diffDrawerError} role="alert" data-acp-diff-drawer-error="">
       <Icon name="alert" size={13} />
       <span>{openError}</span>
@@ -1212,7 +948,6 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
         {filtered.length > 0 ? filtered.map((entry, index) => {
           const { name } = fileChipParts(directory ?? '', entry.path);
           const selected = entry.path === activeEntry.path;
-          const fileCommentCount = commentCounts.get(normalizeReviewPath(entry.path, directory)) ?? 0;
           return <button
             key={entry.path}
             type="button"
@@ -1223,7 +958,6 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
             tabIndex={selected ? 0 : -1}
             className={inspectorStyles.diffFilePill}
             data-selected={selected || undefined}
-            data-comment-count={fileCommentCount || undefined}
             title={entry.path}
             onClick={() => onSelectPath(entry.path)}
           >
@@ -1233,7 +967,6 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
             </span>
             <span className={styles.srOnly}>{t(changeBadgeKey(entry.change))}</span>
             <span className={inspectorStyles.diffFilePillName}>{name}</span>
-            {fileCommentCount > 0 && <span className={inspectorStyles.fileCommentPill}>{fileCommentCount}</span>}
           </button>;
         }) : <span className={inspectorStyles.diffStripEmpty}>{t('sessions.acpProcessFilesEmpty')}</span>}
       </div>
@@ -1275,7 +1008,6 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
           {filtered.length > 0 ? filtered.map((entry, index) => {
             const { name, folder } = fileChipParts(directory ?? '', entry.path);
             const selected = entry.path === activeEntry.path;
-            const fileCommentCount = commentCounts.get(normalizeReviewPath(entry.path, directory)) ?? 0;
             const entryCanLocate = Boolean(onLocateStep && !isWorktreeScope && entry.stepId && entry.stepId !== 'worktree');
             return <div key={entry.path} className={styles.diffDrawerFileItem} data-selected={selected || undefined}>
               <button
@@ -1286,7 +1018,6 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
                 tabIndex={-1}
                 className={`${styles.diffDrawerFileBtn} ${inspectorStyles.diffFileRow}`}
                 data-acp-diff-drawer-file={entry.path}
-                data-comment-count={fileCommentCount || undefined}
                 title={entry.path}
                 onClick={() => onSelectPath(entry.path)}
               >
@@ -1303,7 +1034,6 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
                   </span>
                   <span className={styles.srOnly}>{t(changeBadgeKey(entry.change))}</span>
                   <span className={styles.diffDrawerFileName}>{name}</span>
-                  {fileCommentCount > 0 && <span className={inspectorStyles.fileCommentPill}>{fileCommentCount}</span>}
                   {(entry.added > 0 || entry.removed > 0) && <span className={styles.diffDrawerFileDelta}>
                     {entry.added > 0 && <span className={styles.changedFilesAdded}>{t('sessions.acpDiffAdded', { count: entry.added })}</span>}
                     {entry.removed > 0 && <span className={styles.changedFilesRemoved}>{t('sessions.acpDiffRemoved', { count: entry.removed })}</span>}

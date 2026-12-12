@@ -89,8 +89,6 @@ export function WorkbenchShortcuts({ open, hideTrigger = false, onToggle, onClos
     ...(sessionKind === 'acp' ? [{ title: t('sessions.kbGroupConversation'), items: [
       { keys: [[modLabel, 'Shift', 'F']], label: t('sessions.acpFindConversation') },
       { keys: [[modLabel, 'Shift', 'E']], label: t('sessions.kbAcpInspector') },
-      // The same chord on every platform (ADR-5); a focused terminal keeps it.
-      { keys: [['Ctrl', 'O']], label: t('sessions.kbAcpDetailView') },
       // The same key opens the terminal's quick input; here it only hands the keyboard to the
       // input card, so it says that instead of repeating the terminal's wording.
       { keys: [[modLabel, 'Shift', 'M']], label: t('sessions.kbAcpFocus') },

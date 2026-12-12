@@ -18,10 +18,6 @@ import {
 } from '../../src/features/sessions/acp/acpSearch.ts';
 
 const STAGE_LABELS = {
-  groupNewAndBranch: '新建与分支',
-  groupSessionAndDiagnostics: '会话与诊断',
-  groupDirectoryAndCode: '目录与代码',
-  groupOrganizeAndView: '整理与视图',
   acpHistoryOpen: '历史会话…',
   acpForkConversation: '分叉为新会话',
   acpForkConversationHint: '分叉提示',
@@ -35,6 +31,7 @@ const STAGE_LABELS = {
   acpExportMarkdown: '导出 Markdown',
   acpDiagnosticsLabel: '诊断信息 (2)',
   acpDiagnosticsBadge: '2 条',
+  acpRevokeGrants: '撤销所有会话权限',
   acpDeleteHistory: '删除历史会话…',
   acpDeleteHistoryHint: '删除历史提示',
   taskChanges: '在 Twiglane 中查看改动',
@@ -44,10 +41,6 @@ const STAGE_LABELS = {
   worktreeSetupOpen: '管理工作树…',
   renameSession: '重命名会话',
   pinLabel: '置顶会话',
-  reviewMarkLabel: '标记待审阅',
-  reviewMarkHint: '审阅提示',
-  collapseLabel: '收起为后台',
-  collapseHint: '收起提示',
   menuAppearance: '阅读与终端外观',
   menuShortcuts: '键盘快捷键',
   acpEndTurn: '结束本轮',
@@ -57,9 +50,6 @@ const STAGE_LABELS = {
 };
 
 const ROW_LABELS = {
-  groupNewAndBranch: STAGE_LABELS.groupNewAndBranch,
-  groupSessionAndDiagnostics: STAGE_LABELS.groupSessionAndDiagnostics,
-  groupDirectoryAndCode: STAGE_LABELS.groupDirectoryAndCode,
   acpHistoryOpen: STAGE_LABELS.acpHistoryOpen,
   acpForkConversation: STAGE_LABELS.acpForkConversation,
   acpForkConversationHint: STAGE_LABELS.acpForkConversationHint,
@@ -73,6 +63,7 @@ const ROW_LABELS = {
   acpExportMarkdown: STAGE_LABELS.acpExportMarkdown,
   acpDiagnosticsLabel: STAGE_LABELS.acpDiagnosticsLabel,
   acpDiagnosticsBadge: STAGE_LABELS.acpDiagnosticsBadge,
+  acpRevokeGrants: STAGE_LABELS.acpRevokeGrants,
   acpDeleteHistory: STAGE_LABELS.acpDeleteHistory,
   acpDeleteHistoryHint: STAGE_LABELS.acpDeleteHistoryHint,
   openFolder: STAGE_LABELS.openFolder,
@@ -80,11 +71,6 @@ const ROW_LABELS = {
   worktreeSetupOpen: STAGE_LABELS.worktreeSetupOpen,
   renameSession: STAGE_LABELS.renameSession,
   pinLabel: STAGE_LABELS.pinLabel,
-  reviewMarkLabel: STAGE_LABELS.reviewMarkLabel,
-  reviewMarkHint: STAGE_LABELS.reviewMarkHint,
-  collapseLabel: STAGE_LABELS.collapseLabel,
-  collapseHint: STAGE_LABELS.collapseHint,
-  peekSession: '临时查看',
   openBeside: '与 Codex 并排显示',
   acpEndTurn: STAGE_LABELS.acpEndTurn,
   acpEndTurnHint: STAGE_LABELS.acpEndTurnHint,
@@ -142,7 +128,8 @@ function toolItem(id, title, outputText, turnId = 't1') {
   };
 }
 
-test('buildStageMoreMenu compresses live ACP menu to <=8 top-level items with 4 submenus and zero action loss', () => {
+test('buildStageMoreMenu produces a flat divider-grouped menu with zero nested submenus and includes revoke-grants', () => {
+  let revoked = 0;
   const nodes = buildStageMoreMenu({
     isAcp: true,
     acpIsLive: true,
@@ -151,6 +138,7 @@ test('buildStageMoreMenu compresses live ACP menu to <=8 top-level items with 4 
     canDeleteHistory: true,
     turnInFlight: true,
     diagnosticsCount: 2,
+    grantsCount: 2,
     running: true,
     busy: false,
     reviewBusy: false,
@@ -159,36 +147,28 @@ test('buildStageMoreMenu compresses live ACP menu to <=8 top-level items with 4 
     isRemote: false,
     worktreeCount: 3,
     pinned: true,
-    reviewMarked: false,
-    collapsed: false,
     labels: STAGE_LABELS,
+    callbacks: { onRevokeGrants: () => { revoked += 1; } },
   });
 
-  const topCount = countTopLevelEntries(nodes);
-  assert.ok(topCount <= 8, `expected <= 8 top-level entries, got ${topCount}`);
-  assert.equal(topCount, 7);
+  // Zero nested submenus: every action is directly clickable at level 1 separated by dividers.
+  assert.equal(nodes.filter((node) => node.kind === 'submenu').length, 0);
+  assert.ok(nodes.some((node) => node.kind === 'divider'));
 
-  const submenus = nodes.filter((node) => node.kind === 'submenu');
-  assert.deepEqual(
-    submenus.map((item) => item.id),
-    ['new-and-branch', 'session-and-diagnostics', 'directory-and-code', 'organize-and-view'],
-  );
-
-  // Badges surfaced on parent submenu triggers.
-  const diagGroup = submenus.find((item) => item.id === 'session-and-diagnostics');
-  assert.equal(diagGroup.badge, '2 条');
-  assert.equal(diagGroup.badgeTone, 'warning');
-  const dirGroup = submenus.find((item) => item.id === 'directory-and-code');
-  assert.equal(dirGroup.badge, 3);
-
-  // All 19 original actions preserved with their data attributes.
   const allActions = flattenMenuActions(nodes);
-  assert.equal(allActions.length, 19);
+  assert.equal(countTopLevelEntries(nodes), allActions.length);
   const byId = new Map(allActions.map((item) => [item.id, item]));
+
   assert.equal(byId.get('acp-history')?.dataAttrs?.['data-acp-menu-history'], '');
   assert.equal(byId.get('acp-fork')?.dataAttrs?.['data-acp-menu-fork'], '');
   assert.equal(byId.get('acp-export')?.dataAttrs?.['data-acp-menu-export'], '');
   assert.equal(byId.get('acp-diagnostics')?.dataAttrs?.['data-acp-menu-diagnostics'], '');
+  assert.equal(byId.get('acp-diagnostics')?.badge, '2 条');
+  assert.equal(byId.get('acp-revoke-grants')?.dataAttrs?.['data-acp-menu-revoke-grants'], '');
+  assert.equal(byId.get('acp-revoke-grants')?.badge, 2);
+  byId.get('acp-revoke-grants')?.onSelect?.();
+  assert.equal(revoked, 1);
+
   assert.equal(byId.get('acp-delete-history')?.dataAttrs?.['data-acp-menu-delete-history'], '');
   assert.equal(byId.get('rename-session')?.dataAttrs?.['data-session-menu-rename'], '');
   assert.equal(byId.get('appearance')?.dataAttrs?.['data-workbench-menu-appearance'], '');
@@ -197,11 +177,14 @@ test('buildStageMoreMenu compresses live ACP menu to <=8 top-level items with 4 
   assert.equal(byId.get('close-session')?.dataAttrs?.['data-acp-menu-close'], '');
   assert.equal(byId.get('close-session')?.danger, true);
   assert.equal(byId.get('pin-session')?.checked, true);
+
+  // Obsolete low-frequency actions must not appear.
+  assert.equal(byId.has('review-mark'), false);
+  assert.equal(byId.has('collapse-session'), false);
+  assert.equal(byId.has('acp-detail-view'), false);
 });
 
-test('buildStageMoreMenu promotes single-item groups and prunes empty groups for terminal & remote sessions', () => {
-  // Terminal session with no directory: new-and-branch has 1 item -> promoted;
-  // session-and-diagnostics has 0 items -> pruned; directory-and-code has 1 item (worktree) -> promoted.
+test('buildStageMoreMenu omits ACP-only & unavailable entries for terminal & remote sessions cleanly', () => {
   const terminalNodes = buildStageMoreMenu({
     isAcp: false,
     acpIsLive: false,
@@ -218,19 +201,16 @@ test('buildStageMoreMenu promotes single-item groups and prunes empty groups for
     isRemote: false,
     worktreeCount: 0,
     pinned: false,
-    reviewMarked: false,
-    collapsed: false,
     labels: STAGE_LABELS,
   });
 
-  const submenus = terminalNodes.filter((node) => node.kind === 'submenu');
-  assert.deepEqual(submenus.map((item) => item.id), ['organize-and-view']);
+  assert.equal(terminalNodes.filter((node) => node.kind === 'submenu').length, 0);
   const topIds = terminalNodes.filter((node) => node.kind !== 'divider').map((node) => node.id);
-  assert.ok(topIds.includes('terminal-clone-or-restart'), 'single-item new-and-branch should promote clone/restart');
-  assert.ok(topIds.includes('worktree-setup'), 'single-item directory-and-code should promote worktree setup');
-  assert.ok(!topIds.includes('session-and-diagnostics'), 'empty group must be pruned');
+  assert.ok(topIds.includes('terminal-clone-or-restart'));
+  assert.ok(topIds.includes('worktree-setup'));
+  assert.ok(!topIds.includes('acp-diagnostics'));
+  assert.ok(!topIds.includes('acp-revoke-grants'));
 
-  // Remote ACP session without fork or directory: uses summary action and prunes empty directory group.
   const remoteAcpNodes = buildStageMoreMenu({
     isAcp: true,
     acpIsLive: true,
@@ -239,6 +219,7 @@ test('buildStageMoreMenu promotes single-item groups and prunes empty groups for
     canDeleteHistory: false,
     turnInFlight: false,
     diagnosticsCount: 0,
+    grantsCount: 0,
     running: true,
     busy: false,
     reviewBusy: false,
@@ -247,78 +228,13 @@ test('buildStageMoreMenu promotes single-item groups and prunes empty groups for
     isRemote: true,
     worktreeCount: 0,
     pinned: false,
-    reviewMarked: false,
-    collapsed: false,
     labels: STAGE_LABELS,
   });
-  const remoteSubmenuIds = remoteAcpNodes.filter((node) => node.kind === 'submenu').map((node) => node.id);
-  assert.ok(!remoteSubmenuIds.includes('directory-and-code'));
   const remoteActions = flattenMenuActions(remoteAcpNodes);
   assert.ok(remoteActions.some((action) => action.id === 'acp-summary' && action.dataAttrs?.['data-acp-menu-summary'] === ''));
   assert.ok(!remoteActions.some((action) => action.id === 'acp-fork'));
-});
-
-test('R5 buildStageMoreMenu offers the detailed process as a checkable view entry with Ctrl+O, only for a conversation view', () => {
-  const base = {
-    isAcp: true,
-    acpIsLive: true,
-    declaredList: true,
-    declaredFork: true,
-    canDeleteHistory: false,
-    turnInFlight: false,
-    diagnosticsCount: 0,
-    running: true,
-    busy: false,
-    reviewBusy: false,
-    hasDirectory: true,
-    hasLocalProject: true,
-    isRemote: false,
-    worktreeCount: 0,
-    pinned: false,
-    reviewMarked: false,
-    collapsed: false,
-  };
-  let toggled = 0;
-  const labels = { ...STAGE_LABELS, acpDetailView: '显示详细过程', acpDetailViewHint: '展开工具调用、思考和中间步骤' };
-  const build = (extra) => buildStageMoreMenu({ ...base, labels, callbacks: { onToggleDetailView: () => { toggled += 1; } }, ...extra });
-
-  for (const detailView of [false, true]) {
-    const nodes = build({ detailView });
-    // No new top-level entry: it sits in "整理与视图" beside the other view entries.
-    assert.equal(countTopLevelEntries(nodes), 6);
-    assert.ok(!nodes.some((node) => node.id === 'acp-detail-view'));
-    const organize = nodes.find((node) => node.id === 'organize-and-view');
-    const ids = organize.items.map((node) => node.id);
-    assert.deepEqual(ids.slice(ids.indexOf('organize-divider')), ['organize-divider', 'acp-detail-view', 'appearance', 'shortcuts']);
-    const entry = organize.items.find((node) => node.id === 'acp-detail-view');
-    assert.equal(entry.label, '显示详细过程');
-    assert.equal(entry.checked, detailView);
-    assert.equal(entry.ariaPressed, detailView);
-    assert.equal(entry.shortcut, 'Ctrl+O');
-    assert.equal(entry.ariaDescription, '展开工具调用、思考和中间步骤');
-    assert.equal(entry.dataAttrs['data-acp-menu-detail'], '');
-    entry.onSelect();
-  }
-  assert.equal(toggled, 2);
-
-  // A terminal, or a view that offers no switch (a peek), has no entry.
-  const without = (extra) => !flattenMenuActions(build(extra)).some((action) => action.id === 'acp-detail-view');
-  assert.ok(without({ isAcp: false, detailView: false }));
-  assert.ok(without({ detailView: undefined }));
-  assert.ok(without({ detailView: false, labels: STAGE_LABELS }));
-  // The session row menu never carries it.
-  const row = buildSessionRowMenu({ ...base, canPeek: false, canOpenBeside: false, labels: ROW_LABELS });
-  assert.ok(!flattenMenuActions(row).some((action) => action.id === 'acp-detail-view'));
-});
-
-test('R5 the shortcut panel and the workbench key handler both carry Ctrl+O for the detailed process', () => {
-  const workbenchSrc = readFileSync(new URL('../../src/features/sessions/SessionWorkbench.tsx', import.meta.url), 'utf8');
-  const shortcutsSrc = readFileSync(new URL('../../src/features/sessions/WorkbenchShortcuts.tsx', import.meta.url), 'utf8');
-  assert.match(shortcutsSrc, /\{ keys: \[\['Ctrl', 'O'\]\], label: t\('sessions\.kbAcpDetailView'\) \}/);
-  assert.match(workbenchSrc, /event\.ctrlKey && !event\.metaKey && !event\.shiftKey && !event\.altKey && \(event\.key\.toLowerCase\(\) === 'o'/);
-  assert.match(workbenchSrc, /closest\('\.xterm'\)/);
-  assert.match(workbenchSrc, /toggleAcpDetail\(/);
-  assert.match(workbenchSrc, /onToggleDetailView: \(\) => \{ toggleAcpDetail\(session\.id\); \}/);
+  assert.ok(!remoteActions.some((action) => action.id === 'acp-revoke-grants'));
+  assert.ok(!remoteActions.some((action) => action.id === 'open-folder'));
 });
 
 test('pruneMenuNodes strips redundant dividers and recursively promotes single-item submenus', () => {
@@ -348,7 +264,7 @@ test('pruneMenuNodes strips redundant dividers and recursively promotes single-i
   );
 });
 
-test('buildSessionRowMenu keeps high-frequency row actions at level 1 and folds secondary actions cleanly', () => {
+test('buildSessionRowMenu stays completely flat and removes obsolete peek, review-mark, and collapse entries', () => {
   const nodes = buildSessionRowMenu({
     isAcp: true,
     acpIsLive: true,
@@ -357,6 +273,7 @@ test('buildSessionRowMenu keeps high-frequency row actions at level 1 and folds 
     canDeleteHistory: false,
     turnInFlight: false,
     diagnosticsCount: 1,
+    grantsCount: 1,
     running: true,
     busy: false,
     hasDirectory: true,
@@ -364,24 +281,18 @@ test('buildSessionRowMenu keeps high-frequency row actions at level 1 and folds 
     isRemote: true,
     worktreeCount: 0,
     pinned: false,
-    reviewMarked: true,
-    collapsed: false,
-    canPeek: true,
     canOpenBeside: true,
     labels: ROW_LABELS,
   });
 
+  assert.equal(nodes.filter((node) => node.kind === 'submenu').length, 0);
   const topIds = nodes.filter((node) => node.kind !== 'divider').map((node) => node.id);
-  // Frequent actions stay directly accessible at level 1.
-  for (const id of ['pin-session', 'review-mark', 'collapse-session', 'rename-session', 'peek-session', 'open-beside', 'close-session']) {
+  for (const id of ['pin-session', 'rename-session', 'open-beside', 'copy-path', 'acp-revoke-grants', 'close-session']) {
     assert.ok(topIds.includes(id), `expected ${id} at top level`);
   }
-  // Remote directory group only has copyPath -> auto-promoted to level 1!
-  assert.ok(topIds.includes('copy-path'));
-  assert.ok(!topIds.includes('directory-and-code'));
-  // Secondary ACP actions remain grouped in submenus.
-  assert.ok(topIds.includes('new-and-branch'));
-  assert.ok(topIds.includes('session-and-diagnostics'));
+  for (const removed of ['review-mark', 'collapse-session', 'peek-session', 'acp-detail-view']) {
+    assert.ok(!topIds.includes(removed), `removed entry ${removed} should not be present`);
+  }
 });
 
 test('computeRootMenuPosition & computeSubmenuPosition flip left at right edge and clamp cleanly for 720px and 1360px', () => {
@@ -415,14 +326,12 @@ test('computeRootMenuPosition & computeSubmenuPosition flip left at right edge a
     assert.ok(subPos.top >= 8 && subPos.top + 180 <= viewport.height - 8);
   }
 
-  // Left rail menu opens right when space is available.
   const railRoot = { left: 200, top: 100, right: 420, bottom: 380, width: 220, height: 280 };
   const railParent = { left: 204, top: 220, right: 416, bottom: 250, width: 212, height: 30 };
   const railSub = computeSubmenuPosition(railParent, { width: 210, height: 160 }, { width: 1360, height: 800 }, { rootRect: railRoot });
   assert.equal(railSub.side, 'right');
   assert.equal(railSub.left, 424);
 
-  // Near bottom edge aligns upward and stays clamped.
   const bottomParent = { left: 204, top: 580, right: 416, bottom: 610, width: 212, height: 30 };
   const bottomSub = computeSubmenuPosition(bottomParent, { width: 210, height: 220 }, { width: 1360, height: 640 }, { rootRect: railRoot });
   assert.ok(bottomSub.top >= 8);
@@ -457,10 +366,8 @@ test('searchOpenAcpSessions searches across multiple open ACP conversations, ord
 
   assert.equal(result.sessionCount, 3);
   assert.equal(result.matchedSessionCount, 2);
-  // Active session comes first.
   assert.deepEqual(result.groups.map((group) => group.sessionId), ['sess-c', 'sess-a']);
 
-  // Verify 1:1 parity with searchAcpTimeline for sess-a (itemId, occurrence, groupId).
   const singleA = searchAcpTimeline(snapA, 'pipeline', false, { dockedAskUser: true });
   const crossA = result.groups.find((group) => group.sessionId === 'sess-a');
   assert.equal(crossA.matches.length, singleA.length);
@@ -475,7 +382,6 @@ test('searchOpenAcpSessions searches across multiple open ACP conversations, ord
     assert.equal(slice.toLowerCase(), 'pipeline');
   }
 
-  // Case-sensitive search only matches exact casing "Pipeline" in sess-c.
   const caseResult = searchOpenAcpSessions(
     [
       { sessionId: 'sess-a', title: 'Alpha', toolId: 'codex', toolName: 'Codex', projectId: null, directory: '/a', snapshot: snapA },
@@ -501,7 +407,6 @@ test('searchOpenAcpSessions safely handles empty queries, regex metacharacters, 
     agentMsg('a-re', regexMsg),
   ]);
 
-  // Empty & whitespace query -> empty result without error.
   const empty = searchOpenAcpSessions(
     [{ sessionId: 'sess-sec', title: 'Sec', toolId: 'codex', toolName: 'Codex', projectId: null, directory: '/s', snapshot: snap }],
     '   ',
@@ -509,7 +414,6 @@ test('searchOpenAcpSessions safely handles empty queries, regex metacharacters, 
   assert.equal(empty.totalMatches, 0);
   assert.equal(empty.groups.length, 0);
 
-  // Regex special characters treated literally without error.
   const regexHit = searchOpenAcpSessions(
     [{ sessionId: 'sess-sec', title: 'Sec', toolId: 'codex', toolName: 'Codex', projectId: null, directory: '/s', snapshot: snap }],
     '[a-z]+(foo|bar)*?$\\',
@@ -517,7 +421,6 @@ test('searchOpenAcpSessions safely handles empty queries, regex metacharacters, 
   assert.equal(regexHit.totalMatches, 1);
   assert.equal(regexHit.groups[0].matches[0].itemId, 'a-re');
 
-  // Secret placeholder near snippet boundary is preserved intact (never sliced mid-placeholder).
   const excerpt = buildSearchSnippet(secretMsg, secretMsg.indexOf('needle'), 'needle'.length, 20);
   assert.ok(excerpt.snippet.includes(secretToken), `expected intact secret placeholder in snippet: ${excerpt.snippet}`);
   assert.equal(
@@ -525,7 +428,6 @@ test('searchOpenAcpSessions safely handles empty queries, regex metacharacters, 
     'needle',
   );
 
-  // Per-session & global ceilings bound returned snippets cleanly.
   const repeated = Array.from({ length: 40 }, (_, i) => agentMsg(`m-${i}`, `hit-${i} alpha`)).slice();
   const capped = searchOpenAcpSessions(
     [
@@ -545,9 +447,10 @@ test('searchOpenAcpSessions safely handles empty queries, regex metacharacters, 
   assert.equal(capped.groups[1].truncated, true);
 });
 
-test('SessionWorkbench & App wire R1 WorkbenchMenu, R2 onOpenRecords, R3 fork/summary prefill, and R6 forgetRestoreRow cleanup', () => {
+test('SessionWorkbench & App wire flattened WorkbenchMenu, fork/summary prefill, revoke-grants, and remove obsolete peek/Ctrl+O/cross-find', () => {
   const workbenchSrc = readFileSync(new URL('../../src/features/sessions/SessionWorkbench.tsx', import.meta.url), 'utf8');
   const menuSrc = readFileSync(new URL('../../src/features/sessions/WorkbenchMenu.tsx', import.meta.url), 'utf8');
+  const shortcutsSrc = readFileSync(new URL('../../src/features/sessions/WorkbenchShortcuts.tsx', import.meta.url), 'utf8');
   const appSrc = readFileSync(new URL('../../src/App.tsx', import.meta.url), 'utf8');
   const zhSrc = readFileSync(new URL('../../src/i18n/locales/zh/sessions.ts', import.meta.url), 'utf8');
   const enSrc = readFileSync(new URL('../../src/i18n/locales/en/sessions.ts', import.meta.url), 'utf8');
@@ -556,27 +459,20 @@ test('SessionWorkbench & App wire R1 WorkbenchMenu, R2 onOpenRecords, R3 fork/su
   assert.match(workbenchSrc, /key=\{menuKey\}/);
   assert.match(workbenchSrc, /buildStageMoreMenu\(/);
   assert.match(workbenchSrc, /buildSessionRowMenu\(/);
-  assert.match(workbenchSrc, /searchOpenAcpSessions\(/);
-  assert.match(workbenchSrc, /pendingCrossFindRef/);
-  assert.match(workbenchSrc, /clearAcpDraft\(savedId\);\s*clearDiffComments\(savedId\);/);
+  assert.match(workbenchSrc, /revokeAllGrants\(\)/);
   assert.match(workbenchSrc, /forkSession:\s*async\s*\(id,\s*sourceNativeId,\s*messageId,\s*options\)/);
   assert.match(workbenchSrc, /prefillDraftOnly:\s*!!options\?\.prefillDraft/);
   assert.match(workbenchSrc, /if \(!newDialogOpen \|\| !launcherOpen\) dialogPrefillDraftOnly\.current = false;/);
   assert.match(appSrc, /onOpenRecords=\{\(\)\s*=>\s*\{\s*void go\('records'\);\s*\}\}/);
 
-  // WorkbenchMenu must never reset rootBox to null in a passive useEffect after useLayoutEffect measures it.
+  // Obsolete cross-session find, Ctrl+O detail toggle, and peek overlay removed from workbench.
+  assert.doesNotMatch(workbenchSrc, /searchOpenAcpSessions\(|toggleAcpDetail\(|peekSessionId/);
+  assert.doesNotMatch(shortcutsSrc, /kbAcpDetailView/);
+
   assert.doesNotMatch(menuSrc, /setRootBox\(\s*null\s*\)/);
   assert.match(menuSrc, /setRootBox\(\(prev\)\s*=>/);
 
-  for (const key of [
-    'menuGroupNewAndBranch',
-    'menuGroupSessionAndDiagnostics',
-    'menuGroupDirectoryAndCode',
-    'menuGroupOrganizeAndView',
-    'acpFindScopeCurrent',
-    'acpFindScopeAllCount',
-    'acpFindAllOpenRecords',
-  ]) {
+  for (const key of ['acpGrantsRevoke', 'acpChangedScopeTurn', 'acpChangedScopeAll']) {
     assert.ok(zhSrc.includes(`${key}:`), `zh sessions locale missing ${key}`);
     assert.ok(enSrc.includes(`${key}:`), `en sessions locale missing ${key}`);
   }
@@ -644,13 +540,11 @@ test('conversation target menu keeps selection entries on top and never comes ou
   });
   assert.deepEqual(labelsOf(withSelection), ['复制', '|', '复制消息', '引用这条消息', '|', '查找对话内容', '|', '会话操作…']);
 
-  // Absent callbacks drop their entries: an ended session quotes nothing, an outside path opens nothing.
   const readOnly = buildConversationTargetMenu({
     target: { kind: 'path' }, selectionItems: [], generalItems: GENERAL, labels: CTX_LABELS, callbacks: { onCopyPath: noop },
   });
   assert.deepEqual(labelsOf(readOnly), ['复制文件路径', '|', '查找对话内容', '|', '会话操作…']);
 
-  // No part, or a part with nothing to offer: the menu the conversation always had.
   for (const target of [null, { kind: 'tool' }]) {
     const fallback = buildConversationTargetMenu({ target, selectionItems: [], generalItems: GENERAL, labels: CTX_LABELS, callbacks: {} });
     assert.deepEqual(labelsOf(fallback), ['查找对话内容', '|', '会话操作…']);

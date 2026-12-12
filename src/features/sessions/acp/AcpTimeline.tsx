@@ -23,8 +23,7 @@ import { AcpToolCard } from './AcpToolCard';
 import { AcpToolGroup } from './AcpToolGroup';
 import { AcpSessionContext, AcpToolContext } from './acpImageCache';
 import { carriesInboundImage } from './acpMediaModel';
-import { onBeforeAcpDetailChange } from './acpDetailContext';
-import { readTimelineAnchor, readTimelineSizes, TimelineFollowContext, ViewMemoryEpochContext, writeTimelineAnchor, writeTimelineSizes, type AcpTimelineRowState, type TimelineAnchor } from './acpRenderCache';
+import { readTimelineAnchor, readTimelineSizes, TimelineFollowContext, writeTimelineAnchor, writeTimelineSizes, type AcpTimelineRowState, type TimelineAnchor } from './acpRenderCache';
 import { splitMatchRuns } from './acpSearch';
 import { acpRegenerateTarget, acpRetryTarget, type AcpRegenerateTarget, type AcpRetryTarget } from './acpSummary';
 import type { AcpMessageEdit } from './AcpMessage';
@@ -69,7 +68,6 @@ let revealScopes = 0;
 /** How many frames a jump to the latest output may keep re-reading the bottom. */
 const PIN_FRAMES = 120;
 /** Frames a detail-view switch keeps the reading position while rows re-measure (ADR-5). */
-const DETAIL_SETTLE_FRAMES = 40;
 /** How long a wheel, touch or key scroll upward counts as the reader leaving the bottom. */
 const USER_SCROLL_WINDOW_MS = 400;
 
@@ -134,51 +132,6 @@ function innerCanScrollInDirection(target: EventTarget | null, boundary: HTMLEle
 
 function findItemNode(container: HTMLElement, id: string): HTMLElement | null {
   return [...container.querySelectorAll<HTMLElement>('[data-item-id]')].find((element) => element.dataset.itemId === id) ?? null;
-}
-
-/** What the reader is looking at: the first row reaching into the log's viewport and the
- *  first item of it that does, each with its distance from the log's top edge. */
-type ReadingAnchor = { rowKey: string | null; rowTop: number; rowHeight: number; itemId: string | null; itemTop: number };
-
-function readingAnchor(log: HTMLElement): ReadingAnchor | null {
-  const top = log.getBoundingClientRect().top;
-  for (const row of log.querySelectorAll<HTMLElement>('[data-acp-row]')) {
-    const rowRect = row.getBoundingClientRect();
-    if (rowRect.bottom <= top + 1) continue;
-    let item: HTMLElement | null = null;
-    for (const node of row.querySelectorAll<HTMLElement>('[data-item-id]:not([aria-hidden="true"])')) {
-      const rect = node.getBoundingClientRect();
-      // A screen-reader-only mark (a normal turn end) is no place on the page.
-      if (rect.height > 1 && rect.bottom > top + 1) {
-        item = node;
-        break;
-      }
-    }
-    return {
-      rowKey: row.dataset.acpRow ?? null,
-      rowTop: rowRect.top - top,
-      rowHeight: rowRect.height,
-      itemId: item?.dataset.itemId ?? null,
-      itemTop: item ? item.getBoundingClientRect().top - top : 0,
-    };
-  }
-  return null;
-}
-
-/** How far the anchor moved from where the reader saw it: the item if it is still drawn,
- *  else its row (an item folded away with its process). Null when neither is rendered. */
-function readingAnchorDrift(log: HTMLElement, anchor: ReadingAnchor): number | null {
-  const top = log.getBoundingClientRect().top;
-  const item = anchor.itemId ? findItemNode(log, anchor.itemId) : null;
-  const itemRect = item?.getBoundingClientRect();
-  if (itemRect && itemRect.height > 1) return itemRect.top - top - anchor.itemTop;
-  const row = anchor.rowKey ? log.querySelector<HTMLElement>(`[data-acp-row="${CSS.escape(anchor.rowKey)}"]`) : null;
-  if (!row) return null;
-  const rowRect = row.getBoundingClientRect();
-  // A row that folded to less than what reached above the edge would leave the view
-  // altogether: it comes to the top instead, so the fold the reader was in stays there.
-  const wanted = rowRect.height < anchor.rowHeight - 1 && rowRect.height + anchor.rowTop < 24 ? 0 : anchor.rowTop;
-  return rowRect.top - top - wanted;
 }
 
 // A sliver at an edge is easy to miss, so a waiting card counts as in sight only when its
@@ -1169,6 +1122,8 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
   const streamingId = running || snapshot.state === 'stopping'
     ? streamingMessageId(snapshot) ?? (running && last && !(last.kind === 'message' && last.role === 'user') ? last.id : null)
     : null;
+  const activeRef = useRef(active);
+  activeRef.current = active;
   const renderMarkdown = active || !following;
 
   const { id, state, pending, terminals, omittedTerminalIds, directory, media } = snapshot;
@@ -1602,63 +1557,6 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
     }
   }, [rememberPosition, scrollToBottomNow]);
 
-  // ADR-5: switching the detailed process opens or folds many rows at once. A reader who
-  // follows the latest output keeps following; anyone else keeps what they were reading
-  // where it was, noted before the switch changes anything and held while rows re-measure.
-  const detailEpoch = useContext(ViewMemoryEpochContext);
-  const detailAnchorRef = useRef<ReadingAnchor | null>(null);
-  const detailFrameRef = useRef(0);
-  const activeRef = useRef(active);
-  activeRef.current = active;
-  useEffect(() => onBeforeAcpDetailChange(sessionId, () => {
-    const log = logRef.current;
-    detailAnchorRef.current = log && activeRef.current && !followRef.current && log.clientHeight > 0 ? readingAnchor(log) : null;
-  }), [sessionId]);
-  useLayoutEffect(() => {
-    const anchor = detailAnchorRef.current;
-    detailAnchorRef.current = null;
-    window.cancelAnimationFrame(detailFrameRef.current);
-    detailFrameRef.current = 0;
-    if (!anchor) return;
-    const correct = (): number => {
-      const log = logRef.current;
-      if (!log || followRef.current) return 0;
-      // The rows drawn have their new heights already; hand them to the virtualizer
-      // first, or it would place the range by the old ones once the position moves and
-      // drop the very row being read.
-      for (const row of log.querySelectorAll<HTMLElement>('[data-acp-row]')) {
-        const index = Number(row.dataset.index);
-        const size = Math.round(row.getBoundingClientRect().height * 4) / 4;
-        if (Number.isInteger(index) && size > 0) virtualRef.current.resizeItem(index, size);
-      }
-      const drift = readingAnchorDrift(log, anchor) ?? 0;
-      if (Math.abs(drift) > 0.5) {
-        log.scrollTop += drift;
-        lastTopRef.current = log.scrollTop;
-        lastHeightRef.current = log.scrollHeight;
-        lastClientHeightRef.current = log.clientHeight;
-      }
-      return drift;
-    };
-    correct();
-    let frames = 0;
-    let stable = 0;
-    const settle = () => {
-      const drift = correct();
-      stable = Math.abs(drift) <= 0.5 ? stable + 1 : 0;
-      frames += 1;
-      const log = logRef.current;
-      if (!log || followRef.current || stable >= 3 || frames > DETAIL_SETTLE_FRAMES) {
-        detailFrameRef.current = 0;
-        if (log && !followRef.current) rememberPosition(log, false);
-        return;
-      }
-      detailFrameRef.current = window.requestAnimationFrame(settle);
-    };
-    detailFrameRef.current = window.requestAnimationFrame(settle);
-  }, [detailEpoch, rememberPosition]);
-  useEffect(() => () => window.cancelAnimationFrame(detailFrameRef.current), []);
-
   /** The pane was shown before it had a size: the restore waits for the first real one. */
   const restorePendingRef = useRef(false);
   /** Restores the saved scroll position (the bottom when following) and syncs refs. */
@@ -2038,11 +1936,6 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
 
   /** Stops a jump or scheduled follow write when the reader takes over. */
   function stopPin() {
-    // The reader takes over from a detail-view switch keeping their place too.
-    if (detailFrameRef.current) {
-      window.cancelAnimationFrame(detailFrameRef.current);
-      detailFrameRef.current = 0;
-    }
     if (pinFrameRef.current) window.cancelAnimationFrame(pinFrameRef.current);
     pinFrameRef.current = 0;
     pinningRef.current = false;
@@ -2566,6 +2459,9 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
         })}
         </TimelineFollowContext.Provider>
       </div>
+      {(snapshot.plans ?? []).length === 0 && snapshot.plan.length > 0 && <div className={styles.inlinePlanWrap}>
+        <AcpPlan entries={snapshot.plan} />
+      </div>}
     </div>
     {selectionBar && <div
       className={styles.selectionBar}

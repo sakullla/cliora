@@ -2182,7 +2182,7 @@ test('T4 component contracts: theme sinking, slim top bar, project-threaded rail
   assert.match(wbTsx, /const launcherOpen = \(showEmpty && !listError\) \|\| newDialogOpen;/);
   assert.match(launcherTsx, /data-workbench-launcher=""/);
   assert.match(launcherTsx, /data-launcher-advanced-drawer=""/);
-  assert.match(launcherTsx, /<AcpAdvancedConfig/);
+  assert.match(launcherTsx, /<LauncherAdvancedModal\b/);
   assert.match(wbCss, /\.paneHead\s*\{[^}]*height:\s*28px;/);
   assert.match(wbCss, /\.findLayer\[data-split\]\s*\{\s*top:\s*36px;\s*\}/);
 });
@@ -2230,100 +2230,41 @@ test('R7 near-limit notice shows from 80%, stays dismissed until usage falls bel
   assert.equal(hasCompactCommand(null), false);
 });
 
-test('R5 detailed process is remembered per session and a switch resets only the process fold choices', async () => {
-  const {
-    DETAIL_FOLD_PREFIXES, acpDetailEpoch, onBeforeAcpDetailChange, readAcpDetail, setAcpDetail, subscribeAcpDetail, toggleAcpDetail,
-  } = await import('../../src/features/sessions/acp/acpDetailContext.ts');
-  const a = 'detail-a';
-  const b = 'detail-b';
-  clearAcpRenderCache(a);
-  clearAcpRenderCache(b);
-  assert.equal(readAcpDetail(a), false, 'off by default');
-  assert.equal(acpDetailEpoch(a), 0);
+test('R4 chat/ACP redesign contracts: 3-layer bottomDock, AcpContextRing, inline v1 plan, and obsolete bloat removed', async () => {
+  const { readFileSync, existsSync } = await import('node:fs');
+  const read = (rel) => readFileSync(new URL(`../../${rel}`, import.meta.url), 'utf8');
 
-  for (const key of ['card:tool:1', 'step:th-1', 'thought:m-1', 'tool-group:tool:2', 'process:u1', 'window:process:u1', 'subagent:sa-1', 'user-fold:u1', 'code-fold:abc', 'filter:process:u1', 'force:m-1']) {
-    writeViewMemory(a, key, true);
+  const convTsx = read('src/features/sessions/AcpConversation.tsx');
+  const timelineTsx = read('src/features/sessions/acp/AcpTimeline.tsx');
+  const composerTsx = read('src/features/sessions/acp/AcpComposer.tsx');
+  const ringTsx = read('src/features/sessions/acp/AcpContextRing.tsx');
+
+  // 3-layer bottomDock + single conditional statusLayer
+  assert.match(convTsx, /className=\{styles\.bottomDock\}/);
+  assert.match(convTsx, /className=\{styles\.statusLayer\}/);
+  assert.doesNotMatch(convTsx, /AcpDetailContext|AcpDiffCommentsContext|AcpContextNotice/);
+  // Inline v1 plan inside timeline viewport
+  assert.match(timelineTsx, /snapshot\.plan\.length > 0/);
+  assert.match(timelineTsx, /<AcpPlan\b/);
+  // Modern composer with AcpContextRing and no backdrop/suggestions/telemetry bloat
+  assert.match(composerTsx, /<AcpContextRing\b/);
+  assert.doesNotMatch(composerTsx, /AcpTelemetryMeter|AcpGrantBadges|inputBackdrop|menuPreview/);
+  assert.match(ringTsx, /data-acp-context-ring=""/);
+
+  for (const deletedRel of [
+    'src/features/sessions/AcpAdvancedConfig.tsx',
+    'src/features/sessions/acp/AcpCollapseRail.tsx',
+    'src/features/sessions/acp/acpDetailContext.ts',
+    'src/features/sessions/acp/AcpTelemetryMeter.tsx',
+    'src/features/sessions/acp/acpRate.ts',
+    'src/features/sessions/acp/AcpContextNotice.tsx',
+    'src/features/sessions/acp/AcpGrantBadges.tsx',
+    'src/features/sessions/acp/diffCommentsModel.ts',
+    'src/features/sessions/acp/diffKeptModel.ts',
+    'src/features/sessions/acp/turnOutlineModel.ts',
+  ]) {
+    assert.equal(existsSync(new URL(`../../${deletedRel}`, import.meta.url)), false, `${deletedRel} should be removed`);
   }
-  const events = [];
-  const offBefore = onBeforeAcpDetailChange(a, () => events.push(['before', readAcpDetail(a), readViewMemory(a, 'card:tool:1')]));
-  const offAfter = subscribeAcpDetail(a, () => events.push(['after', readAcpDetail(a), readViewMemory(a, 'card:tool:1')]));
-
-  assert.equal(toggleAcpDetail(a), true);
-  assert.equal(readAcpDetail(a), true);
-  assert.equal(acpDetailEpoch(a), 1);
-  // The page is told before anything changes, then after.
-  assert.deepEqual(events, [['before', false, true], ['after', true, undefined]]);
-  for (const prefix of DETAIL_FOLD_PREFIXES) {
-    assert.ok(['card:', 'step:', 'thought:', 'tool-group:', 'process:', 'window:process:', 'subagent:'].includes(prefix));
-  }
-  for (const key of ['card:tool:1', 'step:th-1', 'thought:m-1', 'tool-group:tool:2', 'process:u1', 'window:process:u1', 'subagent:sa-1']) {
-    assert.equal(readViewMemory(a, key), undefined, `${key} is reset`);
-  }
-  for (const key of ['user-fold:u1', 'code-fold:abc', 'filter:process:u1', 'force:m-1']) {
-    assert.equal(readViewMemory(a, key), true, `${key} is kept`);
-  }
-
-  // Setting the same value changes nothing; another session keeps its own switch.
-  assert.equal(setAcpDetail(a, true), false);
-  assert.equal(acpDetailEpoch(a), 1);
-  assert.equal(readAcpDetail(b), false);
-  // The switch outlives the fold memory's bound.
-  for (let i = 0; i < VIEW_MEMORY_LIMIT + 5; i += 1) writeViewMemory(a, `step:${i}`, true);
-  assert.equal(readAcpDetail(a), true);
-
-  offBefore();
-  offAfter();
-  assert.equal(toggleAcpDetail(a), false);
-  assert.equal(events.length, 2, 'unsubscribed listeners hear nothing');
-  assert.equal(acpDetailEpoch(a), 2);
-
-  // Closing the session forgets it.
-  setAcpDetail(a, true);
-  clearAcpRenderCache(a);
-  assert.equal(readAcpDetail(a), false);
-  assert.equal(acpDetailEpoch(a), 0);
-  clearAcpRenderCache(b);
-});
-
-test('R7 background usage drop below 0.6 rearms a dismissed context notice for the next crossing', async () => {
-  const { contextNoticeState } = await import('../../src/features/sessions/acp/acpView.ts');
-  const {
-    dismissContextNotice, observeContextNoticeUsage, readContextNoticeMemory, subscribeContextNotice,
-  } = await import('../../src/features/sessions/acp/acpDetailContext.ts');
-  const id = 'bg-notice-1';
-  const other = 'bg-notice-2';
-  clearAcpRenderCache(id);
-  clearAcpRenderCache(other);
-
-  let notifications = 0;
-  const off = subscribeContextNotice(id, () => { notifications += 1; });
-
-  dismissContextNotice(id);
-  assert.equal(readContextNoticeMemory(id).dismissed, true);
-  assert.equal(notifications, 1);
-
-  // Stays dismissed while hovering above 0.6, even if it crosses 0.8 again.
-  observeContextNoticeUsage(id, { used: 65, size: 100 });
-  observeContextNoticeUsage(id, { used: 85, size: 100 });
-  assert.equal(readContextNoticeMemory(id).dismissed, true);
-  assert.equal(contextNoticeState(readContextNoticeMemory(id), { used: 85, size: 100 }).show, false);
-  assert.equal(notifications, 1);
-
-  // Drops below 0.6 while hidden, then climbs past 0.8 before becoming visible again.
-  observeContextNoticeUsage(id, { used: 55, size: 100 });
-  assert.equal(readContextNoticeMemory(id).dismissed, false);
-  assert.equal(notifications, 2);
-  observeContextNoticeUsage(id, { used: 88, size: 100 });
-  assert.equal(contextNoticeState(readContextNoticeMemory(id), { used: 88, size: 100 }).show, true);
-
-  // Another session stays isolated.
-  dismissContextNotice(other);
-  assert.equal(readContextNoticeMemory(other).dismissed, true);
-  assert.equal(readContextNoticeMemory(id).dismissed, false);
-
-  off();
-  clearAcpRenderCache(id);
-  clearAcpRenderCache(other);
 });
 
 test('R6/T6: AcpDiffDrawer standalone resizer exposes keyboard ARIA contract and guards ResizeObserver on activeEntry', async () => {

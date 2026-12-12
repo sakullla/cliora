@@ -1,13 +1,11 @@
-import { memo, useContext, useId, useRef, useState } from 'react';
+import { memo, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import type { AcpToolCall } from '../../../types/acp';
 import { acpCardAnswerable, acpIsLive } from '../acpSession';
-import { AcpCollapseRail } from './AcpCollapseRail';
 import { AcpPermissionCard } from './AcpPermissionCard';
 import { AcpDuration } from './AcpDuration';
 import { failedStatusLabel, failedStepHint, useTitleCut } from './AcpStep';
-import { AcpDetailContext } from './acpDetailContext';
 import { stepRunning } from './acpStepMemory';
 import { AcpToolBody, renderRuns, toolOutputText, toolSummaryOf } from './AcpToolBody';
 import { useAcpContextTarget } from './acpContextTarget';
@@ -69,7 +67,6 @@ export const AcpToolCard = memo(function AcpToolCard({
   const bodyId = useId();
   const headRef = useRef<HTMLDivElement | null>(null);
   const [override, setOverride] = useViewMemory<boolean | null>(`card:${call.id}`, null);
-  const detail = useContext(AcpDetailContext);
   const [stopping, setStopping] = useState(false);
   const [stopError, setStopError] = useState('');
   // Starts unforced, so a card that mounts already targeted opens too, and repeated locateNonce re-opens.
@@ -88,8 +85,7 @@ export const AcpToolCard = memo(function AcpToolCard({
   // Failed calls and approvals docked to the bottom Action Dock stay compact and folded by default
   // (manual expand still works, and approved calls expand normally once running, R4).
   const defaultOpen = !receiptDocked && (answerable || call.status === 'in_progress' || call.status === 'pending');
-  // The detailed process (ADR-5) opens every other card.
-  const open = override ?? (defaultOpen || (detail && !receiptDocked));
+  const open = override ?? defaultOpen;
   const title = call.title || call.callId;
   const summary = toolSummaryOf(call, searchQuery.trim() ? null : snapshot.directory);
   const fullSummary = toolSummaryOf(call);
@@ -160,7 +156,6 @@ export const AcpToolCard = memo(function AcpToolCard({
             </span>}
     </div>
     {open && <div className={styles.toolBodyRail}>
-      <AcpCollapseRail label={title} onCollapse={() => setOverride(false)} headerRef={headRef} className={styles.stepCollapseRail} />
       <ToolBody
         id={bodyId}
         call={call}

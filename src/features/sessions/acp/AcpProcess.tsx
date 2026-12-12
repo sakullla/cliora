@@ -5,10 +5,8 @@ import {
   CHANGED_FILES_PAGE,
   CHANGED_FILES_PREVIEW,
 } from './AcpChangedFilesStrip';
-import { AcpCollapseRail } from './AcpCollapseRail';
 import { AcpDuration } from './AcpDuration';
 import { AcpStep } from './AcpStep';
-import { AcpDetailContext } from './acpDetailContext';
 import { TimelineFollowContext, useViewMemory, type AcpTimelineRowState } from './acpRenderCache';
 import { toolKindView } from './acpView';
 import { extractChangedFiles, summarizeChangedFiles, type ChangedFileEntry } from './changedFilesModel';
@@ -75,8 +73,6 @@ export const AcpProcess = memo(function AcpProcess({
   const { t } = useTranslation();
   const bodyId = useId();
   const toggleRef = useRef<HTMLButtonElement | null>(null);
-  // The detailed process (ADR-5) opens an ended process too and shows every step loaded.
-  const detail = useContext(AcpDetailContext);
   const suspendFollow = useContext(TimelineFollowContext);
   const [choice, setChoice] = useViewMemory<boolean | null>(segment.id, null);
   // Starts unforced, so a process that mounts already targeted opens too, and repeated locateNonce re-opens.
@@ -95,7 +91,7 @@ export const AcpProcess = memo(function AcpProcess({
   const pendingEarlier = useRef<{ id: string; top: number } | null>(null);
 
   const { items, summary, ended, interrupted } = segment;
-  const open = choice ?? (detail || !ended || interrupted);
+  const open = choice ?? (!ended || interrupted);
   const targeted = (id: string) => id === activeFindItemId || id === locatedId;
   const running = !ended;
   const latestId = running ? items[items.length - 1]?.id ?? null : null;
@@ -138,9 +134,8 @@ export const AcpProcess = memo(function AcpProcess({
   }
 
   // Visible step slice [start, end). Small processes (<= PROCESS_STEP_PAGE) render whole
-  // once opened; huge turns stay windowed to PROCESS_STEP_PAGE rows at a time even in
-  // detailed mode so first-screen DOM size stays bounded (ADR-10, R10).
-  const defaultStart = effectiveFilter || detail
+  // once opened; huge turns stay windowed to PROCESS_STEP_PAGE rows at a time.
+  const defaultStart = effectiveFilter
     ? (effectiveItems.length > PROCESS_STEP_PAGE ? effectiveItems.length - PROCESS_STEP_PAGE : 0)
     : running
       ? (effectiveItems.length > PROCESS_RECENT ? effectiveItems.length - PROCESS_RECENT : 0)
@@ -287,7 +282,6 @@ export const AcpProcess = memo(function AcpProcess({
     </div>
 
     {open && <div id={bodyId} ref={bodyRef} className={styles.processBody}>
-      <AcpCollapseRail label={t('sessions.acpProcessTitle')} onCollapse={() => setChoice(false)} headerRef={toggleRef} />
       {showKindFilters && <div className={styles.processJumps} data-acp-process-jumps="">
         {summary.kinds.map(({ kind, count }) => {
           const pressed = effectiveFilter === kind;
