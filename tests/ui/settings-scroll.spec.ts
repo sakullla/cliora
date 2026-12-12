@@ -398,10 +398,17 @@ test('multi-group settings pages never show a half group header while the next g
           let stuckHere = false;
           el.querySelectorAll<HTMLElement>('.setting-intro').forEach((intro, index) => {
             const rect = intro.getBoundingClientRect();
-            if (getComputedStyle(intro).visibility === 'hidden') {
-              if (rect.bottom > frameTop + 0.5) result.pushed += 1;
+            const style = getComputedStyle(intro);
+            // Pushed headers are only painted invisible; they never leave the accessibility tree.
+            if (style.visibility !== 'visible' || style.display === 'none') result.bad.push(`intro ${index} at scrollTop ${top}: visibility ${style.visibility}`);
+            if (intro.hasAttribute('data-pushed')) {
+              if (style.opacity !== '0' || style.pointerEvents !== 'none') result.bad.push(`intro ${index} at scrollTop ${top}: pushed but painted`);
+              // Only a header that would be half cut is marked; a header that is fully above the edge is left alone.
+              if (rect.bottom <= frameTop + 0.5 || rect.top >= frameTop - 0.5) result.bad.push(`intro ${index} at scrollTop ${top}: pushed while not cut`);
+              result.pushed += 1;
               return;
             }
+            if (style.opacity !== '1') result.bad.push(`intro ${index} at scrollTop ${top}: opacity ${style.opacity}`);
             const whole = rect.top >= frameTop - 0.5;
             const gone = rect.bottom <= frameTop + 0.5;
             if (!whole && !gone) result.bad.push(`intro ${index} at scrollTop ${top}: top ${rect.top - frameTop}, bottom ${rect.bottom - frameTop}`);
@@ -428,6 +435,9 @@ test('multi-group settings pages never show a half group header while the next g
 
     // Real (asynchronous) scroll events hide a pushed header before the next frame is painted.
     await modal.getByRole('tab', { name: '通用', exact: true }).click();
+    const headings = modal.locator('#settings-panel').getByRole('heading', { level: 2 });
+    const headingNames = await headings.allTextContents();
+    expect(headingNames).toContain('界面');
     const boundary = await scroller.evaluate((el) => {
       const intros = Array.from(el.querySelectorAll<HTMLElement>('.setting-intro'));
       const first = intros[0];
@@ -440,15 +450,67 @@ test('multi-group settings pages never show a half group header while the next g
       el.scrollTop = top;
       await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
       const first = el.querySelector<HTMLElement>('.setting-intro')!;
-      return { visibility: getComputedStyle(first).visibility, pushed: first.hasAttribute('data-pushed') };
+      const style = getComputedStyle(first);
+      return { opacity: style.opacity, visibility: style.visibility, pushed: first.hasAttribute('data-pushed') };
     }, boundary);
-    expect(afterFrame).toEqual({ visibility: 'hidden', pushed: true });
+    expect(afterFrame).toEqual({ opacity: '0', visibility: 'visible', pushed: true });
+    // The pushed header's heading stays exposed to assistive tech, and so do all the others.
+    await expect(headings).toHaveText(headingNames);
+    await expect(modal.locator('#settings-panel').getByRole('heading', { name: '界面', level: 2 })).toHaveCount(1);
+    // Scrolled to the bottom, every group heading is still in the accessibility tree.
+    await scroller.evaluate(async (el) => {
+      el.scrollTop = el.scrollHeight;
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    });
+    await expect(headings).toHaveText(headingNames);
+
+    // Keyboard focus that lands inside a half-cut header scrolls it back whole and paints it.
+    await scroller.evaluate(async (el, top) => {
+      el.scrollTop = top;
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    }, boundary);
+    await expect(modal.locator('.setting-intro').first()).toHaveAttribute('data-pushed', '');
+    const focused = await scroller.evaluate(async (el) => {
+      const first = el.querySelector<HTMLElement>('.setting-intro')!;
+      const heading = first.querySelector<HTMLElement>('h2')!;
+      heading.tabIndex = -1;
+      heading.focus();
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+      const frameTop = el.getBoundingClientRect().top;
+      const rect = first.getBoundingClientRect();
+      const result = { pushed: first.hasAttribute('data-pushed'), opacity: getComputedStyle(first).opacity, whole: rect.top >= frameTop - 0.5 && rect.bottom > frameTop };
+      heading.blur();
+      heading.removeAttribute('tabindex');
+      return result;
+    });
+    expect(focused).toEqual({ pushed: false, opacity: '1', whole: true });
+
     await scroller.evaluate(async (el) => {
       el.scrollTop = 0;
       await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
     });
     await expect(modal.locator('.setting-intro').first()).toBeVisible();
     await expect(modal.locator('.setting-intro[data-pushed]')).toHaveCount(0);
+
+    if (viewport.width === 720) {
+      // A save confirmation rendered in a pushed header is still announced as a live status.
+      await modal.getByRole('tab', { name: '终端与启动', exact: true }).click();
+      const terminalGroup = modal.locator('#settings-terminal');
+      await expect(terminalGroup).toBeVisible();
+      const pushTerminalHeader = () => scroller.evaluate(async (el) => {
+        const intro = el.querySelector<HTMLElement>('#settings-terminal > .setting-intro')!;
+        const group = intro.parentElement!;
+        const frameTop = el.getBoundingClientRect().top;
+        el.scrollTop = Math.round(el.scrollTop + group.getBoundingClientRect().bottom - frameTop - intro.offsetHeight / 2);
+        await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+        return intro.hasAttribute('data-pushed');
+      });
+      expect(await pushTerminalHeader()).toBe(true);
+      // Activate without Playwright's scroll-into-view so the header stays pushed.
+      await terminalGroup.getByRole('radio', { name: 'YOLO' }).last().evaluate((button) => (button as HTMLElement).click());
+      expect(await pushTerminalHeader()).toBe(true);
+      await expect(terminalGroup.getByRole('status')).toHaveText('终端设置已保存。');
+    }
 
     await page.keyboard.press('Escape');
     await expect(modal).toHaveCount(0);

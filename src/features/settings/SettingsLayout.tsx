@@ -62,8 +62,9 @@ export function SettingsSubView({ title, hint, onBack, backDisabled = false, chi
 
 /**
  * Group intros (`.setting-intro`) stick to the scroller's top edge while their group scrolls
- * underneath. Once the end of the group pushes a header above that edge it could only show
- * its lower part, so it is marked `data-pushed` and hidden whole until it scrolls back.
+ * underneath. Once the end of the group pushes a header partly above that edge it could only
+ * show its lower part, so it is marked `data-pushed` and painted invisible (it stays in the
+ * accessibility tree and Tab order) until it scrolls back or leaves the viewport entirely.
  * The scroller gets `data-header-stuck` while a header covers its top edge, which turns off
  * the edge fade that would otherwise wash out the header's top strip.
  */
@@ -71,13 +72,24 @@ function syncStickyGroupHeaders(scroller: HTMLElement) {
   const edge = scroller.getBoundingClientRect().top + scroller.clientTop;
   let stuck = false;
   scroller.querySelectorAll<HTMLElement>('.setting-intro').forEach((intro) => {
-    const top = intro.getBoundingClientRect().top;
-    const pushed = top < edge - 0.5;
+    const { top, bottom } = intro.getBoundingClientRect();
+    const pushed = top < edge - 0.5 && bottom > edge + 0.5;
     if (pushed !== intro.hasAttribute('data-pushed')) intro.toggleAttribute('data-pushed', pushed);
     const groupTop = intro.parentElement?.getBoundingClientRect().top ?? top;
     if (!pushed && top <= edge + 0.5 && groupTop < edge - 0.5) stuck = true;
   });
   if (stuck !== scroller.hasAttribute('data-header-stuck')) scroller.toggleAttribute('data-header-stuck', stuck);
+}
+
+/** Keyboard focus that lands in a half-cut group header scrolls the header back whole. */
+function revealFocusedGroupHeader(scroller: HTMLElement, target: EventTarget | null) {
+  if (!(target instanceof Element)) return;
+  const intro = target.closest<HTMLElement>('.setting-intro');
+  if (!intro || !scroller.contains(intro)) return;
+  const edge = scroller.getBoundingClientRect().top + scroller.clientTop;
+  const { top, bottom } = intro.getBoundingClientRect();
+  if (top < edge - 0.5 && bottom > edge + 0.5) scroller.scrollTop -= Math.ceil(edge - top);
+  syncStickyGroupHeaders(scroller);
 }
 
 function Highlighted({ text, query }: { text: string; query: string }) {
@@ -232,11 +244,14 @@ export function SettingsModal<T extends string>({
     mutations?.observe(scroller, { childList: true, subtree: true, attributes: true, attributeFilter: ['open', 'hidden'] });
     const resize = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(schedule) : null;
     resize?.observe(scroller);
+    const onFocusIn = (event: FocusEvent) => revealFocusedGroupHeader(scroller, event.target);
+    scroller.addEventListener('focusin', onFocusIn);
     schedule();
     return () => {
       cancelAnimationFrame(raf);
       mutations?.disconnect();
       resize?.disconnect();
+      scroller.removeEventListener('focusin', onFocusIn);
     };
   }, [open]);
 
