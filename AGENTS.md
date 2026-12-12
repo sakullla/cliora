@@ -40,35 +40,31 @@ The browser suite is CPU-bound: a new page and a cold app load cost about 0.9 CP
 
 ## UI Capture
 
-`scripts/capture-ui.mjs` is the UI capture tool. It opens the Vite preview in Playwright, installs synthetic native IPC, walks the screens, and writes a gallery. Use it to check layout after a UI change. The pictures are not a local project and are not native platform acceptance. A running desktop window is separate: `scripts/drive-records.mjs` can capture it only when that process exposes a local WebView2 CDP endpoint. Do not resize or cover the Cliora window to produce these Playwright captures; the script sets its own viewport.
+Run `node scripts/verify-ui-captures.mjs` to build and capture the entire desktop gallery through **one Vite preview server and one shared Chromium browser** with a bounded concurrent page pool. It writes `docs/verification/product-ui-ux/index.html`, `README.md`, and a unified `manifest.json` (recording `acceptance: { kind: 'playwright-synthetic-ipc', nativePlatform: 'unverified' }`, `shots`, and `failures`). The pictures are not a local project and are not native platform acceptance. A running desktop window is separate: `scripts/drive-records.mjs` can capture it only when that process exposes a local WebView2 CDP endpoint. Do not resize or cover the Cliora window to produce these Playwright captures; the script sets its own viewport.
 
-Run `node scripts/verify-ui-captures.mjs` to build and capture the entire desktop gallery with one preview server. It writes `docs/verification/product-ui-ux/index.html`. Use `--skip-build` with a current build, `--only workbench,memory` to focus the gallery, or `--list` to see all areas. The default uses 1360px, distributes representative states across both themes, and runs two areas at a time. Set `CLIORA_CAPTURE_JOBS=1` to run serially or `CLIORA_PRODUCT_CAPTURE_OUT` to save a focused run separately. `--size 1360,720` adds a compatibility sample, while `--full` on the verification runner restores the historical compatibility matrix.
+Common options for `verify-ui-captures.mjs` and `capture-product-ux.mjs`:
 
-Start a frontend first. `npm run dev -- --port 14736` matches the default preview. While `npm run tauri dev` is already running, point the script at that server instead. Browser mode has no native storage; the script supplies the fixtures.
+- `--skip-build`: reuse the current `dist/` build without running `tsc -b && vite build`.
+- `--list`: print all capture areas (`home`, `tools`, `configuration`, `library`, `rule-results`, `records`, `memory`, `sync`, `settings`, `workbench`).
+- `--only workbench,memory`: capture only the listed areas; `--workbench-only 'workbench-acp-*'` further narrows `workbench` scenes.
+- `--theme all|light|dark`: defaults to `all`. In default curated mode, each scene is assigned a single target theme (`sceneTheme`) before page launch, avoiding double-execution waste while keeping both themes represented.
+- `--size all|1360,900,720`: defaults to `1360` (minimum native desktop width is `720`; `640` requires explicit `--size` or `CLIORA_CAPTURE_640=1` / `--compat-640`).
+- `--full`: expand every area to its full scene list across all requested `theme × width` combinations.
+- `CLIORA_CAPTURE_JOBS`: concurrent page pool size inside the single shared Chromium browser (default `3`; set `1` for serial execution).
+- `CLIORA_PRODUCT_CAPTURE_OUT` / `CLIORA_CAPTURE_OUT`: override the output directory so a focused run does not replace an existing full gallery.
+- `CLIORA_PREVIEW_URL`: attach to an already-running preview/dev server (for example `http://127.0.0.1:1420` during `npm run tauri dev`) instead of starting an ephemeral Vite preview.
 
-```powershell
-$env:CLIORA_PREVIEW_URL = 'http://127.0.0.1:1420'
-node scripts/capture-ui.mjs --skills --theme light --size 1360
+Individual area modules (`scripts/capture-ui.mjs`, `scripts/capture-workbench.mjs`, `scripts/capture-configuration.mjs`, `scripts/capture-memory.mjs`, `scripts/capture-sync.mjs`, `scripts/capture-library-rule-results.mjs`) can also be executed directly with the same `--theme`, `--size`, `--only`, `--full`, and `--list` flags. For example:
+
+```sh
+node scripts/verify-ui-captures.mjs --skip-build --only workbench
+CLIORA_PREVIEW_URL=http://127.0.0.1:1420 node scripts/capture-ui.mjs --tools --theme light --size 1360
 ```
 
-- `--theme all|light|dark` chooses the theme. The default is `all`.
-- With no area selector, the direct script captures page overviews. Dedicated areas choose representative screens by default. Add `--full` for additional states and variants.
-- `--size all|1360,900,720` chooses widths. The default is desktop width `1360`; smaller widths are opt-in compatibility checks. The native window minimum is 720px. `640` is not a normal desktop scenario and only runs when explicitly passed or when `CLIORA_CAPTURE_640=1` / `--compat-640` is set.
-- `--projects` captures one project list per requested width, rotating the selected themes. A width sweep shows the overview at its largest width and the worktree fallback at smaller widths. A single width shows the fallback. The batch and manifest previews are captured once each at the largest width. Use `node scripts/capture-product-ux.mjs --only projects` after building to start a preview and record just this gallery.
-- `--skills` captures the Skill list, the SKILL.md reading view, and the SKILL.md editor.
-- `--connections`, `--records`, `--sessions`, and `--features` capture those areas. `--workflows` is an alias of `--features`.
-- `--mcp` samples tool detail and write conflict, library targets, and batch import preview.
-- `--list` prints page and feature scenario names. `--only settings` captures only Settings; `--only 'tools,library,sessions,usage,settings'` selects page overviews; `--only 'kimi-*'` limits feature scenarios. It does not filter `--skills`.
-- `CLIORA_CAPTURE_OUT` sets the output directory. The default is `docs/verification/ui`.
-- `CLIORA_PREVIEW_URL` sets the preview. The default is `http://127.0.0.1:14736`.
-
-The Skill fixture treats the directory name as the skill. `crud-page` has a mismatched frontmatter name and an empty description. `lark-apps` is markdown without frontmatter. Both stay on the list as 本机目录; they open in reading mode and switch to the editor with 编辑. `code-review` is a managed package and opens the same editor with 启用 Skill. 放进资料库 is only on an external directory. The editor capture types into SKILL.md and expects 保存 to become enabled. A name or description mismatch is not 暂不可读取.
-
-The workbench gallery samples active and ended sessions, large worktree selection, quick input and find, the new-session task dialog, restore, remote disconnect, and the empty launchpad. Its scenes run as concurrent pages, four by default; `CLIORA_WORKBENCH_PAGES=1` runs them serially, and the `--performance` measurements always run alone. `--full` adds platform and error variants. `--only 'workbench-restore-*'` captures just that area, and `--performance` runs the remote-stream measurement once.
-
-Memory samples the grouped list, editing, partial reads, switches, and read-only entries. Sync samples setup, healthy and failed status, conflicts, local-only data, and sync results. Both accept `--full` or a scenario-level `--only`. The rule distribution gallery samples partial failure, conflicts, and readback recovery. The cross-app review roundtrip is a separate command because it uses both previews. Its default captures three moments from the roundtrip, and `--full` records each intermediate state in both themes.
-
-Each run checks horizontal overflow and page errors, then writes `index.html`, `README.md`, and a mode-specific manifest. A successful nonempty run removes obsolete PNGs listed in that gallery's previous manifest; unrelated files remain. A narrow run replaces the gallery in the output directory, so set `CLIORA_CAPTURE_OUT` when the existing full gallery should stay.
+- `workbench` covers the redesigned centered direct-prompt launcher, conversation-first Chat/ACP timeline, expanded/collapsed process pills, `@`/`/` composer menus, Layer-1 blocking cards (permission, batch approval, access, elicitation, auth), ended recovery, Layer-2 status/queue bar, focused Changes & Diff drawer (plus error state), active PTY & split panes, macOS `40px` chrome + `48px` folded rail (`trafficLightPosition {x:14, y:20}`), and `720px` narrow desktop layout.
+- Non-workbench areas cover redesigned Home & workspace projects/worktrees, Tools (quota, plugins, agents, skills, MCP conflict), Configuration & read-only native-login accounts, Library (prompts, MCP batch, rules & rule-results), Records & Usage (including Grok & Qoder CN), Memory, WebDAV Sync, and Settings/Remote hosts/Write recovery.
+- `scripts/capture-review-roundtrip.mjs` stays separate because it drives both Cliora and Twiglane previews together (defaulting to 3 key moments; `--full` records all intermediate and feedback states in both themes).
+- Shared Playwright fixtures (`scripts/capture-workspace-fixtures.mjs`, `scripts/capture-prompt-fixtures.mjs`, `scripts/capture-review-fixtures.mjs`) and `previousCaptureCleanup` (`scripts/capture-ready.mjs`) are preserved; every shot checks for zero `pageerror` and zero horizontal overflow, prunes obsolete PNGs owned by the previous manifest only on a clean run, and closes Chromium and Vite preview cleanly in `finally` blocks.
 
 ## Commit & Pull Request Guidelines
 

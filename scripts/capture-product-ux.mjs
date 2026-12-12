@@ -1,123 +1,143 @@
-/** Capture the product matrix with synthetic IPC; this is not native acceptance. */
-import { spawn } from 'node:child_process';
+/** Single-preview, single-browser concurrent product gallery capture; never native platform acceptance. */
 import fs from 'node:fs';
-import net from 'node:net';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { preview } from 'vite';
+import { chromium } from '@playwright/test';
+import { runConfigurationCapture } from './capture-configuration.mjs';
+import { runRuleResultsCapture } from './capture-library-rule-results.mjs';
+import { runMemoryCapture } from './capture-memory.mjs';
+import {
+  ACCEPTANCE, ACCEPTANCE_NOTE, isMainModule, parseCaptureArgs,
+  readOption, startPreview,
+} from './capture-ready.mjs';
+import { runSyncCapture } from './capture-sync.mjs';
+import { runUiAreaCapture, uiAreaNames } from './capture-ui.mjs';
+import { runWorkbenchCapture } from './capture-workbench.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
-const out = path.resolve(process.env.CLIORA_PRODUCT_CAPTURE_OUT ?? path.join(root, 'docs/verification/product-ui-ux'));
-const buildDirectory = path.resolve(root, process.env.CLIORA_PRODUCT_BUILD_OUT ?? 'dist');
-const uiAreas = ['home', 'projects', 'connections', 'features', 'quota', 'plugins', 'agents', 'skills', 'mcp', 'prompts', 'rules', 'records', 'sessions', 'remote-hosts', 'write-recovery'];
-const allScenes = [
-  { id: 'pages', script: 'capture-ui.mjs', args: ['--quick', '--only', 'tools,library,settings'], manifest: 'capture-ui-manifest.json' },
-  ...uiAreas.map(id => ({ id, script: 'capture-ui.mjs', args: [`--${id}`], manifest: `capture-ui-${id}-manifest.json` })),
-  { id: 'rule-results', script: 'capture-library-rule-results.mjs', args: [], manifest: 'capture-rule-results-manifest.json' },
-  ...['workbench', 'memory', 'sync'].map(id => ({ id, script: `capture-${id}.mjs`, args: [], manifest: `capture-${id}-manifest.json` })),
+
+const areaRunners = [
+  ...uiAreaNames.map((id) => ({
+    id,
+    manifest: `capture-ui-${id}-manifest.json`,
+    run: (ctx) => runUiAreaCapture({ area: id, ...ctx }),
+  })),
+  { id: 'configuration', manifest: 'capture-configuration-manifest.json', run: (ctx) => runConfigurationCapture(ctx) },
+  { id: 'rule-results', manifest: 'capture-rule-results-manifest.json', run: (ctx) => runRuleResultsCapture(ctx) },
+  { id: 'memory', manifest: 'capture-memory-manifest.json', run: (ctx) => runMemoryCapture(ctx) },
+  { id: 'sync', manifest: 'capture-sync-manifest.json', run: (ctx) => runSyncCapture(ctx) },
+  { id: 'workbench', manifest: 'capture-workbench-manifest.json', run: (ctx) => runWorkbenchCapture(ctx) },
 ];
-const sceneNames = allScenes.map(scene => scene.id);
-if (process.argv.includes('--list')) {
-  console.log(sceneNames.join('\n'));
-  process.exit(0);
-}
-if (!fs.existsSync(path.join(buildDirectory, 'index.html'))) throw new Error('Run npm run build before capturing the product.');
-const onlyIndex = process.argv.indexOf('--only');
-const requested = onlyIndex < 0 ? sceneNames : (process.argv[onlyIndex + 1] ?? '').split(',');
-if (requested.some(id => !sceneNames.includes(id))) throw new Error(`--only accepts ${sceneNames.join(',')}`);
-const scenes = allScenes.filter(scene => requested.includes(scene.id));
-const option = (flag, fallback) => {
-  const index = process.argv.indexOf(flag);
-  if (index < 0) return fallback;
-  const value = process.argv[index + 1];
-  if (!value || value.startsWith('--')) throw new Error(`Missing value for ${flag}`);
-  return value;
-};
-const theme = option('--theme', 'all');
-const size = option('--size', '1360');
-const workbenchOnly = option('--workbench-only', '');
-const jobs = process.env.CLIORA_CAPTURE_JOBS ?? '2';
-if (!/^[1-9]\d*$/.test(jobs)) throw new Error('CLIORA_CAPTURE_JOBS must be a positive integer.');
-fs.mkdirSync(out, { recursive: true });
-const port = await new Promise((resolve, reject) => {
-  const reservation = net.createServer();
-  reservation.once('error', reject);
-  reservation.listen(0, '127.0.0.1', () => {
-    const address = reservation.address();
-    reservation.close(error => error ? reject(error) : resolve(address.port));
-  });
-});
-// strictPort prevents capturing an unrelated server if the released ephemeral port is taken.
-const server = await preview({ root, build: { outDir: buildDirectory }, preview: { host: '127.0.0.1', port, strictPort: true, open: false } });
-const url = `http://127.0.0.1:${port}`;
-const completed = new Map();
-const children = new Set();
-let stopped = false;
-const stop = () => {
-  stopped = true;
-  for (const child of children) child.kill();
-  server.httpServer.closeAllConnections();
-};
-process.once('SIGINT', stop);
-process.once('SIGTERM', stop);
 
-async function captureArea(scene) {
-  const directory = path.join(out, scene.id);
-  fs.mkdirSync(directory, { recursive: true });
-  const captureStarted = Date.now();
-  const log = fs.createWriteStream(path.join(directory, 'capture.log'));
-  const args = [path.join(root, 'scripts', scene.script), ...scene.args, '--theme', theme, '--size', size];
-  if (scene.id === 'workbench' && workbenchOnly) args.push('--only', workbenchOnly);
-  if (scene.id === 'workbench' && process.argv.includes('--performance')) args.push('--performance');
-  if (process.argv.includes('--full')) args.push('--full');
-  console.log(`Capturing ${scene.id}: ${theme} × ${size}`);
-  const exitCode = await new Promise(resolve => {
-    const child = spawn(process.execPath, args, { cwd: root, windowsHide: true, env: { ...process.env, CLIORA_PREVIEW_URL: url, CLIORA_CAPTURE_OUT: directory, CLIORA_RULE_CAPTURE_OUT: directory, CLIORA_RULE_CAPTURE_BUILD_OUT: buildDirectory }, stdio: ['ignore', 'pipe', 'pipe'] });
-    children.add(child);
-    child.stdout.pipe(log, { end: false });
-    child.stderr.pipe(log, { end: false });
-    child.once('error', error => log.write(`${error.message}\n`));
-    child.once('close', code => { children.delete(child); resolve(code ?? 1); });
-  });
-  await new Promise(resolve => log.end(resolve));
-  const failures = [];
-  let imageCount = 0;
+export const productAreaNames = areaRunners.map((area) => area.id);
+
+export async function runProductUxCapture({
+  out = path.resolve(process.env.CLIORA_PRODUCT_CAPTURE_OUT ?? process.env.CLIORA_CAPTURE_OUT ?? path.join(root, 'docs/verification/product-ui-ux')),
+  buildDir = path.resolve(root, process.env.CLIORA_PRODUCT_BUILD_OUT ?? 'dist'),
+  themes = ['light', 'dark'],
+  widths = [1360],
+  full = false,
+  only = '',
+  workbenchOnly = '',
+  jobs = 3,
+} = {}) {
+  const requested = only ? only.split(',').map((item) => item.trim()).filter(Boolean) : productAreaNames;
+  const unknown = requested.filter((id) => !productAreaNames.includes(id));
+  if (unknown.length) throw new Error(`--only accepts ${productAreaNames.join(',')} (unknown: ${unknown.join(',')})`);
+  const selected = areaRunners.filter((area) => requested.includes(area.id));
+  fs.mkdirSync(out, { recursive: true });
+
+  const startedAt = Date.now();
+  let server = null;
+  let browser = null;
+  let stopped = false;
+  const stop = () => {
+    stopped = true;
+    void browser?.close().catch(() => {});
+    void server?.close().catch(() => {});
+  };
+  process.once('SIGINT', stop);
+  process.once('SIGTERM', stop);
+
+  const results = [];
+  const allShots = [];
+  const allFailures = [];
   try {
-    const file = path.join(directory, scene.manifest);
-    if (fs.statSync(file).mtimeMs < captureStarted) throw new Error('Capture did not write a fresh manifest.');
-    const manifest = JSON.parse(fs.readFileSync(file, 'utf8'));
-    const shots = manifest.captures ?? manifest.shots ?? [];
-    failures.push(
-      ...(manifest.failures ?? manifest.problems ?? []),
-      ...(manifest.runErrors ?? []),
-      ...shots.filter(shot => shot.pageErrors?.length || shot.overflow || shot.actionError),
-    );
-    failures.push(...(manifest.missing ?? []));
-    imageCount = shots.filter(shot => fs.existsSync(path.join(directory, typeof shot === 'string' ? shot : shot.file ?? `${shot.name}.png`))).length;
-    if (!imageCount || imageCount !== shots.length) failures.push({ type: 'manifest', message: `Captured ${imageCount} of ${shots.length} images.` });
-  } catch (error) {
-    failures.push({ type: 'manifest', message: error.message });
+    server = await startPreview(root, buildDir);
+    browser = await chromium.launch();
+    for (const area of selected) {
+      if (stopped) break;
+      const areaOut = path.join(out, area.id);
+      const areaStart = Date.now();
+      const areaOnly = area.id === 'workbench' ? workbenchOnly : '';
+      const manifest = await area.run({
+        browser,
+        url: server.url,
+        out: areaOut,
+        themes,
+        widths,
+        full,
+        only: areaOnly,
+        jobs,
+      });
+      const elapsedSec = ((Date.now() - areaStart) / 1000).toFixed(1);
+      const result = {
+        scene: area.id,
+        success: manifest.success,
+        imageCount: manifest.imageCount,
+        failures: manifest.failures,
+        durationMs: Date.now() - areaStart,
+        gallery: `${area.id}/index.html`,
+        manifest: `${area.id}/${area.manifest}`,
+      };
+      results.push(result);
+      for (const shot of manifest.shots) allShots.push({ area: area.id, ...shot, file: `${area.id}/${shot.file}` });
+      for (const failure of manifest.failures) allFailures.push({ area: area.id, ...failure });
+      console.log(`${area.id}: ${result.success ? 'passed' : 'failed'} (${result.imageCount} images, ${result.failures.length} failures, ${elapsedSec}s)`);
+    }
+  } finally {
+    await browser?.close().catch(() => {});
+    await server?.close().catch(() => {});
+    process.removeListener('SIGINT', stop);
+    process.removeListener('SIGTERM', stop);
   }
-  const success = exitCode === 0 && failures.length === 0;
-  completed.set(scene.id, { scene: scene.id, exitCode, success, imageCount, failures, gallery: `${scene.id}/index.html`, log: `${scene.id}/capture.log` });
-  console.log(`${scene.id}: ${success ? 'passed' : 'failed'} (${imageCount} images, ${failures.length} reported failures)`);
+
+  const durationMs = Date.now() - startedAt;
+  const success = !stopped && allFailures.length === 0 && results.length === selected.length && results.every((r) => r.success);
+  const rootManifest = {
+    capturedAt: new Date().toISOString(),
+    synthetic: true,
+    acceptance: ACCEPTANCE,
+    success,
+    durationMs,
+    jobs,
+    matrix: { themes, widths, full },
+    imageCount: allShots.length,
+    results,
+    shots: allShots,
+    failures: allFailures,
+  };
+  fs.writeFileSync(path.join(out, 'manifest.json'), JSON.stringify(rootManifest, null, 2) + '\n');
+  fs.writeFileSync(path.join(out, 'README.md'), `# Product UI/UX captures\n\n${ACCEPTANCE_NOTE}\n\nTotal: ${allShots.length} images, ${allFailures.length} failures, ${(durationMs / 1000).toFixed(1)}s (single preview + single browser, concurrency ${jobs}).\n\n${results.map((r) => `- [${r.scene}](${r.gallery}): ${r.success ? 'passed' : 'failed'} (${r.imageCount} images, ${(r.durationMs / 1000).toFixed(1)}s)`).join('\n')}\n`);
+  fs.writeFileSync(path.join(out, 'index.html'), `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>Product UI/UX captures</title><style>body{max-width:860px;margin:40px auto;padding:0 24px;font:15px/1.6 system-ui;background:#111316;color:#eceef2}a{color:#7dd3fc}li{margin:10px 0}p{color:#9da5b4}</style><h1>Product UI/UX captures</h1><p>${ACCEPTANCE_NOTE}</p><p>共 ${allShots.length} 张截图 · ${allFailures.length} 项失败 · 耗时 ${(durationMs / 1000).toFixed(1)}s（单预览 + 单浏览器，页面并发 ${jobs}）· <a href="manifest.json">manifest.json</a></p><ul>${results.map((r) => `<li><a href="${r.gallery}">${r.scene}</a> — ${r.success ? 'passed' : 'failed'} (${r.imageCount} images, ${(r.durationMs / 1000).toFixed(1)}s) · <a href="${r.manifest}">manifest</a></li>`).join('')}</ul></html>`);
+  return rootManifest;
 }
 
-try {
-  const queue = [...scenes];
-  await Promise.all(Array.from({ length: Math.min(Number(jobs), queue.length) }, async () => {
-    while (queue.length && !stopped) await captureArea(queue.shift());
-  }));
-} finally {
-  for (const child of children) child.kill();
-  server.httpServer.closeAllConnections();
-  await new Promise(resolve => server.httpServer.close(resolve));
-  process.removeListener('SIGINT', stop);
-  process.removeListener('SIGTERM', stop);
+if (isMainModule(import.meta.url)) {
+  const argv = process.argv.slice(2);
+  const parsed = parseCaptureArgs(argv);
+  if (parsed.list) {
+    console.log(productAreaNames.join('\n'));
+    process.exit(0);
+  }
+  const workbenchOnly = readOption(argv, '--workbench-only', '');
+  const manifest = await runProductUxCapture({
+    themes: parsed.themes,
+    widths: parsed.widths,
+    full: parsed.full,
+    only: parsed.only,
+    workbenchOnly,
+    jobs: parsed.jobs,
+  });
+  if (!manifest.success) process.exitCode = 1;
 }
-const results = scenes.map(scene => completed.get(scene.id)).filter(Boolean);
-const acceptance = { kind: 'playwright-synthetic-ipc', nativePlatform: 'unverified' };
-fs.writeFileSync(path.join(out, 'manifest.json'), JSON.stringify({ acceptance, results }, null, 2));
-fs.writeFileSync(path.join(out, 'README.md'), `# Product UI/UX captures\n\nSynthetic IPC only; native platform behavior is unverified.\n\n${results.map(result => `- [${result.scene}](${result.gallery}): ${result.success ? 'passed' : 'failed'} · [log](${result.log})`).join('\n')}\n`);
-fs.writeFileSync(path.join(out, 'index.html'), `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>Product UI/UX captures</title><style>body{max-width:720px;margin:48px auto;padding:0 24px;font:16px/1.6 system-ui}li{margin:12px 0}</style><h1>Product UI/UX captures</h1><p>合成 IPC 界面证据，原生平台行为未验证。</p><ul>${results.map(result => `<li><a href="${result.gallery}">${result.scene}</a> — ${result.success ? 'passed' : 'failed'} · <a href="${result.log}">log</a></li>`).join('')}</ul></html>`);
-if (stopped || results.some(result => !result.success)) process.exitCode = 1;
