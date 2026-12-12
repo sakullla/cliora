@@ -2,7 +2,8 @@ export type IconName = 'home' | 'connections' | 'library' | 'records' | 'setting
   | 'sun' | 'moon' | 'contrast' | 'monitor' | 'laptop' | 'alert' | 'info' | 'close' | 'check' | 'trash' | 'sparkle' | 'folder' | 'search' | 'clock' | 'archive' | 'copy' | 'arrowDown' | 'arrowLeft' | 'chevronLeft' | 'chevronRight' | 'plus' | 'refresh' | 'sidebarClose' | 'sidebarOpen' | 'play'
   | 'terminal' | 'globe' | 'eye' | 'eyeOff' | 'pencil' | 'clipboard' | 'minimize' | 'maximize' | 'ban' | 'download' | 'arrowRight' | 'chevronDown' | 'package'
   | 'cloud' | 'upload' | 'lock' | 'shield' | 'user' | 'link' | 'pin' | 'star'
-  | 'arrowUp' | 'arrowUpRight' | 'sliders' | 'command' | 'more' | 'square' | 'columns' | 'keyboard' | 'server' | 'chevronsUpDown' | 'plug' | 'branch' | 'gitWorktree' | 'file' | 'grid' | 'list' | 'bell' | 'quote' | 'atSign' | 'chat';
+  | 'arrowUp' | 'arrowUpRight' | 'sliders' | 'command' | 'more' | 'square' | 'columns' | 'keyboard' | 'server' | 'chevronsUpDown' | 'plug' | 'branch' | 'gitWorktree' | 'file' | 'grid' | 'list' | 'bell' | 'quote' | 'atSign' | 'chat'
+  | 'folderOpen' | 'shieldOff' | 'gitCompare';
 const paths: Record<IconName, string> = {
   sidebarClose: 'M3 4h18v16H3zM9 4v16m7-11-3 3 3 3',
   sidebarOpen: 'M3 4h18v16H3zM9 4v16m4-11 3 3-3 3',
@@ -78,6 +79,9 @@ const paths: Record<IconName, string> = {
   keyboard: 'M4 6h16a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1ZM7 10h.01M10.5 10h.01M14 10h.01M17 10h.01M8 14h8',
   atSign: 'M16 12a4 4 0 1 1-1.2-2.8M16 8v5a2.5 2.5 0 0 0 5 0v-1a9 9 0 1 0-3.2 6.9',
   chat: 'M4.5 6.5A2 2 0 0 1 6.5 4.5h11a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H10l-4.5 3v-3H6.5a2 2 0 0 1-2-2z',
+  folderOpen: 'M3.5 17V7A1.5 1.5 0 0 1 5 5.5h3.6a1.5 1.5 0 0 1 1.2.6l1 1.4H17.5A1.5 1.5 0 0 1 19 9v2M3.5 17a1.5 1.5 0 0 0 1.5 1.5h12.4a1.5 1.5 0 0 0 1.4-1l1.9-5a1 1 0 0 0-.9-1.5H8.2a1.5 1.5 0 0 0-1.4 1Z',
+  shieldOff: 'M12 3 4.5 6v5.5c0 4.6 3.1 8 7.5 9.5 4.4-1.5 7.5-4.9 7.5-9.5V6ZM4 4l16 16',
+  gitCompare: 'M6 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM18 21a3 3 0 1 0 0-6 3 3 0 0 0 0 6ZM6 9v6a3 3 0 0 0 3 3h5M18 15V9a3 3 0 0 0-3-3h-5M11.5 15.5 14 18l-2.5 2.5M12.5 3.5 10 6l2.5 2.5',
 };
 const filledPaths: Partial<Record<IconName, string>> = {
   contrast: 'M12 3a9 9 0 0 1 0 18V3Z',

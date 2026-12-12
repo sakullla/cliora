@@ -6002,15 +6002,15 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                             </button>
                           </div>
                           <span className={styles.reviewDivider} role="separator" /></>}
-                        <div className={styles.reviewGroup} role="group" aria-label={t('sessions.reviewGroup')} onClick={(event) => event.stopPropagation()}>
+                        <div className={styles.reviewGroup} role="group" aria-labelledby="workbench-review-group-title" onClick={(event) => event.stopPropagation()}>
                           <div className={styles.reviewHead}>
-                            <span className={styles.reviewLabel} role="presentation">{t('sessions.reviewGroup')}</span>
+                            <span id="workbench-review-group-title" className={styles.reviewLabel}>{t('sessions.reviewGroupTitle')}</span>
                             <button type="button" role="menuitem" className={styles.reviewRefresh} aria-label={t('sessions.reviewStatusRetry')} title={t('sessions.reviewStatusRetry')} disabled={!!reviewBusy} onClick={() => setCodeReadSeq((seq) => seq + 1)}><Icon name="refresh" size={12} /></button>
                           </div>
-                          {remote && <p className={styles.reviewStatusLine}>{hostLabel} · {review?.worktreePath ?? current.directory}</p>}
+                          {remote && <p className={styles.reviewStatusLine} title={`${hostLabel} · ${review?.worktreePath ?? current.directory}`}><span>{hostLabel} · {review?.worktreePath ?? current.directory}</span></p>}
                           {remote && review && !review.baseline && <p className={styles.reviewHint}>{t('sessions.reviewRemoteCurrent')}</p>}
                           {reviewError && <p className={styles.reviewError} role="alert">{reviewError}</p>}
-                          <p className={styles.reviewState} data-tone={reviewView.tone} role="status">{reviewView.text}</p>
+                          <p className={styles.reviewState} data-tone={reviewView.tone} data-review-state="" role="status">{reviewView.text}</p>
                           <p className={styles.reviewStatusLine} title={codeStatusHint(codeStatus, codeStatusStale)}><Icon name="branch" size={12} /><span>{codeStatusText(codeStatus, codeStatusStale)}</span></p>
                           {reviewView.tone === 'unknown' && <p className={styles.reviewHint}>{t('sessions.reviewUnknownHint')}</p>}
                           {reviewView.tone === 'unconfirmed' && <p className={styles.reviewHint}>{t('sessions.reviewUnconfirmedHint')}</p>}
@@ -6022,27 +6022,12 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                       </div>, document.body)}
                     </span> : <button type="button" className={styles.pathChip} title={current.directory ? displayPath(current.directory) + ' · ' + t('sessions.copyPath') : placeOf(current)} onClick={() => void copySessionPath(current)}><Icon name={copiedState === 'path' ? 'check' : 'folder'} size={12} /><span>{copiedState === 'path' ? t('sessions.pathCopied') : <PathLabel text={stagePlace} />}</span></button>}
                     {(() => {
-                      // ADR-9: a conversation that can switch auto-approval while running shows a
-                      // small warning badge only while it is on; it opens the switch where it is.
+                      // ADR-2: a conversation that can switch auto-approval while running states it only
+                      // in its composer switch (and the More menu action); the title bar adds no badge.
                       const summary = conversationOf(current.id);
-                      if (summary?.autoApproveToggle && acpIsLive(summary)) {
-                        return summary.autoApprove ? <button
-                          type="button"
-                          className={`${styles.modeChip} ${styles.autoApproveChip}`}
-                          data-mode="yolo"
-                          data-acp-auto-approve-badge=""
-                          title={t('sessions.acpAutoApproveBadgeTitle')}
-                          onClick={(event) => {
-                            if (acpHandles.current.get(current.id)?.openAutoApproval()) return;
-                            // No popover now: open the session's More menu, where the switch always is,
-                            // from its own button so it keeps that menu's place and focus return.
-                            const more = event.currentTarget.closest('header')?.querySelector<HTMLElement>('[data-tool="more"]') ?? event.currentTarget;
-                            const rect = more.getBoundingClientRect();
-                            openTerminalMenu(current, rect.right, rect.bottom + 6, more);
-                          }}
-                        ><Icon name="shield" size={10} />{t('sessions.acpAutoApprove')}</button> : null;
-                      }
-                      return current.mode === 'yolo' && <span className={styles.modeChip} data-mode="yolo" title={t('sessions.modeYoloDesc')}>{modeLabel(current.mode)}</span>;
+                      if (summary?.autoApproveToggle && acpIsLive(summary)) return null;
+                      // A split shows YOLO on each pane head, so the title bar does not repeat it.
+                      return !split && current.mode === 'yolo' && <span className={styles.modeChip} data-mode="yolo" title={t('sessions.modeYoloDesc')}>{modeLabel(current.mode)}</span>;
                     })()}
                     {!current.running && current.exitCode != null && current.exitCode !== 0 && !remoteSessionMayExist(current) && <span className={styles.exitCode} data-failed>{t('sessions.exitCode', { code: current.exitCode })}</span>}
                     {sshAbnormal && <span className={styles.sshTag} data-tone={current.connectionState === 'disconnected' || current.connectionState === 'unknown' ? 'warning' : 'neutral'} title={[current.exitReason === 'connection_lost' ? t('sessions.sshConnectionLostHint') : t('sessions.sshRemoteSession'), current.connectionState === 'unknown' ? t('sessions.sshUnknown') : '', current.remoteSessionId ? t('sessions.sshRemoteSessionId', { id: current.remoteSessionId }) : ''].filter(Boolean).join('\n')}>SSH · {t(current.connectionState === 'connecting' ? 'sessions.sshConnecting' : current.connectionState === 'disconnected' ? 'sessions.sshDisconnectedReattachable' : current.connectionState === 'remote_ended' ? 'sessions.sshEnded' : 'sessions.sshUnknownShort')}</span>}
@@ -6271,6 +6256,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           windowChrome={stageWindowChrome}
           captionSlotRef={launcherOpen && wideShell ? captionSlotRef : undefined}
           remoteEnabled={remoteSshEnabled}
+          showHostSwitcher={!wideShell || railSlim || focusMode}
           remoteTargets={remoteTargets.filter((target) => target.enabled)}
           activeRemoteTarget={activeRemoteTarget}
           activeTargetId={activeTargetId}

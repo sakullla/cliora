@@ -80,6 +80,9 @@ export type WorkbenchLauncherProps = {
 
   // Host switcher & empty no-tools guidance
   remoteEnabled?: boolean;
+  /** The launcher repeats the host switcher only while the sidebar's own switcher is out of
+   *  reach (narrow, folded or focus layout); a wide expanded sidebar keeps the only one. */
+  showHostSwitcher?: boolean;
   remoteTargets?: RemoteTarget[];
   activeRemoteTarget: RemoteTarget | null;
   activeTargetId: string;
@@ -216,6 +219,7 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
     windowChrome = null,
     captionSlotRef,
     remoteEnabled = false,
+    showHostSwitcher = true,
     remoteTargets = [],
     activeRemoteTarget,
     activeTargetId,
@@ -381,6 +385,9 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
   );
 
   const showAdvancedDrawer = advancedOpen && advancedSections.length > 0;
+  // The dialog is named after what it holds: only worktree fields means worktree settings.
+  const advancedWorktreeOnly = worktreeOptions && !!prepareDirectory
+    && !endpointOption && !showSettingsEntry && !acpOptions && !resumeOption;
   const acpManualDependency = launchAcp.capability?.entry?.dependency && !launchAcp.capability.entry.dependency.installer
     ? launchAcp.capability.entry.dependency.name
     : null;
@@ -511,7 +518,7 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
           )}
         </div>
         <div className={styles.chromeTail}>
-          {remoteEnabled && onTargetChange && (
+          {remoteEnabled && showHostSwitcher && onTargetChange && (
             <HostSwitcher
               variant="chip"
               targets={remoteTargets}
@@ -1014,7 +1021,7 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
       {/* Lightweight single-panel Advanced Options dialog */}
       <GuideDialog
         open={showAdvancedDrawer}
-        title={t('sessions.newSessionAdvanced')}
+        title={advancedWorktreeOnly ? t('sessions.newSessionAdvancedWorktree') : t('sessions.newSessionAdvanced')}
         onClose={onToggleAdvanced}
       >
         <LauncherAdvancedModal
@@ -1321,9 +1328,16 @@ function LauncherAdvancedModal({
                   onChange={(event) => onChangeBaseRef(event.target.value)}
                   onBlur={onApplyBaseRef}
                 />
-                <Button size="sm" variant="secondary" disabled={baseBusy} onClick={onUpdateBase}>
-                  <Icon name="refresh" size={12} />
-                </Button>
+                <IconButton
+                  variant="secondary"
+                  className={styles.advancedRowButton}
+                  data-launcher-base-refresh=""
+                  aria-label={t('sessions.worktreeBaseRefresh')}
+                  title={t('sessions.worktreeBaseRefresh')}
+                  disabled={baseBusy}
+                  onClick={onUpdateBase}
+                  icon={<Icon name="refresh" size={13} />}
+                />
               </div>
               {baseError && <small className={styles.advancedError}>{baseError}</small>}
             </label>
@@ -1443,9 +1457,10 @@ function LauncherAdvancedModal({
         </section>
       )}
 
+      {/* These settings apply as they change, so the footer only dismisses (no confirm/cancel). */}
       <div className={styles.advancedFoot}>
-        <Button size="sm" variant="primary" onClick={onClose}>
-          {t('common.dialog.close')}
+        <Button size="sm" variant="secondary" data-launcher-advanced-done="" onClick={onClose}>
+          {t('sessions.advancedDone')}
         </Button>
       </div>
     </div>

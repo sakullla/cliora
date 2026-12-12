@@ -238,14 +238,25 @@ export function flattenMenuActions(nodes: readonly WorkbenchMenuNode[]): Workben
 }
 
 /**
- * Builds the flattened single-level grouped stage `···` ("More") menu (R3/R4).
- * Zero nested submenus: logical sections separated by crisp hairline dividers.
+ * Ordered responsibility groups of the stage `···` ("More") menu (ADR-2). Each group is
+ * separated by a hairline divider; destructive lifecycle actions always form the last group.
+ */
+export const STAGE_MENU_GROUPS = ['conversation', 'session', 'access', 'view', 'danger'] as const;
+export type StageMenuGroup = typeof STAGE_MENU_GROUPS[number];
+
+/**
+ * Builds the flattened single-level grouped stage `···` ("More") menu (ADR-2).
+ * Zero nested submenus: four responsibility groups (conversation / this session /
+ * access & workspace / view) followed by the destructive group, separated by dividers.
+ * Every icon is used at most once in the menu so it keeps one meaning.
  */
 export function buildStageMoreMenu(ctx: StageMoreMenuContext): WorkbenchMenuNode[] {
   const { labels, callbacks } = ctx;
   const nodes: WorkbenchMenuNode[] = [];
+  const group = (id: StageMenuGroup) => nodes.push({ kind: 'divider', id: `stage-group-${id}` });
 
-  // Group 1: Conversation & session lifecycle actions
+  // Group 1: Conversation — what to talk to next.
+  group('conversation');
   if (ctx.isAcp) {
     if (ctx.acpIsLive || ctx.declaredList) {
       nodes.push({
@@ -257,6 +268,14 @@ export function buildStageMoreMenu(ctx: StageMoreMenuContext): WorkbenchMenuNode
         onSelect: callbacks?.onHistory,
       });
     }
+    nodes.push({
+      kind: 'action',
+      id: 'acp-new-conversation',
+      label: labels.acpNewConversation,
+      icon: 'chat',
+      disabled: ctx.busy,
+      onSelect: callbacks?.onNewConversation,
+    });
     if (ctx.acpIsLive && ctx.declaredFork) {
       nodes.push({
         kind: 'action',
@@ -273,21 +292,13 @@ export function buildStageMoreMenu(ctx: StageMoreMenuContext): WorkbenchMenuNode
         kind: 'action',
         id: 'acp-summary',
         label: labels.acpNewWithSummary,
-        icon: 'branch',
+        icon: 'sparkle',
         disabled: ctx.busy,
         title: labels.acpNewWithSummaryHint,
         dataAttrs: { 'data-acp-menu-summary': '' },
         onSelect: callbacks?.onSummary,
       });
     }
-    nodes.push({
-      kind: 'action',
-      id: 'acp-new-conversation',
-      label: labels.acpNewConversation,
-      icon: 'refresh',
-      disabled: ctx.busy,
-      onSelect: callbacks?.onNewConversation,
-    });
     nodes.push({
       kind: 'action',
       id: 'acp-fallback-terminal',
@@ -308,9 +319,26 @@ export function buildStageMoreMenu(ctx: StageMoreMenuContext): WorkbenchMenuNode
     });
   }
 
-  // Group 2: Export, Diagnostics, Grants & Auto-approve
+  // Group 2: This session — identity, record and diagnostics.
+  group('session');
+  nodes.push({
+    kind: 'action',
+    id: 'rename-session',
+    label: labels.renameSession,
+    icon: 'pencil',
+    dataAttrs: { 'data-session-menu-rename': '' },
+    onSelect: callbacks?.onRename,
+  });
+  nodes.push({
+    kind: 'action',
+    id: 'pin-session',
+    label: labels.pinLabel,
+    icon: 'pin',
+    ariaPressed: ctx.pinned,
+    checked: ctx.pinned,
+    onSelect: callbacks?.onTogglePin,
+  });
   if (ctx.isAcp) {
-    nodes.push({ kind: 'divider', id: 'stage-tools-divider' });
     nodes.push({
       kind: 'action',
       id: 'acp-export',
@@ -329,51 +357,40 @@ export function buildStageMoreMenu(ctx: StageMoreMenuContext): WorkbenchMenuNode
       dataAttrs: { 'data-acp-menu-diagnostics': '' },
       onSelect: callbacks?.onDiagnostics,
     });
-    if (ctx.acpIsLive && (ctx.grantsCount ?? 0) > 0 && labels.acpRevokeGrants) {
-      nodes.push({
-        kind: 'action',
-        id: 'acp-revoke-grants',
-        label: labels.acpRevokeGrants,
-        icon: 'shield',
-        badge: ctx.grantsCount,
-        dataAttrs: { 'data-acp-menu-revoke-grants': '' },
-        onSelect: callbacks?.onRevokeGrants,
-      });
-    }
-    if (ctx.autoApprove !== undefined && labels.acpAutoApprove) {
-      nodes.push({
-        kind: 'action',
-        id: 'acp-auto-approve',
-        label: labels.acpAutoApprove,
-        icon: 'shield',
-        ariaPressed: ctx.autoApprove,
-        checked: ctx.autoApprove,
-        ariaDescription: labels.acpAutoApproveHint,
-        dataAttrs: { 'data-acp-menu-auto-approve': '' },
-        onSelect: callbacks?.onToggleAutoApprove,
-      });
-    }
-    if (ctx.canDeleteHistory) {
-      nodes.push({
-        kind: 'action',
-        id: 'acp-delete-history',
-        label: labels.acpDeleteHistory,
-        icon: 'trash',
-        ariaDescription: labels.acpDeleteHistoryHint,
-        dataAttrs: { 'data-acp-menu-delete-history': '' },
-        onSelect: callbacks?.onDeleteHistory,
-      });
-    }
   }
 
-  // Group 3: Directory & Code
-  nodes.push({ kind: 'divider', id: 'stage-dir-divider' });
+  // Group 3: Access & workspace — what the agent may do and where it works.
+  group('access');
+  if (ctx.isAcp && ctx.autoApprove !== undefined && labels.acpAutoApprove) {
+    nodes.push({
+      kind: 'action',
+      id: 'acp-auto-approve',
+      label: labels.acpAutoApprove,
+      icon: 'shield',
+      ariaPressed: ctx.autoApprove,
+      checked: ctx.autoApprove,
+      ariaDescription: labels.acpAutoApproveHint,
+      dataAttrs: { 'data-acp-menu-auto-approve': '' },
+      onSelect: callbacks?.onToggleAutoApprove,
+    });
+  }
+  if (ctx.isAcp && ctx.acpIsLive && (ctx.grantsCount ?? 0) > 0 && labels.acpRevokeGrants) {
+    nodes.push({
+      kind: 'action',
+      id: 'acp-revoke-grants',
+      label: labels.acpRevokeGrants,
+      icon: 'shieldOff',
+      badge: ctx.grantsCount,
+      dataAttrs: { 'data-acp-menu-revoke-grants': '' },
+      onSelect: callbacks?.onRevokeGrants,
+    });
+  }
   if (ctx.hasDirectory) {
     nodes.push({
       kind: 'action',
       id: 'task-changes',
       label: labels.taskChanges,
-      icon: 'branch',
+      icon: 'gitCompare',
       disabled: ctx.reviewBusy,
       ariaDescription: labels.reviewHint,
       onSelect: callbacks?.onTaskChanges,
@@ -383,7 +400,7 @@ export function buildStageMoreMenu(ctx: StageMoreMenuContext): WorkbenchMenuNode
         kind: 'action',
         id: 'open-folder',
         label: labels.openFolder,
-        icon: 'arrowUpRight',
+        icon: 'folderOpen',
         onSelect: callbacks?.onOpenFolder,
       });
     }
@@ -391,7 +408,7 @@ export function buildStageMoreMenu(ctx: StageMoreMenuContext): WorkbenchMenuNode
       kind: 'action',
       id: 'copy-path',
       label: labels.copyPath,
-      icon: 'folder',
+      icon: 'copy',
       onSelect: callbacks?.onCopyPath,
     });
   }
@@ -406,25 +423,8 @@ export function buildStageMoreMenu(ctx: StageMoreMenuContext): WorkbenchMenuNode
     });
   }
 
-  // Group 4: Organize & View
-  nodes.push({ kind: 'divider', id: 'stage-organize-divider' });
-  nodes.push({
-    kind: 'action',
-    id: 'rename-session',
-    label: labels.renameSession,
-    icon: 'pencil',
-    dataAttrs: { 'data-session-menu-rename': '' },
-    onSelect: callbacks?.onRename,
-  });
-  nodes.push({
-    kind: 'action',
-    id: 'pin-session',
-    label: labels.pinLabel,
-    icon: 'pin',
-    ariaPressed: ctx.pinned,
-    checked: ctx.pinned,
-    onSelect: callbacks?.onTogglePin,
-  });
+  // Group 4: View — how this workbench reads.
+  group('view');
   nodes.push({
     kind: 'action',
     id: 'appearance',
@@ -438,14 +438,25 @@ export function buildStageMoreMenu(ctx: StageMoreMenuContext): WorkbenchMenuNode
     kind: 'action',
     id: 'shortcuts',
     label: labels.menuShortcuts,
-    icon: 'command',
+    icon: 'keyboard',
     ellipsis: true,
     dataAttrs: { 'data-workbench-menu-shortcuts': '' },
     onSelect: callbacks?.onShortcuts,
   });
 
-  // Group 5: End / Close
-  nodes.push({ kind: 'divider', id: 'stage-lifecycle-divider' });
+  // Last group: destructive lifecycle actions.
+  group('danger');
+  if (ctx.isAcp && ctx.canDeleteHistory) {
+    nodes.push({
+      kind: 'action',
+      id: 'acp-delete-history',
+      label: labels.acpDeleteHistory,
+      icon: 'trash',
+      ariaDescription: labels.acpDeleteHistoryHint,
+      dataAttrs: { 'data-acp-menu-delete-history': '' },
+      onSelect: callbacks?.onDeleteHistory,
+    });
+  }
   if (ctx.isAcp && ctx.turnInFlight) {
     nodes.push({
       kind: 'action',
@@ -537,7 +548,7 @@ export function buildSessionRowMenu(ctx: SessionRowMenuContext): WorkbenchMenuNo
         kind: 'action',
         id: 'acp-summary',
         label: labels.acpNewWithSummary,
-        icon: 'branch',
+        icon: 'sparkle',
         disabled: ctx.busy,
         title: labels.acpNewWithSummaryHint,
         dataAttrs: { 'data-acp-menu-summary': '' },
@@ -548,7 +559,7 @@ export function buildSessionRowMenu(ctx: SessionRowMenuContext): WorkbenchMenuNo
       kind: 'action',
       id: 'acp-new-conversation',
       label: labels.acpNewConversation,
-      icon: 'refresh',
+      icon: 'chat',
       disabled: ctx.busy,
       onSelect: callbacks?.onNewConversation,
     });
@@ -583,7 +594,7 @@ export function buildSessionRowMenu(ctx: SessionRowMenuContext): WorkbenchMenuNo
         kind: 'action',
         id: 'acp-revoke-grants',
         label: labels.acpRevokeGrants,
-        icon: 'shield',
+        icon: 'shieldOff',
         badge: ctx.grantsCount,
         dataAttrs: { 'data-acp-menu-revoke-grants': '' },
         onSelect: callbacks?.onRevokeGrants,
@@ -619,7 +630,7 @@ export function buildSessionRowMenu(ctx: SessionRowMenuContext): WorkbenchMenuNo
       kind: 'action',
       id: 'copy-path',
       label: labels.copyPath,
-      icon: 'folder',
+      icon: 'copy',
       onSelect: callbacks?.onCopyPath,
     });
   }
@@ -628,7 +639,7 @@ export function buildSessionRowMenu(ctx: SessionRowMenuContext): WorkbenchMenuNo
       kind: 'action',
       id: 'open-folder',
       label: labels.openFolder,
-      icon: 'arrowUpRight',
+      icon: 'folderOpen',
       onSelect: callbacks?.onOpenFolder,
     });
   }

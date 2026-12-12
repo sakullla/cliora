@@ -450,12 +450,19 @@
   gap: var(--space-1);
 }
 
+/* The prompt row uses one control size: every button is `sm` height with caption text,
+ * matching the send button at the other end of the row (D32). */
+.promptPicker :global(button) {
+  min-height: var(--control-h-sm);
+  font-size: var(--fs-caption);
+}
+
 .promptPickerLabel {
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
   color: var(--text-3);
-  font-size: var(--fs-micro);
+  font-size: var(--fs-caption);
 }
 
 .composerFootTail {
@@ -473,8 +480,8 @@
 }
 
 .submitBtn[data-variant] {
-  height: 32px;
-  min-height: 32px;
+  height: var(--control-h-sm);
+  min-height: var(--control-h-sm);
   padding: 0 var(--space-3);
   border-radius: var(--radius);
   font-size: var(--fs-caption);
@@ -762,18 +769,34 @@
 }
 
 /* Lightweight single-panel Advanced Launch Options modal (R3) */
+/* Spacing states the hierarchy: group title -> first field 4px, field rows 12px apart,
+ * groups 20px apart and split by a hairline (ADR-2). */
 .advancedModal {
   display: flex;
   flex-direction: column;
-  gap: var(--space-4);
+  gap: 0;
   min-width: 0;
 }
 
 .advancedSection {
   display: flex;
   flex-direction: column;
-  gap: var(--space-2);
+  gap: 0;
   min-width: 0;
+}
+
+.advancedSection > * + * {
+  margin-top: var(--space-3);
+}
+
+.advancedSection > :is(.advancedLabel, .advancedSectionHead) + * {
+  margin-top: var(--space-1);
+}
+
+.advancedSection + .advancedSection {
+  margin-top: var(--space-2_5);
+  padding-top: var(--space-2_5);
+  border-top: 1px solid var(--line);
 }
 
 .advancedSectionHead {
@@ -799,7 +822,7 @@
 .advancedGrid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-  gap: var(--space-2_5);
+  gap: var(--space-3);
   min-width: 0;
 }
 
@@ -826,6 +849,16 @@
 
 .advancedRow > input {
   flex: 1 1 auto;
+}
+
+/* Buttons beside an input share the input's height. */
+.advancedRow > button {
+  flex: none;
+  min-height: var(--control-h);
+}
+
+.advancedRowButton {
+  width: var(--control-h);
 }
 
 .advancedTextarea {
@@ -969,7 +1002,8 @@
 .advancedFoot {
   display: flex;
   justify-content: flex-end;
-  padding-top: var(--space-2);
+  margin-top: var(--space-5);
+  padding-top: var(--space-3);
   border-top: 1px solid var(--line);
 }
 

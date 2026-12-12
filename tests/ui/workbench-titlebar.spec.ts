@@ -1,5 +1,6 @@
 import { type Page } from '@playwright/test';
 import { expect, freshPage, test } from './sharedPage';
+import { agentMessage, installAcpMock, openWorkbench as openAcpWorkbench, snapshot } from './acpMock';
 
 const host = {
   id: 'host-1', name: '标题栏测试主机', host: '203.0.113.10', port: 22, user: 'root', authMethod: 'key', identityFile: '',
@@ -8,7 +9,7 @@ const host = {
 const project = { id: 'proj-1', targetId: host.id, name: 'project', path: '/srv/project', preferredTool: 'codex', updatedAt: 1 };
 const longRemoteId = 'cliora-11111111-2222-4333-8444-555555555555-aaaaaaaaaaaabbbbccccdddddddddddd';
 
-type Layout = 'local' | 'remote' | 'remote-twins' | 'long-folder' | 'worktree-mismatch';
+type Layout = 'local' | 'remote' | 'remote-twins' | 'long-folder' | 'worktree-mismatch' | 'split-yolo';
 const longFolder = '/Users/me/project/demo-group/demo-app-core-sample-api-fetch';
 
 /**
@@ -29,6 +30,11 @@ async function installDesktop(page: Page, layout: Layout) {
       ? [{ id: 'long-1', toolId: 'codex', projectId: null, directory: longFolder, mode: 'normal', running: true, exitCode: null, startedAt, stateRevision: 0 }]
       : layout === 'worktree-mismatch'
       ? [{ id: 'wt-1', toolId: 'claude_code', projectId: 'p-wt', directory: '/work/qsyn/e6-ms-tms-base-new', mode: 'yolo', running: true, exitCode: null, startedAt, stateRevision: 0 }]
+      : layout === 'split-yolo'
+      ? [
+        { id: 'yolo-1', toolId: 'codex', projectId: null, directory: 'C:/work/alpha', mode: 'yolo', running: true, exitCode: null, startedAt, stateRevision: 0 },
+        { id: 'yolo-2', toolId: 'claude_code', projectId: null, directory: 'C:/work/beta', mode: 'yolo', running: true, exitCode: null, startedAt, stateRevision: 0 },
+      ]
       : layout === 'local'
       ? [
         { id: 'local-1', toolId: 'codex', projectId: null, directory: 'C:/work/alpha', mode: 'normal', running: true, exitCode: null, startedAt, stateRevision: 0 },
@@ -286,4 +292,81 @@ test('a session in another worktree shows its own folder and branch rather than 
     projectId: null,
     worktreeIntent: 'given',
   });
+});
+
+test('YOLO shows once per pane in a split and once in the title bar otherwise', async ({ page }) => {
+  await installDesktop(page, 'split-yolo');
+  const stage = await openWorkbench(page);
+  const bar = stage.locator('header').first();
+  const titleYolo = bar.locator('[class*="identitySub"] [data-mode="yolo"]');
+  await expect(titleYolo).toHaveCount(1);
+  await bar.locator('[data-tool="split"]').click();
+  const paneHeads = stage.locator('[class*="paneHead"]');
+  await expect(paneHeads).toHaveCount(2);
+  // Each pane head states its own YOLO mode; the shared title bar no longer repeats it.
+  for (const index of [0, 1]) await expect(paneHeads.nth(index).locator('[data-mode="yolo"]')).toHaveCount(1);
+  await expect(titleYolo).toHaveCount(0);
+  await bar.locator('[data-tool="split"]').click();
+  await expect(paneHeads).toHaveCount(0);
+  await expect(titleYolo).toHaveCount(1);
+});
+
+test('a conversation with auto-approve on shows no title-bar badge; the composer switch and the More menu still toggle it', async ({ page }) => {
+  await installAcpMock(page, {
+    conversations: [snapshot({
+      id: 'a1',
+      autoApprove: true,
+      autoApproveToggle: true,
+      info: { title: '权限演示会话', updatedAt: null, usage: null },
+      timeline: [agentMessage('m1', '准备就绪。')],
+    })],
+  });
+  await openAcpWorkbench(page);
+  const stage = page.getByRole('region', { name: '当前会话' });
+  const bar = stage.locator('header').first();
+  await expect(page.locator('[data-acp-auto-approve-pill]')).toBeVisible();
+  await expect(bar.locator('[data-acp-auto-approve-badge]')).toHaveCount(0);
+  await expect(bar.locator('[class*="identitySub"] [data-mode="yolo"]')).toHaveCount(0);
+  await expect(bar).not.toContainText('自动批准');
+
+  // The More menu keeps a keyboard-reachable action in the access & workspace group.
+  await bar.getByRole('button', { name: '更多终端操作', exact: true }).click();
+  const menu = page.locator('[data-workbench-menu="root"]');
+  const toggle = menu.locator('[data-acp-menu-auto-approve]');
+  await expect(toggle).toHaveAttribute('aria-pressed', 'true');
+  await toggle.click();
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __acpTest: { autoApproveChanges: unknown[] } }).__acpTest.autoApproveChanges)).toContainEqual(['a1', false]);
+});
+
+test('the More menu reads as four groups plus a final destructive group, with one icon per entry', async ({ page }) => {
+  await installAcpMock(page, {
+    conversations: [snapshot({
+      id: 'a1',
+      autoApprove: false,
+      autoApproveToggle: true,
+      info: { title: '分组菜单会话', updatedAt: null, usage: null },
+      timeline: [agentMessage('m1', '准备就绪。')],
+    })],
+  });
+  await openAcpWorkbench(page);
+  const bar = page.getByRole('region', { name: '当前会话' }).locator('header').first();
+  await bar.getByRole('button', { name: '更多终端操作', exact: true }).click();
+  const menu = page.locator('[data-workbench-menu="root"]');
+  await expect(menu).toBeVisible();
+  const layout = await menu.evaluate((root) => {
+    const groups: string[][] = [[]];
+    for (const child of root.querySelectorAll('[role="menuitem"], [role="separator"]')) {
+      if (child.getAttribute('role') === 'separator') { groups.push([]); continue; }
+      // The leading glyph names the entry; a trailing check mark only reflects state.
+      const icon = child.querySelector('svg[data-icon]')?.getAttribute('data-icon') ?? '';
+      groups[groups.length - 1].push(icon);
+    }
+    return groups.filter((group) => group.length > 0);
+  });
+  expect(layout.length).toBe(5);
+  const icons = layout.flat();
+  expect(new Set(icons).size).toBe(icons.length);
+  // The destructive group closes the menu with the close action last.
+  expect(layout.at(-1)?.at(-1)).toBe('close');
+  await expect(menu.getByRole('menuitem').last()).toHaveAttribute('data-acp-menu-close', '');
 });

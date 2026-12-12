@@ -181,7 +181,6 @@ test('buildStageMoreMenu produces a flat divider-grouped menu with zero nested s
   // Obsolete low-frequency actions must not appear.
   assert.equal(byId.has('review-mark'), false);
   assert.equal(byId.has('collapse-session'), false);
-  assert.equal(byId.has('acp-detail-view'), false);
 });
 
 test('buildStageMoreMenu omits ACP-only & unavailable entries for terminal & remote sessions cleanly', () => {
@@ -447,10 +446,9 @@ test('searchOpenAcpSessions safely handles empty queries, regex metacharacters, 
   assert.equal(capped.groups[1].truncated, true);
 });
 
-test('SessionWorkbench & App wire flattened WorkbenchMenu, fork/summary prefill, revoke-grants, and remove obsolete peek/Ctrl+O/cross-find', () => {
+test('SessionWorkbench & App wire flattened WorkbenchMenu, fork/summary prefill, revoke-grants, and remove obsolete peek/cross-find', () => {
   const workbenchSrc = readFileSync(new URL('../../src/features/sessions/SessionWorkbench.tsx', import.meta.url), 'utf8');
   const menuSrc = readFileSync(new URL('../../src/features/sessions/WorkbenchMenu.tsx', import.meta.url), 'utf8');
-  const shortcutsSrc = readFileSync(new URL('../../src/features/sessions/WorkbenchShortcuts.tsx', import.meta.url), 'utf8');
   const appSrc = readFileSync(new URL('../../src/App.tsx', import.meta.url), 'utf8');
   const zhSrc = readFileSync(new URL('../../src/i18n/locales/zh/sessions.ts', import.meta.url), 'utf8');
   const enSrc = readFileSync(new URL('../../src/i18n/locales/en/sessions.ts', import.meta.url), 'utf8');
@@ -465,9 +463,11 @@ test('SessionWorkbench & App wire flattened WorkbenchMenu, fork/summary prefill,
   assert.match(workbenchSrc, /if \(!newDialogOpen \|\| !launcherOpen\) dialogPrefillDraftOnly\.current = false;/);
   assert.match(appSrc, /onOpenRecords=\{\(\)\s*=>\s*\{\s*void go\('records'\);\s*\}\}/);
 
-  // Obsolete cross-session find, Ctrl+O detail toggle, and peek overlay removed from workbench.
-  assert.doesNotMatch(workbenchSrc, /searchOpenAcpSessions\(|toggleAcpDetail\(|peekSessionId/);
-  assert.doesNotMatch(shortcutsSrc, /kbAcpDetailView/);
+  // Obsolete cross-session find and peek overlay removed from workbench. The Ctrl+O detail
+  // view returns with ADR-4 and is covered by its own test.
+  assert.doesNotMatch(workbenchSrc, /searchOpenAcpSessions\(|peekSessionId/);
+  // ADR-2: auto-approval has one state expression (the composer switch); the title bar has no badge.
+  assert.doesNotMatch(workbenchSrc, /data-acp-auto-approve-badge/);
 
   assert.doesNotMatch(menuSrc, /setRootBox\(\s*null\s*\)/);
   assert.match(menuSrc, /setRootBox\(\(prev\)\s*=>/);

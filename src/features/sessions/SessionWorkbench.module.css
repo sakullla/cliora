@@ -1130,10 +1130,6 @@
 .identitySub { flex-wrap: wrap; align-content: flex-start; height: 26px; }
 .identitySub > * { flex: none; height: 26px; }
 .identitySub > .modeChip[data-mode='yolo'] { height: 16px; margin-block: var(--space-1); }
-/* ADR-9: the auto-approval badge of a running conversation, a button that opens its switch. */
-.autoApproveChip { min-height: 0; height: 16px; border: 0; box-shadow: none; cursor: pointer; font-family: inherit; }
-.autoApproveChip:hover { background: color-mix(in srgb, var(--warning) 22%, var(--warning-soft)); box-shadow: none; }
-.autoApproveChip:focus-visible { outline: 2px solid var(--warning); outline-offset: 1px; }
 .identitySub > .pathChip,
 .identitySub > .worktreeSwitch { flex: 0 1 auto; min-width: 0; max-width: 100%; }
 .identitySub > .pathChip > span { max-width: 260px; }
@@ -2697,15 +2693,16 @@
 .root[data-compact] .dialogPrimaryGrid { grid-template-columns: 1fr; }
 /* 审查入口与真实状态：挂在顶栏路径/Git 胶囊弹出的原生 Portal 面板里。 */
 .reviewDivider { display: block; height: 1px; margin: var(--space-1) var(--space-1_5); background: var(--line); }
-.reviewGroup { display: grid; gap: var(--space-0_5); }
+/* One shrinkable column: nowrap status lines ellipsize instead of widening the popover. */
+.reviewGroup { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-0_5); min-width: 0; }
 .reviewHead { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); padding-right: var(--space-1); }
 .reviewLabel { display: block; padding: var(--space-1) var(--space-2) var(--space-0_5); color: var(--text-3); font-size: var(--fs-micro); font-weight: var(--fw-semibold); }
 .reviewRefresh { display: inline-grid; flex: none; place-items: center; width: var(--space-6); height: var(--space-6); min-height: var(--space-6); padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; box-shadow: none; color: var(--text-3); }
 .reviewRefresh:hover:not(:disabled),
 .reviewRefresh:focus-visible { background: var(--row-hover); color: var(--text); box-shadow: none; }
 .reviewRefresh:focus-visible { outline: 2px solid var(--accent-line); outline-offset: -2px; }
-.reviewState { position: relative; margin: 0 var(--space-0_5); padding: var(--space-1_5) var(--space-2) var(--space-1_5) var(--space-5); border-radius: var(--radius-sm); background: var(--surface-2); color: var(--text-2); font-size: var(--fs-caption); line-height: 1.45; }
-.reviewState::before { content: ''; position: absolute; top: calc(var(--space-1_5) + 0.45em); left: var(--space-2); width: 6px; height: 6px; border-radius: 50%; background: currentColor; opacity: .75; }
+/* Review state is a secondary description, not a row: no dot, no fill, nothing to click. */
+.reviewState { min-width: 0; margin: 0; padding: 0 var(--space-2) var(--space-1); color: var(--text-2); font-size: var(--fs-caption); line-height: 1.45; overflow-wrap: anywhere; cursor: default; }
 .gitMenuHead { display: flex; align-items: center; gap: var(--space-2); min-width: 0; margin: 0 0 var(--space-1); padding: var(--space-1_5) var(--space-1) var(--space-2) var(--space-2); border-bottom: 1px solid var(--line); }
 .gitMenuGlyph { display: grid; flex: none; place-items: center; width: 26px; height: 26px; border-radius: var(--radius-sm); background: var(--accent-soft); color: var(--accent); }
 .gitMenuIdentity { display: grid; flex: 1 1 auto; gap: 1px; min-width: 0; }
@@ -2721,7 +2718,7 @@
 .reviewState[data-tone="unknown"],
 .reviewState[data-tone="unconfirmed"] { color: var(--warning); }
 .reviewState[data-tone="confirmed"] { color: var(--success); }
-.reviewStatusLine { display: flex; align-items: center; gap: var(--space-1_5); margin: 0; padding: 0 var(--space-2) var(--space-1); color: var(--text-3); font-family: var(--font-mono); font-size: 11px; }
+.reviewStatusLine { display: flex; align-items: center; gap: var(--space-1_5); min-width: 0; margin: 0; padding: 0 var(--space-2) var(--space-1); color: var(--text-3); font-family: var(--font-mono); font-size: 11px; }
 .reviewStatusLine > :global(svg) { flex: none; color: var(--accent); }
 .reviewStatusLine span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .reviewError { margin: 0; padding: 0 var(--space-2) var(--space-1); color: var(--danger); font-size: 12px; }

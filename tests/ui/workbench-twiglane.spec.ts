@@ -351,7 +351,7 @@ test('a local session can start a review and sees the receipt', async ({ page })
   const menu = await openGitMenu(page, /^Git 分支 feature\/twiglane/);
 
   // The entry lives in the existing Git menu, next to the real uncommitted count.
-  const group = menu.getByRole('group', { name: '在 Twiglane 中审查' });
+  const group = menu.getByRole('group', { name: '改动审阅' });
   await expect(group.getByRole('status')).toHaveText('在 Twiglane 审查、提交或合入；栖点不会写入仓库。');
   await expect(group).toContainText('feature/twiglane · 4f3c2b1 · 46 个未提交文件');
 
@@ -374,7 +374,7 @@ test('an unanswered review becomes unknown after ten seconds and a retry uses a 
   await installDesktop(page);
   await openWorkbench(page);
   const menu = await openGitMenu(page, /^Git 分支 feature\/twiglane/);
-  const group = menu.getByRole('group', { name: '在 Twiglane 中审查' });
+  const group = menu.getByRole('group', { name: '改动审阅' });
 
   await group.getByRole('menuitem', { name: '在 Twiglane 中审查' }).click();
   await expect(group.getByRole('status')).toHaveText('正在等待 Twiglane 确认…');
@@ -396,7 +396,7 @@ test('a rejected review shows the stable reason instead of a raw Git error', asy
   await installDesktop(page);
   await openWorkbench(page);
   const menu = await openGitMenu(page, /^Git 分支 feature\/twiglane/);
-  const group = menu.getByRole('group', { name: '在 Twiglane 中审查' });
+  const group = menu.getByRole('group', { name: '改动审阅' });
   await group.getByRole('menuitem', { name: '在 Twiglane 中审查' }).click();
   const started = await page.evaluate(() => (window as unknown as { __harness: { starts: Array<{ reviewId: string }> } }).__harness.starts);
 
@@ -411,7 +411,7 @@ test('a returned commit is verified even with the Git menu closed', async ({ pag
   await installDesktop(page);
   await openWorkbench(page);
   const menu = await openGitMenu(page, /^Git 分支 feature\/twiglane/);
-  const group = menu.getByRole('group', { name: '在 Twiglane 中审查' });
+  const group = menu.getByRole('group', { name: '改动审阅' });
   await group.getByRole('menuitem', { name: '在 Twiglane 中审查' }).click();
   const started = await page.evaluate(() => (window as unknown as { __harness: { starts: Array<{ reviewId: string }> } }).__harness.starts);
   await page.keyboard.press('Escape');
@@ -436,7 +436,7 @@ test('a returned result that no longer matches HEAD stays unconfirmed and keeps 
   await installDesktop(page);
   await openWorkbench(page);
   const menu = await openGitMenu(page, /^Git 分支 feature\/twiglane/);
-  const group = menu.getByRole('group', { name: '在 Twiglane 中审查' });
+  const group = menu.getByRole('group', { name: '改动审阅' });
   await group.getByRole('menuitem', { name: '在 Twiglane 中审查' }).click();
   const started = await page.evaluate(() => (window as unknown as { __harness: { starts: Array<{ reviewId: string }> } }).__harness.starts);
 
@@ -469,7 +469,7 @@ test('an unknown status is shown as unknown and can be retried', async ({ page }
   });
   await openWorkbench(page);
   const menu = await openGitMenu(page, /^Git 分支 feature\/twiglane/);
-  const group = menu.getByRole('group', { name: '在 Twiglane 中审查' });
+  const group = menu.getByRole('group', { name: '改动审阅' });
   await expect(group).toContainText('状态未知，可以重新读取');
 
   await page.evaluate(() => { (window as unknown as { __harness: { failStatus?: boolean } }).__harness.failStatus = false; });
@@ -501,7 +501,7 @@ test('a returned link selects the original session instead of inventing one', as
   await expect(rail.getByRole('tab')).toHaveCount(2);
   const menu = await openGitMenu(page, /^Git 分支 feature\/beta/);
   // v2：reviewed 只表示没有提交或合入，真实未提交文件如实显示，不再说“只做了浏览”。
-  const status = menu.getByRole('group', { name: '在 Twiglane 中审查' }).getByRole('status');
+  const status = menu.getByRole('group', { name: '改动审阅' }).getByRole('status');
   await expect(status).toHaveText('这次没有提交或合入；工作区有 46 个未提交文件。');
   await expect(status).not.toHaveText(/只做了浏览|批准/);
 });
@@ -509,7 +509,7 @@ test('a returned link selects the original session instead of inventing one', as
 /** Start a review on s1 and return its reviewId; the menu stays open. */
 async function startOnS1(page: Page) {
   const menu = await openGitMenu(page, /^Git 分支 feature\/twiglane/);
-  const group = menu.getByRole('group', { name: '在 Twiglane 中审查' });
+  const group = menu.getByRole('group', { name: '改动审阅' });
   await group.getByRole('menuitem', { name: '在 Twiglane 中审查' }).click();
   const starts = await page.evaluate(() => (window as unknown as { __harness: { starts: Array<{ reviewId: string }> } }).__harness.starts);
   return { group, reviewId: starts[starts.length - 1].reviewId };
@@ -682,7 +682,7 @@ test('a remote session reviews its own worktree, stays pending during installati
   await expect(chip).toHaveAttribute('aria-label', /Git 分支 feature\/twiglane · 仓库 alpha · 在 Twiglane 中审查$/);
   await expect(chip).toContainText('feature/twiglane');
   await chip.click();
-  const group = page.getByRole('menu', {name:'在 Twiglane 中审查'}).getByRole('group', {name:'在 Twiglane 中审查'});
+  const group = page.getByRole('menu', {name:'在 Twiglane 中审查'}).getByRole('group', {name:'改动审阅'});
   await expect(group).toContainText('Build box · /srv/alpha');
   await expect(page.getByRole('menuitem', {name:'新建工作树'})).toHaveCount(0);
   await group.getByRole('menuitem',{name:'在 Twiglane 中审查'}).click();
@@ -704,7 +704,7 @@ test('a Windows remote review can resend the exact merged URL after an unverifie
   await installDesktop(page, { sessions: 'remote', remotePath: repository });
   await openWorkbench(page);
   await page.getByRole('region', { name: '当前会话' }).locator('[data-stage-git-chip]').click();
-  const group = page.getByRole('menu', { name: '在 Twiglane 中审查' }).getByRole('group', { name: '在 Twiglane 中审查' });
+  const group = page.getByRole('menu', { name: '在 Twiglane 中审查' }).getByRole('group', { name: '改动审阅' });
   await expect(group).toContainText('Build box · ' + repository);
   await group.getByRole('menuitem', { name: '在 Twiglane 中审查' }).click();
   const url = await page.evaluate((oid) => {
@@ -845,7 +845,7 @@ test('a verified return drives the shared task state and its own next step', asy
   // Nothing is verified yet: a running session with no evidence is not a review.
   await expect(row).toHaveAttribute('data-task', 'unknown');
   const menu = await openGitMenu(page, /^Git 分支 feature\/twiglane/);
-  const group = menu.getByRole('group', { name: '在 Twiglane 中审查' });
+  const group = menu.getByRole('group', { name: '改动审阅' });
   await group.getByRole('menuitem', { name: '在 Twiglane 中审查' }).click();
   const started = await page.evaluate(() => (window as unknown as { __harness: { starts: Array<{ reviewId: string }> } }).__harness.starts);
   await page.keyboard.press('Escape');
@@ -1133,7 +1133,7 @@ test('a remote SSH ACP conversation reviews its worktree and jumps back to the l
   const reviewButton = page.getByRole('region', { name: '当前会话' }).locator('[data-stage-git-chip]');
   await expect(reviewButton).toBeVisible();
   await reviewButton.click();
-  const group = page.getByRole('menu', { name: '在 Twiglane 中审查' }).getByRole('group', { name: '在 Twiglane 中审查' });
+  const group = page.getByRole('menu', { name: '在 Twiglane 中审查' }).getByRole('group', { name: '改动审阅' });
   await expect(group).toContainText('Build box · /srv/alpha');
   await expect(group).toContainText('feature/twiglane · 4f3c2b1 · 46 个未提交文件');
   await group.getByRole('menuitem', { name: '在 Twiglane 中审查' }).click();
@@ -1233,3 +1233,40 @@ test('diff drawer renders localized large-file edits accurately and launches Twi
   await expect(drawer.locator('[data-acp-diff-drawer-fallback] [data-acp-diff-open-twiglane]')).toBeVisible();
 });
 
+
+test('the review section stays inside its popover, names itself apart from its action, and states status as plain text', async ({ page }) => {
+  const repository = '/srv/' + 'a-very-long-remote-workspace-folder-'.repeat(5) + 'alpha';
+  await installDesktop(page, { sessions: 'remote', remotePath: repository });
+  await openWorkbench(page);
+  await page.getByRole('region', { name: '当前会话' }).locator('[data-stage-git-chip]').click();
+  const menu = page.getByRole('menu', { name: '在 Twiglane 中审查' });
+  const group = menu.getByRole('group', { name: '改动审阅' });
+  await expect(group).toBeVisible();
+
+  // The section title and its action read differently.
+  await expect(group.locator('#workbench-review-group-title')).toHaveText('改动审阅');
+  await expect(group.getByRole('menuitem', { name: '在 Twiglane 中审查', exact: true })).toBeVisible();
+
+  // Nothing in the section paints past the popover's right edge; the long path ellipsizes.
+  const outside = await menu.evaluate((root) => {
+    const frame = root.getBoundingClientRect();
+    return [...root.querySelectorAll('[role="group"] *')].filter((element) => {
+      const box = element.getBoundingClientRect();
+      return box.width > 0 && box.right > frame.right + 0.5;
+    }).map((element) => `${element.tagName}:${(element.textContent ?? '').slice(0, 24)}`);
+  });
+  expect(outside).toEqual([]);
+  const pathLine = group.locator('[class*="reviewStatusLine"]').filter({ hasText: 'Build box' }).locator('span');
+  await expect(pathLine).toHaveCSS('text-overflow', 'ellipsis');
+  expect(await pathLine.evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(true);
+
+  // The review state is a description: no dot, no fill, and not a focus stop.
+  const state = group.locator('[data-review-state]');
+  await expect(state).toBeVisible();
+  await expect(state).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+  expect(await state.evaluate((element) => getComputedStyle(element, '::before').content)).toBe('none');
+  expect(await state.evaluate((element) => element.tabIndex)).toBe(-1);
+  await group.getByRole('menuitem', { name: '在 Twiglane 中审查', exact: true }).focus();
+  await page.keyboard.press('ArrowUp');
+  await expect(state).not.toBeFocused();
+});
