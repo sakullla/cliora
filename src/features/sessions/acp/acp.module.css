@@ -126,9 +126,9 @@ details[open] > summary > .disclosure,
 }
 .commandCopy { flex: none; }
 
-/* Plan: crisp mission progress bar pinned above the timeline. */
+/* Plan: crisp inline mission progress panel inside the timeline or subagent. */
 .plan {
-  flex: none; width: 100%; max-width: var(--acp-column, 860px); max-height: 25%; margin-inline: auto; min-width: 0; overflow: auto;
+  flex: none; width: 100%; max-width: var(--acp-column, 860px); margin-inline: auto; min-width: 0; overflow: auto;
   padding: var(--space-1_5) var(--space-3);
   border: 1px solid var(--line-strong);
   border-radius: var(--acp-card-radius);
@@ -295,13 +295,14 @@ details[open] > summary > .disclosure,
   --fs-micro: var(--acp-fs-meta, 12px);
 }
 .timelineInner {
-  display: flex; flex: 1 0 auto; flex-direction: column; gap: var(--space-4);
+  display: flex; flex: none; flex-direction: column; gap: var(--space-4);
   /* A wider column at a larger size keeps the same line length in a maximised window. */
   width: 100%; max-width: var(--acp-column, 860px); margin-inline: auto; min-width: 0;
   /* The paddings stand for the rows not rendered: they change in one step. (Reduced
      motion shortens every transition to .01ms, which would still lag them a frame.) */
   transition: none;
 }
+.timelineInner[data-empty] { flex: 1 0 auto; }
 .timelineInner > * { min-width: 0; }
 /* Editorial magazine-grade reading rhythm for agent Markdown replies (Light & Dark). */
 .timeline .timelineInner [data-tone='chat'] {
@@ -841,9 +842,10 @@ details[open] > summary > .disclosure,
 
 /* Inline v1 plan block rendered inside the scrollable timeline stream (R4). */
 .inlinePlanWrap {
-  width: 100%; max-width: var(--acp-column, 820px);
-  margin: var(--space-3) auto var(--space-1);
+  flex: none; width: 100%; max-width: var(--acp-column, 860px); min-width: 0;
+  margin: var(--space-4) auto 0;
 }
+.inlinePlanWrap .plan { max-height: none; }
 
 /* Long outputs (code, tool text, diffs, terminal output) scroll inside their own
    boxes. The boxes keep their heights in an ordinary window and grow with a tall one
@@ -2408,7 +2410,7 @@ button.autoApproveRow:hover .autoApproveSubject,
 
 /* Medium / split panes: fluid full-width column. */
 @container acp-body (max-width: 900px) {
-  .plan, .timelineInner, .statusDock { max-width: none; }
+  .plan, .timelineInner, .inlinePlanWrap, .statusDock { max-width: none; }
 }
 
 @container acp-body (max-width: 680px) {

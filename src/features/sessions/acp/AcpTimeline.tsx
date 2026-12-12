@@ -2396,6 +2396,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
       <div
         ref={innerRef}
         className={styles.timelineInner}
+        data-empty={!timeline.length || undefined}
         data-acp-rows={rows.length}
         data-acp-partial={renderRows && segmentCount <= FULL_RENDER_MAX_SEGMENTS && fullFrom > 0 ? '' : undefined}
         style={timeline.length ? { paddingTop: padTop, paddingBottom: padBottom } : undefined}

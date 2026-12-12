@@ -2243,9 +2243,17 @@ test('R4 chat/ACP redesign contracts: 3-layer bottomDock, AcpContextRing, inline
   assert.match(convTsx, /className=\{styles\.bottomDock\}/);
   assert.match(convTsx, /className=\{styles\.statusLayer\}/);
   assert.doesNotMatch(convTsx, /AcpDetailContext|AcpDiffCommentsContext|AcpContextNotice/);
-  // Inline v1 plan inside timeline viewport
+  // Inline v1 plan inside timeline viewport (never clamped by legacy pinned max-height: 25%,
+  // and sits naturally below non-empty rows instead of stretched to the bottom edge)
+  const acpCss = read('src/features/sessions/acp/acp.module.css');
   assert.match(timelineTsx, /snapshot\.plan\.length > 0/);
   assert.match(timelineTsx, /<AcpPlan\b/);
+  assert.match(timelineTsx, /data-empty=\{!timeline\.length \|\| undefined\}/);
+  assert.doesNotMatch(acpCss, /\.plan\s*\{[^}]*max-height:\s*25%/);
+  assert.match(acpCss, /\.inlinePlanWrap\s*\{[^}]*flex:\s*none;/);
+  assert.match(acpCss, /\.inlinePlanWrap \.plan\s*\{\s*max-height:\s*none;\s*\}/);
+  assert.match(acpCss, /\.timelineInner\s*\{[^}]*flex:\s*none;/);
+  assert.match(acpCss, /\.timelineInner\[data-empty\]\s*\{\s*flex:\s*1 0 auto;\s*\}/);
   // Modern composer with AcpContextRing and no backdrop/suggestions/telemetry bloat
   assert.match(composerTsx, /<AcpContextRing\b/);
   assert.doesNotMatch(composerTsx, /AcpTelemetryMeter|AcpGrantBadges|inputBackdrop|menuPreview/);
