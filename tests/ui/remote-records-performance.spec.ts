@@ -47,6 +47,7 @@ test.beforeEach(async ({ page }) => {
             const currentSession = { ...session, title: state.version === 1 ? session.title : `远程会话示例 v${state.version}` };
             return { session: currentSession, messages: [{ id: 'message', role: 'user', text: `远程正文版本 ${state.version}`, timestamp: 2 }], usage: [], children: [], resumeReason: null };
           }
+          if (command === 'copy_remote_history_resume_command') return `& 'ssh' '-tt' 'fixture@203.0.113.24' "codex resume 'fixture'"`;
           if (command === 'get_launch_settings') return { selected: 'workbench', terminals: [], cliMode: 'normal', projectMode: 'normal' };
           if (command === 'get_tray_status') return { available: false, error: null };
           return [];

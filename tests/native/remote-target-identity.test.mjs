@@ -40,6 +40,22 @@ test('remote session launch forwards the literal reference without querying loca
   } finally { delete globalThis.__targetIdentityInvoke; }
 });
 
+test('a remote history resume and its command preview stay on the record host and never touch the local index', async () => {
+  const calls = [];
+  globalThis.__targetIdentityInvoke = async (name, args) => { calls.push({ name, args }); return { status: 'session_started', sessionId: 'remote-session-1' }; };
+  try {
+    const { native } = await loadNative();
+    const id = 'remote-native:host-a:codex:01992e52';
+    const result = await native.resumeRemoteHistorySession('host-a', id, 'normal');
+    assert.equal(result.sessionId, 'remote-session-1');
+    assert.deepEqual(calls.filter(call => call.name === 'resume_remote_history_session').map(call => [call.args.targetId, call.args.id, call.args.mode]), [['host-a', id, 'normal']]);
+    await native.copyRemoteHistoryResumeCommand('host-a', id, 'yolo');
+    assert.deepEqual(calls.filter(call => call.name === 'copy_remote_history_resume_command').map(call => [call.args.targetId, call.args.id, call.args.mode]), [['host-a', id, 'yolo']]);
+    // A remote record never falls through to the local resume commands.
+    assert.deepEqual(calls.filter(call => ['resume_history_session', 'copy_history_resume_command', 'list_remote_projects'].includes(call.name)), []);
+  } finally { delete globalThis.__targetIdentityInvoke; }
+});
+
 test('native error normalization supplies nonblank detail without losing remote advice or original messages', async () => {
   const action = 'Check the remote directory permissions';
   const remote = { code: 'remote_remote_command', stage: 'remote_command', reason: 'remote_command', message: '', action, outcome: 'failed', retryable: false, exitCode: 46 };

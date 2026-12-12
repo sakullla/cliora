@@ -69,6 +69,7 @@ test('remote records retain a readable source and display the specific failed so
           if (command === 'list_remote_targets') return [host];
           if (command === 'list_remote_native_history_snapshot') return { sessions: [session], sourceFailures: [{ toolId: 'claude_code', message: 'fixture source permission failure', remote: null }] };
           if (command === 'get_remote_native_history') return { session, messages: [{ id: 'message', role: 'user', text: '成功来源的正文', timestamp: 2 }], usage: [], children: [], totals, resumeReason: null };
+          if (command === 'copy_remote_history_resume_command') return `& 'ssh' '-tt' 'fixture@203.0.113.24' "codex resume 'fixture'"`;
           if (command === 'get_launch_settings') return { selected: 'workbench', terminals: [], cliMode: 'normal', projectMode: 'normal' };
           if (command === 'get_tray_status') return { available: false, error: null };
           return [];
@@ -83,6 +84,77 @@ test('remote records retain a readable source and display the specific failed so
   await expect(page.getByText('成功来源的正文')).toBeVisible();
   await expect(page.getByText('已刷新当前主机的记录。', { exact: true })).toHaveCount(0);
 });
+
+test('a remote record resumes on its own host and a record without a native id says why it cannot', async ({ page }) => {
+  await page.addInitScript(() => {
+    const host = { id: 'history-host', name: '历史主机', host: '203.0.113.24', port: 22, user: 'fixture', authMethod: 'key', enabled: true, createdAt: 1, updatedAt: 1 };
+    localStorage.setItem('cliora:remote-target', host.id);
+    const tools = [{ id: 'codex', name: 'Codex' }];
+    const facets = { state: 'available', reason: '' };
+    const record = { toolId: 'codex', model: null, projectId: null, startedAt: 1, updatedAt: 2, favorite: false, partial: false, stale: false, messageCount: 1, usageCount: 0 };
+    const resumable = { ...record, id: 'remote-native:history-host:codex:resumable', nativeId: '01992e52-1ac0-7387-a5e4-41067718dd93', title: '可恢复的远端对话', cwd: '/srv/demo/packages/api' };
+    const unidentified = { ...record, id: 'remote-native:history-host:codex:unidentified', nativeId: null, title: '没有恢复编号的远端对话', cwd: '/srv/demo', updatedAt: 1 };
+    const totals = { requests: 0, usageRecords: 0, unknownRequestRecords: 0, sessions: 1, input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, cost: null, unpricedTokens: 0 };
+    const calls: { command: string; args: Record<string, unknown> }[] = [];
+    Object.assign(window, {
+      __remoteResume: calls,
+      isTauri: true,
+      __TAURI_INTERNALS__: {
+        transformCallback: () => 1,
+        invoke: async (command: string, args: Record<string, unknown> = {}) => {
+          calls.push({ command, args });
+          if (command === 'get_bootstrap') return { preferences: { schema_version: 1, managed_tools: ['codex'], theme: 'light', remote_ssh_enabled: true }, tools };
+          if (command === 'list_cli_adapters') return { registered: tools.map(tool => ({ ...tool, interfaceFormats: [], launchForm: 'terminal', nativeConfig: facets, launch: facets, resume: facets, resources: facets, history: facets })), managedIds: ['codex'], preservedUnknown: [] };
+          if (command === 'list_remote_targets') return [host];
+          if (command === 'list_remote_native_history_snapshot') return { sessions: [resumable, unidentified], sourceFailures: [], availableSources: ['codex'] };
+          if (command === 'get_remote_native_history') {
+            const session = args.id === resumable.id ? resumable : unidentified;
+            return { session, messages: [{ id: 'message', role: 'user', text: '远端正文', timestamp: 2 }], usage: [], children: [], totals, resumeReason: session.nativeId ? null : '原始记录没有可验证的恢复 ID' };
+          }
+          // The remote planner names what runs on the host; nothing is read from the local index.
+          if (command === 'copy_remote_history_resume_command') return `& 'ssh' '-tt' 'fixture@203.0.113.24' "--session terminal create cliora-demo codex '/srv/demo/packages/api' normal 'codex resume ${resumable.nativeId}'"`;
+          if (command === 'resume_remote_history_session') return { toolId: 'codex', projectId: 'remote:project', mode: args.mode, terminal: 'workbench', interaction: 'terminal', status: 'session_started', sessionId: 'remote-workbench-1', warnings: ['已将 /srv/demo/packages/api 添加为远程项目「api」'] };
+          if (command === 'get_launch_settings') return { selected: 'workbench', terminals: [], cliMode: 'normal', projectMode: 'normal' };
+          if (command === 'get_tray_status') return { available: false, error: null };
+          return [];
+        },
+      },
+    });
+  });
+  await page.goto('/');
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '记录', exact: true }).click();
+  const reader = page.getByRole('region', { name: '记录内容' });
+  // The newest record is opened first: it resumes as a workbench terminal, as the saved setting says.
+  await expect(reader.getByRole('heading', { name: '可恢复的远端对话' })).toBeVisible();
+  const resume = reader.getByRole('button', { name: '在工作台继续', exact: true });
+  await expect(resume).toBeVisible();
+  expect(await resume.getAttribute('data-resume-interaction')).toBe('terminal');
+  // Export and project linking read the local index, so a remote record offers neither.
+  await reader.getByText('会话选项', { exact: true }).click();
+  await expect(reader.getByText('查看恢复命令', { exact: true })).toBeVisible();
+  await expect(reader.getByRole('button', { name: '导出 Markdown', exact: true })).toHaveCount(0);
+  await expect(reader.getByRole('combobox', { name: '关联项目' })).toHaveCount(0);
+  const planned = await page.evaluate(() => window.__remoteResume.filter(call => ['copy_remote_history_resume_command', 'copy_history_resume_command', 'resume_history_session'].includes(call.command)).map(call => [call.command, call.args.targetId, call.args.id, call.args.mode]));
+  // A mount may confirm the same command more than once; every read stays on this host and record.
+  expect(planned.length).toBeGreaterThan(0);
+  for (const [command, targetId, id, mode] of planned) expect([command, targetId, id, mode]).toEqual(['copy_remote_history_resume_command', 'history-host', 'remote-native:history-host:codex:resumable', 'normal']);
+  await resume.click();
+  await expect(page.getByText('已将 /srv/demo/packages/api 添加为远程项目「api」', { exact: true })).toBeVisible();
+  expect(await page.evaluate(() => window.__remoteResume.filter(call => call.command === 'resume_remote_history_session').map(call => [call.args.targetId, call.args.id, call.args.mode])))
+    .toEqual([['history-host', 'remote-native:history-host:codex:resumable', 'normal']]);
+  expect(await page.evaluate(() => window.__remoteResume.some(call => ['copy_history_resume_command', 'resume_history_session'].includes(call.command)))).toBe(false);
+
+  // A record without a verifiable native id shows the reason instead of a resume.
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '记录', exact: true }).click();
+  await page.locator('[data-session-id="remote-native:history-host:codex:unidentified"]').click();
+  await expect(reader.getByRole('heading', { name: '没有恢复编号的远端对话' })).toBeVisible();
+  await expect(reader.getByText('原始记录没有可验证的恢复 ID', { exact: true })).toBeVisible();
+  await expect(reader.getByRole('button', { name: '在工作台继续', exact: true })).toHaveCount(0);
+  // Returning to the page confirms the open record again; the unidentified one is never planned.
+  expect(await page.evaluate(() => window.__remoteResume.filter(call => call.command === 'copy_remote_history_resume_command').every(call => call.args.id === 'remote-native:history-host:codex:resumable'))).toBe(true);
+});
+
+declare global { interface Window { __remoteResume: { command: string; args: Record<string, unknown> }[] } }
 
 test('SWR returns expired same-host snapshots immediately, revalidates in background, and isolates host changes', async ({ page }) => {
   await page.goto('/');

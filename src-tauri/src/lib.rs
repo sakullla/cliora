@@ -511,6 +511,8 @@ pub fn run() {
             commands::list_remote_native_history,
             commands::list_remote_native_history_snapshot,
             commands::get_remote_native_history,
+            commands::copy_remote_history_resume_command,
+            commands::resume_remote_history_session,
             commands::replay_workbench_session,
             commands::workbench_git_context,
             commands::git_worktrees,

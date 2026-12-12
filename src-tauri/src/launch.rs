@@ -175,6 +175,10 @@ pub enum RemoteLaunchIntent {
     New,
     Reattach { #[serde(rename = "remoteSessionId")] remote_session_id: String },
     Resume { #[serde(rename = "remoteSessionId")] remote_session_id: String },
+    /// Continue the CLI's own conversation where a remote history record ran:
+    /// a new remote terminal in the record's directory, like a local history
+    /// resume. Never with another session identity or a first prompt.
+    Conversation { #[serde(rename = "nativeId")] native_id: String },
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -577,18 +581,11 @@ pub fn discover_remote_sessions(
     let active_legacy = crate::remote::active_session_ids(&target, &legacy).map_err(|err| err.to_string())?;
     rows.retain(|row| known.contains(row.entry.remote_session_id.as_str()) || active_legacy.contains(&row.entry.remote_session_id));
     for item in catalog {
-        let normalized = |path: &str| {
-            if crate::twiglane::remote_review::windows_path(path) {
-                path.replace('\\', "/").to_ascii_lowercase()
-            } else {
-                path.to_owned()
-            }
-        };
-        let directory = normalized(&item.directory);
+        let directory = remote_path_key(&item.directory);
         let project = projects
             .iter()
             .filter(|project| {
-                let root = normalized(&project.path);
+                let root = remote_path_key(&project.path);
                 let root = root.trim_end_matches('/');
                 directory == root
                     || directory
@@ -893,6 +890,21 @@ fn remote_launch_plan(
         .into_iter()
         .find(|item| item.id == project.target_id && item.enabled)
         .ok_or_else(|| LaunchPlanError::new(LaunchStage::ProjectDirectory, "远程目标不可用".into()))?;
+    remote_terminal_plan(db, registry, request, login, project, target).map(Some)
+}
+
+/// One remote launch on a resolved project and host. A history resume plans
+/// here against the project it creates before it is saved, so the command the
+/// record previews is the one its launch runs.
+fn remote_terminal_plan(
+    db: &Database,
+    registry: &Registry,
+    request: &LaunchRequest,
+    login: Option<Vec<String>>,
+    project: crate::remote::RemoteProject,
+    target: crate::remote::RemoteTarget,
+) -> Result<LaunchPlan, LaunchPlanError> {
+    let project_key = project.id.as_str();
     if let Some(context) = crate::remote::operations::current() {
         context.bind(&target).map_err(|error| LaunchPlanError::new(LaunchStage::ProjectDirectory, error.to_string()))?;
         context.check().map_err(|error| LaunchPlanError::new(LaunchStage::ProjectDirectory, error.to_string()))?;
@@ -903,6 +915,24 @@ fn remote_launch_plan(
     let adapter = registry
         .get(&request.tool_id)
         .ok_or_else(|| LaunchPlanError::new(LaunchStage::Tool, "未注册的 CLI 不能启动".into()))?;
+    // A history record names the conversation to continue itself.
+    let conversation = match &request.remote_intent {
+        Some(RemoteLaunchIntent::Conversation { native_id }) => Some(native_id.as_str()),
+        _ => None,
+    };
+    if let Some(native_id) = conversation {
+        if request.session_id.is_some()
+            || request.initial_prompt.as_deref().is_some_and(|value| !value.trim().is_empty())
+            || request.agent.is_some()
+            || request.session_options.is_some()
+            || request.interaction == Some(InteractionMode::Acp)
+        {
+            return Err(LaunchPlanError::new(LaunchStage::Tool, "恢复原会话不能混用其它启动参数".into()));
+        }
+        if !crate::history::valid_native_id(native_id) {
+            return Err(LaunchPlanError::new(LaunchStage::Tool, "原会话编号无效，无法恢复".into()));
+        }
+    }
     let resume = matches!(request.remote_intent, Some(RemoteLaunchIntent::Resume { .. }));
     let recover = request.session_id.is_some() || matches!(request.remote_intent, Some(RemoteLaunchIntent::Reattach { .. } | RemoteLaunchIntent::Resume { .. }));
     if let Some(RemoteLaunchIntent::Reattach {remote_session_id}) = &request.remote_intent {
@@ -915,16 +945,16 @@ fn remote_launch_plan(
             plan.remote_session_id = Some(entry.remote_session_id);
             plan.resume_native_id = Some(entry.native_id.ok_or_else(|| LaunchPlanError::new(LaunchStage::Tool,"远端对话缺少原生编号".into()))?);
             plan.mode = entry.mode;
-            return Ok(Some(plan));
+            return Ok(plan);
         }
     }
-    let interaction = if recover { InteractionMode::Terminal } else if let Some(mode) = request.interaction {
+    let interaction = if recover || conversation.is_some() { InteractionMode::Terminal } else if let Some(mode) = request.interaction {
         mode
     } else {
         interaction_preference(db).map_err(|e| LaunchPlanError::new(LaunchStage::Tool, e))?.0
     };
     if interaction == InteractionMode::Acp {
-        return remote_acp_plan(adapter, &target, &project.path, request).map(Some);
+        return remote_acp_plan(adapter, &target, &project.path, request);
     }
     let mut agent_args = Vec::new();
     // An agent selection only applies to a brand-new remote session; the
@@ -997,6 +1027,15 @@ fn remote_launch_plan(
             remote_session_name(project_key, Some(&digest[..32]))
         } else { indexed.remote_session_id.clone() };
         (session, indexed.directory.clone(), indexed.mode, native_id)
+    } else if let Some(native_id) = conversation {
+        // The record's own directory: a project holds several, and one
+        // outside every saved project is the project this resume creates.
+        let directory = request.directory.as_deref().map(str::trim).filter(|value| !value.is_empty()).unwrap_or(path);
+        if crate::remote::valid_remote_project_path(directory) {
+            (new_session(), directory.to_owned(), request.mode, Some(native_id.to_owned()))
+        } else {
+            return Err(LaunchPlanError::new(LaunchStage::ProjectDirectory, "原会话的远端目录无效".into()));
+        }
     } else {
         (new_session(), path.to_owned(), request.mode, None)
     };
@@ -1034,7 +1073,7 @@ fn remote_launch_plan(
     let terminal = if recover { TerminalId::Workbench } else {
         session_terminal(db).map_err(|error| LaunchPlanError::new(LaunchStage::Terminal, error))?
     };
-    Ok(Some(LaunchPlan {
+    Ok(LaunchPlan {
         resume_native_id: native_id,
         interaction: InteractionMode::Terminal,
         acp: None,
@@ -1055,8 +1094,101 @@ fn remote_launch_plan(
         environment: crate::remote::password::askpass_environment(&target),
         protocol: crate::acp::ProtocolPreference::V1Only,
         session_environment: crate::acp::SessionEnvironment::default(),
-        remote_target: Some(target.clone()),
-    }))
+        remote_target: Some(target),
+    })
+}
+
+/// One remote path as a key for containment. A Windows host folds case and
+/// separators; a POSIX host compares exactly.
+fn remote_path_key(path: &str) -> String {
+    if crate::twiglane::remote_review::windows_path(path) {
+        path.replace('\\', "/").to_ascii_lowercase()
+    } else {
+        path.to_owned()
+    }
+}
+
+/// The remote project a history record's directory belongs to: the deepest
+/// saved project of that host which contains it. A directory outside every
+/// project gets the project its resume creates for it; the second value says
+/// so, and that project is not saved yet.
+pub(crate) fn remote_history_project(
+    db: &Database,
+    target: &crate::remote::RemoteTarget,
+    tool_id: &str,
+    directory: &str,
+) -> Result<(crate::remote::RemoteProject, bool), String> {
+    if !crate::remote::valid_remote_project_path(directory) {
+        return Err("原会话的远端目录无效".into());
+    }
+    let root = remote_path_key(directory);
+    let root = root.trim_end_matches('/');
+    let containing = crate::remote::list_projects(db, Some(&target.id))
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .filter(|project| {
+            let path = remote_path_key(&project.path);
+            let path = path.trim_end_matches('/');
+            root == path || root.strip_prefix(path).is_some_and(|tail| tail.starts_with('/'))
+        })
+        .max_by_key(|project| project.path.len());
+    if let Some(project) = containing {
+        return Ok((project, false));
+    }
+    let segments = directory.replace('\\', "/");
+    let name = segments
+        .rsplit('/')
+        .find(|segment| !segment.is_empty())
+        .unwrap_or(directory);
+    Ok((
+        crate::remote::RemoteProject {
+            id: uuid::Uuid::new_v4().to_string(),
+            target_id: target.id.clone(),
+            name: name.chars().take(120).collect(),
+            path: directory.to_owned(),
+            preferred_tool: Some(tool_id.to_owned()),
+            updated_at: 0,
+        },
+        true,
+    ))
+}
+
+/// The launch that continues a remote history record where it ran: its own
+/// tool and conversation, in its own directory, as a terminal.
+pub(crate) fn remote_history_resume_request(
+    project: &crate::remote::RemoteProject,
+    tool_id: &str,
+    native_id: &str,
+    directory: &str,
+    mode: LaunchMode,
+) -> LaunchRequest {
+    LaunchRequest {
+        tool_id: tool_id.to_owned(),
+        project_id: Some(format!("remote:{}", project.id)),
+        session_id: None,
+        directory: Some(directory.to_owned()),
+        initial_prompt: None,
+        mode,
+        resume_latest: false,
+        remote_intent: Some(RemoteLaunchIntent::Conversation { native_id: native_id.to_owned() }),
+        agent: None,
+        session_options: None,
+        interaction: Some(InteractionMode::Terminal),
+    }
+}
+
+/// Plans a remote history resume on a resolved host. The project may be the
+/// one the resume creates and has not saved yet.
+pub(crate) fn plan_remote_history(
+    db: &Database,
+    registry: &Registry,
+    request: LaunchRequest,
+    project: crate::remote::RemoteProject,
+    target: crate::remote::RemoteTarget,
+) -> Result<LaunchPlan, LaunchPlanError> {
+    crate::remote::ensure_enabled(db)
+        .map_err(|error| LaunchPlanError::new(LaunchStage::ProjectDirectory, error.to_string()))?;
+    remote_terminal_plan(db, registry, &request, None, project, target)
 }
 
 /// ACP frames travel on SSH stdin/stdout. The agent runs in the project and
@@ -1780,7 +1912,7 @@ pub fn plan_envelope_with_progress(
             || request.session_id.is_some() || request.resume_latest || request.agent.is_some()
             || request.session_options.is_some() || request.initial_prompt.is_some() || resume.is_some()
             || envelope.worktree_intent != WorktreeIntent::Given
-            || matches!(request.remote_intent, Some(RemoteLaunchIntent::Reattach { .. } | RemoteLaunchIntent::Resume { .. })) {
+            || matches!(request.remote_intent, Some(RemoteLaunchIntent::Reattach { .. } | RemoteLaunchIntent::Resume { .. } | RemoteLaunchIntent::Conversation { .. })) {
             return Err(LaunchPlanError::new(LaunchStage::Tool, "登录需要在原目录新开普通终端".into()));
         }
         let adapter = registry.get(&request.tool_id).ok_or_else(|| LaunchPlanError::new(LaunchStage::Tool, "未注册的 CLI".into()))?;
@@ -1852,6 +1984,19 @@ fn plan_with_stage_for(
             LaunchStage::Tool,
             "恢复最近会话不能同时指定会话编号".into(),
         ));
+    }
+    if matches!(request.remote_intent, Some(RemoteLaunchIntent::Conversation { .. })) {
+        // A remote history record names its own conversation and directory;
+        // the local index has no say in where it continues.
+        return plan_with_stage_at(
+            db,
+            registry,
+            home,
+            request,
+            None,
+            None,
+            WorktreePlan { launch: worktree, progress },
+        );
     }
     if let Some(native_id)=&request.session_id {
         if let Some(id)=crate::history::unique_session_id(db,&request.tool_id,native_id).map_err(|message|LaunchPlanError::new(LaunchStage::Configuration,message))? {

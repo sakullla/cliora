@@ -850,3 +850,85 @@ fn a_locally_patched_acp_bridge_refuses_the_remote_route_instead_of_running_the_
     assert!(error.contains("pi-acp@0.0.35"), "{error}");
     assert!(error.contains("终端"), "{error}");
 }
+
+#[test]
+fn remote_history_conversation_resumes_in_its_own_directory_under_the_deepest_project() {
+    let (directory, db, project) = independent_fixture();
+    let target = crate::remote::list_targets(&db).unwrap().remove(0);
+    let id = "01992e52-1ac0-7387-a5e4-41067718dd93";
+    // A record inside a saved project belongs to it, below its root.
+    let (inside, created) = remote_history_project(&db, &target, "codex", "/srv/shared/packages/api").unwrap();
+    assert!(!created);
+    assert_eq!(inside.id, project.id);
+    // A sibling that only shares the prefix is outside it: the resume names the project it creates.
+    let (outside, created) = remote_history_project(&db, &target, "codex", "/srv/shared-other").unwrap();
+    assert!(created);
+    assert_eq!((outside.path.as_str(), outside.name.as_str()), ("/srv/shared-other", "shared-other"));
+    assert_eq!(outside.target_id, target.id);
+    assert_eq!(outside.preferred_tool.as_deref(), Some("codex"));
+    assert!(remote_history_project(&db, &target, "codex", "relative/path").is_err());
+
+    let registry = Registry::builtins();
+    let request = remote_history_resume_request(&inside, "codex", id, "/srv/shared/packages/api", LaunchMode::Normal);
+    let resumed = plan(&db, &registry, directory.path(), request).unwrap();
+    assert_eq!(resumed.directory, PathBuf::from("/srv/shared/packages/api"));
+    assert_eq!(resumed.resume_native_id.as_deref(), Some(id));
+    assert_eq!(resumed.project_id.as_deref(), Some(format!("remote:{}", project.id).as_str()));
+    assert_eq!(resumed.interaction, InteractionMode::Terminal);
+    let command = resumed.cli_args.last().unwrap();
+    assert!(command.contains("/srv/shared/packages/api"), "{command}");
+    assert!(command.contains(id), "{command}");
+    assert!(resumed.remote_session_id.as_deref().is_some_and(|name| name.starts_with("cliora-")));
+
+    // The project a resume creates plans before it is saved: what the record previews is what runs.
+    let request = remote_history_resume_request(&outside, "codex", id, "/srv/shared-other", LaunchMode::Normal);
+    let provisional = plan_remote_history(&db, &registry, request, outside.clone(), target).unwrap();
+    assert_eq!(provisional.directory, PathBuf::from("/srv/shared-other"));
+    assert_eq!(provisional.resume_native_id.as_deref(), Some(id));
+    assert_eq!(provisional.project_id.as_deref(), Some(format!("remote:{}", outside.id).as_str()));
+    // An unsaved project is not a launch target for the ordinary planner.
+    let request = remote_history_resume_request(&outside, "codex", id, "/srv/shared-other", LaunchMode::Normal);
+    assert!(plan(&db, &registry, directory.path(), request).unwrap_err().contains("远程项目不存在"));
+}
+
+#[test]
+fn remote_history_conversation_refuses_other_launch_parameters_and_keeps_the_local_index_out() {
+    let (directory, db, project) = independent_fixture();
+    let registry = Registry::builtins();
+    let id = "01992e52-1ac0-7387-a5e4-41067718dd93";
+    let base = remote_history_resume_request(&project, "codex", id, "/srv/shared", LaunchMode::Normal);
+    // A history record brings its own conversation: nothing else may ride along.
+    for (field, request) in [
+        ("initial_prompt", LaunchRequest { initial_prompt: Some("hello".into()), ..base.clone() }),
+        ("session_id", LaunchRequest { session_id: Some(id.into()), ..base.clone() }),
+        ("agent", LaunchRequest { agent: Some("worker".into()), ..base.clone() }),
+        ("session_options", LaunchRequest { session_options: Some([("model".to_owned(), "x".to_owned())].into_iter().collect()), ..base.clone() }),
+        ("acp", LaunchRequest { interaction: Some(InteractionMode::Acp), ..base.clone() }),
+    ] {
+        let error = plan(&db, &registry, directory.path(), request).unwrap_err();
+        assert!(error.contains("恢复原会话不能混用其它启动参数"), "{field}: {error}");
+    }
+    assert!(plan(&db, &registry, directory.path(), LaunchRequest { resume_latest: true, ..base.clone() })
+        .unwrap_err().contains("必须分开执行"));
+    // The record's directory has to be a remote absolute path.
+    let relative = remote_history_resume_request(&project, "codex", id, "shared", LaunchMode::Normal);
+    assert!(plan(&db, &registry, directory.path(), relative).unwrap_err().contains("原会话的远端目录无效"));
+    // A native id is one argument on the remote command line: anything else is refused.
+    let forged = remote_history_resume_request(&project, "codex", "01992e52; rm -rf /", "/srv/shared", LaunchMode::Normal);
+    assert!(plan(&db, &registry, directory.path(), forged).unwrap_err().contains("原会话编号无效"));
+    // Only a remote project carries a conversation intent.
+    let local = LaunchRequest { project_id: None, ..base.clone() };
+    assert!(plan(&db, &registry, directory.path(), local).unwrap_err().contains("远程会话意图只能用于远程项目"));
+
+    // The local index holds a record with the same tool and native id. It is
+    // another machine's conversation and must not redirect the remote resume.
+    db.with_connection(|conn| conn.execute(
+        "INSERT INTO history_sessions (id,tool,source_key,source_path,source_fingerprint,native_id,title,cwd,
+            started_at,updated_at,messages_json,usage_json,message_count,usage_count,partial,stale)
+         VALUES ('local-copy','codex','local-copy','fixture','fixture',?1,'local copy',?2,1,1,'[]','[]',0,0,0,0)",
+        params![id, directory.path().to_string_lossy().into_owned()],
+    ).map_err(|error| error.to_string())).unwrap();
+    let resumed = plan(&db, &registry, directory.path(), base).unwrap();
+    assert_eq!(resumed.project_id.as_deref(), Some(format!("remote:{}", project.id).as_str()));
+    assert_eq!(resumed.remote_target.as_ref().map(|target| target.id.as_str()), Some(project.target_id.as_str()));
+}

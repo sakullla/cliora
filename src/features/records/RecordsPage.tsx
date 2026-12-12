@@ -183,7 +183,7 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
   // load continues as a conversation instead of a terminal.
   const [interactionPreference, setInteractionPreference] = useState<{ interaction?: 'terminal' | 'acp'; interactionError?: string | null } | null>(null);
   useEffect(() => {
-    if (!active || !nativeAvailable || remoteTargetId !== 'local') return;
+    if (!active || !nativeAvailable) return;
     let live = true;
     const apply = (settings: { selected: string; cliMode?: 'normal' | 'yolo'; interaction?: 'terminal' | 'acp'; interactionError?: string | null }) => { if (live) { setResumeTarget(settings.selected === 'workbench' ? 'workbench' : 'external'); setDefaultMode(settings.cliMode === 'yolo' ? 'yolo' : 'normal'); setInteractionPreference({ interaction: settings.interaction, interactionError: settings.interactionError ?? null }); } };
     void localNative.getLaunchSettings().then(apply).catch(() => {});
@@ -493,11 +493,13 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
   useEffect(() => {
     setResumeCommand(null);
     setResumeError(null);
-    if (remoteTargetId !== 'local' || !selected || selected.resumeReason || !nativeAvailable || (mode === 'yolo' && !yolo)) {
+    if (!selected || selected.resumeReason || !nativeAvailable || (mode === 'yolo' && !yolo)) {
       return;
     }
     let live = true;
-    void native.copyHistoryResumeCommand(selected.session.id, mode).then((text) => { if (live) { setResumeCommand({ key: resumeKey, text }); setResumeError(null); } })
+    // A remote record resumes on its own host; the remote planner names what runs there.
+    const planned = remoteTargetId === 'local' ? native.copyHistoryResumeCommand(selected.session.id, mode) : native.copyRemoteHistoryResumeCommand(remoteTargetId, selected.session.id, mode);
+    void planned.then((text) => { if (live) { setResumeCommand({ key: resumeKey, text }); setResumeError(null); } })
       .catch((value) => { if (live) { setResumeCommand(null); setResumeError({ key: resumeKey, text: formatFailure(value, t('records.page.operationFailed'), recordNext()) }); } });
     return () => { live = false; };
   }, [resumeKey]);
@@ -621,10 +623,18 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
     if (!selected || !readyCommand) return;
     setBusy(true); toasts.clear();
     const request = interaction === 'preferred' ? conversationRequest : null;
+    const remote = !request && remoteTargetId !== 'local';
     try {
-      const result = request ? await native.launchCli(request) : await native.resumeHistorySession(selected.session.id, mode);
+      // A remote record continues on its own host, in the directory it ran in.
+      const result = request ? await native.launchCli(request)
+        : remote ? await native.resumeRemoteHistorySession(remoteTargetId, selected.session.id, mode)
+        : await native.resumeHistorySession(selected.session.id, mode);
       const opened = workbenchSessionId(result);
-      if (opened) { onWorkbenchSession?.(opened); return; }
+      if (opened) {
+        // The workbench reports a local launch itself; a remote one says here when it had to add a project.
+        if (remote && result.warnings?.length) showNotice(result.warnings.join('\n'));
+        onWorkbenchSession?.(opened); return;
+      }
       showNotice(t('records.page.resumeRequested'));
     }
     catch (value) {
@@ -634,7 +644,7 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
         return;
       }
       if (await failedInWorkbench(desktop)) {
-        onWorkbenchFailure?.({ detail: formatFailure(value, t('records.page.operationFailed'), recordNext()), retry: { kind: 'resume', id: selected.session.id, mode } });
+        onWorkbenchFailure?.({ detail: formatFailure(value, t('records.page.operationFailed'), recordNext()), retry: { kind: 'resume', id: selected.session.id, mode, targetId: remote ? remoteTargetId : undefined } });
         return;
       }
       showError(value);
@@ -867,18 +877,20 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
         </div>
         {!openedChild && !listError && activeFilters.length > 0 && <p className={styles.detailScope}><Icon name="sliders" size={14} /><span>{t('records.page.readerScope', { count: sessions.length, total: Math.max(unfilteredTotal, sessions.length) })}</span><button type="button" onClick={clearAllFilters}>{t('records.page.clearAll')}</button></p>}
         {!openedChild && (selected.session.partial || selected.session.stale) && <p className={styles.caveat}>{t('records.page.partialCaveat')}</p>}
-        {openedChild ? <div className={styles.resume}><button type="button" onClick={() => setChildPath((path) => path.slice(0, -1))}>{t('records.association.back')}</button></div> : remoteTargetId !== 'local' ? (selected.session.cwd ? <p className={styles.fullPath}>{displayPath(selected.session.cwd)}</p> : null) : <div className={styles.resume}>
+        {openedChild ? <div className={styles.resume}><button type="button" onClick={() => setChildPath((path) => path.slice(0, -1))}>{t('records.association.back')}</button></div> : <>{remoteTargetId !== 'local' && selected.session.cwd ? <p className={styles.fullPath}>{displayPath(selected.session.cwd)}</p> : null}<div className={styles.resume}>
           {readyCommand && <Button variant="primary" size="sm" data-resume-interaction={resumeAsConversation ? 'acp' : 'terminal'} icon={<Icon name={resumeAsConversation ? 'sparkle' : resumeInWorkbench ? 'terminal' : 'tool'} size={14} />} disabled={busy} onClick={() => void resume()}>{busy ? t(resumeAsConversation ? 'records.page.resumingConversation' : resumeInWorkbench ? 'records.page.resumingWorkbench' : 'records.page.resuming') : t(resumeAsConversation ? 'records.page.resumeConversation' : resumeInWorkbench ? 'records.page.resumeWorkbench' : 'records.page.resume')}{mode === 'yolo' && ' · YOLO'}</Button>}
           <details className={styles.moreActions} ref={actionsRef} key={selected.session.id}><summary>{t('records.page.options')}</summary><div className={styles.actionPanel}>
             <div className={styles.resumeBar}><label>{t('records.page.resumeMode')} <select aria-label={t('records.page.resumeMode')} value={mode} onChange={(event) => setMode(event.target.value as 'normal' | 'yolo')}><option value="normal">{t('settings.terminal.modeNormal')}</option>{yolo && <option value="yolo">{t('settings.terminal.modeYolo')}</option>}</select></label>{readyCommand && <button type="button" aria-label={t('records.page.copyCommand')} data-copied={copied || undefined} onClick={() => void copy()}><Icon name={copied ? 'check' : 'copy'} size={14} />{copied ? t('home.launcher.copied') : t('records.page.copyCommand')}</button>}</div>
             {readyCommand && resumeAsConversation && <div className={styles.actions}><button type="button" disabled={busy} title={t('records.page.resumeInTerminalHint')} onClick={() => { if (actionsRef.current) actionsRef.current.open = false; void resume('terminal'); }}><Icon name="terminal" size={14} />{t('records.page.resumeInTerminal')}</button></div>}
             {readyCommand && <details className={styles.commandDetails} ref={commandRef}><summary>{t('records.page.viewCommand')}</summary><pre aria-label={t('records.page.commandAria')} title={readyCommand}>{readyCommand}</pre></details>}
-            <div className={styles.actions}><button type="button" onClick={() => void exportSession('markdown')}>{t('records.page.exportMarkdown')}</button><button type="button" onClick={() => void exportSession('json')}>{t('records.page.exportJson')}</button></div><label className={styles.projectLink}>{t('records.page.linkProject')}<select aria-label={t('records.page.linkProjectAria')} value={selected.session.projectId ?? ''} onChange={(event) => void assignProject(event.target.value)}><option value="">{t('records.page.useOriginalDir')}</option>{projects.map((item) => <option key={item.id} value={item.id}>{item.name}{item.available ? '' : t('records.page.staleDirSuffix')}</option>)}</select></label>
+            {/* Export and project linking read the local index; a remote record only resumes. */}
+            {remoteTargetId === 'local' && <div className={styles.actions}><button type="button" onClick={() => void exportSession('markdown')}>{t('records.page.exportMarkdown')}</button><button type="button" onClick={() => void exportSession('json')}>{t('records.page.exportJson')}</button></div>}
+            {remoteTargetId === 'local' && <label className={styles.projectLink}>{t('records.page.linkProject')}<select aria-label={t('records.page.linkProjectAria')} value={selected.session.projectId ?? ''} onChange={(event) => void assignProject(event.target.value)}><option value="">{t('records.page.useOriginalDir')}</option>{projects.map((item) => <option key={item.id} value={item.id}>{item.name}{item.available ? '' : t('records.page.staleDirSuffix')}</option>)}</select></label>}
             {selected.session.cwd && <p className={styles.fullPath}>{displayPath(selected.session.cwd)}</p>}
           </div></details>
           {!readyCommand && <p className={styles.resumeStatus}>{shownResumeError || t('records.page.checkingResume')}</p>}
-          {selected.resumeReason && <button type="button" onClick={onOpenProjects}>{t('records.page.relinkProject')}</button>}
-        </div>}
+          {selected.resumeReason && remoteTargetId === 'local' && <button type="button" onClick={onOpenProjects}>{t('records.page.relinkProject')}</button>}
+        </div></>}
         </div>
         {!openedChild && selected.totals && <NativeUsageSummary totals={selected.totals} />}
         {openedChild && !openedChild.readable ? <>{detailNotice}<div className={styles.empty} role="status"><Icon name="records" size={24} /><h3>{t('records.association.unreadable')}</h3></div></> : readerDetail && <SessionReader key={`${selected.session.id}:${childPath.join('\u001f')}`} detail={readerDetail} toolName={toolName(selected.session.toolId)} children={selectedFacet?.state === 'available' ? (openedChild ? openedChild.children : selected.children) : undefined} onOpenChild={openChild} context={readerContext} onContextChange={saveReading} notice={detailNotice} />}
