@@ -89,6 +89,8 @@ export function AcpAccessCard({
   const pending = access.decision === 'pending';
 
   if (pending && answerable && access.requestId && dockedReceipt && !docked) {
+    // The dock says what is asked (its title); the timeline only keeps the place, so
+    // the title is not repeated here (D5).
     const shownPath = searchQuery.trim() ? access.path : displayPath(directory, access.path);
     return <div
       className={styles.dockReceipt}
@@ -103,18 +105,16 @@ export function AcpAccessCard({
       data-located={located || undefined}
     >
       <Icon name="shield" size={12} className={styles.dockReceiptIcon} />
-      <span className={styles.dockReceiptTitle}>{t(accessTitleKey(access.accessKind))}</span>
+      <span className={styles.dockReceiptTitle} data-acp-access-receipt-waiting="">{t('sessions.acpAccessReceiptWaiting')}</span>
       <code className={styles.dockReceiptPath} title={access.path}>{renderRuns(shownPath, searchQuery, searchCase)}</code>
-      <span className={styles.dockReceiptTag}>
-        {t('sessions.acpDockedWaitingAccess', { defaultValue: '已在底部行动区待授权' })}
-      </span>
       {onFocusDock && <button
         type="button"
         className={styles.dockReceiptAction}
         data-acp-receipt-focus=""
+        aria-label={t('sessions.acpAccessReceiptViewHint', { kind })}
         onClick={onFocusDock}
       >
-        {t('sessions.acpDockedHandleNow', { defaultValue: '去处理' })}
+        {t('sessions.acpAccessReceiptView')}
       </button>}
     </div>;
   }

@@ -1676,6 +1676,10 @@ export default {
   acpDetailView: '显示详细过程',
   acpDetailViewHint: '展开工具调用、思考和中间步骤（仅本会话）',
   kbAcpDetailView: '显示/隐藏详细过程',
+  // ADR-4 D5: the timeline's short receipt of an access request the dock asks about
+  acpAccessReceiptWaiting: '等待你的批准',
+  acpAccessReceiptView: '查看',
+  acpAccessReceiptViewHint: '查看待批准的{{kind}}请求',
   acpContextNotice: '上下文已用 {{percent}}%，接近上限',
   acpContextCompact: '压缩上下文',
   acpContextSummaryHint: '携带脱敏的上下文摘要开启新对话，当前会话保留',

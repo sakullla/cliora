@@ -18,8 +18,13 @@ export type ProcessKindCount = {
 };
 
 export type ProcessSummary = {
-  /** Tool calls plus thoughts; interim text and notices are not steps. */
+  /** Tool calls plus thoughts; interim text and notices are not steps. A tool call of
+   *  the round still waiting for its approval card counts too (`waiting`): it shows as a
+   *  card after the process and joins it once answered. */
   steps: number;
+  /** The round's tool calls held outside the process while their approval waits;
+   *  absent when none does. */
+  waiting?: number;
   /** Tool kinds in first-seen order, then thoughts. */
   kinds: ProcessKindCount[];
   failed: number;
@@ -71,6 +76,9 @@ export type TimelineSegment =
       /** Set on the tail of an open turn only. */
       activity: ProcessActivity | null;
       summary: ProcessSummary;
+      /** Ids of this process's tool calls blocked on an approval shown elsewhere (an
+       *  outside-directory access card): they wait, they do not run. */
+      awaiting: string[];
     }
   | {
       /** A subagent announcement and every timeline item owned by its child session (R6). */
@@ -263,8 +271,48 @@ export function summarizeProcess(items: readonly ProcessItem[]): ProcessSummary 
   return { steps, kinds, failed, files: files.size };
 }
 
+function normalizedPath(path: string): string {
+  return path.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+}
+
+/** Whether a tool call names the path an access request asks for. */
+function callNamesPath(call: AcpToolCall, path: string): boolean {
+  const wanted = normalizedPath(path);
+  if (!wanted) return false;
+  if ((call.locations ?? []).some((location) => location.path && normalizedPath(location.path) === wanted)) return true;
+  return normalizedPath(call.title ?? '').includes(wanted) || normalizedPath(call.rawInput ?? '').includes(wanted);
+}
+
+/**
+ * The tool calls of one round that wait on an access request the host raised for them
+ * (D5): the call naming the requested path, or else the round's latest active call. A
+ * call that waits shows "awaiting approval" instead of running with a timer.
+ */
+function awaitingCalls(timeline: readonly AcpTimelineItem[], start: number, end: number, member: (item: AcpTimelineItem) => boolean, pending: ReadonlySet<string>): Set<string> {
+  const awaiting = new Set<string>();
+  for (let index = start + 1; index < end; index += 1) {
+    const access = timeline[index];
+    if (access.kind !== 'access' || access.decision !== 'pending' || !access.requestId || !pending.has(access.requestId)) continue;
+    if (access.userPath != null || !member(access)) continue;
+    let match: AcpToolItem | null = null;
+    let latest: AcpToolItem | null = null;
+    for (let other = start + 1; other < end; other += 1) {
+      const call = timeline[other];
+      if (call.kind !== 'tool' || !member(call) || !toolActive(call)) continue;
+      if (other < index) latest = call;
+      if (!match && callNamesPath(call, access.path)) match = call;
+    }
+    const call = match ?? latest;
+    if (call) awaiting.add(call.id);
+  }
+  return awaiting;
+}
+
 type Round = {
   turnId: string;
+  awaiting: Set<string>;
+  /** Tool calls of the round held outside its process while their approval waits. */
+  waiting: number;
   ended: boolean;
   interrupted: boolean;
   reason: AcpTurnReason | '';
@@ -402,7 +450,12 @@ export function buildSegments(timeline: readonly AcpTimelineItem[], options: Seg
       else if (lastProcessed?.kind === 'message' && lastProcessed.role === 'thought') activity = { kind: 'thinking' };
       else activity = { kind: 'working' };
     }
-    rounds.push({ turnId, ended, interrupted, reason, activity });
+    let waitingCards = 0;
+    for (let index = start + 1; index < end; index += 1) {
+      const item = timeline[index];
+      if (item.kind === 'tool' && member(item) && item.permission && pending.has(item.permission.requestId)) waitingCards += 1;
+    }
+    rounds.push({ turnId, ended, interrupted, reason, activity, awaiting: ended ? new Set() : awaitingCalls(timeline, start, end, member, pending), waiting: waitingCards });
     processEndOf.push(processEnd);
   }
 
@@ -436,6 +489,12 @@ export function buildSegments(timeline: readonly AcpTimelineItem[], options: Seg
     if (!chunk.length) return;
     const round = rounds[chunkRound];
     tails.set(chunkRound, segments.length);
+    const summary = summarizeProcess(chunk);
+    // A batch approval holds the round's calls outside the process; the count says
+    // how many cards the work has, not 0 (D6). Counted once per round.
+    const waiting = round.waiting;
+    round.waiting = 0;
+    const awaiting = round.awaiting.size ? chunk.filter((item) => round.awaiting.has(item.id)).map((item) => item.id) : [];
     segments.push({
       kind: 'process',
       id: `process:${chunk[0].id}`,
@@ -446,7 +505,8 @@ export function buildSegments(timeline: readonly AcpTimelineItem[], options: Seg
       reason: round.reason,
       tail: false,
       activity: null,
-      summary: summarizeProcess(chunk),
+      summary: waiting ? { ...summary, steps: summary.steps + waiting, waiting } : summary,
+      awaiting,
     });
     chunk = [];
     chunkRound = -1;
@@ -724,7 +784,9 @@ export function sameSegment(a: TimelineSegment, b: TimelineSegment): boolean {
     case 'subagent': return b.kind === 'subagent' && a.id === b.id && a.item === b.item && sameItems(a.children, b.children);
     case 'process': return b.kind === 'process' && a.id === b.id && a.turnId === b.turnId && a.ended === b.ended
       && a.interrupted === b.interrupted && a.reason === b.reason && a.tail === b.tail
-      && sameActivity(a.activity, b.activity) && sameItems(a.items, b.items);
+      && sameActivity(a.activity, b.activity) && sameItems(a.items, b.items)
+      && a.summary.steps === b.summary.steps && a.awaiting.length === b.awaiting.length
+      && a.awaiting.every((id, index) => id === b.awaiting[index]);
     default: return false;
   }
 }

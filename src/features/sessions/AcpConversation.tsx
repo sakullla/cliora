@@ -41,6 +41,7 @@ import { AcpAuthPanel } from './acp/AcpAuthPanel';
 import { AcpAutoApproveContext, type AcpAutoApproveControl } from './acp/AcpAutoApproval';
 import { AcpComposer, type AcpComposerHandle } from './acp/AcpComposer';
 import { AcpCopyButton } from './acp/AcpCopyButton';
+import { AcpDetailContext, useAcpDetail } from './acp/acpDetailContext';
 import { AcpDiagnosticsDialog } from './acp/AcpDiagnosticsDialog';
 import type { ElicitationAction } from './acp/AcpElicitationForm';
 import { AcpEndedBar } from './acp/AcpEndedBar';
@@ -52,6 +53,7 @@ import { AcpUnsentQueue } from './acp/AcpQueue.tsx';
 import { queueOf } from './acp/acpQueue.ts';
 import { AcpRunStatus } from './acp/AcpRunStatus';
 import { AcpSessionContext, AcpToolContext } from './acp/acpImageCache';
+import { ViewMemoryEpochContext } from './acp/acpRenderCache';
 import type { AcpMessageEdit } from './acp/AcpMessage';
 import { readAcpDraft, writeAcpDraft } from './acp/acpDraftStorage';
 import {
@@ -391,6 +393,8 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
 }, ref) {
   const { t, i18n } = useTranslation();
   const snapshot = conversation.snapshot;
+  // This conversation's "show detailed process" switch (ADR-4).
+  const detailView = useAcpDetail(snapshot.id);
   const snapshotRef = useRef(snapshot);
   snapshotRef.current = snapshot;
   const lastSnapshotRef = useRef({ id: snapshot.id, seq: snapshot.seq });
@@ -1463,12 +1467,13 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     || showDiagnostics,
   );
 
-  return <AcpSessionContext.Provider value={snapshot.id}><AcpToolContext.Provider value={snapshot.toolId}><div className={workbenchStyles.terminalInstance} hidden={!viewActive} style={placement} data-pane-session={snapshot.id} data-acp="true" data-focused={(active && focused) || undefined} data-running={live || undefined}>
+  return <AcpSessionContext.Provider value={snapshot.id}><AcpToolContext.Provider value={snapshot.toolId}><ViewMemoryEpochContext.Provider value={detailView.epoch}><AcpDetailContext.Provider value={detailView.detail}><div className={workbenchStyles.terminalInstance} hidden={!viewActive} style={placement} data-pane-session={snapshot.id} data-acp="true" data-focused={(active && focused) || undefined} data-running={live || undefined}>
     {header}
     <div
       ref={bodyRef}
       className={styles.acpBody}
       data-acp-body={snapshot.id}
+      data-acp-detail={detailView.detail ? '' : undefined}
       data-inspector-open={inspectorEffectiveOpen ? '' : undefined}
       data-diff-open={inspectorShowingDiff ? '' : undefined}
       data-drop-active={showDropOverlay || undefined}
@@ -1735,5 +1740,5 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     {diagnosticsOpen && createPortal(<AcpDiagnosticsDialog open={diagnosticsOpen} snapshot={snapshot} toolName={toolName} onClose={() => setDiagnosticsOpen(false)} onReconnect={onReconnect} onResumeHistory={onResumeHistory} />, document.body)}
     {historyOpen && createPortal(<AcpHistoryDialog open={historyOpen} snapshot={snapshot} toolName={toolName} onClose={() => { setHistoryOpen(false); void onCancelHistory?.(); }} onList={onNativeSessions} onDelete={onDeleteNativeSession} onResume={onResumeNative} onNewConversation={onNewConversation} onFork={supportsFork ? (sourceNativeId) => handleForkSession(sourceNativeId, null) : undefined} onNewWithSummary={(summaryPrompt) => handleNewWithSummary(summaryPrompt)} />, document.body)}
     {exportOpen && createPortal(<AcpExportDialog open={exportOpen} snapshot={snapshot} toolName={toolName} branch={worktreeChanges?.branch ?? null} onClose={() => setExportOpen(false)} onExportFile={onExportMarkdownFile} />, document.body)}
-  </div></AcpToolContext.Provider></AcpSessionContext.Provider>;
+  </div></AcpDetailContext.Provider></ViewMemoryEpochContext.Provider></AcpToolContext.Provider></AcpSessionContext.Provider>;
 });

@@ -96,6 +96,9 @@ export type StageMoreMenuLabels = {
   pinLabel: string;
   menuAppearance: string;
   menuShortcuts: string;
+  /** The conversation's "show detailed process" switch (ADR-4). */
+  acpDetailView?: string;
+  acpDetailViewHint?: string;
   acpAutoApprove?: string;
   acpAutoApproveHint?: string;
   acpEndTurn: string;
@@ -123,10 +126,14 @@ export type StageMoreMenuCallbacks = {
   onTogglePin?: () => void;
   onAppearance?: () => void;
   onShortcuts?: () => void;
+  onToggleDetailView?: () => void;
   onToggleAutoApprove?: () => void;
   onEndTurn?: () => void;
   onClose?: () => void;
 };
+
+/** The key that switches the detailed process, the same on every platform (ADR-4). */
+export const ACP_DETAIL_VIEW_SHORTCUT = 'Ctrl+O';
 
 export type StageMoreMenuContext = {
   isAcp: boolean;
@@ -148,27 +155,30 @@ export type StageMoreMenuContext = {
   pinned: boolean;
   /** Whether the live conversation approves without asking; absent when unavailable. */
   autoApprove?: boolean;
+  /** Whether the conversation shows its detailed process; absent outside a conversation
+   *  view, which then offers no switch. */
+  detailView?: boolean;
   labels: StageMoreMenuLabels;
   callbacks?: StageMoreMenuCallbacks;
 };
 
 export type SessionRowMenuLabels = Omit<
   StageMoreMenuLabels,
-  'taskChanges' | 'reviewHint' | 'menuAppearance' | 'menuShortcuts' | 'acpAutoApprove' | 'acpAutoApproveHint'
+  'taskChanges' | 'reviewHint' | 'menuAppearance' | 'menuShortcuts' | 'acpAutoApprove' | 'acpAutoApproveHint' | 'acpDetailView' | 'acpDetailViewHint'
 > & {
   openBeside?: string;
 };
 
 export type SessionRowMenuCallbacks = Omit<
   StageMoreMenuCallbacks,
-  'onTaskChanges' | 'onAppearance' | 'onShortcuts' | 'onToggleAutoApprove'
+  'onTaskChanges' | 'onAppearance' | 'onShortcuts' | 'onToggleAutoApprove' | 'onToggleDetailView'
 > & {
   onOpenBeside?: () => void;
 };
 
 export type SessionRowMenuContext = Omit<
   StageMoreMenuContext,
-  'reviewBusy' | 'labels' | 'callbacks' | 'autoApprove'
+  'reviewBusy' | 'labels' | 'callbacks' | 'autoApprove' | 'detailView'
 > & {
   canOpenBeside: boolean;
   labels: SessionRowMenuLabels;
@@ -425,6 +435,21 @@ export function buildStageMoreMenu(ctx: StageMoreMenuContext): WorkbenchMenuNode
 
   // Group 4: View — how this workbench reads.
   group('view');
+  // A checkable view switch of the conversation (ADR-4), beside the other view entries.
+  if (ctx.isAcp && ctx.detailView !== undefined && labels.acpDetailView) {
+    nodes.push({
+      kind: 'action',
+      id: 'acp-detail-view',
+      label: labels.acpDetailView,
+      icon: 'list',
+      checked: ctx.detailView,
+      ariaPressed: ctx.detailView,
+      ariaDescription: labels.acpDetailViewHint,
+      shortcut: ACP_DETAIL_VIEW_SHORTCUT,
+      dataAttrs: { 'data-acp-menu-detail': '' },
+      onSelect: callbacks?.onToggleDetailView,
+    });
+  }
   nodes.push({
     kind: 'action',
     id: 'appearance',

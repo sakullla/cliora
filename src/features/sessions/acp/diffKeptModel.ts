@@ -143,6 +143,26 @@ export function clearDiffKept(sessionId: string): void {
   changed();
 }
 
+/**
+ * Move one session's marks to the id it continues under (a restore or reconnect gives
+ * the conversation a new id). Marks the new id already holds stay; the moved ones join
+ * them as the most recent, within the per-session bound.
+ */
+export function remapDiffKept(fromSessionId: string, toSessionId: string): void {
+  const from = fromSessionId.trim();
+  const to = toSessionId.trim();
+  if (!from || !to || from === to) return;
+  hydrate();
+  const moved = keptBySession.get(from);
+  if (!moved?.length) return;
+  keptBySession.delete(from);
+  const movedSet = new Set(moved);
+  const merged = [...(keptBySession.get(to) ?? []).filter((mark) => !movedSet.has(mark)), ...moved];
+  keptBySession.delete(to);
+  keptBySession.set(to, merged.slice(-ACP_DIFF_KEPT_MAX_PER_SESSION));
+  changed();
+}
+
 /** Re-read the stored marks (a reload, or a test changing localStorage directly). */
 export function reloadDiffKeptFromStorage(): void {
   hydrated = undefined;

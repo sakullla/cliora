@@ -99,7 +99,8 @@ test('conversation-first reading column renders Markdown, code copy, tables, ima
   await expect(inboundImg).toBeVisible();
   await expect.poll(() => inboundImg.evaluate((el) => (el as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
 
-  // Legacy heavy chrome is gone: no AcpCollapseRail, no Ctrl+O detail toggle, no duplicate pinned plan header.
+  // Legacy heavy chrome is gone: no AcpCollapseRail and no inline detail toggle (the detailed
+  // process is a menu switch and Ctrl+O, covered below).
   await expect(page.locator('[data-acp-collapse-rail]')).toHaveCount(0);
   await expect(page.locator('[data-acp-detail-toggle]')).toHaveCount(0);
 
@@ -427,4 +428,144 @@ test('ACP v1 inline snapshot.plan renders unclipped and adjacent below timeline 
     (window as any).__acpSessionState('a1', { seq: 2, state: 'running', plans: [], plan: nextPlan });
   }, activePlan);
   await assertExpandedPlanBounds(activePlan.map((entry) => entry.content));
+});
+
+test('detailed process: Ctrl+O and the view menu switch open the work, a fold the reader makes holds, IME composition is ignored', async ({ page }) => {
+  await installAcpMock(page, {
+    conversations: [snapshot({
+      id: 'a1',
+      timeline: [
+        { kind: 'message', id: 'u1', role: 'user', text: '检查缓存实现', truncated: false, turnId: 'turn-1', subagent: null },
+        { kind: 'message', id: 'th1', role: 'thought', text: '先读取缓存模块', truncated: false, turnId: 'turn-1', subagent: null },
+        toolItem('call-1', { title: '读取 cache.ts', toolKind: 'read', status: 'completed', content: [{ type: 'text', text: 'DETAIL_BODY_MARKER' }] }),
+        toolItem('call-2', { title: '运行 npm test', toolKind: 'execute', status: 'completed', content: [{ type: 'text', text: 'ok' }] }),
+        agentMessage('m1', '缓存实现已检查完毕。'),
+        { kind: 'turn', id: 'end-1', reason: 'end_turn', turnId: 'turn-1', subagent: null },
+      ],
+    })],
+  });
+  await openWorkbench(page);
+
+  const body = page.locator('[data-acp-body="a1"]');
+  await expect(body).toContainText('缓存实现已检查完毕');
+  const process = body.locator('[data-acp-process]').first();
+  const processToggle = process.getByRole('button', { name: /工作过程/ }).first();
+  const readStep = body.locator('[data-item-id="tool:call-1"]');
+  // Off by default: the ended process stays folded.
+  await expect(body).not.toHaveAttribute('data-acp-detail', '');
+  await expect(processToggle).toHaveAttribute('aria-expanded', 'false');
+
+  const input = page.locator('[data-acp-input-wrap] textarea');
+  await input.focus();
+  await page.keyboard.press('Control+o');
+  await expect(body).toHaveAttribute('data-acp-detail', '');
+  await expect(processToggle).toHaveAttribute('aria-expanded', 'true');
+  // Completed tool steps and thoughts open too.
+  await expect(readStep).toHaveAttribute('data-open', 'true');
+  await expect(readStep).toContainText('DETAIL_BODY_MARKER');
+  await expect(body.locator('[data-item-id="th1"]')).toHaveAttribute('data-open', 'true');
+
+  // A fold the reader makes under the switch holds while the conversation updates.
+  await readStep.locator('button[aria-expanded]').first().click();
+  await expect(readStep).not.toHaveAttribute('data-open', 'true');
+  await page.evaluate(() => {
+    const conv = (window as any).__acpTest.conversations.find((item: any) => item.id === 'a1');
+    (window as any).__acpSessionState('a1', { info: { ...conv.info, title: '缓存检查' }, seq: 2 });
+  });
+  await expect(page.locator('[role="tab"][data-session-id="a1"]')).toContainText('缓存检查');
+  await expect(readStep).not.toHaveAttribute('data-open', 'true');
+  await expect(body.locator('[data-item-id="tool:call-2"]')).toHaveAttribute('data-open', 'true');
+
+  // An input method composing keeps the key: nothing switches.
+  await input.evaluate((element) => {
+    element.dispatchEvent(new KeyboardEvent('keydown', { key: 'o', code: 'KeyO', ctrlKey: true, isComposing: true, bubbles: true, cancelable: true }));
+    element.dispatchEvent(new KeyboardEvent('keydown', { key: 'Process', code: 'KeyO', keyCode: 229, ctrlKey: true, bubbles: true, cancelable: true }));
+  });
+  await expect(body).toHaveAttribute('data-acp-detail', '');
+
+  // The view group's checkable entry shows the state and switches it off; every fold
+  // goes back to its default (the reader's choice is forgotten).
+  await page.getByRole('region', { name: '当前会话' }).getByRole('button', { name: '更多终端操作', exact: true }).click();
+  const root = page.locator('[data-workbench-menu="root"]');
+  const detailItem = root.getByRole('menuitem', { name: /显示详细过程/ });
+  await expect(detailItem).toHaveAttribute('aria-pressed', 'true');
+  await expect(detailItem.locator('kbd')).toHaveText('Ctrl+O');
+  await detailItem.click();
+  await expect(body).not.toHaveAttribute('data-acp-detail', '');
+  await expect(processToggle).toHaveAttribute('aria-expanded', 'false');
+
+  // On again: the fold made before the earlier switch is forgotten, the step opens.
+  await input.focus();
+  await page.keyboard.press('Control+o');
+  await expect(readStep).toHaveAttribute('data-open', 'true');
+  await page.getByRole('region', { name: '当前会话' }).getByRole('button', { name: '更多终端操作', exact: true }).click();
+  await expect(root.getByRole('menuitem', { name: /显示详细过程/ })).toHaveAttribute('aria-pressed', 'true');
+  await page.keyboard.press('Escape');
+
+  // The shortcut table lists the chord.
+  await openPaneMenuItem(page, /键盘快捷键/);
+  const shortcuts = page.getByRole('dialog').filter({ hasText: '显示/隐藏详细过程' });
+  await expect(shortcuts).toBeVisible();
+});
+
+test('a step waiting on an outside-directory access card reads "awaiting approval" without a timer, and the dock alone carries the title', async ({ page }) => {
+  await installAcpMock(page, {
+    conversations: [snapshot({
+      id: 'a1',
+      state: 'waiting_permission',
+      pending: ['access-r1-request'],
+      timeline: [
+        { kind: 'message', id: 'u1', role: 'user', text: '对照共享目录的令牌定义', truncated: false, turnId: 'turn-1', subagent: null },
+        toolItem('a1', { title: '读取 D:\\shared\\tokens.css', toolKind: 'read', status: 'in_progress', locations: [{ path: 'D:\\shared\\tokens.css', line: null }] }),
+        { kind: 'access', id: 'access-r1', accessKind: 'read', path: 'D:\\shared\\tokens.css', detail: null, decision: 'pending', requestId: 'access-r1-request', diff: null, turnId: 'turn-1', subagent: null, userPath: null },
+      ],
+    })],
+  });
+  await openWorkbench(page);
+
+  const body = page.locator('[data-acp-body="a1"]');
+  const log = body.getByRole('log');
+  const step = log.locator('[data-item-id="tool:a1"]');
+  await expect(step).toBeVisible();
+  await expect(step).toHaveAttribute('data-step-status', 'waiting');
+  await expect(step.locator('[data-acp-step-awaiting]')).toHaveText('等待批准');
+  await expect(step).not.toContainText('执行中');
+  await expect(step.locator('[data-acp-took]')).toHaveCount(0);
+  await expect(step.locator('[data-active]')).toHaveCount(0);
+
+  // The timeline keeps a short receipt; the request's title shows once, in the dock.
+  const receipt = log.locator('[data-card="access-receipt"]');
+  await expect(receipt).toContainText('等待你的批准');
+  await expect(receipt.getByRole('button', { name: /查看/ })).toBeVisible();
+  await expect(receipt).not.toContainText('需要你的审批');
+  await expect(body.getByText('需要你的审批：读取会话目录外的文件')).toHaveCount(1);
+});
+
+test('a batch approval counts its waiting cards in the work process instead of "0 steps"', async ({ page }) => {
+  const options = [{ optionId: 'allow-once', name: '允许一次', kind: 'allow_once' }, { optionId: 'reject', name: '拒绝', kind: 'reject_once' }];
+  await installAcpMock(page, {
+    conversations: [snapshot({
+      id: 'a1',
+      state: 'waiting_permission',
+      pending: ['b1', 'b2', 'b3'],
+      timeline: [
+        { kind: 'message', id: 'u1', role: 'user', text: '并发运行三项检查', truncated: false, turnId: 'turn-1', subagent: null },
+        agentMessage('m2', '即将执行 3 条检查命令，等待你的审批。'),
+        ...['b1', 'b2', 'b3'].map((id, index) => toolItem(id, {
+          title: ['运行 node --test', '运行 npm run test:unit', '运行 npm run build'][index],
+          toolKind: 'execute',
+          status: 'pending',
+          permission: { requestId: id, turnId: 'turn-1', options },
+        })),
+      ],
+    })],
+  });
+  await openWorkbench(page);
+
+  const log = page.locator('[data-acp-body="a1"]').getByRole('log');
+  const cards = log.locator('[data-item-id^="tool:b"]');
+  await expect(cards).toHaveCount(3);
+  await expect(log.locator('[data-acp-process]').first()).toContainText('工作过程 · 3 步');
+  // A card waiting for its answer has no running timer.
+  await expect(log.locator('[data-acp-step-time]')).toHaveCount(0);
 });

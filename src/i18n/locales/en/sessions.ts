@@ -1676,6 +1676,10 @@ export default {
   acpDetailView: 'Show detailed process',
   acpDetailViewHint: 'Expand tool calls, thoughts and interim steps (this session only)',
   kbAcpDetailView: 'Show or hide the detailed process',
+  // ADR-4 D5: the timeline's short receipt of an access request the dock asks about
+  acpAccessReceiptWaiting: 'Waiting for your approval',
+  acpAccessReceiptView: 'View',
+  acpAccessReceiptViewHint: 'View the {{kind}} request awaiting approval',
   acpContextNotice: 'Context {{percent}}% used, near the limit',
   acpContextCompact: 'Compact context',
   acpContextSummaryHint: 'Start a new conversation with a redacted summary; this one stays',

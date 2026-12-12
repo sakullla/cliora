@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useId, useRef, useState } from 'react';
+import { memo, useCallback, useContext, useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon, type IconName } from '../../../components/Icon';
 import type { AcpToolCall } from '../../../types/acp';
@@ -7,6 +7,7 @@ import { AcpAutoApproval } from './AcpAutoApproval';
 import { AcpCopyButton } from './AcpCopyButton';
 import { AcpDuration } from './AcpDuration';
 import { AcpInboundImages } from './AcpImagePreview';
+import { AcpDetailContext } from './acpDetailContext';
 import { stepRunning } from './acpStepMemory';
 import { AcpToolBody, renderRuns, toolOutputText, toolSummaryOf } from './AcpToolBody';
 import { useAcpContextTarget } from './acpContextTarget';
@@ -146,6 +147,7 @@ export const AcpStep = memo(function AcpStep({
   snapshot,
   latest = false,
   ended = false,
+  awaiting = false,
   streaming = false,
   onKillTerminal,
   onCancelWorkItem,
@@ -163,6 +165,9 @@ export const AcpStep = memo(function AcpStep({
   latest?: boolean;
   /** The turn is over: a call still running was interrupted. */
   ended?: boolean;
+  /** The call waits on an approval shown elsewhere (an access card in the dock): it
+   *  reads "awaiting approval", without a running timer or spinner (D5). */
+  awaiting?: boolean;
   streaming?: boolean;
   onKillTerminal: (terminalId: string) => Promise<void>;
   onCancelWorkItem?: (kind: 'tool' | 'terminal' | 'session', target: string, subagent: string | null) => Promise<void>;
@@ -179,6 +184,8 @@ export const AcpStep = memo(function AcpStep({
   const bodyId = useId();
   const toggleRef = useRef<HTMLButtonElement | null>(null);
   const [override, setOverride] = useViewMemory<boolean | null>(`step:${item.id}`, null);
+  // The detailed process (ADR-4) opens thoughts, long interim text and tool steps.
+  const detail = useContext(AcpDetailContext);
   const [stopping, setStopping] = useState(false);
   const [stopError, setStopError] = useState('');
   // Starts unforced, so a step that mounts already targeted opens too, and repeated locateNonce re-opens.
@@ -194,12 +201,12 @@ export const AcpStep = memo(function AcpStep({
   const contextRef = useAcpContextTarget<HTMLDivElement>(() => {
     if (item.kind === 'message') {
       const long = item.text.length > LONG_NOTE || item.text.split('\n').length > LONG_NOTE_LINES;
-      const shown = override ?? false;
+      const shown = override ?? detail;
       const foldable = item.role === 'thought' || long;
       return { kind: 'message', text: item.text || undefined, open: foldable ? { on: shown, toggle: () => setOverride(!shown) } : undefined };
     }
     if (item.kind !== 'tool') return { kind: 'message' };
-    const shown = override ?? (!!item.permission && acpCardAnswerable(snapshot, item.permission.requestId));
+    const shown = override ?? ((!!item.permission && acpCardAnswerable(snapshot, item.permission.requestId)) || detail);
     const terminal = item.content.find((content) => content.type === 'terminal');
     const terminalCommand = terminal && terminal.type === 'terminal' ? snapshot.terminals?.find((entry) => entry.terminalId === terminal.terminalId)?.command : undefined;
     return {
@@ -241,7 +248,7 @@ export const AcpStep = memo(function AcpStep({
   if (item.kind === 'message' && item.role !== 'thought') {
     // Interim text reads whole as plain text; only a long one folds to a few lines.
     const long = item.text.length > LONG_NOTE || item.text.split('\n').length > LONG_NOTE_LINES;
-    const all = override ?? false;
+    const all = override ?? detail;
     return <div
       ref={contextRef}
       data-acp-ctx="message"
@@ -267,7 +274,7 @@ export const AcpStep = memo(function AcpStep({
   }
 
   if (item.kind === 'message') {
-    const open = override ?? false;
+    const open = override ?? detail;
     const preview = previewText(item.text);
     return <div
       ref={contextRef}
@@ -308,7 +315,9 @@ export const AcpStep = memo(function AcpStep({
   const status: StepStatus = ended && (call.status === 'pending' || call.status === 'in_progress') ? 'interrupted' : call.status;
   const answerable = !!call.permission && acpCardAnswerable(snapshot, call.permission.requestId);
   // Failed tool steps stay compact and folded by default unless carrying a live approval/question (R4).
-  const open = override ?? answerable;
+  const open = override ?? (answerable || detail);
+  // Waiting for the user's approval is not running: no timer, no spinner (D5).
+  const waitingApproval = !ended && stepRunning(call.status) && (awaiting || answerable);
   const title = call.title || call.callId;
   // A relative place reads at a glance; while finding, the whole path stays so every hit shows.
   const baseSummary = stepSummaryShown(call, toolSummaryOf(call, searchQuery.trim() ? null : snapshot.directory));
@@ -322,7 +331,9 @@ export const AcpStep = memo(function AcpStep({
   // the action, and a settled step offers nothing to stop.
   const stoppable = !!onCancelWorkItem && (call.capabilities ?? []).includes('cancel')
     && (call.status === 'pending' || call.status === 'in_progress' || call.status === 'paused');
-  const statusWord = status === 'interrupted' ? t('sessions.acpStepInterrupted') : failedStatus ? failedStatus.label : t(toolStatusKey(call.status));
+  const statusWord = waitingApproval
+    ? t(call.permission?.userQuestion && answerable ? 'sessions.taskNeedsAnswer' : 'sessions.taskNeedsApproval')
+    : status === 'interrupted' ? t('sessions.acpStepInterrupted') : failedStatus ? failedStatus.label : t(toolStatusKey(call.status));
   const [titleRef, titleCut] = useTitleCut(open);
 
   return <div
@@ -332,7 +343,7 @@ export const AcpStep = memo(function AcpStep({
     data-item-id={call.id}
     data-step="tool"
     data-status={call.status}
-    data-step-status={status}
+    data-step-status={waitingApproval ? 'waiting' : status}
     data-tool-kind={kind}
     data-open={open || undefined}
     data-find-hit={findState}
@@ -348,10 +359,14 @@ export const AcpStep = memo(function AcpStep({
     </button>
     {status === 'completed'
       ? <span className={styles.stepStatus} data-status={status} role="img" aria-label={statusWord}><Icon name="check" size={12} /></span>
-      : <span className={styles.stepStatus} data-status={status} data-active={(latest && status === 'in_progress') || undefined} data-acp-tool-exit={failedStatus?.exit ?? undefined}>
-          <Icon name={statusIcon(status)} size={12} />{statusWord}
-        </span>}
-    <AcpDuration sessionId={snapshot.id} id={call.id} running={!ended && stepRunning(call.status)} kind="step" />
+      : waitingApproval
+        ? <span className={styles.stepStatus} data-status="waiting" data-acp-step-awaiting="">
+            <Icon name="shield" size={12} />{statusWord}
+          </span>
+        : <span className={styles.stepStatus} data-status={status} data-active={(latest && status === 'in_progress') || undefined} data-acp-tool-exit={failedStatus?.exit ?? undefined}>
+            <Icon name={statusIcon(status)} size={12} />{statusWord}
+          </span>}
+    {!waitingApproval && <AcpDuration sessionId={snapshot.id} id={call.id} running={!ended && stepRunning(call.status)} kind="step" />}
     {open && <div className={styles.stepBodyRail}>
       <ToolBody
         id={bodyId}

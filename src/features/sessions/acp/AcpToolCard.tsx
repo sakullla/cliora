@@ -1,4 +1,4 @@
-import { memo, useId, useRef, useState } from 'react';
+import { memo, useContext, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import type { AcpToolCall } from '../../../types/acp';
@@ -6,6 +6,7 @@ import { acpCardAnswerable, acpIsLive } from '../acpSession';
 import { AcpPermissionCard } from './AcpPermissionCard';
 import { AcpDuration } from './AcpDuration';
 import { failedStatusLabel, failedStepHint, useTitleCut } from './AcpStep';
+import { AcpDetailContext } from './acpDetailContext';
 import { stepRunning } from './acpStepMemory';
 import { AcpToolBody, renderRuns, toolOutputText, toolSummaryOf } from './AcpToolBody';
 import { useAcpContextTarget } from './acpContextTarget';
@@ -67,6 +68,7 @@ export const AcpToolCard = memo(function AcpToolCard({
   const bodyId = useId();
   const headRef = useRef<HTMLDivElement | null>(null);
   const [override, setOverride] = useViewMemory<boolean | null>(`card:${call.id}`, null);
+  const detail = useContext(AcpDetailContext);
   const [stopping, setStopping] = useState(false);
   const [stopError, setStopError] = useState('');
   // Starts unforced, so a card that mounts already targeted opens too, and repeated locateNonce re-opens.
@@ -85,7 +87,10 @@ export const AcpToolCard = memo(function AcpToolCard({
   // Failed calls and approvals docked to the bottom Action Dock stay compact and folded by default
   // (manual expand still works, and approved calls expand normally once running, R4).
   const defaultOpen = !receiptDocked && (answerable || call.status === 'in_progress' || call.status === 'pending');
-  const open = override ?? defaultOpen;
+  // The detailed process (ADR-4) opens every other card.
+  const open = override ?? (defaultOpen || (detail && !receiptDocked));
+  // Waiting for the user's answer is not running: no timer, no spinner (D5).
+  const waitingApproval = answerable && stepRunning(call.status);
   const title = call.title || call.callId;
   const summary = toolSummaryOf(call, searchQuery.trim() ? null : snapshot.directory);
   const fullSummary = toolSummaryOf(call);
@@ -96,7 +101,7 @@ export const AcpToolCard = memo(function AcpToolCard({
     && (call.status === 'pending' || call.status === 'in_progress' || call.status === 'paused');
   // A failed call names its exit on the status chip, always visible (ADR-4).
   const failedStatus = call.status === 'failed' && !answerable ? failedStatusLabel(call, snapshot, t) : null;
-  const statusLabel = failedStatus ? failedStatus.label : t(request?.userQuestion && answerable ? 'sessions.taskNeedsAnswer' : toolStatusKey(call.status));
+  const statusLabel = failedStatus ? failedStatus.label : t(request?.userQuestion && answerable ? 'sessions.taskNeedsAnswer' : waitingApproval ? 'sessions.taskNeedsApproval' : toolStatusKey(call.status));
   const quietCompleted = call.status === 'completed' && !answerable;
   const [titleRef, titleCut] = useTitleCut(open);
   const failedHint = !open && call.status === 'failed' ? failedStepHint(call, snapshot, t, !!failedStatus?.exit) : '';
@@ -143,7 +148,7 @@ export const AcpToolCard = memo(function AcpToolCard({
             the half-written JSON over and over (R24). */}
         {arriving && <span className={styles.toolInput} data-acp-raw-progress={call.rawInput?.length ?? 0}>{t('sessions.acpToolInputProgress', { count: call.rawInput?.length ?? 0 })}</span>}
       </button>
-      <AcpDuration sessionId={snapshot.id} id={call.id} running={acpIsLive(snapshot) && stepRunning(call.status)} kind="card" />
+      {!waitingApproval && <AcpDuration sessionId={snapshot.id} id={call.id} running={acpIsLive(snapshot) && stepRunning(call.status)} kind="card" />}
       {receiptDocked
         ? null
         : quietCompleted
@@ -151,7 +156,7 @@ export const AcpToolCard = memo(function AcpToolCard({
               <Icon name="check" size={12} />
             </span>
           : <span className={styles.toolStatus} data-status={answerable ? 'waiting' : call.status} data-acp-tool-exit={failedStatus?.exit ?? undefined}>
-              <Icon name={toolStatusIcon(call.status)} size={12} className={call.status === 'in_progress' && acpIsLive(snapshot) ? styles.toolSpinner : undefined} />
+              <Icon name={waitingApproval ? 'shield' : toolStatusIcon(call.status)} size={12} className={!waitingApproval && call.status === 'in_progress' && acpIsLive(snapshot) ? styles.toolSpinner : undefined} />
               {statusLabel}
             </span>}
     </div>

@@ -62,6 +62,9 @@ import {
   writeAcpDraft,
 } from './acp/acpDraftStorage';
 import { launchInitialSettings, readAcpConfigCatalog } from './acp/acpConfigCatalog';
+import { isAcpDetailChord, readAcpDetail, toggleAcpDetail } from './acp/acpDetailContext';
+import { clearDiffComments, remapDiffComments } from './acp/diffCommentsModel';
+import { clearDiffKept, remapDiffKept } from './acp/diffKeptModel';
 import { acpDisplayVars, acpNoticeAllowed, acpNoticeChime, acpNoticeEdge, acpZoomAction, type AcpNoticeState } from './acp/acpDisplay';
 import { WorkbenchMenu } from './WorkbenchMenu';
 import { buildConversationTargetMenu, buildSessionRowMenu, buildStageMoreMenu, type ConversationTargetCallbacks, type WorkbenchMenuNode } from './workbenchMenuModel';
@@ -2603,6 +2606,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     for (const [oldId, newId] of entries) {
       remapAcpDraft(oldId, newId);
       void moveDraftAttachments(oldId, newId);
+      // The diff review (comments and kept hunks) follows the conversation to its new id.
+      remapDiffComments(oldId, newId);
+      remapDiffKept(oldId, newId);
     }
     setInspectorPrefs((current) => {
       let changed = false;
@@ -2939,6 +2945,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       });
       clearAcpDraft(id);
       forgetDraftAttachments(id);
+      // A closed conversation's diff review goes with it.
+      clearDiffComments(id);
+      clearDiffKept(id);
     }
     setRenamingSessionId((current) => (current === id ? null : current));
     setInspectorPrefs((current) => {
@@ -5016,6 +5025,19 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         toggleSplit();
         return;
       }
+      // ADR-4: Ctrl+O (every platform) shows or hides the conversation's detailed process
+      // while a conversation is on stage. A terminal keeps the key: a focused terminal
+      // pane of a split, or any xterm, sends it to its CLI instead. An input method that
+      // is composing keeps it too.
+      if (isAcpDetailChord(event) && selectedIdRef.current && acpStore.has(selectedIdRef.current)) {
+        const target = event.target instanceof Element ? event.target : null;
+        const pane = target?.closest<HTMLElement>('[data-pane-session]');
+        if (!target?.closest('.xterm') && (!pane || pane.dataset.acp === 'true')) {
+          event.preventDefault();
+          toggleAcpDetail(pane?.dataset.paneSession ?? selectedIdRef.current);
+          return;
+        }
+      }
       if (mod && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'b') {
         event.preventDefault();
         toggleRail();
@@ -6690,7 +6712,10 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           worktreeCount: ledger.length,
           pinned,
           autoApprove: conversation?.autoApproveToggle ? conversation.autoApprove : undefined,
+          detailView: conversation ? readAcpDetail(session.id) : undefined,
           labels: {
+            acpDetailView: t('sessions.acpDetailView'),
+            acpDetailViewHint: t('sessions.acpDetailViewHint'),
             acpAutoApprove: t('sessions.acpAutoApprove'),
             acpAutoApproveHint: t('sessions.acpAutoApproveHint'),
             acpHistoryOpen: t('sessions.acpHistoryOpen'),
@@ -6752,6 +6777,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
               setAppearanceOpen(false);
               setShortcutsOpen(true);
             },
+            onToggleDetailView: () => { toggleAcpDetail(session.id); },
             onToggleAutoApprove: () => {
               if (!conversation) return;
               void acp.setAutoApprove(session.id, !conversation.autoApprove)

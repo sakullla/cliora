@@ -1,7 +1,8 @@
-import { memo, useId, useRef, useState } from 'react';
+import { memo, useContext, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import { AcpToolCard } from './AcpToolCard';
+import { AcpDetailContext } from './acpDetailContext';
 import { useViewMemory, type AcpTimelineRowState } from './acpRenderCache';
 import type { AcpToolItem, ToolGroupKindCount } from './timelineModel';
 import { toolKindView } from './acpView';
@@ -49,8 +50,9 @@ export const AcpToolGroup = memo(function AcpToolGroup({
   const { t } = useTranslation();
   const bodyId = useId();
   const toggleRef = useRef<HTMLButtonElement | null>(null);
+  const detail = useContext(AcpDetailContext);
   const [choice, setOpen] = useViewMemory<boolean | null>(id, null);
-  const open = choice ?? false;
+  const open = choice ?? detail;
   const [prevForceOpen, setPrevForceOpen] = useState(false);
   if (forceOpen !== prevForceOpen) {
     setPrevForceOpen(forceOpen);

@@ -2242,7 +2242,8 @@ test('R4 chat/ACP redesign contracts: 3-layer bottomDock, AcpContextRing, inline
   // 3-layer bottomDock + single conditional statusLayer
   assert.match(convTsx, /className=\{styles\.bottomDock\}/);
   assert.match(convTsx, /className=\{styles\.statusLayer\}/);
-  assert.doesNotMatch(convTsx, /AcpDetailContext|AcpContextNotice/);
+  // AcpDetailContext returns with ADR-4 (tests/native/acp-detail-view.test.mjs).
+  assert.doesNotMatch(convTsx, /AcpContextNotice/);
   // Inline v1 plan inside timeline viewport (never clamped by legacy pinned max-height: 25%,
   // and sits naturally below non-empty rows instead of stretched to the bottom edge)
   const acpCss = read('src/features/sessions/acp/acp.module.css');
@@ -2262,7 +2263,6 @@ test('R4 chat/ACP redesign contracts: 3-layer bottomDock, AcpContextRing, inline
   for (const deletedRel of [
     'src/features/sessions/AcpAdvancedConfig.tsx',
     'src/features/sessions/acp/AcpCollapseRail.tsx',
-    'src/features/sessions/acp/acpDetailContext.ts',
     'src/features/sessions/acp/AcpTelemetryMeter.tsx',
     'src/features/sessions/acp/acpRate.ts',
     'src/features/sessions/acp/AcpContextNotice.tsx',

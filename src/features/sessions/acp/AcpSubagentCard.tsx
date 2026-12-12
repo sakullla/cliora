@@ -1,4 +1,4 @@
-import { memo, useId, useMemo, useRef, useState } from 'react';
+import { memo, useContext, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import type { AcpTimelineItem } from '../../../types/acp';
@@ -11,6 +11,7 @@ import { AcpMessage } from './AcpMessage';
 import { AcpPlan } from './AcpPlan';
 import { AcpStep } from './AcpStep';
 import { AcpToolCard } from './AcpToolCard';
+import { AcpDetailContext } from './acpDetailContext';
 import { useRevealOnce, useViewMemory, type AcpTimelineRowState } from './acpRenderCache';
 import { splitMatchRuns } from './acpSearch';
 import { formatTokens, previewText, subagentStateKey, subagentSummaryView, visibleControls } from './acpView';
@@ -124,7 +125,9 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
     return false;
   }), [children, snapshot, dockedAskUser, dockedApprovals]);
 
-  const open = choice ?? hasLiveCard;
+  // The detailed process (ADR-4) opens every subagent card too.
+  const detail = useContext(AcpDetailContext);
+  const open = choice ?? (detail || hasLiveCard);
 
   const summaryView = useMemo(() => subagentSummaryView(item.summary), [item.summary]);
   // A stopped or unreported run may still say how it ended in its own result.
