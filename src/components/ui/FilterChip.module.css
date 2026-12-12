@@ -75,6 +75,6 @@
 }
 .chip[data-active="true"] .count,
 .chip[aria-pressed="true"] .count {
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  background: var(--surface);
   color: var(--accent);
 }

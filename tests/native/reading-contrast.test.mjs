@@ -148,8 +148,19 @@ test('badge tones and description text on the raised surface stay at WCAG 4.5:1'
     }
   }
   const chip = readFileSync(new URL('src/components/ui/FilterChip.module.css', root), 'utf8');
-  assert.match(chip, /\[data-active="true"\][^{]*\{[^}]*color:\s*var\(--accent\)/);
-  assert.match(chip, /\[data-active="true"\][^{]*\{[^}]*background:\s*var\(--accent-soft\)/);
+  const assertTokenPair = (selectorPattern, label) => {
+    const rule = chip.match(selectorPattern);
+    assert.ok(rule, `${label} rule is not declared`);
+    const ink = rule[1].match(/(?:^|;)\s*color:\s*var\(--([\w-]+)\)/);
+    const fill = rule[1].match(/(?:^|;)\s*background(?:-color)?:\s*var\(--([\w-]+)\)/);
+    assert.ok(ink && fill, `${label} must set color and opaque background from tokens`);
+    for (const [name, theme] of themes) {
+      ratioAtLeast(wcag(hexBytes(theme[ink[1]]), hexBytes(theme[fill[1]])), 4.5, `${name} ${label} (--${ink[1]} on --${fill[1]})`);
+    }
+  };
+  assertTokenPair(/\.chip\[data-active="true"\],\s*\.chip\[aria-pressed="true"\]\s*\{([^}]*)\}/, 'FilterChip active');
+  assertTokenPair(/\.count\s*\{([^}]*)\}/, 'FilterChip resting count');
+  assertTokenPair(/\.chip\[data-active="true"\]\s+\.count,\s*\.chip\[aria-pressed="true"\]\s+\.count\s*\{([^}]*)\}/, 'FilterChip active count');
 });
 
 test('chart series are distinct and keep non-text contrast in both themes', () => {

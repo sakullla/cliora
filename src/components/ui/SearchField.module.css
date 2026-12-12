@@ -1,8 +1,8 @@
+/* External sizing stays at single-class specificity so callers can set flex/width;
+   internal flex layout and inner input reset are insulated under [data-field-frame]
+   so lazy-loaded consumer CSS modules cannot collapse SearchField into a vertical stack. */
 .field {
   position: relative;
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-2);
   min-width: 0;
   width: 100%;
   min-height: var(--control-h);
@@ -13,7 +13,14 @@
   color: var(--text-3);
   transition: border-color var(--fast) var(--ease), box-shadow var(--fast) var(--ease), background-color var(--fast) var(--ease), color var(--fast) var(--ease);
 }
-.field[data-size="sm"] {
+:global(.search-field).field[data-field-frame] {
+  display: inline-flex;
+  flex-direction: row;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+:global(.search-field).field[data-field-frame][data-size="sm"] {
   min-height: var(--control-h-sm);
   padding: 0 var(--space-2);
   gap: var(--space-1_5);
@@ -30,14 +37,14 @@
   opacity: .55;
   cursor: not-allowed;
 }
-.icon {
+:global(.search-field).field[data-field-frame] > .icon {
   display: inline-grid;
   place-items: center;
   flex: none;
   color: inherit;
   pointer-events: none;
 }
-.input {
+:global(.search-field).field[data-field-frame] > .input {
   flex: 1 1 auto;
   width: 0;
   min-width: 0;
@@ -52,8 +59,8 @@
   font-weight: var(--fw-regular);
   line-height: 1.4;
 }
-.input:hover,
-.input:focus {
+:global(.search-field).field[data-field-frame] > .input:hover,
+:global(.search-field).field[data-field-frame] > .input:focus {
   border: 0;
   outline: none;
   box-shadow: none;
@@ -61,7 +68,7 @@
 .input::placeholder {
   color: var(--text-3);
 }
-.clear {
+:global(.search-field).field[data-field-frame] > .clear {
   display: inline-grid;
   place-items: center;
   flex: none;
@@ -78,12 +85,12 @@
   box-shadow: none;
   transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
 }
-.clear:hover:not(:disabled),
-.clear:active:not(:disabled) {
+:global(.search-field).field[data-field-frame] > .clear:hover:not(:disabled),
+:global(.search-field).field[data-field-frame] > .clear:active:not(:disabled) {
   background: var(--surface-3);
   color: var(--text);
 }
-.clear:focus-visible {
+:global(.search-field).field[data-field-frame] > .clear:focus-visible {
   outline: var(--focus-ring);
   outline-offset: 1px;
 }
