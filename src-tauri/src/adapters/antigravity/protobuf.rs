@@ -54,6 +54,13 @@ impl<'a> Reader<'a> {
         Reader { data, position: 0 }
     }
 
+    /// The first value of a packed repeated varint payload. An empty payload
+    /// has none, and one that does not open as a varint yields none rather
+    /// than failing the row: the value only lends the row a time.
+    pub(crate) fn first_varint(data: &'a [u8]) -> Option<u64> {
+        read_varint(data).ok().map(|(value, _)| value)
+    }
+
     pub(crate) fn done(&self) -> bool {
         self.position >= self.data.len()
     }
@@ -213,6 +220,16 @@ mod tests {
         let mut reader = Reader::new(&blob);
         let (_, _, value) = reader.next().unwrap();
         assert_eq!(value.as_varint(), Err(Mismatch));
+    }
+
+    #[test]
+    fn first_value_of_a_packed_field_is_read_or_absent() {
+        // Two values of one varint each, then a two-byte value: 300 = 0xAC 0x02.
+        assert_eq!(Reader::first_varint(&encode::packed_varints(&[7, 9])), Some(7));
+        assert_eq!(Reader::first_varint(&[0xac, 0x02, 0x01]), Some(300));
+        assert_eq!(Reader::first_varint(&[]), None);
+        // Truncated: nothing is borrowed from it.
+        assert_eq!(Reader::first_varint(&[0x80]), None);
     }
 
     #[test]

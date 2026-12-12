@@ -49,11 +49,14 @@
 //!   and `description` are required before agy loads a skill, so directories
 //!   without `SKILL.md` are not skills here and enabling a contract-breaking
 //!   package is refused.
-//! * **History/usage** ([RE] for 1.2.x plus the 1.5.9 remote capture, see
-//!   [`history`] and [`protobuf`]): the conversation index, transcripts and
-//!   per-conversation protobuf usage rows of both data roots are read-only
-//!   indexed and deduplicated by native session id; any schema drift skips
-//!   the row and degrades the session to partial instead of guessing.
+//! * **History/usage** ([RE] for 1.2.x plus the 1.5.9 remote capture and the
+//!   1.5.28 local capture, see [`history`] and [`protobuf`]): the conversation
+//!   index, transcripts and per-conversation protobuf usage rows of both data
+//!   roots are read-only indexed and deduplicated by native session id; any
+//!   schema drift skips the row and degrades the session to partial instead
+//!   of guessing. 1.5.x usage rows carry no clock of their own: each takes
+//!   the time of the transcript row it verifiably names (same step index,
+//!   same counters), which is what keeps them inside a dated usage report.
 //! * **Settings** (1.5.9 evidence run, see [`configuration`]): the signed-in
 //!   machine's `antigravity-cli/settings.json` held exactly `model` (the
 //!   display-name string the native `/model` panel persists) and

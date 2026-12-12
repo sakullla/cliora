@@ -3,11 +3,13 @@
 //! `conversations/<id>.db` usage rows, read from two native layouts.
 //!
 //! [RE] evidence: third-party reverse engineering (codeburn against `agy`
-//! 1.2.x; the local machine runs 1.3.1 but has never produced data, so every
+//! 1.2.x; no 1.3-era install has produced data to desensitize, so every
 //! legacy fixture is hand-built from the documented schema — 02 ADR-2
 //! evidence policy) plus the 1.5.9 layout captured on the authorized remote
 //! (`docs/verification/remote-workflow/agy-1.5.9/`, fixture
-//! `tests/fixtures/history/antigravity-cli-1.5.9/sessions.json`).
+//! `tests/fixtures/history/antigravity-cli-1.5.9/sessions.json`), and the
+//! 1.5.28 usage-row shapes read on a local Windows install (fixture
+//! `tests/fixtures/history/antigravity-cli-1.5.28/sessions.json`).
 //!
 //! Data roots, both read-only and deduplicated by native conversation id
 //! (the 1.5.9 root is scanned first, so an id stored in both roots keeps its
@@ -48,12 +50,12 @@
 //!   `ModelUsageStats` (`exa.codeium_common_pb`: 2 input_tokens UNCACHED,
 //!   3 output_tokens = 9 + 10, 4 cache_write_tokens, 5 cache_read_tokens,
 //!   9 thinking_output_tokens, 10 response_output_tokens, 11 response_id),
-//!   ChatModel 19 model config id, 21 display name, 9 → 4 timestamp; row
-//!   field 4 generation uuid. Field 2 (stepIndices) is a bare varint in the
-//!   legacy [RE] shape and length-delimited (packed/repeated) in every
-//!   sampled 1.5.9 row; the value is unused, but the wire shape proves the
-//!   row matches its layout. 1.5.9 also stamps a new unknown top-level
-//!   field 8 (~0.3 KB submessage), skipped as an ordinary unknown field.
+//!   ChatModel 19 model config id, 21 display name; row field 4 generation
+//!   uuid. Field 2 (stepIndices) is a bare varint in the legacy [RE] shape
+//!   and length-delimited (packed/repeated) in every sampled 1.5.x row; its
+//!   first entry names the transcript row of the same call. 1.5.9 also
+//!   stamps a new unknown top-level field 8 (~0.3 KB), skipped as an
+//!   ordinary unknown field.
 //! * 1.5.9 transcripts carry a second, transcript-side usage source:
 //!   `PLANNER_RESPONSE` rows hold `input_tokens`, `output_tokens`,
 //!   `cache_read_tokens` and `model`. Those counters substitute for
@@ -73,7 +75,18 @@
 //! unexpected wire type, truncated blob, malformed transcript line, missing
 //! own conversation database) skips that row and marks the session partial.
 //! A direct child's missing usage database omits only that child's events.
-//! Fields are never guessed.
+//! Fields are never guessed. One 1.5.28 shape is not drift: a row attached
+//! to no step, naming no response and holding no counters is a generation
+//! outside the conversation and adds nothing.
+//!
+//! Event time (1.5.28 local capture, see [`transcript_time`]): the legacy [RE]
+//! shape reads ChatModel 9 → 4, but no sampled 1.5.28 row carries that field —
+//! ChatModel 9 holds fields 1, 2 and 10 there and no clock — so a database
+//! row alone is untimed and the usage report drops it from every date
+//! range. On the CLI layout the row therefore takes the `created_at` of the
+//! transcript `PLANNER_RESPONSE` row it verifiably names: the same
+//! `step_index` and all three equal counters. A row without such a match
+//! keeps whatever time the database holds, or none.
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -172,7 +185,9 @@ fn scan_root(
         // the parent stamp so the scan still parses the parent.
         let prefix = match layout {
             Layout::Legacy => "antigravity-session-v3",
-            Layout::Cli => "antigravity-session-cli-v1",
+            // v2 gives usage rows their event time, so every session indexed
+            // by the untimed v1 parser is parsed again once.
+            Layout::Cli => "antigravity-session-cli-v2",
         };
         let checked = (|| -> Result<String, String> {
             let transcript = crate::history::source_cache::optional_stamp(&transcript_path(root, id), cancelled)?;
@@ -592,7 +607,7 @@ pub fn parse_controlled(
     } else {
         // A root usage database that cannot be opened is still a parse failure.
         // A child database omits that child's usage and keeps its transcript.
-        append_usage(&mut session, &usage_db, layout, &mut seen, None, cancelled)?;
+        append_usage(&mut session, &usage_db, layout, &mut seen, None, &transcript_times(&transcript_usage), cancelled)?;
     }
     attach_direct_children(&mut session, &connection, layout, &root, &id, &mut seen, cancelled)?;
     check_cancelled(cancelled)?;
@@ -632,6 +647,9 @@ fn workspace_path(entry: &str) -> Option<String> {
 
 /// The 1.5.9 transcript-side counters of one PLANNER_RESPONSE row.
 struct TranscriptUsage {
+    /// The transcript row's `step_index`; a gen_metadata row names it as the
+    /// first entry of its own step indices.
+    step_index: Option<u64>,
     line: usize,
     input: u64,
     output: u64,
@@ -711,6 +729,7 @@ fn transcript_usage_row(row: &Value, line: usize) -> Result<TranscriptUsage, Mis
         row.get(name).and_then(Value::as_u64).ok_or(Mismatch)
     };
     Ok(TranscriptUsage {
+        step_index: row.get("step_index").and_then(Value::as_u64),
         line,
         input: counter("input_tokens")?,
         output: counter("output_tokens")?,
@@ -758,12 +777,39 @@ fn record_transcript_usage(
     }
 }
 
+/// Transcript `PLANNER_RESPONSE` rows by step index, for lending a database
+/// usage row its time.
+type TranscriptTimes<'a> = HashMap<u64, Vec<&'a TranscriptUsage>>;
+
+fn transcript_times(usage: &[TranscriptUsage]) -> TranscriptTimes<'_> {
+    let mut times: TranscriptTimes<'_> = HashMap::new();
+    for event in usage {
+        if let Some(step_index) = event.step_index {
+            times.entry(step_index).or_default().push(event);
+        }
+    }
+    times
+}
+
+/// The time of the transcript row behind one database usage row. Only a row
+/// with the same step index and all three equal counters is that call; any
+/// other row lends nothing, so the event stays untimed instead of borrowing
+/// a neighbour's time.
+fn transcript_time(times: &TranscriptTimes<'_>, event: &GenerationUsage) -> Option<i64> {
+    times
+        .get(&event.step_index?)?
+        .iter()
+        .find(|row| row.input == event.input && row.output == event.output && row.cache_read == event.cache_read)
+        .and_then(|row| row.timestamp)
+}
+
 fn append_usage(
     session: &mut ParsedSession,
     usage_db: &Path,
     layout: Layout,
     seen: &mut HashSet<String>,
     attribution: Option<UsageAttribution>,
+    times: &TranscriptTimes<'_>,
     cancelled: &dyn Fn() -> bool,
 ) -> Result<(), String> {
     let usage = open_conversation(usage_db)?;
@@ -779,13 +825,17 @@ fn append_usage(
             Ok(None) => {}
             Ok(Some(event)) => {
                 let response_id = event.response_id.clone();
+                // The transcript row verified as the same call is the
+                // observed 1.5.x clock; the database's own time stands in
+                // only for a row no transcript row names.
+                let timestamp = transcript_time(times, &event).or(event.timestamp);
                 record_usage(session, seen, UsageEvent {
                     native_cost_usd: None,
                     native_usage: None,
                     request_count: Some(1),
                     id: response_id,
                     model: event.model,
-                    timestamp: event.timestamp,
+                    timestamp,
                     input: Some(event.input),
                     output: Some(event.output),
                     cache_read: Some(event.cache_read),
@@ -915,7 +965,7 @@ fn attach_direct_children(
                 name: name.clone(),
                 session_key: Some(id.clone()),
             };
-            match append_usage(session, &usage_db, layout, seen, Some(attribution), cancelled) {
+            match append_usage(session, &usage_db, layout, seen, Some(attribution), &transcript_times(&child_usage), cancelled) {
                 Ok(()) => {}
                 Err(error) if cancelled() || scan_cancelled(&error) => return Err(error),
                 Err(_) => session.partial = true,
@@ -954,6 +1004,9 @@ struct GenerationUsage {
     cache_write: u64,
     model: Option<String>,
     timestamp: Option<i64>,
+    /// The first step index of the row (1.5.x): the transcript
+    /// `PLANNER_RESPONSE` row it belongs to. A legacy row never has one.
+    step_index: Option<u64>,
 }
 
 /// Walks one `gen_metadata` blob. `Ok(None)` means the row carries no usage
@@ -961,14 +1014,15 @@ struct GenerationUsage {
 /// and marks the session partial, never guessing a field.
 fn parse_generation(blob: &[u8], layout: Layout) -> Result<Option<GenerationUsage>, Mismatch> {
     let mut chat_model: Option<&[u8]> = None;
+    let mut step_index = None;
     let mut reader = Reader::new(blob);
     while !reader.done() {
         let (number, _, field) = reader.next()?;
         // Documented row fields: 1 ChatModel (message), 2 stepIndices, 4
         // generation uuid (string). Field 2 is a bare varint in the legacy
-        // [RE] shape and packed (length-delimited) in every sampled 1.5.9
-        // row; the value is unused, but a documented number arriving with
-        // the layout's wrong wire type is drift even then.
+        // [RE] shape and packed (length-delimited) in every sampled 1.5.x
+        // row; a documented number arriving with the layout's wrong wire
+        // type is drift. The first 1.5.x entry names the transcript row.
         match number {
             1 => chat_model = Some(field.as_bytes()?),
             2 => match layout {
@@ -976,7 +1030,10 @@ fn parse_generation(blob: &[u8], layout: Layout) -> Result<Option<GenerationUsag
                     field.as_varint()?;
                 }
                 Layout::Cli => {
-                    field.as_bytes()?;
+                    let packed = field.as_bytes()?;
+                    if step_index.is_none() {
+                        step_index = Reader::first_varint(packed);
+                    }
                 }
             },
             4 => {
@@ -1030,13 +1087,23 @@ fn parse_generation(blob: &[u8], layout: Layout) -> Result<Option<GenerationUsag
             _ => {}
         }
     }
+    let response_id = response_id.filter(|id| !id.is_empty());
     if input_tokens.is_none()
         && output_tokens.is_none()
         && cache_write_tokens.is_none()
         && cache_read_tokens.is_none()
     {
+        if layout == Layout::Cli && step_index.is_none() && response_id.is_none() {
+            // 1.5.28 evidence: a row attached to no step and naming no
+            // response is a generation outside the conversation (six of
+            // 10185 rows, each in a conversation whose transcript has exactly
+            // that many fewer PLANNER_RESPONSE rows). It holds nothing
+            // countable and is not drift.
+            return Ok(None);
+        }
         // The stats submessage exists but holds none of the documented token
-        // counters: drift, not a zero-cost call.
+        // counters on a row that belongs to the conversation: drift, not a
+        // zero-cost call.
         return Err(Mismatch);
     }
     // Documented identity: field 3 = field 9 + field 10. Disagreement means
@@ -1050,7 +1117,7 @@ fn parse_generation(blob: &[u8], layout: Layout) -> Result<Option<GenerationUsag
     }
     // The response_id is the documented dedup key; without it the row cannot
     // be accounted for honestly.
-    let Some(response_id) = response_id.filter(|id| !id.is_empty()) else {
+    let Some(response_id) = response_id else {
         return Err(Mismatch);
     };
     let mut timestamp = None;
@@ -1074,6 +1141,7 @@ fn parse_generation(blob: &[u8], layout: Layout) -> Result<Option<GenerationUsag
         cache_write: cache_write_tokens.unwrap_or(0),
         model,
         timestamp,
+        step_index,
     }))
 }
 
@@ -1104,11 +1172,20 @@ mod tests {
     const CLI_ROWS_FIXTURE: &str =
         include_str!("../../../../tests/fixtures/history/antigravity-cli-1.5.9/sessions.json");
 
+    /// Sanitized 1.5.28 row set read on a local install: gen_metadata rows
+    /// carry no clock of their own, the transcript `PLANNER_RESPONSE` row of
+    /// the same step does, and one row belongs to no step and holds nothing
+    /// countable.
+    const CLI_1528_ROWS_FIXTURE: &str =
+        include_str!("../../../../tests/fixtures/history/antigravity-cli-1.5.28/sessions.json");
+
     const ROOT_ID: &str = "conv_root_20261005_a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6";
     const CHILD_ID: &str = "conv_child_20261005_z9y8x7w6v5u4t3s2r1q0p1o2n3m2l1k0";
     const CLI_ROOT_ID: &str = "conv_159_root_0000000000000000000000000a1";
     const CLI_CHILD_ID: &str = "conv_159_subagent_00000000000000000000b2";
     const CLI_RUNNING_ID: &str = "conv_159_running_0000000000000000000c3";
+    const CLI_1528_ROOT_ID: &str = "conv_1528_root_0000000000000000000000000f1";
+    const CLI_1528_CHILD_ID: &str = "conv_1528_subagent_00000000000000000000f2";
 
     fn fixture() -> Value {
         serde_json::from_str(ROWS_FIXTURE).unwrap()
@@ -1116,6 +1193,10 @@ mod tests {
 
     fn cli_fixture() -> Value {
         serde_json::from_str(CLI_ROWS_FIXTURE).unwrap()
+    }
+
+    fn cli_1528_fixture() -> Value {
+        serde_json::from_str(CLI_1528_ROWS_FIXTURE).unwrap()
     }
 
     /// Encodes one structured fixture generation into its protobuf blob.
@@ -1137,10 +1218,13 @@ mod tests {
         encode_well_formed_generation(row)
     }
 
-    /// The ChatModel submessage both layouts share (stats counters, 9→4
-    /// timestamp wrapper, 19 model config id, 21 display name).
+    /// The ChatModel submessage both layouts share (stats counters, the
+    /// field 9 wrapper, 19 model config id, 21 display name).
     fn chat_model_payload(row: &Value) -> Vec<u8> {
         let mut stats = Vec::new();
+        if let Some(value) = row["stats_unknown"]["1"].as_u64() {
+            stats.extend(encode::varint_field(1, value));
+        }
         if let Some(value) = row["input_tokens"].as_u64() {
             stats.extend(encode::varint_field(2, value));
         }
@@ -1152,6 +1236,9 @@ mod tests {
         }
         if let Some(value) = row["cache_read_tokens"].as_u64() {
             stats.extend(encode::varint_field(5, value));
+        }
+        if let Some(value) = row["stats_unknown"]["6"].as_u64() {
+            stats.extend(encode::varint_field(6, value));
         }
         if let Some(value) = row["thinking_output_tokens"].as_u64() {
             stats.extend(encode::varint_field(9, value));
@@ -1174,6 +1261,9 @@ mod tests {
         if let Some(value) = row["timestamp"].as_u64() {
             chat_model.extend(encode::bytes_field(9, &encode::varint_field(4, value)));
         }
+        if let Some(wrapper) = row.get("wrapper") {
+            chat_model.extend(encode::bytes_field(9, &wrapper_payload(wrapper)));
+        }
         if let Some(value) = row["model_id"].as_str() {
             chat_model.extend(encode::string_field(19, value));
         }
@@ -1181,6 +1271,27 @@ mod tests {
             chat_model.extend(encode::string_field(21, value));
         }
         chat_model
+    }
+
+    /// The 1.5.28 ChatModel field 9 shape: varints 1 and/or 2 and a nested
+    /// message 10 of two varints. No sampled row carries a field 4 there.
+    fn wrapper_payload(wrapper: &Value) -> Vec<u8> {
+        let mut out = Vec::new();
+        for number in [1, 2, 4] {
+            if let Some(value) = wrapper.get(number.to_string()).and_then(Value::as_i64) {
+                out.extend(encode::varint_field(number, value as u64));
+            }
+        }
+        if let Some(nested) = wrapper.get("10") {
+            let mut inner = Vec::new();
+            for number in [1, 2, 3, 4] {
+                if let Some(value) = nested.get(number.to_string()).and_then(Value::as_u64) {
+                    inner.extend(encode::varint_field(number, value));
+                }
+            }
+            out.extend(encode::bytes_field(10, &inner));
+        }
+        out
     }
 
     fn encode_well_formed_generation(row: &Value) -> Vec<u8> {
@@ -1196,10 +1307,10 @@ mod tests {
         blob
     }
 
-    /// Encodes one 1.5.9 fixture generation with the observed top-level wire
+    /// Encodes one 1.5.x fixture generation with the observed top-level wire
     /// shapes: field 1 ChatModel, field 2 packed step indices
-    /// (length-delimited), field 4 uuid string, and the new unknown field 8
-    /// submessage.
+    /// (length-delimited; absent on a row that belongs to no step), field 4
+    /// uuid string, and the unknown field 8.
     fn encode_cli_generation(row: &Value) -> Vec<u8> {
         if row["malformed"] == "wrong_wire" {
             // Field 4 is documented length-delimited (36-byte uuid); a varint
@@ -1209,16 +1320,13 @@ mod tests {
             return blob;
         }
         let mut blob = encode::bytes_field(1, &chat_model_payload(row));
-        let indices = row["step_indices"]
-            .as_array()
-            .map(|items| {
-                items
-                    .iter()
-                    .map(|index| index.as_u64().unwrap())
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        blob.extend(encode::bytes_field(2, &encode::packed_varints(&indices)));
+        if let Some(items) = row["step_indices"].as_array() {
+            let indices = items
+                .iter()
+                .map(|index| index.as_u64().unwrap())
+                .collect::<Vec<_>>();
+            blob.extend(encode::bytes_field(2, &encode::packed_varints(&indices)));
+        }
         if let Some(value) = row["generation_uuid"].as_str() {
             blob.extend(encode::string_field(4, value));
         }
@@ -1299,7 +1407,10 @@ mod tests {
     /// fixture link), conversations/<uuid>.db gen_metadata rows in the
     /// observed wire shapes and native transcript rows.
     fn write_cli_fixture(home: &std::path::Path) {
-        let rows = cli_fixture();
+        write_cli_rows(home, cli_fixture());
+    }
+
+    fn write_cli_rows(home: &std::path::Path, rows: Value) {
         let root = super::super::cli_data_root(home);
         std::fs::create_dir_all(&root).unwrap();
         let index = Connection::open(root.join("conversation_summaries.db")).unwrap();
@@ -1687,7 +1798,8 @@ mod tests {
             let expected = if from_cli { &cli_root } else { &legacy_root };
             assert_eq!(source.path, expected.join("conversation_summaries.db"));
             if from_cli {
-                assert!(source.fingerprint.starts_with("antigravity-session-cli-v1|"));
+                // v2 events carry their time, so a v1 index is parsed again.
+                assert!(source.fingerprint.starts_with("antigravity-session-cli-v2|"));
             } else {
                 // The legacy prefix keeps existing cached indexes valid.
                 assert!(source.fingerprint.starts_with("antigravity-session-v3|"));
@@ -1889,6 +2001,192 @@ mod tests {
         assert_eq!(event.output, Some(2));
         assert_eq!(event.cache_read, Some(9));
         assert_eq!(event.attributions[0].session_key.as_deref(), Some(linked));
+    }
+
+    /// Parses the root conversation of the 1.5.28 fixture. The temporary home
+    /// must outlive the parse, so both are returned.
+    fn cli_1528_root() -> (tempfile::TempDir, ParsedSession) {
+        let home = tempfile::tempdir().unwrap();
+        write_cli_rows(home.path(), cli_1528_fixture());
+        let found = sources(home.path()).unwrap();
+        let source = found
+            .iter()
+            .find(|source| source.native_id.as_deref() == Some(CLI_1528_ROOT_ID))
+            .unwrap();
+        let session = parse(source).unwrap();
+        (home, session)
+    }
+
+    fn millis(rfc3339: &str) -> i64 {
+        chrono::DateTime::parse_from_rfc3339(rfc3339).unwrap().timestamp_millis()
+    }
+
+    #[test]
+    fn cli_usage_rows_without_a_database_clock_take_the_matching_transcript_time() {
+        let (_home, session) = cli_1528_root();
+        assert_eq!(session.cwd.as_deref(), Some("C:/Users/example/agy-fixture"));
+        // No sampled 1.5.28 row is drift, the counterless unattached row
+        // included: nothing degrades to partial.
+        assert!(!session.partial, "1.5.28 实测行不应降级 partial");
+        let time = |id: &str| {
+            session
+                .usage
+                .iter()
+                .find(|event| event.id == id)
+                .and_then(|event| event.timestamp)
+        };
+        // Steps 1 and 3 and the two-byte 300 each name the transcript row
+        // with the same step index and the same three counters.
+        assert_eq!(time("resp_1528001_agy_fixture"), Some(millis("2026-12-11T14:38:29Z")));
+        assert_eq!(time("resp_1528002_agy_fixture"), Some(millis("2026-12-11T14:38:37Z")));
+        // Row order is not transcript order (step 300 is logged after step
+        // 9): only the step index finds it.
+        assert_eq!(time("resp_1528003_agy_fixture"), Some(millis("2026-12-11T14:38:48Z")));
+        // A database clock loses to the transcript row verified as the call.
+        assert_eq!(time("resp_1528004_agy_fixture"), Some(millis("2026-12-11T14:39:00Z")));
+        // Same step index, different counters: not that call, no borrowed time.
+        assert_eq!(time("resp_1528005_agy_fixture"), None);
+        // One event per root call: the transcript lends only its time, and
+        // the counterless unattached row adds nothing.
+        let roots: Vec<_> = session.usage.iter().filter(|event| event.attributions.is_empty()).collect();
+        assert_eq!(roots.len(), 5, "{:?}", session.usage.iter().map(|event| event.id.as_str()).collect::<Vec<_>>());
+        let first = session.usage.iter().find(|event| event.id == "resp_1528001_agy_fixture").unwrap();
+        assert_eq!((first.input, first.output, first.cache_read), (Some(1_275), Some(50), Some(0)));
+        // No sampled 1.5.28 stats row carries cache write.
+        assert_eq!(first.cache_write, Some(0));
+        assert!(!first.input_includes_cache);
+    }
+
+    #[test]
+    fn cli_child_usage_rows_take_their_own_transcript_time() {
+        let (_home, session) = cli_1528_root();
+        let child = session
+            .children
+            .iter()
+            .find(|child| child.key == CLI_1528_CHILD_ID)
+            .unwrap();
+        assert!(child.readable);
+        assert_eq!(child.name.as_deref(), Some("research: 检查重入标记"));
+        let event = session
+            .usage
+            .iter()
+            .find(|event| event.id == "resp_1528_child_agy_fixture")
+            .unwrap();
+        assert_eq!(event.input, Some(2_100));
+        assert_eq!(event.timestamp, Some(millis("2026-12-11T14:38:33Z")));
+        assert_eq!(event.attributions[0].kind, AgentKind::Subagent);
+        assert_eq!(event.attributions[0].session_key.as_deref(), Some(CLI_1528_CHILD_ID));
+    }
+
+    #[test]
+    fn cli_counterless_row_is_drift_only_when_it_belongs_to_the_conversation() {
+        let counterless = json!({"stats_unknown": {"1": 1532}, "display_name": "Gemini 4 Neon (High)"});
+        // Observed: attached to no step and naming no response, so nothing is
+        // countable and the row is not drift.
+        let unattached = encode_cli_generation(&counterless);
+        assert_eq!(parse_generation(&unattached, Layout::Cli), Ok(None));
+        // Synthetic: the same stats on a row that names a step or a call is
+        // still drift, not a zero-cost call.
+        let mut attached = counterless.clone();
+        attached["step_indices"] = json!([5]);
+        assert_eq!(parse_generation(&encode_cli_generation(&attached), Layout::Cli), Err(Mismatch));
+        let mut named = counterless.clone();
+        named["response_id"] = json!("resp_counterless");
+        assert_eq!(parse_generation(&encode_cli_generation(&named), Layout::Cli), Err(Mismatch));
+        // The legacy layout has no evidence for the unattached shape.
+        let legacy = encode::bytes_field(1, &encode::bytes_field(4, &encode::varint_field(1, 1532)));
+        assert_eq!(parse_generation(&legacy, Layout::Legacy), Err(Mismatch));
+    }
+
+    #[test]
+    fn cli_step_index_is_the_first_packed_entry_and_a_legacy_row_has_none() {
+        let mut row = json!({"response_id": "resp_steps", "input_tokens": 1, "output_tokens": 1, "step_indices": [300, 301]});
+        let parsed = parse_generation(&encode_cli_generation(&row), Layout::Cli).unwrap().unwrap();
+        assert_eq!(parsed.step_index, Some(300));
+        row["step_indices"] = json!([]);
+        let empty = parse_generation(&encode_cli_generation(&row), Layout::Cli).unwrap().unwrap();
+        assert_eq!(empty.step_index, None);
+        // Legacy field 2 stays a wire-shape check; the bare varint lends nothing.
+        row.as_object_mut().unwrap().remove("step_indices");
+        let mut legacy = encode_well_formed_generation(&row);
+        legacy.extend(encode::varint_field(2, 7));
+        let parsed = parse_generation(&legacy, Layout::Legacy).unwrap().unwrap();
+        assert_eq!(parsed.step_index, None);
+    }
+
+    /// A fresh index of the 1.5.28 layout, with its temporary home.
+    fn cli_1528_index() -> (tempfile::TempDir, crate::database::Database) {
+        let home = tempfile::tempdir().unwrap();
+        write_cli_rows(home.path(), cli_1528_fixture());
+        let db = crate::database::Database::open(&home.path().join("index.db")).unwrap();
+        refresh_1528(&db, home.path());
+        (home, db)
+    }
+
+    fn refresh_1528(db: &crate::database::Database, home: &std::path::Path) {
+        let registry = crate::adapters::Registry::with_adapters(vec![&crate::adapters::ANTIGRAVITY]).unwrap();
+        let reports = crate::history::refresh_controlled(
+            db,
+            &registry,
+            home,
+            &["antigravity".to_owned()],
+            &|| false,
+        )
+        .unwrap();
+        assert_eq!((reports[0].source_count, reports[0].failed_count, reports[0].incomplete), (1, 0, false), "{}", reports[0].detail);
+    }
+
+    /// The fixture day's usage report for the Antigravity tool only.
+    fn cli_1528_day(db: &crate::database::Database) -> crate::history::UsageReport {
+        let day = millis("2026-12-11T00:00:00Z");
+        crate::history::usage_report(
+            db,
+            &crate::history::HistoryFilter {
+                tool_id: Some("antigravity".into()),
+                from_ms: Some(day),
+                to_ms: Some(day + 86_400_000),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn cli_usage_report_dates_every_call_and_redates_an_index_built_before_the_fix() {
+        let (home, db) = cli_1528_index();
+        // Every observed row shape is dated, so none drops out of the date
+        // range as untimed (the empty report this bug produced). The synthetic
+        // neighbour-mismatch row alone keeps no time, by design.
+        let dated = cli_1528_day(&db);
+        assert_eq!((dated.totals.requests, dated.untimed_requests, dated.partial_sessions), (5, 1, 0));
+        let input = 1_275 + 282 + 253 + 809 + 2_100;
+        let output = 50 + 9 + 29 + 68 + 90;
+        let cache_read = 1_051 + 1_334 + 1_587 + 11_000;
+        assert_eq!(
+            (dated.totals.input, dated.totals.output, dated.totals.cache_read),
+            (input, output, cache_read)
+        );
+        assert_eq!(dated.timeline.iter().map(|bucket| bucket.totals.total).sum::<u64>(), dated.totals.total);
+
+        // An index written by the untimed v1 parser holds the same calls with
+        // no time: the day's report is empty.
+        db.with_connection(|conn| {
+            conn.execute(
+                "UPDATE history_sessions SET source_fingerprint = replace(source_fingerprint,
+                 'antigravity-session-cli-v2|', 'antigravity-session-cli-v1|')",
+                [],
+            )
+            .map_err(|error| error.to_string())?;
+            conn.execute("UPDATE history_usage SET timestamp = NULL", []).map_err(|error| error.to_string())
+        })
+        .unwrap();
+        let untimed = cli_1528_day(&db);
+        assert_eq!((untimed.totals.requests, untimed.untimed_requests), (0, 6));
+
+        // The unchanged native files are read again and the calls are dated.
+        refresh_1528(&db, home.path());
+        let redated = cli_1528_day(&db);
+        assert_eq!((redated.totals.requests, redated.untimed_requests), (5, 1));
     }
 
     fn write_child_usage(root: &std::path::Path, id: &str, response_id: &str, input: u64) {
