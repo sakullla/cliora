@@ -5,7 +5,8 @@ import { launchYoloSupport, type AdapterDescriptor } from '../../types/native';
 
 export type WorkbenchRetry =
   | { kind: 'launch'; request: LaunchRequest }
-  | { kind: 'resume'; id: string; mode: LaunchMode };
+  // A remote history record retries against its own host.
+  | { kind: 'resume'; id: string; mode: LaunchMode; targetId?: string };
 export type WorkbenchFailure = { detail: string; retry: WorkbenchRetry };
 export type RemoteWorkbenchIntent = { token: number; toolId?: string; targetId?: string; quickLaunch?: boolean; chooseDirectory?: boolean };
 

@@ -264,6 +264,7 @@ function writeInvalidationFor(name: string, args: Record<string, unknown>): 'all
     case 'delete_prompt':
       return [remoteCacheDomain.prompts, remoteCacheDomain.libraryAndRules];
     case 'launch_cli':
+    case 'resume_remote_history_session':
     case 'close_workbench_session':
     case 'upload_session_files':
       return [];
@@ -718,6 +719,14 @@ export const native = {
   listRemoteSessions: (targetId?: string) => command<RemoteSessionIndexEntry[]>('list_remote_sessions', { targetId: targetId ?? null }),
   listRemoteHistory: () => command<RemoteSessionIndexEntry[]>('list_remote_history'),
   listRemoteNativeHistory: (targetId: string, refresh = false, options?: RemoteOperationOptions<HistorySession[]>) => remoteCommand<HistorySession[]>('list_remote_native_history', { targetId, refresh }, 'read', options),
+  /** What resuming a remote history record runs, without starting it: the same remote planner builds the launch. */
+  copyRemoteHistoryResumeCommand: (targetId: string, id: string, mode: LaunchRequest['mode'], options?: RemoteOperationOptions) => remoteCommand<string>('copy_remote_history_resume_command', { targetId, id, mode }, 'read', options),
+  // A launch like resumeHistorySession: it records the first-run launch fact here, at its definition site.
+  resumeRemoteHistorySession: async (targetId: string, id: string, mode: LaunchRequest['mode']) => {
+    const result = await remoteCommand<LaunchResult>('resume_remote_history_session', { targetId, id, mode }, 'write');
+    markOnboardingLaunched();
+    return result;
+  },
   listRemoteNativeHistorySnapshot: (targetId: string, refresh = false, options?: RemoteOperationOptions<RemoteHistorySnapshot>) => remoteCommand<RemoteHistorySnapshot>('list_remote_native_history_snapshot', { targetId, refresh }, 'read', options),
   getRemoteNativeHistory: (targetId: string, id: string, options?: RemoteOperationOptions<HistoryDetail>) => remoteCommand<HistoryDetail>('get_remote_native_history', { targetId, id }, 'read', options),
   replayWorkbenchSession: (sessionId: string) => command<WorkbenchReplay | string>('replay_workbench_session', { sessionId }),

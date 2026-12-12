@@ -4644,6 +4644,101 @@ fn enabled_target(db: &crate::database::Database, target_id: &str) -> Result<cra
         .ok_or_else(|| native_error("远程主机不可用".into()))
 }
 
+/// A remote history record continued where it ran: the record names its own
+/// tool, conversation and directory. The project is the one the launch
+/// belongs to; the flag says the resume creates it because no saved project
+/// of the host contains that directory.
+fn remote_history_resume(
+    db: &crate::database::Database,
+    target: &crate::remote::RemoteTarget,
+    id: &str,
+    mode: adapters::LaunchMode,
+) -> Result<(launch::LaunchRequest, crate::remote::RemoteProject, bool), ApiError> {
+    let detail = history::remote_native::detail(&adapters::Registry::builtins(), target, id)
+        .map_err(native_error)?;
+    let session = &detail.session;
+    if session.stale {
+        return Err(native_error("会话源最近读取失败，请刷新后重试".into()));
+    }
+    let native_id = session
+        .native_id
+        .as_deref()
+        .filter(|id| history::valid_native_id(id))
+        .ok_or_else(|| native_error("原始记录没有可验证的恢复 ID".into()))?;
+    let directory = session
+        .cwd
+        .as_deref()
+        .map(str::trim)
+        .filter(|cwd| !cwd.is_empty())
+        .ok_or_else(|| native_error("原会话没有工作目录".into()))?;
+    let (project, created) =
+        launch::remote_history_project(db, target, &session.tool_id, directory).map_err(native_error)?;
+    Ok((
+        launch::remote_history_resume_request(&project, &session.tool_id, native_id, directory, mode),
+        project,
+        created,
+    ))
+}
+
+#[tauri::command]
+pub async fn copy_remote_history_resume_command(
+    window: tauri::WebviewWindow,
+    operation: Option<crate::remote::operations::Request>,
+    app: AppHandle,
+    target_id: String,
+    id: String,
+    mode: adapters::LaunchMode,
+) -> Result<String, ApiError> {
+    remote_blocking(window, operation, crate::remote::operations::Kind::Read, move || {
+        app.state::<AppState>().with_database(&app, |db| {
+            let target = enabled_target(db, &target_id)?;
+            bind_remote_target(&target)?;
+            let (request, project, _) = remote_history_resume(db, &target, &id, mode)?;
+            let plan = launch::plan_remote_history(
+                db,
+                &adapters::Registry::builtins(),
+                request,
+                project,
+                target,
+            )
+            .map_err(|error| native_error(error.message))?;
+            launch::native_command(&plan).map_err(native_error)
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn resume_remote_history_session(
+    window: tauri::WebviewWindow,
+    operation: Option<crate::remote::operations::Request>,
+    app: AppHandle,
+    target_id: String,
+    id: String,
+    mode: adapters::LaunchMode,
+) -> Result<launch::LaunchResult, ApiError> {
+    remote_blocking(window, operation, crate::remote::operations::Kind::Write, move || {
+        // The directory becomes a remote project first: the launch, its
+        // session index and a later resume all name the same one.
+        let (request, created) = app.state::<AppState>().with_database(&app, |db| {
+            let target = enabled_target(db, &target_id)?;
+            bind_remote_target(&target)?;
+            let (request, project, created) = remote_history_resume(db, &target, &id, mode)?;
+            let created = created.then(|| (project.path.clone(), project.name.clone()));
+            if created.is_some() {
+                crate::remote::save_project(db, project).map_err(|error| native_error(error.to_string()))?;
+            }
+            Ok::<_, ApiError>((request, created))
+        })?;
+        let mut result = launch_now(&app, request)?;
+        if let Some((path, name)) = created {
+            result.warnings.push(format!("已将 {path} 添加为远程项目「{name}」"));
+        }
+        Ok(result)
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn replay_workbench_session(session_id: String) -> Result<crate::session_host::ReplaySnapshot, ApiError> {
     blocking(move || crate::session_host::replay_snapshot(&session_id).map_err(native_error)).await

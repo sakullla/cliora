@@ -51,7 +51,15 @@ impl Registry {
     }
 
     #[cfg(test)]
-    pub(crate) fn with_fixture_installation(mut self, id: &str, version: &str) -> Self {
+    pub(crate) fn with_fixture_installation(self, id: &str, version: &str) -> Self {
+        self.with_fixture_installation_at(id, version, format!("fixture-cli/{id}"))
+    }
+
+    /// A fixture installation at a chosen path. A bridge that binds the selected
+    /// installation runs it without a shell, and Windows refuses an
+    /// extension-less entry as a script, so such a test names the native image.
+    #[cfg(test)]
+    pub(crate) fn with_fixture_installation_at(mut self, id: &str, version: &str, path: impl Into<String>) -> Self {
         assert!(
             self.get(id).is_some(),
             "fixture must reference a registered adapter"
@@ -59,8 +67,8 @@ impl Registry {
         self.fixture_installations.insert(
             id.into(),
             vec![crate::native::adapter::Installation {
-                path: format!("fixture-cli/{id}"),
-                version: Some(version.into()),
+                path: path.into(),
+                version: Some(version.to_owned()),
                 source: "test_fixture",
                 status: "available",
                 detail: None,

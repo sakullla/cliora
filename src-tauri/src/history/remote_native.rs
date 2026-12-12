@@ -613,6 +613,14 @@ fn sessions_from_home_report(
             parsed.usage.clear();
         }
         let key = parsed.native_id.clone().unwrap_or(relative_key);
+        // A remote record resumes where it ran, so it names a verifiable
+        // native conversation or says why it cannot.
+        let resume_reason = parsed
+            .native_id
+            .as_deref()
+            .filter(|id| super::valid_native_id(id))
+            .is_none()
+            .then(|| "原始记录没有可验证的恢复 ID".to_owned());
         let digest = format!(
             "{:x}",
             Sha256::digest(format!("{}:{key}", adapter.id()).as_bytes())
@@ -641,7 +649,7 @@ fn sessions_from_home_report(
             messages: parsed.messages,
             usage: present_usage(parsed.usage),
             children: present_children(parsed.children),
-            resume_reason: None,
+            resume_reason,
             totals,
         });
     }
