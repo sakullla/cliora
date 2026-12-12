@@ -18,6 +18,7 @@ import { GuideDialog } from '../../components/GuideDialog';
 import { Icon } from '../../components/Icon';
 import { ToolIcon } from '../../components/ToolIcon';
 import { Button, StatusBadge } from '../../components/ui';
+import { navigateChoices } from '../../lib/choiceNavigation';
 import { displayPath } from '../../lib/paths';
 import { extractRemoteAgentFailure, launchFailureDetail } from '../../lib/feedback';
 import { failedInWorkbench, workbenchSessionId, type WorkbenchFailure } from '../sessions/workbenchLaunch';
@@ -560,7 +561,7 @@ export function ManagedTools({ tools, visible = true, remoteTargetId = 'local', 
           {loaded?.error ? null
             : !workspace ? (nativeAvailable ? <><span className="sr-only">{t('home.tools.loadingConfig')}</span><span className={styles.loadingBar} aria-hidden="true" /></> : <span className={styles.unset}>{t('home.tools.nativeOnly')}</span>)
             : profiles.length > 4 ? <ProfileMenu label={t('home.tools.switchProfileLabel', { name: tool.name })} profiles={profiles} selected={selected} appliedCurrent={appliedCurrent} disabled={!!loaded?.busy || !writable} title={switchTitle} onSwitch={(profileId) => void switchProfile(tool.id, profileId)} />
-            : profiles.length ? <div role="radiogroup" aria-label={t('home.tools.switchProfileLabel', { name: tool.name })} title={switchTitle}>{profiles.map((item) => <button key={item.id} type="button" role="radio" aria-checked={item.id === selected?.id} className={item.id === selected?.id ? styles.activeConfig : ''} disabled={loaded?.busy || !writable} title={profileLabel(item.name, item.connection)} onClick={() => { if (item.id !== selected?.id || !appliedCurrent) void switchProfile(tool.id, item.id); }}>{item.name}</button>)}</div>
+            : profiles.length ? <div role="radiogroup" aria-label={t('home.tools.switchProfileLabel', { name: tool.name })} title={switchTitle} onKeyDown={navigateChoices}>{profiles.map((item) => <button key={item.id} type="button" role="radio" aria-checked={item.id === selected?.id} tabIndex={item.id === selected?.id || (!selected && item === profiles[0]) ? 0 : -1} className={item.id === selected?.id ? styles.activeConfig : ''} disabled={loaded?.busy || !writable} title={profileLabel(item.name, item.connection)} onClick={() => { if (item.id !== selected?.id || !appliedCurrent) void switchProfile(tool.id, item.id); }}>{item.name}</button>)}</div>
             : <span className={styles.unset} title={!writable ? switchTitle : undefined}>{t('home.tools.unconfigured')}</span>}
         </div>
         <div className={styles.rowActions}>

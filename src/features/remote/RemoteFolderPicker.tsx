@@ -7,7 +7,7 @@ import { RemoteAgentRecovery, RemoteRevalidatingNotice } from './RemoteAgentReco
 import type { RemoteDirectoryListing, RemoteHostPlatform, RemotePathStyle, RemoteProject, RemoteTarget } from '../../types/remote';
 import { GuideDialog } from '../../components/GuideDialog';
 import { Icon } from '../../components/Icon';
-import { Button } from '../../components/ui';
+import { Button, SearchField } from '../../components/ui';
 import rowMenuStyles from '../../components/RowMenu.module.css';
 import { writeClipboard } from '../../lib/clipboard';
 import { isEditableTarget, modLabel } from '../../lib/shortcut';
@@ -713,7 +713,7 @@ export function RemoteFolderPicker({ open, targetId, initialPath, title, onClose
 
           <section className={styles.browser} aria-label={t('home.remote.picker.folders')}>
             <div className={styles.browserHead}>
-              <label className={styles.filter} data-field-frame=""><Icon name="search" size={13} /><input aria-label={t('home.remote.picker.filter')} placeholder={t('home.remote.picker.filter')} value={filter} spellCheck={false} onChange={(event) => setFilter(event.target.value)} onKeyDown={(event) => { if (event.key === 'ArrowDown') { event.preventDefault(); listRef.current?.focus(); if (folders[0]) setSelected(folders[0].path); } }} /></label>
+              <SearchField size="sm" className={styles.filter} label={t('home.remote.picker.filter')} placeholder={t('home.remote.picker.filter')} value={filter} onChange={setFilter} onKeyDown={(event) => { if (event.key === 'ArrowDown') { event.preventDefault(); listRef.current?.focus(); if (folders[0]) setSelected(folders[0].path); } }} />
               <button type="button" className={styles.hiddenToggle} aria-pressed={showHidden} title={t('home.remote.picker.showHidden')} onClick={toggleHidden}><Icon name={showHidden ? 'eye' : 'eyeOff'} size={13} /><span>{t('home.remote.picker.hiddenCount', { count: hiddenCount })}</span></button>
             </div>
             <RemoteReadStatus state={reads} />

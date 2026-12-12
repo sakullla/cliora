@@ -131,7 +131,7 @@ export function AccountPicker({ toolId, selectedAccountId, onSelect, onBack }: A
   }
 
   return <section className={styles.picker} aria-label={t('tools.accounts.pickerLabel')} onKeyDown={event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); void cancel(true); } }}>
-    <header><div><h3>{t('tools.accounts.pickerTitle')}</h3><p>{metadata?.description ?? t('tools.accounts.pickerDefaultDescription')}</p></div><button onClick={() => void cancel(true)}>{t('tools.accounts.back')}</button></header>
+    <header><div><h3>{t('tools.accounts.pickerTitle')}</h3><p>{metadata?.description ?? t('tools.accounts.pickerDefaultDescription')}</p></div><Button size="sm" onClick={() => void cancel(true)}>{t('tools.accounts.back')}</Button></header>
     <p>{t('tools.accounts.note')}</p>
     {!nativeAvailable && <p role="alert">{t('tools.accounts.pickerNativeOnly')}</p>}
     {(error || state.error) && <p role="alert">{error || state.error}</p>}
@@ -144,18 +144,18 @@ export function AccountPicker({ toolId, selectedAccountId, onSelect, onBack }: A
         <div><strong>{account.label}</strong><span>{cancelledAccounts.current.has(account.id) ? t('tools.accounts.statusCancelled') : accountStateLabel(account.state)}{account.id === selectedAccountId ? t('tools.accounts.draftSelected') : ''}</span></div>
         <p>{account.identity?.email ?? account.identity?.subject ?? t('tools.accounts.noIdentity')}</p>
         <div className={styles.actions}><Button variant="primary" disabled={busy || waiting || !selectable} onClick={() => void select(account)}>{t('tools.accounts.selectAndBack')}</Button>
-          {account.pendingLogin && account.id === loginAccountId && <button disabled={busy} onClick={() => void cancel()}>{t('tools.accounts.cancelLogin')}</button>}
-          {account.pendingLogin?.operation === 'login' && account.id === loginAccountId && state.capability?.browserLink && <button disabled={busy} onClick={() => {
+          {account.pendingLogin && account.id === loginAccountId && <Button size="sm" disabled={busy} onClick={() => void cancel()}>{t('tools.accounts.cancelLogin')}</Button>}
+          {account.pendingLogin?.operation === 'login' && account.id === loginAccountId && state.capability?.browserLink && <Button size="sm" disabled={busy} onClick={() => {
             const request = ++sequence.current; setBusy(true); setError('');
             void native.openAccountLoginLink(account.id, account.pendingLogin!.id).catch(value => { if (isCurrent(request)) setError(errorText(value)); }).finally(() => { if (isCurrent(request)) setBusy(false); });
-          }}>{t('tools.accounts.openAuthPage')}</button>}
-          {!account.pendingLogin && !selectable && <><button disabled={busy || waiting} onClick={() => void check(account)}>{t('tools.accounts.checkStatus')}</button>{state.capability?.managedLogin && <button disabled={busy || waiting} onClick={() => void login(account)}>{t('tools.accounts.retryLogin')}</button>}</>}
+          }}>{t('tools.accounts.openAuthPage')}</Button>}
+          {!account.pendingLogin && !selectable && <><Button size="sm" disabled={busy || waiting} onClick={() => void check(account)}>{t('tools.accounts.checkStatus')}</Button>{state.capability?.managedLogin && <Button size="sm" disabled={busy || waiting} onClick={() => void login(account)}>{t('tools.accounts.retryLogin')}</Button>}</>}
         </div>
         {account.pendingLogin && <p role="status">{t('tools.accounts.waiting')}</p>}
         {account.detail && <details><summary>{t('tools.accounts.detail')}</summary><p>{account.detail}</p></details>}
       </li>;
     })}</ul>
-    {state.capability?.managedLogin && <><button disabled={busy || waiting} onClick={() => setCreating(value => !value)}>{creating ? t('tools.accounts.collapseCreate') : t('tools.accounts.createLogin')}</button>
+    {state.capability?.managedLogin && <><Button size="sm" disabled={busy || waiting} onClick={() => setCreating(value => !value)}>{creating ? t('tools.accounts.collapseCreate') : t('tools.accounts.createLogin')}</Button>
       {creating && <div className={styles.create}><label>{t('tools.accounts.accountName')}<input value={label} onChange={event => setLabel(event.target.value)} /></label>
         {methods.length > 1 && <label>{t('tools.accounts.loginMethod')}<select value={selectedMethod} onChange={event => setMethod(event.target.value as 'browser' | 'device')}>{methods.map(value => <option key={value} value={value}>{metadata?.methods?.[value] ?? (value === 'device' ? t('tools.accounts.methodDevice') : t('tools.accounts.methodBrowser'))}</option>)}</select></label>}
         <p>{metadata?.managedDescription}</p><Button variant="primary" disabled={busy || waiting || !label.trim() || !selectedMethod} onClick={() => void login()}>{t('tools.accounts.addAndLogin')}</Button></div>}

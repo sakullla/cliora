@@ -19,17 +19,17 @@
 .activeChips { display: inline-flex; flex: 1 1 auto; flex-wrap: wrap; align-items: center; gap: var(--space-1); min-width: 0; overflow: visible; }
 /* The way out of the filters never hides behind a clipped row. */
 .activeChips > button { flex: none; }
-.chip { display: inline-flex; align-items: center; gap: var(--space-1); max-width: 220px; min-height: 22px; padding: 0 var(--space-1) 0 var(--space-2); border: 1px solid var(--accent-line); border-radius: var(--radius-pill); background: var(--accent-soft); color: var(--accent); font-size: var(--fs-caption); font-weight: var(--fw-medium); box-shadow: none; }
-.chip > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.chip > svg { flex: none; opacity: .7; }
-.chip:hover:not(:disabled) { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
-.chip:hover:not(:disabled) > svg { opacity: 1; }
+.chip { max-width: 220px; }
+.chip > span { display: inline-flex; align-items: center; gap: var(--space-1); min-width: 0; }
+.chip > span > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chip svg { flex: none; opacity: .75; }
+.chip:hover:not(:disabled) svg { opacity: 1; }
 .freshness { display: inline-flex; align-items: center; gap: var(--space-1); color: var(--text-3); font-size: var(--fs-caption); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .freshness :global(.spinner) { width: 10px; height: 10px; color: var(--accent); }
 
 /* Summary */
 .summary { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-3); }
-.primary, .metric { position: relative; display: grid; align-content: start; gap: var(--space-1); min-width: 0; padding: var(--space-3_5) var(--space-4); border: 1px solid var(--line); border-radius: var(--radius-xl); background: var(--surface); box-shadow: var(--shadow-xs); transition: border-color var(--fast) var(--ease), background-color var(--fast) var(--ease), box-shadow var(--fast) var(--ease); }
+.primary, .metric { position: relative; display: grid; align-content: start; gap: var(--space-1); min-width: 0; padding: var(--space-3_5) var(--space-4); border: 1px solid var(--line); border-radius: var(--radius-xl); background: var(--surface); box-shadow: var(--shadow-card); transition: border-color var(--fast) var(--ease), background-color var(--fast) var(--ease), box-shadow var(--fast) var(--ease); }
 .primary { border-color: var(--accent-line); background: color-mix(in srgb, var(--accent-soft) 52%, var(--surface)); }
 .primary[data-interactive], .metric[data-interactive] { cursor: pointer; user-select: none; -webkit-user-select: none; }
 .metric[data-interactive]:hover:not([data-focus]) { border-color: var(--line-strong); background: var(--surface-hover); }
@@ -92,7 +92,7 @@ button.boundaryChip:hover:not(:disabled) { border-color: var(--warning-line); ba
 .staleRead > button { flex: none; margin-left: auto; }
 
 /* Cards */
-.card { display: grid; align-content: start; gap: var(--space-2_5); min-width: 0; padding: var(--space-4); border: 1px solid var(--line); border-radius: var(--radius-xl); background: var(--surface); box-shadow: var(--shadow-xs); }
+.card { display: grid; align-content: start; gap: var(--space-2_5); min-width: 0; padding: var(--space-4); border: 1px solid var(--line); border-radius: var(--radius-xl); background: var(--surface); box-shadow: var(--shadow-card); }
 .analysisGrid { display: grid; grid-template-columns: minmax(0, 1fr) 270px; gap: var(--space-3); }
 .cardHint { margin: 0; color: var(--text-3); font-size: var(--fs-caption); font-weight: var(--fw-regular); line-height: 1.5; }
 .cardHead + .cardHint { margin-top: 0; }
@@ -161,7 +161,7 @@ button.rankMain:hover:not(:disabled), .sessions button:hover:not(:disabled) { ba
 .rankValue small { color: var(--text-3); font-size: var(--fs-caption); }
 .rankCost { color: var(--text-2); font-size: var(--fs-caption); font-variant-numeric: tabular-nums; text-align: right; }
 .rankCost[data-unpriced] { color: var(--text-3); font-size: var(--fs-caption); }
-.priceButton, .priceButton:hover:not(:disabled) { flex: none; min-height: 24px; padding: 0 var(--space-1_5); border-color: transparent; background: transparent; box-shadow: none; color: var(--text-3); font-size: var(--fs-caption); }
+.priceButton, .priceButton:hover:not(:disabled) { flex: none; min-height: 24px; padding: 0 var(--space-1_5); border: 1px solid transparent; border-radius: var(--radius-sm); background: transparent; box-shadow: none; color: var(--text-3); font-size: var(--fs-caption); }
 .priceButton:hover:not(:disabled) { background: var(--surface-3); color: var(--text); }
 .priceButton[data-unpriced], .priceButton[data-unpriced]:hover:not(:disabled) { border-color: transparent; background: transparent; color: var(--warning); }
 .priceButton[data-unpriced]:hover:not(:disabled) { background: var(--warning-soft); }

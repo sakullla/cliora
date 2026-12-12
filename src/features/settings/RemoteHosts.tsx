@@ -418,8 +418,8 @@ function HostEditor({ draft: initial, passwordSaved, onCancel, onSaved, onBusyCh
       </label>
       <div className={styles.field} data-span="auth" role="group" aria-labelledby={`${formId}-auth`}>
         <span id={`${formId}-auth`}>{t('settings.remoteSsh.authMethod')}</span>
-        <Segmented className={styles.segmented} label={t('settings.remoteSsh.authMethod')} value={draft.authMethod} onChange={(method) => set({ authMethod: method })}
-          options={(['password', 'key'] as AuthMethod[]).map((method) => ({ value: method, label: <><Icon name={method === 'password' ? 'lock' : 'shield'} size={14} />{method === 'password' ? t('settings.remoteSsh.authPassword') : t('settings.remoteSsh.authKey')}</> }))} />
+        <Segmented fullWidth label={t('settings.remoteSsh.authMethod')} value={draft.authMethod} onChange={(method) => set({ authMethod: method })}
+          options={(['password', 'key'] as AuthMethod[]).map((method) => ({ value: method, icon: <Icon name={method === 'password' ? 'lock' : 'shield'} size={14} />, label: method === 'password' ? t('settings.remoteSsh.authPassword') : t('settings.remoteSsh.authKey') }))} />
       </div>
       {draft.authMethod === 'password' ? <label className={styles.field} data-span="secret">
         <span>{t('settings.remoteSsh.password')}</span>

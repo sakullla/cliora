@@ -127,11 +127,11 @@
 .urlRow input { flex: 1; min-width: 0; }
 .urlRow button { min-height: var(--control-h); }
 .typeField { display: grid; gap: var(--space-1_5); color: var(--text); font-size: var(--fs-body); font-weight: var(--fw-medium); }
-.typeSwitch { display: flex; width: fit-content; gap: var(--space-0_5); padding: var(--space-1); border-radius: var(--radius); background: var(--surface-3); }
-.typeSwitch button { min-height: 28px; padding: 0 var(--space-5); border: 0; border-radius: var(--radius-sm); background: transparent; box-shadow: none; color: var(--text-2); font-weight: var(--fw-medium); }
-.typeSwitch button:hover:not(:disabled):not([aria-pressed="true"]) { background: var(--bg); color: var(--text); }
-.typeSwitch button[aria-pressed="true"] { background: var(--surface); color: var(--text); box-shadow: var(--shadow-xs); font-weight: var(--fw-semibold); }
-.typeSwitch button[aria-pressed="true"]:hover { background: var(--surface-3); color: var(--text); box-shadow: var(--shadow-xs); }
+.typeSwitch { display: inline-flex; width: fit-content; gap: var(--space-0_5); padding: var(--space-0_75); border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-2); }
+.typeSwitch button { min-height: var(--segmented-h-sm); padding: 0 var(--space-4); border: 1px solid transparent; border-radius: var(--radius-sm); background: transparent; box-shadow: none; color: var(--text-2); font-size: var(--fs-control); font-weight: var(--fw-medium); transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease), box-shadow var(--fast) var(--ease); }
+.typeSwitch button:hover:not(:disabled):not([aria-pressed="true"]) { background: var(--row-hover); color: var(--text); }
+.typeSwitch button[aria-pressed="true"],
+.typeSwitch button[aria-pressed="true"]:hover:not(:disabled) { background: var(--surface); color: var(--text); box-shadow: var(--shadow-pill-active); font-weight: var(--fw-semibold); }
 .textAction { border: 0; background: transparent; box-shadow: none; color: var(--text-2); }
 .textAction:hover:not(:disabled) { background: var(--surface-3); color: var(--text); }
 .destination { display: flex; flex-wrap: wrap; gap: var(--space-2); }

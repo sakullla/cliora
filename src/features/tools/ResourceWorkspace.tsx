@@ -879,8 +879,8 @@ export function SkillsWorkspace({ toolId, scope, projectPath, contextId, remoteT
           : <div className={doc.body} />}
     {canEditSkill && skillDoc && !transient && !openedFile && (mode === 'edit' || docDirty) && <DocumentFoot dirty={docDirty} note={t('tools.skills.editorNote')}>
       {docDirty
-        ? <button type="button" disabled={busy} onClick={() => void discardSkill()}>{t('common.document.discard')}</button>
-        : <button type="button" onClick={() => setMode('read')}>{t('common.document.done')}</button>}
+        ? <Button size="sm" disabled={busy} onClick={() => void discardSkill()}>{t('common.document.discard')}</Button>
+        : <Button size="sm" onClick={() => setMode('read')}>{t('common.document.done')}</Button>}
       <Button variant="primary" data-dialog-save title={saveShortcutHint()} disabled={busy || !docDirty} onClick={() => void saveSkill()}>{t('tools.skills.save')}</Button>
     </DocumentFoot>}
   </article>;

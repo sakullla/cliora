@@ -6,7 +6,7 @@
 /* Section tabs (shared .tabs look) with the single primary action at the far end. */
 .libraryBar { justify-content: space-between; }
 .libraryBar > :global(.tabs) { flex: 0 1 auto; flex-wrap: wrap; min-width: 0; margin: 0; }
-.libraryBar > :global(.tabs) button { display: inline-flex; align-items: center; gap: var(--space-1_5); min-height: var(--control-h-sm); padding: 0 var(--space-2_5) 0 var(--space-2); }
+.libraryBar > :global(.tabs) button { display: inline-flex; align-items: center; gap: var(--space-1_5); min-height: var(--segmented-h); padding: 0 var(--space-2_5) 0 var(--space-2); }
 .tabIcon { display: grid; place-items: center; color: var(--text-3); }
 .libraryBar > :global(.tabs) button[aria-selected="true"] .tabIcon { color: var(--accent); }
 .tabCount { min-height: var(--space-4); padding: 0 var(--space-1_5); font-size: var(--fs-micro); font-weight: var(--fw-semibold); }
@@ -27,56 +27,18 @@
 .sectionHint { margin: 0; color: var(--text-3); font-size: var(--fs-caption); line-height: 1.45; }
 /* The result line holds the page's one count plus active filter chips and where these items live. */
 .resultBar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1_5) var(--space-2); min-width: 0; }
-.quickTag,
-.quickTag:hover:not(:disabled) {
-  display: inline-flex;
-  align-items: center;
-  max-width: 140px;
-  min-height: 22px;
-  padding: 0 var(--space-2);
-  overflow: hidden;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-pill);
-  background: var(--surface);
-  color: var(--text-2);
-  font-size: var(--fs-micro);
-  font-weight: var(--fw-medium);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  box-shadow: none;
-  transition: border-color var(--fast) var(--ease), background-color var(--fast) var(--ease), color var(--fast) var(--ease);
-}
-.quickTag:hover:not(:disabled) {
-  border-color: var(--accent-line);
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-.filterChip,
-.filterChip:hover:not(:disabled) {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  max-width: 220px;
-  min-height: 22px;
-  padding: 0 var(--space-1_5) 0 var(--space-2);
-  border: 1px solid var(--accent-line);
-  border-radius: var(--radius-pill);
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-size: var(--fs-micro);
-  font-weight: var(--fw-medium);
-  box-shadow: none;
-}
-.filterChip > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.filterChip > svg { flex: none; opacity: .72; }
-.filterChip:hover:not(:disabled) { border-color: var(--accent); }
-.filterChip:hover:not(:disabled) > svg { opacity: 1; }
+.quickTag { max-width: 150px; }
+.filterChip { max-width: 220px; }
+.filterChip > span { display: inline-flex; align-items: center; gap: var(--space-1); min-width: 0; }
+.filterChip > span > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.filterChip svg { flex: none; opacity: .75; }
+.filterChip:hover:not(:disabled) svg { opacity: 1; }
 .clearFiltersInline { min-height: 24px; padding: 0 var(--space-2); font-size: var(--fs-caption); }
 
 /* Resource rows: one column, like the MCP list, so a long title keeps its line and
    tags wrap underneath instead of squeezing the card. */
 .layout { display: grid; align-content: start; gap: var(--space-3); min-width: 0; }
-.list { display: grid; align-content: start; gap: 0; min-width: 0; padding: var(--space-1); overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-xl); background: var(--surface); box-shadow: var(--shadow-xs); }
+.list { display: grid; align-content: start; gap: 0; min-width: 0; padding: var(--space-1); overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-xl); background: var(--surface); box-shadow: var(--shadow-card); }
 .list > .card {
   position: relative;
   display: grid;
@@ -261,12 +223,12 @@
 .tagList { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1_5); min-height: var(--control-h); padding: var(--space-1) var(--space-1_5); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--surface); transition: border-color var(--fast) var(--ease); }
 .tagList:focus-within { border-color: var(--accent); outline: var(--focus-ring); outline-offset: -1px; }
 .tagList input:focus, .tagList input:focus-visible { outline: none; box-shadow: none; }
-.tagList button { min-height: var(--space-6); padding: 0 var(--space-2); border-color: var(--accent-line); border-radius: var(--radius-pill); background: var(--accent-soft); box-shadow: none; color: var(--accent); font-size: var(--fs-caption); }
+.tagList button { min-height: var(--space-6); padding: 0 var(--space-2); border: 1px solid var(--accent-line); border-radius: var(--radius-pill); background: var(--accent-soft); box-shadow: none; color: var(--accent); font-size: var(--fs-caption); font-weight: var(--fw-medium); }
 .tagList button:hover:not(:disabled) { border-color: var(--danger-line); background: var(--danger-soft); box-shadow: none; color: var(--danger); }
 .tagList input { flex: 1; min-width: 120px; min-height: 26px; padding: 0 var(--space-1); border: 0; background: transparent; box-shadow: none; }
 .tagSuggestions { display: flex; flex-wrap: wrap; gap: var(--space-1_5); }
-.tagSuggestions button { min-height: var(--space-6); padding: 0 var(--space-2); border-style: dashed; border-radius: var(--radius-pill); box-shadow: none; color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-medium); }
-.tagSuggestions button:hover:not(:disabled) { border-style: solid; box-shadow: none; color: var(--accent); }
+.tagSuggestions button { min-height: var(--space-6); padding: 0 var(--space-2); border: 1px dashed var(--control-line); border-radius: var(--radius-pill); background: var(--surface); box-shadow: none; color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-medium); transition: border-color var(--fast) var(--ease), color var(--fast) var(--ease), background-color var(--fast) var(--ease); }
+.tagSuggestions button:hover:not(:disabled) { border-style: solid; border-color: var(--accent-line); background: var(--accent-soft); box-shadow: none; color: var(--accent); }
 
 .error, .notice { margin: 0; padding: var(--space-2_5) var(--space-3); border: 1px solid; border-radius: var(--radius-sm); font-size: var(--fs-body); line-height: 1.55; animation: reveal var(--medium) var(--ease); }
 .error { border-color: var(--danger-line); background: var(--danger-soft); color: var(--danger); }

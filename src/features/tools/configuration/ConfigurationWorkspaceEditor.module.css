@@ -1,28 +1,28 @@
 .shell { display: flex; flex-direction: column; min-height: 0; height: min(720px, calc(100dvh - 180px)); gap: 0; color: var(--text); }
 .scroll { flex: 1; min-height: 0; overflow: auto; padding: var(--space-1) var(--space-2_5) var(--space-8); overscroll-behavior: contain; }
 .scroll > div:not([hidden]) { display: grid; gap: var(--space-3_5); }
-.shell [hidden] { display: none !important; }
 /* History lays out its own two scrolling columns inside the dialog body. */
 .scroll[data-history] { display: flex; flex-direction: column; overflow: hidden; padding-bottom: var(--space-3); }
 .tabs, .buttons { display: flex; gap: var(--space-2); flex-wrap: wrap; }
 
 /* Unified hero header: profile name + quick/advanced switch on one compact row. */
 .heroBar { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2_5) var(--space-3); padding: var(--space-0_5) 0; min-width: 0; }
-.level { flex: none; display: inline-flex; align-items: center; gap: var(--space-0_5); width: fit-content; max-width: 100%; margin: 0; padding: var(--space-0_75); border: 1px solid var(--line); border-radius: var(--radius-pill); background: var(--surface-2); }
-.level button { min-height: 28px; padding: 0 var(--space-3); border: 0; border-radius: var(--radius-pill); background: transparent; box-shadow: none; color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-medium); white-space: nowrap; transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease), box-shadow var(--fast) var(--ease); }
-.level button:hover:not(:disabled):not([aria-pressed='true']) { background: color-mix(in srgb, var(--surface) 75%, transparent); color: var(--text); }
-.level button[aria-pressed='true'] { background: var(--surface); color: var(--text); font-weight: var(--fw-semibold); box-shadow: var(--shadow-xs); }
-.level button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.level { flex: none; display: inline-flex; align-items: center; gap: var(--space-0_5); width: fit-content; max-width: 100%; margin: 0; padding: var(--space-0_75); border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-2); }
+.level button { min-height: var(--segmented-h-sm); padding: 0 var(--space-3); border: 1px solid transparent; border-radius: var(--radius-sm); background: transparent; box-shadow: none; color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-medium); white-space: nowrap; transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease), box-shadow var(--fast) var(--ease); }
+.level button:hover:not(:disabled):not([aria-pressed='true']) { background: var(--row-hover); color: var(--text); }
+.level button[aria-pressed='true'] { background: var(--surface); color: var(--text); font-weight: var(--fw-semibold); box-shadow: var(--shadow-pill-active); }
+.level button:focus-visible { outline: var(--focus-ring); outline-offset: -2px; }
 .recommend { display: inline-flex; align-items: center; margin-left: var(--space-1_5); padding: 0 var(--space-1_5); border-radius: var(--radius-pill); background: var(--accent-soft); color: var(--accent); font-size: var(--fs-micro); font-weight: var(--fw-semibold); line-height: 17px; vertical-align: 1px; }
 /* The official/default path does not need provider or address fields, so quick hides that
    card. Multi-provider editors mark theirs required: without a provider and address there is
    nothing to send a key to and no model can be added, so quick keeps it. */
 .quickEditor :global([data-config-step='connection']:not([data-config-required])) { display: none !important; }
-.tabs { display: inline-flex; align-items: center; width: fit-content; max-width: 100%; gap: var(--space-0_5); flex-wrap: nowrap; margin: 0 0 var(--space-2); padding: var(--space-0_75); background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--radius-lg); box-shadow: none; }
-.tabs button { position: relative; min-height: 30px; padding: 0 var(--space-3); border: 0; border-radius: var(--radius-sm); background: none; box-shadow: none; color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-medium); transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease); }
+.tabs { display: inline-flex; align-items: center; width: fit-content; max-width: 100%; gap: var(--space-0_5); flex-wrap: nowrap; margin: 0 0 var(--space-2); padding: var(--space-0_75); background: var(--surface-2); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: none; }
+.tabs button { position: relative; min-height: var(--segmented-h); padding: 0 var(--space-3); border: 1px solid transparent; border-radius: var(--radius-sm); background: transparent; box-shadow: none; color: var(--text-2); font-size: var(--fs-control); font-weight: var(--fw-medium); transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease), box-shadow var(--fast) var(--ease); }
 .tabs button::after { display: none; }
-.tabs button:hover:not(:disabled) { background: color-mix(in srgb, var(--surface) 75%, transparent); border-color: transparent; color: var(--text); }
-.tabs [aria-pressed='true'] { color: var(--text); background: var(--surface); font-weight: var(--fw-semibold); box-shadow: var(--shadow-xs); }
+.tabs button:hover:not(:disabled) { background: var(--row-hover); border-color: transparent; color: var(--text); }
+.tabs [aria-pressed='true'] { color: var(--text); background: var(--surface); font-weight: var(--fw-semibold); box-shadow: var(--shadow-pill-active); }
+.tabs button:focus-visible { outline: var(--focus-ring); outline-offset: -2px; }
 
 /* Profile name: the identity of the whole configuration. */
 .name { flex: 1 1 280px; display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: var(--space-2_5); min-width: 0; }
@@ -32,11 +32,11 @@
 .scroll .name[data-empty] > input { border-color: var(--warning-line); background: var(--surface); }
 .scroll .name > input:focus { border-color: var(--accent); background: var(--surface); outline: 2px solid var(--accent); outline-offset: -1px; box-shadow: 0 0 0 4px var(--accent-ring); }
 
-.fileTabs { display: flex; flex-wrap: wrap; gap: var(--space-1); width: fit-content; max-width: 100%; padding: var(--space-0_75); border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-2); }
-.fileTabs button { min-height: 27px; padding: 0 var(--space-3); border: 0; border-radius: var(--radius-sm); background: transparent; box-shadow: none; color: var(--text-2); font-family: var(--font-mono); font-size: var(--fs-caption); font-weight: var(--fw-regular); }
-.fileTabs button:hover:not(:disabled):not([aria-pressed='true']) { background: color-mix(in srgb, var(--surface) 70%, transparent); color: var(--text); }
-.fileTabs [aria-pressed='true'] { background: var(--surface); color: var(--text); box-shadow: var(--shadow-xs), inset 0 0 0 1px var(--line); }
-.fileTabs [aria-pressed='true']:hover:not(:disabled) { background: var(--surface); color: var(--text); box-shadow: var(--shadow-xs), inset 0 0 0 1px var(--line); }
+.fileTabs { display: inline-flex; flex-wrap: wrap; gap: var(--space-0_5); width: fit-content; max-width: 100%; padding: var(--space-0_75); border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-2); }
+.fileTabs button { min-height: var(--segmented-h-sm); padding: 0 var(--space-3); border: 1px solid transparent; border-radius: var(--radius-sm); background: transparent; box-shadow: none; color: var(--text-2); font-family: var(--font-mono); font-size: var(--fs-caption); font-weight: var(--fw-medium); }
+.fileTabs button:hover:not(:disabled):not([aria-pressed='true']) { background: var(--row-hover); color: var(--text); }
+.fileTabs [aria-pressed='true'],
+.fileTabs [aria-pressed='true']:hover:not(:disabled) { background: var(--surface); color: var(--text); font-weight: var(--fw-semibold); box-shadow: var(--shadow-pill-active); }
 
 .loading { display: grid; align-content: start; gap: var(--space-3); flex: 1; padding: var(--space-1_5) var(--space-1); }
 .loading > :global(.skeleton-block) { height: 44px; }

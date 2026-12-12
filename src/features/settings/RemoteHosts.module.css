@@ -2,7 +2,7 @@
 .head { display: flex; align-items: flex-end; justify-content: space-between; gap: var(--space-3) var(--space-5); flex-wrap: wrap; }
 .head h2 { margin: 0; font-size: var(--fs-title); font-weight: var(--fw-bold); line-height: 1.35; }
 .head p { margin-top: var(--space-1); max-width: 64ch; color: var(--text-2); font-size: var(--fs-control); line-height: 1.55; }
-.hostCount { color: var(--text-3) !important; font-size: var(--fs-caption) !important; font-weight: var(--fw-medium); }
+.head .hostCount { color: var(--text-3); font-size: var(--fs-caption); font-weight: var(--fw-medium); }
 .error { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); margin: 0; padding: var(--space-2_5) var(--space-3); border: 1px solid var(--danger-line); border-radius: var(--radius); background: var(--danger-soft); color: var(--danger); font-size: var(--fs-control); line-height: 1.5; }
 .error > span { min-width: 0; overflow-wrap: anywhere; }
 
@@ -14,7 +14,7 @@
 .empty > button { margin-top: var(--space-2_5); }
 
 /* Host list */
-.list { display: grid; margin: 0; padding: 0; list-style: none; overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-xl); background: var(--surface); box-shadow: none; }
+.list { display: grid; margin: 0; padding: 0; list-style: none; overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-xl); background: var(--surface); box-shadow: var(--shadow-card); }
 .list > li + li { border-top: 1px solid var(--line); }
 .host { display: flex; align-items: center; gap: var(--space-3); min-width: 0; min-height: calc(var(--row-h) + var(--space-5)); padding: var(--space-3) var(--space-5); transition: background-color var(--fast) var(--ease); }
 .host:hover { background: var(--surface-2); }
@@ -57,11 +57,6 @@
 .field[data-span="half"] { grid-column: span 3; }
 .fieldError { color: var(--danger); font-size: var(--fs-caption); }
 .hint { display: inline-flex; align-items: center; gap: var(--space-1); color: var(--text-3); font-size: var(--fs-caption); }
-
-/* The auth choice spans its field; both options share the width. */
-.segmented[role="radiogroup"] { display: flex; width: 100%; }
-.segmented[role="radiogroup"] > button { flex: 1 1 0; justify-content: center; }
-.segmented > button[aria-checked="true"] svg { color: var(--accent); }
 
 .inputGroup { position: relative; display: flex; align-items: center; min-width: 0; }
 .inputGroup input { padding-right: calc(var(--space-12) + var(--space-6)); }

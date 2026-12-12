@@ -2,25 +2,27 @@
 .filter[data-variant="select"] { flex-wrap: nowrap; gap: var(--space-1); }
 .select { width: auto; min-width: 120px; }
 .select :global(button) { min-height: var(--control-h-sm); }
-.presets { display: inline-flex; flex-wrap: wrap; gap: var(--space-0_5); padding: var(--space-0_75); border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-2); }
-.presets button { min-height: 28px; padding: 0 var(--space-2_5); border: 0; border-radius: var(--radius-sm); color: var(--text-2); font-size: var(--fs-control); font-weight: var(--fw-medium); background: transparent; box-shadow: none; white-space: nowrap; transition: color var(--fast) var(--ease), background-color var(--fast) var(--ease), box-shadow var(--fast) var(--ease); }
+.presets { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-0_5); padding: var(--space-0_75); border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-2); }
+.presets button { min-height: var(--segmented-h); padding: 0 var(--space-2_5); border: 1px solid transparent; border-radius: var(--radius-sm); color: var(--text-2); font-size: var(--fs-control); font-weight: var(--fw-medium); background: transparent; box-shadow: none; white-space: nowrap; transition: color var(--fast) var(--ease), background-color var(--fast) var(--ease), box-shadow var(--fast) var(--ease); }
 .presets button:hover:not(:disabled):not([aria-checked="true"]) { background: var(--row-hover); color: var(--text); }
-.presets button[aria-checked="true"] { color: var(--text); background: var(--surface); font-weight: var(--fw-semibold); box-shadow: var(--shadow-sm); }
+.presets button[aria-checked="true"] { color: var(--text); background: var(--surface); font-weight: var(--fw-semibold); box-shadow: var(--shadow-pill-active); }
+.presets button:focus-visible { outline: var(--focus-ring); outline-offset: -2px; }
 .selectedRange { min-width: 0; min-height: 28px; padding: var(--space-1); border: 0; color: var(--text); background: none; box-shadow: none; font-size: var(--fs-body); font-weight: var(--fw-regular); white-space: nowrap; }
 :global(.guide-dialog):has(.calendar) { width: min(420px, calc(100vw - var(--space-8))); }
 .calendar { display: grid; gap: var(--space-4); min-width: 0; }
 .edges { display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: var(--space-2_5); }
 .edges > span { color: var(--text-3); }
-.edges button { display: grid; justify-items: start; gap: var(--space-1); min-width: 0; padding: var(--space-2_5) var(--space-3); background: var(--surface-2); box-shadow: none; }
+.edges button { display: grid; justify-items: start; gap: var(--space-1); min-width: 0; padding: var(--space-2_5) var(--space-3); border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-2); box-shadow: none; }
 .edges button span { color: var(--text-3); font-size: var(--fs-body); font-weight: var(--fw-regular); }
 .edges button strong { color: var(--text); font-size: var(--fs-body); font-weight: var(--fw-regular); font-variant-numeric: tabular-nums; }
 .edges button[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); }
 .month { display: flex; align-items: center; justify-content: space-between; }
 .month strong { font-size: var(--fs-body); }
-.month button { width: 32px; min-height: 32px; padding: 0; border: 0; background: transparent; box-shadow: none; font-size: 22px; }
+.month button { width: 32px; min-height: 32px; padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; box-shadow: none; font-size: 22px; }
+.month button:hover:not(:disabled) { background: var(--surface-3); }
 .grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: var(--space-1); }
 .weekday { padding: var(--space-1) 0 var(--space-2); text-align: center; color: var(--text-3); font-size: var(--fs-body); font-weight: var(--fw-regular); }
-.grid button { position: relative; min-width: 0; min-height: 36px; padding: 0; border: 0; background: none; box-shadow: none; font-size: var(--fs-body); font-weight: var(--fw-regular); font-variant-numeric: tabular-nums; }
+.grid button { position: relative; min-width: 0; min-height: 36px; padding: 0; border: 0; border-radius: var(--radius-sm); background: none; box-shadow: none; font-size: var(--fs-body); font-weight: var(--fw-regular); font-variant-numeric: tabular-nums; }
 .grid button:hover { background: var(--surface-3); }
 .grid button[data-in-range] { background: var(--accent-soft); color: var(--accent); border-radius: var(--radius-xs); }
 .grid button[aria-pressed="true"] { color: var(--on-accent); background: var(--accent); }

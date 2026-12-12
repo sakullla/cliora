@@ -4,11 +4,12 @@
 
 .sourceSelect { flex: 1 1 100%; min-width: 0; }
 .sourceSelect > button { min-height: 30px; font-size: var(--fs-control); }
-.typeFilter { display: flex; flex: 1 1 100%; flex-wrap: nowrap; gap: var(--space-0_5); min-width: 0; padding: var(--space-1); overflow-x: auto; scrollbar-width: none; border-radius: var(--radius); background: var(--surface-3); }
+.typeFilter { display: flex; flex: 1 1 100%; flex-wrap: nowrap; align-items: center; gap: var(--space-0_5); min-width: 0; padding: var(--space-0_75); overflow-x: auto; scrollbar-width: none; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-2); }
 .typeFilter::-webkit-scrollbar { display: none; }
-.typeFilter button { flex: 1 0 auto; min-height: 24px; padding: 0 var(--space-2); border: 0; border-radius: var(--radius-xs); background: transparent; box-shadow: none; color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-medium); }
-.typeFilter button:hover:not(:disabled):not([aria-pressed="true"]) { background: color-mix(in srgb, var(--surface) 55%, transparent); color: var(--text); box-shadow: none; }
-.typeFilter button[aria-pressed="true"] { background: var(--surface); color: var(--text); box-shadow: var(--shadow-xs); font-weight: var(--fw-semibold); }
+.typeFilter button { flex: 1 0 auto; min-height: var(--segmented-h-sm); padding: 0 var(--space-2); border: 1px solid transparent; border-radius: var(--radius-sm); background: transparent; box-shadow: none; color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-medium); transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease), box-shadow var(--fast) var(--ease); }
+.typeFilter button:hover:not(:disabled):not([aria-pressed="true"]) { background: var(--row-hover); color: var(--text); box-shadow: none; }
+.typeFilter button[aria-pressed="true"] { background: var(--surface); color: var(--text); box-shadow: var(--shadow-pill-active); font-weight: var(--fw-semibold); }
+.typeFilter button:focus-visible { outline: var(--focus-ring); outline-offset: -2px; }
 .typeFilter button[data-type]:not([data-type="all"])::before { content: ''; display: inline-block; width: 7px; height: 7px; margin-right: var(--space-1_5); border-radius: 50%; background: var(--line-strong); vertical-align: 1px; }
 .typeFilter button[data-type="user"]::before { background: var(--info); }
 .typeFilter button[data-type="feedback"]::before { background: var(--warning); }
@@ -39,7 +40,7 @@
 .scopeSwitch { display: flex; flex: 1 1 100%; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); min-width: 0; padding: var(--space-1_5) var(--space-1_5) var(--space-1_5) var(--space-2_5); border-radius: var(--radius-sm); background: var(--surface); box-shadow: inset 0 0 0 1px var(--line); }
 .scopeSwitch strong { color: var(--text); font-size: var(--fs-caption); font-weight: var(--fw-semibold); }
 .scopeSwitch span { flex: 1 1 120px; min-width: 0; color: var(--text-3); font-size: var(--fs-micro); overflow-wrap: anywhere; }
-.scopeSwitch select { min-height: 28px; max-width: 148px; font-size: var(--fs-caption) !important; }
+.scopeSwitch > select { min-height: 28px; max-width: 148px; font-size: var(--fs-caption); }
 /* One panel for the switches under the list: a single frame with hairlines between
    the master switch, the scope switches and each store, instead of one bordered
    box per control. */
@@ -69,5 +70,5 @@
 .idInput { display: flex; align-items: center; min-width: 0; border: 1px solid var(--line-strong); border-radius: var(--radius-sm); background: var(--surface); transition: border-color var(--fast) var(--ease); }
 .idInput:focus-within { outline: 2px solid var(--accent); outline-offset: -1px; box-shadow: 0 0 0 4px var(--accent-ring); border-color: var(--accent); }
 .idInput[data-invalid] { border-color: var(--danger); }
-.idInput > input { flex: 1 1 auto; min-width: 0; border: 0 !important; outline: 0 !important; box-shadow: none !important; background: transparent; font-family: var(--font-mono); }
+.idInput > input, .idInput > input:focus { flex: 1 1 auto; min-width: 0; border: 0; outline: 0; box-shadow: none; background: transparent; font-family: var(--font-mono); }
 .idInput > span { flex: none; padding: 0 var(--space-3) 0 var(--space-0_5); color: var(--text-3); font-family: var(--font-mono); font-size: var(--fs-control); }

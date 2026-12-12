@@ -686,11 +686,12 @@ export function PromptSecrets({ local, body, disabled, onInsert, onRemoveReferen
         </div>
       </div>}
 
-      {(pageInfo.total >= searchThreshold || search) && <span className={`search-field ${styles.search}`}>
+      {(pageInfo.total >= searchThreshold || search) && <span className={`search-field ${styles.search}`} data-field-frame="">
+        <span className={styles.searchIcon} aria-hidden="true"><Icon name="search" size={14} /></span>
         <input type="search" disabled={busy} data-secret-search aria-label={t('library.secrets.search')} placeholder={t('library.secrets.search')} value={search}
           onKeyDown={event => { if (event.key === 'Escape' && search) { event.preventDefault(); event.stopPropagation(); changeSearch(''); } }}
           onChange={event => changeSearch(event.target.value)} />
-        {search && <button type="button" className="search-clear" aria-label={t('common.search.clear')} onClick={() => changeSearch('')}><Icon name="close" size={16} /></button>}
+        {search && <button type="button" className={`search-clear ${styles.searchClear}`} aria-label={t('common.search.clear')} onClick={() => changeSearch('')}><Icon name="close" size={14} /></button>}
       </span>}
       {search && !pageError && !loading && !pageInfo.matched && <p className={styles.noMatch} role="status"><Icon name="search" size={14} />{t('library.secrets.noMatches')}<Button size="sm" variant="ghost" onClick={() => changeSearch('')}>{t('common.search.clear')}</Button></p>}
       {loading && !secrets.length && <div className={styles.list} role="status" aria-label={t('library.secrets.loading')}><div className={styles.skeleton} /><div className={styles.skeleton} /></div>}

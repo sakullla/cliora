@@ -21,7 +21,7 @@ import sharedStyles from '../../../components/configuration/configuration.module
 import { saveShortcutHint } from '../../../lib/shortcut';
 import i18n from '../../../i18n';
 import { Icon, type IconName } from '../../../components/Icon';
-import { Badge, Button } from '../../../components/ui';
+import { Badge, Button, SearchField } from '../../../components/ui';
 import { extractRemoteAgentFailure } from '../../../lib/feedback';
 import { RemoteAgentRecovery } from '../../remote/RemoteAgentRecovery';
 
@@ -601,7 +601,7 @@ export function ConfigurationWorkspaceEditor(props: Props) {
           <div className={styles.directoryHead}><strong>{t('tools.config.directoryTitle', { source: directory.source || t('tools.config.sourceFallback'), time: directory.fetchedAt ? new Date(directory.fetchedAt * 1000).toLocaleString() : t('tools.config.timeMissing') })}</strong><Badge>{directory.models.length}</Badge></div>
           <p className={styles.hint}>{t('tools.config.directoryNote')}</p>
           {directory.error && <p role="alert">{directory.error}</p>}
-          <label>{t('tools.config.searchDirectory')}<input aria-label={t('tools.config.searchDirectoryAria')} type="search" spellCheck={false} value={search} onChange={event => setSearch(event.target.value)} /></label>
+          <SearchField size="sm" type="search" label={t('tools.config.searchDirectoryAria')} placeholder={t('tools.config.searchDirectory')} value={search} onChange={setSearch} />
           {directory.models.length > 0 && <ul>{visibleDirectory.map(id => <li key={id}><label><input type="checkbox" name="catalog-model" checked={chosen.has(id)} onChange={event => setChosen(previous => { const next = new Set(previous); if (event.target.checked) next.add(id); else next.delete(id); return next; })} />{id}</label></li>)}{!visibleDirectory.length && <li className={styles.directoryMiss}>{t('tools.config.directoryNoMatch')}</li>}</ul>}
           {!directory.models.length && <p className={styles.hint}>{t('tools.config.directoryEmpty')}</p>}
           <div className={styles.directoryFoot}><span>{t('tools.config.directoryChosen', { count: chosen.size })}</span><div className={styles.buttons}><button onClick={() => setDirectoryOpen(false)}>{t('tools.config.backToModels')}</button><button className={sharedStyles.accent} disabled={pending || busy || !chosen.size} onClick={() => void addModels()}>{t('tools.config.addSelected')}</button></div></div>

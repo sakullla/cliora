@@ -29,7 +29,7 @@
   border: 1px solid var(--line);
   border-radius: var(--radius-xl);
   background: var(--surface);
-  box-shadow: var(--shadow-xs);
+  box-shadow: var(--shadow-card);
 }
 .split[data-single] { grid-template-columns: minmax(0, 1fr); }
 .page[data-focus] .split { grid-template-columns: minmax(0, 1fr); }
@@ -57,7 +57,7 @@
 .listSearch input { width: 100%; min-height: var(--control-h-sm); }
 .listFilters { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1_5); min-width: 0; }
 .listFilters > * { min-width: 0; }
-.listFilters select { min-height: 30px; font-size: var(--fs-control) !important; }
+.listFilters > select { min-height: 30px; font-size: var(--fs-control); }
 
 .listBody { display: flex; flex: 1 1 auto; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
 .listBody > * { flex: 1 1 auto; min-width: 0; min-height: 0; }
@@ -107,10 +107,11 @@
 .ghostButton[data-tone="accent"]:hover:not(:disabled) { background: var(--accent-soft); color: var(--accent); }
 .ghostButton[data-tone="danger"]:hover:not(:disabled) { background: var(--danger-soft); color: var(--danger); }
 
-.segmented { display: inline-flex; flex: none; gap: var(--space-0_5); padding: var(--space-1); border-radius: var(--radius); background: var(--surface-3); }
-.segmented button, .segmented button:hover:not(:disabled) { gap: var(--space-1_5); min-height: 26px; padding: 0 var(--space-3); border: 0; border-radius: var(--radius-xs); background: transparent; box-shadow: none; color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-medium); }
-.segmented button:hover:not(:disabled):not([aria-pressed="true"]) { background: color-mix(in srgb, var(--surface) 55%, transparent); color: var(--text); }
-.segmented button[aria-pressed="true"], .segmented button[aria-pressed="true"]:hover:not(:disabled) { background: var(--surface); color: var(--text); box-shadow: var(--shadow-xs); font-weight: var(--fw-semibold); }
+.segmented { display: inline-flex; flex: none; align-items: center; gap: var(--space-0_5); padding: var(--space-0_75); border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-2); }
+.segmented button, .segmented button:hover:not(:disabled) { gap: var(--space-1_5); min-height: var(--segmented-h-sm); padding: 0 var(--space-2_5); border: 1px solid transparent; border-radius: var(--radius-sm); background: transparent; box-shadow: none; color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-medium); transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease), box-shadow var(--fast) var(--ease); }
+.segmented button:hover:not(:disabled):not([aria-pressed="true"]) { background: var(--row-hover); color: var(--text); }
+.segmented button[aria-pressed="true"], .segmented button[aria-pressed="true"]:hover:not(:disabled) { background: var(--surface); color: var(--text); box-shadow: var(--shadow-pill-active); font-weight: var(--fw-semibold); }
+.segmented button:focus-visible { outline: var(--focus-ring); outline-offset: -2px; }
 
 .toggle { display: inline-flex; flex: none; align-items: center; gap: var(--space-2); color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-medium); white-space: nowrap; }
 

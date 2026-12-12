@@ -11,7 +11,7 @@ import { GuideDialog } from '../../components/GuideDialog';
 import { SearchField } from '../../components/SearchField';
 import { FilterSelect } from '../../components/FilterSelect';
 import { Icon } from '../../components/Icon';
-import { Badge, Button } from '../../components/ui';
+import { Badge, Button, FilterChip } from '../../components/ui';
 import { saveShortcutHint } from '../../lib/shortcut';
 import { EmptyState } from '../../components/EmptyState';
 import { StatusBanner } from '../../components/StatusBanner';
@@ -306,10 +306,10 @@ export function PromptLibrary({ context, active, createSignal, discardSignal, sp
       <Button variant="ghost" aria-label={t('prompts.refresh')} title={t('prompts.refresh')} icon={<Icon name="refresh" size={14} />} onClick={refresh} />
     </div>
     <div className={styles.resultBar}>
-      <button type="button" className={styles.chip} aria-pressed={mode === 'favorites'} onClick={() => toggleMode('favorites')}><Icon name="star" size={12} />{t('prompts.favorites')}</button>
-      <button type="button" className={styles.chip} aria-pressed={mode === 'recent'} onClick={() => toggleMode('recent')}><Icon name="clock" size={12} />{t('prompts.recent')}</button>
-      {!tagFilter && tagOptions.slice(0, 6).map(tag => <button type="button" key={tag} className={styles.tagChip} aria-label={t('library.page.filterByTag', { tag })} onClick={() => filters(() => setTagFilter(tag))}>#{tag}</button>)}
-      {tagFilter && <button type="button" className={styles.tagChip} data-active="true" aria-label={t('library.page.activeTagChip', { tag: tagFilter })} onClick={() => filters(() => setTagFilter(''))}>#{tagFilter}<Icon name="close" size={11} /></button>}
+      <FilterChip active={mode === 'favorites'} icon={<Icon name="star" size={12} />} onClick={() => toggleMode('favorites')}>{t('prompts.favorites')}</FilterChip>
+      <FilterChip active={mode === 'recent'} icon={<Icon name="clock" size={12} />} onClick={() => toggleMode('recent')}>{t('prompts.recent')}</FilterChip>
+      {!tagFilter && tagOptions.slice(0, 6).map(tag => <FilterChip size="sm" key={tag} className={styles.tagChip} aria-label={t('library.page.filterByTag', { tag })} onClick={() => filters(() => setTagFilter(tag))}>#{tag}</FilterChip>)}
+      {tagFilter && <FilterChip size="sm" active className={styles.tagChip} aria-label={t('library.page.activeTagChip', { tag: tagFilter })} onClick={() => filters(() => setTagFilter(''))}><span>#{tagFilter}</span><Icon name="close" size={11} /></FilterChip>}
       {filtering && <Button variant="ghost" size="sm" onClick={clearFilters}>{t('library.page.clearFilters')}</Button>}
     </div>
     {scopeError && <StatusBanner tone="error">{scopeError}</StatusBanner>}

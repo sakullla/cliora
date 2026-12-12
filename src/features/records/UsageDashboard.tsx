@@ -12,7 +12,7 @@ import { ToolIcon, toolOptions } from '../../components/ToolIcon';
 import { Icon } from '../../components/Icon';
 import { formatNativeValue, nativeUnitLabel, nativeValue, knownTokens, formatTotalTokens, usageSummary, usageDetail, DAY_MS, bucketLabel, cacheHitRate, clockTime, exactMoney, formatMoney, formatPercent, formatTokens, niceScale, ratio, shortDate, tokenParts } from './usageFormat';
 import { saveShortcutHint, searchShortcutHint } from '../../lib/shortcut';
-import { Button, Segmented } from '../../components/ui';
+import { Button, FilterChip, Segmented } from '../../components/ui';
 import { DateRangeFilter, type RangeKey } from './DateRangeFilter';
 import i18n from '../../i18n';
 import styles from './UsageDashboard.module.css';
@@ -375,11 +375,11 @@ export function UsageDashboard({ search, onSearchChange, favoriteOnly, onClearSe
         <FilterSelect label={t('records.usage.projectFilter')} value={projectId} options={[{ value: '', label: t('records.page.allProjects') }, { value: '__unknown__', label: t('records.page.noProject') }, ...projects.map((item) => ({ value: item.id, label: item.name }))]} onChange={setProjectId} />
       </div>
       {(toolId || model || projectId || search.trim() || favoriteOnly) && <span className={styles.activeChips} aria-label={t('records.page.activeAria')}>
-        {search.trim() && <button type="button" className={styles.chip} title={t('records.page.chipTitle')} onClick={onClearSearch}><span>{t('records.page.chipSearch', { query: search.trim() })}</span><Icon name="close" size={12} /></button>}
-        {favoriteOnly && <button type="button" className={styles.chip} title={t('records.page.chipTitle')} onClick={onClearFavoriteOnly}><span>{t('records.page.favoriteOnly')}</span><Icon name="close" size={12} /></button>}
-        {toolId && <button type="button" className={styles.chip} title={t('records.page.chipTitle')} onClick={() => setToolId('')}><span>{t('records.page.chipTool', { name: toolName(toolId) })}</span><Icon name="close" size={12} /></button>}
-        {model && <button type="button" className={styles.chip} title={t('records.page.chipTitle')} onClick={() => setModel('')}><span>{t('records.page.chipModel', { name: model })}</span><Icon name="close" size={12} /></button>}
-        {projectId && <button type="button" className={styles.chip} title={t('records.page.chipTitle')} onClick={() => setProjectId('')}><span>{t('records.page.chipProject', { name: projectId === '__unknown__' ? t('records.page.noProject') : projects.find((item) => item.id === projectId)?.name ?? projectId })}</span><Icon name="close" size={12} /></button>}
+        {search.trim() && <FilterChip size="sm" active className={styles.chip} title={t('records.page.chipTitle')} onClick={onClearSearch}><span>{t('records.page.chipSearch', { query: search.trim() })}</span><Icon name="close" size={12} /></FilterChip>}
+        {favoriteOnly && <FilterChip size="sm" active className={styles.chip} title={t('records.page.chipTitle')} onClick={onClearFavoriteOnly}><span>{t('records.page.favoriteOnly')}</span><Icon name="close" size={12} /></FilterChip>}
+        {toolId && <FilterChip size="sm" active className={styles.chip} title={t('records.page.chipTitle')} onClick={() => setToolId('')}><span>{t('records.page.chipTool', { name: toolName(toolId) })}</span><Icon name="close" size={12} /></FilterChip>}
+        {model && <FilterChip size="sm" active className={styles.chip} title={t('records.page.chipTitle')} onClick={() => setModel('')}><span>{t('records.page.chipModel', { name: model })}</span><Icon name="close" size={12} /></FilterChip>}
+        {projectId && <FilterChip size="sm" active className={styles.chip} title={t('records.page.chipTitle')} onClick={() => setProjectId('')}><span>{t('records.page.chipProject', { name: projectId === '__unknown__' ? t('records.page.noProject') : projects.find((item) => item.id === projectId)?.name ?? projectId })}</span><Icon name="close" size={12} /></FilterChip>}
         <Button variant="ghost" size="sm" onClick={() => { setToolId(''); setModel(''); setProjectId(''); onClearSearch(); onClearFavoriteOnly(); }}>{t('records.usage.clearFilters')}</Button>
       </span>}
     </div>
@@ -400,12 +400,12 @@ export function UsageDashboard({ search, onSearchChange, favoriteOnly, onClearSe
       <span className={styles.staleReadHint}>{t('records.usage.staleReadHint')}</span>
       <Button size="sm" onClick={() => setRetry((value) => value + 1)}>{t('records.usage.retry')}</Button>
     </div>}
-    {readError && !report ? <div className={styles.empty} role="alert"><span className="empty-symbol"><Icon name="alert" size={20} /></span><h3>{t('records.usage.readFailed')}</h3><p>{t('records.usage.readFailedHint')}</p><button type="button" onClick={() => setRetry((value) => value + 1)}>{t('records.usage.retry')}</button></div>
+    {readError && !report ? <div className={styles.empty} role="alert"><span className="empty-symbol"><Icon name="alert" size={20} /></span><h3>{t('records.usage.readFailed')}</h3><p>{t('records.usage.readFailedHint')}</p><Button size="sm" onClick={() => setRetry((value) => value + 1)}>{t('records.usage.retry')}</Button></div>
     : !report ? <div className={styles.skeleton} role="status" aria-label={t('records.usage.loading')}><span /><span /><span /></div> : empty ? <div className={styles.empty}>
       <span className="empty-symbol"><Icon name="clock" size={20} /></span>
       <h3>{range === 'all' ? t('records.usage.emptyAll') : t('records.usage.emptyRange')}</h3>
       <p>{toolId || model || projectId ? t('records.usage.emptyFilteredHint') : range === 'all' ? t('records.usage.emptyAllHint') : t('records.usage.emptyRangeHint')}</p>
-      <div>{range !== '7' && <button type="button" onClick={() => setRange('7')}>{t('records.usage.viewWeek')}</button>}{range !== 'all' && <button type="button" onClick={() => setRange('all')}>{t('records.usage.viewAll')}</button>}</div>
+      <div>{range !== '7' && <Button size="sm" onClick={() => setRange('7')}>{t('records.usage.viewWeek')}</Button>}{range !== 'all' && <Button size="sm" onClick={() => setRange('all')}>{t('records.usage.viewAll')}</Button>}</div>
     </div> : totals && <>
       <NativeUsageSummary totals={totals} />
       <section className={styles.summary} aria-label={t('records.usage.summaryAria')}>

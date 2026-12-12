@@ -9,7 +9,7 @@
 .readerTitle > span + span::before { content: '·'; margin-right: var(--space-1_5); color: var(--text-3); }
 .readerOptions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-0_5); margin-left: auto; }
 .promptStepper { display: inline-flex; align-items: center; gap: 1px; padding: 0 var(--space-1); border-left: 1px solid var(--line); border-right: 1px solid var(--line); }
-.readerOptions button { min-height: 28px; padding: 0 var(--space-2); border-color: transparent; background: transparent; color: var(--text-2); box-shadow: none; font-size: var(--fs-caption); }
+.readerOptions button { min-height: 28px; padding: 0 var(--space-2); border: 1px solid transparent; border-radius: var(--radius-sm); background: transparent; color: var(--text-2); box-shadow: none; font-size: var(--fs-caption); }
 .readerOptions button:hover:not(:disabled) { background: var(--row-hover); color: var(--text); }
 .readerOptions button[aria-pressed="true"],
 .readerOptions button[aria-expanded="true"] { border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent); }
@@ -107,7 +107,7 @@
 .prose hr { margin: var(--space-5) 0; border: 0; border-top: 1px solid var(--line); }
 .prose code { padding: 1px var(--space-1_5); border-radius: var(--radius-xs); background: var(--acp-code-bg); box-shadow: inset 0 0 0 1px var(--line); color: var(--text); font-family: var(--font-mono); font-size: .88em; }
 .clamped { max-height: 360px; overflow: hidden; mask-image: linear-gradient(var(--text) 80%, transparent); }
-.expand { align-self: flex-start; margin-top: var(--space-1_5); min-height: 26px; padding: 0 var(--space-2); border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent); box-shadow: none; font-size: var(--fs-caption); font-weight: var(--fw-medium); }
+.expand { align-self: flex-start; margin-top: var(--space-1_5); min-height: 26px; padding: 0 var(--space-2); border: 1px solid var(--accent-line); border-radius: var(--radius-sm); background: var(--accent-soft); color: var(--accent); box-shadow: none; font-size: var(--fs-caption); font-weight: var(--fw-medium); }
 .userColumn > .expand { align-self: flex-end; }
 .codeBlock { margin: var(--space-3) 0; overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius); background: var(--acp-code-bg); }
 .codeHead { display: flex; justify-content: space-between; align-items: center; gap: var(--space-2_5); padding: var(--space-1) var(--space-2_5); border-bottom: 1px solid var(--line); background: var(--acp-code-head); color: var(--text-3); font-family: var(--font-mono); font-size: var(--fs-micro); letter-spacing: .04em; text-transform: uppercase; }

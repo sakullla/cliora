@@ -1,7 +1,7 @@
 .workspace { display: grid; align-content: start; gap: var(--space-3); min-width: 0; container: launcher / inline-size; }
 
 /* Unified hairline surface for the directory list (or empty bar) with 'resume by session id' attached cleanly below. */
-.directorySurface { display: grid; gap: 0; min-width: 0; overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface); box-shadow: none; }
+.directorySurface { display: grid; gap: 0; min-width: 0; overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-xl); background: var(--surface); box-shadow: var(--shadow-card); }
 .directorySurface:empty { display: none; }
 
 /* Advanced resume by id attaches cleanly to the bottom of the directory card. */
@@ -21,7 +21,6 @@
 .actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1_5); }
 .quickContent .actions { justify-content: flex-start; gap: var(--space-2); }
 .heading { min-height: var(--control-h-sm); }
-.sectionHint { display: none; }
 .noMatch { margin: 0; padding: var(--space-5) var(--space-1); color: var(--text-3); font-size: var(--fs-body); text-align: center; }
 .noMatch > p { margin: 0 0 var(--space-2); }
 
@@ -30,9 +29,8 @@
 .projectSearch { flex: 1 1 260px; max-width: 420px; min-width: 0; }
 .projectSearch > input { width: 100%; }
 .sortSwitch { flex: none; margin-left: auto; }
-.filterChip { display: inline-flex; flex: none; align-items: center; gap: var(--space-1_5); min-height: var(--control-h-sm); padding: 0 var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-pill); background: var(--surface); box-shadow: none; color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-medium); white-space: nowrap; }
-.filterChip:hover:not(:disabled) { background: var(--row-hover); color: var(--text); }
-.filterChip[aria-pressed="true"], .filterChip[aria-pressed="true"]:hover:not(:disabled) { border-color: var(--warning-line); background: var(--warning-soft); color: var(--text); }
+.attentionChip { flex: none; min-height: var(--control-h-sm); }
+.attentionChip[data-active="true"], .attentionChip[data-active="true"]:hover:not(:disabled) { border-color: var(--warning-line); background: var(--warning-soft); color: var(--text); }
 .attentionDot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--warning); }
 
 /* Directories are one compact hairline list on one surface: a row is the name over a single muted line

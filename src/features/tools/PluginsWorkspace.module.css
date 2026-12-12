@@ -52,15 +52,8 @@
 .sectionHead > :last-child:not(h4) { margin-left: auto; }
 .sectionCount { color: var(--text-3); font-size: var(--fs-caption); font-variant-numeric: tabular-nums; }
 
-/* Bundled contents: kind tabs, then one row per agent, skill, command, server or hook. */
+/* Bundled contents: shared FilterChip bar, then one row per agent, skill, command, server or hook. */
 .kindTabs { display: flex; flex-wrap: wrap; gap: var(--space-1_5); }
-.kindTabs > button,
-.kindTabs > button:hover:not(:disabled) { display: inline-flex; align-items: center; gap: var(--space-1_5); min-height: 28px; padding: 0 var(--space-2_5); border: 1px solid var(--line); border-radius: var(--radius-pill); background: var(--surface); box-shadow: none; color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-medium); }
-.kindTabs > button:hover:not(:disabled) { border-color: var(--line-strong); color: var(--text); }
-.kindTabs > button > span { color: var(--text-3); font-variant-numeric: tabular-nums; }
-.kindTabs > button[aria-pressed="true"],
-.kindTabs > button[aria-pressed="true"]:hover:not(:disabled) { border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent); }
-.kindTabs > button[aria-pressed="true"] > span { color: var(--accent); }
 
 .items { display: grid; gap: 0; margin: 0; padding: 0; overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface); list-style: none; }
 .item { display: flex; align-items: center; gap: var(--space-1); min-width: 0; padding-right: var(--space-2); }

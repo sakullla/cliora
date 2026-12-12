@@ -5,7 +5,7 @@ import { highlightRuns } from '../../components/CommandPalette';
 import { Icon, type IconName } from '../../components/Icon';
 import { ToastHost } from '../../components/Toast';
 import { ToolIcon } from '../../components/ToolIcon';
-import { Badge, Button, IconButton } from '../../components/ui';
+import { Badge, Button, IconButton, SearchField } from '../../components/ui';
 import { isEditableTarget, searchShortcutHint, withMod } from '../../lib/shortcut';
 import type { ApiError } from '../../types/domain';
 import { filterSettingsSearchEntries, type SettingsSearchEntry } from './settingsSearch';
@@ -361,81 +361,63 @@ export function SettingsModal<T extends string>({
             <span className={styles.brandBadge} aria-hidden="true"><Icon name="sliders" size={15} /></span>
             <h1 id={titleId} className={styles.modalTitle}>{t('common.pages.settings.title')}</h1>
           </div>
-          <button
-            type="button"
-            className={`${styles.closeBtn} ${styles.mobileClose}`}
+          <IconButton
+            size="sm"
+            className={styles.mobileClose}
             disabled={closeDisabled}
             onClick={onClose}
             aria-label={t('common.dialog.close')}
             title={t('common.dialog.closeEsc')}
-          >
-            <Icon name="close" size={16} />
-          </button>
+            icon={<Icon name="close" size={16} />}
+          />
         </div>
 
-        <div className={styles.searchBox} data-field-frame="">
-          <Icon name="search" size={14} />
-          <input
-            ref={searchRef}
-            type="search"
-            value={query}
-            title={searchShortcutHint()}
-            aria-label={t('settings.search.label')}
-            placeholder={t('settings.search.placeholder')}
-            autoComplete="off"
-            spellCheck={false}
-            onChange={(event) => {
-              setQuery(event.target.value);
-              setActiveIndex(0);
-            }}
-            onKeyDown={(event) => {
-              if (event.key === 'Escape') {
-                if (closeDisabled) {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  return;
-                }
-                if (escapeSubView() || onSubViewEscape?.()) {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  return;
-                }
-                if (query) {
-                  event.preventDefault();
-                  event.stopPropagation();
-                  setQuery('');
-                  setActiveIndex(0);
-                  return;
-                }
+        <SearchField
+          size="sm"
+          type="search"
+          inputRef={searchRef}
+          value={query}
+          title={searchShortcutHint()}
+          label={t('settings.search.label')}
+          placeholder={t('settings.search.placeholder')}
+          onChange={(value) => {
+            setQuery(value);
+            setActiveIndex(0);
+          }}
+          onKeyDown={(event) => {
+            if (event.key === 'Escape') {
+              if (closeDisabled) {
+                event.preventDefault();
+                event.stopPropagation();
                 return;
               }
-              if (!results.length) return;
-              if (event.key === 'ArrowDown') {
+              if (escapeSubView() || onSubViewEscape?.()) {
                 event.preventDefault();
-                setActiveIndex((idx) => (idx + 1) % results.length);
-              } else if (event.key === 'ArrowUp') {
-                event.preventDefault();
-                setActiveIndex((idx) => (idx - 1 + results.length) % results.length);
-              } else if (event.key === 'Enter' && results[safeIndex]) {
-                event.preventDefault();
-                pickSearchResult(results[safeIndex]);
+                event.stopPropagation();
+                return;
               }
-            }}
-          />
-          {query && <button
-            type="button"
-            className={styles.searchClear}
-            aria-label={t('common.search.clear')}
-            title={t('common.search.clear')}
-            onClick={() => {
-              setQuery('');
-              setActiveIndex(0);
-              searchRef.current?.focus();
-            }}
-          >
-            <Icon name="close" size={13} />
-          </button>}
-        </div>
+              if (query) {
+                event.preventDefault();
+                event.stopPropagation();
+                setQuery('');
+                setActiveIndex(0);
+                return;
+              }
+              return;
+            }
+            if (!results.length) return;
+            if (event.key === 'ArrowDown') {
+              event.preventDefault();
+              setActiveIndex((idx) => (idx + 1) % results.length);
+            } else if (event.key === 'ArrowUp') {
+              event.preventDefault();
+              setActiveIndex((idx) => (idx - 1 + results.length) % results.length);
+            } else if (event.key === 'Enter' && results[safeIndex]) {
+              event.preventDefault();
+              pickSearchResult(results[safeIndex]);
+            }
+          }}
+        />
 
         <div
           className={styles.navWrap}

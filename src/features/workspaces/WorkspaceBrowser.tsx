@@ -4,7 +4,7 @@ import { open, save } from '@tauri-apps/plugin-dialog';
 import { native, nativeAvailable } from '../../lib/native';
 import { formatFailure } from '../../lib/feedback';
 import { confirmAction } from '../../lib/confirm';
-import { Badge, Button, Toolbar } from '../../components/ui';
+import { Badge, Button, FilterChip, Toolbar } from '../../components/ui';
 import { RowMenu } from '../../components/RowMenu';
 import { ToolIcon } from '../../components/ToolIcon';
 import { displayPath } from '../../lib/paths';
@@ -571,8 +571,8 @@ export function WorkspaceBrowser({ tools = [], launchSettings = null, enablePage
       {allRepositories.length > 0 ? <>
         <div className={styles.filters}>
           <div className={styles.search} onKeyDown={event => moveFocus(event, true)}><SearchField label={t('workspaces.search')} pageSearch={enablePageSearch} value={query} onChange={setQuery} placeholder={t('workspaces.search')} /></div>
-          {favoriteCount > 0 && <button type="button" className={styles.chip} aria-pressed={activeFilter === 'favorites'} onClick={() => setFilter(activeFilter === 'favorites' ? 'all' : 'favorites')}><Icon name="star" size={12} />{t('workspaces.filterFavorites', { count: favoriteCount })}</button>}
-          {brokenCount > 0 && <button type="button" className={styles.chip} data-tone="danger" aria-pressed={activeFilter === 'attention'} title={t('workspaces.attentionHint', { count: brokenCount })} onClick={() => setFilter(activeFilter === 'attention' ? 'all' : 'attention')}><span className={styles.dot} aria-hidden="true" />{t('workspaces.filterAttention', { count: brokenCount })}</button>}
+          {favoriteCount > 0 && <FilterChip className={styles.favoriteChip} active={activeFilter === 'favorites'} icon={<Icon name="star" size={12} />} onClick={() => setFilter(activeFilter === 'favorites' ? 'all' : 'favorites')}>{t('workspaces.filterFavorites', { count: favoriteCount })}</FilterChip>}
+          {brokenCount > 0 && <FilterChip className={styles.dangerChip} data-tone="danger" active={activeFilter === 'attention'} title={t('workspaces.attentionHint', { count: brokenCount })} icon={<span className={styles.dot} aria-hidden="true" />} onClick={() => setFilter(activeFilter === 'attention' ? 'all' : 'attention')}>{t('workspaces.filterAttention', { count: brokenCount })}</FilterChip>}
           {filtered && <span className={styles.matchCount} role="status">{t('workspaces.matchCount', { shown: shown.length, total: allRepositories.length })}</span>}
           {allRepositories.length >= 4 && <div className={styles.viewSwitch} role="group" aria-label={t('workspaces.viewMode')}>
             <button type="button" aria-pressed={viewMode === 'grid'} aria-label={t('workspaces.viewGrid')} title={t('workspaces.viewGrid')} onClick={() => { setViewPref('grid'); remember(viewKey, 'grid'); }}><Icon name="grid" size={14} /></button>
@@ -581,8 +581,8 @@ export function WorkspaceBrowser({ tools = [], launchSettings = null, enablePage
           {enabledTools.length > 0 && <FilterSelect className={styles.toolPick} label={t('workspaces.tool')} title={t('workspaces.tool')} value={launchTool} options={enabledTools.map(tool => ({ value: tool.id, label: tool.name, icon: <ToolIcon toolId={tool.id} size={14} /> }))} onChange={id => { setToolId(id); remember(toolKey, id); }} />}
         </div>
         {prefixGroups.length > 0 && <div className={styles.groupBar} role="group" aria-label={t('workspaces.groupFilter')}>
-          <button type="button" className={styles.groupChip} aria-pressed={!activePrefixGroup} onClick={() => setPrefixGroup('')}><span>{t('workspaces.groupAll')}</span><em>{allRepositories.length}</em></button>
-          {prefixGroups.map(group => <button key={group.key} type="button" className={styles.groupChip} aria-pressed={activePrefixGroup?.key === group.key} onClick={() => setPrefixGroup(activePrefixGroup?.key === group.key ? '' : group.key)}><span>{group.key}</span><em>{group.count}</em></button>)}
+          <FilterChip size="sm" className={styles.groupChip} active={!activePrefixGroup} count={allRepositories.length} onClick={() => setPrefixGroup('')}>{t('workspaces.groupAll')}</FilterChip>
+          {prefixGroups.map(group => <FilterChip size="sm" key={group.key} className={styles.groupChip} active={activePrefixGroup?.key === group.key} count={group.count} onClick={() => setPrefixGroup(activePrefixGroup?.key === group.key ? '' : group.key)}>{group.key}</FilterChip>)}
         </div>}
         {shown.length > 0 ? <div className={styles.list} data-view={viewMode} ref={listRef} aria-label={t('workspaces.previewRepositories')} onKeyDown={event => moveFocus(event)}>
           {shown.map(repo => {

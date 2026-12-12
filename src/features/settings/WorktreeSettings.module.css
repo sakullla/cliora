@@ -28,9 +28,7 @@
 .choiceMark { position: absolute; top: var(--space-2_5); right: var(--space-2_5); display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; color: var(--on-accent); }
 .choice[aria-checked='true'] .choiceMark { background: var(--accent); }
 
-.filter { display: flex; align-items: center; gap: var(--space-2); margin: var(--space-3) var(--space-5) 0; padding: 0 var(--space-2_5); height: 34px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); color: var(--text-3); }
-.filter:focus-within { border-color: var(--accent-line); }
-.filter input[type='search'], .filter input[type='search']:focus { flex: 1 1 auto; min-width: 0; height: 100%; padding: 0 !important; border: 0 !important; background: transparent !important; box-shadow: none !important; outline: none !important; color: var(--text); }
+.filterWrap { margin: var(--space-3) var(--space-5) 0; }
 
 .list { display: grid; margin: 0; padding: var(--space-2) 0; list-style: none; }
 .list ul { display: grid; margin: 0; padding: 0; list-style: none; }
@@ -63,7 +61,7 @@
 .command[data-state='failed'] { color: var(--danger); white-space: normal; }
 .editor { display: flex; align-items: center; gap: var(--space-1_5); min-width: 0; }
 .commandField { display: flex; flex: 1 1 auto; align-items: center; gap: var(--space-1_5); min-width: 0; height: 32px; padding: 0 var(--space-2_5); border: 1px solid var(--accent-line); border-radius: var(--radius-sm); background: var(--surface); color: var(--text-3); font-family: var(--font-mono); }
-.commandField input, .commandField input:focus { flex: 1 1 auto; min-width: 0; height: 100%; padding: 0 !important; border: 0 !important; background: transparent !important; box-shadow: none !important; outline: none !important; color: var(--text); font-family: var(--font-mono); font-size: var(--fs-caption) !important; }
+.commandField input, .commandField input:focus { flex: 1 1 auto; min-width: 0; min-height: 0; height: 100%; padding: 0; border: 0; background: transparent; box-shadow: none; outline: none; color: var(--text); font-family: var(--font-mono); font-size: var(--fs-caption); }
 .rowError { grid-column: 2 / -1; margin: 0; color: var(--danger); font-size: var(--fs-caption); }
 .tags { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-1); }
 .tag { padding: 0 var(--space-1_5); border-radius: var(--radius-pill); font-size: var(--fs-micro); font-weight: var(--fw-semibold); line-height: 18px; white-space: nowrap; }

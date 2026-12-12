@@ -38,7 +38,7 @@
   gap: var(--space-1);
   min-height: 26px;
   padding: 0 var(--space-2);
-  border-color: var(--line);
+  border: 1px solid var(--line);
   border-radius: var(--radius-xs);
   background: var(--surface);
   box-shadow: none;
@@ -120,7 +120,7 @@
   gap: var(--space-0_5);
   min-height: 26px;
   padding: 0 var(--space-2);
-  border-color: var(--line);
+  border: 1px solid var(--line);
   border-radius: var(--radius-xs);
   background: var(--surface);
   box-shadow: none;

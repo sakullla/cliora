@@ -36,7 +36,7 @@ import { useToastContext, useToasts } from '../../lib/toast';
 import { SkeletonRows } from '../../components/Skeleton';
 import { navigateChoices } from '../../lib/choiceNavigation';
 import { ScopeMarks, samePath, scopeLabel } from './CliMarks';
-import { Badge, Button, Card, Segmented, Toolbar } from '../../components/ui';
+import { Badge, Button, Card, FilterChip, Segmented, Toolbar } from '../../components/ui';
 import i18n from '../../i18n';
 import styles from './LibraryPage.module.css';
 
@@ -884,10 +884,10 @@ export function LibraryPage({ managedTools = [], remoteTargetId = 'local', activ
       {listStale && <StatusBanner tone="warning" action={<Button size="sm" icon={<Icon name="refresh" size={14} />} disabled={listLoading} onClick={retryList}>{t('library.page.retryList')}</Button>}>{t('library.page.listStale', { kind: kindName(kind) })}</StatusBanner>}
       {/* Only actionable chips: quick tags and active filters. Counts and the source are already in the tab and the host switcher. */}
       {listLoaded && ((!listStale && categoryFilter === '*' && categories.length > 1) || filtering) && <div className={styles.resultBar} data-library-filters>
-        {!listStale && categoryFilter === '*' && categories.length > 1 && categories.slice(0, 5).map((tag) => <button type="button" key={tag} className={styles.quickTag} aria-label={t('library.page.filterByTag', { tag })} title={t('library.page.filterByTag', { tag })} onClick={() => setCategoryFilter(tag)}>#{tag}</button>)}
-        {search.trim() && <button type="button" className={styles.filterChip} title={t('library.page.removeFilter')} onClick={() => setSearch('')}><span>{t('library.page.activeSearchChip', { query: search.trim() })}</span><Icon name="close" size={12} /></button>}
-        {projectFilter !== '*' && <button type="button" className={styles.filterChip} title={t('library.page.removeFilter')} onClick={() => setProjectFilter('*')}><span>{t('library.page.activeProjectChip', { name: projectFilter === 'global' ? t('library.page.globalItems') : projects.find((project) => project.id === projectFilter)?.name ?? projectFilter })}</span><Icon name="close" size={12} /></button>}
-        {categoryFilter !== '*' && <button type="button" className={styles.filterChip} title={t('library.page.removeFilter')} onClick={() => setCategoryFilter('*')}><span>{t('library.page.activeTagChip', { tag: categoryFilter })}</span><Icon name="close" size={12} /></button>}
+        {!listStale && categoryFilter === '*' && categories.length > 1 && categories.slice(0, 5).map((tag) => <FilterChip size="sm" key={tag} className={styles.quickTag} aria-label={t('library.page.filterByTag', { tag })} title={t('library.page.filterByTag', { tag })} onClick={() => setCategoryFilter(tag)}>#{tag}</FilterChip>)}
+        {search.trim() && <FilterChip size="sm" active className={styles.filterChip} title={t('library.page.removeFilter')} onClick={() => setSearch('')}><span>{t('library.page.activeSearchChip', { query: search.trim() })}</span><Icon name="close" size={12} /></FilterChip>}
+        {projectFilter !== '*' && <FilterChip size="sm" active className={styles.filterChip} title={t('library.page.removeFilter')} onClick={() => setProjectFilter('*')}><span>{t('library.page.activeProjectChip', { name: projectFilter === 'global' ? t('library.page.globalItems') : projects.find((project) => project.id === projectFilter)?.name ?? projectFilter })}</span><Icon name="close" size={12} /></FilterChip>}
+        {categoryFilter !== '*' && <FilterChip size="sm" active className={styles.filterChip} title={t('library.page.removeFilter')} onClick={() => setCategoryFilter('*')}><span>{t('library.page.activeTagChip', { tag: categoryFilter })}</span><Icon name="close" size={12} /></FilterChip>}
         {filtering && shown.length > 0 && <Button variant="ghost" size="sm" className={styles.clearFiltersInline} onClick={clearFilters}>{t('library.page.clearFilters')}</Button>}
       </div>}
       <div className={styles.list} aria-label={t('library.page.listAria', { kind: kindName(kind) })}>

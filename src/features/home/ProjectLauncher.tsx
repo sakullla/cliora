@@ -19,7 +19,7 @@ import { ToolIcon, toolOptions } from '../../components/ToolIcon';
 import { GuideDialog } from '../../components/GuideDialog';
 import { RowMenu } from '../../components/RowMenu';
 import { SkeletonRows } from '../../components/Skeleton';
-import { Badge, Button, Segmented, SplitButton, Toolbar } from '../../components/ui';
+import { Badge, Button, FilterChip, Segmented, SplitButton, Toolbar } from '../../components/ui';
 import { ensureRemoteProject, useRemoteFolderPicker } from '../remote/remoteLaunch';
 import { formatFailure } from '../../lib/feedback';
 import { useToastContext } from '../../lib/toast';
@@ -627,10 +627,9 @@ export function ProjectLauncher({ tools, repair, spotlight, projectQuery, onQuer
     {feedback && <div className={styles.feedback} role="status">{feedback}</div>}
     {remoteFailed && <div className={styles.error} role="alert" aria-busy={remoteLoading || undefined} data-remote-read={remoteRead.loaded ? 'stale' : 'failed'}><span className={styles.errorText}><strong className={styles.errorTitle}>{remoteRead.loaded ? t('home.remote.refreshFailed', { host: remoteHostLabel }) : t('home.remote.readFailed', { host: remoteHostLabel })}</strong> {remoteRead.error}</span>{remoteRead.failures > 0 && !remoteLoading && <span className={styles.errorHint}>{t('home.launcher.reloadFailed')}</span>}<Button size="sm" variant="ghost" className={styles.errorAction} loading={remoteLoading} disabled={remoteLoading} onClick={() => void loadRemote(true)}>{t('home.remote.retry')}</Button></div>}
     {!managed.length && <p className={styles.note}>{t('home.launcher.enableFirst')}</p>}
-    {totalProjects > 0 && <p className={styles.sectionHint}>{t(remoteScope ? 'home.continue.hint' : 'workspaces.directoryHint')}</p>}
     {listTools && <div className={styles.listTools} role="group" aria-label={t('home.launcher.listToolsAria')}>
       <SearchField className={styles.projectSearch} pageSearch label={t('home.launcher.searchLabel')} value={projectQuery} placeholder={t('home.launcher.searchPlaceholder')} onChange={setProjectQuery} />
-      {attentionCount > 0 && <button type="button" className={styles.filterChip} aria-pressed={attentionActive} title={t('home.launcher.attentionHint')} onClick={() => setAttentionOnly(!attentionActive)}><span className={styles.attentionDot} aria-hidden="true" />{t('home.launcher.attention', { count: attentionCount })}</button>}
+      {attentionCount > 0 && <FilterChip className={styles.attentionChip} active={attentionActive} title={t('home.launcher.attentionHint')} icon={<span className={styles.attentionDot} aria-hidden="true" />} onClick={() => setAttentionOnly(!attentionActive)}>{t('home.launcher.attention', { count: attentionCount })}</FilterChip>}
       <Segmented size="sm" className={styles.sortSwitch} label={t('home.launcher.sortLabel')} value={sortMode} onChange={changeSort} options={[{ value: 'recent', label: t('home.launcher.sortRecent') }, { value: 'name', label: t('home.launcher.sortName') }]} />
     </div>}
     <div className={styles.directorySurface} data-directory-surface>

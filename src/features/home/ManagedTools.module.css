@@ -8,9 +8,9 @@
   container-type: inline-size;
   padding: 0;
   border: 1px solid var(--line);
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-xl);
   background: var(--surface);
-  box-shadow: none;
+  box-shadow: var(--shadow-card);
 }
 /* Compact hairline rows: one line at --row-h unless a notice or a narrow layout adds a second. */
 .row {
@@ -54,13 +54,13 @@
   animation: shimmer 1.4s linear infinite;
 }
 /* Profiles stay on one line; extra chips scroll sideways instead of stacking the row taller. */
-.switch > div[role="radiogroup"] { display: flex; flex-wrap: nowrap; gap: var(--space-0_5); width: fit-content; max-width: 100%; padding: var(--space-0_5); overflow-x: auto; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-2); scrollbar-width: none; }
+.switch > div[role="radiogroup"] { display: inline-flex; flex-wrap: nowrap; align-items: center; gap: var(--space-0_5); width: fit-content; max-width: 100%; padding: var(--space-0_75); overflow-x: auto; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-2); scrollbar-width: none; }
 .switch > div[role="radiogroup"]::-webkit-scrollbar { display: none; }
 .switch > div[role="radiogroup"] > button {
   flex: none;
   max-width: 220px;
-  min-height: 24px;
-  padding: 0 var(--space-2);
+  min-height: var(--segmented-h-sm);
+  padding: 0 var(--space-2_5);
   overflow: hidden;
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
@@ -73,10 +73,10 @@
   box-shadow: none;
   transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease), box-shadow var(--fast) var(--ease);
 }
-.switch > div[role="radiogroup"] > button:hover:not(:disabled) { background: var(--surface-3); color: var(--text); box-shadow: none; }
+.switch > div[role="radiogroup"] > button:hover:not(:disabled) { background: var(--row-hover); color: var(--text); box-shadow: none; }
 .switch > div[role="radiogroup"] > button.activeConfig,
-.switch > div[role="radiogroup"] > button.activeConfig:hover:not(:disabled) { border-color: var(--line); background: var(--surface); color: var(--text); font-weight: var(--fw-semibold); box-shadow: var(--shadow-pill-active); }
-.switch > div[role="radiogroup"] > button:focus-visible { outline-offset: -2px; }
+.switch > div[role="radiogroup"] > button.activeConfig:hover:not(:disabled) { border-color: transparent; background: var(--surface); color: var(--text); font-weight: var(--fw-semibold); box-shadow: var(--shadow-pill-active); }
+.switch > div[role="radiogroup"] > button:focus-visible { outline: var(--focus-ring); outline-offset: -2px; }
 .activeConfig::before { content: ''; display: inline-block; width: 6px; height: 6px; margin-right: var(--space-1_5); border-radius: 50%; background: var(--accent); vertical-align: 1px; }
 
 /* More than four profiles: one quiet select sized to the current name, styled like the chip group. */

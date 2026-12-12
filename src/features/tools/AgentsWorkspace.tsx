@@ -285,7 +285,7 @@ export function AgentsWorkspace({ toolId, scope, projectPath, contextId, remoteT
     <Icon name="info" size={14} />
     <p>{last.detail}</p>
     <details><summary>{t('tools.agents.lastFiles')}</summary>{last.changedPaths.map(path => <p key={path}>{path}</p>)}</details>
-    <button type="button" disabled={busy || dirty} onClick={() => void operate('restore')}>{t('tools.agents.restoreLast')}</button>
+    <Button size="sm" disabled={busy || dirty} onClick={() => void operate('restore')}>{t('tools.agents.restoreLast')}</Button>
   </div> : null;
   const notices = (busy && snapshot) || (error && !agentError) ? <>
     {busy && snapshot && <p className={styles.busy} role="status">{t('tools.agents.busy')}</p>}
@@ -295,7 +295,7 @@ export function AgentsWorkspace({ toolId, scope, projectPath, contextId, remoteT
   const format = snapshot?.capability.format ?? 'text';
   const readable = opened && !opened.builtin ? !!readModel(content, opened.format) : false;
   const foot = (save: () => void, disabled: boolean) => <DocumentFoot dirty={dirty} note={t('common.document.saveHint', { mod: modLabel })}>
-    <button type="button" disabled={busy} onClick={() => void closeEditor()}>{dirty || creating ? t('tools.agents.closeEditor') : t('common.document.done')}</button>
+    <Button size="sm" disabled={busy} onClick={() => void closeEditor()}>{dirty || creating ? t('tools.agents.closeEditor') : t('common.document.done')}</Button>
     <Button variant="primary" title={saveShortcutHint()} disabled={disabled} onClick={save}>{t('tools.agents.save')}</Button>
   </DocumentFoot>;
 

@@ -23,7 +23,7 @@ import { Icon, type IconName } from '../../components/Icon';
 import { DocumentHeader, DocumentWorkspace, PathLine, documentStyles as doc } from './DocumentWorkspace';
 import { DocumentReader } from './DocumentReader';
 import i18n from '../../i18n';
-import { Badge, Button, IconButton } from '../../components/ui';
+import { Badge, Button, FilterChip, IconButton } from '../../components/ui';
 
 function actionLabel(action: PluginAction) { return i18n.t(`tools.plugins.action.${action}`); }
 function stateLabel(state: string) { return i18n.t(`tools.plugins.state.${state}`, { defaultValue: state }); }
@@ -486,8 +486,8 @@ export function PluginsWorkspace({ toolId, scope, projectPath, contextId, remote
       <div className={styles.sectionHead}><h4>{t('tools.plugins.contentsTitle')}</h4>{items.length > 0 && <span className={styles.sectionCount}>{t('tools.plugins.itemCount', { count: items.length })}</span>}</div>
       {items.length === 0 ? <p className={styles.muted}>{t('tools.plugins.noResources')}</p> : <>
         {kinds.length > 1 && <div className={styles.kindTabs} role="group" aria-label={t('tools.plugins.kindFilter')}>
-          <button type="button" aria-pressed={kindFilter === 'all'} onClick={() => setKindFilter('all')}>{t('tools.plugins.kindAll')}<span>{items.length}</span></button>
-          {kinds.map(kind => <button type="button" key={kind} aria-pressed={kindFilter === kind} onClick={() => setKindFilter(kind)}><Icon name={kindIcon(kind)} size={13} />{kindLabel(kind)}<span>{items.filter(item => item.kind === kind).length}</span></button>)}
+          <FilterChip active={kindFilter === 'all'} count={items.length} onClick={() => setKindFilter('all')}>{t('tools.plugins.kindAll')}</FilterChip>
+          {kinds.map(kind => <FilterChip key={kind} active={kindFilter === kind} icon={<Icon name={kindIcon(kind)} size={13} />} count={items.filter(item => item.kind === kind).length} onClick={() => setKindFilter(kind)}>{kindLabel(kind)}</FilterChip>)}
         </div>}
         <ul className={styles.items} aria-label={t('tools.plugins.itemsLabel')}>{shown.map(item => {
           const tab = jumpTab(item.kind);

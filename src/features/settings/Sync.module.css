@@ -17,7 +17,7 @@
 .srOnly { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 
 /* ---------- Cards (shared Card primitive; these only add the page's layout) ---------- */
-.card[data-card] { gap: var(--space-3); padding: var(--space-4) var(--space-5); border-radius: var(--radius-xl); box-shadow: none; }
+.card[data-card] { gap: var(--space-3); padding: var(--space-4) var(--space-5); border-radius: var(--radius-xl); box-shadow: var(--shadow-card); }
 .card[data-card][data-tone="warning"] { border-color: var(--warning-line); }
 .cardHead { display: flex; align-items: flex-start; gap: var(--space-3); min-width: 0; }
 .cardHead > div { flex: 1; min-width: 0; }
@@ -37,7 +37,7 @@
   overflow: hidden;
   border-radius: var(--radius-xl);
   background: var(--surface);
-  box-shadow: none;
+  box-shadow: var(--shadow-card);
 }
 .hero[data-tone="warning"] { --tone: var(--warning); --tone-soft: var(--warning-soft); }
 .hero[data-tone="danger"] { --tone: var(--danger); --tone-soft: var(--danger-soft); }
@@ -221,7 +221,7 @@ label.autoSync:hover { background: var(--surface-2); }
 .track[data-indeterminate] > span { width: 38%; animation: sync-slide 1.1s ease-in-out infinite alternate; }
 
 /* ---------- Encrypted bundle ---------- */
-.backup[data-card] { gap: var(--space-4); padding: var(--space-4) var(--space-5); border-radius: var(--radius-xl); box-shadow: none; }
+.backup[data-card] { gap: var(--space-4); padding: var(--space-4) var(--space-5); border-radius: var(--radius-xl); box-shadow: var(--shadow-card); }
 .backupHead { display: flex; align-items: flex-start; gap: var(--space-3); }
 .backupHead h2 { margin: 0; color: var(--text); font-size: var(--fs-title); font-weight: var(--fw-bold); line-height: 1.35; }
 .backupHead p { margin: var(--space-0_5) 0 0; color: var(--text-2); font-size: var(--fs-control); line-height: 1.55; }
