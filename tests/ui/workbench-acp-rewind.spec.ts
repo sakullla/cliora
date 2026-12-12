@@ -112,6 +112,94 @@ test('a fork that fails after the code went back says so and undoes the code fro
   expect((await acpTest(page)).prompts).toEqual([]);
 });
 
+for (const close of ['cancel', 'escape'] as const) {
+  test(`closing the dialog (${close}) after a failed fork keeps the code undo in a toast`, async ({ page }) => {
+    await installAcpMock(page, { conversations: [rewindSnapshot()], checkpoints: CHECKPOINTS, revertPreviews: PREVIEW, failFork: 'agent refused' });
+    await openWorkbench(page);
+
+    const dialog = await openRewind(page, 'u1');
+    await expect(dialog.locator('[data-acp-rewind-files]')).toContainText('src/retry.ts');
+    await dialog.locator('[data-acp-rewind-confirm]').click();
+    await expect(dialog.locator('[data-acp-rewind-error] [data-acp-rewind-undo]')).toBeVisible();
+
+    if (close === 'cancel') await dialog.getByRole('button', { name: '取消' }).click();
+    else await page.keyboard.press('Escape');
+    await expect(dialog).toBeHidden();
+
+    const undo = page.locator('[data-toast-action]', { hasText: '撤销代码回退' });
+    await expect(undo).toBeVisible();
+    expect((await acpTest(page)).undos).toEqual([]);
+    await undo.click();
+    await expect.poll(async () => (await acpTest(page)).undos).toEqual([['a1', 'undo-1']]);
+  });
+}
+
+const NO_FORK = { ...FORK_AGENT, sessionCapabilities: { ...FORK_AGENT.sessionCapabilities, fork: false } };
+const SSH = { kind: 'sshStdio', target: 'remote', name: null, host: 'box', scheme: null, secure: null, auth: 'none', generation: 1, phase: 'ready', error: null } as const;
+
+/** Prompts where neither the code nor the conversation can go back have no entry. */
+const NO_ENTRY_CASES = [
+  {
+    name: 'a non-Git folder whose agent cannot fork',
+    conversation: rewindSnapshot({ agent: NO_FORK }),
+    checkpoints: { available: false, reason: 'not_git_repo', items: [] },
+    hidden: ['u1', 'u2'],
+    shown: [] as string[],
+  },
+  {
+    name: 'a missing Git whose agent cannot fork',
+    conversation: rewindSnapshot({ agent: NO_FORK }),
+    checkpoints: { available: false, reason: 'git_missing', items: [] },
+    hidden: ['u1', 'u2'],
+    shown: [] as string[],
+  },
+  {
+    name: 'an SSH prompt the agent never named',
+    conversation: rewindSnapshot({
+      transport: SSH,
+      timeline: [
+        { kind: 'message', id: 'u1', role: 'user', text: '未确认的提问', truncated: false, turnId: 'turn-1', subagent: null, protocolBound: false },
+        agentMessage('m1', '好的。', { turnId: 'turn-1' }),
+        { kind: 'message', id: 'u2', role: 'user', text: '已确认的提问', truncated: false, turnId: 'turn-2', subagent: null, protocolBound: true },
+        agentMessage('m2', '好的。', { turnId: 'turn-2' }),
+      ],
+    }),
+    checkpoints: undefined,
+    hidden: ['u1'],
+    shown: ['u2'],
+  },
+  {
+    name: 'a turn outside the checkpoint window whose agent cannot fork',
+    conversation: rewindSnapshot({ agent: NO_FORK }),
+    checkpoints: { ...CHECKPOINTS, items: [{ ...CHECKPOINTS.items[0], turnId: 'turn-2' }] },
+    hidden: ['u1'],
+    shown: ['u2'],
+  },
+];
+
+for (const scenario of NO_ENTRY_CASES) {
+  test(`no 回到此处 entry on ${scenario.name}`, async ({ page }) => {
+    await installAcpMock(page, { conversations: [scenario.conversation], checkpoints: scenario.checkpoints as never });
+    await openWorkbench(page);
+    const prompt = (messageId: string) => page.locator(`[data-acp-body="a1"] [data-item-id="${messageId}"]`);
+    await expect(prompt('u1')).toBeVisible();
+    // A local conversation reads its checkpoints without the drawer being opened.
+    if (scenario.conversation.transport?.target === 'local') {
+      await expect.poll(async () => (await acpTest(page)).checkpointQueries).toContain('a1');
+    }
+    for (const id of scenario.shown) {
+      await prompt(id).hover();
+      await expect(prompt(id).locator('[data-acp-rewind]')).toBeEnabled();
+    }
+    for (const id of scenario.hidden) {
+      await prompt(id).hover();
+      await expect(prompt(id).locator('[data-acp-rewind]')).toHaveCount(0);
+    }
+    // The bookmark stays on every prompt: only the rewind entry is gated.
+    await expect(prompt('u1').locator('[data-acp-bookmark]')).toHaveCount(1);
+  });
+}
+
 test('without a checkpoint for the turn only the conversation can go back, with the reason shown', async ({ page }) => {
   await installAcpMock(page, {
     conversations: [rewindSnapshot()],

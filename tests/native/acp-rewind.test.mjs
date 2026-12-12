@@ -9,6 +9,7 @@ import {
   rewindConversationPart,
   rewindOffered,
   rewindOptions,
+  rewindPossible,
   rewindTouchesCode,
   rewindTouchesConversation,
   rewindableMessage,
@@ -74,11 +75,39 @@ test('the dialog starts on the first available choice and keeps a still-availabl
   assert.equal(rewindTouchesConversation('both') && rewindTouchesConversation('conversation') && !rewindTouchesConversation('code'), true);
 });
 
-test('the entry shows on the person\'s own prompts where either part may work', () => {
-  assert.equal(rewindOffered({ target: 'local', fork: false, nativeSessionId: null }), true);
-  assert.equal(rewindOffered({ target: 'remote', fork: true, nativeSessionId: 'n' }), true);
-  assert.equal(rewindOffered({ target: 'remote', fork: false, nativeSessionId: 'n' }), false);
-  assert.equal(rewindOffered({ target: 'endpoint', fork: true, nativeSessionId: null }), false);
+/** Whether one prompt shows the entry, decided from both of its parts. */
+function offered({ target = 'local', list = checkpoints(['turn-1']), loading = false, fork = true, nativeSessionId = 'native-1', message = prompt() } = {}) {
+  return rewindOffered(
+    rewindCodePart({ turnId: message.turnId, target, checkpoints: list, loading }),
+    rewindConversationPart({ fork, nativeSessionId, message }),
+  );
+}
+
+test('a prompt shows the entry only when its code or its conversation can go back', () => {
+  assert.equal(offered(), true);
+  assert.equal(offered({ fork: false }), true, 'code only');
+  assert.equal(offered({ target: 'remote', list: null }), true, 'conversation only');
+  // Non-Git folder (or no Git) and an agent that cannot fork: nothing to offer.
+  assert.equal(offered({ list: { available: false, reason: 'not_git_repo', items: [] }, fork: false }), false);
+  assert.equal(offered({ list: { available: false, reason: 'git_missing', items: [] }, fork: false }), false);
+  // SSH with a fork-capable agent, on a prompt the agent never named.
+  assert.equal(offered({ target: 'remote', list: null, message: prompt({ protocolBound: false }) }), false);
+  assert.equal(offered({ target: 'endpoint', list: null, message: prompt({ protocolBound: false }) }), false);
+  // Older than the kept checkpoints and no fork.
+  assert.equal(offered({ list: checkpoints(['turn-2']), fork: false }), false);
+  assert.equal(offered({ list: checkpoints(['turn-2']), fork: false, message: prompt({ turnId: 'turn-2' }) }), true);
+  // A list not read yet counts as unavailable: no entry until it is known…
+  assert.equal(offered({ list: null, fork: false }), false);
+  assert.equal(offered({ list: null, loading: true, fork: false }), false);
+  // …unless the conversation can go back on its own.
+  assert.equal(offered({ list: null }), true);
+});
+
+test('a conversation may have the entry at all only when it is local or can fork', () => {
+  assert.equal(rewindPossible({ target: 'local', fork: false, nativeSessionId: null }), true);
+  assert.equal(rewindPossible({ target: 'remote', fork: true, nativeSessionId: 'n' }), true);
+  assert.equal(rewindPossible({ target: 'remote', fork: false, nativeSessionId: 'n' }), false);
+  assert.equal(rewindPossible({ target: 'endpoint', fork: true, nativeSessionId: null }), false);
   assert.equal(rewindableMessage({ role: 'user', subagent: null, turnId: 't' }), true);
   assert.equal(rewindableMessage({ role: 'user', subagent: 'child', turnId: 't' }), false);
   assert.equal(rewindableMessage({ role: 'agent', subagent: null, turnId: 't' }), false);

@@ -604,7 +604,8 @@ export const AcpMessage = memo(function AcpMessage({
   >
     <Icon name="branch" size={12} />
   </button>;
-  const showRewind = !!rewind && rewindableMessage(message);
+  // Per prompt: shown only when its code or its conversation can go back (ADR-6).
+  const showRewind = !!rewind && rewindableMessage(message) && rewind.offered(storedMessage);
   const rewindButton = (className: string) => (showRewind ? <button
     type="button"
     className={className}
@@ -904,6 +905,6 @@ export const AcpMessage = memo(function AcpMessage({
       <AcpInboundImages messageId={message.id} media={media} />
       {openError && <p className={styles.error} role="alert">{openError}</p>}
     </div>
-    {!head && replyTools && <div className={styles.messageFooterTools} data-acp-message-actions="">{replyTools}</div>}
+    {!head && replyTools && <div className={styles.messageFooterTools} data-acp-message-actions="" data-bookmarked={(bookmark && bookmarked) || undefined}>{replyTools}</div>}
   </div>;
 });

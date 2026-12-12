@@ -58,6 +58,8 @@ test('the outline lists every turn and a click brings its prompt to the top of t
   await expect(rows.nth(0)).toContainText('1');
   await expect(rows.nth(0)).toContainText('第一问：修复登录');
   await expect(rows.nth(0)).toContainText('+2');
+  await expect(rows.nth(0).locator('[data-acp-outline-files]')).toHaveText('1 个文件');
+  await expect(rows.nth(1).locator('[data-acp-outline-files]')).toHaveCount(0);
   await expect(rows.nth(1)).toContainText('失败');
   // A plainly finished turn carries no state word.
   await expect(rows.nth(0)).not.toContainText('失败');
@@ -119,6 +121,28 @@ test('bookmarks toggle on messages, filter the outline, persist locally and are 
   await second.hover();
   await bookmark.click();
   await expect(outline.locator('[data-acp-outline-turn]')).toHaveCount(1);
+});
+
+test('a bookmarked reply whose tools float below its body keeps the pressed star in sight without covering the next row', async ({ page }) => {
+  await installAcpMock(page, { conversations: [outlineSnapshot()] });
+  await openWorkbench(page);
+  const body = page.locator('[data-acp-body="a1"]');
+  // The reply after the process has no head row: its actions float under the body.
+  const reply = body.locator('[data-item-id="m1"]');
+  await expect(reply).not.toHaveAttribute('data-head', /.*/);
+  await reply.hover();
+  const star = reply.locator('[data-acp-message-actions] [data-acp-bookmark]');
+  await star.click();
+  await expect(star).toHaveAttribute('aria-pressed', 'true');
+
+  await page.mouse.move(0, 0);
+  await expect.poll(() => star.evaluate((node) => getComputedStyle(node).opacity)).toBe('1');
+  // The row stays inside the reply's own box, so the next item is never covered.
+  const overhang = await reply.evaluate((node) => {
+    const tools = node.querySelector('[data-acp-message-actions]') as HTMLElement;
+    return tools.getBoundingClientRect().bottom - node.getBoundingClientRect().bottom;
+  });
+  expect(overhang).toBeLessThanOrEqual(0.5);
 });
 
 test('at 720px the outline fits the overlay drawer and a click closes it onto the turn', async ({ page }) => {

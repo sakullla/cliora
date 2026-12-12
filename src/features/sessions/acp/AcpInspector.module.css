@@ -722,6 +722,12 @@
   white-space: nowrap;
 }
 
+.outlineFiles {
+  color: var(--text-3);
+  font-family: var(--font-sans);
+  white-space: nowrap;
+}
+
 .outlineStatus[data-status='failed'] {
   color: var(--danger);
 }

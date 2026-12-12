@@ -551,7 +551,8 @@ details[open] > summary > .disclosure,
 .message:hover .messageTools .iconAction, .message:focus-within .messageTools .iconAction,
 .messageCopy[data-copy-result] { opacity: 1; }
 /* A bookmarked message keeps its pressed bookmark in sight (ADR-7). */
-.messageHeadTools .messageAction[data-acp-bookmark][aria-pressed='true'], .messageTools .iconAction[data-acp-bookmark][aria-pressed='true'] { opacity: 1; }
+.messageHeadTools .messageAction[data-acp-bookmark][aria-pressed='true'], .messageTools .iconAction[data-acp-bookmark][aria-pressed='true'],
+.messageFooterTools .messageAction[data-acp-bookmark][aria-pressed='true'] { opacity: 1; }
 .message:hover .messageAction:disabled, .message:focus-within .messageAction:disabled,
 .message:hover .messageTools .iconAction:disabled, .message:focus-within .messageTools .iconAction:disabled { opacity: .45; }
 /* Replies without a head row float their hover actions just below the body's right edge
@@ -573,6 +574,9 @@ details[open] > summary > .disclosure,
   box-shadow: var(--shadow-sm);
   pointer-events: auto;
 }
+/* A bookmarked reply keeps its row in the flow, so the pressed star stays in sight
+   without covering the next row. */
+.messageFooterTools[data-bookmarked] { position: static; align-self: flex-end; margin-top: 0; pointer-events: auto; }
 /* The agent's name, once per round, above the round's first agent content. */
 .agentHead {
   display: flex; align-items: center; gap: var(--space-2);

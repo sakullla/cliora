@@ -120,12 +120,24 @@ export function rewindTouchesConversation(mode: AcpRewindMode | null): boolean {
 }
 
 /**
- * Whether a conversation offers "回到此处" on its prompts at all: a local one may have
- * checkpoints, and one that can fork can always go back in the conversation. Which
- * turn has what is told in the dialog.
+ * Whether a conversation can have "回到此处" on any prompt: a local one may have
+ * checkpoints, and one that can fork may go back in the conversation. A cheap gate
+ * before each prompt is decided with `rewindOffered`.
  */
-export function rewindOffered(input: { target: AcpRewindTarget; fork: boolean; nativeSessionId: string | null | undefined }): boolean {
+export function rewindPossible(input: { target: AcpRewindTarget; fork: boolean; nativeSessionId: string | null | undefined }): boolean {
   return input.target === 'local' || (input.fork && !!input.nativeSessionId);
+}
+
+/**
+ * Whether one prompt shows "回到此处": at least one of its parts can run. A checkpoint
+ * list that is still unknown (loading or unreadable) counts as unavailable, so a prompt
+ * whose conversation cannot fork stays without the entry until the list is read.
+ */
+export function rewindOffered(
+  code: AcpRewindPart<AcpRewindCodeReason>,
+  conversation: AcpRewindPart<AcpRewindConversationReason>,
+): boolean {
+  return code.available || conversation.available;
 }
 
 /** The prompt a rewind can start from: one of the person's own with a turn id. */
@@ -146,8 +158,10 @@ export const REWIND_REASON_KEYS: Record<AcpRewindCodeReason | AcpRewindConversat
   not_forkable: 'sessions.acpRewindReasonNotForkable',
 };
 
-/** What a prompt's action bar needs: open the dialog, or why it cannot now. */
+/** What a prompt's action bar needs: whether this prompt has the entry, open the
+ *  dialog, or why it cannot now. */
 export type AcpRewindContextValue = {
+  offered: (message: AcpMessage) => boolean;
   open: (message: AcpMessage) => void;
   /** Set while the conversation is busy or not ready: the action stays visible, disabled. */
   disabledReason: string | null;

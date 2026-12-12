@@ -54,6 +54,7 @@ import {
   rewindConversationPart,
   rewindOffered,
   rewindOptions,
+  rewindPossible,
   rewindTouchesCode,
   rewindTouchesConversation,
   type AcpRewindContextValue,
@@ -1205,7 +1206,17 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   // ADR-6: "回到此处". The code goes back through the turn's checkpoint first (undoable),
   // then the conversation forks at the prompt with its text in the new draft, never sent.
   const rewindTarget = snapshot.transport?.target ?? snapshot.connection?.target ?? null;
-  const rewindAvailable = live && !login && rewindOffered({ target: rewindTarget, fork: supportsFork, nativeSessionId: snapshot.nativeSessionId });
+  const rewindAvailable = live && !login && rewindPossible({ target: rewindTarget, fork: supportsFork, nativeSessionId: snapshot.nativeSessionId });
+  // Each prompt shows the entry only when its code or its conversation can go back, so a
+  // local conversation reads its checkpoints up front rather than when the drawer opens.
+  useEffect(() => {
+    if (!viewActive || !rewindAvailable || rewindTarget !== 'local' || !nativeAvailable) return;
+    if (checkpointsLoadedForRef.current !== sessionId) void refreshCheckpoints();
+  }, [viewActive, rewindAvailable, rewindTarget, sessionId, refreshCheckpoints]);
+  const rewindOfferedAt = useCallback((message: AcpMessage) => rewindOffered(
+    rewindCodePart({ turnId: message.turnId, target: rewindTarget, checkpoints }),
+    rewindConversationPart({ fork: supportsFork, nativeSessionId: snapshot.nativeSessionId, message }),
+  ), [rewindTarget, checkpoints, supportsFork, snapshot.nativeSessionId]);
   const openRewind = useCallback((message: AcpMessage) => {
     const snap = snapshotRef.current;
     if (!acpIsLive(snap) || acpNeedsLogin(snap) || snap.state === 'starting') return;
@@ -1215,8 +1226,8 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     void refreshCheckpoints().finally(() => setRewindLoading(false));
   }, [refreshCheckpoints]);
   const rewindContext = useMemo<AcpRewindContextValue | null>(() => (rewindAvailable
-    ? { open: openRewind, disabledReason: branchDisabled ? branchTitle : null }
-    : null), [rewindAvailable, openRewind, branchDisabled, branchTitle]);
+    ? { offered: rewindOfferedAt, open: openRewind, disabledReason: branchDisabled ? branchTitle : null }
+    : null), [rewindAvailable, rewindOfferedAt, openRewind, branchDisabled, branchTitle]);
   const rewindChoices = useMemo(() => (rewindMessage ? rewindOptions(
     rewindCodePart({
       turnId: rewindMessage.turnId,
@@ -1232,6 +1243,10 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     [bridge, sessionId, rewindTurnId],
   );
   const closeRewind = useCallback(() => setRewindMessage(null), []);
+  /** The dialog closes with a code revert not undone: the toast keeps the way back. */
+  const leaveRewindUndo = useCallback((undoId: string, text: string | null) => {
+    toasts?.showAction(text || t('sessions.acpRewindDone'), { label: t('sessions.acpRewindUndoCode'), run: () => { void undoRevert(undoId); } });
+  }, [toasts, t, undoRevert]);
   async function executeRewind(message: AcpMessage, mode: AcpRewindMode, preview: AcpRevertPreview | null): Promise<AcpRewindOutcome> {
     const reasonOf = (value: unknown) => String((value as { message?: string })?.message ?? value ?? '').trim();
     if (pendingRef.current) return { ok: false, error: t('sessions.acpBranchDisabledBusy'), undoId: null, codeDone: false };
@@ -1862,6 +1877,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
       loadPreview={loadRewindPreview}
       onConfirm={confirmRewind}
       onUndo={undoRevert}
+      onLeaveUndo={leaveRewindUndo}
       onClose={closeRewind}
     />}
     {exportOpen && createPortal(<AcpExportDialog open={exportOpen} snapshot={snapshot} toolName={toolName} branch={worktreeChanges?.branch ?? null} onClose={() => setExportOpen(false)} onExportFile={onExportMarkdownFile} />, document.body)}

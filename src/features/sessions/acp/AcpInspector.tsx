@@ -155,7 +155,8 @@ const InspectorOutline = memo(function InspectorOutline({
           <span className={styles.outlineIndex}>{turn.index}</span>
           <span className={styles.outlinePrompt}>{turn.prompt || t('sessions.acpOutlineAttachmentsOnly', { count: turn.attachmentCount })}</span>
           {turn.status !== 'done' && <span className={styles.outlineStatus} data-status={turn.status}>{t(OUTLINE_STATUS_KEYS[turn.status])}</span>}
-          {(turn.addedLines > 0 || turn.removedLines > 0) && <span className={styles.fileDelta}>
+          {(turn.changedFilesCount > 0 || turn.addedLines > 0 || turn.removedLines > 0) && <span className={styles.fileDelta}>
+            {turn.changedFilesCount > 0 && <span className={styles.outlineFiles} data-acp-outline-files={turn.changedFilesCount}>{t('sessions.acpOutlineFiles', { count: turn.changedFilesCount })}</span>}
             {turn.addedLines > 0 && <span className={acpStyles.changedFilesAdded}>{t('sessions.acpDiffAdded', { count: turn.addedLines })}</span>}
             {turn.removedLines > 0 && <span className={acpStyles.changedFilesRemoved}>{t('sessions.acpDiffRemoved', { count: turn.removedLines })}</span>}
           </span>}

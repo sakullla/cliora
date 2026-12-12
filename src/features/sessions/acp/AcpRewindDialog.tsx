@@ -38,6 +38,7 @@ export function AcpRewindDialog({
   loadPreview,
   onConfirm,
   onUndo,
+  onLeaveUndo,
   onClose,
 }: {
   /** The prompt being returned to, shown as the dialog's subtitle. */
@@ -47,6 +48,9 @@ export function AcpRewindDialog({
   loadPreview: () => Promise<AcpRevertPreview>;
   onConfirm: (mode: AcpRewindMode, preview: AcpRevertPreview | null) => Promise<AcpRewindOutcome>;
   onUndo: (undoId: string) => Promise<void>;
+  /** The dialog closes while a code revert it made is still not undone (with the text
+   *  that said so, or null when the conversation went back after all). */
+  onLeaveUndo: (undoId: string, text: string | null) => void;
   onClose: () => void;
 }) {
   const { t } = useTranslation();
@@ -56,7 +60,10 @@ export function AcpRewindDialog({
   const codeAvailable = options.some((option) => option.mode === 'code' && option.available);
   const [preview, setPreview] = useState<{ loading: boolean; data: AcpRevertPreview | null; error: string }>({ loading: false, data: null, error: '' });
   const [busy, setBusy] = useState(false);
-  const [failure, setFailure] = useState<{ error: string; undoId: string | null } | null>(null);
+  const [failure, setFailure] = useState<{ error: string } | null>(null);
+  // A code revert that a failed fork left behind; it outlives a retry, and closing the
+  // dialog hands it to a toast instead of dropping it.
+  const [leftUndo, setLeftUndo] = useState<{ undoId: string; error: string } | null>(null);
   const requested = useRef(false);
 
   // The file list is read once, as soon as the code part is known to be possible.
@@ -88,10 +95,12 @@ export function AcpRewindDialog({
     try {
       const outcome = await onConfirm(mode, touchesCode ? preview.data : null);
       if (outcome.ok) {
+        if (leftUndo) onLeaveUndo(leftUndo.undoId, null);
         onClose();
         return;
       }
-      setFailure({ error: outcome.error, undoId: outcome.undoId });
+      setFailure({ error: outcome.error });
+      if (outcome.undoId) setLeftUndo({ undoId: outcome.undoId, error: outcome.error });
       // The code already went back: trying again only forks.
       if (outcome.codeDone && options.some((option) => option.mode === 'conversation' && option.available)) {
         setChosen('conversation');
@@ -107,8 +116,15 @@ export function AcpRewindDialog({
       await onUndo(undoId);
     } finally {
       setBusy(false);
+      setLeftUndo(null);
       onClose();
     }
+  }
+
+  function dismiss() {
+    if (busy) return;
+    if (leftUndo) onLeaveUndo(leftUndo.undoId, leftUndo.error);
+    onClose();
   }
 
   const group = (label: string, items: typeof files, tone?: 'warning') => (items.length > 0 && <div className={styles.revertGroup} data-tone={tone}>
@@ -116,7 +132,7 @@ export function AcpRewindDialog({
     <ul>{items.map((file) => <li key={file.path}><code>{displayPath(directory, file.path)}</code></li>)}</ul>
   </div>);
 
-  return createPortal(<GuideDialog open title={t('sessions.acpRewind')} hint={previewText(prompt) || undefined} closeDisabled={busy} onClose={() => { if (!busy) onClose(); }}>
+  return createPortal(<GuideDialog open title={t('sessions.acpRewind')} hint={previewText(prompt) || undefined} closeDisabled={busy} onClose={dismiss}>
     <div className={styles.revertDialogBody} data-acp-rewind-dialog="">
       <div className={styles.rewindOptions} role="radiogroup" aria-label={t('sessions.acpRewind')}>
         {options.map((option) => <label
@@ -157,19 +173,19 @@ export function AcpRewindDialog({
 
       {failure && <div className={styles.errorBanner} role="alert" data-acp-rewind-error="">
         <span>{failure.error}</span>
-        {failure.undoId && <button
+        {leftUndo && <button
           type="button"
           className={styles.retryBtn}
           data-acp-rewind-undo=""
           disabled={busy}
-          onClick={() => { void undo(failure.undoId!); }}
+          onClick={() => { void undo(leftUndo.undoId); }}
         >
           {t('sessions.acpRewindUndoCode')}
         </button>}
       </div>}
 
       <div className={styles.revertActions}>
-        <button type="button" className={acpStyles.action} data-variant="quiet" disabled={busy} onClick={onClose}>
+        <button type="button" className={acpStyles.action} data-variant="quiet" disabled={busy} onClick={dismiss}>
           {t('common.dialog.cancel')}
         </button>
         <button
