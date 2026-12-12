@@ -323,14 +323,19 @@ export const uiAreaDefinitions = {
 
 export const uiAreaNames = Object.keys(uiAreaDefinitions);
 
-export async function runUiAreaCapture({ area, browser, url, out, themes = ['light', 'dark'], widths = [1360], full = false, only = '', jobs = 3, locale = process.env.CLIORA_CAPTURE_LOCALE ?? 'zh-CN', invocation = `node scripts/capture-ui.mjs --${area}` }) {
+export async function runUiAreaCapture({ area, browser, url, out, themes = ['light', 'dark'], widths = [1360], full = false, only = '', jobs = 3, locale = process.env.CLIORA_CAPTURE_LOCALE ?? 'zh-CN', invocation = `node scripts/capture-ui.mjs --${area}`, manifestName = `capture-ui-${area}-manifest.json`, sceneFilter = null }) {
   const def = uiAreaDefinitions[area];
   if (!def) throw new Error(`Unknown UI capture area "${area}". Expected one of: ${uiAreaNames.join(', ')}`);
   fs.mkdirSync(out, { recursive: true });
-  const manifestName = `capture-ui-${area}-manifest.json`;
   const prune = previousCaptureCleanup(out, manifestName);
-  const pool = !only && !full ? def.scenes.filter((s) => s.daily) : def.scenes;
-  const tasks = planTasks(pool, { themes, widths, full, only });
+  const areaScenes = sceneFilter ? def.scenes.filter((s) => sceneFilter.includes(s.name)) : def.scenes;
+  const pool = !only && !full ? areaScenes.filter((s) => s.daily || sceneFilter) : areaScenes;
+  // Normalize area-prefixed --only tokens (e.g. home:home-local -> home-local) for this area.
+  const normalizedOnly = only
+    ? only.split(',').map((token) => token.trim()).filter(Boolean).map((token) => token.startsWith(`${area}:`) ? token.slice(area.length + 1) : token).join(',')
+    : '';
+  const coverAllThemes = full || Boolean(sceneFilter && pool.length < themes.length);
+  const tasks = planTasks(pool, { themes, widths, full: coverAllThemes, only: normalizedOnly });
   const shots = [];
   const failures = [];
   await runPool(tasks, jobs, async ({ scene, theme, width, shotName }) => {
@@ -360,7 +365,7 @@ export async function runUiAreaCapture({ area, browser, url, out, themes = ['lig
       if (shot.pageErrors.length) failures.push({ type: 'pageerror', name: scene.name, theme, width, message: shot.pageErrors[0] });
       if (shot.overflow) failures.push({ type: 'overflow', name: scene.name, theme, width, over });
     } catch (error) {
-      const message = String(error?.message ?? error).split('\n')[0];
+      const message = String(error?.message ?? error).split('\n').slice(0, 3).join(' | ');
       shot.actionError = message;
       failures.push({ type: 'scenario', name: scene.name, theme, width, message });
     } finally {
@@ -384,9 +389,37 @@ if (isMainModule(import.meta.url)) {
   const parsed = parseCaptureArgs(argv);
   const allScenes = uiAreaNames.flatMap((area) => uiAreaDefinitions[area].scenes.map((scene) => ({ area, name: scene.name })));
   if (parsed.list) { console.log(allScenes.map((s) => `${s.area}:${s.name}`).join('\n')); process.exit(0); }
-  const flagMap = { home: 'home', projects: 'home', tools: 'tools', skills: 'tools', mcp: 'tools', plugins: 'tools', agents: 'tools', quota: 'tools', library: 'library', prompts: 'library', rules: 'library', records: 'records', sessions: 'records', settings: 'settings', 'remote-hosts': 'settings', 'write-recovery': 'settings' };
+  const flagMap = {
+    home: { area: 'home' },
+    projects: { area: 'home', scenes: ['projects-worktree', 'projects-batch-preview'] },
+    tools: { area: 'tools' },
+    skills: { area: 'tools', scenes: ['tools-skills', 'tools-skill-editor'] },
+    mcp: { area: 'tools', scenes: ['tools-mcp-conflict'] },
+    plugins: { area: 'tools', scenes: ['tools-plugins'] },
+    agents: { area: 'tools', scenes: ['tools-agents'] },
+    quota: { area: 'tools', scenes: ['tools-quota'] },
+    library: { area: 'library' },
+    prompts: { area: 'library', scenes: ['prompts-scope', 'prompts-edit'] },
+    rules: { area: 'library', scenes: ['rules-bindings'] },
+    records: { area: 'records' },
+    sessions: { area: 'records', scenes: ['records-sessions'] },
+    settings: { area: 'settings' },
+    'remote-hosts': { area: 'settings', scenes: ['remote-hosts'] },
+    'write-recovery': { area: 'settings', scenes: ['write-recovery'] },
+  };
   const flagArea = Object.keys(flagMap).find((flag) => argv.includes(`--${flag}`));
-  const selectedAreas = flagArea ? [flagMap[flagArea]] : uiAreaNames;
+  let selectedAreas = flagArea ? [flagMap[flagArea].area] : uiAreaNames;
+  if (!flagArea && parsed.only) {
+    selectedAreas = uiAreaNames.filter((area) => {
+      const normalizedOnly = parsed.only.split(',').map((t) => t.trim()).filter(Boolean)
+        .map((t) => t.startsWith(`${area}:`) ? t.slice(area.length + 1) : t).join(',');
+      return planTasks(uiAreaDefinitions[area].scenes, { themes: parsed.themes, widths: parsed.widths, full: parsed.full, only: normalizedOnly }).length > 0;
+    });
+    if (!selectedAreas.length) {
+      console.error(`No matching capture scenarios for --only "${parsed.only}"`);
+      process.exit(1);
+    }
+  }
   const outRoot = path.resolve(process.env.CLIORA_CAPTURE_OUT ?? path.join(root, 'docs/verification/ui'));
   let server = null;
   let browser = null;
@@ -399,8 +432,10 @@ if (isMainModule(import.meta.url)) {
     let failed = false;
     for (const area of selectedAreas) {
       const out = selectedAreas.length === 1 ? outRoot : path.join(outRoot, area);
-      const manifest = await runUiAreaCapture({ area, browser, url: server.url, out, ...parsed, invocation: ['node', 'scripts/capture-ui.mjs', ...argv].join(' ') });
-      console.log(JSON.stringify({ area, out, imageCount: manifest.imageCount, failures: manifest.failures }, null, 2));
+      const manifestName = flagArea ? `capture-ui-${flagArea}-manifest.json` : `capture-ui-${area}-manifest.json`;
+      const sceneFilter = flagArea ? flagMap[flagArea].scenes ?? null : null;
+      const manifest = await runUiAreaCapture({ area, browser, url: server.url, out, ...parsed, manifestName, sceneFilter, invocation: ['node', 'scripts/capture-ui.mjs', ...argv].join(' ') });
+      console.log(JSON.stringify({ area, out, manifestName, imageCount: manifest.imageCount, failures: manifest.failures }, null, 2));
       if (!manifest.success) failed = true;
     }
     if (failed) process.exitCode = 1;

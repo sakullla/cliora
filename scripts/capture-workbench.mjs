@@ -132,7 +132,9 @@ async function installWorkbenchFixture(page, { theme, empty = false, acpMode = n
         acpTool('c1', '读取 SessionWorkbench.module.css', 'read', 'completed', { locations: [{ path: acpStyles, line: 86 }] }),
         acpTool('c2', '编辑 SessionWorkbench.module.css', 'edit', 'completed', { locations: [{ path: acpStyles, line: 86 }], content: [{ type: 'diff', path: acpStyles, oldText: sampleOld, newText: sampleNew, truncated: false }] }),
         acpTool('c3', '运行 style-tokens 检查', 'execute', 'completed', { rawInput: '{"command":"node --test tests/native/style-tokens.test.mjs"}', content: [{ type: 'terminal', terminalId: 'term-1' }] }),
-        acpMessage('m3', 'agent', '已完成替换并通过检查：\n\n| 宽度 | 改前 | 改后 |\n| --- | --- | --- |\n| 1360px | 正常 | 正常 |\n| 720px | 溢出 4px | 正常 |\n\n```css\n.toolbar {\n  padding: var(--space-1) var(--space-2_5);\n  gap: var(--space-1_5);\n}\n```\n\n深浅主题与窄屏下均无横向溢出。'),
+        acpMessage('m3', 'agent', acpMode === 'permission'
+          ? '已完成工具栏间距的共享令牌替换，接下来运行完整验证确认深浅主题与窄屏无回归。'
+          : '已完成替换并通过检查：\n\n| 宽度 | 改前 | 改后 |\n| --- | --- | --- |\n| 1360px | 正常 | 正常 |\n| 720px | 溢出 4px | 正常 |\n\n```css\n.toolbar {\n  padding: var(--space-1) var(--space-2_5);\n  gap: var(--space-1_5);\n}\n```\n\n深浅主题与窄屏下均无横向溢出。'),
         ...(acpMode === 'permission' ? [acpTool('c4', '运行 npm run verify', 'execute', 'pending', { rawInput: '{"command":"npm run verify"}', permission: { requestId: 'r1', turnId: 'turn-1', options: permOptions, ruleCandidate: { toolKind: 'execute', commandPrefix: 'npm run verify', label: '以 npm run verify 开头的命令' } } })] : []),
         ...(acpMode === 'elicitation' ? [{
           kind: 'elicitation', id: 'el-1', message: '发布前请补充版本与渠道信息。', toolCallId: null, decision: 'pending', requestId: 'q1', turnId: 'turn-1', subagent: null,
@@ -221,6 +223,8 @@ async function installWorkbenchFixture(page, { theme, empty = false, acpMode = n
       }
     }
     const acpFiles = [
+      'README.md',
+      'package.json',
       'src/features/sessions/SessionWorkbench.tsx',
       'src/features/sessions/SessionWorkbench.module.css',
       'src/features/sessions/AcpConversation.tsx',
@@ -345,14 +349,39 @@ async function installWorkbenchFixture(page, { theme, empty = false, acpMode = n
 export const workbenchScenes = [
   { name: 'workbench-launcher', title: '工作台 · 居中直接输入启动器', state: 'empty direct-prompt launcher', empty: true, run: async (page) => { await page.locator('[data-workbench-launcher]').waitFor(); } },
   { name: 'workbench-acp-conversation', title: 'Chat/ACP · 阅读优先主对话与折叠过程胶囊', state: 'conversation-first column + folded process pill', acpMode: 'conversation', run: async (page) => { await page.locator('[data-acp-body="acp1"] table').waitFor(); await page.locator('[data-acp-process]').first().waitFor(); } },
-  { name: 'workbench-acp-process-expanded', title: 'Chat/ACP · 展开思考/工具/Diff/终端过程', state: 'expanded process pill with inline diff & terminal', acpMode: 'conversation', run: async (page) => { await page.locator('[data-acp-process] button').first().click(); await page.locator('[data-acp-process]').first().waitFor(); } },
-  { name: 'workbench-acp-composer-mentions', title: 'Chat/ACP · 现代输入卡与单栏 @ 上下文补全', state: 'floating composer + @ file mentions', acpMode: 'conversation', run: async (page) => { const input = page.locator('[data-acp-input-wrap] textarea'); await input.waitFor(); await input.fill('@'); await page.locator('[data-acp-menu="files"]').waitFor(); } },
-  { name: 'workbench-acp-composer-commands', title: 'Chat/ACP · 斜杠命令与高上下文用量环', state: 'composer / slash commands + context ring', acpMode: 'commands', run: async (page) => { const input = page.locator('[data-acp-input-wrap] textarea'); await input.waitFor(); await input.fill('/'); await page.locator('[data-acp-menu="commands"]').waitFor(); } },
-  { name: 'workbench-acp-permission', title: 'Chat/ACP · 权限审批阻塞聚焦卡', state: 'layer-1 permission approval card', acpMode: 'permission', run: async (page) => { await page.locator('[data-acp-ask-dock]').waitFor(); } },
+  {
+    name: 'workbench-acp-process-expanded', title: 'Chat/ACP · 展开思考/工具/Diff/终端过程', state: 'expanded process pill with inline diff & terminal', acpMode: 'conversation',
+    run: async (page) => {
+      await page.locator('[data-acp-body="acp1"] table').waitFor();
+      const proc = page.locator('[data-acp-process]').first();
+      await proc.locator('button').first().click();
+      const editToggle = proc.locator('button[aria-expanded]').filter({ hasText: '编辑 SessionWorkbench.module.css' }).first();
+      await editToggle.waitFor();
+      if (await editToggle.getAttribute('aria-expanded') !== 'true') await editToggle.click();
+      const termToggle = proc.locator('button[aria-expanded]').filter({ hasText: '运行 style-tokens 检查' }).first();
+      if (await termToggle.count() && await termToggle.getAttribute('aria-expanded') !== 'true') await termToggle.click();
+      await proc.getByText('pass 2').first().waitFor();
+    },
+  },
+  {
+    name: 'workbench-acp-composer-mentions', title: 'Chat/ACP · 现代输入卡与单栏 @ 上下文补全', state: 'floating composer + @ file mentions', acpMode: 'conversation',
+    run: async (page) => {
+      await page.locator('[data-acp-body="acp1"] table').waitFor();
+      const input = page.locator('[data-acp-input-wrap] textarea');
+      await input.waitFor();
+      await input.fill('@');
+      const menu = page.locator('[data-acp-menu="files"]');
+      await menu.waitFor();
+      await menu.locator('[role="listbox"]:not([aria-busy="true"])').waitFor();
+      await menu.locator('[data-mention-kind="file"]').first().waitFor();
+    },
+  },
+  { name: 'workbench-acp-composer-commands', title: 'Chat/ACP · 斜杠命令与高上下文用量环', state: 'composer / slash commands + context ring', acpMode: 'commands', run: async (page) => { await page.locator('[data-acp-body="acp1"] table').waitFor(); const input = page.locator('[data-acp-input-wrap] textarea'); await input.waitFor(); await input.fill('/'); await page.locator('[data-acp-menu="commands"]').waitFor(); } },
+  { name: 'workbench-acp-permission', title: 'Chat/ACP · 权限审批阻塞聚焦卡', state: 'layer-1 permission approval card', acpMode: 'permission', run: async (page) => { await page.locator('[data-acp-body="acp1"]').waitFor(); await page.locator('[data-acp-ask-dock]').waitFor(); } },
   { name: 'workbench-acp-batch-approval', title: 'Chat/ACP · 多项并发权限批量审批', state: 'layer-1 batch approval dock', acpMode: 'batch-approval', run: async (page) => { await page.locator('[data-acp-ask-dock]').waitFor(); } },
   { name: 'workbench-acp-access', title: 'Chat/ACP · 工作区外文件访问授权卡', state: 'layer-1 out-of-workspace access card', acpMode: 'access', run: async (page) => { await page.locator('[data-acp-ask-dock]').waitFor(); } },
-  { name: 'workbench-acp-elicitation', title: 'Chat/ACP · Agent 表单提问阻塞卡', state: 'layer-1 elicitation form dock', acpMode: 'elicitation', run: async (page) => { await page.locator('[data-acp-ask-dock]').waitFor(); } },
-  { name: 'workbench-acp-auth', title: 'Chat/ACP · CLI 登录鉴权卡', state: 'layer-1 auth required panel', acpMode: 'auth', run: async (page) => { await page.locator('[data-acp-auth]').waitFor(); } },
+  { name: 'workbench-acp-elicitation', title: 'Chat/ACP · Agent 表单提问阻塞卡', state: 'layer-1 elicitation form dock', acpMode: 'elicitation', run: async (page) => { await page.locator('[data-acp-body="acp1"] table').waitFor(); await page.locator('[data-acp-ask-dock]').waitFor(); } },
+  { name: 'workbench-acp-auth', title: 'Chat/ACP · CLI 登录鉴权卡', state: 'layer-1 auth required panel', acpMode: 'auth', run: async (page) => { await page.locator('[data-acp-body="acp1"] table').waitFor(); await page.locator('[data-acp-auth]').waitFor(); } },
   { name: 'workbench-acp-ended', title: 'Chat/ACP · 会话断开与恢复条', state: 'ended/disconnected recovery bar', acpMode: 'ended', run: async (page) => { await page.locator('[data-acp-state="closed"]').waitFor(); } },
   { name: 'workbench-acp-queue', title: 'Chat/ACP · 运行中排队与单行状态微条', state: 'running turn + layer-2 calm status/queue bar', acpMode: 'queue', run: async (page) => { await page.locator('[data-acp-state="running"]').waitFor(); await page.locator('[data-acp-status-layer]').waitFor(); } },
   { name: 'workbench-acp-diff-drawer', title: 'Chat/ACP · 变更与 Diff 审查抽屉', state: 'focused changes & diff review drawer', acpMode: 'conversation', run: async (page) => { await page.locator('[data-tool="inspector"]').click(); await page.locator('[data-acp-inspector]').waitFor(); const firstFile = page.locator('[data-acp-inspector-file]').first(); if (await firstFile.count()) { await firstFile.click(); await page.locator('[data-acp-diff-drawer]').waitFor(); } } },

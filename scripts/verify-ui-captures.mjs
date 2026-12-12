@@ -47,5 +47,8 @@ if (manifest.failures.length) {
   for (const item of manifest.failures) {
     console.error(`  FAIL [${item.area ?? ''}] ${item.name ?? ''} ${item.theme ?? ''} ${item.width ?? ''}: ${item.message ?? JSON.stringify(item.over ?? item)}`);
   }
+}
+if (!manifest.success) {
+  if (!manifest.failures.length) console.error('  FAIL: No screenshots matched the requested filter or area run did not succeed.');
   process.exitCode = 1;
 }

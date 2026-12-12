@@ -49,7 +49,7 @@ export function sceneTheme(themes, widths, width, index) {
 
 /** Evaluable in-page check: visible elements crossing viewport edges, ignoring deliberately clipped scroll containers. */
 export function findOverflow() {
-  return [...document.querySelectorAll('main,section,article,input,textarea,select,button')].filter((el) => {
+  const hits = [...document.querySelectorAll('main,section,article,input,textarea,select,button')].filter((el) => {
     if (!el.getClientRects().length) return false;
     let { left, right } = el.getBoundingClientRect();
     for (let parent = el.parentElement; parent && parent !== document.body; parent = parent.parentElement) {
@@ -61,6 +61,10 @@ export function findOverflow() {
     }
     return right > left && (right > innerWidth + 1 || left < -1);
   }).map((el) => ({ tag: el.tagName, text: (el.textContent ?? '').trim().slice(0, 60) }));
+  if (document.documentElement.scrollWidth > document.documentElement.clientWidth + 1) {
+    hits.push({ tag: 'HTML', text: 'scrollWidth>clientWidth' });
+  }
+  return hits;
 }
 
 /** Switch the active CLI inside the 工具 workspace header. */

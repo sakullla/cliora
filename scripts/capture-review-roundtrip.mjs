@@ -30,7 +30,9 @@ const report = {
   systemScheme: false,
   input: { projects: 2, repositoryMembers: 49, prompts: 124, reviewSources: 2, viewport: '1360x900' },
   shots: [],
+  captures: [],
   failures: [],
+  pageErrors: [],
   observations: [],
 };
 
@@ -44,7 +46,11 @@ try {
     const cliora = await context.newPage();
     const twiglane = await context.newPage();
     for (const [name, page] of [['cliora', cliora], ['twiglane', twiglane]]) {
-      page.on('pageerror', (error) => report.failures.push({ type: 'pageerror', name, theme, message: error.message }));
+      page.on('pageerror', (error) => {
+        const entry = { type: 'pageerror', name, theme, message: error.message };
+        report.failures.push(entry);
+        report.pageErrors.push({ name, theme, message: error.message });
+      });
     }
     try {
       await installReviewDesktop(cliora, theme);
@@ -65,7 +71,9 @@ try {
         const file = `${theme}-${name}.png`;
         await page.screenshot({ path: path.join(out, file), animations: 'disabled' });
         const bytes = fs.readFileSync(path.join(out, file));
-        report.shots.push({ name, file, theme, width: 1360, horizontalOverflow: overflow, sha256: crypto.createHash('sha256').update(bytes).digest('hex') });
+        const shotEntry = { name, file, theme, width: 1360, horizontalOverflow: overflow, sha256: crypto.createHash('sha256').update(bytes).digest('hex') };
+        report.shots.push(shotEntry);
+        report.captures.push(shotEntry);
       };
       await cliora.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
       await cliora.locator(`[data-session-id="${REVIEW_SESSION_A}"]`).click();
