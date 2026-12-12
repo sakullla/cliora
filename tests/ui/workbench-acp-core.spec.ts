@@ -309,3 +309,122 @@ test('stage menu opens ACP history dialog and diagnostics dialog', async ({ page
   await expect(diagDialog).toContainText('connected via stdio');
   await page.keyboard.press('Escape');
 });
+
+test('ACP v1 inline snapshot.plan renders unclipped and adjacent below timeline rows when folded and expanded', async ({ page }) => {
+  const completedPlan = [
+    { content: '检查工作区配置', priority: 'high' as const, status: 'completed' as const },
+    { content: '整理增量变更列表', priority: 'medium' as const, status: 'completed' as const },
+    { content: '验证核心回归测试', priority: 'low' as const, status: 'completed' as const },
+  ];
+  const activePlan = [
+    { content: '检查工作区配置', priority: 'high' as const, status: 'completed' as const },
+    { content: '修复布局边界条件', priority: 'high' as const, status: 'in_progress' as const },
+    { content: '验证核心回归测试', priority: 'medium' as const, status: 'pending' as const },
+  ];
+
+  await installAcpMock(page, {
+    conversations: [
+      snapshot({
+        id: 'a1',
+        plans: [],
+        plan: completedPlan,
+        timeline: [
+          { kind: 'message', id: 'u1', role: 'user', text: '帮我确认发布前检查计划', truncated: false, turnId: 'turn-1', subagent: null },
+          agentMessage('m1', '已完成当前轮次的全部检查项。', { turnId: 'turn-1' }),
+        ],
+      }),
+    ],
+  });
+  await openWorkbench(page);
+
+  const body = page.locator('[data-acp-body="a1"]');
+  const lastRow = body.locator('[data-acp-row]').last();
+  const plan = body.locator('[class*="inlinePlanWrap"] > [data-acp-plan]');
+
+  await expect(body).toBeVisible();
+  await expect(body.getByText('已完成当前轮次的全部检查项。')).toBeVisible();
+  await expect(lastRow).toBeVisible();
+  await expect(plan).toBeVisible();
+
+  const readLayout = () => body.evaluate((root) => {
+    const logEl = root.querySelector<HTMLElement>('[role="log"]');
+    const rows = root.querySelectorAll<HTMLElement>('[data-acp-row]');
+    const lastRowEl = rows[rows.length - 1] ?? null;
+    const planEl = root.querySelector<HTMLDetailsElement>('[class*="inlinePlanWrap"] > [data-acp-plan]');
+    if (!logEl || !lastRowEl || !planEl) return null;
+    const toBox = (el: Element) => {
+      const r = el.getBoundingClientRect();
+      return { x: r.x, y: r.y, width: r.width, height: r.height, bottom: r.bottom };
+    };
+    return {
+      log: toBox(logEl),
+      lastRow: toBox(lastRowEl),
+      plan: toBox(planEl),
+      scrollHeight: planEl.scrollHeight,
+      clientHeight: planEl.clientHeight,
+      items: Array.from(planEl.querySelectorAll('ol > li'), (li) => toBox(li)),
+    };
+  });
+
+  // 1. Completed v1 plan auto-folds: natural height >= 24px (not crushed to 8px),
+  //    unclipped (scrollHeight <= clientHeight + 2), and sits cleanly adjacent below
+  //    the last timeline row instead of being pushed to the bottom edge across blank space.
+  await expect(plan).toHaveJSProperty('open', false);
+  const foldedBox = await plan.boundingBox();
+  expect(foldedBox).not.toBeNull();
+  expect(foldedBox!.height).toBeGreaterThanOrEqual(24);
+
+  const folded = await readLayout();
+  expect(folded).not.toBeNull();
+  expect(folded!.plan.height).toBeGreaterThanOrEqual(24);
+  expect(folded!.scrollHeight).toBeLessThanOrEqual(folded!.clientHeight + 2);
+
+  const foldedGap = folded!.plan.y - folded!.lastRow.bottom;
+  expect(foldedGap).toBeGreaterThanOrEqual(0);
+  expect(foldedGap).toBeLessThanOrEqual(64);
+  expect(folded!.log.bottom - folded!.plan.bottom).toBeGreaterThan(80);
+
+  const assertExpandedPlanBounds = async (expectedSteps: string[]) => {
+    await expect(plan).toHaveJSProperty('open', true);
+    const items = plan.locator('ol > li');
+    await expect(items).toHaveCount(expectedSteps.length);
+    for (let index = 0; index < expectedSteps.length; index += 1) {
+      await expect(items.nth(index)).toBeVisible();
+      await expect(items.nth(index)).toContainText(expectedSteps[index]);
+    }
+
+    const expandedBox = await plan.boundingBox();
+    expect(expandedBox).not.toBeNull();
+    expect(expandedBox!.height).toBeGreaterThanOrEqual(80);
+    expect(expandedBox!.height).toBeGreaterThan(foldedBox!.height);
+
+    const expanded = await readLayout();
+    expect(expanded).not.toBeNull();
+    expect(expanded!.plan.height).toBeGreaterThanOrEqual(80);
+    expect(expanded!.plan.height).toBeGreaterThan(folded!.plan.height);
+    expect(expanded!.scrollHeight).toBeLessThanOrEqual(expanded!.clientHeight + 2);
+
+    const gap = expanded!.plan.y - expanded!.lastRow.bottom;
+    expect(gap).toBeGreaterThanOrEqual(0);
+    expect(gap).toBeLessThanOrEqual(64);
+
+    expect(expanded!.items).toHaveLength(expectedSteps.length);
+    for (const itemBox of expanded!.items) {
+      expect(itemBox.height).toBeGreaterThanOrEqual(18);
+      expect(itemBox.y).toBeGreaterThanOrEqual(expanded!.plan.y - 1);
+      expect(itemBox.bottom).toBeLessThanOrEqual(expanded!.plan.bottom + 1);
+    }
+  };
+
+  // 2a. Clicking the summary toggle expands naturally with every step visible inside bounds.
+  await plan.locator('summary').click();
+  await assertExpandedPlanBounds(completedPlan.map((entry) => entry.content));
+
+  // 2b. Re-folding and transitioning to an active in-progress v1 plan auto-expands unclipped.
+  await plan.locator('summary').click();
+  await expect(plan).toHaveJSProperty('open', false);
+  await page.evaluate((nextPlan) => {
+    (window as any).__acpSessionState('a1', { seq: 2, state: 'running', plans: [], plan: nextPlan });
+  }, activePlan);
+  await assertExpandedPlanBounds(activePlan.map((entry) => entry.content));
+});
