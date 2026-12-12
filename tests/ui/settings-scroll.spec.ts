@@ -265,3 +265,75 @@ test('in-panel sub-views hand Escape back to the category and Mod+S saves the ac
   await page.keyboard.press('Escape');
   await expect(modal).toHaveCount(0);
 });
+
+test('CLI tools group header sticks whole to the scroller top or leaves it entirely, never half cut', async ({ page }) => {
+  await page.addInitScript(() => {
+    const names: Record<string, string> = Object.fromEntries(Array.from({ length: 18 }, (_, index) => [`tool_${index}`, `Fixture CLI ${index + 1}`]));
+    const managed = Object.keys(names).slice(0, 6);
+    const bootstrap = () => ({
+      preferences: { schema_version: 1, managed_tools: managed, theme: 'light', tool_icons: {} },
+      tools: Object.entries(names).map(([id, name]) => ({ id, name, installation: 'not_checked', configuration: 'not_checked' })),
+    });
+    const catalog = () => ({
+      registered: Object.entries(names).map(([id, name]) => ({
+        id, name, interfaceFormats: [], launchForm: 'terminal', yoloAvailable: true,
+        nativeConfig: { state: 'available', reason: '' }, launch: { state: 'available', reason: '' }, resume: { state: 'available', reason: '' },
+        resources: { state: 'available', reason: '' }, history: { state: 'available', reason: '' },
+      })),
+      managedIds: managed,
+      preservedUnknown: [],
+    });
+    Object.assign(window, {
+      isTauri: true,
+      __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: () => {} },
+      __TAURI_INTERNALS__: {
+        transformCallback: () => 0,
+        invoke: async (command: string) => {
+          if (command === 'get_bootstrap' || command === 'set_language') return bootstrap();
+          if (command === 'list_cli_adapters') return catalog();
+          if (command === 'get_launch_settings') return { selected: 'auto', terminals: [{ id: 'auto', label: '系统默认', available: true }], cliMode: 'normal', projectMode: 'normal', presets: [] };
+          if (command === 'get_tray_status') return { available: true, error: null };
+          if (command === 'plugin:event|listen' || command === 'plugin:event|unlisten') return 1;
+          return [];
+        },
+      },
+    });
+  });
+
+  for (const viewport of [{ width: 1360, height: 900 }, { width: 720, height: 720 }]) {
+    await page.setViewportSize(viewport);
+    await page.goto('/');
+    await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '设置', exact: true }).click();
+    const modal = page.getByRole('dialog', { name: '设置' });
+    await modal.getByRole('tab', { name: 'CLI 工具', exact: true }).click();
+    const group = modal.locator('#settings-managed');
+    await expect(group.locator('.managed-tool-row')).toHaveCount(18);
+    const scroller = modal.locator('#settings-panel').locator('..');
+    const max = await scroller.evaluate((el) => el.scrollHeight - el.clientHeight);
+    expect(max, `scrollable at ${viewport.width}px`).toBeGreaterThan(200);
+
+    const steps = 12;
+    for (let step = 0; step <= steps; step += 1) {
+      const top = Math.round((max * step) / steps);
+      const geometry = await scroller.evaluate((el, top) => {
+        el.scrollTop = top;
+        const frame = el.getBoundingClientRect();
+        const group = el.querySelector('#settings-managed')!.getBoundingClientRect();
+        const head = el.querySelector('#settings-managed > .setting-intro')!.getBoundingClientRect();
+        return { frameTop: frame.top, groupTop: group.top, headTop: head.top, headBottom: head.bottom, scrolled: el.getAttribute('data-scrolled') };
+      }, top);
+      const whole = geometry.headTop >= geometry.frameTop - 0.5;
+      const gone = geometry.headBottom <= geometry.frameTop + 0.5;
+      expect(whole || gone, `header at scrollTop ${top} (${viewport.width}px): ${JSON.stringify(geometry)}`).toBe(true);
+      // Once its group scrolls past, the header sits flush with the scroller edge: no rows peek out above it.
+      if (whole && geometry.groupTop < geometry.frameTop) expect(geometry.headTop - geometry.frameTop, `stuck header gap at ${top}`).toBeLessThanOrEqual(1);
+      if (top > 0) await expect(scroller).toHaveAttribute('data-scrolled', 'true');
+    }
+    // The header remains readable while the list scrolls underneath it.
+    await expect(group.getByRole('heading', { name: /管理的 CLI/ })).toBeInViewport();
+    await scroller.evaluate((el) => { el.scrollTop = 0; el.dispatchEvent(new Event('scroll')); });
+    await expect(scroller).not.toHaveAttribute('data-scrolled', 'true');
+    await page.keyboard.press('Escape');
+    await expect(modal).toHaveCount(0);
+  }
+});

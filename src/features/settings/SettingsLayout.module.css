@@ -112,9 +112,11 @@
   display: grid;
   gap: var(--space-0_5);
 }
+/* The global button reset centers content; navigation rows start every glyph on one left edge. */
 .item {
   display: flex;
   align-items: center;
+  justify-content: flex-start;
   gap: var(--space-2);
   width: 100%;
   min-width: 0;
@@ -161,6 +163,7 @@
 }
 .text {
   display: grid;
+  flex: 1;
   gap: 1px;
   min-width: 0;
 }
@@ -171,13 +174,17 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* Hints wrap to at most two lines; the full text stays in the row's title. */
 .text small {
+  display: -webkit-box;
   overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
   color: var(--text-3);
   font-size: var(--fs-micro);
   line-height: 1.4;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  white-space: normal;
 }
 
 /* ---------- Right content stage ---------- */
@@ -228,7 +235,18 @@
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  padding: var(--space-4) var(--space-5) var(--space-6);
+  /* Sticky children (group headers, editor action bars) offset by these to reach the scrollport edge:
+     sticky insets are measured from the scroller's content box, not its padding edge. */
+  --settings-scroll-pad-top: var(--space-4);
+  --settings-scroll-pad-bottom: var(--space-6);
+  padding: var(--settings-scroll-pad-top) var(--space-5) var(--settings-scroll-pad-bottom);
+  /* Anchors and focused cards land below the stage header with their top edge visible. */
+  scroll-padding-top: var(--space-4);
+}
+/* Once scrolled, content fades out under the stage header instead of being cut hard. */
+.body[data-scrolled='true'] {
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 var(--space-2));
+  mask-image: linear-gradient(to bottom, transparent 0, #000 var(--space-2));
 }
 
 .panel {
@@ -487,6 +505,6 @@
     display: none;
   }
   .body {
-    padding: var(--space-4) var(--space-4) var(--space-6);
+    padding: var(--settings-scroll-pad-top) var(--space-4) var(--settings-scroll-pad-bottom);
   }
 }

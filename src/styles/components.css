@@ -175,12 +175,13 @@ dialog[open] ~ .confirmation-dialog::backdrop {
 .guide-dialog[open] { display: flex; }
 .guide-dialog-head { display: flex; align-items: flex-start; gap: var(--space-3); padding: var(--space-4) var(--space-5) var(--space-3_5); border-bottom: 1px solid var(--line); background: var(--surface); }
 .guide-dialog-head h2 { font-size: var(--fs-heading); line-height: 1.35; letter-spacing: -.015em; font-weight: var(--fw-semibold); }
-.guide-dialog-head p { margin-top: var(--space-0_5); max-width: 72ch; color: var(--text-3); font-size: var(--fs-caption); line-height: 1.5; text-wrap: pretty; }
+/* Measure in em, not ch: a CJK glyph is about two ch wide, so a ch cap wrapped Chinese hints at half width. */
+.guide-dialog-head p { margin-top: var(--space-0_5); max-width: 60em; color: var(--text-3); font-size: var(--fs-caption); line-height: 1.5; text-wrap: pretty; }
 .guide-dialog-close { flex: none; display: inline-grid; place-items: center; width: 30px; height: 30px; min-height: 30px; margin: calc(var(--space-0_5) * -1) calc(var(--space-1_5) * -1) 0 auto; padding: 0; border: 0; border-radius: var(--radius); background: transparent; color: var(--text-3); box-shadow: none; transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease); }
 .guide-dialog-close:hover:not(:disabled) { background: var(--surface-3); color: var(--text); }
 .guide-dialog-back { flex: none; display: inline-flex; align-items: center; gap: var(--space-1); align-self: center; margin: 0 0 0 calc(var(--space-2) * -1); padding: var(--space-1) var(--space-2); border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text-2); font-size: var(--fs-control); font-weight: var(--fw-medium); box-shadow: none; transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease); }
 .guide-dialog-back:hover:not(:disabled) { background: var(--surface-3); color: var(--text); }
-.guide-dialog-back + div { min-width: 0; }
+.guide-dialog-head > div { flex: 1 1 auto; min-width: 0; }
 .guide-dialog:has(.shortcut-help) { width: min(520px, calc(100vw - 40px)); }
 .guide-dialog:has(.sync-dialog) { width: min(580px, calc(100vw - 40px)); }
 .shortcut-help { display: grid; gap: var(--space-5); }

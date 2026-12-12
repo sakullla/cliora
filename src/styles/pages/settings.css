@@ -1,16 +1,22 @@
 /* Settings: shared group cards, setting rows, and the unified CLI tools list. */
 .settings-group {
   margin: 0;
+  /* clip (not hidden) rounds the corners without becoming a scroll container,
+     so the group intro can stick to the settings scroller. */
   overflow: hidden;
+  overflow: clip;
   border: 1px solid var(--line);
   border-radius: var(--radius-xl);
   background: var(--surface);
   background-image: none;
   box-shadow: none;
-  scroll-margin-top: var(--space-4);
 }
 .settings-group > .setting-row:first-child { border-top: 0; }
+/* A group header sticks whole to the top of the scroller, or leaves with its group: never half cut. */
 .setting-intro {
+  position: sticky;
+  top: calc(var(--settings-scroll-pad-top, 0px) * -1);
+  z-index: 2;
   padding: var(--space-3_5) var(--space-4);
   border-bottom: 1px solid var(--line);
   background: var(--surface);

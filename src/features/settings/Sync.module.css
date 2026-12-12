@@ -63,7 +63,8 @@
 .heroMeta { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-4); margin: var(--space-1_5) 0 0; color: var(--text-2); font-size: var(--fs-control); }
 .metaItem { display: inline-flex; align-items: center; gap: var(--space-1_5); min-width: 0; }
 .metaItem > svg { flex: none; color: var(--text-3); }
-.heroLead { margin: var(--space-1_5) 0 0; max-width: 60ch; color: var(--text-2); font-size: var(--fs-body); line-height: 1.6; }
+/* em-based measure: a ch cap wrapped CJK copy at half the card width. */
+.heroLead { margin: var(--space-1_5) 0 0; max-width: 56em; color: var(--text-2); font-size: var(--fs-body); line-height: 1.6; }
 
 /* Auto sync: the shared Switch with its label to the left of the track. */
 label.autoSync { flex: none; flex-direction: row-reverse; gap: var(--space-3); padding: var(--space-1_5) var(--space-2); border-radius: var(--radius-sm); text-align: right; transition: background-color var(--fast) var(--ease); }

@@ -113,6 +113,11 @@ export function SettingsModal<T extends string>({
   const [activeIndex, setActiveIndex] = useState(0);
   const [flashAnchor, setFlashAnchor] = useState<string | null>(null);
   const [navFade, setNavFade] = useState({ left: false, right: false });
+  const [bodyScrolled, setBodyScrolled] = useState(false);
+  const updateBodyScrolled = useCallback(() => {
+    const scrolled = (scrollerRef.current?.scrollTop ?? 0) > 0;
+    setBodyScrolled((prev) => (prev === scrolled ? prev : scrolled));
+  }, []);
   const subViewHandlers = useRef<Array<() => boolean>>([]);
   const clearFlashTarget = useCallback(() => {
     if (flashTargetRef.current) {
@@ -188,7 +193,8 @@ export function SettingsModal<T extends string>({
   useLayoutEffect(() => {
     if (!open || isSearching) return;
     if (scrollerRef.current) scrollerRef.current.scrollTop = 0;
-  }, [open, value, isSearching]);
+    updateBodyScrolled();
+  }, [open, value, isSearching, updateBodyScrolled]);
 
   useEffect(() => {
     if (!open || !anchorRequest?.anchor) return;
@@ -480,7 +486,12 @@ export function SettingsModal<T extends string>({
           />
         </header>
 
-        <div ref={scrollerRef} className={styles.body}>
+        <div
+          ref={scrollerRef}
+          className={styles.body}
+          data-scrolled={bodyScrolled ? 'true' : undefined}
+          onScroll={updateBodyScrolled}
+        >
           {previewBanner && <div className="environment-banner" role="status">
             <span className="banner-icon"><Icon name="info" size={16} /></span>
             <span>{previewBanner}</span>
