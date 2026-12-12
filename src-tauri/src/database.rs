@@ -33,6 +33,51 @@ impl Database {
     }
 
     pub fn open(path: &Path) -> Result<Self, OpenError> {
+        #[cfg(test)]
+        if let Some(db) = Self::try_open_from_test_template(path)? {
+            return Ok(db);
+        }
+        Self::open_uncached(path)
+    }
+
+    #[cfg(test)]
+    fn try_open_from_test_template(path: &Path) -> Result<Option<Self>, OpenError> {
+        if path == Path::new(":memory:") {
+            let mut connection = Connection::open(path)?;
+            connection.execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;")?;
+            let tx = connection.transaction()?;
+            tx.execute_batch(&test_template().schema_sql)?;
+            tx.commit()?;
+            return Ok(Some(Self {
+                connection: Mutex::new(connection),
+                read_path: None,
+            }));
+        }
+        if path.as_os_str().is_empty() {
+            return Ok(None);
+        }
+        let is_fresh = match std::fs::symlink_metadata(path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+            Ok(meta) => meta.is_file() && meta.len() == 0,
+            _ => false,
+        };
+        if !is_fresh {
+            return Ok(None);
+        }
+        if std::fs::write(path, &test_template().file_bytes).is_err() {
+            return Ok(None);
+        }
+        let connection = Connection::open(path)?;
+        connection.execute_batch(
+            "PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;",
+        )?;
+        Ok(Some(Self {
+            connection: Mutex::new(connection),
+            read_path: Some(path.to_owned()),
+        }))
+    }
+
+    fn open_uncached(path: &Path) -> Result<Self, OpenError> {
         let mut connection = Connection::open(path)?;
         let version: u32 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         if version > LATEST_VERSION {
@@ -982,6 +1027,56 @@ impl Database {
     }
 }
 
+#[cfg(test)]
+struct TestTemplate {
+    file_bytes: Vec<u8>,
+    schema_sql: String,
+}
+
+#[cfg(test)]
+fn test_template() -> &'static TestTemplate {
+    static TEMPLATE: std::sync::OnceLock<TestTemplate> = std::sync::OnceLock::new();
+    TEMPLATE.get_or_init(|| {
+        let dir = tempfile::tempdir().expect("create database template tempdir");
+        let path = dir.path().join("template.db");
+        let db = Database::open_uncached(&path).expect("migrate template database");
+        let schema_sql = db
+            .with_connection(|conn| {
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT sql FROM sqlite_master
+                         WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%'
+                         ORDER BY CASE type
+                           WHEN 'table' THEN 0
+                           WHEN 'index' THEN 1
+                           WHEN 'trigger' THEN 2
+                           ELSE 3
+                         END, rowid",
+                    )
+                    .map_err(|error| error.to_string())?;
+                let rows = stmt
+                    .query_map([], |row| row.get::<_, String>(0))
+                    .map_err(|error| error.to_string())?;
+                let mut sql = String::new();
+                for statement in rows {
+                    sql.push_str(&statement.map_err(|error| error.to_string())?);
+                    sql.push_str(";\n");
+                }
+                sql.push_str(&format!("PRAGMA user_version = {LATEST_VERSION};\n"));
+                conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode = DELETE;")
+                    .map_err(|error| error.to_string())?;
+                Ok(sql)
+            })
+            .expect("export template schema");
+        drop(db);
+        let file_bytes = std::fs::read(&path).expect("read template database bytes");
+        TestTemplate {
+            file_bytes,
+            schema_sql,
+        }
+    })
+}
+
 /// Latest-schema fixtures that reconstruct an older database must remove later
 /// organization tables too. This helper is test-only; production migrations keep
 /// strict CREATE TABLE checks and never repair a contradictory user_version.
@@ -1392,5 +1487,42 @@ mod tests {
             Ok(())
         })
         .unwrap();
+    }
+
+    #[test]
+    fn uncached_fresh_disk_migration_matches_test_template() {
+        let directory = tempfile::tempdir().unwrap();
+        let uncached = Database::open_uncached(&directory.path().join("uncached.db")).unwrap();
+        let templated_disk = Database::open(&directory.path().join("templated.db")).unwrap();
+        let templated_mem = Database::open(Path::new(":memory:")).unwrap();
+
+        let schema = |db: &Database| -> (u32, Vec<(String, String, String)>) {
+            db.with_connection(|conn| {
+                let version: u32 = conn
+                    .query_row("PRAGMA user_version", [], |row| row.get(0))
+                    .map_err(|error| error.to_string())?;
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT type, name, sql FROM sqlite_master
+                         WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%'
+                         ORDER BY type, name",
+                    )
+                    .map_err(|error| error.to_string())?;
+                let rows = stmt
+                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+                    .map_err(|error| error.to_string())?;
+                let mut items = Vec::new();
+                for row in rows {
+                    items.push(row.map_err(|error| error.to_string())?);
+                }
+                Ok((version, items))
+            })
+            .unwrap()
+        };
+
+        let expected = schema(&uncached);
+        assert_eq!(expected.0, LATEST_VERSION);
+        assert_eq!(schema(&templated_disk), expected);
+        assert_eq!(schema(&templated_mem), expected);
     }
 }

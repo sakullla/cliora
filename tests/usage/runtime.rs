@@ -221,7 +221,7 @@ fn target_authentication_and_redirect_boundaries() {
 #[test]
 fn compute_stack_memory_output_and_request_limits() {
     for body in ["while(true){}", "function f(){return f()} f();", "const a=[];while(true)a.push(new Array(10000).fill(1));", "return {a:'x'.repeat(300000)};", "for(let i=0;i<9;i++)ctx.http({url:'https://quota.example.com/'}); await new Promise(()=>{});"] {
-        let start=Instant::now(); let report=execute_with_budgets(input(&script(body)), RuntimeBudgets { compute: Duration::from_millis(100), ..RuntimeBudgets::default() });
+        let start=Instant::now(); let report=execute_with_budgets(input(&script(body)), RuntimeBudgets { compute: Duration::from_millis(40), ..RuntimeBudgets::default() });
         assert!(report.error.is_some(),"{body}"); assert!(start.elapsed()<Duration::from_secs(8));
     }
 }
@@ -235,14 +235,23 @@ fn response_limit_and_network_timeout() {
         UsageErrorCode::ResourceLimit
     );
     handle.join().unwrap();
-    let (origin, handle) = server(1, |_| {
-        std::thread::sleep(Duration::from_millis(300));
+    let release = Arc::new((Mutex::new(false), Condvar::new()));
+    let server_release = release.clone();
+    let (origin, handle) = server(1, move |_| {
+        let (done, signal) = &*server_release;
+        let guard = done.lock().unwrap();
+        let _ = signal.wait_timeout_while(guard, Duration::from_secs(3), |finished| !*finished);
         response("ok")
     });
     let mut value = input(&script(&format!("await ctx.http({{url:'{origin}/'}});")));
     local(&mut value, &origin);
     assert_eq!(RuntimeBudgets::default().http, Duration::from_secs(10));
-    let report = execute_with_budgets(value, RuntimeBudgets { http: Duration::from_millis(100), ..RuntimeBudgets::default() });
+    let report = execute_with_budgets(value, RuntimeBudgets { http: Duration::from_millis(40), ..RuntimeBudgets::default() });
+    {
+        let (done, signal) = &*release;
+        *done.lock().unwrap() = true;
+        signal.notify_all();
+    }
     assert_eq!(report.error.unwrap().code, UsageErrorCode::Timeout);
     assert_eq!(report.stage, UsageStage::Http);
     handle.join().unwrap();
@@ -277,7 +286,7 @@ fn gzip_limit_is_applied_after_decompression() {
         let mut stream = accept_fixture(&listener);
         let mut buf = [0; 4096];
         let _ = stream.read(&mut buf);
-        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
         encoder
             .write_all(&vec![b'x'; MAX_RESPONSE_BYTES + 1])
             .unwrap();

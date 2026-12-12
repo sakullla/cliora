@@ -282,11 +282,21 @@ fn broker_for(uses: &Uses, accept_reads: bool) -> ipc::Broker {
     .unwrap()
 }
 
+fn test_runtime() -> &'static tokio::runtime::Runtime {
+    static RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
+    RUNTIME.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap()
+    })
+}
+
 /// Runs the server and a client over one duplex stream, exactly as the stdio
 /// transport connects them, and returns `(isError, text)` per call.
 fn exchange(installation: &str, calls: Vec<(&'static str, Value)>) -> Vec<(bool, String)> {
-    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
-    runtime.block_on(async move {
+    test_runtime().block_on(async move {
         let (server_io, client_io) = tokio::io::duplex(64 * 1024);
         let id = installation.to_owned();
         let server = tokio::spawn(async move {
@@ -461,7 +471,7 @@ fn batch_approval_is_reused_only_by_this_mcp_connection() {
             break;
         }
         assert!(stale.ok && std::time::Instant::now() < deadline, "MCP access outlived the connection");
-        std::thread::sleep(Duration::from_millis(20));
+        std::thread::sleep(Duration::from_millis(5));
     }
     let next = exchange(installation, vec![("read_secret", single)]);
     assert!(!next[0].0);
@@ -588,8 +598,7 @@ fn a_helper_that_cannot_negotiate_is_reported_as_failed() {
     // failure path is real, bounded and records no value.
     let tool = "fixture-probe";
     let installation = identifier();
-    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
-    let health = runtime.block_on(verify(tool, &installation));
+    let health = test_runtime().block_on(verify(tool, &installation));
     assert_ne!(health.state, HEALTH_HEALTHY, "{}", health.detail);
     assert!(!health.detail.is_empty());
     assert!(!health.detail.contains(CANARY));

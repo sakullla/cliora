@@ -259,6 +259,9 @@ fn encrypted_bundle_restores_on_fresh_device_without_identity_or_paths_and_is_id
     for value in ["private-api-key", "C:/old/device", "profile-1"] {
         assert!(!raw_text.contains(value));
     }
+    // Verify full uncached 64 MiB / 3-pass Argon2id derivation and wrong-passphrase rejection.
+    assert!(crypto::open_uncached("correct-password", "offline", &raw).is_ok());
+    assert!(crypto::open_uncached("incorrect", "offline", &raw).is_err());
     assert!(unlock_bundle(&bundle, "incorrect").is_err());
     let mut corrupt = raw;
     let last = corrupt

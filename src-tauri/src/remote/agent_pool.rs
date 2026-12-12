@@ -1237,6 +1237,11 @@ mod tests {
         pool.ping(&target).unwrap();
 
         // 4. Per-request cancellation sends CANCEL without breaking the channel for other RPCs.
+        let cancel_started = dir.path().join("cancel-started");
+        let cancel_cmd = format!(
+            "touch {} && exec sleep 2",
+            super::super::shell_quote(&cancel_started.to_string_lossy()),
+        );
         let slow_ctx = Context::local(Kind::Read, Duration::from_secs(5));
         let slow_cancel = slow_ctx.clone();
         let p_slow = pool.clone();
@@ -1246,12 +1251,16 @@ mod tests {
                 p_slow.call(
                     &t_slow,
                     "cli.exec_owned",
-                    &serde_json::json!({"program": "sh", "args": ["-c", "sleep 2"]}),
+                    &serde_json::json!({"program": "sh", "args": ["-c", cancel_cmd]}),
                     &[],
                 )
             })
         });
-        std::thread::sleep(Duration::from_millis(60));
+        let start_deadline = Instant::now() + Duration::from_secs(3);
+        while !cancel_started.exists() {
+            assert!(Instant::now() < start_deadline, "slow command did not start in time");
+            std::thread::sleep(Duration::from_millis(2));
+        }
         slow_cancel.cancel();
         let cancelled_err = slow_handle.join().unwrap().unwrap_err();
         assert!(matches!(cancelled_err, RemoteError::Operation(ref f) if f.reason == "cancelled"));
@@ -1290,7 +1299,7 @@ mod tests {
                 dev_binary_override: Some(agent_bin),
                 ..AgentStoreConfig::default()
             },
-            Duration::from_millis(120),
+            Duration::from_millis(50),
             Some(ssh_script.to_string_lossy().into_owned()),
         );
         let reaper_target = test_target(&uuid::Uuid::new_v4().to_string());
@@ -1305,7 +1314,7 @@ mod tests {
                 Instant::now() < evict_deadline,
                 "background reaper did not evict idle channel in time"
             );
-            std::thread::sleep(Duration::from_millis(15));
+            std::thread::sleep(Duration::from_millis(5));
         }
         assert!(!reaper_pool.has_connection(&reaper_target));
 
@@ -1583,7 +1592,7 @@ mod tests {
         write_executable(
             &slow_ssh,
             &format!(
-                "#!/bin/sh\ntouch {}\nexec sleep 10\n",
+                "#!/bin/sh\ntouch {}\nexec sleep 5\n",
                 super::super::shell_quote(&started_marker.to_string_lossy()),
             ),
         );
@@ -1610,7 +1619,7 @@ mod tests {
         let wait_deadline = Instant::now() + Duration::from_secs(3);
         while !started_marker.exists() {
             assert!(Instant::now() < wait_deadline, "connect did not start in time");
-            std::thread::sleep(Duration::from_millis(10));
+            std::thread::sleep(Duration::from_millis(2));
         }
 
         // Disconnect while slot is in `SlotState::Connecting`.
@@ -1670,7 +1679,7 @@ mod tests {
         let wait_deadline = Instant::now() + Duration::from_secs(3);
         while !race_started.exists() {
             assert!(Instant::now() < wait_deadline, "race connect did not start in time");
-            std::thread::sleep(Duration::from_millis(10));
+            std::thread::sleep(Duration::from_millis(2));
         }
         // Release the SSH script AND disconnect concurrently.
         std::fs::write(&race_release, b"go").unwrap();

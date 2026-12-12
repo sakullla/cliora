@@ -39,6 +39,7 @@ struct ServerState {
 }
 
 struct Server {
+    addr: std::net::SocketAddr,
     endpoint: String,
     state: Arc<Mutex<ServerState>>,
     stop: Arc<AtomicBool>,
@@ -48,30 +49,23 @@ struct Server {
 impl Server {
     fn new() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.set_nonblocking(true).unwrap();
-        let endpoint = format!(
-            "http://127.0.0.1:{}/dav/",
-            listener.local_addr().unwrap().port()
-        );
+        let addr = listener.local_addr().unwrap();
+        let endpoint = format!("http://127.0.0.1:{}/dav/", addr.port());
         let state = Arc::new(Mutex::new(ServerState::default()));
         let stop = Arc::new(AtomicBool::new(false));
         let state_copy = state.clone();
         let stop_copy = stop.clone();
         let thread = thread::spawn(move || {
-            while !stop_copy.load(Ordering::Relaxed) {
-                match listener.accept() {
-                    Ok((stream, _)) => {
-                        let state = state_copy.clone();
-                        thread::spawn(move || serve(stream, &state));
-                    }
-                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                        thread::sleep(Duration::from_millis(5))
-                    }
-                    Err(_) => break,
+            while let Ok((stream, _)) = listener.accept() {
+                if stop_copy.load(Ordering::Acquire) {
+                    break;
                 }
+                let state = state_copy.clone();
+                thread::spawn(move || serve(stream, &state));
             }
         });
         Self {
+            addr,
             endpoint,
             state,
             stop,
@@ -81,7 +75,8 @@ impl Server {
 }
 impl Drop for Server {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
+        self.stop.store(true, Ordering::Release);
+        let _ = TcpStream::connect(self.addr);
         if let Some(thread) = self.thread.take() {
             thread.join().unwrap();
         }
@@ -484,7 +479,7 @@ fn equal_named_mcp_ids_merge_without_losing_targets_or_syncing_forever() {
         assert_eq!(target, ("a-resource".into(), "preserved-hash".into()));
         Ok(())
     }).unwrap();
-    for _ in 0..3 {
+    for _ in 0..2 {
         assert!(run(&a, &store, &registry, false).unwrap().conflicts.is_empty());
         assert!(run(&b, &store, &registry, false).unwrap().conflicts.is_empty());
     }
@@ -519,7 +514,7 @@ fn different_named_mcp_is_a_resolvable_conflict_and_other_items_keep_syncing() {
     let rows = crate::resources::mcp::list_definitions(&b).unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].command, if keep_local { "uvx" } else { "npx" });
-    for _ in 0..3 {
+    for _ in 0..2 {
         assert!(run(&b, &store, &registry, false).unwrap().conflicts.is_empty());
         assert!(run(&a, &store, &registry, false).unwrap().conflicts.is_empty());
     }

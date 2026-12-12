@@ -48,6 +48,10 @@ jobs:
       - name: Install dependencies
         run: npm ci --prefer-offline --no-audit --no-fund
 
+      - name: Unit tests
+        if: matrix.suite == 'application'
+        run: npm run test:unit
+
       - name: Choose a reachable Ubuntu mirror
         # Playwright installs its system libraries with apt; point apt at a mirror that answers.
         timeout-minutes: 8
@@ -60,10 +64,6 @@ jobs:
       - name: Test
         # test-ui.mjs type-checks and builds first on a clean checkout.
         run: npm test -- '${{ matrix.files }}' --workers=${{ matrix.workers }}
-
-      - name: Test release gate
-        if: matrix.suite == 'application'
-        run: node --test tests/native/release-gate.test.mjs
 
   release-cache:
     name: Prepare release cache (${{ matrix.target }})
@@ -153,13 +153,18 @@ jobs:
       - name: Rust cache
         uses: swatinem/rust-cache@v2
         with:
-          workspaces: src-tauri -> target
+          workspaces: |
+            src-tauri -> target
+            remote-agent -> target
           cache-workspace-crates: true
           cache-bin: false
 
       - name: Test
         timeout-minutes: 15
-        run: /usr/bin/time -v timeout --signal=TERM --kill-after=15s 12m cargo test --locked --manifest-path src-tauri/Cargo.toml -- --test-threads=4
+        run: |
+          set -euo pipefail
+          /usr/bin/time -v timeout --signal=TERM --kill-after=15s 12m cargo test --locked --manifest-path src-tauri/Cargo.toml --lib -- --test-threads=4
+          /usr/bin/time -v timeout --signal=TERM --kill-after=15s 5m cargo test --locked --manifest-path src-tauri/Cargo.toml --test twiglane_bridge
 
       - name: Clippy
         timeout-minutes: 10

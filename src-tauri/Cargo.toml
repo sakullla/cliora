@@ -11,7 +11,7 @@ linker_messages = "deny"
 
 [lib]
 name = "cliora_lib"
-crate-type = ["staticlib", "cdylib", "rlib"]
+crate-type = ["rlib"]
 
 [build-dependencies]
 tauri-build = { version = "2.5", features = [] }
@@ -94,7 +94,3 @@ opt-level = 3
 
 [profile.test.package.blake2]
 opt-level = 3
-
-# Optimize the test executable's generic crypto/JSON code without rebuilding every dependency.
-[profile.test.package.cliora]
-opt-level = 1

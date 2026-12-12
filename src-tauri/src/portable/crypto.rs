@@ -11,15 +11,37 @@ pub const MAX_PLAINTEXT: usize = 64 * 1024 * 1024;
 const MEMORY_KIB: u32 = 64 * 1024;
 const ITERATIONS: u32 = 3;
 
-// Protocol fixtures repeatedly unlock the same space. Reuse only identical pure KDF
-// inputs in this test thread; the first derivation still uses the full production cost.
-/// Test-only derived keys, keyed by passphrase and salt.
+// Protocol fixtures repeatedly unlock the same bundle or sync space. Cache only identical
+// pure KDF inputs (passphrase, salt, params) in tests; the first derivation for each salt
+// still runs the full production 64 MiB / 3-pass Argon2id cost, and `open_uncached` bypasses
+// the cache completely for explicit uncached verification.
 #[cfg(test)]
-type TestSyncKeys = std::collections::BTreeMap<(String, [u8; 16]), [u8; 32]>;
+type TestKdfKey = (String, [u8; 16], u32, u32, u32);
+
+#[cfg(test)]
+fn test_kdf_cache() -> &'static std::sync::Mutex<std::collections::HashMap<TestKdfKey, [u8; 32]>> {
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<TestKdfKey, [u8; 32]>>,
+    > = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
 
 #[cfg(test)]
 thread_local! {
-    static TEST_SYNC_KEYS: std::cell::RefCell<TestSyncKeys> = const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+    static TEST_BYPASS_KDF_CACHE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+pub(crate) fn open_uncached(password: &str, purpose: &str, bytes: &[u8]) -> Result<Vec<u8>, String> {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            TEST_BYPASS_KDF_CACHE.with(|flag| flag.set(false));
+        }
+    }
+    TEST_BYPASS_KDF_CACHE.with(|flag| flag.set(true));
+    let _reset = Reset;
+    open(password, purpose, bytes)
 }
 const LANES: u32 = 4;
 
@@ -72,6 +94,27 @@ fn wrapping_key(password: &str, header: &Header) -> Result<[u8; 32], String> {
         return Err("配置包密钥派生参数不受支持".into());
     }
     let salt = decode::<16>(&header.salt)?;
+    #[cfg(test)]
+    let cache_key = (
+        password.to_owned(),
+        salt,
+        header.memory_kib,
+        header.iterations,
+        header.lanes,
+    );
+    #[cfg(test)]
+    let bypass = TEST_BYPASS_KDF_CACHE.with(std::cell::Cell::get);
+    #[cfg(test)]
+    if !bypass {
+        if let Some(key) = test_kdf_cache()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(&cache_key)
+            .copied()
+        {
+            return Ok(key);
+        }
+    }
     let params = argon2::Params::new(header.memory_kib, header.iterations, header.lanes, Some(32))
         .map_err(|_| "配置包密钥派生参数无效".to_string())?;
     let argon = argon2::Argon2::new(argon2::Algorithm::Argon2id, argon2::Version::V0x13, params);
@@ -79,6 +122,13 @@ fn wrapping_key(password: &str, header: &Header) -> Result<[u8; 32], String> {
     argon
         .hash_password_into(password.as_bytes(), &salt, &mut key)
         .map_err(|_| "无法解锁配置包".to_string())?;
+    #[cfg(test)]
+    if !bypass {
+        test_kdf_cache()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(cache_key, key);
+    }
     Ok(key)
 }
 
@@ -235,8 +285,19 @@ fn sync_wrapping_key(password: &str, salt: &[u8; 16]) -> Result<[u8; 32], String
         return Err("同步加密口令至少需要 12 位".into());
     }
     #[cfg(test)]
-    if let Some(key) = TEST_SYNC_KEYS.with(|cache| cache.borrow().get(&(password.to_owned(), *salt)).copied()) {
-        return Ok(key);
+    let cache_key = (password.to_owned(), *salt, MEMORY_KIB, ITERATIONS, LANES);
+    #[cfg(test)]
+    let bypass = TEST_BYPASS_KDF_CACHE.with(std::cell::Cell::get);
+    #[cfg(test)]
+    if !bypass {
+        if let Some(key) = test_kdf_cache()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .get(&cache_key)
+            .copied()
+        {
+            return Ok(key);
+        }
     }
     let params = argon2::Params::new(MEMORY_KIB, ITERATIONS, LANES, Some(32))
         .map_err(|_| "同步密钥参数无效".to_string())?;
@@ -245,7 +306,12 @@ fn sync_wrapping_key(password: &str, salt: &[u8; 16]) -> Result<[u8; 32], String
         .hash_password_into(password.as_bytes(), salt, &mut key)
         .map_err(|_| "同步密钥无法生成".to_string())?;
     #[cfg(test)]
-    TEST_SYNC_KEYS.with(|cache| { cache.borrow_mut().insert((password.to_owned(), *salt), key); });
+    if !bypass {
+        test_kdf_cache()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(cache_key, key);
+    }
     Ok(key)
 }
 
