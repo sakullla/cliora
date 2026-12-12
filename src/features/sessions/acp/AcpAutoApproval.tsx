@@ -12,16 +12,14 @@ import styles from './acp.module.css';
 
 /**
  * The running conversation's auto-approval switch (ADR-9), provided by the conversation
- * only when its snapshot offers `autoApproveToggle`. The session settings popover shows
- * the switch at its top while the popover exists; the popover registers an opener so the
- * stage bar's "auto-approve" badge can open it (or fall back to the More menu).
+ * only when its snapshot offers `autoApproveToggle`. The input's settings row is its one
+ * home: a pill on the inline row, and on a folded row an icon while it is on or a switch
+ * at the top of the settings menu while it is off.
  */
 export type AcpAutoApproveControl = {
   enabled: boolean;
   busy: boolean;
   toggle: (enabled: boolean) => Promise<void>;
-  /** The settings popover registers how to open itself; null when it has none. */
-  registerOpener: (open: (() => void) | null) => void;
 };
 
 export const AcpAutoApproveContext = createContext<AcpAutoApproveControl | null>(null);

@@ -467,3 +467,111 @@ test('at 720px the input, dock and timeline share edges, the thought level keeps
   await trigger.click();
   await expect(page.locator('[data-acp-auto-approve-switch]')).toBeVisible();
 });
+
+/** A running conversation whose input holds a draft, with pickers that fill the action row. */
+function queueingConversation() {
+  return snapshot({
+    id: 'a1',
+    state: 'running',
+    autoApprove: false,
+    autoApproveToggle: true,
+    info: { title: '排队与停止', updatedAt: null, usage: { used: 120_000, size: 200_000, cost: null } },
+    config: {
+      modes: { currentModeId: 'code', availableModes: [{ id: 'code', name: '编码模式', description: '' }, { id: 'plan', name: '规划模式', description: '' }] },
+      models: { currentModelId: 'opus', availableModels: [{ modelId: 'opus', name: 'Claude Opus 4.5', description: null }, { modelId: 'sonnet', name: 'Claude Sonnet 4.5', description: null }] },
+      options: [
+        { id: 'effort', name: '思考强度', description: null, category: 'thought_level', type: 'select', currentValue: 'high', options: [{ value: 'low', name: '低', description: null }, { value: 'high', name: '高', description: null }] },
+        { id: 'sandbox', name: '沙箱', description: null, category: null, type: 'select', currentValue: 'workspace', options: [{ value: 'workspace', name: '工作区可写', description: null }, { value: 'read', name: '只读', description: null }] },
+      ],
+    },
+    timeline: [{ kind: 'message', id: 'u1', role: 'user', text: '执行长任务', truncated: false, turnId: 'turn-1', subagent: null }],
+  });
+}
+
+for (const width of [1360, 720]) {
+  test(`at ${width}px a running turn with a draft keeps 加入队列, 立即发送 and 停止 inside the card, with readable pickers and no key hints`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await installAcpMock(page, { conversations: [queueingConversation()] });
+    await openWorkbench(page);
+    const body = page.locator('[data-acp-body="a1"]');
+    const card = body.locator('[data-acp-composer-card]');
+    await body.locator('[data-acp-input-wrap] textarea').fill('下一条跟进任务');
+    const enqueue = card.locator('[data-acp-enqueue]');
+    const sendNow = card.locator('[data-acp-send-now]');
+    const stop = card.locator('[data-acp-primary] button[data-variant="stop"]');
+    await expect(enqueue).toBeVisible();
+    await expect(sendNow).toBeVisible();
+    await expect(stop).toBeVisible();
+    await expect(page.locator('[data-acp-key-hint]')).toHaveCount(0);
+
+    // 立即发送 keeps its name for assistive technology even when it shows only its icon.
+    await expect(sendNow).toHaveAttribute('aria-label', '立即发送');
+    const cardBox = (await card.boundingBox())!;
+    const boxes = [await enqueue.boundingBox(), await sendNow.boundingBox(), await stop.boundingBox()].map((box) => box!);
+    for (const box of boxes) {
+      expect(box.x).toBeGreaterThanOrEqual(cardBox.x);
+      expect(box.x + box.width).toBeLessThanOrEqual(cardBox.x + cardBox.width);
+      expect(box.y).toBeGreaterThanOrEqual(cardBox.y);
+      expect(box.y + box.height).toBeLessThanOrEqual(cardBox.y + cardBox.height);
+    }
+    // The three buttons never overlap, and 停止 is never clipped by the row.
+    expect(boxes[0].x + boxes[0].width).toBeLessThanOrEqual(boxes[1].x + 0.5);
+    expect(boxes[1].x + boxes[1].width).toBeLessThanOrEqual(boxes[2].x + 0.5);
+    const row = await card.locator('[data-acp-actions-row]').evaluate((el) => ({ scroll: el.scrollWidth, client: el.clientWidth }));
+    expect(row.scroll).toBeLessThanOrEqual(row.client + 1);
+
+    // A picker on the row is shown whole or folded into the menu, never squeezed to a stub.
+    // A cut-off value is only allowed at the picker's own width cap, not because the row squeezed it.
+    const squeezed = await card.locator('[data-acp-settings]').evaluate((root) => {
+      const cut = (el: Element) => el.scrollWidth > el.clientWidth + 1;
+      const capped = (el: Element) => {
+        const max = parseFloat(getComputedStyle(el).maxWidth);
+        return Number.isFinite(max) && el.getBoundingClientRect().width >= max - 1;
+      };
+      const values = Array.from(root.querySelectorAll('[data-setting] [data-setting-value]'))
+        .filter((value) => cut(value) && !capped(value.closest('[data-setting]')!));
+      const summaries = Array.from(root.querySelectorAll('[data-summary] > span'))
+        .filter((summary) => getComputedStyle(summary).display !== 'none' && cut(summary) && !capped(summary));
+      return [...values, ...summaries].map((el) => el.textContent);
+    });
+    expect(squeezed).toEqual([]);
+  });
+}
+
+test('a pane too narrow for the row folds the pickers, then 立即发送 to its icon, then wraps, and never clips 停止', freshPage('addInitScript narrows the input'), async ({ page }) => {
+  await page.setViewportSize({ width: 1360, height: 900 });
+  // A narrow pane, as in a split: the input itself is 340px wide.
+  await page.addInitScript(() => addEventListener('DOMContentLoaded', () => {
+    const style = document.createElement('style');
+    style.textContent = '[data-acp-composer] { width: 340px !important; max-width: 340px !important; }';
+    document.head.append(style);
+  }));
+  await installAcpMock(page, { conversations: [queueingConversation()] });
+  await openWorkbench(page);
+  const card = page.locator('[data-acp-body="a1"] [data-acp-composer-card]');
+  const input = card.locator('[data-acp-input-wrap] textarea');
+  const row = card.locator('[data-acp-actions-row]');
+  await expect(input).toBeVisible();
+  await expect(row).not.toHaveAttribute('data-fold', '6');
+
+  await input.fill('下一条跟进任务');
+  const sendNow = card.locator('[data-acp-send-now]');
+  const stop = card.locator('[data-acp-primary] button[data-variant="stop"]');
+  await expect(sendNow).toHaveAttribute('data-icon-only', 'true');
+  await expect(sendNow).toHaveAttribute('aria-label', '立即发送');
+  await expect(sendNow).not.toContainText('立即发送');
+  await expect(card.locator('[data-acp-settings="inline"]')).toHaveCount(0);
+  const cardBox = (await card.boundingBox())!;
+  for (const box of [await card.locator('[data-acp-enqueue]').boundingBox(), await sendNow.boundingBox(), await stop.boundingBox()].map((value) => value!)) {
+    expect(box.x).toBeGreaterThanOrEqual(cardBox.x);
+    expect(box.x + box.width).toBeLessThanOrEqual(cardBox.x + cardBox.width);
+    expect(box.y + box.height).toBeLessThanOrEqual(cardBox.y + cardBox.height);
+  }
+  const fit = await row.evaluate((el) => ({ scroll: el.scrollWidth, client: el.clientWidth }));
+  expect(fit.scroll).toBeLessThanOrEqual(fit.client + 1);
+
+  // Without the draft there is only 停止, and the row unfolds the word-bearing buttons again.
+  await input.fill('');
+  await expect(sendNow).toHaveCount(0);
+  await expect(row).not.toHaveAttribute('data-fold', /^[56]$/);
+});

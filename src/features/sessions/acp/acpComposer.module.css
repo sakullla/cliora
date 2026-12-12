@@ -63,6 +63,12 @@
   display: flex; flex-wrap: nowrap; align-items: center; justify-content: space-between;
   gap: var(--space-1_5) var(--space-2); max-width: 100%; min-width: 0;
 }
+/* The last fold (FOLD_WRAP in AcpComposer): when even the folded row does not fit, the
+   buttons take a line of their own, and wrap again in a pane narrower than all three. */
+.actionsRow[data-fold='6'] { flex-wrap: wrap; }
+.actionsRow[data-fold='6'] .actionsRight,
+.actionsRow[data-fold='6'] .primary { flex-wrap: wrap; justify-content: flex-end; min-width: 0; }
+.actionsRow[data-fold='6'] .primary { flex: 0 1 auto; }
 .tools { display: flex; flex: 1 1 auto; align-items: center; gap: var(--space-1); min-width: 0; }
 .toolIcons { display: inline-flex; flex: none; align-items: center; gap: var(--space-1); }
 .actionsRight { display: inline-flex; flex: 0 1 auto; align-items: center; gap: var(--space-1_5); margin-left: auto; min-width: 0; }
@@ -79,14 +85,6 @@
 .primary .button[data-variant='primary']:disabled {
   border-color: var(--line); background: var(--acp-surface-subtle); color: var(--text-3);
   box-shadow: none; opacity: 1;
-}
-/* The keys, whispered once next to the button while there is something to send. */
-.keyHint { flex: none; color: var(--text-3); font-size: var(--fs-micro); white-space: nowrap; opacity: .78; }
-.keyHint kbd {
-  display: inline-block; margin: 0 1px; padding: 0 var(--space-1);
-  border: 1px solid color-mix(in srgb, var(--line) 90%, transparent); border-radius: var(--radius-xs);
-  background: color-mix(in srgb, var(--acp-surface-subtle) 70%, transparent); color: var(--text-2);
-  font: inherit; font-family: var(--font-mono); font-size: .88em; line-height: 1.45; text-align: center;
 }
 .actionsError { order: 9; flex-basis: 100%; margin: 0; color: var(--danger); font-size: var(--fs-micro); overflow-wrap: anywhere; }
 
@@ -649,7 +647,7 @@
   font: inherit; font-size: var(--fs-micro); font-weight: var(--fw-medium); line-height: 1.2; white-space: nowrap; cursor: pointer;
   transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease);
 }
-.settingsMoreButton > svg { flex: none; color: var(--text-3); }
+.settingsMoreButton > svg { flex: none; color: var(--text-2); }
 .settingsMoreButton:hover:not(:disabled),
 .settingsMoreButton[aria-expanded='true'] {
   border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
@@ -657,10 +655,12 @@
   color: var(--text); box-shadow: none;
 }
 .settingsMoreButton[aria-expanded='true'] > svg { color: var(--accent); }
-/* Some folded setting is on: a small accent dot, not a second highlighted pill. */
-.settingsMoreDot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); }
 .settingsMoreLabel { white-space: nowrap; }
 .settingsInline .setting { flex: 0 1 auto; }
+/* A picker on the row keeps its width (up to its cap) instead of shrinking to a stub;
+   a row without room folds pickers into the menu (the composer measures the fit). */
+.settingsInline .settingTrigger { flex: none; }
+.settings[data-acp-settings='menu'] > .settingsTrigger { flex: none; }
 .settingsInline .setting[data-type='boolean'] {
   height: var(--composer-control-h, var(--control-h-sm)); padding: 0 var(--space-2_5) 0 var(--space-2);
   border: 1px solid color-mix(in srgb, var(--line) 80%, transparent); border-radius: var(--radius-pill);
@@ -1653,10 +1653,6 @@
 .skeletonMeta { width: min(14em, 40%); height: 8px; margin-top: var(--space-0_5); }
 .skeletonActions { display: flex; flex: none; gap: var(--space-1); }
 .skeletonButton { display: block; width: 56px; height: 22px; border-radius: var(--radius-sm); background: var(--surface-2); }
-
-@container acp-body (max-width: 920px) {
-  .keyHint { display: none; }
-}
 
 @container acp-body (max-width: 680px) {
   .settingsMoreLabel { display: none; }

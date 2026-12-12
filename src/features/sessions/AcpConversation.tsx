@@ -536,8 +536,6 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   const live = acpIsLive(snapshot);
   // ADR-9: the auto-approval switch, only for a live conversation that can change it.
   // The input's pill is the switch's one home (the stage bar badge is gone, D10).
-  const autoApproveOpener = useRef<(() => void) | null>(null);
-  const registerAutoApproveOpener = useCallback((open: (() => void) | null) => { autoApproveOpener.current = open; }, []);
   const [autoApproveBusy, setAutoApproveBusy] = useState(false);
   const autoApproveEnabled = !!snapshot.autoApprove;
   const autoApproveAvailable = live && !!snapshot.autoApproveToggle;
@@ -548,9 +546,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
       setAutoApproveBusy(true);
       try { await onSetAutoApprove(enabled); } finally { setAutoApproveBusy(false); }
     },
-    registerOpener: registerAutoApproveOpener,
-  } : null), [autoApproveAvailable, autoApproveEnabled, autoApproveBusy, onSetAutoApprove, registerAutoApproveOpener]);
-  useEffect(() => { if (!autoApproveAvailable) autoApproveOpener.current = null; }, [autoApproveAvailable]);
+  } : null), [autoApproveAvailable, autoApproveEnabled, autoApproveBusy, onSetAutoApprove]);
   const resumableId = snapshot.transport?.target !== 'endpoint' &&
     (snapshot.agent.sessionCapabilities.resume || (snapshot.connection?.version !== 2 && snapshot.agent.loadSession))
     ? snapshot.nativeSessionId : null;

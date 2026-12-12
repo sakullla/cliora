@@ -34,9 +34,13 @@ type OpenState = { key: string; filter: string; group: string; active: number; a
  * plus a clean overflow popover for extra negotiated options; collapses to a single
  * compact menu trigger on narrow panes.
  */
-export function AcpSettings({ config, compact, disabled, onSetMode, onSetConfig, onError }: {
+export function AcpSettings({ config, compact, inlineBudget = 2, summaryHidden = false, disabled, onSetMode, onSetConfig, onError }: {
   config: AcpSessionConfig;
   compact: boolean;
+  /** How many primary pickers the row has room for (at most 2); the rest fold into the more menu. */
+  inlineBudget?: number;
+  /** A folded row too narrow for the summary shows only the menu's icon; the summary stays in its hover text. */
+  summaryHidden?: boolean;
   disabled: boolean;
   onSetMode: (modeId: string) => Promise<void>;
   onSetConfig: (configId: string, value: string | boolean) => Promise<void>;
@@ -60,14 +64,13 @@ export function AcpSettings({ config, compact, disabled, onSetMode, onSetConfig,
   const rootRef = useRef<HTMLDivElement | null>(null);
   const menuRef = useRef<HTMLDivElement | null>(null);
   const summaryRef = useRef<HTMLButtonElement | null>(null);
-  const autoApprovePillRef = useRef<HTMLButtonElement | null>(null);
   const menuFilterRef = useRef<HTMLInputElement | null>(null);
   const triggers = useRef(new Map<string, HTMLButtonElement | null>());
 
   const valueOf = (setting: AcpSetting) => (Object.hasOwn(shown, setting.key) ? shown[setting.key] : setting.value);
-  // Fixed core inline budget: show up to 2 primary pills (mode, model) inline on standard width,
-  // or fold everything cleanly into the compact menu on narrow panes.
-  const budget = compact ? 0 : 2;
+  // Core inline budget: up to 2 primary pills (mode, model) inline on standard width, fewer when
+  // the composer measures that its action row has no room, and the compact menu on narrow panes.
+  const budget = compact ? 0 : Math.max(0, Math.min(2, inlineBudget));
   const { inline, overflow, overflowActiveCount } = partitionAcpSettings(settings, budget, valueOf);
   const autoApprove = useContext(AcpAutoApproveContext);
   const menuOnly = compact || (inline.length === 0 && !autoApprove);
@@ -78,25 +81,6 @@ export function AcpSettings({ config, compact, disabled, onSetMode, onSetConfig,
   // A config the host published replaces every value shown optimistically.
   useEffect(() => { setShown({}); }, [config]);
   useEffect(() => { if (!hasPopover) setMenuOpen(false); }, [hasPopover]);
-  const registerOpener = autoApprove?.registerOpener;
-  const popoverReachable = hasPopover && (popoverSettings.length > 0 || Boolean(autoApprove));
-  useEffect(() => {
-    if (!registerOpener) return undefined;
-    // The pill is on the row inline, and on a folded row while auto-approve is on (D10).
-    if (autoApprove && (!menuOnly || autoApprove.enabled)) {
-      registerOpener(() => {
-        autoApprovePillRef.current?.focus({ preventScroll: true });
-      });
-      return () => registerOpener(null);
-    }
-    if (!popoverReachable) return undefined;
-    registerOpener(() => {
-      setOpen(null);
-      setMenuOpen(true);
-      requestAnimationFrame(() => menuRef.current?.querySelector<HTMLInputElement>('[data-acp-auto-approve-switch] input')?.focus({ preventScroll: true }));
-    });
-    return () => registerOpener(null);
-  }, [registerOpener, popoverReachable, menuOnly, autoApprove]);
   useEffect(() => {
     if (!menuOpen) {
       setMenuFilter('');
@@ -197,6 +181,7 @@ export function AcpSettings({ config, compact, disabled, onSetMode, onSetConfig,
     .filter(Boolean)
     .join(' · ');
   const compactSummary = compactSettingsSummary(settings, valueOf);
+  const shownSummary = summaryHidden ? '' : summary;
   /** On a folded row the switch moves into the menu only while it is off: auto-approve
    *  that is on stays in sight as a compact icon (D10). */
   const autoApproveInMenu = menuOnly && !!autoApprove && !autoApprove.enabled;
@@ -326,7 +311,7 @@ export function AcpSettings({ config, compact, disabled, onSetMode, onSetConfig,
       }}
     >
       {!inMenu && !inlineDisplay.includesName && setting.category === 'thought_level' && <Icon name="sparkle" size={11} className={styles.settingGlyph} />}
-      <span className={styles.settingValue}>{inlineDisplay.text}</span>
+      <span className={styles.settingValue} data-setting-value="">{inlineDisplay.text}</span>
       <Icon name="chevronDown" size={11} className={styles.settingChevron} />
       <span className={styles.srOnly}>{settingLabel(setting, value)}</span>
     </button>;
@@ -488,7 +473,6 @@ export function AcpSettings({ config, compact, disabled, onSetMode, onSetConfig,
   function autoApprovePill(iconOnly: boolean) {
     if (!autoApprove) return null;
     return <button
-      ref={autoApprovePillRef}
       type="button"
       className={styles.settingPill}
       data-acp-auto-approve-pill=""
@@ -520,11 +504,11 @@ export function AcpSettings({ config, compact, disabled, onSetMode, onSetConfig,
       <button
         type="button"
         ref={summaryRef}
-        className={summary ? styles.settingsTrigger : styles.iconButton}
+        className={shownSummary ? styles.settingsTrigger : styles.iconButton}
         aria-label={t('sessions.acpSettings')}
         title={compactTitle}
-        data-summary={summary || undefined}
-        data-thought-lead={compactSummary.thoughtLead || undefined}
+        data-summary={shownSummary || undefined}
+        data-thought-lead={(shownSummary && compactSummary.thoughtLead) || undefined}
         data-active-count={overflowActiveCount || undefined}
         aria-haspopup="true"
         aria-expanded={menuOpen}
@@ -535,7 +519,7 @@ export function AcpSettings({ config, compact, disabled, onSetMode, onSetConfig,
         {/* The thought level keeps its sparkle when the row folds (D10); the sliders
             glyph leads only when the summary does not start with it. */}
         <Icon name="sliders" size={13} className={styles.settingsLeadGlyph} />
-        {compactSummary.parts.length > 0 && <span className={styles.settingsSummary} aria-hidden="true">
+        {shownSummary && compactSummary.parts.length > 0 && <span className={styles.settingsSummary} aria-hidden="true">
           {compactSummary.parts.map((part, index) => <span key={part.key} className={styles.settingsSummaryPart} data-thought={part.thought || undefined}>
             {index > 0 && <span className={styles.settingsSummarySep}>·</span>}
             {part.thought && <Icon name="sparkle" size={11} className={styles.settingGlyph} />}
@@ -561,9 +545,8 @@ export function AcpSettings({ config, compact, disabled, onSetMode, onSetConfig,
         onClick={() => { setOpen(null); setMenuOpen((value) => !value); }}
         onKeyDown={(event) => { if (event.key === 'Escape' && menuOpen) { event.preventDefault(); setMenuOpen(false); } }}
       >
+        {/* How many folded settings are on is said in the hover text and the menu's badge. */}
         <Icon name="more" size={14} />
-        {/* A small accent dot says some folded setting is switched on; the hover text names how many. */}
-        {overflowActiveCount > 0 && <span className={styles.settingsMoreDot} aria-hidden="true" />}
       </button>}
     </div>}
     {menuOpen && (popoverSettings.length > 0 || autoApproveInMenu) && <div

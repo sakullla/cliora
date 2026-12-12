@@ -56,6 +56,25 @@ import styles from './acpComposer.module.css';
 const COMPACT_WIDTH = 540;
 const COMPACT_WINDOW = 760;
 
+/** How far the action row has folded to fit its card, one step at a time while it
+ *  overflows: fewer pickers on the row, then the session menu, then the menu without
+ *  its summary, then 立即发送 as its icon, and last the row wraps. A picker is shown
+ *  whole or folded, never squeezed to a stub, and nothing is ever clipped. */
+const FOLD_ONE_PICKER = 1;
+const FOLD_NO_PICKER = 2;
+const FOLD_MENU = 3;
+const FOLD_MENU_ICON = 4;
+const FOLD_SEND_NOW_ICON = 5;
+const FOLD_WRAP = 6;
+
+/** Whether the row, or any part of it, holds more than it shows. */
+function actionRowOverflows(row: HTMLElement): boolean {
+  const parts: Element[] = [row, ...Array.from(row.children)];
+  const settings = row.querySelector('[data-acp-settings]');
+  if (settings) parts.push(settings, ...Array.from(settings.children));
+  return parts.some((part) => part.scrollWidth > part.clientWidth + 1);
+}
+
 /** Grace period (ms) before a stuck `stopping` button upgrades in place to
  *  "Force stop" (ADR-12). */
 export const FORCE_STOP_DELAY_MS = 6000;
@@ -371,7 +390,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   /** Monotonic 1-based sequence counter for numbered image attachments in the current draft (R9). */
   const imageSeqRef = useRef(0);
   const [compact, setCompact] = useState(false);
-  const [wideComposer, setWideComposer] = useState(false);
+  const [composerWidth, setComposerWidth] = useState(0);
   const sessionId = snapshot.id;
   const draftDirtyRef = useRef(false);
   const draftRestoringRef = useRef(false);
@@ -573,7 +592,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
       if (node.clientWidth > 0) {
         const width = Math.round(node.clientWidth);
         setCompact(width < COMPACT_WIDTH || window.innerWidth <= COMPACT_WINDOW);
-        setWideComposer(width >= 680);
+        setComposerWidth(width);
       }
     };
     measure();
@@ -2097,8 +2116,22 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     ? <button type="button" className={styles.button} data-variant="force-stop" disabled={busy} aria-label={t('sessions.acpForceStop')} title={t('sessions.acpForceStopHint')} onClick={forceStopTurn}><Icon name="square" size={12} />{t('sessions.acpForceStop')}</button>
     : <button type="button" className={styles.button} data-variant="stop" disabled={stopDisabled} aria-label={isStopping ? t('sessions.acpStopping') : t('sessions.acpStop')} title={t('sessions.acpStopHint')} onClick={stopTurn}><Icon name="square" size={12} />{isStopping ? t('sessions.acpStopping') : t('sessions.acpStop')}</button>;
   const sendHint = t('sessions.acpSendHint', { mod: modLabel });
-  const showKeyHint = !compact && wideComposer && live && hasDraft;
-  const showStopKeyHint = wideComposer;
+  const queueing = live && phase.action === 'stop' && hasDraft && canSend;
+  // The fold is measured for one width and one set of buttons; a new width or phase
+  // starts again from the unfolded row, and the layout effect folds it before paint.
+  const fitKey = `${composerWidth}|${live}|${phase.action}|${queueing}|${compact}|${isStopping}|${showForceStop}`;
+  const actionsRowRef = useRef<HTMLDivElement | null>(null);
+  const [fit, setFit] = useState({ key: '', fold: 0 });
+  const fold = fit.key === fitKey ? fit.fold : 0;
+  useLayoutEffect(() => {
+    const row = actionsRowRef.current;
+    if (!row) return;
+    if (fold < FOLD_WRAP && actionRowOverflows(row)) {
+      // A pane already folded to the menu skips the steps that fold pickers.
+      setFit({ key: fitKey, fold: compact && fold < FOLD_MENU ? FOLD_MENU_ICON : fold + 1 });
+    }
+  });
+  const sendNowIconOnly = fold >= FOLD_SEND_NOW_ICON;
   /** Why the input cannot send right now, said while it holds: a picture still being
    *  read, or the reason a refused Enter gave. A send in flight is not announced here:
    *  its own button already says so, and a line above the card would move the card. */
@@ -2499,7 +2532,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
       />
       </div>
       <div className={styles.actions} data-acp-actions="">
-        <div className={styles.actionsRow}>
+        <div ref={actionsRowRef} className={styles.actionsRow} data-acp-actions-row="" data-fold={fold || undefined}>
           <div className={styles.tools}>
             <div className={styles.toolIcons}>
               {/* PromptPicker stays mounted in a hidden host so its portaled dialog opens cleanly
@@ -2677,7 +2710,9 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
             </div>
             <AcpSettings
               config={snapshot.config}
-              compact={compact}
+              compact={compact || fold >= FOLD_MENU}
+              inlineBudget={fold >= FOLD_NO_PICKER ? 0 : fold >= FOLD_ONE_PICKER ? 1 : 2}
+              summaryHidden={fold >= FOLD_MENU_ICON}
               disabled={!live || snapshot.state === 'starting'}
               onSetMode={onSetMode}
               onSetConfig={onSetConfig}
@@ -2695,14 +2730,6 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
                 onSummary={onSummary}
               />
             )}
-            {/* Said once, beside the button, while there is ample room on the action row. */}
-            {showKeyHint && phase.action === 'send' && <span className={styles.keyHint} data-acp-key-hint="send" aria-hidden="true">
-              <kbd>Enter</kbd> {t('sessions.acpKeySend')} · <kbd>Shift</kbd>+<kbd>Enter</kbd> {t('sessions.acpKeyNewline')}
-            </span>}
-            {showKeyHint && canSend && phase.action === 'stop' && <span className={styles.keyHint} data-acp-key-hint="queue" aria-hidden="true">
-              <kbd>Enter</kbd> {t('sessions.acpKeyQueue')} · <kbd>{modLabel}</kbd>+<kbd>Enter</kbd> {t('sessions.acpKeySendNow')}
-              {showStopKeyHint && <> · <kbd>Esc</kbd> {t('sessions.acpKeyStop')}</>}
-            </span>}
             {/* The main control reads the one phase every surface words the same way (R21):
                 Send when the session takes a prompt, Stop (or Queue, with Stop beside it)
                 while it runs. Stop and Send are the same size and the same target, so
@@ -2716,17 +2743,19 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
                       {/* Clear labelled "Send now" action with explicit interrupt hint (R5: never an unlabeled play icon). */}
                       <button
                         type="button"
-                        className={styles.button}
+                        className={sendNowIconOnly ? `${styles.button} ${styles.buttonIcon}` : styles.button}
                         data-variant="secondary"
                         data-acp-send-now=""
+                        data-icon-only={sendNowIconOnly || undefined}
                         disabled={!!pendingEnqueue}
                         aria-busy={(pendingEnqueue && pendingEnqueue.immediate) || undefined}
+                        aria-label={pendingEnqueue && pendingEnqueue.immediate ? t('sessions.acpQueueSendingNow') : t('sessions.acpSendNowShort')}
                         title={t('sessions.acpSendNowInterruptHint', { mod: modLabel })}
                         onClick={() => submit(true)}
                       >
                         {pendingEnqueue && pendingEnqueue.immediate
-                          ? <><span className={styles.buttonSpinner} aria-hidden="true" /><span>{t('sessions.acpQueueSendingNow')}</span></>
-                          : <><Icon name="arrowUp" size={12} /><span>{t('sessions.acpSendNowShort')}</span></>}
+                          ? <><span className={styles.buttonSpinner} aria-hidden="true" />{!sendNowIconOnly && <span>{t('sessions.acpQueueSendingNow')}</span>}</>
+                          : <><Icon name="arrowUp" size={12} />{!sendNowIconOnly && <span>{t('sessions.acpSendNowShort')}</span>}</>}
                       </button>
                       {stopButton}
                     </>
