@@ -1,5 +1,5 @@
 import { expect, test } from './sharedPage';
-import { installConfigurationWorkspace } from './configuration-workspace-fixture';
+import { installConfigurationWorkspace, setupConfigurationWorkspace } from './configuration-workspace-fixture';
 
 async function openAntigravitySettings(page: import('@playwright/test').Page) {
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工具', exact: true }).click();
@@ -58,4 +58,41 @@ test('antigravity settings stop the typed form when the install is unverified', 
   // confirm the native editor is reachable.
   await dialog.getByRole('button', { name: '原生文本', exact: true }).click();
   await expect(dialog.getByRole('textbox', { name: /配置草稿$/ }).first()).toBeVisible();
+});
+
+test('the editor keeps one navigation per level and an opaque pinned header', async ({ page }) => {
+  await setupConfigurationWorkspace(page, 'codex');
+  await page.locator('[data-profile-id="existing"]').getByRole('button', { name: '修改', exact: true }).click();
+  const dialog = page.getByRole('dialog');
+  const chain = dialog.getByRole('list', { name: '连接顺序' });
+  const tabs = dialog.getByRole('navigation', { name: '配置内容', exact: true });
+  // Quick: the step rail is the only navigation.
+  await expect(chain).toBeVisible();
+  await expect(dialog.getByRole('button', { name: '连接与模型', exact: true })).toBeHidden();
+  // Advanced: the section tabs navigate; the numbered cards remain, the step rail is gone.
+  await dialog.getByRole('button', { name: '高级配置', exact: true }).click();
+  await expect(tabs).toBeVisible();
+  await expect(chain).toHaveCount(0);
+  await expect(dialog.locator('[data-config-step]').first()).toBeVisible();
+  // The pinned header paints an opaque surface, so scrolled labels never show through it.
+  const header = await tabs.evaluate(element => {
+    const head = element.parentElement!;
+    const style = getComputedStyle(head);
+    const alpha = /rgba?\(([^)]+)\)/.exec(style.backgroundColor)?.[1].split(/[ ,/]+/).filter(Boolean)[3];
+    return { position: style.position, alpha: alpha === undefined ? 1 : Number(alpha), backdrop: style.backdropFilter };
+  });
+  expect(header).toEqual({ position: 'sticky', alpha: 1, backdrop: 'none' });
+});
+
+test('a failure is shown once in the problems banner and the footer only summarises it', async ({ page }) => {
+  await setupConfigurationWorkspace(page, 'codex');
+  await page.evaluate(() => { (window as any).configurationProtocol.applyFailure = '应用失败：原生文件被占用'; });
+  await page.getByRole('button', { name: '新建配置' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: '保存并使用', exact: true }).click();
+  await expect(dialog.getByRole('alert').filter({ hasText: '应用失败：原生文件被占用' })).toBeVisible();
+  await expect(dialog.getByText('应用失败：原生文件被占用', { exact: true })).toHaveCount(1);
+  const status = dialog.locator('[data-config-context]');
+  await expect(status).toHaveText('操作未完成 · 查看');
+  await expect(status).toHaveAttribute('data-tone', 'error');
 });

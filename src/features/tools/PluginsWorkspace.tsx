@@ -553,8 +553,9 @@ export function PluginsWorkspace({ toolId, scope, projectPath, contextId, remote
     </>}
     listFooterLabel={t('tools.plugins.compatSummary')}
     listFooter={snapshot ? <>
-      <span className={panel.context}><Badge>{scope === 'global' ? scopeLabel('user') : projectPath}</Badge><Badge>{accountLabel(contextId)}</Badge></span>
-      <details className={panel.compatibility}><summary>{t('tools.plugins.compatSummary')}</summary><p>{t('tools.plugins.compatVersion', { version: snapshot.capability.version, detail: snapshot.capability.detail })}</p><p>{snapshot.detail}</p></details>
+      <span className={doc.footChip} title={scope === 'global' ? scopeLabel('user') : projectPath}><Icon name={scope === 'global' ? 'globe' : 'folder'} size={12} />{scope === 'global' ? scopeLabel('user') : projectPath}</span>
+      <span className={doc.footChip} title={accountLabel(contextId)}><Icon name="user" size={12} />{accountLabel(contextId)}</span>
+      <details><summary>{t('tools.plugins.compatSummary')}</summary><p>{t('tools.plugins.compatVersion', { version: snapshot.capability.version, detail: snapshot.capability.detail })}</p><p>{snapshot.detail}</p></details>
     </> : undefined}
     list={<div className={panel.listWrap}>
       {busy && !snapshot && <div role="status" aria-label={t('tools.plugins.loading')}><SkeletonRows count={3} /></div>}

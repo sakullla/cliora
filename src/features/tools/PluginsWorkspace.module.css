@@ -1,7 +1,7 @@
 /* Plugins: the shared document shell owns the list/detail layout; these are the plugin surfaces. */
 
 /* ---------- List rows ------------------------------------------------- */
-.row { display: grid !important; grid-template-columns: auto minmax(0, 1fr); align-items: start; gap: var(--space-2_5); }
+.row { display: grid !important; grid-template-columns: auto minmax(0, 1fr) !important; align-items: start; gap: var(--space-2_5); }
 .monogram { display: grid; place-items: center; width: var(--space-8); height: var(--space-8); margin-top: var(--space-0_5); border: 1px solid var(--line); border-radius: var(--radius); background: linear-gradient(160deg, var(--surface) 0%, var(--surface-2) 100%); color: var(--text-2); font-family: var(--font-display); font-size: var(--fs-body); font-weight: var(--fw-semibold); box-shadow: var(--shadow-xs); }
 .row[data-status="on"] .monogram { border-color: var(--accent-line); background: linear-gradient(160deg, var(--surface) 0%, var(--accent-soft) 100%); color: var(--accent); }
 .rowCopy { display: grid; gap: var(--space-0_5); min-width: 0; }

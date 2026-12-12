@@ -842,7 +842,8 @@ export function SkillsWorkspace({ toolId, scope, projectPath, contextId, remoteT
         {origin === 'read_only' && <Badge><Icon name="lock" size={11} />{t('tools.skills.stateReadOnly')}</Badge>}
         {external && origin === 'writable' && <Badge>{t('tools.skills.stateExternal')}</Badge>}
         {subject?.issues?.includes('duplicate_name') && <Badge tone="warning"><Icon name="alert" size={11} />{t('tools.skills.stateDuplicate')}</Badge>}
-        {selected && canEditSkill && <Badge tone={installState.tone}>{installState.label}</Badge>}
+        {/* The enable switch already says "disabled"; the badge only adds install states the switch cannot. */}
+        {selected && canEditSkill && installed?.state !== 'disabled' && <Badge tone={installState.tone}>{installState.label}</Badge>}
       </>}
       tools={<>
         {skillDoc && <ModeSwitch mode={mode} editable={canEditSkill && !openedFile} onChange={setMode} />}

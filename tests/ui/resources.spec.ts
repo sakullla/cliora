@@ -1435,6 +1435,62 @@ test('Skill document sits beside the list and confirms leaving unsaved text', as
   expect(await page.evaluate(() => document.documentElement.scrollWidth > document.documentElement.clientWidth + 1)).toBe(false);
 });
 
+test('Skill reading wraps long lines and wide tables inside the reading column, also before Markdown loads', async ({ page }) => {
+  await page.setViewportSize({ width: 1360, height: 900 });
+  await mockResources(page);
+  // Hold the Markdown renderer so the plain-text fallback is what the reader shows first.
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route('**/MarkdownView-*.js', async route => { await held; await route.continue(); });
+  const longLine = `path=${'segment/'.repeat(60)}end`;
+  const table = `| ${Array.from({ length: 12 }, (_, index) => `column-${index}`).join(' | ')} |\n| ${Array.from({ length: 12 }, () => '---').join(' | ')} |\n| ${Array.from({ length: 12 }, (_, index) => `value-${index}-${'x'.repeat(24)}`).join(' | ')} |`;
+  const content = `# Long skill\n\n${longLine}\n\n${table}\n`;
+  await page.goto('/');
+  await page.evaluate(({ content }) => {
+    const win = window as any;
+    win.__resourceNativeSkills.push({ name: 'long-skill', path: '/tmp/skills/long-skill', digest: null, state: 'external', detail: 'Long lines', packageId: null, source: 'writable', pluginName: null, pluginEnabled: null });
+    const original = win.__TAURI_INTERNALS__.invoke;
+    win.__TAURI_INTERNALS__.invoke = async (command: string, args: Record<string, any> = {}) => {
+      if (command === 'read_native_skill') return { name: 'long-skill', path: args.directory, content };
+      if (command === 'analyze_skill_document') return { name: 'long-skill', description: '', license: null, compatibility: null, metadata: [], allowedTools: [], extra: [], bodyLine: 0, issues: [] };
+      return original(command, args);
+    };
+  }, { content });
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工具' }).click();
+  await page.getByRole('tab', { name: 'Skill', exact: true }).click();
+  await page.getByRole('navigation', { name: 'Skill 列表' }).getByRole('button', { name: /long-skill/ }).click();
+  const region = page.getByRole('article', { name: 'long-skill' }).getByRole('region', { name: 'SKILL.md 预览', exact: true });
+  const clipped = () => region.evaluate(element => {
+    const column = element.firstElementChild as HTMLElement;
+    const pre = element.querySelector('pre');
+    return {
+      region: element.scrollWidth - element.clientWidth,
+      column: column.scrollWidth - column.clientWidth,
+      pre: pre ? { wrap: getComputedStyle(pre).whiteSpace, overflow: pre.scrollWidth - pre.clientWidth } : null,
+    };
+  });
+  // Fallback: the raw text wraps in the column instead of running past the pane.
+  await expect(region.locator('pre').filter({ hasText: 'segment/segment/' })).toBeVisible();
+  const fallback = await clipped();
+  expect(fallback.pre?.wrap).toBe('pre-wrap');
+  expect(fallback.pre!.overflow).toBeLessThanOrEqual(1);
+  expect(fallback.region).toBeLessThanOrEqual(1);
+  expect(fallback.column).toBeLessThanOrEqual(1);
+  // Rendered: the wide table scrolls inside its own frame; the column and pane stay put.
+  release();
+  await expect(region.getByRole('table')).toBeVisible();
+  const rendered = await clipped();
+  expect(rendered.region).toBeLessThanOrEqual(1);
+  expect(rendered.column).toBeLessThanOrEqual(1);
+  const frame = await region.getByRole('table').evaluate(table => {
+    const scroller = table.parentElement!;
+    const column = scroller.closest('[class*="readColumn"]')!.getBoundingClientRect();
+    const box = scroller.getBoundingClientRect();
+    return { inside: box.left >= column.left - 1 && box.right <= column.right + 1, scrolls: scroller.scrollWidth > scroller.clientWidth };
+  });
+  expect(frame).toEqual({ inside: true, scrolls: true });
+});
+
 async function mcpDefinitions(page: Page) {
   return page.evaluate(() => (window as any).__resourceMcpDefinitions as Array<Record<string, any>>);
 }

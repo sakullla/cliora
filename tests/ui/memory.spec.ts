@@ -269,9 +269,9 @@ test('the memory list leads with title, summary, and user or project scope', asy
   await expect(page.getByRole('switch')).toHaveCount(0);
   await entryButton(page, 'beta-note').click();
   await expect(reader(page).getByRole('region', { name: '记忆正文' })).toContainText('from-beta');
-  await expect(reader(page).getByText('只读', { exact: true })).toBeVisible();
-  // The document states the reason instead of only a badge tooltip.
+  // The document states the reason in one strip instead of a badge repeating it.
   await expect(reader(page).getByText(`只读来源：${readOnlyLimitation}`)).toBeVisible();
+  await expect(reader(page).getByText('只读', { exact: true })).toHaveCount(0);
   await expect(page.getByRole('button', { name: '编辑', exact: true })).toHaveCount(0);
   await expect(page.getByRole('button', { name: '保存记忆' })).toHaveCount(0);
   // The shared header close returns to the list with focus on the entry it came from.
@@ -421,8 +421,10 @@ test('failed read, save, and delete show the error and a retry', async ({ page }
 test('per-store switches stay readable when off and switch writes carry the store target', async ({ page }) => {
   await install(page, { mode: 'master-off' });
   await openMemory(page);
-  await expect(page.getByText('未使用', { exact: true }).first()).toBeVisible();
   const toolbar = page.getByRole('group', { name: '记忆开关' });
+  // The switch states that a store is off; no badge repeats it, and the reason stays on the row.
+  await expect(toolbar.getByText('未使用', { exact: true })).toHaveCount(0);
+  await expect(toolbar.locator('[data-state="off"][title="记忆当前未使用"]').first()).toBeVisible();
   await expect(toolbar.getByRole('switch', { name: '全局 · 记忆总开关' })).toHaveAttribute('aria-checked', 'false');
   await expect(page.getByRole('navigation', { name: '记忆列表' }).getByRole('switch')).toHaveCount(0);
   await expect(page.getByRole('switch', { name: '项目 · 栖点 A · 记忆总开关' })).toHaveAttribute('aria-checked', 'false');
@@ -852,4 +854,36 @@ test('a long memory keeps the body in view while the list and toolbar stay put',
   await expect(list).toBeVisible();
   await expect(article).toBeHidden();
   await expect(page.getByRole('searchbox', { name: '搜索记忆' })).toBeVisible();
+});
+
+test('memory rows align dates on the right, keep one chip per meaning and never clip the count', async ({ page }) => {
+  await page.setViewportSize({ width: 1360, height: 900 });
+  await install(page, { copies: 4 });
+  await openWorkspace(page);
+  // A user-type memory in the user store would otherwise read "用户 用户".
+  await page.evaluate(() => {
+    const memory = (window as unknown as { __memory: { texts: Record<string, string> } }).__memory;
+    memory.texts['global-note'] = '---\nname: Global note\ndescription: 短\ntype: user\nmodified: 2026-10-02T08:00:00Z\n---\n\nfrom-global';
+  });
+  await page.getByRole('tab', { name: '记忆', exact: true }).click();
+  const global = entryButton(page, 'global-note');
+  await expect(global).toContainText('Global note');
+  await expect(global.getByText('用户', { exact: true })).toHaveCount(1);
+  // A project store keeps both the type and the scope.
+  await expect(entryButton(page, 'copy-0').getByText('用户', { exact: true })).toHaveCount(1);
+  await expect(entryButton(page, 'copy-0')).toContainText('项目');
+  // Dates end on one right edge whatever the summary length.
+  await expect(global.locator('time')).toBeVisible();
+  const edges = await page.getByRole('navigation', { name: '记忆列表' }).evaluate(list => [...list.querySelectorAll('button[data-entry-id]')]
+    .map(row => { const time = row.querySelector('time'); return time ? { row: row.getBoundingClientRect().right, time: time.getBoundingClientRect().right } : null; })
+    .filter((value): value is { row: number; time: number } => value !== null));
+  expect(edges.length).toBeGreaterThanOrEqual(2);
+  for (const edge of edges) expect(Math.abs(edge.time - edges[0].time)).toBeLessThanOrEqual(1);
+  // The count is never cut to an ellipsis, also at the narrow desktop width.
+  for (const width of [1360, 720]) {
+    await page.setViewportSize({ width, height: 900 });
+    const count = page.getByRole('region', { name: '记忆' }).getByText('7 条 · 3 个来源', { exact: true });
+    await expect(count).toBeVisible();
+    expect(await count.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true);
+  }
 });

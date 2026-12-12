@@ -800,10 +800,11 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
   const storeSwitchRow = (store: Store) => {
     const sample = rows.find(row => row.store === store.key);
     const scope = sample ? scopeOf(sample.entry, store) : { text: store.name, title: store.path || store.label };
+    // The switch itself shows whether the store is in use; an "off" badge beside it would
+    // only repeat that. The native reason stays available on the row.
     const off = !store.inUse && !master && !switchGroups.some(item => item.scope === store.target.scope && item.enabled === null);
-    return <div key={store.key} className={styles.storeSwitch}>
+    return <div key={store.key} className={styles.storeSwitch} data-state={off ? 'off' : undefined} title={off ? store.detail || t('common.memory.notInUse') : undefined}>
       <span className={styles.storeSwitchName} title={scope.title}><Icon name={store.target.scope === 'global' ? 'globe' : 'folder'} size={13} /><span>{scope.text}</span></span>
-      {off && <Badge tone="warning" title={store.detail || t('common.memory.notInUse')}>{t('common.memory.storeOff')}</Badge>}
       <Switch checked={store.inUse} aria-checked={store.inUse} aria-label={t('common.memory.masterFor', { source: store.label })} title={t('common.memory.masterFor', { source: store.label })} disabled={busy} onChange={value => void setEnabled(value, store.target)} />
     </div>;
   };
@@ -820,7 +821,7 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
           : row.pending && <span className={doc.rowSummaryPending} aria-hidden="true" />}
       <span className={doc.rowMeta}>
         {row.parsed?.type && <Badge tone={typeTone(row.parsed.type)} data-type={row.parsed.type}>{typeLabel(row.parsed.type)}</Badge>}
-        <Badge className={styles.scopeBadge} tone={row.entry.target.scope === 'global' ? 'info' : 'neutral'} data-scope={row.entry.target.scope} title={scope.title}>{scope.text}</Badge>
+        {(!row.parsed?.type || typeLabel(row.parsed.type) !== scope.text) && <Badge className={styles.scopeBadge} tone={row.entry.target.scope === 'global' ? 'info' : 'neutral'} data-scope={row.entry.target.scope} title={scope.title}>{scope.text}</Badge>}
         {!row.entry.enabled && <Badge data-type="off">{t('common.memory.disabledBadge')}</Badge>}
         {row.modified && <time dateTime={row.parsed?.modified ?? undefined} title={row.modified.absolute}>{row.modified.text}</time>}
       </span>
@@ -830,7 +831,7 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
   const footer = aggregate && (master || switchGroups.length > 0 || storeSwitches.length > 0 || offWithoutSwitch) ? <div className={styles.switchPanel}>
     {master && <span className={styles.autoToggle} data-state={master.inUse ? 'on' : 'off'} title={limitation || undefined}>
       <span className={styles.autoDot} aria-hidden="true" />
-      <span className={styles.autoLabel}>{t('common.memory.autoTitle')}<Badge tone={master.inUse ? 'success' : 'warning'}>{master.inUse ? t('common.memory.autoOnShort') : t('common.memory.autoOffShort')}</Badge></span>
+      <span className={styles.autoLabel}>{t('common.memory.autoTitle')}</span>
       <Switch checked={master.inUse} aria-checked={master.inUse} aria-label={t('common.memory.master')} title={t('common.memory.master')} disabled={busy} onChange={value => void setEnabled(value, master.target)} />
     </span>}
     {switchGroups.map(group => {
@@ -928,8 +929,8 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
         title={currentParsed?.title ?? current.entry.id}
         badges={<>
           {currentParsed?.type && <Badge tone={typeTone(currentParsed.type)} data-type={currentParsed.type}>{typeLabel(currentParsed.type)}</Badge>}
-          {!current.entry.enabled && <Badge data-type="off">{t('common.memory.disabledBadge')}</Badge>}
-          {!can('edit') && <Badge><Icon name="lock" size={11} />{t('common.memory.readOnly')}</Badge>}
+          {!current.entry.enabled && !can('item_enable') && <Badge data-type="off">{t('common.memory.disabledBadge')}</Badge>}
+          {!can('edit') && !limitation && <Badge><Icon name="lock" size={11} />{t('common.memory.readOnly')}</Badge>}
         </>}
         tools={<>
           {can('edit') && <ModeSwitch mode={editing ? 'edit' : 'read'} editable disabled={busy || (reading && !editing)} onChange={next => { if (next === 'edit') void startEdit(); else setMode('read'); }} />}

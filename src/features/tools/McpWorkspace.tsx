@@ -1,5 +1,4 @@
 import { useRemoteReads, RemoteReadStatus } from '../../lib/remoteReads';
-import { CodeEditor } from '../../components/CodeEditor';
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { confirmAction } from '../../lib/confirm';
@@ -25,6 +24,19 @@ import { DocumentFoot, DocumentHeader, DocumentWorkspace, ModeSwitch, Toggle, do
 import styles from './McpWorkspace.module.css';
 import { Badge, Button, IconButton } from '../../components/ui';
 import { ToolIcon } from '../../components/ToolIcon';
+
+/** One side of a write conflict: a labelled column of JSON that wraps inside the column and
+ *  keeps each wrapped line under its own indentation. The text (spaces included) copies as-is. */
+function ConflictColumn({ head, label, value }: { head: string; label: string; value: unknown }) {
+  const lines = (JSON.stringify(value, null, 2) ?? 'null').split('\n');
+  return <figure className={styles.conflictColumn}>
+    <figcaption>{head}</figcaption>
+    <pre aria-label={label} tabIndex={0}>{lines.map((line, index) => {
+      const indent = line.length - line.trimStart().length + 2;
+      return <span key={index} style={{ paddingLeft: `${indent}ch`, textIndent: `-${indent}ch` }}>{line}{'\n'}</span>;
+    })}</pre>
+  </figure>;
+}
 
 function errorText(error: unknown) {
   return error && typeof error === 'object' && 'message' in error ? String(error.message) : i18n.t('common.operationFailed');
@@ -449,7 +461,7 @@ export function McpWorkspace({ toolId, toolName = '', scopeLabel = '', scope, pr
     <div className={styles.review}>
       <div className={styles.preview} role="group" aria-label={t('tools.mcp.previewLabel')} data-conflict={conflicted || undefined}>
         <strong><Icon name={conflicted ? 'alert' : 'check'} size={14} />{conflicted ? t('tools.mcp.conflictTitle') : t('tools.mcp.previewTitle')}</strong>
-        {preview.targets.map((item, index) => <div key={index} className={styles.previewTarget} data-status={item.status}><p>{item.detail}</p>{item.status === 'conflict' && <div className={styles.diff}><CodeEditor compact label={t('tools.mcp.conflictCurrent')} format="json" readOnly value={JSON.stringify(item.existing, null, 2)} /><CodeEditor compact label={t('tools.mcp.conflictNext')} format="json" readOnly value={JSON.stringify(item.proposed, null, 2)} /></div>}</div>)}
+        {preview.targets.map((item, index) => <div key={index} className={styles.previewTarget} data-status={item.status}><p>{item.detail}</p>{item.status === 'conflict' && <div className={styles.diff}><ConflictColumn head={t('tools.mcp.conflictLocalHead')} label={t('tools.mcp.conflictCurrent')} value={item.existing} /><ConflictColumn head={t('tools.mcp.conflictPendingHead')} label={t('tools.mcp.conflictNext')} value={item.proposed} /></div>}</div>)}
         {conflicted && <label className={styles.replace}><input type="checkbox" checked={allowReplace} disabled={busy} onChange={event => setAllowReplace(event.target.checked)} />{t('tools.mcp.batchReplace')}</label>}
       </div>
     </div>

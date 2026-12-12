@@ -69,7 +69,8 @@
 .chainMore { flex: none; display: inline-flex; align-items: center; gap: var(--space-1_5); min-height: 26px; padding: 0 var(--space-2_5); border: 1px solid var(--line); border-radius: var(--radius-pill); background: var(--surface-2); box-shadow: none; color: var(--text-2); font-size: var(--fs-micro); font-weight: var(--fw-medium); white-space: nowrap; transition: border-color var(--fast) var(--ease), background-color var(--fast) var(--ease), color var(--fast) var(--ease); }
 .chainMore::after { content: '→'; color: var(--text-3); font-size: var(--fs-micro); }
 .chainMore:hover:not(:disabled) { border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent); }
-.stickyHead { position: sticky; top: 0; z-index: 2; display: grid; margin: 0 calc(var(--space-2_5) * -1) var(--space-1); padding: var(--space-1) var(--space-2_5) var(--space-1_5); background: color-mix(in srgb, var(--surface) 92%, transparent); backdrop-filter: blur(8px); }
+/* Opaque: scrolled field labels must never show through the pinned tabs and step rail. */
+.stickyHead { position: sticky; top: 0; z-index: 2; display: grid; margin: 0 calc(var(--space-2_5) * -1) var(--space-1); padding: var(--space-1) var(--space-2_5) var(--space-1_5); background: var(--surface); }
 .stickyHead:empty { display: none; }
 .stickyHead > .tabs { margin: 0; }
 .stickyHead > .tabs:not([hidden]) + .chainBar,
@@ -98,7 +99,7 @@
 /* Modern elevated credential source cards */
 .sourcePicker { display: grid; gap: var(--space-2); }
 .sourceChoices { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: var(--space-2_5); }
-.sourcePicker [role='radio'] { display: flex; align-items: flex-start; gap: var(--space-2_5); min-height: 68px; padding: var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface-2); box-shadow: none; color: var(--text); font-size: var(--fs-control); font-weight: var(--fw-medium); line-height: 1.4; text-align: left; white-space: normal; cursor: pointer; transition: border-color var(--fast) var(--ease), background-color var(--fast) var(--ease), box-shadow var(--fast) var(--ease); }
+.sourcePicker [role='radio'] { display: flex; align-items: flex-start; gap: var(--space-2_5); min-height: 68px; padding: var(--space-3_5) var(--space-4); border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface-2); box-shadow: none; color: var(--text); font-size: var(--fs-control); font-weight: var(--fw-medium); line-height: 1.4; text-align: left; white-space: normal; cursor: pointer; transition: border-color var(--fast) var(--ease), background-color var(--fast) var(--ease), box-shadow var(--fast) var(--ease); }
 .sourcePicker [role='radio']:hover:not(:disabled):not([aria-checked='true']) { border-color: var(--line-strong); background: var(--surface); }
 .sourcePicker [role='radio'][aria-checked='true'] { border-color: var(--accent); background: color-mix(in srgb, var(--accent-soft) 72%, var(--surface)); box-shadow: 0 0 0 1px var(--accent), var(--shadow-xs); color: var(--text); }
 .sourcePicker [role='radio'][aria-checked='true']:hover:not(:disabled) { background: color-mix(in srgb, var(--accent-soft) 85%, var(--surface)); }

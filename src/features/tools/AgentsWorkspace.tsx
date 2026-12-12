@@ -317,8 +317,8 @@ export function AgentsWorkspace({ toolId, scope, projectPath, contextId, remoteT
     </select> : undefined}
     listFooterLabel={t('tools.agents.compatSummary')}
     listFooter={<>
-      {account && <span className={styles.account} title={account}><Icon name="user" size={12} />{account}</span>}
-      {snapshot && <details className={styles.compat}><summary>{t('tools.agents.compatSummary')}</summary><p>{t('tools.plugins.compatVersion', { version: snapshot.capability.version, detail: snapshot.capability.detail })}</p><p>{snapshot.detail}</p>{supported && entries.length > 0 && <p>{t('tools.agents.listNote')}</p>}</details>}
+      {account && <span className={doc.footChip} title={account}><Icon name="user" size={12} />{account}</span>}
+      {snapshot && <details><summary>{t('tools.agents.compatSummary')}</summary><p>{t('tools.plugins.compatVersion', { version: snapshot.capability.version, detail: snapshot.capability.detail })}</p><p>{snapshot.detail}</p>{supported && entries.length > 0 && <p>{t('tools.agents.listNote')}</p>}</details>}
     </>}
     notices={<><RemoteReadStatus state={remoteReads} /><RemoteRevalidatingNotice active={remoteReads.status.revalidating && !remoteReads.status.stale} /><RemoteAgentRecovery error={agentError} onRetry={() => void refresh()} />{notices}</>}
     list={!snapshot && busy
@@ -359,9 +359,12 @@ export function AgentsWorkspace({ toolId, scope, projectPath, contextId, remoteT
       <DocumentHeader
         title={opened.name}
         badges={<>
-          <Badge tone={opened.enabled ? 'success' : 'neutral'} title={t('tools.agents.badgeTitle')}>{statusText(opened)}</Badge>
+          {/* The enable switch in the tools already says enabled / disabled, and the
+              read-only strip below states the lock with its reason; only a built-in's
+              distinct state (built-in / overridden) earns a badge here. */}
+          {opened.builtin && <Badge tone={opened.enabled ? 'success' : 'neutral'} title={t('tools.agents.badgeTitle')}>{statusText(opened)}</Badge>}
           {opened.launchable != null && <Badge>{opened.launchable ? t('tools.agents.mainAgentBadge') : t('tools.agents.subagentBadge')}</Badge>}
-          {opened.readOnly && <Badge><Icon name="lock" size={11} />{t('tools.plugins.readonly')}</Badge>}
+          {opened.readOnly && !reasonFor(opened) && <Badge><Icon name="lock" size={11} />{t('tools.plugins.readonly')}</Badge>}
         </>}
         tools={<>
           {!opened.builtin && <ModeSwitch mode={mode} editable={!opened.readOnly} disabled={busy} onChange={setMode} />}
