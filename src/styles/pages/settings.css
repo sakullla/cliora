@@ -12,7 +12,9 @@
   box-shadow: none;
 }
 .settings-group > .setting-row:first-child { border-top: 0; }
-/* A group header sticks whole to the top of the scroller, or leaves with its group: never half cut. */
+/* A group header sticks whole to the top of the scroller, or leaves with its group: never half cut.
+   When the group end pushes it above the edge, SettingsModal marks it data-pushed and it is hidden whole. */
+.setting-intro[data-pushed] { visibility: hidden; }
 .setting-intro {
   position: sticky;
   top: calc(var(--settings-scroll-pad-top, 0px) * -1);

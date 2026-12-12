@@ -337,3 +337,120 @@ test('CLI tools group header sticks whole to the scroller top or leaves it entir
     await expect(modal).toHaveCount(0);
   }
 });
+
+test('multi-group settings pages never show a half group header while the next group pushes it out', async ({ page }) => {
+  await page.addInitScript(() => {
+    const hosts = Array.from({ length: 6 }, (_, index) => ({
+      id: `h${index}`, name: `Fixture host ${index + 1}`, host: `host-${index}.invalid`, port: 22, user: 'fixture', authMethod: 'key',
+      identityFile: null, sshConfig: null, defaultPath: '/srv/repo', enabled: true, createdAt: 0, updatedAt: 0,
+    }));
+    const bootstrap = () => ({
+      preferences: { schema_version: 1, managed_tools: ['codex'], theme: 'light', remote_ssh_enabled: true, tool_icons: {} },
+      tools: [{ id: 'codex', name: 'Codex', installation: 'not_checked', configuration: 'not_checked' }],
+    });
+    Object.assign(window, {
+      isTauri: true,
+      __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: () => {} },
+      __TAURI_INTERNALS__: {
+        transformCallback: () => 0,
+        invoke: async (command: string) => {
+          if (command === 'get_bootstrap' || command === 'set_language') return bootstrap();
+          if (command === 'list_cli_adapters') return { registered: [], managedIds: ['codex'], preservedUnknown: [] };
+          if (command === 'get_launch_settings') return { selected: 'auto', terminals: [{ id: 'auto', label: '系统默认', available: true }], cliMode: 'normal', projectMode: 'normal', presets: [] };
+          if (command === 'get_tray_status') return { available: true, error: null };
+          if (command === 'list_remote_targets') return hosts;
+          if (command === 'list_remote_saved_passwords') return [];
+          if (command === 'plugin:app|version') return '0.4.131';
+          if (command === 'plugin:event|listen' || command === 'plugin:event|unlisten') return 1;
+          return [];
+        },
+      },
+    });
+  });
+
+  type Scan = { max: number; headers: number; samples: number; pushed: number; stuck: number; bad: string[]; fadedWhileStuck: number };
+  for (const viewport of [{ width: 1360, height: 720 }, { width: 720, height: 720 }]) {
+    await page.setViewportSize(viewport);
+    await page.goto('/');
+    await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '设置', exact: true }).click();
+    const modal = page.getByRole('dialog', { name: '设置' });
+    await expect(modal).toBeVisible();
+    const scroller = modal.locator('#settings-panel').locator('..');
+
+    for (const tab of ['通用', '终端与启动', '远程主机']) {
+      await modal.getByRole('tab', { name: tab, exact: true }).click();
+      await expect(modal.getByRole('tab', { name: tab, exact: true })).toHaveAttribute('aria-selected', 'true');
+      if (tab === '远程主机') await expect(modal.getByText('Fixture host 6')).toBeVisible();
+      await expect.poll(() => scroller.evaluate((el) => el.querySelectorAll('.setting-intro').length)).toBeGreaterThan(0);
+
+      // Every 2px from top to bottom: each header is fully inside the viewport, fully above it, or hidden whole.
+      const scan: Scan = await scroller.evaluate((el) => {
+        const result = { max: el.scrollHeight - el.clientHeight, headers: el.querySelectorAll('.setting-intro').length, samples: 0, pushed: 0, stuck: 0, bad: [] as string[], fadedWhileStuck: 0 };
+        const positions = new Set<number>();
+        for (let top = 0; top <= result.max; top += 2) positions.add(top);
+        positions.add(result.max);
+        for (const top of positions) {
+          el.scrollTop = top;
+          // Same handler the browser's scroll event runs before the next paint.
+          el.dispatchEvent(new Event('scroll'));
+          const frameTop = el.getBoundingClientRect().top;
+          result.samples += 1;
+          let stuckHere = false;
+          el.querySelectorAll<HTMLElement>('.setting-intro').forEach((intro, index) => {
+            const rect = intro.getBoundingClientRect();
+            if (getComputedStyle(intro).visibility === 'hidden') {
+              if (rect.bottom > frameTop + 0.5) result.pushed += 1;
+              return;
+            }
+            const whole = rect.top >= frameTop - 0.5;
+            const gone = rect.bottom <= frameTop + 0.5;
+            if (!whole && !gone) result.bad.push(`intro ${index} at scrollTop ${top}: top ${rect.top - frameTop}, bottom ${rect.bottom - frameTop}`);
+            const groupTop = intro.parentElement!.getBoundingClientRect().top;
+            if (whole && groupTop < frameTop - 0.5 && rect.top - frameTop <= 1) stuckHere = true;
+          });
+          if (stuckHere) {
+            result.stuck += 1;
+            if (getComputedStyle(el).maskImage !== 'none') result.fadedWhileStuck += 1;
+          }
+        }
+        return result;
+      });
+      const label = `${tab} at ${viewport.width}x${viewport.height}`;
+      expect(scan.max, `${label} scrolls`).toBeGreaterThan(100);
+      expect(scan.bad, label).toEqual([]);
+      // The scan really crossed group boundaries: headers stuck, and later ones pushed earlier ones out.
+      expect(scan.stuck, `${label} stuck samples`).toBeGreaterThan(0);
+      // Pages that previously showed half headers here; Terminal & launch at 1360x720 cannot scroll its last group up far enough.
+      if (tab !== '终端与启动' || viewport.width === 720) expect(scan.pushed, `${label} pushed samples`).toBeGreaterThan(0);
+      // The scroll edge fade never washes out a stuck header.
+      expect(scan.fadedWhileStuck, label).toBe(0);
+    }
+
+    // Real (asynchronous) scroll events hide a pushed header before the next frame is painted.
+    await modal.getByRole('tab', { name: '通用', exact: true }).click();
+    const boundary = await scroller.evaluate((el) => {
+      const intros = Array.from(el.querySelectorAll<HTMLElement>('.setting-intro'));
+      const first = intros[0];
+      const group = first.parentElement!;
+      const frameTop = el.getBoundingClientRect().top;
+      // Leave half a header of the first group inside the viewport.
+      return Math.round(el.scrollTop + group.getBoundingClientRect().bottom - frameTop - first.offsetHeight / 2);
+    });
+    const afterFrame = await scroller.evaluate(async (el, top) => {
+      el.scrollTop = top;
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+      const first = el.querySelector<HTMLElement>('.setting-intro')!;
+      return { visibility: getComputedStyle(first).visibility, pushed: first.hasAttribute('data-pushed') };
+    }, boundary);
+    expect(afterFrame).toEqual({ visibility: 'hidden', pushed: true });
+    await scroller.evaluate(async (el) => {
+      el.scrollTop = 0;
+      await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+    });
+    await expect(modal.locator('.setting-intro').first()).toBeVisible();
+    await expect(modal.locator('.setting-intro[data-pushed]')).toHaveCount(0);
+
+    await page.keyboard.press('Escape');
+    await expect(modal).toHaveCount(0);
+  }
+});

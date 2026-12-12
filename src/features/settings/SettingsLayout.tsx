@@ -60,6 +60,26 @@ export function SettingsSubView({ title, hint, onBack, backDisabled = false, chi
   </div>;
 }
 
+/**
+ * Group intros (`.setting-intro`) stick to the scroller's top edge while their group scrolls
+ * underneath. Once the end of the group pushes a header above that edge it could only show
+ * its lower part, so it is marked `data-pushed` and hidden whole until it scrolls back.
+ * The scroller gets `data-header-stuck` while a header covers its top edge, which turns off
+ * the edge fade that would otherwise wash out the header's top strip.
+ */
+function syncStickyGroupHeaders(scroller: HTMLElement) {
+  const edge = scroller.getBoundingClientRect().top + scroller.clientTop;
+  let stuck = false;
+  scroller.querySelectorAll<HTMLElement>('.setting-intro').forEach((intro) => {
+    const top = intro.getBoundingClientRect().top;
+    const pushed = top < edge - 0.5;
+    if (pushed !== intro.hasAttribute('data-pushed')) intro.toggleAttribute('data-pushed', pushed);
+    const groupTop = intro.parentElement?.getBoundingClientRect().top ?? top;
+    if (!pushed && top <= edge + 0.5 && groupTop < edge - 0.5) stuck = true;
+  });
+  if (stuck !== scroller.hasAttribute('data-header-stuck')) scroller.toggleAttribute('data-header-stuck', stuck);
+}
+
 function Highlighted({ text, query }: { text: string; query: string }) {
   return <>{highlightRuns(text, query).map((run, idx) => run.hit ? <mark key={idx} className={styles.mark}>{run.text}</mark> : run.text)}</>;
 }
@@ -115,8 +135,10 @@ export function SettingsModal<T extends string>({
   const [navFade, setNavFade] = useState({ left: false, right: false });
   const [bodyScrolled, setBodyScrolled] = useState(false);
   const updateBodyScrolled = useCallback(() => {
-    const scrolled = (scrollerRef.current?.scrollTop ?? 0) > 0;
+    const scroller = scrollerRef.current;
+    const scrolled = (scroller?.scrollTop ?? 0) > 0;
     setBodyScrolled((prev) => (prev === scrolled ? prev : scrolled));
+    if (scroller) syncStickyGroupHeaders(scroller);
   }, []);
   const subViewHandlers = useRef<Array<() => boolean>>([]);
   const clearFlashTarget = useCallback(() => {
@@ -195,6 +217,28 @@ export function SettingsModal<T extends string>({
     if (scrollerRef.current) scrollerRef.current.scrollTop = 0;
     updateBodyScrolled();
   }, [open, value, isSearching, updateBodyScrolled]);
+
+  // Group heights change without a scroll (async lists, expanded rows, search results):
+  // re-derive which sticky headers are stuck or pushed once per frame.
+  useEffect(() => {
+    const scroller = scrollerRef.current;
+    if (!open || !scroller) return;
+    let raf = 0;
+    const schedule = () => {
+      if (raf) return;
+      raf = requestAnimationFrame(() => { raf = 0; syncStickyGroupHeaders(scroller); });
+    };
+    const mutations = typeof MutationObserver !== 'undefined' ? new MutationObserver(schedule) : null;
+    mutations?.observe(scroller, { childList: true, subtree: true, attributes: true, attributeFilter: ['open', 'hidden'] });
+    const resize = typeof ResizeObserver !== 'undefined' ? new ResizeObserver(schedule) : null;
+    resize?.observe(scroller);
+    schedule();
+    return () => {
+      cancelAnimationFrame(raf);
+      mutations?.disconnect();
+      resize?.disconnect();
+    };
+  }, [open]);
 
   useEffect(() => {
     if (!open || !anchorRequest?.anchor) return;

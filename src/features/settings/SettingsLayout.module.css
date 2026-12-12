@@ -243,8 +243,9 @@
   /* Anchors and focused cards land below the stage header with their top edge visible. */
   scroll-padding-top: var(--space-4);
 }
-/* Once scrolled, content fades out under the stage header instead of being cut hard. */
-.body[data-scrolled='true'] {
+/* Once scrolled, content fades out under the stage header instead of being cut hard.
+   A stuck group header already gives a clean edge, so the fade never washes out its top strip. */
+.body[data-scrolled='true']:not([data-header-stuck]) {
   -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 var(--space-2));
   mask-image: linear-gradient(to bottom, transparent 0, #000 var(--space-2));
 }
