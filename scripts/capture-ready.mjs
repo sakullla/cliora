@@ -52,7 +52,11 @@ export function sceneTheme(themes, widths, width, index) {
  * 1. visible elements crossing the viewport edges (ignoring deliberately clipped scroll containers);
  * 2. content cut inside its own container: an element whose overflow is hidden/clipped (or a
  *    scroller whose scrollbar is hidden) and whose content is wider than its box, with no
- *    ellipsis, line clamp or fade telling the reader there is more.
+ *    ellipsis, line clamp or fade telling the reader there is more;
+ * 3. visible text partly covered by another element painted over it (a hover overlay hiding the
+ *    end of a label): sampled along each text line with elementFromPoint, reported only when some
+ *    samples reach the text and others land on the cover. Text covered whole (under a dialog or a
+ *    menu) is not a cut, and nor is anything under an open menu, listbox, dialog or tooltip.
  * `allow` lists the regions that scroll sideways by design (terminals, code, diffs, editors) and
  * the CLI logo tiles, which crop scaled artwork on purpose. They and everything inside them are
  * never reported, nor is a container whose only overflowing content lies in such a region.
@@ -61,7 +65,7 @@ export function findOverflow({ allow = [
   '.xterm', '[data-terminal]', 'pre', 'code', '.cm-editor', '.cm-scroller', '[data-code-block]',
   '[data-acp-diff-drawer]', '[data-acp-diff]', '[data-diff-hunk-group]', '[data-acp-terminal]', 'table',
   '.tool-logo', '[data-capture-clip-allow]',
-], viewport = true, clipping = true } = {}) {
+], viewport = true, clipping = true, occlusion = true } = {}) {
   const hits = !viewport ? [] : [...document.querySelectorAll('main,section,article,input,textarea,select,button')].filter((el) => {
     if (!el.getClientRects().length) return false;
     let { left, right } = el.getBoundingClientRect();
@@ -77,13 +81,51 @@ export function findOverflow({ allow = [
   if (viewport && document.documentElement.scrollWidth > document.documentElement.clientWidth + 1) {
     hits.push({ kind: 'viewport', tag: 'HTML', text: 'scrollWidth>clientWidth' });
   }
-  if (!clipping) return hits;
   const allowed = allow.join(',');
   const describe = (el) => {
     const marks = [...el.attributes].filter((attr) => attr.name.startsWith('data-') || attr.name === 'aria-label').map((attr) => attr.value ? `[${attr.name}="${attr.value.slice(0, 40)}"]` : `[${attr.name}]`).slice(0, 3).join('');
     const className = typeof el.className === 'string' ? el.className.split(/\s+/).filter(Boolean).slice(0, 2).map((name) => `.${name}`).join('') : '';
     return `${el.tagName.toLowerCase()}${className}${marks}`;
   };
+  if (occlusion) {
+    const layers = '[role="menu"],[role="listbox"],[role="dialog"],[role="alertdialog"],[role="tooltip"],[popover]';
+    const shown = (el) => el.checkVisibility({ opacityProperty: true, visibilityProperty: true });
+    const range = document.createRange();
+    const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+    const reported = new Set();
+    for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+      const owner = node.parentElement;
+      if (!owner || reported.has(owner) || !node.textContent.trim()) continue;
+      if (owner.closest('script,style,noscript,template') || allowed && owner.closest(allowed)) continue;
+      range.selectNodeContents(node);
+      const boxes = [...range.getClientRects()].filter((box) => box.right > 0 && box.left < innerWidth && box.bottom > 0 && box.top < innerHeight);
+      if (!boxes.length || !shown(owner)) continue;
+      for (const box of boxes) {
+        // Only the part of the line its own scroll and clip boxes let through can be seen at all.
+        let { left, right, top, bottom } = box;
+        left = Math.max(left, 0); right = Math.min(right, innerWidth); top = Math.max(top, 0); bottom = Math.min(bottom, innerHeight);
+        for (let parent = owner; parent && parent !== document.documentElement; parent = parent.parentElement) {
+          const style = getComputedStyle(parent);
+          if (style.overflowX === 'visible' && style.overflowY === 'visible') continue;
+          const rect = parent.getBoundingClientRect();
+          if (style.overflowX !== 'visible') { left = Math.max(left, rect.left); right = Math.min(right, rect.right); }
+          if (style.overflowY !== 'visible') { top = Math.max(top, rect.top); bottom = Math.min(bottom, rect.bottom); }
+        }
+        if (right - left < 12 || bottom - top < 6) continue;
+        const y = (top + bottom) / 2;
+        const covers = [left + 3, (left + right) / 2, right - 3].map((x) => {
+          const hit = document.elementFromPoint(x, y);
+          return hit && hit !== owner && !owner.contains(hit) && !hit.contains(owner) && shown(hit) ? hit : null;
+        });
+        const covered = covers.filter(Boolean);
+        if (!covered.length || covered.length === covers.length || covered.some((hit) => hit.closest(layers))) continue;
+        reported.add(owner);
+        hits.push({ kind: 'occluded', tag: owner.tagName, selector: describe(owner), text: node.textContent.trim().slice(0, 60), by: describe(covered[0]) });
+        break;
+      }
+    }
+  }
+  if (!clipping) return hits;
   for (const el of document.body.querySelectorAll('*')) {
     if (el.clientWidth < 8 || el.scrollWidth <= el.clientWidth + 1) continue;
     if (allowed && el.closest(allowed)) continue;

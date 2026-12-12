@@ -448,7 +448,7 @@ export function LibraryResources({ active, tools, projects, createSignal = 0, on
         ? null
         : needle
           ? <EmptyState icon="search" title={t('library.resources.noSkillMatch', { query: search.trim() })} action={<Button onClick={() => setSearch('')}>{t('library.resources.clearSearch')}</Button>} />
-          : <EmptyState icon="sparkle" title={t('library.resources.emptySkillTitle')} detail={t('library.resources.emptySkillDetail')} action={!remoteTargetId ? <Button icon={<Icon name="plus" size={14} />} disabled={busy} onClick={() => { setDialogError(''); setSkillOpen(true); }}>{t('tools.skills.add')}</Button> : undefined} />;
+          : <EmptyState icon={null} title={t('library.resources.emptySkillTitle')} detail={t('library.resources.emptySkillDetail')} action={!remoteTargetId ? <Button icon={<Icon name="plus" size={14} />} disabled={busy} onClick={() => { setDialogError(''); setSkillOpen(true); }}>{t('tools.skills.add')}</Button> : undefined} />;
   return <div className={styles.layout}>{!stale && <RemoteReadStatus state={remoteReads} />}<RemoteRevalidatingNotice active={remoteReads.status.revalidating && !remoteReads.status.stale && !stale} /><RemoteAgentRecovery error={agentError} onRetry={retryLoad} />
     <div className={styles.skillHead}>
       <div className={styles.skillToolbar}>

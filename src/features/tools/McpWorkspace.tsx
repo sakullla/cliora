@@ -544,7 +544,6 @@ export function McpWorkspace({ toolId, toolName = '', scopeLabel = '', scope, pr
         onConfigurationChanged={() => { void refreshNative(); }}
       />}
       placeholder={!opened && entries.length > 0 ? <div className={doc.placeholder}>
-        <span className={doc.placeholderIcon} aria-hidden="true"><Icon name="connections" size={22} /></span>
         <strong>{t('tools.mcp.selectHint')}</strong>
         <p>{t('tools.mcp.selectDetail')}</p>
       </div> : null}

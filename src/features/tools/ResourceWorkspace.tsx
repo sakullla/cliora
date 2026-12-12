@@ -922,11 +922,11 @@ export function SkillsWorkspace({ toolId, scope, projectPath, contextId, remoteT
         : scanError && !entries.length
           ? null
           : !entries.length
-            ? <EmptyState icon="sparkle" title={t('tools.skills.emptyTitle')} detail={t('tools.skills.emptyDetail')} action={!adding && (!remoteTargetId || remoteWritable) ? <Button variant="primary" disabled={busy} onClick={() => void openAdding()}><Icon name="plus" size={14} />{t('tools.skills.add')}</Button> : undefined} />
+            ? <EmptyState icon={null} title={t('tools.skills.emptyTitle')} detail={t('tools.skills.emptyDetail')} action={!adding && (!remoteTargetId || remoteWritable) ? <Button variant="primary" disabled={busy} onClick={() => void openAdding()}><Icon name="plus" size={14} />{t('tools.skills.add')}</Button> : undefined} />
             : filtering && !visible.length
               ? <div className={doc.noMatch}><Icon name="search" size={18} /><p>{needle ? t('tools.skills.noMatchQuery', { query: query.trim() }) : t('tools.skills.noMatch')}</p><Button size="sm" onClick={clearFilters}>{t('tools.skills.clearFilters')}</Button></div>
               : <nav className={doc.rows} aria-label={t('tools.skills.listLabel')}>{visible.map(entryButton)}</nav>}
-    placeholder={entries.length > 0 && !documentOpen ? <div className={doc.placeholder}><span className={doc.placeholderIcon} aria-hidden="true"><Icon name="sparkle" size={22} /></span><strong>{t('tools.skills.selectHint')}</strong><p>{t('tools.skills.selectDetail')}</p></div> : null}
+    placeholder={entries.length > 0 && !documentOpen ? <div className={doc.placeholder}><strong>{t('tools.skills.selectHint')}</strong><p>{t('tools.skills.selectDetail')}</p></div> : null}
     document={adding || archiveSelection ? addForm : reading ? article : null}
   />;
 }

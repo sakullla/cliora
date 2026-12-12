@@ -900,12 +900,11 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
           ? <EmptyState icon="alert" title={t('common.memory.noteTitle')} detail={t('common.memory.emptyFailed')} action={canCreate && destinations.length > 0 ? <Button variant="primary" disabled={busy} onClick={() => void startCompose()}><Icon name="plus" size={14} />{t('common.memory.create')}</Button> : undefined} />
           : backendStatus
             ? <EmptyState icon="lock" title={t('common.memory.noteTitle')} detail={backendStatus.detail} />
-            : <EmptyState icon="sparkle" title={t('common.memory.emptyTitle')} detail={t('common.memory.emptyAll')} action={canCreate && destinations.length > 0 ? <Button variant="primary" disabled={busy} onClick={() => void startCompose()}><Icon name="plus" size={14} />{t('common.memory.create')}</Button> : undefined} />
+            : <EmptyState icon={null} title={t('common.memory.emptyTitle')} detail={t('common.memory.emptyAll')} action={canCreate && destinations.length > 0 ? <Button variant="primary" disabled={busy} onClick={() => void startCompose()}><Icon name="plus" size={14} />{t('common.memory.create')}</Button> : undefined} />
         : aggregate && filtering && visible.length === 0
           ? <div className={doc.noMatch}><Icon name="search" size={18} /><p>{needle ? t('common.memory.noMatch', { query: query.trim() }) : t('common.memory.noMatchFilter')}</p><Button onClick={clearFilters}>{t('common.memory.clearFilters')}</Button></div>
           : aggregate ? <nav ref={listRef} className={doc.rows} aria-label={t('common.memory.listLabel')} onKeyDown={onListKey}>{ordered.map(entryButton)}</nav> : null}
     placeholder={aggregate && total > 0 && !current && !compose ? <div className={doc.placeholder}>
-      <span className={doc.placeholderIcon} aria-hidden="true"><Icon name="sparkle" size={22} /></span>
       <strong>{t('common.memory.selectHint')}</strong>
       <p>{t('common.memory.selectDetail')}</p>
       <span className={doc.keys}><kbd>↑</kbd><kbd>↓</kbd>{t('common.memory.keysHint')}</span>

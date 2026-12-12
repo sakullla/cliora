@@ -496,6 +496,8 @@ export const workbenchScenes = [
       await screens.nth(1).waitFor();
       // The right pane is narrower than the replayed transcript: wait for the repaint at its own width.
       await page.waitForFunction(() => [...document.querySelectorAll('.xterm-rows')].some((rows) => /npm run build/.test(rows.textContent ?? '')));
+      // The click left the pointer on the rail row; move it off so the shot shows the row at rest.
+      await page.mouse.move(0, 0);
     },
   },
   {

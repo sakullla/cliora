@@ -1,5 +1,4 @@
 import { useTranslation } from 'react-i18next';
-import { Icon } from '../../../components/Icon';
 import type { AcpPromptSuggestion } from '../../../types/acp';
 import { visibleControls } from './acpView';
 import styles from './acpComposer.module.css';
@@ -17,7 +16,6 @@ export function AcpSuggestions({ suggestions, onAccept }: {
   const { t } = useTranslation();
   if (!suggestions.length) return null;
   return <div className={styles.suggestions} role="group" aria-label={t('sessions.acpSuggestionsLabel')} data-acp-suggestions="">
-    <Icon name="sparkle" size={12} className={styles.suggestionsGlyph} />
     {suggestions.map((suggestion, index) => <button
       key={`${index}:${suggestion.label}`}
       type="button"

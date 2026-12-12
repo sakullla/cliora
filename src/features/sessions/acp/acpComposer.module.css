@@ -437,7 +437,6 @@
   display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1_5); min-width: 0;
   padding: 0 var(--space-1);
 }
-.suggestionsGlyph { flex: none; color: var(--accent); }
 .suggestionChip {
   appearance: none; box-shadow: none;
   display: inline-flex; align-items: center; gap: var(--space-1_5); min-width: 0; max-width: min(100%, 36em);

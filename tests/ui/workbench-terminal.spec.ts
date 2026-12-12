@@ -3804,7 +3804,7 @@ test('Alt+Arrow no longer switches sessions, shortcuts panel filters by session 
   await page.keyboard.press('Escape');
 });
 
-test('rail search auto-expands folded ended group, Ctrl+Tab skips folded rows, inline rename persists and migrates, YOLO/hover/narrow strip stay visible (R4)', async ({ page }) => {
+test('rail search auto-expands folded ended group, Ctrl+Tab skips folded rows, inline rename persists and migrates, YOLO and narrow strip stay visible, hover actions never half-cover the state (R4)', async ({ page }) => {
   await page.addInitScript(() => {
     Object.assign(window, {
       __twoSessions: true,
@@ -3838,13 +3838,34 @@ test('rail search auto-expands folded ended group, Ctrl+Tab skips folded rows, i
   await expect(rail.locator('[role="tab"][data-session-id="s2"] [data-mode="yolo"]')).toHaveCount(0);
   await expect(rail.locator('[role="tab"][data-session-id="s2"]')).toHaveAttribute('title', /YOLO/);
 
-  // Hovering a running row keeps .sessionMeta visible instead of hiding it.
+  // Hovering a running row, or focusing its actions, shows the row actions in the state slot.
+  // The state either stays fully readable or steps out whole: it is never left half covered
+  // (a running row once read as just '正' under the ⋯ button).
   await page.evaluate(() => (window as unknown as { __output: (t: string, id?: string) => void }).__output('\x1b]9;4;1;42\x07', 's1'));
   const s1Row = rail.locator('[data-drag-id="s1"]');
   const s1Meta = s1Row.locator('[class*="sessionMeta"]');
   await expect(s1Meta).toContainText('进度 42%');
+  const stateSlot = () => s1Row.evaluate((row) => {
+    const meta = row.querySelector<HTMLElement>('[class*="sessionMeta"]')!;
+    const actions = row.querySelector<HTMLElement>('[class*="rowActions"]')!;
+    const metaOpacity = Number(getComputedStyle(meta).opacity);
+    if (Number(getComputedStyle(actions).opacity) !== 1 || metaOpacity !== 0 && metaOpacity !== 1) return 'settling';
+    if (metaOpacity === 0) return 'replaced';
+    // Still shown: no part of its text may sit under the actions.
+    const cover = actions.getBoundingClientRect();
+    const covered = [...meta.querySelectorAll('span')].some((part) => {
+      const box = part.getBoundingClientRect();
+      return box.width > 0 && box.right > cover.left && box.left < cover.right && box.bottom > cover.top && box.top < cover.bottom;
+    });
+    return covered ? 'covered' : 'visible';
+  });
   await s1Row.hover();
-  await expect.poll(() => s1Meta.evaluate((el) => getComputedStyle(el).visibility)).toBe('visible');
+  await expect.poll(stateSlot).toMatch(/^(replaced|visible)$/);
+  await page.mouse.move(0, 0);
+  await expect.poll(() => s1Meta.evaluate((el) => getComputedStyle(el).opacity)).toBe('1');
+  await s1Row.getByRole('button', { name: /会话菜单|会话操作/ }).focus();
+  await expect.poll(stateSlot).toMatch(/^(replaced|visible)$/);
+  await s1Row.locator('[role="tab"]').focus();
 
   // Folded ended (s4) group starts hidden; Ctrl+Tab skips folded rows and only cycles s1 <-> s2.
   await expect(rail.locator('[role="tab"][data-session-id="s4"]')).toHaveCount(0);

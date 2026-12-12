@@ -1283,7 +1283,6 @@ export default {
     statusInvalid: 'Incomplete input · view',
     statusDirty: 'Unsaved changes',
     statusSaved: 'Saved',
-    statusClean: 'No unsaved changes',
     statusError: 'Not completed · view',
     historyTitle: 'Change history',
     historyIntro: 'Cliora keeps a copy of {{file}} before each write. Pick a version to see what restoring it would change.',

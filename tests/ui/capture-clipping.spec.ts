@@ -59,3 +59,43 @@ test('the allowlist keeps terminals, code blocks and diffs out, but not a cut ne
   const bare = await clips(page, allowed, { allow: [] });
   expect(bare.length).toBeGreaterThanOrEqual(3);
 });
+
+async function occlusions(page: import('@playwright/test').Page, html: string) {
+  await page.setViewportSize({ width: 800, height: 600 });
+  await page.setContent(`<!doctype html><html><body style="margin:0;font:14px/1.4 sans-serif">${html}</body></html>`);
+  const hits = await page.evaluate(findOverflow, { viewport: false, clipping: false }) as (Hit & { by?: string })[];
+  return hits.filter((hit) => hit.kind === 'occluded');
+}
+
+test('reports a label partly covered by an overlay painted over it', async ({ page }) => {
+  // The rail-row case: a status word whose tail sits under the floating row actions.
+  const hits = await occlusions(page, `
+    <div style="position:relative;width:240px;height:40px">
+      <span data-case="status" style="position:absolute;right:8px;top:10px;white-space:nowrap">正在输出内容</span>
+      <div data-case="cover" style="position:absolute;right:0;top:0;bottom:0;width:60px;background:#eee"></div>
+    </div>`);
+  expect(hits.map((hit) => hit.selector)).toEqual([expect.stringContaining('[data-case="status"]')]);
+  expect(hits[0].by).toContain('[data-case="cover"]');
+});
+
+test('does not report text covered whole, text under an open layer, or a cover that is not shown', async ({ page }) => {
+  expect(await occlusions(page, `
+    <div style="position:relative;width:240px;height:40px">
+      <span style="position:absolute;right:8px;top:10px;white-space:nowrap">正在输出</span>
+      <div style="position:absolute;inset:0;background:#eee"></div>
+    </div>
+    <div style="position:relative;width:240px;height:40px">
+      <span style="position:absolute;right:8px;top:10px;white-space:nowrap">正在输出内容</span>
+      <div role="menu" style="position:absolute;right:0;top:0;bottom:0;width:60px;background:#eee"></div>
+    </div>
+    <div style="position:relative;width:240px;height:40px">
+      <span style="position:absolute;right:8px;top:10px;white-space:nowrap">正在输出内容</span>
+      <div style="position:absolute;right:0;top:0;bottom:0;width:60px;background:#eee;opacity:0"></div>
+    </div>
+    <div style="position:relative;width:240px;height:40px">
+      <span style="position:absolute;right:8px;top:10px;white-space:nowrap;opacity:0">正在输出内容</span>
+      <div style="position:absolute;right:0;top:0;bottom:0;width:60px;background:#eee"></div>
+    </div>
+    <div style="width:120px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis">这一行文字明显比它的容器更宽，会被截掉后半段</div>
+  `)).toEqual([]);
+});

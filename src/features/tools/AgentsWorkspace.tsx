@@ -327,7 +327,7 @@ export function AgentsWorkspace({ toolId, scope, projectPath, contextId, remoteT
         ? <div className={styles.listWrap} />
         : <div className={styles.listWrap}>
           {!supported && <EmptyState icon="alert" title={t('library.resources.installState.unavailable')} detail={[snapshot.capability.detail, snapshot.detail].filter(Boolean).join(' ')} />}
-          {supported && !entries.length && <EmptyState icon="sparkle" title={t('tools.agents.emptyTitle')} detail={t('tools.agents.empty')} action={<Button variant="primary" disabled={busy} onClick={() => void createNew()}>{t('tools.agents.create')}</Button>} />}
+          {supported && !entries.length && <EmptyState icon={null} title={t('tools.agents.emptyTitle')} detail={t('tools.agents.empty')} action={<Button variant="primary" disabled={busy} onClick={() => void createNew()}>{t('tools.agents.create')}</Button>} />}
           {supported && entries.length > 0 && filtered.length === 0 && <div className={doc.noMatch}><Icon name="search" size={18} /><p>{t('tools.agents.noMatch')}</p><Button size="sm" onClick={() => { setSearch(''); setFilter('all'); }}>{t('tools.plugins.clearFilter')}</Button></div>}
           {supported && filtered.length > 0 && <ul className={doc.rows} aria-label={t('tools.agents.title')}>{filtered.map(entry => <li key={entry.id}>
             <button type="button" className={doc.row} aria-current={opened?.id === entry.id ? 'true' : undefined} data-disabled={!entry.enabled || undefined} disabled={busy} onClick={() => void openEntry(entry)}>
@@ -343,7 +343,6 @@ export function AgentsWorkspace({ toolId, scope, projectPath, contextId, remoteT
           {!creating && !opened && restoreNode}
         </div>}
     placeholder={!creating && !opened && entries.length > 0 ? <div className={doc.placeholder}>
-      <span className={doc.placeholderIcon} aria-hidden="true"><Icon name="sparkle" size={22} /></span>
       <strong>{t('tools.agents.selectHint')}</strong>
       <p>{t('tools.agents.description')}</p>
     </div> : null}

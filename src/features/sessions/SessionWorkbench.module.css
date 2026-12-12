@@ -787,6 +787,11 @@
 }
 .row:hover .rowActions,
 .rowActions:focus-within { opacity: 1; pointer-events: auto; }
+/* The actions take the state slot whole: the state and run time step out while they show,
+   so a label is never left half covered (a running row once read as just '正'). */
+.sessionMeta { transition: opacity var(--fast) var(--ease); }
+.row:hover .sessionMeta,
+.row:has(.rowActions:focus-within) .sessionMeta { opacity: 0; }
 .rowActions .rowMenuBtn[data-size],
 .rowActions .rowRemove[data-size] { width: 26px; min-height: 0; height: 26px; border-radius: var(--radius-xs); color: var(--text-3); }
 .rowActions .rowRemove[data-variant]:hover:not(:disabled) { background: var(--danger-soft); color: var(--danger); }

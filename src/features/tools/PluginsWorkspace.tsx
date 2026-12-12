@@ -584,7 +584,6 @@ export function PluginsWorkspace({ toolId, scope, projectPath, contextId, remote
       })}</ul>}
     </div>}
     placeholder={snapshot && entries.length > 0 && !opened ? <div className={styles.placeholder}>
-      <span className={doc.placeholderIcon} aria-hidden="true"><Icon name="package" size={22} /></span>
       <strong>{t('tools.plugins.selectHint')}</strong>
       <p>{t('tools.plugins.selectDetail')}</p>
       <dl className={styles.overview}>

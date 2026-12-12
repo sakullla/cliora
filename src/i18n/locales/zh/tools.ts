@@ -1283,7 +1283,6 @@ export default {
     statusInvalid: '有未完成的输入 · 查看',
     statusDirty: '有未保存的修改',
     statusSaved: '已保存',
-    statusClean: '没有未保存的修改',
     statusError: '操作未完成 · 查看',
     historyTitle: '修改记录',
     historyIntro: 'Cliora 每次写入 {{file}} 前都会留一份副本。选一个版本，看恢复后当前文件会变成什么样。',
