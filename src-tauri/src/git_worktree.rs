@@ -1006,6 +1006,7 @@ pub fn base_preview_for(
     if base == WorktreeBase::Default {
         preview.configured_default = configured_default.map(str::to_owned);
     }
+    fill_preview_candidates(&git, directory, &mut preview);
     // A branch list that cannot be read leaves the branch unknown instead of
     // promising a name the creation might not be able to use.
     preview.proposed_branch = branch_names(&git, directory).ok().map(|existing| {
@@ -1037,6 +1038,9 @@ pub fn base_update(
     }
     let base = base.cloned().unwrap_or_default();
     let preview = preview_of(&base, resolve_base(&git, directory, &base, configured_default)?);
+    if !preview.available {
+        return Err(preview.reason.unwrap_or_else(|| "无法确定远程分支基点。".into()));
+    }
     let (Some(remote), Some(branch)) = (preview.remote.clone(), preview.branch.clone()) else {
         return Err("只能更新远程分支基点。".into());
     };
@@ -1053,6 +1057,7 @@ pub fn base_update(
     if base == WorktreeBase::Default {
         preview.configured_default = configured_default.map(str::to_owned);
     }
+    fill_preview_candidates(&git, directory, &mut preview);
     Ok(preview)
 }
 
@@ -1222,10 +1227,41 @@ fn remote_head(git: &Path, directory: &Path, remote: &str) -> Result<Option<Stri
 }
 
 fn tracking_branches(git: &Path, directory: &Path) -> Result<Vec<String>, String> {
-    Ok(git_lines(git, directory, &["for-each-ref", "--format=%(refname:short)", "refs/remotes"])?
+    // Check the full refname: `%(refname:short)` shortens `refs/remotes/origin/HEAD`
+    // to `origin`, which would otherwise look like a remote-tracking branch.
+    Ok(git_lines(git, directory, &["for-each-ref", "--format=%(refname)%09%(refname:short)", "refs/remotes"])?
         .into_iter()
-        .filter(|name| !name.ends_with("/HEAD"))
+        .filter_map(|line| {
+            let (full, short) = line.split_once('\t')?;
+            (!full.ends_with("/HEAD") && !short.is_empty()).then(|| short.to_owned())
+        })
         .collect())
+}
+
+fn fill_preview_candidates(git: &Path, directory: &Path, preview: &mut WorktreeBasePreview) {
+    if !preview.candidates.is_empty() {
+        return;
+    }
+    let mut seen = HashSet::new();
+    let mut candidates = Vec::new();
+    if preview.available {
+        if let Some(reference) = preview.reference.as_deref() {
+            if seen.insert(reference.to_owned()) {
+                candidates.push(reference.to_owned());
+            }
+        }
+    }
+    for name in tracking_branches(git, directory).unwrap_or_default() {
+        if seen.insert(name.clone()) {
+            candidates.push(name);
+        }
+    }
+    for name in git_lines(git, directory, &["for-each-ref", "--format=%(refname:short)", "refs/heads"]).unwrap_or_default() {
+        if seen.insert(name.clone()) {
+            candidates.push(name);
+        }
+    }
+    preview.candidates = candidates;
 }
 
 /// The remote and branch of an explicit ref, but only when it really is a
@@ -1927,6 +1963,32 @@ mod tests {
         assert!(error.contains("更新远程基点 origin/main 失败"), "{error}");
         assert_eq!(base_preview(&main, None).expect("preview").commit.as_deref(), Some(pushed.as_str()));
         assert_eq!(git_text(&main, &["rev-parse", "HEAD"]), feature_head);
+    }
+
+    #[test]
+    fn preview_and_update_list_selectable_candidates_and_report_missing_ref_on_update() {
+        let (temp, _db) = database();
+        let Some(main) = repo_with_origin(temp.path()) else {
+            eprintln!("git unavailable; skipping candidate list test");
+            return;
+        };
+        let preview = base_preview(&main, None).expect("preview");
+        assert!(preview.available, "{preview:?}");
+        assert!(preview.candidates.contains(&"origin/main".to_string()), "{preview:?}");
+        assert!(preview.candidates.contains(&"feature/orders".to_string()), "{preview:?}");
+        assert!(!preview.candidates.iter().any(|item| item == "origin" || item.ends_with("/HEAD")), "{preview:?}");
+
+        let updated = base_update(&main, None, None).expect("update");
+        assert!(updated.candidates.contains(&"origin/main".to_string()), "{updated:?}");
+        assert!(updated.candidates.contains(&"feature/orders".to_string()), "{updated:?}");
+
+        let gone = base_preview(&main, Some(&WorktreeBase::Reference { reference: "origin/does-not-exist".into() }))
+            .expect("gone preview");
+        assert!(!gone.available, "{gone:?}");
+        assert!(gone.candidates.contains(&"origin/main".to_string()), "{gone:?}");
+        let update_error = base_update(&main, Some(&WorktreeBase::Reference { reference: "origin/does-not-exist".into() }), None)
+            .unwrap_err();
+        assert!(update_error.contains("origin/does-not-exist"), "{update_error}");
     }
 
     #[test]

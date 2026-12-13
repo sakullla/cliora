@@ -7,17 +7,32 @@ test.beforeEach(async ({ page }) => {
 });
 
 const SHOP = { id: 'p1', name: 'Shop', path: 'C:/repos/shop', available: true, preferredTool: 'codex', lastOpened: 1, modelOverrides: {}, selectedProfiles: {}, appliedProfiles: {} };
-const BASE = { kind: 'default', reference: 'origin/develop', commit: 'c0ffee1c0ffee1c0ffee1c0ffee1c0ffee1c0ff', shortCommit: 'c0ffee1', available: true };
+const BASE = {
+  kind: 'default',
+  reference: 'origin/develop',
+  commit: 'c0ffee1c0ffee1c0ffee1c0ffee1c0ffee1c0ff',
+  shortCommit: 'c0ffee1',
+  candidates: ['origin/develop', 'origin/main', 'main'],
+  available: true,
+};
 
-async function openWorktreeAdvanced(page: Page, options: { resume?: boolean } = {}) {
-  await page.addInitScript(({ shop, base, resume }) => {
-    Object.assign(window, { __projects: [shop], __basePreview: base, __resumeLatestAvailable: resume });
-  }, { shop: SHOP, base: BASE, resume: !!options.resume });
+async function openWorktreeAdvanced(page: Page, options: { resume?: boolean; base?: Record<string, unknown>; baseUpdateFails?: boolean; prompt?: string } = {}) {
+  await page.addInitScript(({ shop, base, resume, baseUpdateFails }) => {
+    Object.assign(window, {
+      __projects: [shop],
+      __basePreview: base,
+      __resumeLatestAvailable: resume,
+      __baseUpdateFails: baseUpdateFails,
+    });
+  }, { shop: SHOP, base: options.base ?? BASE, resume: !!options.resume, baseUpdateFails: !!options.baseUpdateFails });
   await openWorkbench(page);
   await page.getByRole('button', { name: '新建会话', exact: true }).click();
   const launcher = page.locator('[data-workbench-launcher]');
   await launcher.getByRole('button', { name: '工作目录 / 项目' }).click();
   await page.getByRole('option', { name: /Shop/ }).click();
+  if (options.prompt) {
+    await launcher.locator('[data-launcher-input]').fill(options.prompt);
+  }
   await launcher.getByRole('radiogroup', { name: '启动位置', exact: true }).getByRole('radio', { name: /Worktree/ }).click();
   await launcher.locator('[data-launcher-advanced]').click();
   const drawer = page.locator('[data-launcher-advanced-drawer]');
@@ -99,4 +114,99 @@ test('the launcher prompt row uses one control size and one text size', async ({
     .map((button) => ({ height: Math.round(button.getBoundingClientRect().height), font: getComputedStyle(button).fontSize })));
   expect(new Set(sizes.map((size) => size.height)).size).toBe(1);
   expect(new Set(sizes.map((size) => size.font)).size).toBe(1);
+});
+
+test('worktree settings populate default base and auto-generated branch, offer a base dropdown, and surface refresh errors inline', async ({ page }) => {
+  const { launcher, drawer } = await openWorktreeAdvanced(page, {
+    prompt: 'Fix worktree dropdown',
+    baseUpdateFails: true,
+  });
+
+  const baseInput = drawer.getByRole('textbox', { name: /基于/ });
+  const branchInput = drawer.getByRole('textbox', { name: /分支名/ });
+
+  // Both default base ref and auto-generated branch name are shown as real values.
+  await expect(baseInput).toHaveValue('origin/develop');
+  await expect(branchInput).toHaveValue('fix-worktree-dropdown');
+  await expect(drawer.locator('[data-launcher-base-meta]')).toContainText('c0ffee1');
+  await expect(drawer.locator('[data-launcher-branch-meta]')).toContainText('取自任务首行');
+
+  // Opening the base dropdown lists all candidates even when the default ref is populated.
+  const dropdownButton = drawer.locator('[data-launcher-base-dropdown]');
+  await dropdownButton.click();
+  const menu = page.locator('[data-launcher-base-menu]');
+  await expect(menu).toBeVisible();
+  await expect(menu.getByRole('option')).toHaveCount(3);
+  await expect(menu.getByRole('option', { name: /origin\/develop/ })).toContainText('默认');
+
+  // Escape closes only the dropdown, keeping the modal open.
+  await page.keyboard.press('Escape');
+  await expect(menu).toHaveCount(0);
+  await expect(drawer).toBeVisible();
+
+  // Picking another branch updates the value and marks worktree settings customized.
+  await dropdownButton.click();
+  await menu.getByRole('option', { name: 'origin/main', exact: true }).click();
+  await expect(menu).toHaveCount(0);
+  await expect(baseInput).toHaveValue('origin/main');
+
+  // Clicking Refresh right after editing surfaces the backend error inside the modal (no blur race).
+  await baseInput.fill('origin/release');
+  await drawer.locator('[data-launcher-base-refresh]').click();
+  const errorBox = drawer.locator('[data-launcher-base-error]');
+  await expect(errorBox).toBeVisible();
+  await expect(errorBox).toContainText('更新远程基点失败：网络不可用');
+  await expect.poll(() => page.evaluate(() => ((window as unknown as { __baseUpdates?: Array<{ base?: { reference?: string } }> }).__baseUpdates ?? []).at(-1)?.base?.reference)).toBe('origin/release');
+
+  // Using cached base clears the error and marks stale cache status.
+  await errorBox.getByRole('button', { name: '使用缓存（可能过期）' }).click();
+  await expect(errorBox).toHaveCount(0);
+  await expect(drawer.locator('[data-launcher-base-meta]')).toContainText('正在使用缓存基点');
+
+  // Customizing branch shows reset action; resetting restores the auto-generated branch name.
+  await branchInput.fill('custom-branch');
+  await expect(drawer.locator('[data-launcher-branch-meta]')).toContainText('自定义');
+  await drawer.locator('[data-launcher-branch-reset]').click();
+  await expect(branchInput).toHaveValue('fix-worktree-dropdown');
+  await expect(drawer.locator('[data-launcher-branch-meta]')).toContainText('取自任务首行');
+
+  // Selecting the repository default ref back returns to tracking the default base (base: null).
+  await dropdownButton.click();
+  await menu.getByRole('option', { name: /origin\/develop/ }).click();
+  await expect(baseInput).toHaveValue('origin/develop');
+  await expect.poll(() => page.evaluate(() => ((window as unknown as { __baseReads?: Array<{ base?: unknown }> }).__baseReads ?? []).at(-1)?.base ?? null)).toBeNull();
+  await drawer.locator('[data-launcher-advanced-done]').click();
+  await launcher.locator('[data-launcher-submit]').click();
+  await expect.poll(() => page.evaluate(() => {
+    const launches = (window as unknown as { __launches?: Array<{ worktree?: { base?: { kind?: string }; branch?: string } }> }).__launches ?? [];
+    const wt = launches.at(-1)?.worktree;
+    return wt ? { base: wt.base, branch: wt.branch ?? null } : null;
+  })).toEqual({ base: { kind: 'default' }, branch: null });
+});
+
+test('worktree settings display unavailable base reason inline inside the modal', async ({ page }) => {
+  const { drawer } = await openWorktreeAdvanced(page, {
+    base: {
+      kind: 'default',
+      reference: null,
+      commit: null,
+      shortCommit: null,
+      candidates: ['main', 'release'],
+      available: false,
+      reason: '无法确定仓库默认分支，请选择基点。',
+      proposedBranch: 'shop',
+    },
+  });
+
+  const errorBox = drawer.locator('[data-launcher-base-error]');
+  await expect(errorBox).toBeVisible();
+  await expect(errorBox).toContainText('无法确定仓库默认分支，请选择基点。');
+
+  // Candidate dropdown is still usable to recover from an unavailable default.
+  await drawer.locator('[data-launcher-base-dropdown]').click();
+  const menu = page.locator('[data-launcher-base-menu]');
+  await expect(menu.getByRole('option')).toHaveCount(2);
+  await menu.getByRole('option', { name: 'release', exact: true }).click();
+  await expect(drawer.getByRole('textbox', { name: /基于/ })).toHaveValue('release');
+  await expect(errorBox).toHaveCount(0);
 });

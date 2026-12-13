@@ -892,6 +892,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   const dialogPlaceTouched = useRef(false);
   const [baseChoice, setBaseChoice] = useState<WorktreeBase | null>(null);
   const basePreviewContext = useRef('');
+  const skipPreviewContext = useRef<string | null>(null);
+  const [baseDefaultRef, setBaseDefaultRef] = useState<string | null>(null);
   const [baseRef, setBaseRef] = useState('');
   const [basePreview, setBasePreview] = useState<WorktreeBasePreview | null>(null);
   const [baseBusy, setBaseBusy] = useState(false);
@@ -3203,6 +3205,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       if (!launchModeTouched.current) applyPreferredMode(settings, launchModeBasis.current.target, launchModeBasis.current.toolId);
     }).catch(() => {});
     setBaseChoice(null);
+    setBaseDefaultRef(null);
+    skipPreviewContext.current = null;
     setBaseRef('');
     setBasePreview(null);
     setBaseError('');
@@ -4886,22 +4890,33 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   useEffect(() => {
     if (!nativeAvailable || !launcherOpen || dialogPlace !== 'worktree' || !dialogDirectory) {
       basePreviewContext.current = '';
+      skipPreviewContext.current = null;
       setBasePreview(null);
+      setBaseDefaultRef(null);
       setBaseBusy(false);
+      return;
+    }
+    const contextKey = `${dialogDirectory}\n${JSON.stringify(baseChoice ?? null)}`;
+    if (skipPreviewContext.current === contextKey) {
+      skipPreviewContext.current = null;
+      basePreviewContext.current = contextKey;
       return;
     }
     const request = ++baseRequest.current;
     let cancelled = false;
     setBaseBusy(true);
     setBaseError('');
-    const contextKey = `${dialogDirectory}\n${JSON.stringify(baseChoice ?? null)}`;
     const immediate = basePreviewContext.current !== contextKey;
     basePreviewContext.current = contextKey;
     const runPreview = () => {
       if (cancelled) return;
       void native.worktreeBasePreview(dialogDirectory, baseChoice, dialogTaskLine).then((value) => {
         if (cancelled || baseRequest.current !== request) return;
-        setBasePreview(value && typeof value === 'object' ? value : null);
+        const preview = value && typeof value === 'object' ? value : null;
+        setBasePreview(preview);
+        if (!baseChoice && preview?.kind === 'default') {
+          setBaseDefaultRef(preview.available && preview.reference ? preview.reference : null);
+        }
         setBaseBusy(false);
       }).catch((error) => {
         if (cancelled || baseRequest.current !== request) return;
@@ -4933,21 +4948,56 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     setDialogError('');
   }
 
+  function resolveNextBaseChoice(reference: string): { changed: boolean; next: WorktreeBase | null } {
+    const trimmed = reference.trim();
+    const current = baseChoice?.kind === 'reference' ? baseChoice.reference : '';
+    const defaultRef = baseDefaultRef ?? (basePreview?.kind === 'default' && basePreview.available ? basePreview.reference ?? '' : '');
+    if (!trimmed) {
+      return { changed: baseChoice !== null, next: null };
+    }
+    if (defaultRef && trimmed === defaultRef) {
+      return { changed: baseChoice !== null, next: null };
+    }
+    if (trimmed === current) {
+      return { changed: false, next: baseChoice };
+    }
+    return { changed: true, next: { kind: 'reference', reference: trimmed } };
+  }
+
   /** Refresh only the selected remote base. A failure keeps the cached preview on
    *  screen so the user can retry or deliberately continue with it. */
-  async function updateBase() {
+  async function updateBase(explicitReference?: string) {
     if (!dialogDirectory || baseBusy) return;
+    let effectiveBase = baseChoice;
+    if (typeof explicitReference === 'string') {
+      const resolved = resolveNextBaseChoice(explicitReference);
+      effectiveBase = resolved.next;
+      if (resolved.changed) {
+        const nextKey = `${dialogDirectory}\n${JSON.stringify(resolved.next ?? null)}`;
+        skipPreviewContext.current = nextKey;
+        basePreviewContext.current = nextKey;
+        setBaseChoice(resolved.next);
+      }
+      setBaseRef(explicitReference.trim());
+    }
     const request = ++baseRequest.current;
     setBaseBusy(true);
     setBaseError('');
     try {
-      const value = await native.worktreeBaseUpdate(dialogDirectory, baseChoice);
+      const value = await native.worktreeBaseUpdate(dialogDirectory, effectiveBase);
       if (baseRequest.current !== request) return;
-      // Only the base is refreshed: the branch proposal stays what the task text
-      // asked for, so an update never blanks the name in the dialog.
+      // Only the base is refreshed: the branch proposal and candidates stay
+      // intact so an update never blanks the dialog.
       setBasePreview((previous) => (value && typeof value === 'object'
-        ? { ...value, proposedBranch: value.proposedBranch ?? previous?.proposedBranch ?? null }
+        ? {
+          ...value,
+          proposedBranch: value.proposedBranch ?? previous?.proposedBranch ?? null,
+          candidates: value.candidates?.length ? value.candidates : previous?.candidates ?? [],
+        }
         : null));
+      if (!effectiveBase && value?.kind === 'default') {
+        setBaseDefaultRef(value.available && value.reference ? value.reference : null);
+      }
       setBaseStale(false);
     } catch (error) {
       if (baseRequest.current !== request) return;
@@ -4958,15 +5008,27 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   }
 
   /** Commit the typed base. An empty field goes back to the repository default. */
-  function applyBaseRef() {
-    const reference = baseRef.trim();
+  function applyBaseRef(explicitReference?: string) {
+    const raw = typeof explicitReference === 'string' ? explicitReference : baseRef;
+    const reference = raw.trim();
     setBaseEditing(false);
-    const current = baseChoice?.kind === 'reference' ? baseChoice.reference : '';
+    setBaseRef(reference);
+    const resolved = resolveNextBaseChoice(reference);
     // Leaving the shown default untouched keeps it the default, not a pinned ref.
-    if (reference === current || (!baseChoice && reference === (basePreview?.reference ?? ''))) return;
+    if (!resolved.changed) return;
     setBaseError('');
     setBaseStale(false);
-    setBaseChoice(reference ? { kind: 'reference', reference } : null);
+    setBaseChoice(resolved.next);
+  }
+
+  function selectBaseCandidate(candidate: string) {
+    const trimmed = candidate.trim();
+    const resolved = resolveNextBaseChoice(trimmed);
+    setBaseRef(trimmed);
+    setBaseEditing(false);
+    setBaseError('');
+    setBaseStale(false);
+    if (resolved.changed) setBaseChoice(resolved.next);
   }
 
   /** A name left equal to the proposal stays automatic, so it keeps following the task. */
@@ -6312,6 +6374,14 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           workspaceUnavailable={workspaceUnavailable}
           workspaceValueLabel={workspaceValueLabel}
           onChangeWorkspace={(value) => {
+            if (value !== workspaceValue) {
+              setBaseChoice(null);
+              setBaseDefaultRef(null);
+              skipPreviewContext.current = null;
+              setBaseRef('');
+              setBaseError('');
+              setBaseStale(false);
+            }
             setWorkspaceValue(value);
             const repository = activeRemoteTarget ? undefined : businessRepositoryOptions.find(option => option.value === value);
             setBusinessSelection(repository?.selection ?? null);
@@ -6326,7 +6396,17 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
             }
             if (!launchModeTouched.current) applyPreferredMode(launchSettings, dialogModeTarget(value), nextToolId);
           }}
-          onUseHomeWorkspace={() => { setWorkspaceValue('__home'); setBusinessSelection(null); setDialogError(''); }}
+          onUseHomeWorkspace={() => {
+            setWorkspaceValue('__home');
+            setBusinessSelection(null);
+            setBaseChoice(null);
+            setBaseDefaultRef(null);
+            skipPreviewContext.current = null;
+            setBaseRef('');
+            setBaseError('');
+            setBaseStale(false);
+            setDialogError('');
+          }}
           onPickWorkspaceFolder={() => void pickCustomWorkspaceFolder()}
           goneRemovable={goneRemovable}
           pruningRemote={pruningRemote}
@@ -6350,6 +6430,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           prepareDirectory={dialogPrepareDirectory()}
           dialogTaskLine={dialogTaskLine ?? ''}
           basePreview={basePreview}
+          baseDefaultRef={baseDefaultRef}
           baseBusy={baseBusy}
           baseError={baseError}
           baseStale={baseStale}
@@ -6360,8 +6441,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           onEditBase={editBase}
           onApplyBaseRef={applyBaseRef}
           onCancelBaseEdit={() => setBaseEditing(false)}
-          onSelectBaseCandidate={(candidate) => { setBaseRef(candidate); setBaseEditing(false); setBaseChoice({ kind: 'reference', reference: candidate }); setBaseError(''); }}
-          onUpdateBase={() => void updateBase()}
+          onSelectBaseCandidate={selectBaseCandidate}
+          onUpdateBase={(explicitReference) => void updateBase(explicitReference)}
           onUseCachedBase={() => { setBaseError(''); setBaseStale(true); }}
           branchDraft={branchDraft}
           branchEditing={branchEditing}

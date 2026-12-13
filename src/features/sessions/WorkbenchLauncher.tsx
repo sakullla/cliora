@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { open as openNativeDialog } from '@tauri-apps/plugin-dialog';
 import { nativeAvailable } from '../../lib/native';
@@ -150,6 +151,7 @@ export type WorkbenchLauncherProps = {
   prepareDirectory: string | null;
   dialogTaskLine: string;
   basePreview: WorktreeBasePreview | null;
+  baseDefaultRef?: string | null;
   baseBusy: boolean;
   baseError: string;
   baseStale: boolean;
@@ -158,10 +160,10 @@ export type WorkbenchLauncherProps = {
   baseEditing: boolean;
   onChangeBaseRef: (value: string) => void;
   onEditBase: () => void;
-  onApplyBaseRef: () => void;
+  onApplyBaseRef: (explicitReference?: string) => void;
   onCancelBaseEdit: () => void;
   onSelectBaseCandidate: (candidate: string) => void;
-  onUpdateBase: () => void;
+  onUpdateBase: (explicitReference?: string) => void;
   onUseCachedBase: () => void;
   branchDraft: string;
   branchEditing: boolean;
@@ -270,17 +272,22 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
     resumeLatest,
     onChangeResumeLatest,
     prepareDirectory,
+    dialogTaskLine,
     basePreview,
+    baseDefaultRef = null,
     baseBusy,
     baseError,
+    baseStale,
     baseChoice,
     baseRef,
     onChangeBaseRef,
     onApplyBaseRef,
+    onSelectBaseCandidate,
     onUpdateBase,
     onUseCachedBase,
     branchDraft,
     onChangeBranchDraft,
+    onResetBranch,
     prepareCommand,
     prepareError,
     onChangePrepareCommand,
@@ -784,7 +791,7 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                   </span>
                   <span className={styles.alertActions}>
                     {baseError && (
-                      <Button size="sm" variant="secondary" disabled={baseBusy} onClick={onUpdateBase}>
+                      <Button size="sm" variant="secondary" disabled={baseBusy} onClick={() => onUpdateBase()}>
                         {t('sessions.worktreeBaseRetry')}
                       </Button>
                     )}
@@ -1048,15 +1055,22 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
           resumeLatest={resumeLatest}
           onChangeResumeLatest={onChangeResumeLatest}
           prepareDirectory={prepareDirectory}
+          dialogTaskLine={dialogTaskLine}
           basePreview={basePreview}
+          baseDefaultRef={baseDefaultRef}
           baseBusy={baseBusy}
           baseError={baseError}
+          baseStale={baseStale}
+          baseChoice={baseChoice}
           baseRef={baseRef}
           onChangeBaseRef={onChangeBaseRef}
           onApplyBaseRef={onApplyBaseRef}
+          onSelectBaseCandidate={onSelectBaseCandidate}
           onUpdateBase={onUpdateBase}
+          onUseCachedBase={onUseCachedBase}
           branchDraft={branchDraft}
           onChangeBranchDraft={onChangeBranchDraft}
+          onResetBranch={onResetBranch}
           prepareCommand={prepareCommand}
           prepareError={prepareError}
           onChangePrepareCommand={onChangePrepareCommand}
@@ -1105,15 +1119,22 @@ function LauncherAdvancedModal({
   resumeLatest,
   onChangeResumeLatest,
   prepareDirectory,
+  dialogTaskLine,
   basePreview,
+  baseDefaultRef,
   baseBusy,
   baseError,
+  baseStale,
+  baseChoice,
   baseRef,
   onChangeBaseRef,
   onApplyBaseRef,
+  onSelectBaseCandidate,
   onUpdateBase,
+  onUseCachedBase,
   branchDraft,
   onChangeBranchDraft,
+  onResetBranch,
   prepareCommand,
   prepareError,
   onChangePrepareCommand,
@@ -1146,15 +1167,22 @@ function LauncherAdvancedModal({
   resumeLatest: boolean;
   onChangeResumeLatest: (value: boolean) => void;
   prepareDirectory: string | null;
+  dialogTaskLine: string;
   basePreview: WorktreeBasePreview | null;
+  baseDefaultRef: string | null;
   baseBusy: boolean;
   baseError: string;
+  baseStale: boolean;
+  baseChoice: WorktreeBase | null;
   baseRef: string;
   onChangeBaseRef: (value: string) => void;
-  onApplyBaseRef: () => void;
-  onUpdateBase: () => void;
+  onApplyBaseRef: (explicitReference?: string) => void;
+  onSelectBaseCandidate: (candidate: string) => void;
+  onUpdateBase: (explicitReference?: string) => void;
+  onUseCachedBase: () => void;
   branchDraft: string;
   onChangeBranchDraft: (value: string) => void;
+  onResetBranch: () => void;
   prepareCommand: string;
   prepareError: string;
   onChangePrepareCommand: (directory: string, value: string) => void;
@@ -1165,10 +1193,110 @@ function LauncherAdvancedModal({
   onClose: () => void;
 }) {
   const { t } = useTranslation();
+  const baseInputId = useId();
+  const baseListId = useId();
+  const branchInputId = useId();
   const [presets, setPresets] = useState<Awaited<ReturnType<AcpPresetStore['loadPresets']>>>([]);
   const [presetName, setPresetName] = useState('');
   const [presetBusy, setPresetBusy] = useState(false);
   const [presetError, setPresetError] = useState('');
+
+  const [baseEditingLocal, setBaseEditingLocal] = useState(false);
+  const [baseFilterDirty, setBaseFilterDirty] = useState(false);
+  const [baseMenuOpen, setBaseMenuOpen] = useState(false);
+  const [baseMenuActive, setBaseMenuActive] = useState(0);
+  const [baseMenuNavigated, setBaseMenuNavigated] = useState(false);
+  const [baseMenuBox, setBaseMenuBox] = useState<{ top?: number; bottom?: number; left: number; width: number; maxHeight: number } | null>(null);
+  const [basePortalTarget, setBasePortalTarget] = useState<HTMLElement>(document.body);
+  const baseComboRef = useRef<HTMLDivElement>(null);
+  const baseInputRef = useRef<HTMLInputElement>(null);
+  const baseMenuRef = useRef<HTMLDivElement>(null);
+
+  const [branchFocused, setBranchFocused] = useState(false);
+  const [branchLocal, setBranchLocal] = useState('');
+
+  const effectiveDefaultRef = baseDefaultRef ?? (basePreview?.kind === 'default' && basePreview.available ? basePreview.reference : null);
+  const committedBase = baseChoice?.kind === 'reference'
+    ? baseChoice.reference
+    : (basePreview?.available && basePreview.reference ? basePreview.reference : '');
+  const displayedBase = baseEditingLocal ? baseRef : committedBase;
+
+  const baseCandidates = useMemo(() => {
+    const seen = new Set<string>();
+    const list: string[] = [];
+    const push = (value: string | null | undefined) => {
+      const trimmed = value?.trim();
+      if (!trimmed || seen.has(trimmed)) return;
+      seen.add(trimmed);
+      list.push(trimmed);
+    };
+    if (effectiveDefaultRef) push(effectiveDefaultRef);
+    if (basePreview?.available) push(basePreview.reference);
+    for (const candidate of basePreview?.candidates ?? []) push(candidate);
+    return list;
+  }, [basePreview, effectiveDefaultRef]);
+
+  const baseNeedle = baseFilterDirty ? baseRef.trim().toLowerCase() : '';
+  const visibleBaseCandidates = useMemo(() => {
+    if (!baseNeedle) return baseCandidates;
+    return baseCandidates.filter((candidate) => candidate.toLowerCase().includes(baseNeedle));
+  }, [baseCandidates, baseNeedle]);
+
+  useLayoutEffect(() => {
+    setBasePortalTarget(baseComboRef.current?.closest('dialog') ?? document.body);
+  }, [worktreeOptions, prepareDirectory]);
+
+  useLayoutEffect(() => {
+    if (!baseMenuOpen || !baseComboRef.current) return;
+    const place = () => {
+      const rect = baseComboRef.current?.getBoundingClientRect();
+      if (!rect) return;
+      const width = Math.min(Math.max(rect.width, 220), window.innerWidth - 16);
+      const left = Math.max(8, Math.min(rect.left, window.innerWidth - width - 8));
+      const below = window.innerHeight - rect.bottom - 12;
+      const above = rect.top - 12;
+      const upward = below < 180 && above > below;
+      const next = {
+        left,
+        width,
+        maxHeight: Math.max(120, Math.min(240, upward ? above : below)),
+        top: upward ? undefined : rect.bottom + 4,
+        bottom: upward ? window.innerHeight - rect.top + 4 : undefined,
+      };
+      setBaseMenuBox((cur) => cur && cur.left === next.left && cur.width === next.width && cur.maxHeight === next.maxHeight && cur.top === next.top && cur.bottom === next.bottom ? cur : next);
+    };
+    place();
+    window.addEventListener('resize', place);
+    window.addEventListener('scroll', place, true);
+    return () => {
+      window.removeEventListener('resize', place);
+      window.removeEventListener('scroll', place, true);
+    };
+  }, [baseMenuOpen]);
+
+  useEffect(() => {
+    if (!baseMenuOpen) return;
+    const onMouseDown = (event: MouseEvent) => {
+      const target = event.target as Node;
+      if (baseComboRef.current?.contains(target) || baseMenuRef.current?.contains(target)) return;
+      setBaseMenuOpen(false);
+      setBaseFilterDirty(false);
+    };
+    document.addEventListener('mousedown', onMouseDown);
+    return () => document.removeEventListener('mousedown', onMouseDown);
+  }, [baseMenuOpen]);
+
+  useEffect(() => {
+    if (!baseMenuOpen) return;
+    const currentIndex = visibleBaseCandidates.findIndex((item) => item === committedBase);
+    setBaseMenuActive(currentIndex >= 0 ? currentIndex : 0);
+    setBaseMenuNavigated(false);
+  }, [baseMenuOpen, baseNeedle, visibleBaseCandidates.length]);
+
+  const proposedBranch = basePreview?.proposedBranch ?? '';
+  const branchExplicit = !!branchDraft.trim();
+  const committedBranch = branchDraft.trim() || proposedBranch;
+  const displayedBranch = branchFocused ? branchLocal : committedBranch;
 
   useEffect(() => {
     if (!presetStore || !acpOptions) return undefined;
@@ -1318,16 +1446,167 @@ function LauncherAdvancedModal({
         <section className={styles.advancedSection}>
           <span className={styles.advancedLabel}>{t('sessions.advancedSectionWorktree')}</span>
           <div className={styles.advancedGrid}>
-            <label className={styles.advancedField}>
-              <span className={styles.advancedSubLabel}>{t('sessions.worktreeBase')}</span>
+            <div className={styles.advancedField}>
+              <label htmlFor={baseInputId} className={styles.advancedSubLabel}>{t('sessions.worktreeBase')}</label>
               <div className={styles.advancedRow}>
-                <input
-                  type="text"
-                  value={baseRef}
-                  placeholder={basePreview?.reference ?? 'HEAD'}
-                  onChange={(event) => onChangeBaseRef(event.target.value)}
-                  onBlur={onApplyBaseRef}
-                />
+                <div ref={baseComboRef} className={styles.baseCombo}>
+                  <input
+                    ref={baseInputRef}
+                    id={baseInputId}
+                    type="text"
+                    value={displayedBase}
+                    placeholder={basePreview?.reference ?? (baseBusy ? t('sessions.worktreeBaseLoading') : t('sessions.worktreeRefPlaceholder'))}
+                    spellCheck={false}
+                    autoComplete="off"
+                    aria-autocomplete="list"
+                    aria-controls={baseMenuOpen ? baseListId : undefined}
+                    onFocus={() => {
+                      if (!baseEditingLocal) onChangeBaseRef(committedBase);
+                      setBaseEditingLocal(true);
+                      setBaseFilterDirty(false);
+                    }}
+                    onClick={() => {
+                      if (baseCandidates.length > 0 && !baseMenuOpen) {
+                        setBaseFilterDirty(false);
+                        setBaseMenuOpen(true);
+                      }
+                    }}
+                    onChange={(event) => {
+                      onChangeBaseRef(event.target.value);
+                      setBaseEditingLocal(true);
+                      setBaseFilterDirty(true);
+                      if (baseCandidates.length > 0) setBaseMenuOpen(true);
+                    }}
+                    onBlur={(event) => {
+                      const nextTarget = event.relatedTarget as Node | null;
+                      if (nextTarget && (baseComboRef.current?.contains(nextTarget) || baseMenuRef.current?.contains(nextTarget))) return;
+                      setBaseMenuOpen(false);
+                      setBaseEditingLocal(false);
+                      setBaseFilterDirty(false);
+                      onApplyBaseRef(event.currentTarget.value);
+                    }}
+                    onKeyDown={(event) => {
+                      if (event.key === 'ArrowDown') {
+                        if (baseCandidates.length > 0) {
+                          event.preventDefault();
+                          if (!baseMenuOpen) {
+                            setBaseFilterDirty(false);
+                            setBaseMenuOpen(true);
+                          } else if (visibleBaseCandidates.length > 0) {
+                            setBaseMenuNavigated(true);
+                            setBaseMenuActive((idx) => Math.min(idx + 1, visibleBaseCandidates.length - 1));
+                          }
+                        }
+                        return;
+                      }
+                      if (event.key === 'ArrowUp' && baseMenuOpen && visibleBaseCandidates.length > 0) {
+                        event.preventDefault();
+                        setBaseMenuNavigated(true);
+                        setBaseMenuActive((idx) => Math.max(idx - 1, 0));
+                        return;
+                      }
+                      if (event.key === 'Enter') {
+                        event.preventDefault();
+                        if (baseMenuOpen && visibleBaseCandidates.length > 0 && (baseMenuNavigated || (baseFilterDirty && visibleBaseCandidates.length === 1))) {
+                          const picked = visibleBaseCandidates[Math.min(baseMenuActive, visibleBaseCandidates.length - 1)];
+                          if (picked) {
+                            setBaseMenuOpen(false);
+                            setBaseEditingLocal(false);
+                            setBaseFilterDirty(false);
+                            onSelectBaseCandidate(picked);
+                            return;
+                          }
+                        }
+                        setBaseMenuOpen(false);
+                        setBaseEditingLocal(false);
+                        setBaseFilterDirty(false);
+                        onApplyBaseRef(event.currentTarget.value);
+                        return;
+                      }
+                      if (event.key === 'Escape' && baseMenuOpen) {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        setBaseMenuOpen(false);
+                        setBaseFilterDirty(false);
+                      }
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className={styles.baseComboToggle}
+                    data-launcher-base-dropdown=""
+                    data-open={baseMenuOpen || undefined}
+                    aria-label={t('sessions.worktreeBaseCandidates')}
+                    aria-haspopup="listbox"
+                    aria-expanded={baseMenuOpen}
+                    aria-controls={baseMenuOpen ? baseListId : undefined}
+                    disabled={baseCandidates.length === 0}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => {
+                      if (baseMenuOpen) {
+                        setBaseMenuOpen(false);
+                        setBaseFilterDirty(false);
+                      } else {
+                        if (!baseEditingLocal) onChangeBaseRef(committedBase);
+                        setBaseEditingLocal(true);
+                        setBaseFilterDirty(false);
+                        setBaseMenuOpen(true);
+                        baseInputRef.current?.focus();
+                      }
+                    }}
+                  >
+                    <Icon name="chevronDown" size={13} />
+                  </button>
+                  {baseMenuOpen && baseMenuBox && createPortal(
+                    <div
+                      ref={baseMenuRef}
+                      id={baseListId}
+                      role="listbox"
+                      aria-label={t('sessions.worktreeBaseCandidates')}
+                      className={styles.baseComboPanel}
+                      data-launcher-base-menu=""
+                      style={{
+                        top: baseMenuBox.top,
+                        bottom: baseMenuBox.bottom,
+                        left: baseMenuBox.left,
+                        width: baseMenuBox.width,
+                        maxHeight: baseMenuBox.maxHeight,
+                      }}
+                    >
+                      {visibleBaseCandidates.length > 0 ? visibleBaseCandidates.map((candidate, index) => {
+                        const selected = candidate === committedBase;
+                        const isDefault = !!effectiveDefaultRef && candidate === effectiveDefaultRef;
+                        return (
+                          <button
+                            key={candidate}
+                            type="button"
+                            role="option"
+                            aria-selected={selected}
+                            className={styles.baseComboOption}
+                            data-active={index === baseMenuActive || undefined}
+                            onMouseDown={(event) => event.preventDefault()}
+                            onMouseMove={() => { if (baseMenuActive !== index) setBaseMenuActive(index); }}
+                            onClick={() => {
+                              setBaseMenuOpen(false);
+                              setBaseEditingLocal(false);
+                              setBaseFilterDirty(false);
+                              onSelectBaseCandidate(candidate);
+                            }}
+                          >
+                            <span className={styles.baseComboOptionName}>{candidate}</span>
+                            <span className={styles.baseComboOptionMarks}>
+                              {isDefault && <em className={styles.baseComboDefault}>{t('sessions.launcherSettingsDefault')}</em>}
+                              {selected && <Icon name="check" size={13} />}
+                            </span>
+                          </button>
+                        );
+                      }) : (
+                        <p className={styles.baseComboEmpty}>{t('common.filterSelect.empty')}</p>
+                      )}
+                    </div>,
+                    basePortalTarget,
+                  )}
+                </div>
                 <IconButton
                   variant="secondary"
                   className={styles.advancedRowButton}
@@ -1335,21 +1614,121 @@ function LauncherAdvancedModal({
                   aria-label={t('sessions.worktreeBaseRefresh')}
                   title={t('sessions.worktreeBaseRefresh')}
                   disabled={baseBusy}
-                  onClick={onUpdateBase}
-                  icon={<Icon name="refresh" size={13} />}
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => {
+                    setBaseMenuOpen(false);
+                    setBaseEditingLocal(false);
+                    setBaseFilterDirty(false);
+                    onUpdateBase(displayedBase);
+                  }}
+                  icon={<Icon name="refresh" size={13} className={baseBusy ? styles.spinning : undefined} />}
                 />
               </div>
-              {baseError && <small className={styles.advancedError}>{baseError}</small>}
-            </label>
-            <label className={styles.advancedField}>
-              <span className={styles.advancedSubLabel}>{t('sessions.worktreeBranch')}</span>
+              {baseError ? (
+                <div className={styles.advancedErrorBlock} role="alert" data-launcher-base-error="">
+                  <div className={styles.advancedErrorLine}>
+                    <Icon name="alert" size={12} />
+                    <span>{baseError}</span>
+                  </div>
+                  <div className={styles.advancedErrorActions}>
+                    <button
+                      type="button"
+                      className={styles.advancedInlineAction}
+                      disabled={baseBusy}
+                      onClick={() => onUpdateBase(displayedBase)}
+                    >
+                      {t('sessions.worktreeBaseRetry')}
+                    </button>
+                    {basePreview?.available && (
+                      <button
+                        type="button"
+                        className={styles.advancedInlineAction}
+                        onClick={onUseCachedBase}
+                      >
+                        {t('sessions.worktreeBaseUseCache')}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ) : basePreview && !basePreview.available ? (
+                <div className={styles.advancedErrorBlock} role="alert" data-launcher-base-error="">
+                  <div className={styles.advancedErrorLine}>
+                    <Icon name="alert" size={12} />
+                    <span>{basePreview.reason || t('sessions.worktreeBaseUnavailable')}</span>
+                  </div>
+                </div>
+              ) : (
+                <div className={styles.advancedMeta} data-launcher-base-meta="">
+                  {baseBusy ? (
+                    <span>{t(basePreview ? 'sessions.worktreeBaseUpdating' : 'sessions.worktreeBaseLoading')}</span>
+                  ) : basePreview?.available ? (
+                    <>
+                      {basePreview.shortCommit && (
+                        <code className={styles.advancedMetaOid} title={basePreview.commit ?? undefined}>
+                          {t('sessions.worktreeBaseOid', { short: basePreview.shortCommit })}
+                        </code>
+                      )}
+                      {baseStale && <span>{t('sessions.worktreeBaseStale')}</span>}
+                      {!baseStale && basePreview.degraded && <span>{basePreview.degraded}</span>}
+                      {!baseStale && !basePreview.degraded && !baseChoice && basePreview.kind === 'default' && basePreview.configuredDefault && (
+                        <span>{t('sessions.worktreeBaseConfigured')}</span>
+                      )}
+                    </>
+                  ) : null}
+                </div>
+              )}
+            </div>
+            <div className={styles.advancedField}>
+              <label htmlFor={branchInputId} className={styles.advancedSubLabel}>{t('sessions.worktreeBranch')}</label>
               <input
+                id={branchInputId}
                 type="text"
-                value={branchDraft}
-                placeholder={t('sessions.worktreeBranchPlaceholder')}
-                onChange={(event) => onChangeBranchDraft(event.target.value)}
+                value={displayedBranch}
+                placeholder={proposedBranch || t('sessions.worktreeBranchPlaceholder')}
+                spellCheck={false}
+                autoComplete="off"
+                onFocus={() => {
+                  setBranchLocal(committedBranch);
+                  setBranchFocused(true);
+                }}
+                onChange={(event) => {
+                  const next = event.target.value;
+                  setBranchLocal(next);
+                  const trimmed = next.trim();
+                  onChangeBranchDraft(!trimmed || trimmed === proposedBranch ? '' : next);
+                }}
+                onBlur={(event) => {
+                  setBranchFocused(false);
+                  const trimmed = event.currentTarget.value.trim();
+                  onChangeBranchDraft(!trimmed || trimmed === proposedBranch ? '' : trimmed);
+                }}
               />
-            </label>
+              <div className={styles.advancedMeta} data-launcher-branch-meta="">
+                <span>
+                  {branchExplicit
+                    ? t('sessions.worktreeBranchSourceExplicit')
+                    : proposedBranch
+                      ? t(dialogTaskLine ? 'sessions.worktreeBranchSourceTask' : 'sessions.worktreeBranchSourceRepo')
+                      : baseBusy
+                        ? t('sessions.worktreeBaseLoading')
+                        : t('sessions.worktreeBranchUnknown')}
+                </span>
+                {branchExplicit && (
+                  <button
+                    type="button"
+                    className={styles.advancedInlineAction}
+                    data-launcher-branch-reset=""
+                    onClick={() => {
+                      setBranchFocused(false);
+                      setBranchLocal('');
+                      onResetBranch();
+                    }}
+                  >
+                    {t('sessions.worktreeBranchReset')}
+                  </button>
+                )}
+              </div>
+            </div>
           </div>
           <label className={styles.advancedField}>
             <span className={styles.advancedSubLabel}>{t('sessions.worktreePrepare')}</span>

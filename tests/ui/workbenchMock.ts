@@ -135,22 +135,30 @@ async function installWorkbenchMock(page: Page, holdStartup = false) {
             else harness.__baseUpdates = [...(harness.__baseUpdates ?? []), call];
             if (command === 'worktree_base_update' && harness.__baseUpdateFails) throw new Error('更新远程基点失败：网络不可用');
             const base = args.base as { kind?: string; reference?: string } | null;
-            const reference = base?.kind === 'reference' ? base.reference ?? null : base?.kind === 'head' ? 'HEAD' : 'origin/main';
+            const override = harness.__basePreview ?? {};
+            const explicitRef = base?.kind === 'reference' ? (base.reference ?? null) : null;
+            const defaultReference = typeof override.reference === 'string' ? override.reference : 'origin/main';
+            const reference = explicitRef ?? (base?.kind === 'head' ? 'HEAD' : defaultReference);
+            const candidates = Array.isArray(override.candidates)
+              ? override.candidates
+              : [reference, 'origin/main', 'main'].filter((item, index, list): item is string => !!item && list.indexOf(item) === index);
             return {
-              kind: base?.kind ?? 'default',
-              reference,
-              commit: 'c0ffee1c0ffee1c0ffee1c0ffee1c0ffee1c0ff',
-              shortCommit: 'c0ffee1',
+              ...override,
+              kind: base?.kind ?? (typeof override.kind === 'string' ? override.kind : 'default'),
+              reference: explicitRef ?? (override.available === false ? (override.reference ?? null) : reference),
+              commit: typeof override.commit === 'string' ? override.commit : 'c0ffee1c0ffee1c0ffee1c0ffee1c0ffee1c0ff',
+              shortCommit: typeof override.shortCommit === 'string' ? override.shortCommit : 'c0ffee1',
               remote: reference && reference.includes('/') ? reference.split('/')[0] : null,
               branch: reference && reference.includes('/') ? reference.split('/').slice(1).join('/') : null,
-              degraded: null,
-              candidates: [],
-              available: true,
-              reason: null,
+              degraded: override.degraded ?? null,
+              candidates,
+              available: explicitRef ? true : (override.available ?? true),
+              reason: explicitRef ? null : (override.reason ?? null),
               // The branch the creation would allocate for the current task text.
-              proposedBranch: String(args.taskText ?? '').trim().split(/\r?\n/).map((line) => line.trim()).find(Boolean)
-                ?.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'shop',
-              ...(harness.__basePreview ?? {}),
+              proposedBranch: typeof override.proposedBranch === 'string' || override.proposedBranch === null
+                ? override.proposedBranch
+                : String(args.taskText ?? '').trim().split(/\r?\n/).map((line) => line.trim()).find(Boolean)
+                  ?.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'shop',
             };
           }
           if (command === 'worktree_status') {
