@@ -725,7 +725,7 @@ mod tests {
         derive_room_token, AcpCatchUpPayload, AuditEventKind, AuditOutcome, ClientHandshake,
         DesensitizedNotification, DevicePermission, DevicePlatform, ErrorCode, HandshakeMessage,
         IdentityKeyPair, NotifyChannelKind, NotifyEventType, PairRequest, PairingTicket,
-        PairingTicketStore, PtyWidthOwner, RelayFrame, RelayRegister, RelayRole, RpcRequest,
+        PairingTicketStore, RelayFrame, RelayRegister, RelayRole, RpcRequest,
         RpcResponse, RpcResult, SessionCipher, TransportKind, WireMessage,
     };
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1505,6 +1505,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn pty_replay_offset_and_width_ownership_enforced() {
+        use mobile_protocol::PtyWidthOwner;
         let _pty_guard = crate::session_host::lock_for_tests();
         let (db, _creds, _shared) = test_host_shared();
         let ctx = RpcContext {

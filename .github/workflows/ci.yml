@@ -47,6 +47,12 @@ jobs:
       - name: Install dependencies
         run: npm ci --prefer-offline --no-audit --no-fund
 
+      - name: Install and build mobile companion frontend
+        if: matrix.suite == 'application'
+        run: |
+          npm --prefix mobile-app ci --prefer-offline --no-audit --no-fund
+          npm --prefix mobile-app run build
+
       - name: Unit tests
         if: matrix.suite == 'application'
         run: npm run test:unit

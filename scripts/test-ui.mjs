@@ -29,6 +29,30 @@ if (!existsSync(artifact) || statSync(artifact).mtimeMs < sourceTime) {
   await run(['node_modules/typescript/bin/tsc', '-b']);
   await run(['node_modules/vite/bin/vite.js', 'build']);
 }
+const mobileRoot = path.join(root, 'mobile-app');
+const mobileArtifact = path.join(mobileRoot, 'dist/index.html');
+if (existsSync(path.join(mobileRoot, 'node_modules'))) {
+  const mobileSourceTime = Math.max(
+    newest(path.join(mobileRoot, 'src')),
+    ...['index.html', 'vite.config.ts', 'tsconfig.json', 'package-lock.json']
+      .map(name => path.join(mobileRoot, name))
+      .filter(file => existsSync(file))
+      .map(file => statSync(file).mtimeMs),
+  );
+  if (!existsSync(mobileArtifact) || statSync(mobileArtifact).mtimeMs < mobileSourceTime) {
+    const mobileTsc = path.join(mobileRoot, 'node_modules/typescript/bin/tsc');
+    const mobileVite = path.join(mobileRoot, 'node_modules/vite/bin/vite.js');
+    const runMobile = async (args) => {
+      const code = await new Promise((resolve, reject) => {
+        const child = spawn(process.execPath, args, { cwd: mobileRoot, stdio: 'inherit', windowsHide: true, env: process.env });
+        child.on('error', reject); child.on('close', resolve);
+      });
+      if (code !== 0) process.exit(Number(code ?? 1));
+    };
+    await runMobile([mobileTsc, '-b']);
+    await runMobile([mobileVite, 'build']);
+  }
+}
 
 // ADR-7: bounded retries only for the proven environment failure class. The local
 // preview under parallel load intermittently drops page requests with
