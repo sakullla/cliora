@@ -80,6 +80,8 @@ impl ActiveConnections {
     }
 
     /// Immediately terminate all active connections belonging to `device_id` (R1, R10 revocation).
+    /// Pushes `HostShuttingDown` before `Disconnect` so relayed clients receive an explicit
+    /// encrypted revocation signal before the host tears down the logical peer stream.
     pub fn disconnect_device(&self, device_id: &str, reason: &str) {
         let targets: Vec<mpsc::UnboundedSender<ConnectionControl>> = self
             .entries
@@ -92,6 +94,11 @@ impl ActiveConnections {
             })
             .unwrap_or_default();
         for tx in targets {
+            let _ = tx.send(ConnectionControl::PushEvent(
+                RemoteEvent::HostShuttingDown {
+                    reason: reason.to_owned(),
+                },
+            ));
             let _ = tx.send(ConnectionControl::Disconnect {
                 reason: reason.to_owned(),
             });

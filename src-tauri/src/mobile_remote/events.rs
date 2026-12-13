@@ -32,10 +32,12 @@ pub enum InternalSignal {
     },
 }
 
-/// Bounded per-session ACP event ring buffer (512 events per session, ADR-3).
+/// Bounded per-session ACP event ring buffer (512 events per session, ADR-3)
+/// plus last-observed ACP state for edge-triggered turn-completion detection.
 #[derive(Default)]
 pub struct AcpCatchUpBuffer {
     sessions: HashMap<String, VecDeque<(u64, Value)>>,
+    last_states: HashMap<String, &'static str>,
 }
 
 impl AcpCatchUpBuffer {
@@ -45,6 +47,15 @@ impl AcpCatchUpBuffer {
             queue.pop_front();
         }
         queue.push_back((seq, payload));
+    }
+
+    /// Record the latest ACP session state and return the previous state (if known).
+    pub fn update_state(
+        &mut self,
+        session_id: &str,
+        next_state: &'static str,
+    ) -> Option<&'static str> {
+        self.last_states.insert(session_id.to_owned(), next_state)
     }
 
     /// Return `Some((events, latest_seq))` when `after_seq` can be satisfied cleanly from the ring
@@ -70,6 +81,7 @@ impl AcpCatchUpBuffer {
 
     pub fn forget(&mut self, session_id: &str) {
         self.sessions.remove(session_id);
+        self.last_states.remove(session_id);
     }
 }
 
@@ -122,9 +134,16 @@ pub fn publish_acp_event(event: &AcpEvent) {
     let Ok(payload) = serde_json::to_value(event) else {
         return;
     };
-    if let Ok(mut buf) = BUS.catchup.lock() {
+    let prev_state = if let Ok(mut buf) = BUS.catchup.lock() {
         buf.record(&event.session_id, event.seq, payload.clone());
-    }
+        match &event.update {
+            AcpUpdate::Status { status } => buf.update_state(&event.session_id, status.state),
+            AcpUpdate::Snapshot { snapshot } => buf.update_state(&event.session_id, snapshot.state),
+            _ => None,
+        }
+    } else {
+        None
+    };
     broadcast_event(RemoteEvent::AcpEvent {
         session_id: event.session_id.clone(),
         seq: event.seq,
@@ -134,7 +153,14 @@ pub fn publish_acp_event(event: &AcpEvent) {
     match &event.update {
         AcpUpdate::Status { status } => {
             send_signal(InternalSignal::AttentionDirty);
-            if status.state == "ready" && status.last_turn_reason == "end_turn" {
+            let transitioned_from_active = matches!(
+                prev_state,
+                Some("running" | "stopping" | "waiting_permission")
+            );
+            if transitioned_from_active
+                && status.state == "ready"
+                && status.last_turn_reason == "end_turn"
+            {
                 send_signal(InternalSignal::AcpTurnCompleted {
                     session_id: event.session_id.clone(),
                 });
@@ -150,17 +176,24 @@ pub fn publish_acp_event(event: &AcpEvent) {
 /// Compute an `AcpCatchUpPayload` for `session_id` after `after_seq`:
 /// returns incremental `Delta` when covered by the 512-event ring buffer, or falls back to
 /// `FullSnapshot { truncated }` when evicted or absent.
+///
+/// LOCK ORDER INVARIANT: `BUS.catchup` is strictly released BEFORE calling into `crate::acp::*`
+/// so it can never form an AB-BA deadlock with `Session::order` (which calls `publish_acp_event`).
 pub fn acp_catch_up(session_id: &str, after_seq: u64) -> Result<AcpCatchUpPayload, String> {
-    if let Ok(buf) = BUS.catchup.lock() {
-        if let Some((events, latest_seq)) = buf.delta_since(session_id, after_seq) {
-            // Confirm the session still exists before returning an empty delta.
-            if crate::acp::snapshot(session_id).is_ok() {
-                return Ok(AcpCatchUpPayload::Delta {
-                    session_id: session_id.to_owned(),
-                    events,
-                    latest_seq,
-                });
-            }
+    let delta = BUS
+        .catchup
+        .lock()
+        .ok()
+        .and_then(|buf| buf.delta_since(session_id, after_seq));
+
+    if let Some((events, latest_seq)) = delta {
+        // Check session liveness without acquiring `Session::order` or nesting `BUS.catchup`.
+        if crate::acp::list_ids().iter().any(|id| id == session_id) {
+            return Ok(AcpCatchUpPayload::Delta {
+                session_id: session_id.to_owned(),
+                events,
+                latest_seq,
+            });
         }
     }
     let snapshot = crate::acp::snapshot(session_id)?;

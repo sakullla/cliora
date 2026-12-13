@@ -1069,6 +1069,16 @@ fn resize_inner(session: &Session, cols: u16, rows: u16) -> Result<bool, String>
 
 pub fn resize(id: &str, cols: u16, rows: u16) -> Result<(), String> {
     let session = lookup(id)?;
+    // Enforce PTY width ownership (R6, ADR-4): while a mobile device explicitly owns
+    // terminal column width, automatic desktop resize events do not overwrite the PTY
+    // until desktop explicitly reclaims ownership via `set_width_owner`.
+    if session
+        .width_owner
+        .lock()
+        .is_ok_and(|owner| *owner != mobile_protocol::PtyWidthOwner::Desktop)
+    {
+        return Ok(());
+    }
     let changed = resize_inner(&session, cols, rows)?;
     if changed {
         if let Ok(state) = grid_state(id) {

@@ -118,7 +118,7 @@ pub fn build_endpoint_candidates(
         }
     }
 
-    if !config.relay_room_id.trim().is_empty() {
+    if config.has_relay_token && !config.relay_room_id.trim().is_empty() {
         if let Some(relay_ws) = normalize_ws_url(&config.relay_url) {
             if seen.insert(relay_ws.clone()) {
                 endpoints.push(EndpointCandidate::new(TransportKind::Relay, relay_ws));

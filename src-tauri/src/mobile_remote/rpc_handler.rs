@@ -671,11 +671,45 @@ fn handle_workbench_snapshot(ctx: &RpcContext) -> Result<RpcResponse, RpcErrorPa
 }
 
 fn handle_launch_catalog(ctx: &RpcContext) -> Result<RpcResponse, RpcErrorPayload> {
-    let projects = crate::projects::list(&ctx.db)
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|p| serde_json::to_value(p).ok())
-        .collect();
+    let mut projects = Vec::new();
+    for project in crate::projects::list(&ctx.db).unwrap_or_default() {
+        let Ok(mut val) = serde_json::to_value(&project) else {
+            continue;
+        };
+        if let Some(obj) = val.as_object_mut() {
+            obj.insert("isRemote".to_owned(), Value::Bool(false));
+            if let Some(path) = project.path.as_deref().filter(|p| !p.trim().is_empty()) {
+                match crate::git_context::worktrees_checked(std::path::Path::new(path)) {
+                    Ok(worktrees) => {
+                        obj.insert(
+                            "worktrees".to_owned(),
+                            serde_json::to_value(worktrees).unwrap_or(Value::Array(Vec::new())),
+                        );
+                    }
+                    Err(err) => {
+                        obj.insert("worktrees".to_owned(), Value::Array(Vec::new()));
+                        obj.insert("worktreeError".to_owned(), Value::String(err));
+                    }
+                }
+            }
+        }
+        projects.push(val);
+    }
+
+    let remote_projects_all = crate::remote::list_projects(&ctx.db, None).unwrap_or_default();
+    for rp in &remote_projects_all {
+        if let Ok(mut val) = serde_json::to_value(rp) {
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("isRemote".to_owned(), Value::Bool(true));
+                obj.insert(
+                    "remoteProjectKey".to_owned(),
+                    Value::String(format!("remote:{}", rp.id)),
+                );
+            }
+            projects.push(val);
+        }
+    }
+
     let workspaces = crate::workspaces::session_contexts(&ctx.db)
         .unwrap_or_default()
         .into_iter()
@@ -696,7 +730,27 @@ fn handle_launch_catalog(ctx: &RpcContext) -> Result<RpcResponse, RpcErrorPayloa
     let remote_targets = crate::remote::list_targets(&ctx.db)
         .unwrap_or_default()
         .into_iter()
-        .filter_map(|t| serde_json::to_value(t).ok())
+        .filter_map(|t| {
+            let mut val = serde_json::to_value(&t).ok()?;
+            if let Some(obj) = val.as_object_mut() {
+                let target_projects: Vec<Value> = remote_projects_all
+                    .iter()
+                    .filter(|rp| rp.target_id == t.id)
+                    .filter_map(|rp| {
+                        let mut pval = serde_json::to_value(rp).ok()?;
+                        if let Some(pobj) = pval.as_object_mut() {
+                            pobj.insert(
+                                "remoteProjectKey".to_owned(),
+                                Value::String(format!("remote:{}", rp.id)),
+                            );
+                        }
+                        Some(pval)
+                    })
+                    .collect();
+                obj.insert("projects".to_owned(), Value::Array(target_projects));
+            }
+            Some(val)
+        })
         .collect();
 
     Ok(RpcResponse::LaunchCatalog(LaunchCatalogPayload {
@@ -709,17 +763,61 @@ fn handle_launch_catalog(ctx: &RpcContext) -> Result<RpcResponse, RpcErrorPayloa
     }))
 }
 
-fn handle_launch_session(
-    ctx: &RpcContext,
-    request: RemoteLaunchRequest,
-) -> Result<RpcResponse, RpcErrorPayload> {
-    let Some(app) = &ctx.app else {
-        return Err(RpcErrorPayload::new(
-            ErrorCode::UnsupportedCapability,
-            "Desktop launch host is unavailable in headless test mode",
-        ));
-    };
+fn resolve_remote_project_key(
+    db: &Database,
+    target_id: Option<&str>,
+    requested_project_id: Option<&str>,
+    directory: Option<&str>,
+) -> Result<String, RpcErrorPayload> {
+    let remote_projects = crate::remote::list_projects(db, target_id)
+        .map_err(|err| RpcErrorPayload::new(ErrorCode::InternalError, err.to_string()))?;
 
+    if let Some(raw_pid) = requested_project_id
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+    {
+        let bare = raw_pid.strip_prefix("remote:").unwrap_or(raw_pid);
+        if let Some(found) = remote_projects.iter().find(|rp| rp.id == bare) {
+            return Ok(format!("remote:{}", found.id));
+        }
+        return Err(RpcErrorPayload::new(
+            ErrorCode::NotFound,
+            format!("Remote project '{bare}' not found on configured SSH target"),
+        ));
+    }
+
+    if let Some(dir) = directory.map(str::trim).filter(|d| !d.is_empty()) {
+        let dir_norm = dir.trim_end_matches('/');
+        if let Some(best) = remote_projects
+            .iter()
+            .filter(|rp| {
+                let root = rp.path.trim().trim_end_matches('/');
+                dir_norm == root
+                    || dir_norm
+                        .strip_prefix(root)
+                        .is_some_and(|tail| tail.starts_with('/'))
+            })
+            .max_by_key(|rp| rp.path.len())
+        {
+            return Ok(format!("remote:{}", best.id));
+        }
+    }
+
+    if let Some(first) = remote_projects.first() {
+        return Ok(format!("remote:{}", first.id));
+    }
+
+    Err(RpcErrorPayload::new(
+        ErrorCode::NotFound,
+        "No remote project is configured on this SSH target; add a remote project on desktop first",
+    ))
+}
+
+/// Build a validated desktop `LaunchEnvelope` from a mobile `RemoteLaunchRequest` (R7).
+pub(crate) fn build_launch_envelope(
+    db: &Database,
+    request: RemoteLaunchRequest,
+) -> Result<crate::launch::LaunchEnvelope, RpcErrorPayload> {
     let interaction = match request.interaction {
         RemoteLaunchInteraction::Acp => crate::launch::InteractionMode::Acp,
         RemoteLaunchInteraction::Terminal => crate::launch::InteractionMode::Terminal,
@@ -729,57 +827,112 @@ fn handle_launch_session(
         RemoteLaunchMode::Yolo => LaunchMode::Yolo,
     };
 
-    // Resolve optional preset configuration (never includes MCP secrets).
+    // Resolve optional ACP preset configuration (never includes MCP secrets; ACP-only per launch.rs:1950-1960).
     let (protocol, additional_directories, system_prompt, mcp_servers) =
-        if let Some(preset_id) = request.preset_id.as_deref() {
-            let preset = crate::acp_presets::list(&ctx.db)
-                .map_err(|err| RpcErrorPayload::new(ErrorCode::InternalError, err))?
-                .into_iter()
-                .find(|p| p.id == preset_id)
-                .ok_or_else(|| {
-                    RpcErrorPayload::new(ErrorCode::NotFound, format!("Preset '{preset_id}' not found"))
-                })?;
-            let mcp_specs = preset
-                .mcp_servers
-                .into_iter()
-                .map(|m| crate::acp::protocol::McpServerSpec {
-                    name: m.name,
-                    transport: m.transport,
-                    command: m.command,
-                    args: m.args,
-                    environment: std::collections::BTreeMap::new(),
-                    url: m.url,
-                    headers: std::collections::BTreeMap::new(),
-                })
-                .collect();
-            (
-                Some(preset.protocol),
-                preset.additional_directories,
-                preset.system_prompt,
-                mcp_specs,
-            )
+        if interaction == crate::launch::InteractionMode::Acp {
+            if let Some(preset_id) = request.preset_id.as_deref() {
+                let preset = crate::acp_presets::list(db)
+                    .map_err(|err| RpcErrorPayload::new(ErrorCode::InternalError, err))?
+                    .into_iter()
+                    .find(|p| p.id == preset_id)
+                    .ok_or_else(|| {
+                        RpcErrorPayload::new(
+                            ErrorCode::NotFound,
+                            format!("Preset '{preset_id}' not found"),
+                        )
+                    })?;
+                let mcp_specs = preset
+                    .mcp_servers
+                    .into_iter()
+                    .map(|m| crate::acp::protocol::McpServerSpec {
+                        name: m.name,
+                        transport: m.transport,
+                        command: m.command,
+                        args: m.args,
+                        environment: std::collections::BTreeMap::new(),
+                        url: m.url,
+                        headers: std::collections::BTreeMap::new(),
+                    })
+                    .collect();
+                (
+                    Some(preset.protocol),
+                    preset.additional_directories,
+                    preset.system_prompt,
+                    mcp_specs,
+                )
+            } else {
+                (None, Vec::new(), None, Vec::new())
+            }
         } else {
             (None, Vec::new(), None, Vec::new())
         };
 
-    let project_id = match (&request.project_id, &request.target_id) {
-        (Some(pid), _) => Some(pid.clone()),
-        (None, Some(tid)) => Some(format!("remote:{tid}")),
-        (None, None) => None,
-    };
     let directory = request.worktree_path.or(request.directory);
-    let remote_intent = request
-        .target_id
-        .as_ref()
-        .map(|_| crate::launch::RemoteLaunchIntent::New);
+    let is_remote = request.target_id.is_some()
+        || request
+            .project_id
+            .as_deref()
+            .is_some_and(|id| id.starts_with("remote:"));
 
-    let envelope = crate::launch::LaunchEnvelope {
+    let project_id = if is_remote {
+        Some(resolve_remote_project_key(
+            db,
+            request.target_id.as_deref(),
+            request.project_id.as_deref(),
+            directory.as_deref(),
+        )?)
+    } else {
+        request.project_id
+    };
+
+    let resume_id = request
+        .resume_native_id
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+
+    let (session_id, remote_intent, envelope_resume_native_id, initial_prompt) =
+        match (interaction, is_remote, resume_id) {
+            // Remote Terminal history resume uses `RemoteLaunchIntent::Conversation { native_id }`.
+            (crate::launch::InteractionMode::Terminal, true, Some(native_id)) => (
+                None,
+                Some(crate::launch::RemoteLaunchIntent::Conversation { native_id }),
+                None,
+                None,
+            ),
+            // Local Terminal history resume uses `LaunchRequest.session_id` (resolving native_id -> history id when present).
+            (crate::launch::InteractionMode::Terminal, false, Some(native_id)) => {
+                let resolved_id = crate::history::unique_session_id(db, &request.tool_id, &native_id)
+                    .ok()
+                    .flatten()
+                    .unwrap_or(native_id);
+                (Some(resolved_id), None, None, request.initial_prompt)
+            }
+            // Regular Terminal launch (local or remote).
+            (crate::launch::InteractionMode::Terminal, true, None) => (
+                None,
+                Some(crate::launch::RemoteLaunchIntent::New),
+                None,
+                request.initial_prompt,
+            ),
+            (crate::launch::InteractionMode::Terminal, false, None) => {
+                (None, None, None, request.initial_prompt)
+            }
+            // ACP launch or ACP native resume (local or remote).
+            (crate::launch::InteractionMode::Acp, remote, native_opt) => (
+                None,
+                remote.then_some(crate::launch::RemoteLaunchIntent::New),
+                native_opt,
+                request.initial_prompt,
+            ),
+        };
+
+    Ok(crate::launch::LaunchEnvelope {
         request: crate::launch::LaunchRequest {
             tool_id: request.tool_id,
             project_id,
-            session_id: None,
+            session_id,
             directory,
-            initial_prompt: request.initial_prompt,
+            initial_prompt,
             mode,
             resume_latest: false,
             agent: None,
@@ -791,14 +944,26 @@ fn handle_launch_session(
         task_text: None,
         worktree: crate::launch::WorktreeLaunchOptions::default(),
         acp_terminal_login: false,
-        resume_native_id: request.resume_native_id,
+        resume_native_id: envelope_resume_native_id,
         protocol,
         additional_directories,
         system_prompt,
         mcp_servers,
         acp_initial_settings: Vec::new(),
-    };
+    })
+}
 
+fn handle_launch_session(
+    ctx: &RpcContext,
+    request: RemoteLaunchRequest,
+) -> Result<RpcResponse, RpcErrorPayload> {
+    let envelope = build_launch_envelope(&ctx.db, request)?;
+    let Some(app) = &ctx.app else {
+        return Err(RpcErrorPayload::new(
+            ErrorCode::UnsupportedCapability,
+            "Desktop launch host is unavailable in headless test mode",
+        ));
+    };
     let result = crate::commands::launch_now(app, envelope)
         .map_err(|err| RpcErrorPayload::new(ErrorCode::InvalidRequest, err.message))?;
     Ok(RpcResponse::LaunchResult {
@@ -806,44 +971,34 @@ fn handle_launch_session(
     })
 }
 
-fn handle_attach_remote_session(
-    ctx: &RpcContext,
+/// Build a validated `LaunchEnvelope` for reattaching an unattached SSH remote session (R3, ADR-4).
+pub(crate) fn build_attach_remote_envelope(
+    db: &Database,
     target_id: &str,
     remote_session_id: &str,
-) -> Result<RpcResponse, RpcErrorPayload> {
-    let Some(app) = &ctx.app else {
-        return Err(RpcErrorPayload::new(
-            ErrorCode::UnsupportedCapability,
-            "Desktop launch host is unavailable in headless test mode",
-        ));
-    };
-    let discovered = crate::launch::discover_remote_sessions(&ctx.db, Some(target_id))
-        .map_err(|err| RpcErrorPayload::new(ErrorCode::InvalidRequest, err))?;
-    let entry_json = discovered
-        .into_iter()
-        .filter_map(|item| serde_json::to_value(item).ok())
-        .find(|item| item.get("remoteSessionId").and_then(Value::as_str) == Some(remote_session_id))
-        .ok_or_else(|| {
-            RpcErrorPayload::new(
-                ErrorCode::NotFound,
-                format!("Remote session '{remote_session_id}' not found on target '{target_id}'"),
-            )
-        })?;
-
+    entry_json: &Value,
+) -> Result<crate::launch::LaunchEnvelope, RpcErrorPayload> {
     let tool_id = entry_json
         .get("toolId")
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_owned();
-    let project_id = entry_json
-        .get("projectId")
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-        .or_else(|| Some(format!("remote:{target_id}")));
     let directory = entry_json
         .get("directory")
         .and_then(Value::as_str)
         .map(str::to_owned);
+    let raw_project_id = entry_json
+        .get("projectId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|id| !id.is_empty());
+
+    let project_id = match raw_project_id {
+        Some(pid) if pid.starts_with("remote:") => pid.to_owned(),
+        Some(pid) => format!("remote:{pid}"),
+        None => resolve_remote_project_key(db, Some(target_id), None, directory.as_deref())?,
+    };
+
     let mode = match entry_json.get("mode").and_then(Value::as_str) {
         Some("yolo") => LaunchMode::Yolo,
         _ => LaunchMode::Normal,
@@ -853,10 +1008,10 @@ fn handle_attach_remote_session(
         _ => crate::launch::InteractionMode::Terminal,
     };
 
-    let envelope = crate::launch::LaunchEnvelope {
+    Ok(crate::launch::LaunchEnvelope {
         request: crate::launch::LaunchRequest {
             tool_id,
-            project_id,
+            project_id: Some(project_id),
             session_id: None,
             directory,
             initial_prompt: None,
@@ -879,6 +1034,33 @@ fn handle_attach_remote_session(
         system_prompt: None,
         mcp_servers: Vec::new(),
         acp_initial_settings: Vec::new(),
+    })
+}
+
+fn handle_attach_remote_session(
+    ctx: &RpcContext,
+    target_id: &str,
+    remote_session_id: &str,
+) -> Result<RpcResponse, RpcErrorPayload> {
+    let discovered = crate::launch::discover_remote_sessions(&ctx.db, Some(target_id))
+        .map_err(|err| RpcErrorPayload::new(ErrorCode::InvalidRequest, err))?;
+    let entry_json = discovered
+        .into_iter()
+        .filter_map(|item| serde_json::to_value(item).ok())
+        .find(|item| item.get("remoteSessionId").and_then(Value::as_str) == Some(remote_session_id))
+        .ok_or_else(|| {
+            RpcErrorPayload::new(
+                ErrorCode::NotFound,
+                format!("Remote session '{remote_session_id}' not found on target '{target_id}'"),
+            )
+        })?;
+    let envelope =
+        build_attach_remote_envelope(&ctx.db, target_id, remote_session_id, &entry_json)?;
+    let Some(app) = &ctx.app else {
+        return Err(RpcErrorPayload::new(
+            ErrorCode::UnsupportedCapability,
+            "Desktop launch host is unavailable in headless test mode",
+        ));
     };
     let result = crate::commands::launch_now(app, envelope)
         .map_err(|err| RpcErrorPayload::new(ErrorCode::InvalidRequest, err.message))?;
@@ -976,11 +1158,15 @@ fn build_quota_items(
     }
 
     // Explicitly publish unsupported / unconfigured adapter metadata per R9 (never fabricate quota!).
+    // Uses `adapter.official_usage().is_some()` (never `PublishedDescriptor.association` which is local history).
+    let registry = crate::adapters::Registry::builtins();
     for desc in &catalog.registered {
         if covered_tools.contains(desc.descriptor.id) {
             continue;
         }
-        let usage_supported = desc.association.is_some();
+        let usage_supported = registry
+            .get(desc.descriptor.id)
+            .is_some_and(|adapter| adapter.official_usage().is_some());
         items.push(json!({
             "queryId": Value::Null,
             "name": desc.descriptor.name,

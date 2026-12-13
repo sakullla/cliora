@@ -5518,6 +5518,7 @@ pub(crate) fn detach(id: &str) {
     }
     // A silenced attempt publishes no final state; the hold must not wait for it.
     crate::power::forget(id);
+    crate::mobile_remote::events::forget_acp_session(id);
 }
 
 pub fn close(id: &str) -> Result<(), String> {

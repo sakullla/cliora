@@ -117,9 +117,14 @@ impl Default for RuntimeSlot {
 }
 
 static RUNTIME: OnceLock<Mutex<RuntimeSlot>> = OnceLock::new();
+static APPLY_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
 
 fn runtime() -> &'static Mutex<RuntimeSlot> {
     RUNTIME.get_or_init(|| Mutex::new(RuntimeSlot::default()))
+}
+
+fn apply_lock() -> &'static tokio::sync::Mutex<()> {
+    APPLY_LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
 }
 
 /// Initialize the Mobile Remote Control subsystem at desktop startup (R1, R3, R8, R10).
@@ -198,6 +203,101 @@ pub fn shutdown() {
     }
 }
 
+/// Pure planner deciding which desensitized external offline notifications to dispatch (R1, R8).
+///
+/// Guarantees:
+/// - Never emits external notifications while `cfg.enabled == false`.
+/// - Always dispatches every newly-entered Attention item (`Approval`, `Answer`, `Failure`) even
+///   when woken by `AcpTurnCompleted` or `SecretOpened` (zero dropped alerts).
+/// - Avoids duplicate `SecretDesktopOnly` alerts when `signal` is `SecretOpened`.
+pub(crate) fn plan_offline_notifications(
+    cfg: &MobileRemoteConfig,
+    active_connections: usize,
+    tracker: &mut AttentionTracker,
+    attn: &attention::BackendAttentionSnapshot,
+    signal: &InternalSignal,
+    completed_meta: Option<(Option<String>, Option<String>, Option<String>)>,
+    now: u64,
+) -> Vec<DesensitizedNotification> {
+    let newly_entered = tracker.diff_new(&attn.items);
+    if !cfg.enabled {
+        return Vec::new();
+    }
+    let should_send_external = active_connections == 0 || cfg.notify_always_external;
+    if !should_send_external {
+        return Vec::new();
+    }
+
+    let mut out = Vec::new();
+    let skip_secret_from_diff = matches!(signal, InternalSignal::SecretOpened(_));
+
+    for item in newly_entered {
+        let event_type = match item.kind {
+            AttentionKind::SecretDesktopOnly => {
+                if skip_secret_from_diff {
+                    continue;
+                }
+                NotifyEventType::SecretDesktopOnly
+            }
+            AttentionKind::Approval => NotifyEventType::Approval,
+            AttentionKind::Answer => NotifyEventType::Answer,
+            AttentionKind::Failure => NotifyEventType::Failure,
+        };
+        out.push(DesensitizedNotification::new_sanitized(
+            event_type,
+            &cfg.host_id,
+            &cfg.host_name,
+            item.session_id.clone(),
+            Some(&item.title),
+            item.project_name.as_deref(),
+            item.tool_id.as_deref(),
+            now,
+            &item.summary,
+        ));
+    }
+
+    match signal {
+        InternalSignal::AcpTurnCompleted { session_id } => {
+            let (title, tool_id, project_name) = completed_meta.unwrap_or((None, None, None));
+            out.push(DesensitizedNotification::new_sanitized(
+                NotifyEventType::Completed,
+                &cfg.host_id,
+                &cfg.host_name,
+                Some(session_id.clone()),
+                title.as_deref(),
+                project_name.as_deref(),
+                tool_id.as_deref(),
+                now,
+                "Turn completed",
+            ));
+        }
+        InternalSignal::SecretOpened(notice) => {
+            let summary = if notice.aliases.is_empty() {
+                "Return to desktop to approve secret read".to_owned()
+            } else {
+                format!(
+                    "Return to desktop to approve secret(s): {}",
+                    notice.aliases.join(", ")
+                )
+            };
+            out.push(DesensitizedNotification::new_sanitized(
+                NotifyEventType::SecretDesktopOnly,
+                &cfg.host_id,
+                &cfg.host_name,
+                notice.session_id.clone(),
+                Some(&notice.source),
+                None,
+                None,
+                now,
+                &summary,
+            ));
+        }
+        InternalSignal::AttentionDirty | InternalSignal::SecretCleared { .. } => {}
+    }
+
+    out
+}
+
 fn handle_internal_signal(
     app: &AppHandle,
     connections: &Arc<ActiveConnections>,
@@ -215,21 +315,13 @@ fn handle_internal_signal(
     let Ok(cfg) = load_config(&db) else {
         return;
     };
-    let should_send_external = connections.count() == 0 || cfg.notify_always_external;
-    let newly_entered = tracker.diff_new(&attn.items);
 
-    if !should_send_external {
-        return;
-    }
-
-    let creds: Arc<dyn CredentialStore + Send + Sync> = Arc::new(AppCredentialStore);
-    match signal {
+    let completed_meta = match &signal {
         InternalSignal::AcpTurnCompleted { session_id } => {
-            let summary_opt = crate::acp::list_attention_summaries()
+            crate::acp::list_attention_summaries()
                 .into_iter()
-                .find(|s| s.id == session_id);
-            let (title, tool_id, project_name) = match summary_opt {
-                Some(s) => {
+                .find(|s| s.id == *session_id)
+                .map(|s| {
                     let project = std::path::Path::new(&s.directory)
                         .file_name()
                         .and_then(|n| n.to_str())
@@ -240,89 +332,42 @@ fn handle_internal_signal(
                         s.title
                     };
                     (Some(title), Some(s.tool_id), project)
-                }
-                None => (None, None, None),
-            };
-            let notification = DesensitizedNotification::new_sanitized(
-                NotifyEventType::Completed,
-                &cfg.host_id,
-                &cfg.host_name,
-                Some(session_id),
-                title.as_deref(),
-                project_name.as_deref(),
-                tool_id.as_deref(),
-                unix_now_secs(),
-                "Turn completed",
-            );
-            dispatch_offline_nonblocking(
-                Arc::clone(&db),
-                Arc::clone(&creds),
-                Arc::clone(throttle),
-                notification,
-            );
+                })
         }
-        InternalSignal::SecretOpened(notice) => {
-            let summary = if notice.aliases.is_empty() {
-                "Return to desktop to approve secret read".to_owned()
-            } else {
-                format!(
-                    "Return to desktop to approve secret(s): {}",
-                    notice.aliases.join(", ")
-                )
-            };
-            let notification = DesensitizedNotification::new_sanitized(
-                NotifyEventType::SecretDesktopOnly,
-                &cfg.host_id,
-                &cfg.host_name,
-                notice.session_id,
-                Some(&notice.source),
-                None,
-                None,
-                unix_now_secs(),
-                &summary,
-            );
-            dispatch_offline_nonblocking(
-                Arc::clone(&db),
-                Arc::clone(&creds),
-                Arc::clone(throttle),
-                notification,
-            );
-        }
-        InternalSignal::AttentionDirty | InternalSignal::SecretCleared { .. } => {
-            for item in newly_entered {
-                let event_type = match item.kind {
-                    AttentionKind::SecretDesktopOnly => continue, // handled by SecretOpened
-                    AttentionKind::Approval => NotifyEventType::Approval,
-                    AttentionKind::Answer => NotifyEventType::Answer,
-                    AttentionKind::Failure => NotifyEventType::Failure,
-                };
-                let notification = DesensitizedNotification::new_sanitized(
-                    event_type,
-                    &cfg.host_id,
-                    &cfg.host_name,
-                    item.session_id.clone(),
-                    Some(&item.title),
-                    item.project_name.as_deref(),
-                    item.tool_id.as_deref(),
-                    unix_now_secs(),
-                    &item.summary,
-                );
-                dispatch_offline_nonblocking(
-                    Arc::clone(&db),
-                    Arc::clone(&creds),
-                    Arc::clone(throttle),
-                    notification,
-                );
-            }
-        }
+        _ => None,
+    };
+
+    let notifications = plan_offline_notifications(
+        &cfg,
+        connections.count(),
+        tracker,
+        &attn,
+        &signal,
+        completed_meta,
+        unix_now_secs(),
+    );
+    if notifications.is_empty() {
+        return;
+    }
+
+    let creds: Arc<dyn CredentialStore + Send + Sync> = Arc::new(AppCredentialStore);
+    for notification in notifications {
+        dispatch_offline_nonblocking(
+            Arc::clone(&db),
+            Arc::clone(&creds),
+            Arc::clone(throttle),
+            notification,
+        );
     }
 }
 
 /// Reconcile running listeners, relay bridge, and keep-awake hold with persisted SQLite config.
+/// Serialized by `APPLY_LOCK` so overlapping config updates never interleave or leak sockets/tasks.
 pub async fn apply_runtime_state(
     db: Arc<Database>,
     app: Option<AppHandle>,
 ) -> Result<MobileRemoteStatus, String> {
+    let _apply_guard = apply_lock().lock().await;
     let creds = AppCredentialStore;
     let (host_identity, config) = ensure_host_identity(&db, &creds)?;
     let host_fingerprint = host_identity.public_identity().fingerprint();
@@ -465,22 +510,29 @@ pub fn get_status(db: &Database) -> Result<MobileRemoteStatus, String> {
     build_status(db, config, fingerprint)
 }
 
+pub(crate) fn config_update_requires_restart(
+    prev: &MobileRemoteConfig,
+    saved: &MobileRemoteConfig,
+    relay_token_updated: bool,
+) -> bool {
+    prev.enabled != saved.enabled
+        || prev.bind_port != saved.bind_port
+        || prev.relay_url != saved.relay_url
+        || prev.relay_room_id != saved.relay_room_id
+        || prev.has_relay_token != saved.has_relay_token
+        || relay_token_updated
+}
+
 pub async fn update_config(
     db: Arc<Database>,
     app: Option<AppHandle>,
     update: MobileRemoteConfigUpdate,
 ) -> Result<MobileRemoteStatus, String> {
+    let relay_token_updated = update.relay_token.is_some();
     let prev = load_config(&db)?;
     let saved = save_config(&db, &AppCredentialStore, update)?;
 
-    // Push live policy update if only `allow_persistent_rules` toggled while remaining enabled.
-    let needs_restart = prev.enabled != saved.enabled
-        || prev.bind_port != saved.bind_port
-        || prev.relay_url != saved.relay_url
-        || prev.relay_room_id != saved.relay_room_id
-        || prev.has_relay_token != saved.has_relay_token;
-
-    if needs_restart {
+    if config_update_requires_restart(&prev, &saved, relay_token_updated) {
         return apply_runtime_state(db, app).await;
     }
 
@@ -579,6 +631,10 @@ pub fn update_device_permission(
     permission: DevicePermission,
 ) -> Result<PairedDeviceRecord, String> {
     let updated = set_device_permission(db, device_id, permission)?;
+    if permission == DevicePermission::Readonly {
+        // Downgrading a device to read-only must immediately release any PTY width ownership it held (R6, R10).
+        crate::session_host::release_mobile_width_owner(device_id);
+    }
     let cfg = load_config(db)?;
     let _ = record_audit(
         db,
@@ -1304,6 +1360,35 @@ mod tests {
             other => panic!("unexpected relayed RPC response: {other:?}"),
         }
 
+        // Verify relayed revocation immediately pushes encrypted HostShuttingDown { reason: "device_revoked" }!
+        let relayed_dev_id = device_key.public_identity().device_id();
+        revoke_device(&shared.db, &relayed_dev_id, unix_now_secs()).unwrap();
+        shared
+            .connections
+            .disconnect_device(&relayed_dev_id, "device_revoked");
+        let revoke_frame = tokio::time::timeout(Duration::from_secs(2), async {
+            loop {
+                let Message::Binary(raw) = client_ws.next().await.unwrap().unwrap() else {
+                    panic!("expected binary");
+                };
+                if let RelayFrame::Forward { payload, .. } = RelayFrame::decode(&raw).unwrap() {
+                    break payload;
+                }
+            }
+        })
+        .await
+        .expect("relayed client receives immediate revocation frame");
+        let revoke_wire: WireMessage = cipher.decrypt_json(&revoke_frame).unwrap();
+        match revoke_wire {
+            WireMessage::Event {
+                event: mobile_protocol::RemoteEvent::HostShuttingDown { reason },
+                ..
+            } => {
+                assert_eq!(reason, "device_revoked");
+            }
+            other => panic!("expected HostShuttingDown revocation event over relay, got {other:?}"),
+        }
+
         bridge.shutdown().await;
         relay.shutdown().await;
     }
@@ -1564,12 +1649,28 @@ mod tests {
                 }
                 other => panic!("expected PtyGrid after resize, got {other:?}"),
             }
+
+            // Desktop automatic `session_host::resize` MUST NOT overwrite mobile-owned width (R6).
+            crate::session_host::resize(&sid, 120, 40).expect("desktop resize no-op while mobile owns");
+            let unchanged = crate::session_host::grid_state(&sid).unwrap();
+            assert_eq!((unchanged.cols, unchanged.rows), (50, 22));
+            assert_eq!(
+                unchanged.owner,
+                PtyWidthOwner::Mobile {
+                    device_id: "dev-mobile-1".into()
+                }
+            );
         });
 
-        // Releasing mobile width owner on disconnect restores Desktop ownership.
+        // Releasing mobile width owner (e.g. on disconnect or readonly downgrade) restores Desktop ownership.
         crate::session_host::release_mobile_width_owner("dev-mobile-1");
         let grid = crate::session_host::grid_state(&sid).unwrap();
         assert_eq!(grid.owner, PtyWidthOwner::Desktop);
+
+        // Once Desktop owns width again, desktop resize takes effect normally.
+        crate::session_host::resize(&sid, 100, 30).expect("desktop resize succeeds after release");
+        let after_desktop = crate::session_host::grid_state(&sid).unwrap();
+        assert_eq!((after_desktop.cols, after_desktop.rows), (100, 30));
 
         let _ = crate::session_host::close(&sid);
     }
@@ -1812,6 +1913,360 @@ mod tests {
             let _ = crate::acp::close(&sid);
             let _ = agent_thread.join();
         }
+    }
+
+    #[tokio::test]
+    async fn review_regressions_launch_catalog_remote_envelopes_quota_capability_and_notifications() {
+        use crate::mobile_remote::attention::{AttentionTracker, BackendAttentionSnapshot};
+        use crate::mobile_remote::events::InternalSignal;
+        use crate::mobile_remote::network::build_endpoint_candidates;
+        use crate::mobile_remote::rpc_handler::{build_attach_remote_envelope, build_launch_envelope};
+        use crate::mobile_remote::{config_update_requires_restart, plan_offline_notifications};
+        use mobile_protocol::{
+            AttentionItem, AttentionKind, RemoteLaunchInteraction, RemoteLaunchMode,
+            RemoteLaunchRequest, SecretApprovalReadonlyNotice, SessionKind,
+        };
+
+        let (db, _creds, _shared) = test_host_shared();
+
+        // 1. Seed a local Git project + SSH remote target + SSH remote project for LaunchCatalog & launch/attach tests.
+        let repo_dir = tempfile::tempdir().unwrap();
+        let status = std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(repo_dir.path())
+            .status()
+            .unwrap();
+        assert!(status.success());
+        std::fs::write(repo_dir.path().join("README.md"), "hello\n").unwrap();
+        assert!(std::process::Command::new("git")
+            .args(["-c", "user.email=t@t", "-c", "user.name=t", "add", "."])
+            .current_dir(repo_dir.path())
+            .status()
+            .unwrap()
+            .success());
+        assert!(std::process::Command::new("git")
+            .args(["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "init"])
+            .current_dir(repo_dir.path())
+            .status()
+            .unwrap()
+            .success());
+
+        db.with_connection(|conn| {
+            conn.execute(
+                "INSERT INTO projects (id, name, path, preferred_tool, last_opened)
+                 VALUES ('local-p1', 'LocalRepo', ?1, NULL, 100)",
+                rusqlite::params![repo_dir.path().to_string_lossy().to_string()],
+            )
+            .map_err(|e| e.to_string())?;
+            conn.execute(
+                "INSERT INTO remote_targets
+                   (id, name, host, port, user_name, auth_method, identity_file, ssh_config, default_path, enabled, created_at, updated_at)
+                 VALUES ('ssh-prod', 'ProdBox', 'prod.example.test', 22, 'dev', 'agent', NULL, NULL, '/srv/app', 1, 100, 100)",
+                [],
+            )
+            .map_err(|e| e.to_string())?;
+            conn.execute(
+                "INSERT INTO remote_projects
+                   (id, target_id, name, path, preferred_tool, updated_at)
+                 VALUES ('rp-1', 'ssh-prod', 'ProdApp', '/srv/app', NULL, 100)",
+                [],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(())
+        })
+        .unwrap();
+
+        let ctx = RpcContext {
+            db: Arc::clone(&db),
+            app: None,
+            device_id: "dev-1".into(),
+            device_name: "Phone".into(),
+            transport: TransportKind::Lan,
+        };
+
+        // LaunchCatalog includes local Git worktrees AND remote SSH projects.
+        let catalog_res = dispatch_rpc(ctx.clone(), RpcRequest::LaunchCatalog).await;
+        match catalog_res {
+            RpcResult::Ok {
+                data: RpcResponse::LaunchCatalog(cat),
+            } => {
+                let local = cat
+                    .projects
+                    .iter()
+                    .find(|p| p["id"] == "local-p1")
+                    .expect("local project listed");
+                assert!(local["worktrees"].as_array().is_some_and(|w| !w.is_empty()));
+                let remote_proj = cat
+                    .projects
+                    .iter()
+                    .find(|p| p["id"] == "rp-1" && p["isRemote"] == true)
+                    .expect("remote project listed in catalog");
+                assert_eq!(remote_proj["remoteProjectKey"], "remote:rp-1");
+                let target = cat
+                    .remote_targets
+                    .iter()
+                    .find(|t| t["id"] == "ssh-prod")
+                    .expect("remote target listed");
+                assert_eq!(target["projects"][0]["remoteProjectKey"], "remote:rp-1");
+            }
+            other => panic!("unexpected LaunchCatalog: {other:?}"),
+        }
+
+        // AttachRemoteSession envelope prefixes unprefixed projectId with `remote:`.
+        let attach_env = build_attach_remote_envelope(
+            &db,
+            "ssh-prod",
+            "cliora-rs-1",
+            &serde_json::json!({
+                "toolId": "codex",
+                "projectId": "rp-1",
+                "directory": "/srv/app",
+                "mode": "normal",
+                "interaction": "terminal"
+            }),
+        )
+        .expect("attach envelope");
+        assert_eq!(attach_env.request.project_id.as_deref(), Some("remote:rp-1"));
+        assert_eq!(
+            attach_env.request.remote_intent,
+            Some(crate::launch::RemoteLaunchIntent::Reattach {
+                remote_session_id: "cliora-rs-1".into()
+            })
+        );
+
+        // Remote SSH Terminal history resume maps to `RemoteLaunchIntent::Conversation`, NOT `envelope.resume_native_id`.
+        let remote_term_resume = build_launch_envelope(
+            &db,
+            RemoteLaunchRequest {
+                tool_id: "codex".into(),
+                interaction: RemoteLaunchInteraction::Terminal,
+                project_id: None,
+                workspace_id: None,
+                repository_id: None,
+                directory: Some("/srv/app".into()),
+                worktree_path: None,
+                target_id: Some("ssh-prod".into()),
+                preset_id: None,
+                mode: RemoteLaunchMode::Normal,
+                initial_prompt: None,
+                resume_native_id: Some("thread-123".into()),
+            },
+        )
+        .expect("remote terminal resume envelope");
+        assert_eq!(remote_term_resume.request.project_id.as_deref(), Some("remote:rp-1"));
+        assert!(remote_term_resume.resume_native_id.is_none());
+        assert_eq!(
+            remote_term_resume.request.remote_intent,
+            Some(crate::launch::RemoteLaunchIntent::Conversation {
+                native_id: "thread-123".into()
+            })
+        );
+
+        // Local Terminal history resume maps to `request.session_id` and leaves `envelope.resume_native_id` None.
+        let local_term_resume = build_launch_envelope(
+            &db,
+            RemoteLaunchRequest {
+                tool_id: "codex".into(),
+                interaction: RemoteLaunchInteraction::Terminal,
+                project_id: Some("local-p1".into()),
+                workspace_id: None,
+                repository_id: None,
+                directory: None,
+                worktree_path: None,
+                target_id: None,
+                preset_id: None,
+                mode: RemoteLaunchMode::Normal,
+                initial_prompt: None,
+                resume_native_id: Some("hist-local-9".into()),
+            },
+        )
+        .expect("local terminal resume envelope");
+        assert!(local_term_resume.resume_native_id.is_none());
+        assert_eq!(local_term_resume.request.session_id.as_deref(), Some("hist-local-9"));
+
+        // 2. Overview quota strictly classifies adapters by `official_usage()` (not local history association).
+        let overview = dispatch_rpc(ctx, RpcRequest::OverviewSnapshot).await;
+        match overview {
+            RpcResult::Ok {
+                data: RpcResponse::OverviewSnapshot(snap),
+            } => {
+                let find_quota = |tool: &str| {
+                    snap.quota_items
+                        .iter()
+                        .find(|q| q["toolId"] == tool)
+                        .unwrap_or_else(|| panic!("missing quota entry for {tool}"))
+                };
+                assert_eq!(find_quota("claude_code")["supported"], true);
+                assert_eq!(find_quota("codex")["supported"], true);
+                assert_eq!(find_quota("open_code")["supported"], false);
+                assert_eq!(find_quota("open_code")["status"], "unsupported");
+                assert_eq!(find_quota("cline")["supported"], false);
+                assert_eq!(find_quota("cline")["status"], "unsupported");
+                assert_eq!(find_quota("kiro")["supported"], false);
+                assert_eq!(find_quota("cursor")["supported"], false);
+                for adapter in crate::adapters::Registry::builtins().iter() {
+                    let q = find_quota(adapter.id());
+                    let expected_supported = adapter.official_usage().is_some();
+                    assert_eq!(q["supported"], expected_supported, "adapter {}", adapter.id());
+                }
+            }
+            other => panic!("unexpected OverviewSnapshot: {other:?}"),
+        }
+
+        // 3. Relay token rotation triggers restart even when `has_relay_token` stays true.
+        let mut prev_cfg = crate::mobile_remote::storage::MobileRemoteConfig {
+            enabled: true,
+            relay_url: "wss://relay.example.test/ws".into(),
+            relay_room_id: "room-1".into(),
+            has_relay_token: true,
+            ..Default::default()
+        };
+        let saved_cfg = prev_cfg.clone();
+        assert!(!config_update_requires_restart(&prev_cfg, &saved_cfg, false));
+        assert!(config_update_requires_restart(&prev_cfg, &saved_cfg, true));
+
+        // 4. Relay endpoint candidate is NOT advertised when `has_relay_token == false`.
+        prev_cfg.has_relay_token = false;
+        let eps_without_token = build_endpoint_candidates(&prev_cfg, Some(37219));
+        assert!(!eps_without_token.iter().any(|e| e.kind == TransportKind::Relay));
+        prev_cfg.has_relay_token = true;
+        let eps_with_token = build_endpoint_candidates(&prev_cfg, Some(37219));
+        assert!(eps_with_token.iter().any(|e| e.kind == TransportKind::Relay));
+
+        // 5. Offline notification planner respects `cfg.enabled` and never drops concurrent Attention items.
+        let mut tracker = AttentionTracker::default();
+        let attn = BackendAttentionSnapshot {
+            items: vec![AttentionItem {
+                item_id: "acp:s2:approval".into(),
+                kind: AttentionKind::Approval,
+                session_id: Some("s2".into()),
+                session_kind: SessionKind::Acp,
+                host_label: "local".into(),
+                target_id: None,
+                title: "Build".into(),
+                project_name: Some("cliora".into()),
+                tool_id: Some("codex".into()),
+                summary: "1 pending approval".into(),
+                pending_count: 1,
+                expires_at: None,
+                updated_at: 100,
+                secret_aliases: vec![],
+            }],
+            secret_notices: vec![],
+            running_count: 0,
+        };
+
+        let disabled_cfg = crate::mobile_remote::storage::MobileRemoteConfig {
+            enabled: false,
+            ..Default::default()
+        };
+        assert!(plan_offline_notifications(
+            &disabled_cfg,
+            0,
+            &mut tracker,
+            &attn,
+            &InternalSignal::AttentionDirty,
+            None,
+            100,
+        )
+        .is_empty());
+
+        // Reset tracker and test enabled + AcpTurnCompleted concurrent with new Approval: BOTH emitted!
+        let mut tracker = AttentionTracker::default();
+        let enabled_cfg = crate::mobile_remote::storage::MobileRemoteConfig {
+            enabled: true,
+            host_id: "h1".into(),
+            host_name: "DevHost".into(),
+            ..Default::default()
+        };
+        let planned = plan_offline_notifications(
+            &enabled_cfg,
+            0,
+            &mut tracker,
+            &attn,
+            &InternalSignal::AcpTurnCompleted {
+                session_id: "s1".into(),
+            },
+            Some((Some("Chat 1".into()), Some("codex".into()), Some("cliora".into()))),
+            100,
+        );
+        assert_eq!(planned.len(), 2);
+        assert!(planned.iter().any(|n| n.event_type == NotifyEventType::Approval));
+        assert!(planned.iter().any(|n| n.event_type == NotifyEventType::Completed));
+
+        // SecretOpened concurrent with a new Failure emits SecretDesktopOnly (once) + Failure.
+        let attn2 = BackendAttentionSnapshot {
+            items: vec![
+                attn.items[0].clone(),
+                AttentionItem {
+                    item_id: "secret:src:200:0".into(),
+                    kind: AttentionKind::SecretDesktopOnly,
+                    session_id: None,
+                    session_kind: SessionKind::SecretPrompt,
+                    host_label: "local".into(),
+                    target_id: None,
+                    title: "Codex".into(),
+                    project_name: None,
+                    tool_id: None,
+                    summary: "Desktop secret approval required".into(),
+                    pending_count: 1,
+                    expires_at: Some(200),
+                    updated_at: 105,
+                    secret_aliases: vec!["api-key".into()],
+                },
+                AttentionItem {
+                    item_id: "acp:s3:failure".into(),
+                    kind: AttentionKind::Failure,
+                    session_id: Some("s3".into()),
+                    session_kind: SessionKind::Acp,
+                    host_label: "local".into(),
+                    target_id: None,
+                    title: "Failed".into(),
+                    project_name: None,
+                    tool_id: Some("codex".into()),
+                    summary: "ACP session failed".into(),
+                    pending_count: 1,
+                    expires_at: None,
+                    updated_at: 105,
+                    secret_aliases: vec![],
+                },
+            ],
+            secret_notices: vec![SecretApprovalReadonlyNotice {
+                aliases: vec!["api-key".into()],
+                source: "Codex".into(),
+                expires_at: 200,
+                session_id: None,
+            }],
+            running_count: 0,
+        };
+        let planned2 = plan_offline_notifications(
+            &enabled_cfg,
+            0,
+            &mut tracker,
+            &attn2,
+            &InternalSignal::SecretOpened(SecretApprovalReadonlyNotice {
+                aliases: vec!["api-key".into()],
+                source: "Codex".into(),
+                expires_at: 200,
+                session_id: None,
+            }),
+            None,
+            105,
+        );
+        assert_eq!(
+            planned2
+                .iter()
+                .filter(|n| n.event_type == NotifyEventType::SecretDesktopOnly)
+                .count(),
+            1
+        );
+        assert_eq!(
+            planned2
+                .iter()
+                .filter(|n| n.event_type == NotifyEventType::Failure)
+                .count(),
+            1
+        );
     }
 
     mod os_pipe {
