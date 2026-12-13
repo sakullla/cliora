@@ -435,10 +435,20 @@ impl MobileConnectionManager {
         .await
         {
             Ok(established) => {
-                let status = self.install_established_session(&host, generation, established);
-                // Perform automatic catch-up subscription in the background / inline best-effort.
-                let _ = self.run_subscribe_catchup(&host.host_id, generation).await;
-                Ok(status)
+                let _ = self.install_established_session(&host, generation, established);
+                // Release `connect_gate` BEFORE awaiting `Subscribe` so immediate session teardown
+                // (e.g. peer closing, rejecting `ClientFinish`, or sending `HostShuttingDown`)
+                // can acquire `connect_gate` immediately instead of stalling until `rpc_timeout`.
+                drop(_gate);
+                if self
+                    .run_subscribe_catchup(&host.host_id, generation)
+                    .await
+                    .is_err()
+                {
+                    tokio::task::yield_now().await;
+                    let _sync_gate = self.inner.connect_gate.lock().await;
+                }
+                Ok(self.status())
             }
             Err(TransportError::HostOffline { reason, attempts }) => {
                 let status = ConnectionStatus {
@@ -873,10 +883,10 @@ async fn run_subscribe_catchup_inner(
     let rpc_tx = {
         let guard = inner.live.lock().expect("live mutex poisoned");
         let Some(handle) = guard.as_ref() else {
-            return Ok(());
+            return Err(ClientError::NotConnected(ConnectionState::Reconnecting));
         };
         if handle.generation != generation || handle.host_id != host_id {
-            return Ok(());
+            return Err(ClientError::NotConnected(ConnectionState::Reconnecting));
         }
         handle.rpc_tx.clone()
     };
@@ -890,28 +900,32 @@ async fn run_subscribe_catchup_inner(
         .await
         .is_err()
     {
-        return Ok(());
+        return Err(ClientError::NotConnected(ConnectionState::Reconnecting));
     }
 
-    if let Ok(Ok(Ok(RpcResponse::Subscribed(result)))) =
-        tokio::time::timeout(inner.config.rpc_timeout, reply_rx).await
-    {
-        let now = unix_now_secs();
-        if let Ok(mut reg) = inner.sync_registry.lock() {
-            let host_sync = reg.host_mut(host_id);
-            for acp in &result.acp_catchups {
-                host_sync.apply_acp_catchup(acp, now);
+    match tokio::time::timeout(inner.config.rpc_timeout, reply_rx).await {
+        Ok(Ok(Ok(RpcResponse::Subscribed(result)))) => {
+            let now = unix_now_secs();
+            if let Ok(mut reg) = inner.sync_registry.lock() {
+                let host_sync = reg.host_mut(host_id);
+                for acp in &result.acp_catchups {
+                    host_sync.apply_acp_catchup(acp, now);
+                }
+                for pty in &result.pty_replays {
+                    host_sync.apply_pty_replay(pty);
+                }
             }
-            for pty in &result.pty_replays {
-                host_sync.apply_pty_replay(pty);
-            }
+            let _ = inner.event_tx.send(CompanionEvent::Subscribed {
+                host_id: host_id.to_owned(),
+                result,
+            });
+            Ok(())
         }
-        let _ = inner.event_tx.send(CompanionEvent::Subscribed {
-            host_id: host_id.to_owned(),
-            result,
-        });
+        Ok(Ok(Ok(_))) => Ok(()),
+        Ok(Ok(Err(rpc_err))) => Err(ClientError::Rpc(rpc_err)),
+        Ok(Err(_)) => Err(ClientError::NotConnected(ConnectionState::Reconnecting)),
+        Err(_) => Err(ClientError::RpcTimeout),
     }
-    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1074,7 +1088,62 @@ async fn run_encrypted_session_loop(
         }
     }
 
-    // Fail any in-flight RPC callers immediately so UI never hangs.
+    // Drain any already-queued inbound frames (e.g. `HostShuttingDown` or relay `HostOffline`)
+    // that arrived before an outbound write failed and broke out of the select loop.
+    if !manual_shutdown && host_offline_reason.is_none() {
+        while let Ok(frame) = inbound_rx.try_recv() {
+            match frame {
+                TransportFrame::Payload(bytes) => {
+                    let Ok(wire) = recv_cipher.decrypt_json::<WireMessage>(&bytes) else {
+                        break;
+                    };
+                    match wire {
+                        WireMessage::Event { seq, event } => {
+                            handle_live_remote_event(&inner, &host_id, &host_name, seq, &event);
+                            if let RemoteEvent::HostShuttingDown { reason } = event {
+                                if reason.contains("revoked") {
+                                    device_revoked = true;
+                                }
+                                host_offline_reason = Some(reason);
+                                break;
+                            }
+                        }
+                        WireMessage::Response { id, result } => {
+                            if let Some(tx) = pending.remove(&id) {
+                                match result {
+                                    RpcResult::Ok { data } => {
+                                        let _ = tx.send(Ok(data));
+                                    }
+                                    RpcResult::Err { error } => {
+                                        if error.code == ErrorCode::DeviceRevoked {
+                                            device_revoked = true;
+                                            host_offline_reason = Some(error.message.clone());
+                                        } else if error.code == ErrorCode::ServiceDisabled {
+                                            host_offline_reason = Some(error.message.clone());
+                                        }
+                                        let _ = tx.send(Err(error));
+                                    }
+                                }
+                            }
+                            if device_revoked || host_offline_reason.is_some() {
+                                break;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                TransportFrame::HostOffline(reason) => {
+                    host_offline_reason = Some(reason);
+                    break;
+                }
+                TransportFrame::HostOnline | TransportFrame::Closed(_) => {}
+            }
+        }
+    }
+
+    // Close `rpc_rx` and fail every in-flight AND queued RPC caller immediately BEFORE awaiting
+    // `connect_gate` so concurrent `send_rpc` / `Subscribe` calls never stall on teardown.
+    rpc_rx.close();
     let fail_code = if device_revoked {
         ErrorCode::DeviceRevoked
     } else if host_offline_reason.is_some() {
@@ -1091,6 +1160,12 @@ async fn run_encrypted_session_loop(
             RpcErrorPayload::new(fail_code, fail_msg.clone()).with_retryable(!device_revoked)
         ));
     }
+    while let Ok(call) = rpc_rx.try_recv() {
+        let _ = call.reply_tx.send(Err(
+            RpcErrorPayload::new(fail_code, fail_msg.clone()).with_retryable(!device_revoked)
+        ));
+    }
+    drop(rpc_rx);
 
     // Serialize generation check, live-handle teardown, status transition, and reconnect spawn
     // under `connect_gate` so a stale session can never race against `disconnect` or `select_host`.

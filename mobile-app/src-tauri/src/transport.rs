@@ -697,6 +697,18 @@ async fn open_direct_ws(
                     };
                     if ws_sink.send(Message::Binary(bytes.into())).await.is_err() {
                         close_reason = Some("websocket write failed".to_owned());
+                        // Drain any already-buffered inbound frames (e.g. `HostShuttingDown`)
+                        // that the peer transmitted right before closing the socket.
+                        for _ in 0..16 {
+                            match tokio::time::timeout(Duration::from_millis(25), ws_source.next()).await {
+                                Ok(Some(Ok(Message::Binary(data)))) if data.len() <= MAX_FRAME_BYTES => {
+                                    if inbound_tx.send(TransportFrame::Payload(data.to_vec())).await.is_err() {
+                                        break;
+                                    }
+                                }
+                                _ => break,
+                            }
+                        }
                         break;
                     }
                 }
@@ -889,6 +901,30 @@ async fn open_relay_ws(
                         Ok(encoded) => {
                             if ws_sink.send(Message::Binary(encoded.into())).await.is_err() {
                                 close_reason = Some("relay forward write failed".to_owned());
+                                for _ in 0..16 {
+                                    match tokio::time::timeout(Duration::from_millis(25), ws_source.next()).await {
+                                        Ok(Some(Ok(Message::Binary(data)))) => {
+                                            match RelayFrame::decode(&data) {
+                                                Ok(RelayFrame::Forward { payload, .. }) => {
+                                                    if inbound_tx.send(TransportFrame::Payload(payload)).await.is_err() {
+                                                        break;
+                                                    }
+                                                }
+                                                Ok(RelayFrame::HostOffline { reason, .. })
+                                                | Ok(RelayFrame::Error {
+                                                    code: RelayErrorCode::HostOffline,
+                                                    message: reason,
+                                                }) => {
+                                                    let _ = inbound_tx.send(TransportFrame::HostOffline(reason)).await;
+                                                    sent_terminal = true;
+                                                    break;
+                                                }
+                                                _ => {}
+                                            }
+                                        }
+                                        _ => break,
+                                    }
+                                }
                                 break;
                             }
                         }

@@ -1504,3 +1504,191 @@ async fn detects_flattened_acp_ended_events_and_disconnects_old_host_when_pairin
     srv_a.stop().await;
     srv_b.stop().await;
 }
+
+#[tokio::test]
+async fn connect_host_does_not_deadlock_when_peer_closes_or_shuts_down_immediately_after_client_finish() {
+    #[derive(Clone, Copy)]
+    enum ImmediateAction {
+        ShutdownAndClose,
+        AbruptDrop,
+    }
+
+    async fn spawn_immediate_exit_server(
+        host_identity: IdentityKeyPair,
+        device_pub: PublicIdentity,
+        action: ImmediateAction,
+    ) -> (String, JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let task = tokio::spawn(async move {
+            let Ok((stream, _)) = listener.accept().await else {
+                return;
+            };
+            let ws_cfg = WebSocketConfig::default()
+                .max_message_size(Some(MAX_FRAME_BYTES))
+                .max_frame_size(Some(MAX_FRAME_BYTES));
+            let Ok(mut ws) = tokio_tungstenite::accept_async_with_config(stream, Some(ws_cfg)).await
+            else {
+                return;
+            };
+            let Some(Ok(Message::Binary(hello_raw))) = ws.next().await else {
+                return;
+            };
+            let Ok(HandshakeMessage::ClientHello(hello)) =
+                serde_json::from_slice::<HandshakeMessage>(&hello_raw)
+            else {
+                return;
+            };
+            let Ok((server_hs, server_hello)) = ServerHandshake::respond(
+                &host_identity,
+                &hello,
+                device_pub,
+                DevicePermission::Control,
+                false,
+            ) else {
+                return;
+            };
+            let sh_bytes = serde_json::to_vec(&HandshakeMessage::ServerHello(server_hello)).unwrap();
+            if ws.send(Message::Binary(sh_bytes.into())).await.is_err() {
+                return;
+            }
+            let Some(Ok(Message::Binary(finish_raw))) = ws.next().await else {
+                return;
+            };
+            let Ok(HandshakeMessage::ClientFinish(finish)) =
+                serde_json::from_slice::<HandshakeMessage>(&finish_raw)
+            else {
+                return;
+            };
+            let Ok((mut cipher, _)) = server_hs.verify_client_finish(&finish) else {
+                return;
+            };
+            match action {
+                ImmediateAction::ShutdownAndClose => {
+                    let frame = cipher
+                        .encrypt_json(&WireMessage::Event {
+                            seq: 1,
+                            event: RemoteEvent::HostShuttingDown {
+                                reason: "service_disabled".to_owned(),
+                            },
+                        })
+                        .unwrap();
+                    let _ = ws.send(Message::Binary(frame.into())).await;
+                    let _ = ws.close(None).await;
+                }
+                ImmediateAction::AbruptDrop => {
+                    drop(ws);
+                }
+            }
+        });
+        (format!("ws://{addr}/ws"), task)
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(MobileStore::open(dir.path().to_path_buf()).unwrap());
+    let device_pub = store.device_identity().unwrap().public_identity();
+    let host_identity = IdentityKeyPair::generate().unwrap();
+    let host_pub = host_identity.public_identity();
+
+    // Configure a long 10-second `rpc_timeout` so any `connect_gate` self-deadlock would
+    // fail the 1.5-second completion bound immediately.
+    let mut cfg = fast_config(false);
+    cfg.rpc_timeout = Duration::from_secs(10);
+
+    // Case A: Server sends `HostShuttingDown` and closes right after `ClientFinish`.
+    let (url_a, srv_a) = spawn_immediate_exit_server(
+        host_identity.clone(),
+        device_pub.clone(),
+        ImmediateAction::ShutdownAndClose,
+    )
+    .await;
+    store
+        .upsert_host(
+            StoredHostProfile {
+                host_id: host_pub.host_id(),
+                host_name: "Immediate Exit Host".to_owned(),
+                host_pubkey_b64: host_pub.to_b64(),
+                host_fingerprint: host_pub.fingerprint(),
+                permission: DevicePermission::Control,
+                allow_persistent_rules: false,
+                endpoints: vec![EndpointCandidate::new(TransportKind::Lan, url_a)],
+                relay_room_id: None,
+                relay_room_token_b64: None,
+                paired_at: unix_now_secs(),
+                last_connected_at: None,
+                last_transport: None,
+            },
+            true,
+        )
+        .unwrap();
+
+    let manager = MobileConnectionManager::new(
+        Arc::clone(&store),
+        Arc::new(RecordingNotificationDispatcher::new()),
+        cfg.clone(),
+    );
+
+    let start = std::time::Instant::now();
+    let _status = tokio::time::timeout(Duration::from_millis(1500), manager.connect_host(None))
+        .await
+        .expect("connect_host must not stall on connect_gate")
+        .expect("connect_host returns updated status");
+    assert!(
+        start.elapsed() < Duration::from_secs(2),
+        "connect_host took {:?} (expected well below 10s rpc_timeout)",
+        start.elapsed()
+    );
+    let deadline_res = tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            if manager.status().state == ConnectionState::HostOffline {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await;
+    assert!(
+        deadline_res.is_ok(),
+        "expected HostOffline, got {:?}",
+        manager.status()
+    );
+    let _ = srv_a.await;
+
+    // Case B: Server abruptly drops connection right after `ClientFinish`.
+    let (url_b, srv_b) = spawn_immediate_exit_server(
+        host_identity,
+        device_pub,
+        ImmediateAction::AbruptDrop,
+    )
+    .await;
+    store
+        .update_host_endpoints(
+            &host_pub.host_id(),
+            vec![EndpointCandidate::new(TransportKind::Lan, url_b)],
+        )
+        .unwrap();
+
+    let start = std::time::Instant::now();
+    let _status = tokio::time::timeout(Duration::from_millis(1500), manager.connect_host(None))
+        .await
+        .expect("connect_host must not stall on abrupt drop after ClientFinish")
+        .expect("connect_host returns updated status");
+    assert!(
+        start.elapsed() < Duration::from_secs(2),
+        "connect_host took {:?} (expected well below 10s rpc_timeout)",
+        start.elapsed()
+    );
+    tokio::time::timeout(Duration::from_secs(1), async {
+        loop {
+            if manager.status().state == ConnectionState::Reconnecting {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+    .expect("transitioned promptly to Reconnecting");
+    let _ = srv_b.await;
+
+    manager.disconnect().await;
+}
