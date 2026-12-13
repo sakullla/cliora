@@ -566,7 +566,7 @@ export function RemoteControlSettings() {
           item.channelId === channel.channelId
             ? {
                 ...item,
-                lastStatus: result.ok ? 'ok' : 'error',
+                lastStatus: result.ok ? 'ok' : 'failed',
                 lastError: result.error ?? null,
                 lastSentAt: result.sentAt,
               }
@@ -1399,7 +1399,7 @@ export function RemoteControlSettings() {
                       {channel.lastStatus === 'ok' && (
                         <Badge tone="success">{t('settings.mobileRemote.notifyLastStatusOk')}</Badge>
                       )}
-                      {channel.lastStatus === 'error' && (
+                      {channel.lastStatus && channel.lastStatus !== 'ok' && (
                         <Badge tone="danger">
                           {t('settings.mobileRemote.notifyLastStatusError', { error: channel.lastError || '' })}
                         </Badge>

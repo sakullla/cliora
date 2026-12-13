@@ -6367,8 +6367,18 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                         <strong>{t('settings.mobileRemote.ptyWidthOwnedTitle')}</strong>
                         <span className={styles.endedDetail}>{t('settings.mobileRemote.ptyWidthOwnedDetail', { cols: ptyGrid.cols, rows: ptyGrid.rows })}</span>
                       </span>
-                      <Button variant="secondary" size="sm" className={styles.endedRestart} disabled={reclaimingWidthId === session.id} onClick={() => void reclaimDesktopWidth()} icon={<Icon name="monitor" size={13} />}>
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        className={styles.endedRestart}
+                        disabled={reclaimingWidthId === session.id}
+                        aria-label={t('settings.mobileRemote.ptyWidthReclaim')}
+                        title={t('settings.mobileRemote.ptyWidthReclaim')}
+                        onClick={() => void reclaimDesktopWidth()}
+                        icon={<Icon name="monitor" size={13} />}
+                      >
                         <span className={styles.endedRestartLabel}>{reclaimingWidthId === session.id ? t('settings.mobileRemote.ptyWidthReclaiming') : t('settings.mobileRemote.ptyWidthReclaim')}</span>
+                        <span className={styles.endedRestartShort} aria-hidden="true">{t('settings.mobileRemote.ptyWidthReclaimShort')}</span>
                       </Button>
                     </div> : null} />;
                 })}

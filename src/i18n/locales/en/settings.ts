@@ -817,6 +817,7 @@ export default {
     ptyWidthOwnedTitle: 'Terminal width controlled by mobile',
     ptyWidthOwnedDetail: 'Mobile locked grid at {{cols}}×{{rows}}. Automatic desktop resize is paused to prevent layout conflicts.',
     ptyWidthReclaim: 'Reclaim desktop width',
+    ptyWidthReclaimShort: 'Desktop',
     ptyWidthReclaiming: 'Reclaiming…',
   },
 };

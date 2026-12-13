@@ -332,6 +332,16 @@ async function installMobileRemoteHarness(page: Page, options: MobileMockOptions
         calls.channelTests.push(args.channelId);
         const sentAt = Math.floor(Date.now() / 1000);
         const target = channels.find((c) => c.channelId === args.channelId);
+        // Simulate a real backend delivery failure (`lastStatus: 'failed'`, matching Rust notify.rs)
+        // on the pre-existing `ch-1` webhook while newly added channels succeed.
+        if (args.channelId === 'ch-1') {
+          if (target) {
+            target.lastStatus = 'failed';
+            target.lastError = 'connection refused';
+            target.lastSentAt = sentAt;
+          }
+          return { channelId: args.channelId, ok: false, error: 'connection refused', sentAt };
+        }
         if (target) {
           target.lastStatus = 'ok';
           target.lastError = null;
@@ -582,6 +592,13 @@ test('offline notification channels CRUD, test send, and audit log viewer', asyn
 
   const modal = await openMobileRemoteSettings(page);
 
+  // Failed test send persists `lastStatus: 'failed'` (matching Rust notify.rs) and renders both banner & per-channel failure badge.
+  const webhookRow = modal.locator('[data-notify-channel="ch-1"]');
+  await expect(webhookRow).toBeVisible();
+  await webhookRow.getByRole('button', { name: '发送测试' }).click();
+  await expect(modal).toContainText('「Team Webhook」发送失败：connection refused');
+  await expect(webhookRow).toContainText('上次发送失败：connection refused');
+
   // Add a Bark channel via sub-view.
   await modal.getByRole('button', { name: '新增通知通道' }).click();
   const form = modal.locator('[data-mobile-channel-form]');
@@ -622,7 +639,7 @@ test('offline notification channels CRUD, test send, and audit log viewer', asyn
   await auditView.getByRole('button', { name: '刷新' }).click();
   const calls = await getCalls(page);
   expect(calls.channelSaves.length).toBe(1);
-  expect(calls.channelTests).toEqual(['ch-2']);
+  expect(calls.channelTests).toEqual(['ch-1', 'ch-2']);
   expect(calls.channelDeletes).toEqual(['ch-2']);
   expect(calls.auditRequests).toBeGreaterThanOrEqual(2);
   expect(pageErrors).toEqual([]);
@@ -692,8 +709,11 @@ test('desktop Workbench live-syncs externally created PTY sessions and PTY width
   await page.waitForTimeout(150);
   expect((await getCalls(page)).resizeCalls.length).toBe(resizesBefore);
 
-  // Reclaiming width calls `mobile_remote_reclaim_pty_width` and restores desktop ownership.
-  await ownerBar.getByRole('button', { name: '切回桌面列宽' }).click();
+  // Reclaiming width button has accessible name/tooltip even in compact frames, calls `mobile_remote_reclaim_pty_width`, and restores desktop ownership.
+  const reclaimButton = ownerBar.getByRole('button', { name: '切回桌面列宽' });
+  await expect(reclaimButton).toHaveAttribute('aria-label', '切回桌面列宽');
+  await expect(reclaimButton).toHaveAttribute('title', '切回桌面列宽');
+  await reclaimButton.click();
   await expect(ownerBar).toBeHidden();
   await expect(pane).toHaveAttribute('data-width-owner', 'desktop');
   const reclaimCalls = (await getCalls(page)).reclaimCalls;

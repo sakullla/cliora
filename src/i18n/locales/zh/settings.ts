@@ -817,6 +817,7 @@ export default {
     ptyWidthOwnedTitle: '当前终端列宽由手机端接管',
     ptyWidthOwnedDetail: '手机端锁定尺寸 {{cols}}×{{rows}}，桌面自动缩放已暂停以免排版错乱。',
     ptyWidthReclaim: '切回桌面列宽',
+    ptyWidthReclaimShort: '桌面列宽',
     ptyWidthReclaiming: '切换中…',
   },
 };
