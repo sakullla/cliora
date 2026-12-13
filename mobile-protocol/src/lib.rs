@@ -46,7 +46,8 @@ pub use authz::{
 };
 pub use crypto::{
     Direction, RecvCipher, SendCipher, SessionCipher, SessionRole, AEAD_TAG_LEN,
-    ENCRYPTED_FRAME_OVERHEAD, ENCRYPTED_FRAME_VERSION, ENCRYPTED_HEADER_LEN, MAX_PLAINTEXT_BYTES,
+    ENCRYPTED_FRAME_OVERHEAD, ENCRYPTED_FRAME_VERSION, ENCRYPTED_HEADER_LEN,
+    MAX_ENCRYPTED_FRAME_BYTES, MAX_PLAINTEXT_BYTES,
 };
 pub use error::{ErrorCode, ProtocolError, RpcErrorPayload};
 pub use handshake::{
@@ -65,14 +66,15 @@ pub use pairing::{PairRequest, PairResponse, PairingTicket, PairingTicketStore};
 pub use relay::{
     compute_relay_register_mac, constant_time_token_eq, derive_room_token,
     verify_relay_register_mac, RelayErrorCode, RelayFrame, RelayRegister, RelayRegistered,
-    RelayRole, DEFAULT_RELAY_AUTH_SKEW_SECS,
+    RelayRole, DEFAULT_RELAY_AUTH_SKEW_SECS, MAX_RELAY_CONN_ID_LEN, MAX_RELAY_FORWARD_OVERHEAD,
 };
 pub use rpc::{
-    classify_forbidden_raw_method, sort_attention_items, AcpCatchUpPayload, ActionAckPayload,
+    classify_forbidden_raw_method, sort_attention_items, AccessDecision, AcpCatchUpPayload,
+    AcpHunkRevertOutcomePayload, AcpRevertOutcomePayload, AcpUndoOutcomePayload, ActionAckPayload,
     AttentionItem, AttentionKind, BatchPermissionDecision, ConnectionState, ElicitationAction,
-    HostStatusPayload, LaunchCatalogPayload, OfflineOverviewCache, OverviewSnapshotPayload,
-    PtyGridState, PtyReplayPayload, PtyWidthOwner, RemoteAcpAttachment, RemoteEvent,
-    RemoteLaunchInteraction, RemoteLaunchRequest, RewindTarget, RpcRequest, RpcResponse, RpcResult,
-    SecretApprovalReadonlyNotice, SessionKind, SubscribeResult, WireMessage,
-    WorkbenchSnapshotPayload,
+    HostStatusPayload, HunkRange, LaunchCatalogPayload, OfflineOverviewCache,
+    OverviewSnapshotPayload, PtyGridState, PtyReplayPayload, PtyWidthOwner, RemoteAcpAttachment,
+    RemoteEvent, RemoteLaunchInteraction, RemoteLaunchMode, RemoteLaunchRequest, RewindTarget,
+    RpcRequest, RpcResponse, RpcResult, SecretApprovalReadonlyNotice, SessionKind, SubscribeResult,
+    WireMessage, WorkbenchSnapshotPayload,
 };

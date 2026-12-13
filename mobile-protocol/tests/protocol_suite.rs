@@ -1,21 +1,25 @@
 use std::collections::BTreeMap;
 
+use base64::engine::general_purpose::STANDARD as B64_STD;
+use base64::Engine as _;
 use mobile_protocol::{
     authorize, classify_forbidden_raw_method, compute_relay_register_mac, constant_time_token_eq,
-    derive_room_token, sanitize_notification_text, sort_attention_items, verify_relay_register_mac,
-    AcpCatchUpPayload, ActionAckPayload, AttentionItem, AttentionKind, AuditEventKind,
-    AuditOutcome, AuthzPolicy, AuthzTier, BatchPermissionDecision, ClientHandshake,
-    ConnectionState, DesensitizedNotification, DevicePermission, DevicePlatform, ElicitationAction,
-    EndpointCandidate, ErrorCode, HandshakeMessage, HostStatusPayload, IdentityKeyPair,
-    LaunchCatalogPayload, NotifyChannelKind, NotifyEventType, OfflineOverviewCache,
-    OverviewSnapshotPayload, PairRequest, PairResponse, PairingTicket, PairingTicketStore,
-    ProtocolError, PtyGridState, PtyReplayPayload, PtyWidthOwner, RelayErrorCode, RelayFrame,
-    RelayRegister, RelayRegistered, RelayRole, RemoteAcpAttachment, RemoteAuditEntry, RemoteEvent,
-    RemoteLaunchInteraction, RemoteLaunchRequest, RewindTarget, RpcErrorPayload, RpcRequest,
-    RpcResponse, RpcResult, SecretApprovalReadonlyNotice, ServerHandshake, SessionKind,
-    SubscribeResult, TransportKind, WireMessage, WorkbenchSnapshotPayload,
-    DEFAULT_RELAY_AUTH_SKEW_SECS, MAX_FRAME_BYTES, MAX_PLAINTEXT_BYTES, PAIRING_URI_PREFIX,
-    PROTOCOL_NAME,
+    derive_id_from_pubkey_bytes, derive_room_token, sanitize_notification_text,
+    sort_attention_items, verify_relay_register_mac, AccessDecision, AcpCatchUpPayload,
+    AcpHunkRevertOutcomePayload, AcpRevertOutcomePayload, AcpUndoOutcomePayload, ActionAckPayload,
+    AttentionItem, AttentionKind, AuditEventKind, AuditOutcome, AuthzPolicy, AuthzTier,
+    BatchPermissionDecision, ClientHandshake, ConnectionState, DesensitizedNotification,
+    DevicePermission, DevicePlatform, ElicitationAction, EndpointCandidate, ErrorCode,
+    HandshakeMessage, HostStatusPayload, HunkRange, IdentityKeyPair, LaunchCatalogPayload,
+    NotifyChannelKind, NotifyEventType, OfflineOverviewCache, OverviewSnapshotPayload, PairRequest,
+    PairResponse, PairingTicket, PairingTicketStore, ProtocolError, PtyGridState, PtyReplayPayload,
+    PtyWidthOwner, PublicIdentity, RelayErrorCode, RelayFrame, RelayRegister, RelayRegistered,
+    RelayRole, RemoteAcpAttachment, RemoteAuditEntry, RemoteEvent, RemoteLaunchInteraction,
+    RemoteLaunchMode, RemoteLaunchRequest, RewindTarget, RpcErrorPayload, RpcRequest, RpcResponse,
+    RpcResult, SecretApprovalReadonlyNotice, ServerHandshake, SessionKind, SubscribeResult,
+    TransportKind, WireMessage, WorkbenchSnapshotPayload, DEFAULT_RELAY_AUTH_SKEW_SECS,
+    MAX_FRAME_BYTES, MAX_PLAINTEXT_BYTES, MAX_RELAY_CONN_ID_LEN, PAIRING_URI_PREFIX, PROTOCOL_NAME,
+    PROTOCOL_VERSION,
 };
 
 fn sample_endpoints() -> Vec<EndpointCandidate> {
@@ -51,6 +55,47 @@ fn identity_keygen_derivation_and_signatures() {
         pub_b.verify_b64(b"tampered", &sig_b64),
         Err(ProtocolError::InvalidSignature)
     ));
+
+    // Weak / small-order Ed25519 public keys MUST be rejected (R2 strict verification).
+    let mut identity_point = [0u8; 32];
+    identity_point[0] = 1; // Compressed Edwards identity point (order 1)
+    assert!(matches!(
+        PublicIdentity::from_bytes(identity_point),
+        Err(ProtocolError::InvalidSignature)
+    ));
+
+    // Order-2 torsion point: y = -1 mod p = p - 1 = [0xec, 0xff, ..., 0xff, 0x7f]
+    let mut order_two_point = [0xffu8; 32];
+    order_two_point[0] = 0xec;
+    order_two_point[31] = 0x7f;
+    assert!(matches!(
+        PublicIdentity::from_bytes(order_two_point),
+        Err(ProtocolError::InvalidSignature)
+    ));
+
+    // Forged PairingTicket carrying the identity point A=[1,0..0] with R=[1,0..0], S=[0..0]
+    // would validate under non-strict verify but MUST fail strict PublicIdentity checks.
+    let mut forged_sig = [0u8; 64];
+    forged_sig[0] = 1;
+    let forged_ticket = PairingTicket {
+        version: PROTOCOL_VERSION,
+        ticket_id: "forged-weak-key".to_owned(),
+        host_id: derive_id_from_pubkey_bytes(&identity_point),
+        host_name: "WeakHost".to_owned(),
+        host_pubkey_b64: B64_STD.encode(identity_point),
+        pairing_secret_b64: B64_STD.encode([42u8; 32]),
+        endpoints: sample_endpoints(),
+        relay_room_id: None,
+        relay_room_token_b64: None,
+        issued_at: 1000,
+        expires_at: 2000,
+        host_signature_b64: B64_STD.encode(forged_sig),
+    };
+    let forged_uri = forged_ticket.encode_uri().unwrap();
+    assert!(matches!(
+        PairingTicket::decode_uri(&forged_uri, 1000),
+        Err(ProtocolError::InvalidSignature)
+    ));
 }
 
 #[test]
@@ -70,6 +115,17 @@ fn pairing_ticket_encode_decode_expiry_and_tamper() {
 
     let uri = ticket.encode_uri().expect("encode uri");
     assert!(uri.starts_with(PAIRING_URI_PREFIX));
+
+    // Debug output of PairingTicket and PairingTicketStore must redact secrets.
+    let ticket_dbg = format!("{ticket:?}");
+    assert!(!ticket_dbg.contains(&ticket.pairing_secret_b64));
+    assert!(!ticket_dbg.contains("dGVzdC1yb29tLXRva2Vu"));
+    assert!(ticket_dbg.contains("<redacted>"));
+    let mut dbg_store = PairingTicketStore::new();
+    dbg_store.insert(ticket.clone());
+    let store_dbg = format!("{dbg_store:?}");
+    assert!(!store_dbg.contains(&ticket.pairing_secret_b64));
+    assert!(!store_dbg.contains("dGVzdC1yb29tLXRva2Vu"));
 
     // Valid at issuance and exact expiration boundary.
     let decoded = PairingTicket::decode_uri(&uri, now).expect("decode valid");
@@ -424,12 +480,39 @@ fn directional_aead_anti_replay_reflection_and_tamper_resilience() {
     let dec_ping: WireMessage = client_rx.decrypt_json(&enc_ping).unwrap();
     assert_eq!(dec_ping, ping);
 
-    // Oversized plaintext rejected before encryption.
+    // Oversized plaintext rejected before encryption WITHOUT advancing send_seq.
+    let seq_before_oversized = client_tx.next_seq();
     let oversized = vec![0u8; MAX_PLAINTEXT_BYTES + 1];
     assert!(matches!(
         client_tx.encrypt(&oversized),
         Err(ProtocolError::FrameTooLarge { .. })
     ));
+    assert_eq!(client_tx.next_seq(), seq_before_oversized);
+
+    // Exact MAX_PLAINTEXT_BYTES boundary encrypts AND fits cleanly inside RelayFrame::Forward
+    // with a max-length 128-byte conn_id without exceeding MAX_FRAME_BYTES (8 MiB).
+    let max_plaintext = vec![0xAB; MAX_PLAINTEXT_BYTES];
+    let encrypted_max = client_tx.encrypt(&max_plaintext).expect("encrypt max plaintext");
+    let max_conn_id = "c".repeat(MAX_RELAY_CONN_ID_LEN);
+    let relay_frame = RelayFrame::Forward {
+        conn_id: max_conn_id.clone(),
+        payload: encrypted_max,
+    };
+    let wire_relay = relay_frame
+        .encode()
+        .expect("max encrypted frame must fit inside RelayFrame::Forward");
+    assert_eq!(wire_relay.len(), MAX_FRAME_BYTES);
+    let decoded_relay = RelayFrame::decode(&wire_relay).expect("decode max relay frame");
+    match decoded_relay {
+        RelayFrame::Forward { conn_id, payload } => {
+            assert_eq!(conn_id, max_conn_id);
+            let decrypted_max = server_rx.decrypt(&payload).expect("decrypt max frame");
+            assert_eq!(decrypted_max.len(), MAX_PLAINTEXT_BYTES);
+            assert_eq!(decrypted_max[0], 0xAB);
+            assert_eq!(decrypted_max[MAX_PLAINTEXT_BYTES - 1], 0xAB);
+        }
+        other => panic!("unexpected decoded relay frame: {other:?}"),
+    }
 }
 
 #[test]
@@ -453,7 +536,7 @@ fn relay_hmac_auth_and_frame_codecs() {
         room_token_a.as_slice(),
         "room-a",
         RelayRole::Host,
-        None,
+        Some("host-conn-1".to_owned()),
         now,
         "bm9uY2UtMTIzNDU=",
     )
@@ -466,6 +549,40 @@ fn relay_hmac_auth_and_frame_codecs() {
         DEFAULT_RELAY_AUTH_SKEW_SECS,
     )
     .expect("valid relay register");
+
+    // Tampering with conn_id fails HMAC verification.
+    let mut swapped_conn = reg.clone();
+    swapped_conn.conn_id = Some("hijacked-conn".to_owned());
+    assert!(matches!(
+        verify_relay_register_mac(
+            room_token_a.as_slice(),
+            &swapped_conn,
+            now,
+            DEFAULT_RELAY_AUTH_SKEW_SECS
+        ),
+        Err(ProtocolError::RelayAuthFailed)
+    ));
+
+    // Length-prefixed transcript prevents NUL-delimited boundary ambiguity.
+    let mac_a = compute_relay_register_mac(
+        room_token_a.as_slice(),
+        "room\0a",
+        RelayRole::Client,
+        None,
+        now,
+        "nonce",
+    )
+    .unwrap();
+    let mac_b = compute_relay_register_mac(
+        room_token_a.as_slice(),
+        "room",
+        RelayRole::Client,
+        Some("a"),
+        now,
+        "nonce",
+    )
+    .unwrap();
+    assert_ne!(mac_a, mac_b);
 
     // Wrong room token rejected.
     assert!(matches!(
@@ -504,7 +621,7 @@ fn relay_hmac_auth_and_frame_codecs() {
 
     // Empty token rejected.
     assert!(matches!(
-        compute_relay_register_mac(b"", "room-a", RelayRole::Host, now, "nonce"),
+        compute_relay_register_mac(b"", "room-a", RelayRole::Host, None, now, "nonce"),
         Err(ProtocolError::RelayAuthFailed)
     ));
 
@@ -594,9 +711,7 @@ fn layered_authz_and_structural_redline_exclusions() {
     };
     let rule_rpc = RpcRequest::AcpAddPermissionRule {
         session_id: "s1".to_owned(),
-        tool_kind: "execute".to_owned(),
-        command_prefix: Some("cargo test".to_owned()),
-        label: "cargo test".to_owned(),
+        request_id: "perm-req-1".to_owned(),
     };
     let yolo_rpc = RpcRequest::AcpSetAutoApprove {
         session_id: "s1".to_owned(),
@@ -613,7 +728,7 @@ fn layered_authz_and_structural_redline_exclusions() {
             worktree_path: None,
             target_id: None,
             preset_id: None,
-            mode: Some("yolo".to_owned()),
+            mode: RemoteLaunchMode::Yolo,
             initial_prompt: None,
             resume_native_id: None,
         },
@@ -629,11 +744,29 @@ fn layered_authz_and_structural_redline_exclusions() {
             worktree_path: None,
             target_id: None,
             preset_id: None,
-            mode: Some("normal".to_owned()),
+            mode: RemoteLaunchMode::Normal,
             initial_prompt: None,
             resume_native_id: None,
         },
     };
+
+    // Non-canonical whitespace-padded or arbitrary launch mode strings MUST fail deserialization.
+    for bad_mode in [" yolo ", "YOLO", "auto", ""] {
+        let raw_launch = serde_json::json!({
+            "method": "launch_session",
+            "params": {
+                "request": {
+                    "tool_id": "claude",
+                    "interaction": "acp",
+                    "mode": bad_mode,
+                }
+            }
+        });
+        assert!(
+            serde_json::from_value::<RpcRequest>(raw_launch).is_err(),
+            "non-canonical launch mode '{bad_mode}' must be rejected"
+        );
+    }
 
     // Disabled service blocks everything.
     assert_eq!(
@@ -989,11 +1122,60 @@ fn rpc_event_attention_and_secret_notice_roundtrips() {
             request: RpcRequest::AcpRewindCheckpoint {
                 session_id: "acp-1".to_owned(),
                 target: RewindTarget::Hunk {
-                    checkpoint_id: "cp-3".to_owned(),
+                    scope: "turn-3".to_owned(),
                     path: "src/main.rs".to_owned(),
-                    hunk_index: 0,
+                    base_ref: "abc123def".to_owned(),
+                    expected_hash: "sha256-deadbeef".to_owned(),
+                    hunk: HunkRange {
+                        old_start: 10,
+                        old_count: 3,
+                        new_start: 10,
+                        new_count: 5,
+                    },
                 },
                 confirmed: true,
+            },
+        },
+        WireMessage::Request {
+            id: 51,
+            request: RpcRequest::AcpRewindCheckpoint {
+                session_id: "acp-1".to_owned(),
+                target: RewindTarget::Turn {
+                    turn_id: "turn-3".to_owned(),
+                    path: Some("src/main.rs".to_owned()),
+                },
+                confirmed: true,
+            },
+        },
+        WireMessage::Request {
+            id: 52,
+            request: RpcRequest::AcpUndoRewind {
+                session_id: "acp-1".to_owned(),
+                undo_id: "undo-42".to_owned(),
+                confirmed: true,
+            },
+        },
+        WireMessage::Request {
+            id: 53,
+            request: RpcRequest::AcpRespondAccess {
+                session_id: "acp-1".to_owned(),
+                request_id: "access-1".to_owned(),
+                decision: AccessDecision::Session,
+            },
+        },
+        WireMessage::Request {
+            id: 54,
+            request: RpcRequest::AcpGetWorktreeFileDiff {
+                session_id: "acp-1".to_owned(),
+                path: "src/main.rs".to_owned(),
+            },
+        },
+        WireMessage::Request {
+            id: 55,
+            request: RpcRequest::AcpReviewFileDiff {
+                session_id: "acp-1".to_owned(),
+                scope: "turn-3".to_owned(),
+                path: "src/main.rs".to_owned(),
             },
         },
         WireMessage::Request {
@@ -1076,6 +1258,62 @@ fn rpc_event_attention_and_secret_notice_roundtrips() {
                     already_settled: true,
                     detail: Some("settled on desktop".to_owned()),
                 }),
+            },
+        },
+        WireMessage::Response {
+            id: 41,
+            result: RpcResult::Ok {
+                data: RpcResponse::AcpRevertResult(AcpRevertOutcomePayload {
+                    turn_id: "turn-3".to_owned(),
+                    restored: vec!["src/main.rs".to_owned()],
+                    deleted: vec![],
+                    undo_id: Some("undo-42".to_owned()),
+                }),
+            },
+        },
+        WireMessage::Response {
+            id: 42,
+            result: RpcResult::Ok {
+                data: RpcResponse::AcpHunkRevertResult(AcpHunkRevertOutcomePayload {
+                    status: "conflict".to_owned(),
+                    reason: Some("file_changed".to_owned()),
+                    path: "src/main.rs".to_owned(),
+                    undo_id: None,
+                }),
+            },
+        },
+        WireMessage::Response {
+            id: 43,
+            result: RpcResult::Ok {
+                data: RpcResponse::AcpUndoResult(AcpUndoOutcomePayload {
+                    status: "restored".to_owned(),
+                    reason: None,
+                    paths: vec!["src/main.rs".to_owned()],
+                }),
+            },
+        },
+        WireMessage::Response {
+            id: 44,
+            result: RpcResult::Ok {
+                data: RpcResponse::AcpWorktreeFileDiff {
+                    diff: serde_json::json!({ "path": "src/main.rs", "change": "modify" }),
+                },
+            },
+        },
+        WireMessage::Response {
+            id: 45,
+            result: RpcResult::Ok {
+                data: RpcResponse::AcpReviewFileDiff {
+                    diff: serde_json::json!({ "available": true, "path": "src/main.rs" }),
+                },
+            },
+        },
+        WireMessage::Response {
+            id: 46,
+            result: RpcResult::Ok {
+                data: RpcResponse::AcpPermissionRule {
+                    rule: serde_json::json!({ "id": "rule-1", "label": "cargo test" }),
+                },
             },
         },
         WireMessage::Response {
@@ -1194,7 +1432,7 @@ fn rpc_method_names_match_serde_tags_for_all_variants() {
         worktree_path: None,
         target_id: None,
         preset_id: None,
-        mode: None,
+        mode: RemoteLaunchMode::Normal,
         initial_prompt: None,
         resume_native_id: None,
     };
@@ -1221,13 +1459,23 @@ fn rpc_method_names_match_serde_tags_for_all_variants() {
         RpcRequest::AcpGetWorktreeDiff {
             session_id: "s".to_owned(),
         },
+        RpcRequest::AcpGetWorktreeFileDiff {
+            session_id: "s".to_owned(),
+            path: "src/lib.rs".to_owned(),
+        },
+        RpcRequest::AcpReviewFileDiff {
+            session_id: "s".to_owned(),
+            scope: "turn-1".to_owned(),
+            path: "src/lib.rs".to_owned(),
+        },
         RpcRequest::AcpListCheckpoints {
             session_id: "s".to_owned(),
         },
         RpcRequest::AcpPreviewRewind {
             session_id: "s".to_owned(),
             target: RewindTarget::Turn {
-                checkpoint_id: "c".to_owned(),
+                turn_id: "c".to_owned(),
+                path: None,
             },
         },
         RpcRequest::AcpSendPrompt {
@@ -1251,7 +1499,7 @@ fn rpc_method_names_match_serde_tags_for_all_variants() {
         RpcRequest::AcpRespondAccess {
             session_id: "s".to_owned(),
             request_id: "r".to_owned(),
-            allow: true,
+            decision: AccessDecision::Once,
         },
         RpcRequest::AcpRespondElicitation {
             session_id: "s".to_owned(),
@@ -1284,19 +1532,19 @@ fn rpc_method_names_match_serde_tags_for_all_variants() {
         RpcRequest::AcpRewindCheckpoint {
             session_id: "s".to_owned(),
             target: RewindTarget::Turn {
-                checkpoint_id: "c".to_owned(),
+                turn_id: "c".to_owned(),
+                path: Some("src/lib.rs".to_owned()),
             },
             confirmed: true,
         },
         RpcRequest::AcpUndoRewind {
             session_id: "s".to_owned(),
+            undo_id: "u1".to_owned(),
             confirmed: true,
         },
         RpcRequest::AcpAddPermissionRule {
             session_id: "s".to_owned(),
-            tool_kind: "read".to_owned(),
-            command_prefix: None,
-            label: "read".to_owned(),
+            request_id: "perm-1".to_owned(),
         },
         RpcRequest::AcpSetAutoApprove {
             session_id: "s".to_owned(),

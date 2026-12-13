@@ -19,6 +19,8 @@ use crate::{MAX_FRAME_BYTES, PROTOCOL_NAME};
 type HmacSha256 = Hmac<Sha256>;
 
 pub const MAX_RELAY_CONN_ID_LEN: usize = 128;
+/// Maximum byte overhead added by `RelayFrame::Forward` (`1B tag + 2B conn_id_len + MAX_RELAY_CONN_ID_LEN`).
+pub const MAX_RELAY_FORWARD_OVERHEAD: usize = 1 + 2 + MAX_RELAY_CONN_ID_LEN;
 pub const DEFAULT_RELAY_AUTH_SKEW_SECS: u64 = 300;
 
 const TAG_REGISTER: u8 = 0x01;
@@ -88,8 +90,14 @@ impl RelayRegister {
     ) -> Result<Self, ProtocolError> {
         let room_id = room_id.into();
         let nonce_b64 = nonce_b64.into();
-        let auth_mac_b64 =
-            compute_relay_register_mac(room_token, &room_id, role, timestamp, &nonce_b64)?;
+        let auth_mac_b64 = compute_relay_register_mac(
+            room_token,
+            &room_id,
+            role,
+            conn_id.as_deref(),
+            timestamp,
+            &nonce_b64,
+        )?;
         Ok(Self {
             protocol: PROTOCOL_NAME.to_owned(),
             room_id,
@@ -138,23 +146,37 @@ pub fn constant_time_token_eq(expected: &[u8], provided: &[u8]) -> bool {
     bool::from(digest_a.as_slice().ct_eq(digest_b.as_slice()))
 }
 
+fn push_lp_bytes(buf: &mut Vec<u8>, data: &[u8]) {
+    let len = u32::try_from(data.len()).unwrap_or(u32::MAX);
+    buf.extend_from_slice(&len.to_be_bytes());
+    buf.extend_from_slice(data);
+}
+
+fn push_lp_str(buf: &mut Vec<u8>, s: &str) {
+    push_lp_bytes(buf, s.as_bytes());
+}
+
 fn relay_auth_transcript(
     room_id: &str,
     role: RelayRole,
+    conn_id: Option<&str>,
     timestamp: u64,
     nonce_b64: &str,
 ) -> Vec<u8> {
-    let mut buf = Vec::with_capacity(96);
-    buf.extend_from_slice(b"cliora-relay-auth-v1\0");
-    buf.extend_from_slice(PROTOCOL_NAME.as_bytes());
-    buf.push(0);
-    buf.extend_from_slice(room_id.as_bytes());
-    buf.push(0);
-    buf.extend_from_slice(role.as_tag().as_bytes());
-    buf.push(0);
+    let mut buf = Vec::with_capacity(128);
+    push_lp_str(&mut buf, "cliora-relay-auth-v1");
+    push_lp_str(&mut buf, PROTOCOL_NAME);
+    push_lp_str(&mut buf, room_id);
+    push_lp_str(&mut buf, role.as_tag());
+    match conn_id {
+        Some(id) => {
+            buf.push(1);
+            push_lp_str(&mut buf, id);
+        }
+        None => buf.push(0),
+    }
     buf.extend_from_slice(&timestamp.to_be_bytes());
-    buf.push(0);
-    buf.extend_from_slice(nonce_b64.as_bytes());
+    push_lp_str(&mut buf, nonce_b64);
     buf
 }
 
@@ -163,13 +185,17 @@ pub fn compute_relay_register_mac(
     room_token: &[u8],
     room_id: &str,
     role: RelayRole,
+    conn_id: Option<&str>,
     timestamp: u64,
     nonce_b64: &str,
 ) -> Result<String, ProtocolError> {
     if room_token.is_empty() || room_id.is_empty() || nonce_b64.is_empty() {
         return Err(ProtocolError::RelayAuthFailed);
     }
-    let transcript = relay_auth_transcript(room_id, role, timestamp, nonce_b64);
+    if conn_id.is_some_and(|id| id.len() > MAX_RELAY_CONN_ID_LEN) {
+        return Err(ProtocolError::RelayAuthFailed);
+    }
+    let transcript = relay_auth_transcript(room_id, role, conn_id, timestamp, nonce_b64);
     let mut mac = HmacSha256::new_from_slice(room_token)
         .map_err(|_| ProtocolError::RelayAuthFailed)?;
     mac.update(&transcript);
@@ -192,6 +218,13 @@ pub fn verify_relay_register_mac(
     if room_token.is_empty() || register.room_id.is_empty() || register.nonce_b64.is_empty() {
         return Err(ProtocolError::RelayAuthFailed);
     }
+    if register
+        .conn_id
+        .as_deref()
+        .is_some_and(|id| id.len() > MAX_RELAY_CONN_ID_LEN)
+    {
+        return Err(ProtocolError::RelayAuthFailed);
+    }
     if now.abs_diff(register.timestamp) > max_skew_secs {
         return Err(ProtocolError::RelayAuthFailed);
     }
@@ -200,6 +233,7 @@ pub fn verify_relay_register_mac(
     let transcript = relay_auth_transcript(
         &register.room_id,
         register.role,
+        register.conn_id.as_deref(),
         register.timestamp,
         &register.nonce_b64,
     );

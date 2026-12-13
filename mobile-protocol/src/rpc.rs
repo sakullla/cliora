@@ -174,6 +174,25 @@ pub struct BatchPermissionDecision {
     pub cancelled: bool,
 }
 
+/// Three-way out-of-directory access approval decision matching desktop `acp_respond_access` (R4).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccessDecision {
+    Once,
+    Session,
+    Deny,
+}
+
+impl AccessDecision {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Once => "once",
+            Self::Session => "session",
+            Self::Deny => "deny",
+        }
+    }
+}
+
 /// User action on a structured form or URL elicitation card (R4).
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -183,17 +202,33 @@ pub enum ElicitationAction {
     Cancel,
 }
 
+/// Line-range coordinates for a single reviewed diff hunk matching desktop `AcpHunkRange` (R5).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct HunkRange {
+    pub old_start: usize,
+    pub old_count: usize,
+    pub new_start: usize,
+    pub new_count: usize,
+}
+
 /// Target for checkpoint preview or confirmed rewind (R5).
+///
+/// Mirrors desktop `acp_preview_revert` / `acp_revert_checkpoint` (full turn or single file)
+/// and `acp_revert_hunk` (conflict-checked hunk revert with `base_ref` and `expected_hash`).
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "scope", rename_all = "snake_case")]
+#[serde(tag = "kind", rename_all = "snake_case")]
 pub enum RewindTarget {
     Turn {
-        checkpoint_id: String,
+        turn_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
     },
     Hunk {
-        checkpoint_id: String,
+        scope: String,
         path: String,
-        hunk_index: usize,
+        base_ref: String,
+        expected_hash: String,
+        hunk: HunkRange,
     },
 }
 
@@ -203,6 +238,15 @@ pub enum RewindTarget {
 pub enum RemoteLaunchInteraction {
     Acp,
     Terminal,
+}
+
+/// Closed launch permission mode matching desktop `LaunchMode` (`normal` | `yolo`) (R7, R10).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RemoteLaunchMode {
+    #[default]
+    Normal,
+    Yolo,
 }
 
 /// Request payload to launch or resume a workbench session on desktop or a configured SSH target (R7).
@@ -225,9 +269,9 @@ pub struct RemoteLaunchRequest {
     pub target_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preset_id: Option<String>,
-    /// `"normal"` (default) or `"yolo"`. Requesting `"yolo"` requires `AuthzTier::HighRiskPersistent`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mode: Option<String>,
+    /// Closed launch mode (`normal` default, or `yolo` which requires `AuthzTier::HighRiskPersistent`).
+    #[serde(default)]
+    pub mode: RemoteLaunchMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub initial_prompt: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -267,6 +311,15 @@ pub enum RpcRequest {
     AcpGetWorktreeDiff {
         session_id: String,
     },
+    AcpGetWorktreeFileDiff {
+        session_id: String,
+        path: String,
+    },
+    AcpReviewFileDiff {
+        session_id: String,
+        scope: String,
+        path: String,
+    },
     AcpListCheckpoints {
         session_id: String,
     },
@@ -300,7 +353,7 @@ pub enum RpcRequest {
     AcpRespondAccess {
         session_id: String,
         request_id: String,
-        allow: bool,
+        decision: AccessDecision,
     },
     AcpRespondElicitation {
         session_id: String,
@@ -339,16 +392,15 @@ pub enum RpcRequest {
     },
     AcpUndoRewind {
         session_id: String,
+        undo_id: String,
         confirmed: bool,
     },
 
     // --- ACP high-risk persistent authorization (HighRiskPersistent — locked by default) ---
+    /// Persist the "always allow" rule offered by pending permission `request_id` and settle it atomically.
     AcpAddPermissionRule {
         session_id: String,
-        tool_kind: String,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        command_prefix: Option<String>,
-        label: String,
+        request_id: String,
     },
     AcpSetAutoApprove {
         session_id: String,
@@ -433,6 +485,8 @@ impl RpcRequest {
             Self::AcpCatchUp { .. } => "acp_catch_up",
             Self::AcpGetMedia { .. } => "acp_get_media",
             Self::AcpGetWorktreeDiff { .. } => "acp_get_worktree_diff",
+            Self::AcpGetWorktreeFileDiff { .. } => "acp_get_worktree_file_diff",
+            Self::AcpReviewFileDiff { .. } => "acp_review_file_diff",
             Self::AcpListCheckpoints { .. } => "acp_list_checkpoints",
             Self::AcpPreviewRewind { .. } => "acp_preview_rewind",
             Self::AcpSendPrompt { .. } => "acp_send_prompt",
@@ -479,6 +533,8 @@ impl RpcRequest {
             | Self::AcpCatchUp { .. }
             | Self::AcpGetMedia { .. }
             | Self::AcpGetWorktreeDiff { .. }
+            | Self::AcpGetWorktreeFileDiff { .. }
+            | Self::AcpReviewFileDiff { .. }
             | Self::AcpListCheckpoints { .. }
             | Self::AcpPreviewRewind { .. }
             | Self::PtyListSessions
@@ -509,17 +565,10 @@ impl RpcRequest {
             | Self::PtyClose { .. }
             | Self::AttachRemoteSession { .. } => AuthzTier::Control,
 
-            Self::LaunchSession { request } => {
-                if request
-                    .mode
-                    .as_deref()
-                    .is_some_and(|mode| mode.eq_ignore_ascii_case("yolo"))
-                {
-                    AuthzTier::HighRiskPersistent
-                } else {
-                    AuthzTier::Control
-                }
-            }
+            Self::LaunchSession { request } => match request.mode {
+                RemoteLaunchMode::Yolo => AuthzTier::HighRiskPersistent,
+                RemoteLaunchMode::Normal => AuthzTier::Control,
+            },
 
             Self::AcpAddPermissionRule { .. } | Self::AcpSetAutoApprove { .. } => {
                 AuthzTier::HighRiskPersistent
@@ -683,6 +732,38 @@ pub struct OfflineOverviewCache {
     pub snapshot: OverviewSnapshotPayload,
 }
 
+/// Structured outcome of a confirmed turn/file checkpoint revert matching desktop `AcpRevertResult` (R5).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AcpRevertOutcomePayload {
+    pub turn_id: String,
+    pub restored: Vec<String>,
+    pub deleted: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undo_id: Option<String>,
+}
+
+/// Structured outcome of a conflict-checked hunk revert matching desktop `AcpHunkRevertResult` (R5).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AcpHunkRevertOutcomePayload {
+    /// `reverted`, `conflict`, `turn_busy`, or `unavailable`.
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    pub path: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undo_id: Option<String>,
+}
+
+/// Structured outcome of undoing the latest revert matching desktop `AcpUndoResult` (R5).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AcpUndoOutcomePayload {
+    /// `restored`, `changed_since_revert`, `expired`, `turn_busy`, or `unavailable`.
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+    pub paths: Vec<String>,
+}
+
 /// Typed RPC responses matching `RpcRequest`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "payload", rename_all = "snake_case")]
@@ -708,11 +789,23 @@ pub enum RpcResponse {
     AcpWorktreeDiff {
         diff: serde_json::Value,
     },
+    AcpWorktreeFileDiff {
+        diff: serde_json::Value,
+    },
+    AcpReviewFileDiff {
+        diff: serde_json::Value,
+    },
     AcpCheckpoints {
         checkpoints: serde_json::Value,
     },
     AcpRewindPreview {
         preview: serde_json::Value,
+    },
+    AcpRevertResult(AcpRevertOutcomePayload),
+    AcpHunkRevertResult(AcpHunkRevertOutcomePayload),
+    AcpUndoResult(AcpUndoOutcomePayload),
+    AcpPermissionRule {
+        rule: serde_json::Value,
     },
     ActionAck(ActionAckPayload),
     PtySessions {

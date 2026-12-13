@@ -2,7 +2,7 @@
 
 use base64::engine::general_purpose::STANDARD as B64_STD;
 use base64::Engine as _;
-use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
@@ -123,6 +123,9 @@ impl PublicIdentity {
     pub fn from_bytes(bytes: [u8; ED25519_PUBLIC_KEY_LEN]) -> Result<Self, ProtocolError> {
         let verifying_key =
             VerifyingKey::from_bytes(&bytes).map_err(|_| ProtocolError::InvalidSignature)?;
+        if verifying_key.is_weak() {
+            return Err(ProtocolError::InvalidSignature);
+        }
         Ok(Self { verifying_key })
     }
 
@@ -167,7 +170,7 @@ impl PublicIdentity {
         )
     }
 
-    /// Verify a 64-byte Ed25519 signature over `message`.
+    /// Strictly verify a 64-byte Ed25519 signature over `message` (rejects weak/small-order keys and malleable R/S).
     pub fn verify(
         &self,
         message: &[u8],
@@ -175,7 +178,7 @@ impl PublicIdentity {
     ) -> Result<(), ProtocolError> {
         let signature = Signature::from_bytes(sig_bytes);
         self.verifying_key
-            .verify(message, &signature)
+            .verify_strict(message, &signature)
             .map_err(|_| ProtocolError::InvalidSignature)
     }
 

@@ -68,7 +68,7 @@ fn permission_tag(permission: DevicePermission) -> &'static str {
 }
 
 /// Time-limited, single-use pairing ticket issued by a desktop host and encoded into QR / text URI.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct PairingTicket {
     pub version: u32,
     pub ticket_id: String,
@@ -84,6 +84,28 @@ pub struct PairingTicket {
     pub issued_at: u64,
     pub expires_at: u64,
     pub host_signature_b64: String,
+}
+
+impl std::fmt::Debug for PairingTicket {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PairingTicket")
+            .field("version", &self.version)
+            .field("ticket_id", &self.ticket_id)
+            .field("host_id", &self.host_id)
+            .field("host_name", &self.host_name)
+            .field("host_pubkey_b64", &self.host_pubkey_b64)
+            .field("pairing_secret_b64", &"<redacted>")
+            .field("endpoints", &self.endpoints)
+            .field("relay_room_id", &self.relay_room_id)
+            .field(
+                "relay_room_token_b64",
+                &self.relay_room_token_b64.as_ref().map(|_| "<redacted>"),
+            )
+            .field("issued_at", &self.issued_at)
+            .field("expires_at", &self.expires_at)
+            .field("host_signature_b64", &self.host_signature_b64)
+            .finish()
+    }
 }
 
 impl PairingTicket {

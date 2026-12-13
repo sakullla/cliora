@@ -13,13 +13,18 @@ use serde::Serialize;
 use zeroize::Zeroizing;
 
 use crate::error::ProtocolError;
+use crate::relay::MAX_RELAY_FORWARD_OVERHEAD;
 use crate::MAX_FRAME_BYTES;
 
 pub const ENCRYPTED_FRAME_VERSION: u8 = 0x01;
 pub const ENCRYPTED_HEADER_LEN: usize = 10;
 pub const AEAD_TAG_LEN: usize = 16;
 pub const ENCRYPTED_FRAME_OVERHEAD: usize = ENCRYPTED_HEADER_LEN + AEAD_TAG_LEN;
-pub const MAX_PLAINTEXT_BYTES: usize = MAX_FRAME_BYTES - ENCRYPTED_FRAME_OVERHEAD;
+/// Maximum encrypted frame byte size so every encrypted frame fits cleanly inside
+/// `RelayFrame::Forward` with any valid `conn_id` (up to `MAX_RELAY_CONN_ID_LEN` bytes)
+/// without exceeding the 8 MiB relay `MAX_FRAME_BYTES` limit.
+pub const MAX_ENCRYPTED_FRAME_BYTES: usize = MAX_FRAME_BYTES - MAX_RELAY_FORWARD_OVERHEAD;
+pub const MAX_PLAINTEXT_BYTES: usize = MAX_ENCRYPTED_FRAME_BYTES - ENCRYPTED_FRAME_OVERHEAD;
 
 /// Direction of an encrypted session frame (prevents reflection attacks).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -108,8 +113,8 @@ impl SendCipher {
     pub fn encrypt(&mut self, plaintext: &[u8]) -> Result<Vec<u8>, ProtocolError> {
         if plaintext.len() > MAX_PLAINTEXT_BYTES {
             return Err(ProtocolError::FrameTooLarge {
-                len: plaintext.len() + ENCRYPTED_FRAME_OVERHEAD,
-                max: MAX_FRAME_BYTES,
+                len: plaintext.len().saturating_add(ENCRYPTED_FRAME_OVERHEAD),
+                max: MAX_ENCRYPTED_FRAME_BYTES,
             });
         }
         let seq = self.next_seq;
@@ -185,10 +190,10 @@ impl RecvCipher {
     /// Enforces frame size bounds, direction separation, exact monotonic sequence counter
     /// anti-replay, and Poly1305 AEAD verification before advancing the receive counter.
     pub fn decrypt(&mut self, frame: &[u8]) -> Result<Vec<u8>, ProtocolError> {
-        if frame.len() > MAX_FRAME_BYTES {
+        if frame.len() > MAX_ENCRYPTED_FRAME_BYTES {
             return Err(ProtocolError::FrameTooLarge {
                 len: frame.len(),
-                max: MAX_FRAME_BYTES,
+                max: MAX_ENCRYPTED_FRAME_BYTES,
             });
         }
         if frame.len() < ENCRYPTED_FRAME_OVERHEAD {
