@@ -1,0 +1,30 @@
+[package]
+name = "mobile-protocol"
+version = "0.4.258"
+description = "Shared E2EE protocol, cryptography, relay framing, and typed RPC contracts for Cliora mobile remote control"
+edition = "2021"
+rust-version = "1.90"
+
+[lints.rust]
+# rustc excludes linker_messages from the warnings lint group.
+linker_messages = "deny"
+
+[lib]
+name = "mobile_protocol"
+path = "src/lib.rs"
+
+[dependencies]
+base64 = "0.22"
+chacha20poly1305 = "0.10"
+ed25519-dalek = { version = "3.0", features = ["zeroize"] }
+getrandom = { version = "0.4", features = ["sys_rng"] }
+hex = "0.4"
+hkdf = "0.13"
+hmac = "0.13"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+subtle = "2.6"
+thiserror = "2"
+x25519-dalek = { version = "3.0", features = ["getrandom", "static_secrets", "zeroize"] }
+zeroize = { version = "1.9", features = ["derive"] }

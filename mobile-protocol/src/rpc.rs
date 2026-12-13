@@ -1,0 +1,795 @@
+//! Typed workbench, attention, PTY, launch, and read-only overview RPCs and events (R3–R11).
+//!
+//! Security invariants enforced structurally by this schema:
+//! - No RPC exists to approve Prompt Secrets or read raw secrets / credentials (R10/R11).
+//! - `SecretApprovalReadonlyNotice` omits `approval_id`, `secret_id`, and any secret value (ADR-5).
+//! - No RPC exists for desktop heavy-config writes (CLI config edits, plugin/agent/skill/MCP installs,
+//!   prompt/rule library mutations, WebDAV sync settings, memory writes, or SSH host CRUD) (R11).
+//! - High-risk persistent rules (`acp_add_permission_rule`), `autoApprove` (`acp_set_auto_approve`),
+//!   and YOLO session launches require `AuthzTier::HighRiskPersistent` (locked by default).
+
+use std::cmp::Reverse;
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::authz::{AuthzTier, DevicePermission};
+use crate::error::RpcErrorPayload;
+use crate::identity::TransportKind;
+
+/// Top-level message carried inside an authenticated `SessionCipher` encrypted frame.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum WireMessage {
+    Request { id: u64, request: RpcRequest },
+    Response { id: u64, result: RpcResult },
+    Event { seq: u64, event: RemoteEvent },
+    Ping { timestamp: u64 },
+    Pong { timestamp: u64 },
+}
+
+/// Encrypted RPC result wrapper.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum RpcResult {
+    Ok { data: RpcResponse },
+    Err { error: RpcErrorPayload },
+}
+
+/// Explicit connection status state machine exposed to the mobile UI (R2, ADR-3).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectionState {
+    Connected,
+    /// Mobile network disconnected / reconnecting; desktop tasks may still be running.
+    Reconnecting,
+    /// Relay confirmed host offline or desktop remote service stopped/sleeping.
+    HostOffline,
+    /// Target session has ended or failed.
+    SessionEnded,
+}
+
+/// Kind of session represented in the authoritative Attention center.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionKind {
+    Acp,
+    Pty,
+    SecretPrompt,
+}
+
+/// Backend-authoritative Attention priority kind (ADR-4: `secret_desktop_only > approval > answer > failure`).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AttentionKind {
+    SecretDesktopOnly,
+    Approval,
+    Answer,
+    Failure,
+}
+
+impl AttentionKind {
+    /// Lower numeric value sorts higher (pinned closer to top of mobile Workbench home).
+    pub const fn priority(self) -> u8 {
+        match self {
+            Self::SecretDesktopOnly => 0,
+            Self::Approval => 1,
+            Self::Answer => 2,
+            Self::Failure => 3,
+        }
+    }
+}
+
+/// Single authoritative item pinned in the mobile Attention center (R3, ADR-4).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct AttentionItem {
+    pub item_id: String,
+    pub kind: AttentionKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    pub session_kind: SessionKind,
+    /// `"local"` for desktop-local sessions, or configured SSH remote target display label.
+    pub host_label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_id: Option<String>,
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_id: Option<String>,
+    pub summary: String,
+    #[serde(default)]
+    pub pending_count: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<u64>,
+    pub updated_at: u64,
+    /// Secret aliases shown ONLY for read-only desktop-approval cards; never secret values or `approval_id`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub secret_aliases: Vec<String>,
+}
+
+/// Sort attention items in canonical priority order:
+/// `secret_desktop_only` > `approval` > `answer` > `failure`, then most recently updated first.
+pub fn sort_attention_items(items: &mut [AttentionItem]) {
+    items.sort_by_key(|item| (item.kind.priority(), Reverse(item.updated_at), item.item_id.clone()));
+}
+
+/// Read-only Prompt Secrets pending notification broadcast to mobile clients (R10, ADR-5).
+///
+/// Structurally omits `approval_id`, `secret_id`, and any secret value so mobile clients
+/// can display "Return to desktop to approve secret" without any capability to approve or read it.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SecretApprovalReadonlyNotice {
+    pub aliases: Vec<String>,
+    pub source: String,
+    pub expires_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+}
+
+/// Which endpoint currently owns a PTY session's terminal column width (R6, ADR-4).
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum PtyWidthOwner {
+    #[default]
+    Desktop,
+    Mobile {
+        device_id: String,
+    },
+}
+
+/// Synchronized PTY grid dimensions and width ownership broadcast via `cliora:session-grid` (R6).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PtyGridState {
+    pub session_id: String,
+    pub cols: u16,
+    pub rows: u16,
+    pub owner: PtyWidthOwner,
+}
+
+/// Media or file attachment sent with a mobile ACP prompt or queued message (R4).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum RemoteAcpAttachment {
+    Image {
+        mime_type: String,
+        data_base64: String,
+    },
+    Audio {
+        mime_type: String,
+        data_base64: String,
+    },
+    File {
+        path: String,
+    },
+}
+
+/// One decision inside a batch tool permission response (R4).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct BatchPermissionDecision {
+    pub request_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub option_id: Option<String>,
+    #[serde(default)]
+    pub cancelled: bool,
+}
+
+/// User action on a structured form or URL elicitation card (R4).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ElicitationAction {
+    Accept,
+    Decline,
+    Cancel,
+}
+
+/// Target for checkpoint preview or confirmed rewind (R5).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "scope", rename_all = "snake_case")]
+pub enum RewindTarget {
+    Turn {
+        checkpoint_id: String,
+    },
+    Hunk {
+        checkpoint_id: String,
+        path: String,
+        hunk_index: usize,
+    },
+}
+
+/// Interaction mode when launching a new workbench session from mobile (R7).
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RemoteLaunchInteraction {
+    Acp,
+    Terminal,
+}
+
+/// Request payload to launch or resume a workbench session on desktop or a configured SSH target (R7).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RemoteLaunchRequest {
+    pub tool_id: String,
+    pub interaction: RemoteLaunchInteraction,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repository_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub directory: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_path: Option<String>,
+    /// Configured SSH remote target ID, or `None` for local desktop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preset_id: Option<String>,
+    /// `"normal"` (default) or `"yolo"`. Requesting `"yolo"` requires `AuthzTier::HighRiskPersistent`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub initial_prompt: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_native_id: Option<String>,
+}
+
+/// All permitted mobile remote control RPC requests.
+///
+/// Structurally excludes Prompt Secrets approval/read and desktop heavy-config writes (R10/R11).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "method", content = "params", rename_all = "snake_case")]
+pub enum RpcRequest {
+    // --- Host, subscription, and authoritative Attention (ReadOnly) ---
+    HostStatus,
+    Subscribe {
+        #[serde(default)]
+        acp_cursors: BTreeMap<String, u64>,
+        #[serde(default)]
+        pty_offsets: BTreeMap<String, u64>,
+    },
+    WorkbenchSnapshot,
+    AttentionList,
+
+    // --- ACP read operations (ReadOnly) ---
+    AcpListSessions,
+    AcpGetSnapshot {
+        session_id: String,
+    },
+    AcpCatchUp {
+        session_id: String,
+        after_seq: u64,
+    },
+    AcpGetMedia {
+        session_id: String,
+        media_id: String,
+    },
+    AcpGetWorktreeDiff {
+        session_id: String,
+    },
+    AcpListCheckpoints {
+        session_id: String,
+    },
+    AcpPreviewRewind {
+        session_id: String,
+        target: RewindTarget,
+    },
+
+    // --- ACP control operations (Control) ---
+    AcpSendPrompt {
+        session_id: String,
+        text: String,
+        #[serde(default)]
+        attachments: Vec<RemoteAcpAttachment>,
+    },
+    AcpStopTurn {
+        session_id: String,
+    },
+    AcpRespondPermission {
+        session_id: String,
+        request_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        option_id: Option<String>,
+        #[serde(default)]
+        cancelled: bool,
+    },
+    AcpRespondBatchPermission {
+        session_id: String,
+        decisions: Vec<BatchPermissionDecision>,
+    },
+    AcpRespondAccess {
+        session_id: String,
+        request_id: String,
+        allow: bool,
+    },
+    AcpRespondElicitation {
+        session_id: String,
+        request_id: String,
+        action: ElicitationAction,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        content: Option<serde_json::Value>,
+    },
+    AcpQueueAdd {
+        session_id: String,
+        text: String,
+        #[serde(default)]
+        attachments: Vec<RemoteAcpAttachment>,
+    },
+    AcpQueueUpdate {
+        session_id: String,
+        item_id: String,
+        text: String,
+    },
+    AcpQueueRemove {
+        session_id: String,
+        item_id: String,
+    },
+    AcpQueueSetPaused {
+        session_id: String,
+        paused: bool,
+    },
+    AcpQueueSendNow {
+        session_id: String,
+        item_id: String,
+    },
+    AcpRewindCheckpoint {
+        session_id: String,
+        target: RewindTarget,
+        confirmed: bool,
+    },
+    AcpUndoRewind {
+        session_id: String,
+        confirmed: bool,
+    },
+
+    // --- ACP high-risk persistent authorization (HighRiskPersistent — locked by default) ---
+    AcpAddPermissionRule {
+        session_id: String,
+        tool_kind: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        command_prefix: Option<String>,
+        label: String,
+    },
+    AcpSetAutoApprove {
+        session_id: String,
+        enabled: bool,
+    },
+
+    // --- PTY terminal operations ---
+    PtyListSessions,
+    PtyReplay {
+        session_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after_offset: Option<u64>,
+    },
+    PtyWriteInput {
+        session_id: String,
+        data_base64: String,
+    },
+    PtySetWidthMode {
+        session_id: String,
+        take_control: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cols: Option<u16>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rows: Option<u16>,
+    },
+    PtyResize {
+        session_id: String,
+        cols: u16,
+        rows: u16,
+    },
+    PtyClose {
+        session_id: String,
+    },
+
+    // --- Quick launch, resume, and SSH session attach (R7) ---
+    LaunchCatalog,
+    LaunchSession {
+        request: RemoteLaunchRequest,
+    },
+    AttachRemoteSession {
+        target_id: String,
+        remote_session_id: String,
+    },
+
+    // --- Read-only overview: quota, history, usage (R9 — ReadOnly) ---
+    OverviewSnapshot,
+    OverviewRefreshQuota {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tool_id: Option<String>,
+    },
+    OverviewHistoryList {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tool_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offset: Option<u32>,
+    },
+    OverviewHistoryDetail {
+        session_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source: Option<String>,
+    },
+    OverviewUsageReport {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        days: Option<u32>,
+    },
+}
+
+impl RpcRequest {
+    /// Canonical snake_case method name for logging and sanitized audit records.
+    pub const fn method_name(&self) -> &'static str {
+        match self {
+            Self::HostStatus => "host_status",
+            Self::Subscribe { .. } => "subscribe",
+            Self::WorkbenchSnapshot => "workbench_snapshot",
+            Self::AttentionList => "attention_list",
+            Self::AcpListSessions => "acp_list_sessions",
+            Self::AcpGetSnapshot { .. } => "acp_get_snapshot",
+            Self::AcpCatchUp { .. } => "acp_catch_up",
+            Self::AcpGetMedia { .. } => "acp_get_media",
+            Self::AcpGetWorktreeDiff { .. } => "acp_get_worktree_diff",
+            Self::AcpListCheckpoints { .. } => "acp_list_checkpoints",
+            Self::AcpPreviewRewind { .. } => "acp_preview_rewind",
+            Self::AcpSendPrompt { .. } => "acp_send_prompt",
+            Self::AcpStopTurn { .. } => "acp_stop_turn",
+            Self::AcpRespondPermission { .. } => "acp_respond_permission",
+            Self::AcpRespondBatchPermission { .. } => "acp_respond_batch_permission",
+            Self::AcpRespondAccess { .. } => "acp_respond_access",
+            Self::AcpRespondElicitation { .. } => "acp_respond_elicitation",
+            Self::AcpQueueAdd { .. } => "acp_queue_add",
+            Self::AcpQueueUpdate { .. } => "acp_queue_update",
+            Self::AcpQueueRemove { .. } => "acp_queue_remove",
+            Self::AcpQueueSetPaused { .. } => "acp_queue_set_paused",
+            Self::AcpQueueSendNow { .. } => "acp_queue_send_now",
+            Self::AcpRewindCheckpoint { .. } => "acp_rewind_checkpoint",
+            Self::AcpUndoRewind { .. } => "acp_undo_rewind",
+            Self::AcpAddPermissionRule { .. } => "acp_add_permission_rule",
+            Self::AcpSetAutoApprove { .. } => "acp_set_auto_approve",
+            Self::PtyListSessions => "pty_list_sessions",
+            Self::PtyReplay { .. } => "pty_replay",
+            Self::PtyWriteInput { .. } => "pty_write_input",
+            Self::PtySetWidthMode { .. } => "pty_set_width_mode",
+            Self::PtyResize { .. } => "pty_resize",
+            Self::PtyClose { .. } => "pty_close",
+            Self::LaunchCatalog => "launch_catalog",
+            Self::LaunchSession { .. } => "launch_session",
+            Self::AttachRemoteSession { .. } => "attach_remote_session",
+            Self::OverviewSnapshot => "overview_snapshot",
+            Self::OverviewRefreshQuota { .. } => "overview_refresh_quota",
+            Self::OverviewHistoryList { .. } => "overview_history_list",
+            Self::OverviewHistoryDetail { .. } => "overview_history_detail",
+            Self::OverviewUsageReport { .. } => "overview_usage_report",
+        }
+    }
+
+    /// Required authorization tier enforced by the desktop host before executing this RPC.
+    pub fn authz_tier(&self) -> AuthzTier {
+        match self {
+            Self::HostStatus
+            | Self::Subscribe { .. }
+            | Self::WorkbenchSnapshot
+            | Self::AttentionList
+            | Self::AcpListSessions
+            | Self::AcpGetSnapshot { .. }
+            | Self::AcpCatchUp { .. }
+            | Self::AcpGetMedia { .. }
+            | Self::AcpGetWorktreeDiff { .. }
+            | Self::AcpListCheckpoints { .. }
+            | Self::AcpPreviewRewind { .. }
+            | Self::PtyListSessions
+            | Self::PtyReplay { .. }
+            | Self::LaunchCatalog
+            | Self::OverviewSnapshot
+            | Self::OverviewRefreshQuota { .. }
+            | Self::OverviewHistoryList { .. }
+            | Self::OverviewHistoryDetail { .. }
+            | Self::OverviewUsageReport { .. } => AuthzTier::ReadOnly,
+
+            Self::AcpSendPrompt { .. }
+            | Self::AcpStopTurn { .. }
+            | Self::AcpRespondPermission { .. }
+            | Self::AcpRespondBatchPermission { .. }
+            | Self::AcpRespondAccess { .. }
+            | Self::AcpRespondElicitation { .. }
+            | Self::AcpQueueAdd { .. }
+            | Self::AcpQueueUpdate { .. }
+            | Self::AcpQueueRemove { .. }
+            | Self::AcpQueueSetPaused { .. }
+            | Self::AcpQueueSendNow { .. }
+            | Self::AcpRewindCheckpoint { .. }
+            | Self::AcpUndoRewind { .. }
+            | Self::PtyWriteInput { .. }
+            | Self::PtySetWidthMode { .. }
+            | Self::PtyResize { .. }
+            | Self::PtyClose { .. }
+            | Self::AttachRemoteSession { .. } => AuthzTier::Control,
+
+            Self::LaunchSession { request } => {
+                if request
+                    .mode
+                    .as_deref()
+                    .is_some_and(|mode| mode.eq_ignore_ascii_case("yolo"))
+                {
+                    AuthzTier::HighRiskPersistent
+                } else {
+                    AuthzTier::Control
+                }
+            }
+
+            Self::AcpAddPermissionRule { .. } | Self::AcpSetAutoApprove { .. } => {
+                AuthzTier::HighRiskPersistent
+            }
+        }
+    }
+}
+
+/// Defense-in-depth classification for raw JSON method names sent by a tampered client
+/// that fail deserialization into `RpcRequest` (ADR-6, R10, R11).
+///
+/// Allows the desktop host to classify forbidden Prompt Secrets or heavy-config write probes
+/// into the exact audit reason (`ForbiddenSecretRedline` / `ForbiddenUnsupportedWrite`).
+pub fn classify_forbidden_raw_method(method: &str) -> Option<AuthzTier> {
+    let lower = method.trim().to_ascii_lowercase();
+    if lower.contains("secret") || lower.contains("credential") || lower.contains("keychain") {
+        return Some(AuthzTier::ForbiddenSecretRedline);
+    }
+
+    const HEAVY_CONFIG_KEYWORDS: &[&str] = &[
+        "config_write",
+        "write_config",
+        "save_config",
+        "plugin_install",
+        "install_plugin",
+        "agent_install",
+        "skill_install",
+        "mcp_install",
+        "mcp_write",
+        "prompt_library",
+        "rule_write",
+        "save_rule",
+        "webdav",
+        "sync_config",
+        "memory_write",
+        "save_memory",
+        "ssh_target_write",
+        "save_remote_target",
+        "delete_remote_target",
+    ];
+    if HEAVY_CONFIG_KEYWORDS
+        .iter()
+        .any(|needle| lower.contains(needle))
+    {
+        return Some(AuthzTier::ForbiddenHeavyConfig);
+    }
+
+    None
+}
+
+/// Host status metadata returned by `RpcRequest::HostStatus`.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct HostStatusPayload {
+    pub host_id: String,
+    pub host_name: String,
+    pub protocol: String,
+    pub app_version: String,
+    pub permission: DevicePermission,
+    pub allow_persistent_rules: bool,
+    pub keep_awake_enabled: bool,
+    pub transport: TransportKind,
+    pub server_time: u64,
+}
+
+/// Result returned after registering live event subscriptions & catch-up cursors.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SubscribeResult {
+    pub acp_catchups: Vec<AcpCatchUpPayload>,
+    pub pty_replays: Vec<PtyReplayPayload>,
+    pub attention: Vec<AttentionItem>,
+    pub secret_notices: Vec<SecretApprovalReadonlyNotice>,
+}
+
+/// Authoritative workbench home snapshot (R3, R4, R6, R7).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct WorkbenchSnapshotPayload {
+    pub host_id: String,
+    pub host_name: String,
+    pub generated_at: u64,
+    pub attention: Vec<AttentionItem>,
+    pub secret_notices: Vec<SecretApprovalReadonlyNotice>,
+    pub acp_sessions: Vec<serde_json::Value>,
+    pub pty_sessions: Vec<serde_json::Value>,
+    pub pty_grids: Vec<PtyGridState>,
+    /// Unattached remote SSH sessions discovered via `remote::session_kernel::list`.
+    #[serde(default)]
+    pub unattached_remote_sessions: Vec<serde_json::Value>,
+}
+
+/// ACP reconnect catch-up response (R2, ADR-3: 512-event ring buffer or full snapshot fallback).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum AcpCatchUpPayload {
+    Delta {
+        session_id: String,
+        events: Vec<serde_json::Value>,
+        latest_seq: u64,
+    },
+    FullSnapshot {
+        session_id: String,
+        snapshot: serde_json::Value,
+        latest_seq: u64,
+        truncated: bool,
+    },
+}
+
+/// Generic acknowledgement payload for mutating RPCs and idempotent approvals (R3, ADR-4).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct ActionAckPayload {
+    pub settled: bool,
+    #[serde(default)]
+    pub already_settled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// PTY replay payload with truncation flag and active width ownership (R2, R6, ADR-3).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct PtyReplayPayload {
+    pub session_id: String,
+    pub data_base64: String,
+    pub start_offset: u64,
+    pub end_offset: u64,
+    pub cols: u16,
+    pub rows: u16,
+    pub truncated: bool,
+    pub owner: PtyWidthOwner,
+}
+
+/// Read-only catalog of configured desktop projects, worktrees, tools, presets, and SSH targets (R7).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LaunchCatalogPayload {
+    pub generated_at: u64,
+    pub projects: Vec<serde_json::Value>,
+    pub workspaces: Vec<serde_json::Value>,
+    pub presets: Vec<serde_json::Value>,
+    pub adapters: Vec<serde_json::Value>,
+    pub remote_targets: Vec<serde_json::Value>,
+}
+
+/// Read-only overview snapshot preserving desktop adapter capability metadata and errors (R9, ADR-7).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct OverviewSnapshotPayload {
+    pub host_id: String,
+    pub host_name: String,
+    pub synced_at: u64,
+    pub adapter_catalog: serde_json::Value,
+    pub quota_items: Vec<serde_json::Value>,
+    pub usage_report: serde_json::Value,
+    pub recent_history: Vec<serde_json::Value>,
+    #[serde(default)]
+    pub failures: Vec<serde_json::Value>,
+}
+
+/// Cached read-only overview snapshot stored locally on the mobile companion for offline viewing (R9).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct OfflineOverviewCache {
+    pub host_id: String,
+    pub host_name: String,
+    pub cached_at: u64,
+    pub snapshot: OverviewSnapshotPayload,
+}
+
+/// Typed RPC responses matching `RpcRequest`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "payload", rename_all = "snake_case")]
+pub enum RpcResponse {
+    HostStatus(HostStatusPayload),
+    Subscribed(SubscribeResult),
+    WorkbenchSnapshot(WorkbenchSnapshotPayload),
+    AttentionList {
+        items: Vec<AttentionItem>,
+        secret_notices: Vec<SecretApprovalReadonlyNotice>,
+    },
+    AcpSessions {
+        sessions: Vec<serde_json::Value>,
+    },
+    AcpSnapshot {
+        session: serde_json::Value,
+    },
+    AcpCatchUp(AcpCatchUpPayload),
+    AcpMedia {
+        mime_type: String,
+        data_base64: String,
+    },
+    AcpWorktreeDiff {
+        diff: serde_json::Value,
+    },
+    AcpCheckpoints {
+        checkpoints: serde_json::Value,
+    },
+    AcpRewindPreview {
+        preview: serde_json::Value,
+    },
+    ActionAck(ActionAckPayload),
+    PtySessions {
+        sessions: Vec<serde_json::Value>,
+    },
+    PtyReplay(PtyReplayPayload),
+    PtyGrid(PtyGridState),
+    LaunchCatalog(LaunchCatalogPayload),
+    LaunchResult {
+        result: serde_json::Value,
+    },
+    OverviewSnapshot(OverviewSnapshotPayload),
+    OverviewQuota {
+        items: Vec<serde_json::Value>,
+        synced_at: u64,
+    },
+    OverviewHistoryList {
+        items: Vec<serde_json::Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        total: Option<u64>,
+        #[serde(default)]
+        failures: Vec<serde_json::Value>,
+    },
+    OverviewHistoryDetail {
+        detail: serde_json::Value,
+    },
+    OverviewUsageReport {
+        report: serde_json::Value,
+        synced_at: u64,
+    },
+}
+
+/// Live server-push events streamed over the E2EE channel (R3–R6, R8, R10).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "event", content = "data", rename_all = "snake_case")]
+pub enum RemoteEvent {
+    AttentionUpdated {
+        items: Vec<AttentionItem>,
+        secret_notices: Vec<SecretApprovalReadonlyNotice>,
+    },
+    AcpEvent {
+        session_id: String,
+        seq: u64,
+        payload: serde_json::Value,
+    },
+    AcpWorktreeChanged {
+        session_id: String,
+        reason: String,
+    },
+    PtyCreated {
+        session: serde_json::Value,
+    },
+    PtyOutput {
+        session_id: String,
+        offset: u64,
+        data_base64: String,
+    },
+    PtyState {
+        session_id: String,
+        session: serde_json::Value,
+    },
+    PtyExit {
+        session_id: String,
+        exit_code: Option<i32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        state_revision: Option<u64>,
+    },
+    PtyGridChanged(PtyGridState),
+    SecretPendingReadonly(SecretApprovalReadonlyNotice),
+    SecretPendingCleared {
+        remaining: u32,
+    },
+    DevicePolicyChanged {
+        permission: DevicePermission,
+        allow_persistent_rules: bool,
+    },
+    HostShuttingDown {
+        reason: String,
+    },
+}
