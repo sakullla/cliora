@@ -24,6 +24,7 @@ import { markOnboardingLaunched } from './onboarding';
 import type { ConflictPreview, PortableImportReport, PortableItem, PortablePreview, SyncStatus, WebdavSetup } from '../types/portable';
 import type { QueryConfig, UsageCache, UsagePreset, UsageSample, DeleteQueryResult, DraftTestReport, SaveQueryResult, UsageError, UsageQuery, UsageQueryDraft } from '../types/usage';
 import type { DirectoryReceipt, LocalRemoteAgentInfo, RemoteCliProbe, RemoteDirectoryListing, RemoteHostPlatform, RemoteProbe, RemoteProject, RemoteTarget, RemoteToolStore, RemoteWriteReceipt } from '../types/remote';
+import type { AcpWorktreeChangedEvent, DevicePermission, IssuedPairingTicket, MobileRemoteConfigUpdate, MobileRemoteStatus, NotifyChannelDraft, NotifyChannelRecord, NotifyDeliveryResult, PairedDeviceRecord, PtyGridState, RemoteAuditEntry } from '../types/mobileRemote';
 import i18n, { bindLanguagePersist } from '../i18n';
 import { prepareLocalSecretPrompt } from './secretCommands';
 
@@ -36,6 +37,9 @@ export const nativeAvailable = isTauri();
 export const LAUNCH_SETTINGS_EVENT = 'cliora:launch-settings-changed';
 /** Emitted when a raw read needs consent. The payload contains display metadata. */
 export const SECRET_APPROVAL_EVENT = 'cliora:secret-approval-request';
+export const SESSION_CREATED_EVENT = 'cliora:session-created';
+export const SESSION_GRID_EVENT = 'cliora:session-grid';
+export const ACP_WORKTREE_CHANGED_EVENT = 'cliora:acp-worktree-changed';
 function notifyLaunchSettings(settings: LaunchSettings) {
   window.dispatchEvent(new CustomEvent<LaunchSettings>(LAUNCH_SETTINGS_EVENT, { detail: settings }));
 }
@@ -1045,6 +1049,34 @@ export async function onAcpEvent(listener: (event: AcpEvent) => void): Promise<(
     disposeBatch();
   };
 }
+
+/** Subscribe to worktree-changed sync events emitted after checkpoint/hunk revert or undo. */
+export async function onAcpWorktreeChanged(listener: (event: AcpWorktreeChangedEvent) => void): Promise<() => void> {
+  if (!isTauri()) return () => {};
+  const { listen } = await import('@tauri-apps/api/event');
+  const dispose = await listen<AcpWorktreeChangedEvent>(ACP_WORKTREE_CHANGED_EVENT, event => {
+    if (event.payload && typeof event.payload.sessionId === 'string') listener(event.payload);
+  });
+  return () => { dispose(); };
+}
+
+/** Desktop Mobile Remote Control settings, pairing, devices, notifications, audit, and PTY width sync. */
+export const mobileRemote = {
+  status: () => command<MobileRemoteStatus>('mobile_remote_status'),
+  updateConfig: (update: MobileRemoteConfigUpdate) => command<MobileRemoteStatus>('mobile_remote_update_config', { update }),
+  issuePairingTicket: (ttlSeconds: number | null = null) => command<IssuedPairingTicket>('mobile_remote_issue_pairing_ticket', { ttlSeconds }),
+  listDevices: (includeRevoked = false) => command<PairedDeviceRecord[]>('mobile_remote_list_devices', { includeRevoked }),
+  setDevicePermission: (deviceId: string, permission: DevicePermission) => command<PairedDeviceRecord>('mobile_remote_set_device_permission', { deviceId, permission }),
+  revokeDevice: (deviceId: string) => command<PairedDeviceRecord>('mobile_remote_revoke_device', { deviceId }),
+  listNotifyChannels: () => command<NotifyChannelRecord[]>('mobile_remote_list_notify_channels'),
+  saveNotifyChannel: (draft: NotifyChannelDraft) => command<NotifyChannelRecord>('mobile_remote_save_notify_channel', { draft }),
+  deleteNotifyChannel: (channelId: string) => command<void>('mobile_remote_delete_notify_channel', { channelId }),
+  testNotifyChannel: (channelId: string) => command<NotifyDeliveryResult>('mobile_remote_test_notify_channel', { channelId }),
+  listAudit: (limit = 100) => command<RemoteAuditEntry[]>('mobile_remote_list_audit', { limit }),
+  reclaimPtyWidth: (sessionId: string, cols: number | null = null, rows: number | null = null) =>
+    command<PtyGridState>('mobile_remote_reclaim_pty_width', { sessionId, cols, rows }),
+  listPtyGrids: () => command<PtyGridState[]>('mobile_remote_list_pty_grids'),
+};
 
 export const describeConfiguration = (toolId: string, scope: Scope) => command<ConfigurationDescriptor | null>('describe_configuration', { toolId, scope });
 export const openConfigurationDraft = (profile: RegisteredProfile, scope: Scope, sessionId: string) => command<ConfigurationDraft>('open_configuration_draft', { profile, scope, sessionId });

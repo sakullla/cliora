@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../components/Icon';
 import { isAllowedMarkdownImageSrc, isSafeResolvedImageUrl } from '../../lib/mathGuard';
-import { acp, native, nativeAvailable } from '../../lib/native';
+import { acp, native, nativeAvailable, onAcpWorktreeChanged } from '../../lib/native';
 import { useToastContext } from '../../lib/toast';
 import { isEditableTarget } from '../../lib/shortcut';
 import { getTerminalPreferences, subscribeTerminalPreferences } from '../../lib/terminalPreferences';
@@ -866,6 +866,34 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
       void refreshCheckpoints();
     }
   }, [turnBusy, live, inspectorEffectiveOpen, sessionId, refreshCheckpoints]);
+
+  // Live-sync externally triggered checkpoint/hunk reverts and undos (e.g. from mobile remote control).
+  useEffect(() => {
+    if (!nativeAvailable) return;
+    let alive = true;
+    let dispose: (() => void) | null = null;
+    void onAcpWorktreeChanged((event) => {
+      if (!alive || event.sessionId !== sessionId) return;
+      setReviewRevision((value) => value + 1);
+      if (viewActive || inspectorEffectiveOpen || worktreeLoadedForRef.current === sessionId) {
+        void refreshWorktreeChanges();
+      } else {
+        worktreeLoadedForRef.current = null;
+      }
+      if (viewActive || inspectorEffectiveOpen || checkpointsLoadedForRef.current === sessionId) {
+        void refreshCheckpoints();
+      } else {
+        checkpointsLoadedForRef.current = null;
+      }
+    }).then((unlisten) => {
+      if (alive) dispose = unlisten;
+      else unlisten();
+    }).catch(() => {});
+    return () => {
+      alive = false;
+      dispose?.();
+    };
+  }, [sessionId, viewActive, inspectorEffectiveOpen, refreshWorktreeChanges, refreshCheckpoints]);
 
   // R7: Controlled Markdown image preview resolver (safe local relative paths only; external URLs stay blocked).
   const canReadLocalImages = Boolean(

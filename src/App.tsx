@@ -27,6 +27,7 @@ import { detectWindowChrome, useWindowDragHandler, useWindowMaximized, WindowCon
 import { createPortal } from 'react-dom';
 const GeneralSettings = lazy(() => import('./features/settings/GeneralSettings').then(module => ({ default: module.GeneralSettings })));
 const RemoteSshSettings = lazy(() => import('./features/settings/GeneralSettings').then(module => ({ default: module.RemoteSshSettings })));
+const RemoteControlSettings = lazy(() => import('./features/settings/RemoteControlSettings').then(module => ({ default: module.RemoteControlSettings })));
 const SessionWorkbench = lazy(() => import('./features/sessions/SessionWorkbench').then(module => ({ default: module.SessionWorkbench })));
 import type { RemoteWorkbenchIntent } from './features/sessions/workbenchLaunch';
 import type { WorkbenchRailLayout } from './features/sessions/SessionWorkbench';
@@ -293,8 +294,8 @@ export default function App() {
   const section = page;
   // Settings categories, in the order people reach for them: the app, the CLIs, how sessions
   // start, worktrees, remote hosts, then moving to another device.
-  const settingsCategories: SettingsCategory<SettingsTab>[] = (['general', 'tools', 'launch', 'worktrees', 'hosts', 'migration'] as const).map((id) => ({
-    id, icon: ({ general: 'sliders', tools: 'plug', launch: 'terminal', worktrees: 'gitWorktree', hosts: 'server', migration: 'migration' } as const)[id],
+  const settingsCategories: SettingsCategory<SettingsTab>[] = (['general', 'tools', 'launch', 'worktrees', 'hosts', 'mobile', 'migration'] as const).map((id) => ({
+    id, icon: ({ general: 'sliders', tools: 'plug', launch: 'terminal', worktrees: 'gitWorktree', hosts: 'server', mobile: 'connections', migration: 'migration' } as const)[id],
     label: t(`settings.categories.${id}`), hint: t(`settings.categories.${id}Hint`),
   }));
   const [scrollIntent, setScrollIntent] = useState(0);
@@ -1075,6 +1076,7 @@ export default function App() {
     launch: 'launch terminal yolo font cursor sound 启动 终端 模式 字号 光标 提示音',
     worktrees: 'worktree git branch 工作树 分支 仓库 清理',
     hosts: 'remote ssh host server 远程 主机 服务器 连接',
+    mobile: 'mobile phone remote control qr pair relay webhook ntfy bark audit 手机 远程控制 配对 二维码 中继 离线提醒 审计',
     migration: 'migration sync webdav backup bundle export import 迁移 同步 备份 导出 恢复 云端',
   };
   const settingsSectionCommands: CommandItem[] = settingsCategories.map((category) => ({
@@ -1372,6 +1374,7 @@ export default function App() {
       {settingsTab === 'launch' && <Suspense fallback={<PageSkeleton />}>{nativeAvailable ? <TerminalSettings /> : <EmptyState icon="terminal" title={t('settings.categories.nativeOnly')} />}<TerminalDisplaySettings /></Suspense>}
       {settingsTab === 'worktrees' && <Suspense fallback={<PageSkeleton />}>{nativeAvailable ? <WorktreeSettings /> : <EmptyState icon="gitWorktree" title={t('settings.categories.nativeOnly')} />}</Suspense>}
       {settingsTab === 'hosts' && <Suspense fallback={<PageSkeleton />}><RemoteSshSettings enabled={bootstrap.preferences.remote_ssh_enabled} busy={busy} onChange={(enabled) => void updateRemoteSsh(enabled)} showHosts showToggle /></Suspense>}
+      {settingsTab === 'mobile' && <Suspense fallback={<PageSkeleton />}><RemoteControlSettings /></Suspense>}
       <div hidden={settingsTab !== 'migration'}>{hasVisited('settings:migration') && <Suspense fallback={<PageSkeleton />}><MigrationSettings active={settingsOpen && settingsTab === 'migration'} onImported={() => void refreshAfterImport()} /></Suspense>}</div>
     </>}
   </SettingsModal>

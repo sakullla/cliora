@@ -1,0 +1,344 @@
+/**
+ * Shared TypeScript contracts for Mobile Remote Control (`cliora-remote-v1`, R1–R11).
+ *
+ * Intentionally zero `@tauri-apps/*` imports so `mobile-app/` can reuse these types
+ * directly through its `@cliora/*` alias alongside the desktop frontend.
+ *
+ * Wire casing mirrors Rust:
+ * - Shared `mobile-protocol` structs use `snake_case` fields (`RemoteAuditEntry`,
+ *   `PtyGridState`, `AttentionItem`, `SecretApprovalReadonlyNotice`, `RemoteLaunchRequest`, ...).
+ * - Desktop `src-tauri/src/mobile_remote/*` IPC payloads and `cliora:session-grid` /
+ *   `cliora:acp-worktree-changed` events use `camelCase` fields.
+ */
+
+export type DevicePermission = 'readonly' | 'control';
+
+export type DevicePlatform = 'ios' | 'android' | 'desktop' | 'unknown';
+
+export type TransportKind = 'lan' | 'tailscale' | 'tunnel' | 'relay';
+
+export type EndpointCandidate = {
+  kind: TransportKind;
+  url: string;
+  priority: number;
+};
+
+export type NotifyChannelKind = 'webhook' | 'ntfy' | 'bark';
+
+export type NotifyEventType =
+  | 'approval'
+  | 'answer'
+  | 'secret_desktop_only'
+  | 'completed'
+  | 'failure'
+  | 'test';
+
+export const CONFIGURABLE_NOTIFY_EVENTS: readonly Exclude<NotifyEventType, 'test'>[] = [
+  'approval',
+  'answer',
+  'secret_desktop_only',
+  'completed',
+  'failure',
+] as const;
+
+export type AuditEventKind =
+  | 'paired'
+  | 'pair_rejected'
+  | 'connected'
+  | 'disconnected'
+  | 'permission_changed'
+  | 'revoked'
+  | 'approval_submitted'
+  | 'checkpoint_reverted'
+  | 'high_risk_action'
+  | 'forbidden_rejected';
+
+export type AuditOutcome = 'allowed' | 'denied' | 'failed';
+
+export type MobileRemoteErrorCode =
+  | 'unauthenticated'
+  | 'device_revoked'
+  | 'service_disabled'
+  | 'pairing_expired'
+  | 'pairing_replayed'
+  | 'pairing_invalid'
+  | 'forbidden_read_only'
+  | 'forbidden_high_risk_locked'
+  | 'forbidden_secret_redline'
+  | 'forbidden_unsupported_write'
+  | 'already_settled'
+  | 'not_found'
+  | 'invalid_request'
+  | 'session_ended'
+  | 'host_offline'
+  | 'conflict'
+  | 'unsupported_capability'
+  | 'internal_error';
+
+export type RpcErrorPayload = {
+  code: MobileRemoteErrorCode;
+  message: string;
+  retryable: boolean;
+  details?: unknown;
+};
+
+export type RemoteAuditEntry = {
+  id: string;
+  timestamp: number;
+  event_kind: AuditEventKind;
+  outcome: AuditOutcome;
+  device_id?: string | null;
+  device_name?: string | null;
+  transport?: TransportKind | null;
+  action?: string | null;
+  session_id?: string | null;
+  reason_code?: MobileRemoteErrorCode | null;
+};
+
+export type PtyWidthOwner =
+  | { mode: 'desktop' }
+  | { mode: 'mobile'; device_id: string };
+
+/** Wire format returned by `mobile_remote_list_pty_grids` / `mobile_remote_reclaim_pty_width` (`mobile_protocol::PtyGridState`). */
+export type PtyGridState = {
+  session_id: string;
+  cols: number;
+  rows: number;
+  owner: PtyWidthOwner;
+};
+
+/** Desktop event payload emitted on `cliora:session-grid` (`session_host::SessionGridEvent`). */
+export type SessionGridEvent = {
+  sessionId: string;
+  cols: number;
+  rows: number;
+  owner: PtyWidthOwner;
+};
+
+/** Desktop event payload emitted on `cliora:acp-worktree-changed`. */
+export type AcpWorktreeChangedEvent = {
+  sessionId: string;
+  reason: string;
+};
+
+export type ConnectionState =
+  | 'connected'
+  | 'reconnecting'
+  | 'host_offline'
+  | 'session_ended';
+
+export type SessionKind = 'acp' | 'pty' | 'secret_prompt';
+
+export type AttentionKind =
+  | 'secret_desktop_only'
+  | 'approval'
+  | 'answer'
+  | 'failure';
+
+export type AttentionItem = {
+  item_id: string;
+  kind: AttentionKind;
+  session_id?: string | null;
+  session_kind: SessionKind;
+  host_label: string;
+  target_id?: string | null;
+  title: string;
+  project_name?: string | null;
+  tool_id?: string | null;
+  summary: string;
+  pending_count: number;
+  expires_at?: number | null;
+  updated_at: number;
+  secret_aliases?: string[];
+};
+
+/** Structurally omits `approval_id`, `secret_id`, and any secret value (R10/R11). */
+export type SecretApprovalReadonlyNotice = {
+  aliases: string[];
+  source: string;
+  expires_at: number;
+  session_id?: string | null;
+};
+
+export type RemoteAcpAttachment =
+  | { type: 'image'; mime_type: string; data_base64: string }
+  | { type: 'audio'; mime_type: string; data_base64: string }
+  | { type: 'file'; path: string };
+
+export type BatchPermissionDecision = {
+  request_id: string;
+  option_id?: string | null;
+  cancelled: boolean;
+};
+
+export type AccessDecision = 'once' | 'session' | 'deny';
+
+export type ElicitationAction = 'accept' | 'decline' | 'cancel';
+
+export type RemoteHunkRange = {
+  old_start: number;
+  old_count: number;
+  new_start: number;
+  new_count: number;
+};
+
+export type RewindTarget =
+  | { kind: 'turn'; turn_id: string; path?: string | null }
+  | {
+      kind: 'hunk';
+      scope: string;
+      path: string;
+      base_ref: string;
+      expected_hash: string;
+      hunk: RemoteHunkRange;
+    };
+
+export type RemoteLaunchInteraction = 'acp' | 'terminal';
+
+export type RemoteLaunchMode = 'normal' | 'yolo';
+
+export type RemoteLaunchRequest = {
+  tool_id: string;
+  interaction: RemoteLaunchInteraction;
+  project_id?: string | null;
+  workspace_id?: string | null;
+  repository_id?: string | null;
+  directory?: string | null;
+  worktree_path?: string | null;
+  target_id?: string | null;
+  preset_id?: string | null;
+  mode?: RemoteLaunchMode;
+  initial_prompt?: string | null;
+  resume_native_id?: string | null;
+};
+
+// --- Desktop Settings IPC contracts (`src-tauri/src/mobile_remote/*`, camelCase) ---
+
+export type MobileRemoteConfig = {
+  enabled: boolean;
+  bindPort: number;
+  keepAwake: boolean;
+  allowPersistentRules: boolean;
+  hostName: string;
+  hostId: string;
+  hostPubkeyB64: string;
+  tunnelUrl: string;
+  relayUrl: string;
+  relayRoomId: string;
+  hasRelayToken: boolean;
+  notifyAlwaysExternal: boolean;
+  updatedAt: number;
+};
+
+export type MobileRemoteConfigUpdate = {
+  enabled?: boolean;
+  bindPort?: number;
+  keepAwake?: boolean;
+  allowPersistentRules?: boolean;
+  hostName?: string;
+  tunnelUrl?: string;
+  relayUrl?: string;
+  relayRoomId?: string;
+  relayToken?: string;
+  notifyAlwaysExternal?: boolean;
+};
+
+export type PairedDeviceRecord = {
+  deviceId: string;
+  name: string;
+  platform: DevicePlatform;
+  pubkeyB64: string;
+  permission: DevicePermission;
+  createdAt: number;
+  lastSeenAt: number;
+  lastTransport?: TransportKind | null;
+  revokedAt?: number | null;
+};
+
+export type NotifyChannelRecord = {
+  channelId: string;
+  kind: NotifyChannelKind;
+  name: string;
+  endpointUrl: string;
+  hasCredential: boolean;
+  enabled: boolean;
+  events: NotifyEventType[];
+  lastStatus?: string | null;
+  lastError?: string | null;
+  lastSentAt?: number | null;
+  createdAt: number;
+};
+
+export type NotifyChannelDraft = {
+  channelId?: string | null;
+  kind: NotifyChannelKind;
+  name: string;
+  endpointUrl: string;
+  credential?: string | null;
+  enabled: boolean;
+  events: NotifyEventType[];
+};
+
+export type RelayBridgeState = 'disabled' | 'connecting' | 'connected' | 'error';
+
+export type RelayBridgeStatus = {
+  state: RelayBridgeState;
+  error?: string | null;
+  url?: string | null;
+  roomId?: string | null;
+};
+
+export type ActiveConnectionInfo = {
+  connectionId: string;
+  deviceId: string;
+  deviceName: string;
+  transport: TransportKind;
+  connectedAt: number;
+};
+
+export type MobileRemoteStatus = {
+  config: MobileRemoteConfig;
+  hostFingerprint: string;
+  running: boolean;
+  listenAddr?: string | null;
+  listenError?: string | null;
+  endpoints: EndpointCandidate[];
+  relay: RelayBridgeStatus;
+  activeConnections: ActiveConnectionInfo[];
+  activeDeviceCount: number;
+  pairedDeviceCount: number;
+  pendingSecretApprovals: number;
+};
+
+export type IssuedPairingTicket = {
+  ticketId: string;
+  uri: string;
+  qrSvg: string;
+  hostId: string;
+  hostName: string;
+  hostFingerprint: string;
+  endpoints: EndpointCandidate[];
+  issuedAt: number;
+  expiresAt: number;
+  ttlSeconds: number;
+};
+
+export type NotifyDeliveryResult = {
+  channelId: string;
+  ok: boolean;
+  error?: string | null;
+  sentAt: number;
+};
+
+/** Normalize either camelCase `SessionGridEvent` or snake_case `PtyGridState` into `SessionGridEvent`. */
+export function normalizeSessionGridEvent(raw: SessionGridEvent | PtyGridState): SessionGridEvent {
+  if ('sessionId' in raw) {
+    return raw;
+  }
+  return {
+    sessionId: raw.session_id,
+    cols: raw.cols,
+    rows: raw.rows,
+    owner: raw.owner,
+  };
+}

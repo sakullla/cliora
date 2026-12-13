@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type MutableRefObject, type ReactNode } from 'react';
 import type { WorkbenchTerminalSize } from '../../types/launch';
+import type { SessionGridEvent } from '../../types/mobileRemote';
 import { useTranslation } from 'react-i18next';
 import { Terminal, type IDisposable } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
@@ -81,6 +82,8 @@ export function bytesPastEnd(bytes: Uint8Array, offset: number | undefined, end:
 
 export type TerminalHandle = {
   size: () => WorkbenchTerminalSize;
+  /** Desktop container-fitted dimensions proposed by FitAddon, even while mobile owns PTY width. */
+  proposeSize?: () => WorkbenchTerminalSize | null;
   focus: () => void;
   clear: () => void;
   scrollToBottom: () => void;
@@ -428,7 +431,7 @@ export type TerminalBridge = {
  * `active` means the terminal is on screen (one pane, or either pane of a split).
  * `focused` marks the one pane that owns keyboard input.
  */
-export function SessionTerminal({ sessionId, toolId, label, active, backgroundScrollback, keepRendererWarm = false, focused = active, suspendInput = false, peeking = false, running, remote = false, startedAt, fontSize, lineHeight = 1.35, scrollSpeed = 'standard', theme, cursorBlink, pane, header, overlay, footer, onFilesPaste, writers, pending, handles, bridge }: {
+export function SessionTerminal({ sessionId, toolId, label, active, backgroundScrollback, keepRendererWarm = false, focused = active, suspendInput = false, peeking = false, running, remote = false, startedAt, fontSize, lineHeight = 1.35, scrollSpeed = 'standard', theme, cursorBlink, pane, gridState = null, header, overlay, footer, onFilesPaste, writers, pending, handles, bridge }: {
   sessionId: string;
   toolId: string;
   /** Start time (ms). A replay of a session this young still answers its device queries. */
@@ -446,6 +449,8 @@ export function SessionTerminal({ sessionId, toolId, label, active, backgroundSc
   running: boolean;
   /** A remote PTY pays a round trip for every resize, so layout storms are collapsed. */
   remote?: boolean;
+  /** Synchronized PTY dimensions and width ownership from `cliora:session-grid` (R6). */
+  gridState?: SessionGridEvent | null;
   /** Bytes travel through staging/upload, never a simulated key. */
   onFilesPaste?: (inputs: { name: string; encodeBytes: () => Promise<string> }[]) => void;
   fontSize: number;
@@ -491,6 +496,8 @@ export function SessionTerminal({ sessionId, toolId, label, active, backgroundSc
   const startedAtRef = useRef(startedAt);
   startedAtRef.current = startedAt;
   const activeRef = useRef(active);
+  const gridStateRef = useRef<SessionGridEvent | null>(gridState);
+  gridStateRef.current = gridState;
   const backgroundScrollbackRef = useRef(backgroundScrollback);
   backgroundScrollbackRef.current = backgroundScrollback;
   const focusedRef = useRef(focused);
@@ -1057,6 +1064,12 @@ export function SessionTerminal({ sessionId, toolId, label, active, backgroundSc
 
     const handle: TerminalHandle = {
       size: () => ({ cols: term.cols, rows: term.rows }),
+      proposeSize: () => {
+        if (disposed) return null;
+        const dims = fit.proposeDimensions();
+        if (dims && dims.cols >= 2 && dims.rows >= 1) return { cols: dims.cols, rows: dims.rows };
+        return { cols: term.cols, rows: term.rows };
+      },
       focus: () => { if (!disposed) term.focus(); },
       clear: () => { if (!disposed) term.clear(); },
       scrollToBottom: scrollToLatest,
@@ -1234,12 +1247,19 @@ export function SessionTerminal({ sessionId, toolId, label, active, backgroundSc
       const next = gridPending;
       gridPending = null;
       if (!next || disposed || !runningRef.current) return;
+      if (gridStateRef.current?.owner.mode === 'mobile') return;
       if (ptyGridRef.current.cols === next.cols && ptyGridRef.current.rows === next.rows) return;
       ptyGridRef.current = next;
       void native.resizeWorkbenchSession(sessionId, next.cols, next.rows).catch(() => {});
     };
     const scheduleGrid = (cols: number, rows: number) => {
       if (!runningRef.current) return;
+      if (gridStateRef.current?.owner.mode === 'mobile') {
+        gridPending = null;
+        window.clearTimeout(gridTimer);
+        gridTimer = 0;
+        return;
+      }
       if (ptyGridRef.current.cols === cols && ptyGridRef.current.rows === rows) {
         gridPending = null;
         window.clearTimeout(gridTimer);
@@ -1260,6 +1280,18 @@ export function SessionTerminal({ sessionId, toolId, label, active, backgroundSc
     };
     const fitNow = () => {
       if (disposed || !replayReady || !activeRef.current || !layoutAvailable()) return;
+      // While a paired mobile device explicitly owns this PTY's column width (R6),
+      // desktop renders the mobile-owned grid without overwriting the PTY size.
+      const ownedGrid = gridStateRef.current;
+      if (ownedGrid?.owner.mode === 'mobile') {
+        if (ownedGrid.cols >= 2 && ownedGrid.rows >= 1) {
+          if (term.cols !== ownedGrid.cols || term.rows !== ownedGrid.rows) {
+            try { term.resize(ownedGrid.cols, ownedGrid.rows); } catch { /* Terminal may be disposing. */ }
+          }
+          ptyGridRef.current = { cols: ownedGrid.cols, rows: ownedGrid.rows };
+        }
+        return;
+      }
       // Releasing WebGL while hidden installs xterm's DOM renderer. Its cell
       // widths differ from WebGL's pixel-rounded widths, especially at fractional
       // display scaling. Restore the visible renderer before measuring, otherwise
@@ -1601,6 +1633,28 @@ export function SessionTerminal({ sessionId, toolId, label, active, backgroundSc
     return () => cancelAnimationFrame(frame);
   }, [focused, active, running]);
 
+  // React to synchronized `cliora:session-grid` ownership changes (R6).
+  const prevWidthModeRef = useRef<'desktop' | 'mobile'>(gridState?.owner.mode === 'mobile' ? 'mobile' : 'desktop');
+  useEffect(() => {
+    const mode: 'desktop' | 'mobile' = gridState?.owner.mode === 'mobile' ? 'mobile' : 'desktop';
+    const prevMode = prevWidthModeRef.current;
+    prevWidthModeRef.current = mode;
+    const term = termRef.current;
+    if (!term) return;
+    if (mode === 'mobile' && gridState && gridState.cols >= 2 && gridState.rows >= 1) {
+      if (term.cols !== gridState.cols || term.rows !== gridState.rows) {
+        try { term.resize(gridState.cols, gridState.rows); } catch { /* Terminal may be disposing. */ }
+      }
+      ptyGridRef.current = { cols: gridState.cols, rows: gridState.rows };
+      return;
+    }
+    if (prevMode === 'mobile' && mode === 'desktop') {
+      fitLockRef.current = { cols: 0, rows: 0, width: 0, height: 0 };
+      ptyGridRef.current = { cols: 0, rows: 0 };
+      fitNowRef.current?.();
+    }
+  }, [gridState?.owner.mode, gridState?.cols, gridState?.rows]);
+
   // A temporary look shows this same node without making it active, so fit stays idle.
   const placement: CSSProperties | undefined = pane != null && pane >= 0 && !peeking ? { gridColumn: pane + 1, gridRow: 1 } : undefined;
   const term = termRef.current;
@@ -1612,7 +1666,8 @@ export function SessionTerminal({ sessionId, toolId, label, active, backgroundSc
         term.buffer.active.baseY + term.rows,
       )
       : undefined;
-  return <div className={styles.terminalInstance} data-term-theme={theme} hidden={!active && !peeking} style={placement} data-pane-session={sessionId} data-focused={(active && focused) || undefined} data-running={running || undefined} data-peeking={peeking || undefined}>
+  const widthOwnerMode = gridState?.owner.mode === 'mobile' ? 'mobile' : 'desktop';
+  return <div className={styles.terminalInstance} data-term-theme={theme} data-width-owner={widthOwnerMode} hidden={!active && !peeking} style={placement} data-pane-session={sessionId} data-focused={(active && focused) || undefined} data-running={running || undefined} data-peeking={peeking || undefined}>
     {header}
     <div className={styles.terminalBody}>
       <div ref={host} className={styles.terminalHost} aria-label={label} data-blink={(cursorBlink && active && focused && running) || undefined} />

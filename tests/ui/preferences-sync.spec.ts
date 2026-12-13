@@ -89,9 +89,9 @@ test('settings group preferences by task, confirm each save, and confirm the qui
   await page.goto('/');
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '设置', exact: true }).click();
 
-  // Settings are one category at a time, chosen from a list of six; General opens first.
+  // Settings are one category at a time, chosen from the category list; General opens first.
   const categories = page.getByRole('tablist', { name: '设置分类' });
-  expect(await categories.getByRole('tab').evaluateAll((tabs) => tabs.map((tab) => tab.getAttribute('aria-label')))).toEqual(['通用', 'CLI 工具', '终端与启动', '工作树', '远程主机', '同步与备份']);
+  expect(await categories.getByRole('tab').evaluateAll((tabs) => tabs.map((tab) => tab.getAttribute('aria-label')))).toEqual(['通用', 'CLI 工具', '终端与启动', '工作树', '远程主机', '手机远程控制', '同步与备份']);
   await expect(categories.getByRole('tab', { name: '通用', exact: true })).toHaveAttribute('aria-selected', 'true');
   const panel = page.getByRole('tabpanel', { name: '通用' });
   await expect(panel.getByRole('radiogroup', { name: '主题' })).toBeVisible();

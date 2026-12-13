@@ -70,7 +70,7 @@ test('settings modal keeps wheel inside the active category, searches across cat
 
   const categories = modal.getByRole('tablist', { name: '设置分类' });
   expect(await categories.getByRole('tab').evaluateAll((tabs) => tabs.map((tab) => tab.getAttribute('aria-label')))).toEqual([
-    '通用', 'CLI 工具', '终端与启动', '工作树', '远程主机', '同步与备份',
+    '通用', 'CLI 工具', '终端与启动', '工作树', '远程主机', '手机远程控制', '同步与备份',
   ]);
   const general = categories.getByRole('tab', { name: '通用', exact: true });
   await expect(general).toHaveAttribute('aria-selected', 'true');

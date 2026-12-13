@@ -307,7 +307,8 @@ test('auto-approval switches while running and "always allow" rules stay local a
   const rules = read('src-tauri/src/acp/permission_rules.rs');
   const database = read('src-tauri/src/database.rs');
   // Migration 42 creates the table and no sync trigger: rules never leave this machine.
-  assert.match(database, /pub\(crate\) const LATEST_VERSION: u32 = 42;/);
+  const latestVersion = Number(database.match(/pub\(crate\) const LATEST_VERSION: u32 = (\d+);/)?.[1]);
+  assert.ok(Number.isInteger(latestVersion) && latestVersion >= 42, `expected LATEST_VERSION >= 42, got ${latestVersion}`);
   const migration = database.slice(database.indexOf('if version < 42 {'), database.indexOf('PRAGMA user_version = 42;'));
   assert.match(migration, /CREATE TABLE IF NOT EXISTS acp_permission_rules \(/);
   for (const column of ['id TEXT PRIMARY KEY', 'project_key TEXT NOT NULL', 'tool_id TEXT NOT NULL', 'tool_kind TEXT NOT NULL', 'command_prefix TEXT', 'label TEXT NOT NULL', 'created_at INTEGER NOT NULL']) {

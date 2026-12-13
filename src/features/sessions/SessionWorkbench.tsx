@@ -8,7 +8,8 @@ import { createPortal } from 'react-dom';
 import { listen } from '@tauri-apps/api/event';
 import { getCurrentWebview } from '@tauri-apps/api/webview';
 import { open } from '@tauri-apps/plugin-dialog';
-import { acp, localSessionPrompt, native, nativeAvailable, onAcpEvent, onLaunchSettingsChange } from '../../lib/native';
+import { acp, localSessionPrompt, mobileRemote, native, nativeAvailable, onAcpEvent, onLaunchSettingsChange, SESSION_CREATED_EVENT, SESSION_GRID_EVENT } from '../../lib/native';
+import { normalizeSessionGridEvent, type PtyGridState, type SessionGridEvent } from '../../types/mobileRemote';
 import { deleteAcpLaunchPreset, listAcpLaunchPresets, saveAcpLaunchPreset } from '../../lib/acpPresetsApi';
 import { promptSecretTokens } from '../../lib/secretCommands';
 import { windowDragRegionProps, type WindowChrome } from '../../components/WindowControls';
@@ -655,6 +656,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   const windowVisible = useSyncExternalStore(subscribeVisibility, documentVisible);
   const renderActive = active && windowVisible;
   const [sessions, setSessions] = useState<WorkbenchSession[]>([]);
+  const [ptyGrids, setPtyGrids] = useState<Record<string, SessionGridEvent>>({});
+  const [reclaimingWidthId, setReclaimingWidthId] = useState<string | null>(null);
   /** ACP conversations this window holds. They are not PTY sessions, so they keep
    *  their own ordered snapshots in a store outside React: each mounted conversation
    *  subscribes to its own session, and the frame only to the summaries it shows. A
@@ -2325,6 +2328,44 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     void listen<WorkbenchOutput>('cliora:session-output', (event) => {
       if (alive) push(event.payload.sessionId, { data: event.payload.dataBase64, offset: typeof event.payload.offset === 'number' ? event.payload.offset : undefined });
     }).then((stop) => { if (alive) stops.push(stop); else stop(); }).catch(() => {});
+    void listen<WorkbenchSession>(SESSION_CREATED_EVENT, (event) => {
+      if (!alive) return;
+      const created = event.payload;
+      if (!created?.id || retiredSessionIds.current.has(created.id)) return;
+      if (!firstSeenAt.current.has(created.id)) firstSeenAt.current.set(created.id, created.startedAt ?? Date.now());
+      liveSessionIds.current.add(created.id);
+      const cached = sessionStateUpdates.current.get(created.id);
+      const merged = cached && (cached.stateRevision ?? 0) > (created.stateRevision ?? 0)
+        ? { ...created, ...cached }
+        : created;
+      setSessions((current) => {
+        const index = current.findIndex((item) => item.id === merged.id);
+        if (index >= 0) {
+          if ((current[index].stateRevision ?? 0) > (merged.stateRevision ?? 0)) return current;
+          const updated = [...current];
+          updated[index] = { ...updated[index], ...merged };
+          return updated;
+        }
+        return [...current, merged];
+      });
+    }).then((stop) => { if (alive) stops.push(stop); else stop(); }).catch(() => {});
+    void listen<SessionGridEvent | PtyGridState>(SESSION_GRID_EVENT, (event) => {
+      if (!alive || !event.payload) return;
+      const grid = normalizeSessionGridEvent(event.payload);
+      if (!grid.sessionId) return;
+      setPtyGrids((current) => ({ ...current, [grid.sessionId]: grid }));
+    }).then((stop) => { if (alive) stops.push(stop); else stop(); }).catch(() => {});
+    void mobileRemote.listPtyGrids().then((grids) => {
+      if (!alive || !Array.isArray(grids) || grids.length === 0) return;
+      setPtyGrids((current) => {
+        const next = { ...current };
+        for (const item of grids) {
+          const grid = normalizeSessionGridEvent(item);
+          if (grid.sessionId && !next[grid.sessionId]) next[grid.sessionId] = grid;
+        }
+        return next;
+      });
+    }).catch(() => {});
     void listen<WorkbenchSession>('cliora:session-state', (event) => {
       if (!alive) return;
       const next = event.payload;
@@ -6283,7 +6324,27 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                     bridge={acpBridge} handles={acpHandles} />;
                   const upload = uploads.tasks[session.id];
                   const uploadIncomplete = remotePane && upload && upload.uploaded < upload.total;
-                  return <SessionTerminal key={session.id} sessionId={session.id} toolId={session.toolId} label={t('sessions.terminalLabel', { tool: toolName(session) })} active={visible} backgroundScrollback={backgroundScrollback} keepRendererWarm={renderActive && scopedSessionIds.has(session.id)} focused={focused} pane={split ? pane : undefined} running={session.running} remote={!!remotePane} onFilesPaste={(inputs) => uploads.enqueueUpload(session.id, remotePane || null, inputs)} startedAt={session.startedAt ?? firstSeenAt.current.get(session.id)} fontSize={fontSize} lineHeight={TERMINAL_LINE_HEIGHT[density]} scrollSpeed={scrollSpeed} theme={terminalMode} cursorBlink={cursorBlink} writers={writers} pending={pending} handles={handles} bridge={bridge}
+                  const ptyGrid = ptyGrids[session.id] ?? null;
+                  const mobileOwnsWidth = ptyGrid?.owner.mode === 'mobile';
+                  const reclaimDesktopWidth = async () => {
+                    if (reclaimingWidthId === session.id) return;
+                    setReclaimingWidthId(session.id);
+                    try {
+                      const proposed = handles.current.get(session.id)?.proposeSize?.() ?? null;
+                      const updated = await mobileRemote.reclaimPtyWidth(
+                        session.id,
+                        proposed?.cols ?? null,
+                        proposed?.rows ?? null,
+                      );
+                      const normalized = normalizeSessionGridEvent(updated);
+                      setPtyGrids((current) => ({ ...current, [session.id]: normalized }));
+                    } catch (error) {
+                      setActionError(formatFailure(error, t('settings.mobileRemote.saveFailed'), t('sessions.failureHint')));
+                    } finally {
+                      setReclaimingWidthId((current) => (current === session.id ? null : current));
+                    }
+                  };
+                  return <SessionTerminal key={session.id} sessionId={session.id} toolId={session.toolId} label={t('sessions.terminalLabel', { tool: toolName(session) })} active={visible} backgroundScrollback={backgroundScrollback} keepRendererWarm={renderActive && scopedSessionIds.has(session.id)} focused={focused} pane={split ? pane : undefined} gridState={ptyGrid} running={session.running} remote={!!remotePane} onFilesPaste={(inputs) => uploads.enqueueUpload(session.id, remotePane || null, inputs)} startedAt={session.startedAt ?? firstSeenAt.current.get(session.id)} fontSize={fontSize} lineHeight={TERMINAL_LINE_HEIGHT[density]} scrollSpeed={scrollSpeed} theme={terminalMode} cursorBlink={cursorBlink} writers={writers} pending={pending} handles={handles} bridge={bridge}
                     header={split && visible ? paneHeader(session) : null}
                     overlay={<>
                       {visible && scrolledIds.has(session.id) && <button type="button" className={styles.jumpLatest} aria-label={t('sessions.jumpToBottom')} title={t('sessions.jumpToBottom')} onClick={() => { const handle = handles.current.get(session.id); handle?.scrollToBottom(); handle?.focus(); }}><Icon name="arrowDown" size={14} /><span>{t('sessions.jumpToBottom')}</span></button>}
@@ -6300,6 +6361,15 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                       {canResume && <Button variant="primary" size="sm" className={styles.endedRestart} disabled={!!busy || restoring} aria-label={t('sessions.resumeSession')} title={t('sessions.resumeSessionHint')} onClick={() => void reconnectLocalSession(session)} icon={<Icon name="refresh" size={13} />}><span className={styles.endedRestartLabel}>{busy === 'restore:' + session.id ? t('sessions.resumingSession') : t('sessions.resumeSession')}</span><span className={styles.endedRestartShort} aria-hidden="true">{t('sessions.resumeShort')}</span></Button>}
                       <Button variant={canResume ? 'secondary' : 'primary'} size="sm" className={styles.endedRestart} disabled={!!busy || restoring} aria-label={session.reattachable ? t('sessions.reattachShort') : t('sessions.restartSession')} title={session.reattachable ? t('sessions.reattachRemote') : t('sessions.restartHint')} onClick={() => void (session.reattachable ? reattachSession(session) : restartOrCloneSession(session, true))} icon={<Icon name={session.reattachable ? 'server' : 'play'} size={13} />}><span className={styles.endedRestartLabel}>{session.reattachable ? t(busy === 'reattach:' + session.id ? 'sessions.reattaching' : 'sessions.reattachShort') : busy === 'restart:' + session.id ? t('sessions.restarting') : t('sessions.restartSession')}</span><span className={styles.endedRestartShort} aria-hidden="true">{session.reattachable ? t('sessions.reattachShort') : t('sessions.restartShort')}</span></Button>
                       {writeRecoveryNeeded && <Button variant="primary" size="sm" className={styles.endedRestart} disabled={!!busy} title={t('common.remoteWrite.unknown')} onClick={() => requestWriteRecovery(remoteTargetId)} icon={<Icon name="alert" size={13} />}><span className={styles.endedRestartLabel}>{t('common.remoteWrite.open')}</span></Button>}
+                    </div> : visible && session.running && mobileOwnsWidth && ptyGrid ? <div className={styles.endedBar} data-mobile-width-owner={session.id}>
+                      <span className={styles.endedGlyph}><Icon name="connections" size={15} /></span>
+                      <span className={styles.endedText}>
+                        <strong>{t('settings.mobileRemote.ptyWidthOwnedTitle')}</strong>
+                        <span className={styles.endedDetail}>{t('settings.mobileRemote.ptyWidthOwnedDetail', { cols: ptyGrid.cols, rows: ptyGrid.rows })}</span>
+                      </span>
+                      <Button variant="secondary" size="sm" className={styles.endedRestart} disabled={reclaimingWidthId === session.id} onClick={() => void reclaimDesktopWidth()} icon={<Icon name="monitor" size={13} />}>
+                        <span className={styles.endedRestartLabel}>{reclaimingWidthId === session.id ? t('settings.mobileRemote.ptyWidthReclaiming') : t('settings.mobileRemote.ptyWidthReclaim')}</span>
+                      </Button>
                     </div> : null} />;
                 })}
                 {split && <div
