@@ -6,7 +6,7 @@ import { launchYoloSupport, type AdapterDescriptor } from '../../types/native';
 export type WorkbenchRetry =
   | { kind: 'launch'; request: LaunchRequest }
   // A remote history record retries against its own host.
-  | { kind: 'resume'; id: string; mode: LaunchMode; targetId?: string };
+  | { kind: 'resume'; id: string; mode: LaunchMode; targetId?: string; interaction?: 'terminal' | 'acp' };
 export type WorkbenchFailure = { detail: string; retry: WorkbenchRetry };
 export type RemoteWorkbenchIntent = { token: number; toolId?: string; targetId?: string; quickLaunch?: boolean; chooseDirectory?: boolean };
 
@@ -55,6 +55,28 @@ export function historyConversationRequest(
     interaction: 'acp',
     resumeNativeId: nativeId,
   };
+}
+
+/**
+ * Whether a remote SSH history session can continue directly as an ACP conversation
+ * when the workbench interaction preference is `acp` and the adapter's ACP entry
+ * supports remote resume in the requested launch mode.
+ */
+export function canResumeRemoteAsConversation(
+  descriptor: AdapterDescriptor | null | undefined,
+  settings: { interaction?: 'terminal' | 'acp'; interactionError?: string | null } | null | undefined,
+  session: Pick<HistorySession, 'nativeId' | 'cwd'>,
+  mode: LaunchMode,
+): boolean {
+  if (!descriptor || descriptor.launchForm === 'desktop') return false;
+  if (settings?.interaction !== 'acp' || settings.interactionError) return false;
+  const acp = descriptor.acp;
+  if (!acp || acp.state === 'unsupported' || !acp.entry?.capabilities.resume || acp.remoteRefusal) return false;
+  const nativeId = session.nativeId?.trim();
+  const directory = session.cwd?.trim();
+  if (!nativeId || !directory || !directory.startsWith('/') || /[\u0000-\u001f\u007f]/.test(directory)) return false;
+  if (mode === 'yolo' && !launchYoloSupport(descriptor, 'acp').available) return false;
+  return true;
 }
 
 /** Desktop launches never become workbench sessions. */

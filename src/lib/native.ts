@@ -726,8 +726,9 @@ export const native = {
   /** What resuming a remote history record runs, without starting it: the same remote planner builds the launch. */
   copyRemoteHistoryResumeCommand: (targetId: string, id: string, mode: LaunchRequest['mode'], options?: RemoteOperationOptions) => remoteCommand<string>('copy_remote_history_resume_command', { targetId, id, mode }, 'read', options),
   // A launch like resumeHistorySession: it records the first-run launch fact here, at its definition site.
-  resumeRemoteHistorySession: async (targetId: string, id: string, mode: LaunchRequest['mode']) => {
-    const result = await remoteCommand<LaunchResult>('resume_remote_history_session', { targetId, id, mode }, 'write');
+  resumeRemoteHistorySession: async (targetId: string, id: string, mode: LaunchRequest['mode'], interaction?: 'terminal' | 'acp') => {
+    const payload = interaction ? { targetId, id, mode, interaction } : { targetId, id, mode };
+    const result = await remoteCommand<LaunchResult>('resume_remote_history_session', payload, 'write');
     markOnboardingLaunched();
     return result;
   },

@@ -3151,7 +3151,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     setActionError('');
     try {
       const result = failure.retry.kind === 'launch' ? await native.launchCli(failure.retry.request)
-        : failure.retry.targetId ? await native.resumeRemoteHistorySession(failure.retry.targetId, failure.retry.id, failure.retry.mode)
+        : failure.retry.targetId ? await native.resumeRemoteHistorySession(failure.retry.targetId, failure.retry.id, failure.retry.mode, failure.retry.interaction)
         : await native.resumeHistorySession(failure.retry.id, failure.retry.mode);
       if (result.warnings?.length) setNotice(result.warnings.join('\n'));
       const opened = await adoptLaunchResult(result);

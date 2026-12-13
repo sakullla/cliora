@@ -4653,8 +4653,10 @@ fn remote_history_resume(
     target: &crate::remote::RemoteTarget,
     id: &str,
     mode: adapters::LaunchMode,
+    interaction: Option<launch::InteractionMode>,
 ) -> Result<(launch::LaunchRequest, crate::remote::RemoteProject, bool), ApiError> {
-    let detail = history::remote_native::detail(&adapters::Registry::builtins(), target, id)
+    let registry = adapters::Registry::builtins();
+    let detail = history::remote_native::detail(&registry, target, id)
         .map_err(native_error)?;
     let session = &detail.session;
     if session.stale {
@@ -4673,8 +4675,28 @@ fn remote_history_resume(
         .ok_or_else(|| native_error("原会话没有工作目录".into()))?;
     let (project, created) =
         launch::remote_history_project(db, target, &session.tool_id, directory).map_err(native_error)?;
+    let resolved_interaction = match interaction {
+        Some(explicit) => explicit,
+        None => {
+            let preferred = launch::interaction_preference(db).map_err(native_error)?.0;
+            if preferred == launch::InteractionMode::Acp
+                && launch::can_resume_remote_history_as_acp(&registry, &session.tool_id, directory, mode)
+            {
+                launch::InteractionMode::Acp
+            } else {
+                launch::InteractionMode::Terminal
+            }
+        }
+    };
     Ok((
-        launch::remote_history_resume_request(&project, &session.tool_id, native_id, directory, mode),
+        launch::remote_history_resume_request_with_interaction(
+            &project,
+            &session.tool_id,
+            native_id,
+            directory,
+            mode,
+            resolved_interaction,
+        ),
         project,
         created,
     ))
@@ -4693,7 +4715,13 @@ pub async fn copy_remote_history_resume_command(
         app.state::<AppState>().with_database(&app, |db| {
             let target = enabled_target(db, &target_id)?;
             bind_remote_target(&target)?;
-            let (request, project, _) = remote_history_resume(db, &target, &id, mode)?;
+            let (request, project, _) = remote_history_resume(
+                db,
+                &target,
+                &id,
+                mode,
+                Some(launch::InteractionMode::Terminal),
+            )?;
             let plan = launch::plan_remote_history(
                 db,
                 &adapters::Registry::builtins(),
@@ -4716,6 +4744,7 @@ pub async fn resume_remote_history_session(
     target_id: String,
     id: String,
     mode: adapters::LaunchMode,
+    interaction: Option<launch::InteractionMode>,
 ) -> Result<launch::LaunchResult, ApiError> {
     remote_blocking(window, operation, crate::remote::operations::Kind::Write, move || {
         // The directory becomes a remote project first: the launch, its
@@ -4723,7 +4752,8 @@ pub async fn resume_remote_history_session(
         let (request, created) = app.state::<AppState>().with_database(&app, |db| {
             let target = enabled_target(db, &target_id)?;
             bind_remote_target(&target)?;
-            let (request, project, created) = remote_history_resume(db, &target, &id, mode)?;
+            let (request, project, created) =
+                remote_history_resume(db, &target, &id, mode, interaction)?;
             let created = created.then(|| (project.path.clone(), project.name.clone()));
             if created.is_some() {
                 crate::remote::save_project(db, project).map_err(|error| native_error(error.to_string()))?;

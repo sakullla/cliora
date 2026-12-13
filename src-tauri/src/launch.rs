@@ -925,12 +925,36 @@ fn remote_terminal_plan(
             || request.initial_prompt.as_deref().is_some_and(|value| !value.trim().is_empty())
             || request.agent.is_some()
             || request.session_options.is_some()
-            || request.interaction == Some(InteractionMode::Acp)
         {
             return Err(LaunchPlanError::new(LaunchStage::Tool, "恢复原会话不能混用其它启动参数".into()));
         }
         if !crate::history::valid_native_id(native_id) {
             return Err(LaunchPlanError::new(LaunchStage::Tool, "原会话编号无效，无法恢复".into()));
+        }
+        if request.interaction == Some(InteractionMode::Acp) {
+            let directory = request
+                .directory
+                .as_deref()
+                .map(str::trim)
+                .filter(|path| !path.is_empty())
+                .ok_or_else(|| LaunchPlanError::new(LaunchStage::ProjectDirectory, "原会话的远端目录无效".into()))?;
+            if !directory.starts_with('/') || directory.chars().any(char::is_control) {
+                return Err(LaunchPlanError::new(LaunchStage::ProjectDirectory, "原会话的远端目录无效".into()));
+            }
+            let capability = adapter.acp();
+            let entry = capability
+                .entry
+                .filter(|_| capability.state != "unsupported")
+                .ok_or_else(|| LaunchPlanError::new(LaunchStage::Tool, capability.reason.into()))?;
+            if !entry.capabilities.resume {
+                return Err(LaunchPlanError::new(
+                    LaunchStage::Tool,
+                    "该工具的 ACP 对话不支持恢复历史会话，请改用终端继续".into(),
+                ));
+            }
+            let mut plan = remote_acp_plan(adapter, &target, directory, request)?;
+            plan.resume_native_id = Some(native_id.to_owned());
+            return Ok(plan);
         }
     }
     let resume = matches!(request.remote_intent, Some(RemoteLaunchIntent::Resume { .. }));
@@ -1154,13 +1178,14 @@ pub(crate) fn remote_history_project(
 }
 
 /// The launch that continues a remote history record where it ran: its own
-/// tool and conversation, in its own directory, as a terminal.
-pub(crate) fn remote_history_resume_request(
+/// tool and conversation, in its own directory, with the requested interaction.
+pub(crate) fn remote_history_resume_request_with_interaction(
     project: &crate::remote::RemoteProject,
     tool_id: &str,
     native_id: &str,
     directory: &str,
     mode: LaunchMode,
+    interaction: InteractionMode,
 ) -> LaunchRequest {
     LaunchRequest {
         tool_id: tool_id.to_owned(),
@@ -1173,8 +1198,58 @@ pub(crate) fn remote_history_resume_request(
         remote_intent: Some(RemoteLaunchIntent::Conversation { native_id: native_id.to_owned() }),
         agent: None,
         session_options: None,
-        interaction: Some(InteractionMode::Terminal),
+        interaction: Some(interaction),
     }
+}
+
+/// The launch that continues a remote history record where it ran: its own
+/// tool and conversation, in its own directory, as a terminal.
+#[cfg(test)]
+pub(crate) fn remote_history_resume_request(
+    project: &crate::remote::RemoteProject,
+    tool_id: &str,
+    native_id: &str,
+    directory: &str,
+    mode: LaunchMode,
+) -> LaunchRequest {
+    remote_history_resume_request_with_interaction(
+        project,
+        tool_id,
+        native_id,
+        directory,
+        mode,
+        InteractionMode::Terminal,
+    )
+}
+
+/// Whether a remote history record can resume directly as a remote ACP
+/// conversation when the user's workbench interaction preference is `Acp`.
+pub(crate) fn can_resume_remote_history_as_acp(
+    registry: &Registry,
+    tool_id: &str,
+    directory: &str,
+    mode: LaunchMode,
+) -> bool {
+    if !directory.starts_with('/') || directory.chars().any(char::is_control) {
+        return false;
+    }
+    let Some(adapter) = registry.get(tool_id) else {
+        return false;
+    };
+    if adapter.descriptor().launch_form == crate::adapters::LaunchForm::Desktop {
+        return false;
+    }
+    let capability = adapter.acp();
+    let Some(entry) = capability.entry.filter(|_| capability.state != "unsupported") else {
+        return false;
+    };
+    if !entry.capabilities.resume || adapter.acp_remote_refusal().is_some() {
+        return false;
+    }
+    if mode == LaunchMode::Yolo && entry.yolo.is_none() {
+        return false;
+    }
+    true
 }
 
 /// Plans a remote history resume on a resolved host. The project may be the

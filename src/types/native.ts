@@ -192,6 +192,8 @@ export type AcpCapability = {
   entry?: AcpEntry;
   /** Protocol preference used when a launch does not specify one; absent means v1. */
   defaultProtocol?: AcpProtocolPreference;
+  /** Present when this ACP route cannot run on a remote SSH host. */
+  remoteRefusal?: string;
 };
 
 /** The adapter-declared default ACP protocol preference when a launch does not override it. */

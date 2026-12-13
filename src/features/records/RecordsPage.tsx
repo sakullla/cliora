@@ -20,7 +20,7 @@ import { EmptyState } from '../../components/EmptyState';
 import { searchShortcutHint } from '../../lib/shortcut';
 import { extractRemoteAgentFailure, formatFailure } from '../../lib/feedback';
 import { RemoteAgentRecovery, RemoteRevalidatingNotice } from '../remote/RemoteAgentRecovery';
-import { failedInWorkbench, historyConversationRequest, workbenchSessionId, type WorkbenchFailure } from '../sessions/workbenchLaunch';
+import { canResumeRemoteAsConversation, failedInWorkbench, historyConversationRequest, workbenchSessionId, type WorkbenchFailure } from '../sessions/workbenchLaunch';
 import { UsageDashboard, type UsageNotify } from './UsageDashboard';
 import { SessionReader } from './SessionReader';
 import { childTitle, childTrail } from './SessionAssociation';
@@ -476,7 +476,10 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
   // Desktop-form CLIs never open in the workbench, matching failedInWorkbench().
   const selectedDescriptor = selected ? tools.find((item) => item.id === selected.session.toolId) : undefined;
   const conversationRequest = selected && remoteTargetId === 'local' && !selected.resumeReason ? historyConversationRequest(selectedDescriptor, interactionPreference, selected.session, mode) : null;
-  const resumeAsConversation = !!conversationRequest;
+  const remoteResumeAsConversation = selected && remoteTargetId !== 'local' && !selected.resumeReason
+    ? canResumeRemoteAsConversation(selectedDescriptor, interactionPreference, selected.session, mode)
+    : false;
+  const resumeAsConversation = !!conversationRequest || remoteResumeAsConversation;
   const resumeInWorkbench = resumeAsConversation || (resumeTarget === 'workbench' && !!selected && selectedDescriptor?.launchForm !== 'desktop');
   const shownResumeError = resumeError?.key === resumeKey ? resumeError.text : selected?.resumeReason ?? '';
   const selectedSessionId = selected?.session.id;
@@ -624,10 +627,11 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
     setBusy(true); toasts.clear();
     const request = interaction === 'preferred' ? conversationRequest : null;
     const remote = !request && remoteTargetId !== 'local';
+    const remoteInteraction: 'acp' | 'terminal' = interaction === 'preferred' && remoteResumeAsConversation ? 'acp' : 'terminal';
     try {
       // A remote record continues on its own host, in the directory it ran in.
       const result = request ? await native.launchCli(request)
-        : remote ? await native.resumeRemoteHistorySession(remoteTargetId, selected.session.id, mode)
+        : remote ? await native.resumeRemoteHistorySession(remoteTargetId, selected.session.id, mode, remoteInteraction)
         : await native.resumeHistorySession(selected.session.id, mode);
       const opened = workbenchSessionId(result);
       if (opened) {
@@ -643,8 +647,12 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
         onWorkbenchFailure({ detail: formatFailure(value, t('records.page.operationFailed'), t('records.page.resumeConversationNext')), retry: { kind: 'launch', request } });
         return;
       }
+      if (remote && remoteInteraction === 'acp' && onWorkbenchFailure) {
+        onWorkbenchFailure({ detail: formatFailure(value, t('records.page.operationFailed'), t('records.page.resumeConversationNext')), retry: { kind: 'resume', id: selected.session.id, mode, targetId: remoteTargetId, interaction: 'acp' } });
+        return;
+      }
       if (await failedInWorkbench(desktop)) {
-        onWorkbenchFailure?.({ detail: formatFailure(value, t('records.page.operationFailed'), recordNext()), retry: { kind: 'resume', id: selected.session.id, mode, targetId: remote ? remoteTargetId : undefined } });
+        onWorkbenchFailure?.({ detail: formatFailure(value, t('records.page.operationFailed'), recordNext()), retry: { kind: 'resume', id: selected.session.id, mode, targetId: remote ? remoteTargetId : undefined, interaction: remote ? remoteInteraction : undefined } });
         return;
       }
       showError(value);

@@ -617,27 +617,37 @@ pub struct AcpCapability {
     pub entry: Option<AcpEntry>,
     /// Protocol preference used when a launch does not override it.
     pub default_protocol: crate::acp::ProtocolPreference,
+    /// Present when this ACP route cannot run on a remote SSH host (e.g. a
+    /// locally patched bridge with no verified remote counterpart).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remote_refusal: Option<&'static str>,
 }
 
 impl AcpCapability {
     pub fn unsupported(reason: &'static str) -> Self {
-        Self { state: "unsupported", evidence: "none", reason, entry: None, default_protocol: crate::acp::ProtocolPreference::V1Only }
+        Self { state: "unsupported", evidence: "none", reason, entry: None, default_protocol: crate::acp::ProtocolPreference::V1Only, remote_refusal: None }
     }
 
     /// A declared entry point that has not yet completed a real turn.
     pub fn unverified(evidence: &'static str, reason: &'static str, entry: AcpEntry) -> Self {
-        Self { state: "unverified", evidence, reason, entry: Some(entry), default_protocol: crate::acp::ProtocolPreference::V1Only }
+        Self { state: "unverified", evidence, reason, entry: Some(entry), default_protocol: crate::acp::ProtocolPreference::V1Only, remote_refusal: None }
     }
 
     /// A declared entry point with a recorded interactive acceptance.
     pub fn supported(reason: &'static str, entry: AcpEntry) -> Self {
-        Self { state: "supported", evidence: "interactive", reason, entry: Some(entry), default_protocol: crate::acp::ProtocolPreference::V1Only }
+        Self { state: "supported", evidence: "interactive", reason, entry: Some(entry), default_protocol: crate::acp::ProtocolPreference::V1Only, remote_refusal: None }
     }
 
     /// Declare the default protocol preference for launches that do not pass an
     /// explicit override.
     pub fn with_default_protocol(mut self, protocol: crate::acp::ProtocolPreference) -> Self {
         self.default_protocol = protocol;
+        self
+    }
+
+    /// Declare why this ACP entry cannot run on a remote SSH host.
+    pub fn with_remote_refusal(mut self, reason: &'static str) -> Self {
+        self.remote_refusal = Some(reason);
         self
     }
 
@@ -1999,7 +2009,7 @@ pub trait CliAdapter: Sync {
     /// bypass exactly the code the local entry is built on. The shared remote
     /// planner refuses the conversation with this reason instead of silently
     /// starting something the adapter never checked.
-    fn acp_remote_refusal(&self) -> Option<&'static str> { None }
+    fn acp_remote_refusal(&self) -> Option<&'static str> { self.acp().remote_refusal }
     /// The same declaration after checking the installed version against the
     /// adapter's own line. An unverified version never satisfies a range, so a
     /// version-shaped entry stays unavailable until the version is known.

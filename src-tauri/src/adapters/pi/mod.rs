@@ -169,6 +169,9 @@ impl CliAdapter for Pi {
                 yolo: Some(super::AcpYolo::Client),
             },
         )
+        .with_remote_refusal(
+            "Pi 的 ACP 对话需要 Cliora 在本地校验并打过补丁的 pi-acp@0.0.35 私有副本，远端主机没有该副本，本版本也不部署远端补丁：远端会退回未修补的桥并取消自由文本。请改用终端启动",
+        )
     }
 
     /// Cliora's Pi conversation runs a locally verified private copy of the
@@ -177,7 +180,7 @@ impl CliAdapter for Pi {
     /// upstream. Remote deployment of the patch is not implemented, so the
     /// remote planner refuses the conversation and points at the terminal.
     fn acp_remote_refusal(&self) -> Option<&'static str> {
-        Some("Pi 的 ACP 对话需要 Cliora 在本地校验并打过补丁的 pi-acp@0.0.35 私有副本，远端主机没有该副本，本版本也不部署远端补丁：远端会退回未修补的桥并取消自由文本。请改用终端启动")
+        self.acp().remote_refusal
     }
 
     /// Start Cliora's verified private bridge instead of the installed program.

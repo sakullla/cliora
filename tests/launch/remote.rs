@@ -903,11 +903,37 @@ fn remote_history_conversation_refuses_other_launch_parameters_and_keeps_the_loc
         ("session_id", LaunchRequest { session_id: Some(id.into()), ..base.clone() }),
         ("agent", LaunchRequest { agent: Some("worker".into()), ..base.clone() }),
         ("session_options", LaunchRequest { session_options: Some([("model".to_owned(), "x".to_owned())].into_iter().collect()), ..base.clone() }),
-        ("acp", LaunchRequest { interaction: Some(InteractionMode::Acp), ..base.clone() }),
     ] {
         let error = plan(&db, &registry, directory.path(), request).unwrap_err();
         assert!(error.contains("恢复原会话不能混用其它启动参数"), "{field}: {error}");
     }
+    // Remote history records with an ACP-capable adapter can resume directly as a remote ACP
+    // conversation in their original subdirectory with `resume_native_id` preserved.
+    let acp_request = remote_history_resume_request_with_interaction(
+        &project,
+        "codex",
+        id,
+        "/srv/shared/packages/api",
+        LaunchMode::Normal,
+        InteractionMode::Acp,
+    );
+    let acp_plan = plan(&db, &registry, directory.path(), acp_request).unwrap();
+    assert_eq!(acp_plan.interaction, InteractionMode::Acp);
+    assert_eq!(acp_plan.directory, PathBuf::from("/srv/shared/packages/api"));
+    assert_eq!(acp_plan.resume_native_id.as_deref(), Some(id));
+    assert_eq!(acp_plan.project_id.as_deref(), Some(format!("remote:{}", project.id).as_str()));
+    assert!(acp_plan.acp.is_some());
+    assert!(can_resume_remote_history_as_acp(&registry, "antigravity", "/srv/shared/packages/api", LaunchMode::Yolo));
+    assert!(!can_resume_remote_history_as_acp(&registry, "pi", "/srv/shared/packages/api", LaunchMode::Normal));
+    let pi_acp_request = remote_history_resume_request_with_interaction(
+        &project,
+        "pi",
+        id,
+        "/srv/shared/packages/api",
+        LaunchMode::Normal,
+        InteractionMode::Acp,
+    );
+    assert!(plan(&db, &registry, directory.path(), pi_acp_request).unwrap_err().contains("pi-acp"));
     assert!(plan(&db, &registry, directory.path(), LaunchRequest { resume_latest: true, ..base.clone() })
         .unwrap_err().contains("必须分开执行"));
     // The record's directory has to be a remote absolute path.
