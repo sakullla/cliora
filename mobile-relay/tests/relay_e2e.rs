@@ -898,7 +898,11 @@ async fn frame_size_limit_enforcement_custom_and_8mib() {
     // Host stays healthy and receives ClientDisconnected for the evicted oversized sender.
     assert!(matches!(
         recv_frame(&mut host_ws).await,
-        RelayFrame::ClientDisconnected { ref conn_id, .. } if conn_id == "c"
+        RelayFrame::ClientDisconnected {
+            ref conn_id,
+            ref reason,
+            ..
+        } if conn_id == "c" && reason == "frame_too_large"
     ));
     handle.shutdown().await;
 
@@ -937,18 +941,82 @@ async fn frame_size_limit_enforcement_custom_and_8mib() {
         other => panic!("expected 8MiB-bounded Forward, got {other:?}"),
     }
 
-    // Send 8 MiB + 1 raw binary message -> rejected with FrameTooLarge.
-    let over_8m = vec![0x03u8; MAX_FRAME_BYTES + 1];
-    c8.send(Message::Binary(over_8m.into()))
+    // Send 8 MiB + 1 raw binary message while reading concurrently on `c8_rx`:
+    // the relay rejects the frame immediately upon parsing the 14-byte WebSocket header
+    // (before draining the remaining 8 MiB body), so the kernel may RST the write mid-flight.
+    let (mut c8_sink, mut c8_rx) = c8.split();
+    let reader_task = tokio::spawn(async move {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while let Some(item) = c8_rx.next().await {
+                match item {
+                    Ok(Message::Binary(bytes)) => {
+                        let frame = RelayFrame::decode(&bytes).expect("decode error frame");
+                        return Ok(Some(frame));
+                    }
+                    Ok(Message::Ping(_) | Message::Pong(_)) => continue,
+                    Ok(Message::Close(_)) => return Ok(None),
+                    Err(err) => return Err(err),
+                    other => panic!("unexpected ws message on c8_rx: {other:?}"),
+                }
+            }
+            Ok(None)
+        })
         .await
-        .expect("send over-8m");
-    assert!(matches!(
-        recv_frame(&mut c8).await,
-        RelayFrame::Error {
+        .expect("timed out reading c8_rx")
+    });
+
+    let over_8m = vec![0x03u8; MAX_FRAME_BYTES + 1];
+    match c8_sink.send(Message::Binary(over_8m.into())).await {
+        Ok(()) => {}
+        Err(tokio_tungstenite::tungstenite::Error::Io(ref io_err))
+            if matches!(
+                io_err.kind(),
+                std::io::ErrorKind::ConnectionReset
+                    | std::io::ErrorKind::BrokenPipe
+                    | std::io::ErrorKind::UnexpectedEof
+            ) => {}
+        Err(
+            tokio_tungstenite::tungstenite::Error::ConnectionClosed
+            | tokio_tungstenite::tungstenite::Error::AlreadyClosed,
+        ) => {}
+        Err(other) => panic!("unexpected send error on over-8m frame: {other:?}"),
+    }
+
+    // Client observes either the explicit FrameTooLarge error frame or an early close/RST from the
+    // server aborting the oversized 8 MiB+1 transfer.
+    match reader_task.await.expect("join c8 reader") {
+        Ok(Some(RelayFrame::Error {
             code: RelayErrorCode::FrameTooLarge,
             ..
+        })) => {}
+        Ok(None) => {}
+        Err(tokio_tungstenite::tungstenite::Error::Io(ref io_err))
+            if matches!(
+                io_err.kind(),
+                std::io::ErrorKind::ConnectionReset
+                    | std::io::ErrorKind::BrokenPipe
+                    | std::io::ErrorKind::UnexpectedEof
+            ) => {}
+        Err(
+            tokio_tungstenite::tungstenite::Error::ConnectionClosed
+            | tokio_tungstenite::tungstenite::Error::Protocol(_),
+        ) => {}
+        other => panic!("unexpected c8_rx outcome for over-8m frame: {other:?}"),
+    }
+
+    // Host deterministically observes the server's exact `frame_too_large` eviction reason.
+    match recv_frame(&mut h8).await {
+        RelayFrame::ClientDisconnected {
+            room_id,
+            conn_id,
+            reason,
+        } => {
+            assert_eq!(room_id, "r8");
+            assert_eq!(conn_id, "c");
+            assert_eq!(reason, "frame_too_large");
         }
-    ));
+        other => panic!("expected ClientDisconnected(frame_too_large) on h8, got {other:?}"),
+    }
 
     handle_8m.shutdown().await;
 }
