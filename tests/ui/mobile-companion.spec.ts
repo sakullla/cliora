@@ -85,6 +85,8 @@ type HarnessOptions = {
   coldBootOffline?: boolean;
   initialOfflineReason?: string | null;
   imageCapability?: boolean;
+  deferConnectForHostId?: string;
+  deferOverviewForHostId?: string;
 };
 
 async function installMobileCompanionBridge(page: Page, options: HarnessOptions = {}) {
@@ -649,6 +651,8 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
 
     const extraAcpSessions: Record<string, any> = {};
     const extraPtySessions: Record<string, any> = {};
+    const deferredConnectResolvers: Array<() => void> = [];
+    const deferredOverviewResolvers: Array<() => void> = [];
 
     const findAcp = (id: string) => {
       if (id === acpSessionA.id) return acpSessionA;
@@ -693,7 +697,10 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
           };
         }
         case 'acp_get_snapshot': {
-          const snap = findAcp(params.session_id) ?? acpSessionA;
+          const snap = findAcp(params.session_id);
+          if (!snap) {
+            throw { code: 'not_found', message: `ACP session not found: ${params.session_id}`, retryable: false };
+          }
           return { kind: 'acp_snapshot', payload: { session: structuredClone(snap) } };
         }
         case 'acp_respond_batch_permission': {
@@ -1114,6 +1121,36 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
       emit,
       emitLocalNotification,
       emitLocalNotificationAction,
+      addExtraAcpSession: (id: string, title: string, messageText: string) => {
+        extraAcpSessions[id] = {
+          ...structuredClone(acpSessionA),
+          id,
+          state: 'ready',
+          pending: [],
+          timeline: [
+            {
+              kind: 'message',
+              id: `m-${id}`,
+              role: 'agent',
+              text: messageText,
+              truncated: false,
+              turnId: 'turn-b',
+              subagent: null,
+            },
+          ],
+          info: { title, updatedAt: null, usage: null },
+        };
+      },
+      resolveDeferredConnect: () => {
+        while (deferredConnectResolvers.length > 0) {
+          deferredConnectResolvers.shift()?.();
+        }
+      },
+      resolveDeferredOverview: () => {
+        while (deferredOverviewResolvers.length > 0) {
+          deferredOverviewResolvers.shift()?.();
+        }
+      },
       setConnectionState: (state: string, reason?: string | null) => {
         connStatus.state = state;
         connStatus.reason = reason ?? null;
@@ -1227,11 +1264,29 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
             connStatus.reason = null;
             return { ...connStatus };
           }
-          case 'mobile_connect':
-            connStatus.state = 'connected';
-            connStatus.activeTransport = 'lan';
-            connStatus.reason = null;
-            return { ...connStatus };
+          case 'mobile_connect': {
+            const targetHostId = args.hostId ?? activeHostId ?? hostA.hostId;
+            const targetHost = hosts.find((h) => h.hostId === targetHostId) ?? hostA;
+            if (opts.deferConnectForHostId && opts.deferConnectForHostId === targetHostId) {
+              await new Promise<void>((resolve) => {
+                deferredConnectResolvers.push(resolve);
+              });
+            }
+            const connectedForTarget = {
+              ...connStatus,
+              hostId: targetHost.hostId,
+              hostName: targetHost.hostName,
+              state: 'connected',
+              activeTransport: targetHost.lastTransport ?? 'lan',
+              permission: targetHost.permission,
+              allowPersistentRules: targetHost.allowPersistentRules,
+              reason: null,
+            };
+            if (activeHostId === targetHost.hostId) {
+              Object.assign(connStatus, connectedForTarget);
+            }
+            return connectedForTarget;
+          }
           case 'mobile_disconnect':
             connStatus.state = 'host_offline';
             connStatus.activeTransport = null;
@@ -1241,19 +1296,33 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
           case 'mobile_send_rpc':
             return handleRpc(args.request);
           case 'mobile_get_overview': {
+            const targetHostId = args.hostId ?? activeHostId ?? hostA.hostId;
+            const isHostB = targetHostId === hostB.hostId;
+            const targetHostName = isHostB ? hostB.hostName : hostA.hostName;
+            if (opts.deferOverviewForHostId && opts.deferOverviewForHostId === targetHostId) {
+              await new Promise<void>((resolve) => {
+                deferredOverviewResolvers.push(resolve);
+              });
+            }
             const fromCache = Boolean(args.preferCache || connStatus.state !== 'connected');
+            const hostUsageReport = isHostB
+              ? {
+                  ...usageReport,
+                  totals: { ...usageReport.totals, total: 88000, cost: 1.4 },
+                }
+              : usageReport;
             return {
-              hostId: activeHostId ?? hostA.hostId,
-              hostName: activeHostId === hostB.hostId ? hostB.hostName : hostA.hostName,
+              hostId: targetHostId,
+              hostName: targetHostName,
               fromCache,
               cachedAt: 1765598000,
               snapshot: {
-                host_id: activeHostId ?? hostA.hostId,
-                host_name: activeHostId === hostB.hostId ? hostB.hostName : hostA.hostName,
+                host_id: targetHostId,
+                host_name: targetHostName,
                 synced_at: 1765600000,
                 adapter_catalog: {},
                 quota_items: quotaItems,
-                usage_report: usageReport,
+                usage_report: hostUsageReport,
                 recent_history: recentHistory,
                 failures: [],
               },
@@ -1875,6 +1944,147 @@ test('Local notification banner & OS notification action navigate to target host
   await page.getByTestId('local-notification-dismiss-btn').click();
   await expect(page.getByTestId('local-notification-banner')).toHaveCount(0);
   await expect(page.getByTestId('header-host-switcher')).toContainText('Studio-Linux');
+
+  // (d) Direct same-host ACP Session A -> Session B switch via notification clears composer draft (no leaked state)
+  await page.evaluate(() => {
+    (window as any).__MOBILE_TEST_CONTROL__.addExtraAcpSession(
+      'acp-secondary',
+      'Secondary ACP Task',
+      'Secondary ACP Session B ready',
+    );
+  });
+  await page.getByTestId('acp-session-card-acp-main').click();
+  await expect(page.getByTestId('acp-session-view')).toBeVisible();
+  await page.getByTestId('acp-composer-input').fill('Draft only for Session A');
+  await expect(page.getByTestId('acp-composer-input')).toHaveValue('Draft only for Session A');
+
+  await page.evaluate(() => {
+    (window as any).__MOBILE_TEST_CONTROL__.emitLocalNotification({
+      id: 'notif-same-host-acp-b',
+      hostId: 'host-studio',
+      hostName: 'Studio-Linux',
+      kind: 'approval',
+      title: 'Secondary ACP needs attention',
+      body: 'Secondary ACP Task',
+      sessionId: 'acp-secondary',
+      sessionKind: 'acp',
+      timestamp: 1765600360,
+    });
+  });
+  await page.getByTestId('local-notification-open-btn').click();
+  await expect(page.getByTestId('acp-session-view')).toBeVisible();
+  await expect(page.getByTestId('acp-timeline')).toContainText('Secondary ACP Session B ready');
+  await expect(page.getByTestId('acp-composer-input')).toHaveValue('');
+  await assertNoHorizontalOverflow(page, 'notif-direct-acp-switch-clean-draft');
+
+  // (e) Tapping a notification for a missing ACP or PTY session falls back cleanly to Workbench with bottom-nav visible
+  await page.evaluate(() => {
+    (window as any).__MOBILE_TEST_CONTROL__.emitLocalNotification({
+      id: 'notif-missing-acp',
+      hostId: 'host-studio',
+      hostName: 'Studio-Linux',
+      kind: 'approval',
+      title: 'Deleted ACP session',
+      body: 'No longer exists',
+      sessionId: 'acp-deleted-999',
+      sessionKind: 'acp',
+      timestamp: 1765600400,
+    });
+  });
+  await page.getByTestId('local-notification-open-btn').click();
+  await expect(page.getByTestId('workbench-view')).toBeVisible();
+  await expect(page.getByTestId('bottom-nav')).toBeVisible();
+
+  await page.evaluate(() => {
+    (window as any).__MOBILE_TEST_CONTROL__.emitLocalNotificationAction({
+      hostId: 'host-studio',
+      sessionId: 'pty-deleted-999',
+      sessionKind: 'pty',
+      kind: 'failure',
+    });
+  });
+  await expect(page.getByTestId('workbench-view')).toBeVisible();
+  await expect(page.getByTestId('bottom-nav')).toBeVisible();
+
+  // (f) Tapping a notification while the target host is offline stays on Workbench with bottom-nav visible
+  await page.evaluate(() => {
+    (window as any).__MOBILE_TEST_CONTROL__.setConnectionState('host_offline', 'desktop_sleeping');
+    (window as any).__MOBILE_TEST_CONTROL__.emitLocalNotification({
+      id: 'notif-offline-session',
+      hostId: 'host-studio',
+      hostName: 'Studio-Linux',
+      kind: 'approval',
+      title: 'Host went offline',
+      body: 'Cannot open live session',
+      sessionId: 'acp-main',
+      sessionKind: 'acp',
+      timestamp: 1765600450,
+    });
+  });
+  await page.getByTestId('local-notification-open-btn').click();
+  await expect(page.getByTestId('workbench-view')).toBeVisible();
+  await expect(page.getByTestId('bottom-nav')).toBeVisible();
+  await page.getByTestId('nav-overview').click();
+  await expect(page.getByTestId('overview-view')).toBeVisible();
+  await assertNoHorizontalOverflow(page, 'notif-offline-fallback-nav-works');
+
+  expect(pageErrors).toEqual([]);
+});
+
+test('Switching hosts while bootstrap connect or overview fetch is in flight prevents stale Host A data overwriting Host B', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  // Part 1: Switch from Host A to Host B while cold-boot mobile_connect(host-studio) is still in flight
+  await installMobileCompanionBridge(page, {
+    paired: true,
+    coldBootOffline: true,
+    deferConnectForHostId: 'host-studio',
+    deferOverviewForHostId: 'host-studio',
+  });
+  await page.goto(baseUrl);
+  await expect(page.getByTestId('connection-banner')).toHaveAttribute('data-connection-state', 'reconnecting');
+
+  await page.getByTestId('header-host-switcher').click();
+  await page.getByTestId('quick-switch-host-host-macmini').click();
+  await expect(page.getByTestId('header-host-switcher')).toContainText('MacMini-Build');
+  await expect(page.getByTestId('acp-session-card-acp-macmini')).toBeVisible();
+
+  // Resolve the stale in-flight bootstrap connect for host-studio; Host B must remain active and uncorrupted
+  await page.evaluate(() => {
+    (window as any).__MOBILE_TEST_CONTROL__.resolveDeferredConnect();
+    (window as any).__MOBILE_TEST_CONTROL__.resolveDeferredOverview();
+  });
+  await page.waitForTimeout(100);
+  await expect(page.getByTestId('header-host-switcher')).toContainText('MacMini-Build');
+  await expect(page.getByTestId('acp-session-card-acp-macmini')).toBeVisible();
+  await expect(page.getByTestId('acp-session-card-acp-main')).toHaveCount(0);
+
+  // Part 2: Switch from Host A (with in-flight getOverview) to Host B; resolving stale Host A overview must not overwrite Host B overview
+  await installMobileCompanionBridge(page, {
+    paired: true,
+    deferOverviewForHostId: 'host-studio',
+  });
+  await page.goto(baseUrl);
+  await expect(page.getByTestId('acp-session-card-acp-main')).toBeVisible();
+
+  // Switch to Host B while Host A's bootstrap getOverview is still pending
+  await page.getByTestId('header-host-switcher').click();
+  await page.getByTestId('quick-switch-host-host-macmini').click();
+  await expect(page.getByTestId('header-host-switcher')).toContainText('MacMini-Build');
+  await expect(page.getByTestId('acp-session-card-acp-macmini')).toBeVisible();
+
+  // Now resolve stale Host A overview
+  await page.evaluate(() => {
+    (window as any).__MOBILE_TEST_CONTROL__.resolveDeferredOverview();
+  });
+  await page.waitForTimeout(100);
+
+  await page.getByTestId('nav-overview').click();
+  await page.getByTestId('overview-tab-usage').click();
+  await expect(page.getByTestId('overview-usage-panel')).toContainText('88.0k');
+  await expect(page.getByTestId('overview-usage-panel')).not.toContainText('205.0k');
+  await assertNoHorizontalOverflow(page, 'host-switch-inflight-overview-isolated');
 
   expect(pageErrors).toEqual([]);
 });

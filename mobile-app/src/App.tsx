@@ -115,6 +115,8 @@ function CompanionAppInner() {
   hostsRef.current = hosts;
   const ptySessionsRef = useRef<Record<string, WorkbenchSession>>({});
   ptySessionsRef.current = ptySessions;
+  const acpSessionsRef = useRef<Record<string, AcpSessionSnapshot>>({});
+  acpSessionsRef.current = acpSessions;
   const connectionStatusRef = useRef<ConnectionStatus>(DEFAULT_CONNECTION_STATUS);
   connectionStatusRef.current = connectionStatus;
 
@@ -155,7 +157,9 @@ function CompanionAppInner() {
     setAttention([]);
     setSecretNotices([]);
     setAcpSessions({});
+    acpSessionsRef.current = {};
     setPtySessions({});
+    ptySessionsRef.current = {};
     setPtyGrids({});
     setPtyOutputMap({});
     setPtyReconnectReplays({});
@@ -170,6 +174,7 @@ function CompanionAppInner() {
       const requestedHostId = activeHostIdRef.current;
       const snap = await remoteRpc.workbenchSnapshot();
       if (activeHostIdRef.current !== requestedHostId) return null;
+      if (snap.host_id && requestedHostId && snap.host_id !== requestedHostId) return null;
       setAttention(snap.attention ?? []);
       setSecretNotices(snap.secret_notices ?? []);
       const nextAcp: Record<string, AcpSessionSnapshot> = {};
@@ -177,6 +182,7 @@ function CompanionAppInner() {
         nextAcp[s.id] = s;
       }
       setAcpSessions(nextAcp);
+      acpSessionsRef.current = nextAcp;
       const nextPty: Record<string, WorkbenchSession> = {};
       for (const p of snap.pty_sessions ?? []) {
         nextPty[p.id] = p;
@@ -204,85 +210,118 @@ function CompanionAppInner() {
     }
   }, []);
 
-  const refreshAcpSnapshot = useCallback(async (sessionId: string) => {
-    try {
-      const snap = await remoteRpc.acpGetSnapshot(sessionId);
-      setAcpSessions((prev) => ({ ...prev, [snap.id]: snap }));
-      if (!acpIsLive(snap)) {
-        setEndedSessions((prev) => ({
-          ...prev,
-          [snap.id]: {
-            sessionId: snap.id,
-            reason: snap.endReason || snap.state,
-            exitCode: null,
-            endedAt: Math.floor(Date.now() / 1000),
-          },
-        }));
-      }
-    } catch (err) {
-      showToast(normalizeCommandError(err).message);
-    }
-  }, [showToast]);
-
-  const bootstrap = useCallback(async () => {
-    const [ident, hostList, conn, caps] = await Promise.all([
-      mobileApi.getDeviceIdentity(),
-      mobileApi.listHosts(),
-      mobileApi.getConnectionStatus(),
-      mobileApi.nativeCapabilities(),
-    ]);
-    setIdentity(ident);
-    setHosts(hostList.hosts);
-    hostsRef.current = hostList.hosts;
-    const initialHostId = hostList.activeHostId ?? null;
-    setActiveHostId(initialHostId);
-    activeHostIdRef.current = initialHostId;
-    setNativeCaps(caps);
-
-    let effectiveConn = conn;
-    if (shouldAutoConnectOnBootstrap(initialHostId, conn)) {
-      const connectingStatus: ConnectionStatus = {
-        ...conn,
-        state: 'reconnecting',
-        attemptCount: Math.max(1, conn.attemptCount),
-      };
-      setConnectionStatus(connectingStatus);
-      connectionStatusRef.current = connectingStatus;
+  const refreshAcpSnapshot = useCallback(
+    async (sessionId: string): Promise<AcpSessionSnapshot | null> => {
+      const requestedHostId = activeHostIdRef.current;
       try {
-        effectiveConn = await mobileApi.connect(initialHostId);
-      } catch {
-        effectiveConn = await mobileApi.getConnectionStatus().catch(() => conn);
+        const snap = await remoteRpc.acpGetSnapshot(sessionId);
+        if (activeHostIdRef.current !== requestedHostId) return null;
+        setAcpSessions((prev) => {
+          const next = { ...prev, [snap.id]: snap };
+          acpSessionsRef.current = next;
+          return next;
+        });
+        if (!acpIsLive(snap)) {
+          setEndedSessions((prev) => ({
+            ...prev,
+            [snap.id]: {
+              sessionId: snap.id,
+              reason: snap.endReason || snap.state,
+              exitCode: null,
+              endedAt: Math.floor(Date.now() / 1000),
+            },
+          }));
+        }
+        return snap;
+      } catch (err) {
+        if (activeHostIdRef.current === requestedHostId) {
+          showToast(normalizeCommandError(err).message);
+        }
+        return null;
       }
-    }
-    setConnectionStatus(effectiveConn);
-    connectionStatusRef.current = effectiveConn;
-
-    if (initialHostId && effectiveConn.state === 'connected') {
-      await loadWorkbench();
-      mobileApi
-        .getOverview(initialHostId, false)
-        .then(setOverview)
-        .catch(() => {});
-    } else if (initialHostId) {
-      mobileApi
-        .getOverview(initialHostId, true)
-        .then(setOverview)
-        .catch(() => {});
-    }
-  }, [loadWorkbench]);
+    },
+    [showToast],
+  );
 
   useEffect(() => {
-    void bootstrap();
-  }, [bootstrap]);
+    let cancelled = false;
+
+    const runBootstrap = async () => {
+      const [ident, hostList, conn, caps] = await Promise.all([
+        mobileApi.getDeviceIdentity(),
+        mobileApi.listHosts(),
+        mobileApi.getConnectionStatus(),
+        mobileApi.nativeCapabilities(),
+      ]);
+      if (cancelled) return;
+      setIdentity(ident);
+      setHosts(hostList.hosts);
+      hostsRef.current = hostList.hosts;
+      const initialHostId = hostList.activeHostId ?? null;
+      setActiveHostId(initialHostId);
+      activeHostIdRef.current = initialHostId;
+      setNativeCaps(caps);
+
+      let effectiveConn = conn;
+      if (shouldAutoConnectOnBootstrap(initialHostId, conn)) {
+        const connectingStatus: ConnectionStatus = {
+          ...conn,
+          state: 'reconnecting',
+          attemptCount: Math.max(1, conn.attemptCount),
+        };
+        setConnectionStatus(connectingStatus);
+        connectionStatusRef.current = connectingStatus;
+        try {
+          effectiveConn = await mobileApi.connect(initialHostId);
+        } catch {
+          effectiveConn = await mobileApi.getConnectionStatus().catch(() => conn);
+        }
+        if (cancelled || activeHostIdRef.current !== initialHostId) return;
+      }
+      if (cancelled || activeHostIdRef.current !== initialHostId) return;
+      setConnectionStatus(effectiveConn);
+      connectionStatusRef.current = effectiveConn;
+
+      if (initialHostId && effectiveConn.state === 'connected') {
+        await loadWorkbench();
+        if (cancelled || activeHostIdRef.current !== initialHostId) return;
+        mobileApi
+          .getOverview(initialHostId, false)
+          .then((res) => {
+            if (!cancelled && activeHostIdRef.current === initialHostId) {
+              setOverview(res);
+            }
+          })
+          .catch(() => {});
+      } else if (initialHostId) {
+        mobileApi
+          .getOverview(initialHostId, true)
+          .then((res) => {
+            if (!cancelled && activeHostIdRef.current === initialHostId) {
+              setOverview(res);
+            }
+          })
+          .catch(() => {});
+      }
+    };
+
+    void runBootstrap();
+    return () => {
+      cancelled = true;
+    };
+  }, [loadWorkbench]);
 
   // Foreground resume hook for mobile OS wake-ups (R2)
   useEffect(() => {
     const onVisibility = () => {
-      if (document.visibilityState === 'visible' && activeHostIdRef.current) {
+      const requestedHostId = activeHostIdRef.current;
+      if (document.visibilityState === 'visible' && requestedHostId) {
         mobileApi
           .notifyForeground()
           .then((status) => {
+            if (activeHostIdRef.current !== requestedHostId) return;
             setConnectionStatus(status);
+            connectionStatusRef.current = status;
             if (status.state === 'connected') {
               void loadWorkbench();
             }
@@ -305,7 +344,11 @@ function CompanionAppInner() {
       switch (event.kind) {
         case 'connection_status_changed': {
           const next = event.payload;
+          if (next.hostId && activeHostIdRef.current && next.hostId !== activeHostIdRef.current) {
+            break;
+          }
           setConnectionStatus(next);
+          connectionStatusRef.current = next;
           if (next.hostId && next.hostId === activeHostIdRef.current && next.state === 'connected') {
             void loadWorkbench();
           }
@@ -581,24 +624,40 @@ function CompanionAppInner() {
       activeHostIdRef.current = hostId;
       try {
         const status = await mobileApi.selectHost(hostId, true);
+        if (activeHostIdRef.current !== hostId) {
+          return { status: null, snapshot: null };
+        }
         setConnectionStatus(status);
         connectionStatusRef.current = status;
         if (status.state === 'connected') {
           const snapshot = await loadWorkbench();
+          if (activeHostIdRef.current !== hostId) {
+            return { status: null, snapshot: null };
+          }
           mobileApi
             .getOverview(hostId, false)
-            .then(setOverview)
+            .then((res) => {
+              if (activeHostIdRef.current === hostId) {
+                setOverview(res);
+              }
+            })
             .catch(() => {});
           return { status, snapshot };
         } else {
           mobileApi
             .getOverview(hostId, true)
-            .then(setOverview)
+            .then((res) => {
+              if (activeHostIdRef.current === hostId) {
+                setOverview(res);
+              }
+            })
             .catch(() => {});
           return { status, snapshot: null };
         }
       } catch (err) {
-        showToast(normalizeCommandError(err).message);
+        if (activeHostIdRef.current === hostId) {
+          showToast(normalizeCommandError(err).message);
+        }
         return { status: null, snapshot: null };
       }
     },
@@ -613,7 +672,9 @@ function CompanionAppInner() {
       setLaunchSheetOpen(false);
 
       const targetHostId = route.hostId?.trim() || '';
+      const resolvedHostId = targetHostId || activeHostIdRef.current || '';
       let knownPtyIds = new Set(Object.keys(ptySessionsRef.current));
+      let knownAcpIds = new Set(Object.keys(acpSessionsRef.current));
       let isConnected = connectionStatusRef.current.state === 'connected';
 
       if (targetHostId && targetHostId !== activeHostIdRef.current) {
@@ -633,29 +694,51 @@ function CompanionAppInner() {
           return;
         }
         const { status, snapshot } = await handleSelectHost(targetHostId);
+        if (activeHostIdRef.current !== targetHostId) {
+          return;
+        }
         isConnected = status?.state === 'connected';
         knownPtyIds = new Set((snapshot?.pty_sessions ?? []).map((p) => p.id));
+        knownAcpIds = new Set((snapshot?.acp_sessions ?? []).map((s) => s.id));
       }
 
+      const expectedHostId = resolvedHostId || activeHostIdRef.current;
       const target = resolveNotificationNavigationTarget(route, knownPtyIds);
       setTab('workbench');
 
-      if (target.screen === 'workbench') {
+      if (target.screen === 'workbench' || !isConnected) {
         setActiveSession(null);
         return;
       }
 
       if (target.screen === 'pty') {
-        if (!knownPtyIds.has(target.sessionId) && isConnected) {
-          await loadWorkbench();
+        if (!knownPtyIds.has(target.sessionId)) {
+          const refreshed = await loadWorkbench();
+          if (expectedHostId && activeHostIdRef.current !== expectedHostId) {
+            return;
+          }
+          knownPtyIds = new Set(
+            (refreshed?.pty_sessions ?? Object.values(ptySessionsRef.current)).map((p) => p.id),
+          );
         }
-        setActiveSession({ kind: 'pty', sessionId: target.sessionId });
+        if (knownPtyIds.has(target.sessionId)) {
+          setActiveSession({ kind: 'pty', sessionId: target.sessionId });
+        } else {
+          setActiveSession(null);
+        }
         return;
       }
 
-      setActiveSession({ kind: 'acp', sessionId: target.sessionId });
-      if (isConnected) {
-        await refreshAcpSnapshot(target.sessionId);
+      const snap = await refreshAcpSnapshot(target.sessionId);
+      if (expectedHostId && activeHostIdRef.current !== expectedHostId) {
+        return;
+      }
+      if (snap && snap.id === target.sessionId) {
+        setActiveSession({ kind: 'acp', sessionId: target.sessionId });
+      } else if (knownAcpIds.has(target.sessionId) && acpSessionsRef.current[target.sessionId]) {
+        setActiveSession({ kind: 'acp', sessionId: target.sessionId });
+      } else {
+        setActiveSession(null);
       }
     },
     [dismissInAppNotification, handleSelectHost, loadWorkbench, refreshAcpSnapshot, showToast, t],
@@ -702,31 +785,40 @@ function CompanionAppInner() {
   };
 
   const handleConnect = async () => {
+    const requestedHostId = activeHostIdRef.current;
     try {
-      const status = await mobileApi.connect(activeHostId);
+      const status = await mobileApi.connect(requestedHostId);
+      if (activeHostIdRef.current !== requestedHostId) return;
       setConnectionStatus(status);
+      connectionStatusRef.current = status;
       if (status.state === 'connected') {
         await loadWorkbench();
       }
     } catch (err) {
-      showToast(normalizeCommandError(err).message);
+      if (activeHostIdRef.current === requestedHostId) {
+        showToast(normalizeCommandError(err).message);
+      }
     }
   };
 
   const handleDisconnect = async () => {
     const status = await mobileApi.disconnect();
     setConnectionStatus(status);
+    connectionStatusRef.current = status;
   };
 
   const handleRemoveHost = async (hostId: string) => {
     try {
       const list = await mobileApi.removeHost(hostId);
       setHosts(list.hosts);
+      hostsRef.current = list.hosts;
       setActiveHostId(list.activeHostId ?? null);
+      activeHostIdRef.current = list.activeHostId ?? null;
       if (hostId === activeHostId) {
         clearHostScopedState();
         const conn = await mobileApi.getConnectionStatus();
         setConnectionStatus(conn);
+        connectionStatusRef.current = conn;
       }
     } catch (err) {
       showToast(normalizeCommandError(err).message);
@@ -928,16 +1020,20 @@ function CompanionAppInner() {
       <main className="app-main">
         {activeAcpSnapshot ? (
           <AcpSessionView
+            key={activeAcpSnapshot.id}
             snapshot={activeAcpSnapshot}
             secretNotices={secretNotices}
             capabilities={capabilities}
             worktreeRefreshToken={worktreeRefreshTokens[activeAcpSnapshot.id] ?? 0}
             onBack={() => setActiveSession(null)}
-            onRefreshSnapshot={refreshAcpSnapshot}
+            onRefreshSnapshot={async (id) => {
+              await refreshAcpSnapshot(id);
+            }}
             onToast={showToast}
           />
         ) : activePtySession ? (
           <PtySessionView
+            key={activePtySession.id}
             session={activePtySession}
             grid={ptyGrids[activePtySession.id] ?? null}
             deviceId={identity?.deviceId ?? null}
@@ -981,7 +1077,11 @@ function CompanionAppInner() {
             activeHost={activeHost}
             capabilities={capabilities}
             overview={overview}
-            onOverviewLoaded={setOverview}
+            onOverviewLoaded={(res) => {
+              if (res.hostId === activeHostIdRef.current) {
+                setOverview(res);
+              }
+            }}
             onResumeHistory={(historySession) => {
               setResumeTarget(historySession);
               setLaunchSheetOpen(true);
@@ -1008,7 +1108,7 @@ function CompanionAppInner() {
       </main>
 
       {/* Bottom 3-Tab Navigation Bar (hidden inside full-screen session view) */}
-      {!activeSession && (
+      {!activeAcpSnapshot && !activePtySession && (
         <nav className="bottom-nav" aria-label="Main navigation" data-testid="bottom-nav">
           <button
             type="button"
