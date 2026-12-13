@@ -1,0 +1,198 @@
+# Cliora Mobile Relay (`cliora-mobile-relay`)
+
+Standalone, stateless, end-to-end encrypted (E2EE) WebSocket relay for Cliora Mobile Remote Control (`cliora-remote-v1`).
+
+Desktop instances maintain an **outbound-only** WebSocket connection to `cliora-mobile-relay`, so you never need to expose inbound ports on your home or office router. All session messages, code diffs, approvals, and PTY terminal streams remain end-to-end encrypted with X25519 + Ed25519 + ChaCha20-Poly1305 between your desktop and paired mobile devices — the relay only sees opaque ciphertext frames and routing metadata (`room_id`, `conn_id`).
+
+## Security & Architecture Guarantees
+
+- **Zero plaintext inspection**: The relay never holds any Ed25519/X25519/AEAD session keys and never parses, logs, or modifies `RelayFrame::Forward` payloads.
+- **Zero disk persistence**: Active rooms and replay nonces live strictly in volatile memory and are deleted immediately when peers disconnect.
+- **HMAC room-token authentication**: Every WebSocket peer must authenticate with a signed `RelayFrame::Register` (`HMAC-SHA256`, constant-time verification, timestamp skew check, and in-memory nonce replay rejection) before joining a room.
+- **Explicit availability signaling**: When the desktop host disconnects or times out, the relay immediately pushes `host_offline` to all clients in that room so the mobile companion app clearly shows *Host Offline* rather than hanging in a generic reconnecting state.
+- **Bounded resources**: Enforces an 8 MiB maximum binary frame cap (accommodating 5 MiB encrypted media attachments), global connection limits (`503` on `/ws` while `/healthz` remains reachable), per-room client caps, active room caps, per-connection bounded outbound queues, and heartbeat idle timeouts.
+
+## Build from Source
+
+Requires Rust `>= 1.90` (matching the rest of the Cliora repository):
+
+```bash
+cargo build --release --manifest-path mobile-relay/Cargo.toml
+# Binary: mobile-relay/target/release/cliora-mobile-relay
+```
+
+Run tests and lint checks:
+
+```bash
+cargo test --manifest-path mobile-relay/Cargo.toml
+cargo clippy --manifest-path mobile-relay/Cargo.toml --all-targets -- -D warnings
+```
+
+## Quick Start
+
+### Option A: Single-user shared room token (simplest)
+
+Generate a strong random token and run the relay:
+
+```bash
+export CLIORA_RELAY_TOKEN="$(openssl rand -base64 32)"
+cliora-mobile-relay --bind 127.0.0.1:8787
+```
+
+Enter your public `wss://<your-domain>/ws`, chosen Room ID (e.g. `workstation-main`), and the same token in Cliora Desktop **Settings → Mobile Remote Control → Self-Hosted Relay**.
+
+### Option B: Master server secret with per-room derived tokens (multi-desktop / multi-user)
+
+```bash
+export CLIORA_RELAY_SECRET="$(openssl rand -base64 32)"
+cliora-mobile-relay --bind 127.0.0.1:8787
+```
+
+Derive a room-specific token without sharing the master secret:
+
+```bash
+cliora-mobile-relay derive-token --room-id studio-mac --secret-file /etc/cliora-relay/secret
+```
+
+> **Note:** Always terminate TLS (`wss://`) in front of `cliora-mobile-relay` using Caddy, Nginx, Traefik, or Cloudflare Tunnel when exposed to the internet. Although Cliora encrypts all session traffic end-to-end, TLS protects WebSocket upgrades and room metadata on the wire.
+
+## Endpoints
+
+| Endpoint | Method | Description |
+|---|---|---|
+| `/healthz` | `GET`, `HEAD` | Returns `200 OK` JSON with `status`, `protocol`, `uptime_secs`, `active_rooms`, `active_connections`, `max_connections`, and `max_frame_bytes`. Contains **no** room IDs, client IDs, or secrets. |
+| `/ws` | `GET` (WebSocket Upgrade) | Binary `cliora-remote-v1` `RelayFrame` endpoint for desktop hosts (`role: "host"`) and mobile clients (`role: "client"`). |
+
+## CLI Flags & Environment Variables
+
+CLI flags override environment variables.
+
+| CLI Flag | Environment Variable | Default | Description |
+|---|---|---|---|
+| `--bind <ADDR>` | `CLIORA_RELAY_BIND` | `0.0.0.0:8787` | TCP listen address |
+| `--secret <STR>` | `CLIORA_RELAY_SECRET` | — | Master secret for per-room HMAC token derivation |
+| `--secret-file <PATH>` | `CLIORA_RELAY_SECRET_FILE` | — | Read master secret from file (trailing CR/LF trimmed) |
+| `--token <STR>` | `CLIORA_RELAY_TOKEN` | — | Static shared room token accepted for any valid `room_id` |
+| `--token-file <PATH>` | `CLIORA_RELAY_TOKEN_FILE` | — | Read static room token from file (trailing CR/LF trimmed) |
+| `--max-frame-bytes <N>` | `CLIORA_RELAY_MAX_FRAME_BYTES` | `8388608` (8 MiB) | Max binary WebSocket frame size (`1024..=8388608`) |
+| `--max-connections <N>` | `CLIORA_RELAY_MAX_CONNECTIONS` | `1024` | Max total concurrent WebSocket connections |
+| `--max-rooms <N>` | `CLIORA_RELAY_MAX_ROOMS` | `256` | Max concurrent active rooms |
+| `--max-clients-per-room <N>` | `CLIORA_RELAY_MAX_CLIENTS_PER_ROOM` | `16` | Max concurrent mobile clients per room |
+| `--heartbeat-secs <N>` | `CLIORA_RELAY_HEARTBEAT_SECS` | `20` | Relay `Ping` heartbeat interval |
+| `--timeout-secs <N>` | `CLIORA_RELAY_TIMEOUT_SECS` | `60` | Peer idle timeout before disconnect |
+| `--auth-timeout-secs <N>` | `CLIORA_RELAY_AUTH_TIMEOUT_SECS` | `10` | HTTP upgrade + `Register` timeout |
+| `--clock-skew-secs <N>` | `CLIORA_RELAY_CLOCK_SKEW_SECS` | `300` | Allowed `Register.timestamp` clock skew |
+| `--outbound-queue <N>` | `CLIORA_RELAY_OUTBOUND_QUEUE` | `256` | Bounded outbound frame queue depth per peer |
+
+The relay **fails closed** on startup if neither a secret nor a token is configured, or if both are configured simultaneously.
+
+## Self-Hosting Deployment Guides
+
+### 1. systemd (Linux)
+
+Install the binary to `/usr/local/bin/cliora-mobile-relay` and place your token in `/etc/cliora-relay/token` (`chmod 600`):
+
+```ini
+# /etc/systemd/system/cliora-mobile-relay.service
+[Unit]
+Description=Cliora Stateless E2EE Mobile Relay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+LoadCredential=relay_token:/etc/cliora-relay/token
+ExecStart=/usr/local/bin/cliora-mobile-relay \
+  --bind 127.0.0.1:8787 \
+  --token-file %d/relay_token
+Restart=on-failure
+RestartSec=3s
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+MemoryMax=256M
+
+[Install]
+WantedBy=multi-user.target
+```
+
+```bash
+sudo systemctl daemon-reload
+sudo systemctl enable --now cliora-mobile-relay
+curl -fsS http://127.0.0.1:8787/healthz
+```
+
+### 2. Caddy Reverse Proxy (Automatic HTTPS / WSS)
+
+```caddyfile
+relay.example.com {
+    reverse_proxy 127.0.0.1:8787
+}
+```
+
+Caddy automatically negotiates HTTPS certificates and forwards WebSocket upgrades for `wss://relay.example.com/ws` as well as `https://relay.example.com/healthz`.
+
+### 3. Nginx Reverse Proxy
+
+```nginx
+server {
+    listen 443 ssl http2;
+    server_name relay.example.com;
+
+    # ssl_certificate / ssl_certificate_key ...
+
+    location = /healthz {
+        proxy_pass http://127.0.0.1:8787/healthz;
+        proxy_set_header Host $host;
+    }
+
+    location = /ws {
+        proxy_pass http://127.0.0.1:8787/ws;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_set_header Host $host;
+        proxy_read_timeout 120s;
+        proxy_send_timeout 120s;
+        proxy_buffering off;
+    }
+}
+```
+
+### 4. Docker / Docker Compose
+
+Build from the repository root (so `mobile-protocol/` is available in the build context):
+
+```bash
+docker build -f mobile-relay/Dockerfile -t cliora-mobile-relay:latest .
+```
+
+Example `docker-compose.yml`:
+
+```yaml
+services:
+  cliora-mobile-relay:
+    image: cliora-mobile-relay:latest
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8787:8787"
+    environment:
+      CLIORA_RELAY_BIND: "0.0.0.0:8787"
+      CLIORA_RELAY_TOKEN_FILE: "/run/secrets/relay_token"
+    secrets:
+      - relay_token
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8787/healthz >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+secrets:
+  relay_token:
+    file: ./relay_token.txt
+```

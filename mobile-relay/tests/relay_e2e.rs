@@ -1,0 +1,1200 @@
+//! End-to-end integration tests for `cliora-mobile-relay` (T2).
+//!
+//! Verifies:
+//! - `GET /healthz` and HTTP routing without leaking room/client PII
+//! - Real X25519+Ed25519+ChaCha20-Poly1305 opaque ciphertext forwarding (1 host <-> N clients)
+//! - Client `conn_id` anti-spoofing and cross-room isolation
+//! - HMAC room-token authentication, timestamp skew, replay rejection, and duplicate host rejection
+//! - Explicit `HostOnline` / `HostOffline` and `ClientConnected` / `ClientDisconnected` signaling
+//! - 8 MiB and custom frame-size limit enforcement (`FrameTooLarge`)
+//! - Global connection limit (`503` on `/ws`, `/healthz` unaffected), per-room client limit, and room limit
+//! - Heartbeat `Ping`/`Pong` liveness and idle timeout eviction
+//! - CLI argument/config fail-closed validation and secret redaction
+
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use base64::engine::general_purpose::STANDARD as B64;
+use base64::Engine;
+use cliora_mobile_relay::{
+    derive_room_token_b64, parse_cli_args, CliCommand, HealthzPayload, RelayAuth, RelayConfig,
+    RelayHandle, RelayServer,
+};
+use futures_util::{SinkExt, StreamExt};
+use mobile_protocol::{
+    derive_room_token, ClientHandshake, DevicePermission, HandshakeMessage, IdentityKeyPair,
+    RelayErrorCode, RelayFrame, RelayRegister, RelayRole, ServerHandshake, WireMessage,
+    MAX_FRAME_BYTES, MAX_PLAINTEXT_BYTES, PROTOCOL_NAME,
+};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::{client_async_with_config, WebSocketStream};
+
+type ClientWs = WebSocketStream<TcpStream>;
+
+fn now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+fn loopback_addr() -> SocketAddr {
+    "127.0.0.1:0".parse().expect("valid loopback addr")
+}
+
+async fn connect_ws_result(
+    handle: &RelayHandle,
+) -> Result<ClientWs, tokio_tungstenite::tungstenite::Error> {
+    // Allow slightly larger frames on the test client side so we can deliberately transmit
+    // oversized frames to test server-side enforcement.
+    let ws_cfg = WebSocketConfig::default()
+        .max_message_size(Some(MAX_FRAME_BYTES + 1024 * 1024))
+        .max_frame_size(Some(MAX_FRAME_BYTES + 1024 * 1024));
+    let stream = TcpStream::connect(handle.local_addr())
+        .await
+        .expect("connect tcp for ws");
+    let (ws, _resp) = client_async_with_config(handle.ws_url(), stream, Some(ws_cfg)).await?;
+    Ok(ws)
+}
+
+async fn connect_ws(handle: &RelayHandle) -> ClientWs {
+    connect_ws_result(handle)
+        .await
+        .expect("connect websocket")
+}
+
+async fn send_frame(ws: &mut ClientWs, frame: &RelayFrame) {
+    let encoded = frame.encode().expect("encode relay frame");
+    ws.send(Message::Binary(encoded.into()))
+        .await
+        .expect("send binary relay frame");
+}
+
+async fn recv_frame(ws: &mut ClientWs) -> RelayFrame {
+    let deadline = Duration::from_secs(5);
+    tokio::time::timeout(deadline, async {
+        loop {
+            match ws.next().await {
+                Some(Ok(Message::Binary(bytes))) => {
+                    return RelayFrame::decode(&bytes).expect("decode binary relay frame");
+                }
+                Some(Ok(Message::Ping(_) | Message::Pong(_))) => continue,
+                other => panic!("expected binary RelayFrame, got: {other:?}"),
+            }
+        }
+    })
+    .await
+    .expect("timed out waiting for RelayFrame")
+}
+
+async fn register_peer(
+    handle: &RelayHandle,
+    room_token: &[u8],
+    room_id: &str,
+    role: RelayRole,
+    conn_id: Option<&str>,
+    nonce: &str,
+) -> (ClientWs, RelayFrame) {
+    let mut ws = connect_ws(handle).await;
+    let reg = RelayRegister::build(
+        room_token,
+        room_id,
+        role,
+        conn_id.map(str::to_owned),
+        now_secs(),
+        nonce,
+    )
+    .expect("build register");
+    send_frame(&mut ws, &RelayFrame::Register(reg)).await;
+    let reply = recv_frame(&mut ws).await;
+    (ws, reply)
+}
+
+async fn raw_http_request(addr: SocketAddr, request: &str) -> String {
+    let mut stream = TcpStream::connect(addr).await.expect("connect tcp");
+    stream
+        .write_all(request.as_bytes())
+        .await
+        .expect("write http request");
+    stream.flush().await.expect("flush http request");
+    let mut buf = Vec::new();
+    tokio::time::timeout(Duration::from_secs(3), stream.read_to_end(&mut buf))
+        .await
+        .expect("read http response timeout")
+        .expect("read http response");
+    String::from_utf8(buf).expect("valid utf8 http response")
+}
+
+async fn wait_until_stats(
+    handle: &RelayHandle,
+    expected_rooms: usize,
+    expected_conns: usize,
+) {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        let stats = handle.stats();
+        if stats.active_rooms == expected_rooms && stats.active_connections == expected_conns {
+            return;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "stats did not converge to rooms={expected_rooms}, conns={expected_conns}; last={stats:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+}
+
+#[tokio::test]
+async fn healthz_and_http_routing() {
+    let config = RelayConfig::with_server_secret(loopback_addr(), b"healthz-test-secret".to_vec());
+    let handle = RelayServer::bind(config).await.expect("bind relay");
+    let addr = handle.local_addr();
+
+    // GET /healthz returns 200 JSON without leaking secrets or room details.
+    let resp = raw_http_request(
+        addr,
+        "GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert!(resp.starts_with("HTTP/1.1 200 OK\r\n"), "resp={resp}");
+    assert!(resp.contains("Content-Type: application/json\r\n"));
+    let (_, body) = resp.split_once("\r\n\r\n").expect("http header/body split");
+    assert!(!body.contains("healthz-test-secret"));
+    let health: HealthzPayload = serde_json::from_str(body).expect("parse healthz json");
+    assert_eq!(health.status, "ok");
+    assert_eq!(health.protocol, PROTOCOL_NAME);
+    assert_eq!(health.active_rooms, 0);
+    assert_eq!(health.active_connections, 0);
+    assert_eq!(health.max_frame_bytes, MAX_FRAME_BYTES);
+
+    // HEAD /healthz returns 200 with empty body.
+    let head_resp = raw_http_request(
+        addr,
+        "HEAD /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert!(head_resp.starts_with("HTTP/1.1 200 OK\r\n"));
+    let (_, head_body) = head_resp.split_once("\r\n\r\n").expect("split");
+    assert!(head_body.is_empty());
+
+    // POST /healthz returns 405.
+    let post_resp = raw_http_request(
+        addr,
+        "POST /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert!(post_resp.starts_with("HTTP/1.1 405 Method Not Allowed\r\n"));
+
+    // Unknown path returns 404.
+    let not_found = raw_http_request(
+        addr,
+        "GET /does-not-exist HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert!(not_found.starts_with("HTTP/1.1 404 Not Found\r\n"));
+
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn e2ee_opaque_ciphertext_forwarding_host_to_multiple_clients() {
+    let secret = b"relay-master-secret-e2ee-test";
+    let config = RelayConfig::with_server_secret(loopback_addr(), secret.to_vec());
+    let handle = RelayServer::bind(config).await.expect("bind relay");
+
+    let room_a = "room-studio";
+    let token_a = derive_room_token(secret, room_a);
+    let room_b = "room-other";
+    let token_b = derive_room_token(secret, room_b);
+
+    // Register host in room-studio.
+    let (mut host_ws, host_reg) = register_peer(
+        &handle,
+        token_a.as_slice(),
+        room_a,
+        RelayRole::Host,
+        Some("desktop-main"),
+        "nonce-host-1",
+    )
+    .await;
+    match host_reg {
+        RelayFrame::Registered(reg) => {
+            assert_eq!(reg.room_id, room_a);
+            assert_eq!(reg.role, RelayRole::Host);
+            assert_eq!(reg.conn_id, "desktop-main");
+            assert!(reg.host_online);
+        }
+        other => panic!("unexpected host registration reply: {other:?}"),
+    }
+
+    // Register two mobile clients in room-studio and a third host in isolated room-other.
+    let (mut client1_ws, c1_reg) = register_peer(
+        &handle,
+        token_a.as_slice(),
+        room_a,
+        RelayRole::Client,
+        Some("mobile-1"),
+        "nonce-c1",
+    )
+    .await;
+    assert!(matches!(
+        c1_reg,
+        RelayFrame::Registered(ref r) if r.conn_id == "mobile-1" && r.host_online
+    ));
+    assert_eq!(
+        recv_frame(&mut host_ws).await,
+        RelayFrame::ClientConnected {
+            room_id: room_a.to_owned(),
+            conn_id: "mobile-1".to_owned(),
+        }
+    );
+
+    let (mut client2_ws, c2_reg) = register_peer(
+        &handle,
+        token_a.as_slice(),
+        room_a,
+        RelayRole::Client,
+        Some("mobile-2"),
+        "nonce-c2",
+    )
+    .await;
+    assert!(matches!(
+        c2_reg,
+        RelayFrame::Registered(ref r) if r.conn_id == "mobile-2" && r.host_online
+    ));
+    assert_eq!(
+        recv_frame(&mut host_ws).await,
+        RelayFrame::ClientConnected {
+            room_id: room_a.to_owned(),
+            conn_id: "mobile-2".to_owned(),
+        }
+    );
+
+    let (_other_host_ws, other_reg) = register_peer(
+        &handle,
+        token_b.as_slice(),
+        room_b,
+        RelayRole::Host,
+        Some("other-host"),
+        "nonce-other",
+    )
+    .await;
+    assert!(matches!(other_reg, RelayFrame::Registered(_)));
+    assert_eq!(handle.stats().active_rooms, 2);
+    assert_eq!(handle.stats().active_connections, 4);
+
+    // Perform full mutual X25519+Ed25519 handshakes through the stateless relay for BOTH clients!
+    let host_kp = IdentityKeyPair::generate().expect("host kp");
+    let dev1_kp = IdentityKeyPair::generate().expect("dev1 kp");
+    let dev2_kp = IdentityKeyPair::generate().expect("dev2 kp");
+    let now = now_secs();
+
+    let run_handshake = |client_id: &'static str,
+                         dev_kp: IdentityKeyPair,
+                         perm: DevicePermission| {
+        let host_kp = host_kp.clone();
+        async move {
+            let (c_hs, c_hello) =
+                ClientHandshake::initiate(dev_kp.clone(), host_kp.public_identity(), now)
+                    .expect("client initiate");
+            let c_hello_bytes =
+                serde_json::to_vec(&HandshakeMessage::ClientHello(c_hello)).expect("ser hello");
+            (client_id, dev_kp, perm, c_hs, c_hello_bytes)
+        }
+    };
+
+    let (id1, dev1_kp, perm1, c1_hs, c1_hello_bytes) =
+        run_handshake("mobile-1", dev1_kp, DevicePermission::Control).await;
+    let (id2, dev2_kp, perm2, c2_hs, c2_hello_bytes) =
+        run_handshake("mobile-2", dev2_kp, DevicePermission::Readonly).await;
+
+    // Client 1 intentionally puts a spoofed conn_id ("mobile-2") in its Forward frame;
+    // the relay MUST overwrite it with Client 1's authenticated conn_id ("mobile-1")!
+    send_frame(
+        &mut client1_ws,
+        &RelayFrame::Forward {
+            conn_id: "mobile-2".to_owned(),
+            payload: c1_hello_bytes,
+        },
+    )
+    .await;
+    send_frame(
+        &mut client2_ws,
+        &RelayFrame::Forward {
+            conn_id: id2.to_owned(),
+            payload: c2_hello_bytes,
+        },
+    )
+    .await;
+
+    // Host receives both ClientHellos with authentic conn_ids and responds with ServerHellos.
+    let mut pending_hs = HashMap::new();
+    for _ in 0..2 {
+        match recv_frame(&mut host_ws).await {
+            RelayFrame::Forward { conn_id, payload } => {
+                let HandshakeMessage::ClientHello(hello) =
+                    serde_json::from_slice(&payload).expect("parse client hello")
+                else {
+                    panic!("expected ClientHello");
+                };
+                let (dev_pub, perm) = if conn_id == id1 {
+                    (dev1_kp.public_identity(), perm1)
+                } else if conn_id == id2 {
+                    (dev2_kp.public_identity(), perm2)
+                } else {
+                    panic!("unexpected conn_id: {conn_id}");
+                };
+                let (s_hs, s_hello) =
+                    ServerHandshake::respond(&host_kp, &hello, dev_pub, perm, false)
+                        .expect("server respond");
+                let s_hello_bytes =
+                    serde_json::to_vec(&HandshakeMessage::ServerHello(s_hello)).expect("ser sh");
+                send_frame(
+                    &mut host_ws,
+                    &RelayFrame::Forward {
+                        conn_id: conn_id.clone(),
+                        payload: s_hello_bytes,
+                    },
+                )
+                .await;
+                pending_hs.insert(conn_id, s_hs);
+            }
+            other => panic!("expected Forward on host, got {other:?}"),
+        }
+    }
+
+    // Both clients verify ServerHello, derive directional ChaCha20-Poly1305 keys, and send ClientFinish.
+    async fn complete_client(
+        ws: &mut ClientWs,
+        hs: ClientHandshake,
+        expected_id: &str,
+    ) -> mobile_protocol::SessionCipher {
+        match recv_frame(ws).await {
+            RelayFrame::Forward { conn_id, payload } => {
+                assert_eq!(conn_id, expected_id);
+                let HandshakeMessage::ServerHello(sh) =
+                    serde_json::from_slice(&payload).expect("parse server hello")
+                else {
+                    panic!("expected ServerHello");
+                };
+                let (finish, cipher, _outcome) =
+                    hs.process_server_hello(&sh).expect("process server hello");
+                let finish_bytes = serde_json::to_vec(&HandshakeMessage::ClientFinish(finish))
+                    .expect("ser finish");
+                send_frame(
+                    ws,
+                    &RelayFrame::Forward {
+                        conn_id: expected_id.to_owned(),
+                        payload: finish_bytes,
+                    },
+                )
+                .await;
+                cipher
+            }
+            other => panic!("expected Forward ServerHello, got {other:?}"),
+        }
+    }
+
+    let mut c1_cipher = complete_client(&mut client1_ws, c1_hs, id1).await;
+    let mut c2_cipher = complete_client(&mut client2_ws, c2_hs, id2).await;
+
+    let mut server_ciphers = HashMap::new();
+    for _ in 0..2 {
+        match recv_frame(&mut host_ws).await {
+            RelayFrame::Forward { conn_id, payload } => {
+                let HandshakeMessage::ClientFinish(fin) =
+                    serde_json::from_slice(&payload).expect("parse finish")
+                else {
+                    panic!("expected ClientFinish");
+                };
+                let s_hs = pending_hs.remove(&conn_id).expect("pending hs");
+                let (cipher, _outcome) = s_hs.verify_client_finish(&fin).expect("verify finish");
+                server_ciphers.insert(conn_id, cipher);
+            }
+            other => panic!("expected Forward ClientFinish, got {other:?}"),
+        }
+    }
+
+    // Now send real ChaCha20-Poly1305 encrypted messages from both clients to host and back!
+    let msg1 = WireMessage::Ping { timestamp: 1111 };
+    let ct1 = c1_cipher.encrypt_json(&msg1).expect("encrypt msg1");
+    let msg2 = WireMessage::Ping { timestamp: 2222 };
+    let ct2 = c2_cipher.encrypt_json(&msg2).expect("encrypt msg2");
+
+    send_frame(
+        &mut client1_ws,
+        &RelayFrame::Forward {
+            conn_id: id1.to_owned(),
+            payload: ct1,
+        },
+    )
+    .await;
+    send_frame(
+        &mut client2_ws,
+        &RelayFrame::Forward {
+            conn_id: id2.to_owned(),
+            payload: ct2,
+        },
+    )
+    .await;
+
+    for _ in 0..2 {
+        match recv_frame(&mut host_ws).await {
+            RelayFrame::Forward { conn_id, payload } => {
+                let cipher = server_ciphers.get_mut(&conn_id).expect("server cipher");
+                let decoded: WireMessage = cipher.decrypt_json(&payload).expect("decrypt");
+                if conn_id == id1 {
+                    assert_eq!(decoded, msg1);
+                    let reply = cipher
+                        .encrypt_json(&WireMessage::Pong { timestamp: 1111 })
+                        .expect("enc reply1");
+                    send_frame(
+                        &mut host_ws,
+                        &RelayFrame::Forward {
+                            conn_id,
+                            payload: reply,
+                        },
+                    )
+                    .await;
+                } else {
+                    assert_eq!(decoded, msg2);
+                    let reply = cipher
+                        .encrypt_json(&WireMessage::Pong { timestamp: 2222 })
+                        .expect("enc reply2");
+                    send_frame(
+                        &mut host_ws,
+                        &RelayFrame::Forward {
+                            conn_id,
+                            payload: reply,
+                        },
+                    )
+                    .await;
+                }
+            }
+            other => panic!("expected Forward ciphertext, got {other:?}"),
+        }
+    }
+
+    // Verify each client receives ONLY its own encrypted reply and decrypts it cleanly.
+    match recv_frame(&mut client1_ws).await {
+        RelayFrame::Forward { conn_id, payload } => {
+            assert_eq!(conn_id, id1);
+            let dec: WireMessage = c1_cipher.decrypt_json(&payload).expect("c1 decrypt");
+            assert_eq!(dec, WireMessage::Pong { timestamp: 1111 });
+        }
+        other => panic!("unexpected frame on client1: {other:?}"),
+    }
+    match recv_frame(&mut client2_ws).await {
+        RelayFrame::Forward { conn_id, payload } => {
+            assert_eq!(conn_id, id2);
+            let dec: WireMessage = c2_cipher.decrypt_json(&payload).expect("c2 decrypt");
+            assert_eq!(dec, WireMessage::Pong { timestamp: 2222 });
+        }
+        other => panic!("unexpected frame on client2: {other:?}"),
+    }
+
+    // Disconnect client2 -> host receives explicit ClientDisconnected signal.
+    let _ = client2_ws.close(None).await;
+    drop(client2_ws);
+    match recv_frame(&mut host_ws).await {
+        RelayFrame::ClientDisconnected {
+            room_id, conn_id, ..
+        } => {
+            assert_eq!(room_id, room_a);
+            assert_eq!(conn_id, id2);
+        }
+        other => panic!("expected ClientDisconnected, got {other:?}"),
+    }
+
+    // Host attempting to forward to already-disconnected client2 receives ClientNotFound error.
+    send_frame(
+        &mut host_ws,
+        &RelayFrame::Forward {
+            conn_id: id2.to_owned(),
+            payload: vec![1, 2, 3, 4],
+        },
+    )
+    .await;
+    match recv_frame(&mut host_ws).await {
+        RelayFrame::Error { code, .. } => assert_eq!(code, RelayErrorCode::ClientNotFound),
+        other => panic!("expected ClientNotFound error, got {other:?}"),
+    }
+
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn room_auth_rejection_replay_and_duplicate_host() {
+    let secret = b"strict-relay-secret";
+    let config = RelayConfig::with_server_secret(loopback_addr(), secret.to_vec());
+    let handle = RelayServer::bind(config).await.expect("bind relay");
+
+    let room_id = "room-auth";
+    let valid_token = derive_room_token(secret, room_id);
+    let wrong_token = derive_room_token(b"wrong-secret", room_id);
+
+    // 1. Wrong room token -> AuthFailed.
+    let (_ws_bad, bad_reply) = register_peer(
+        &handle,
+        wrong_token.as_slice(),
+        room_id,
+        RelayRole::Client,
+        None,
+        "nonce-bad-token",
+    )
+    .await;
+    assert!(matches!(
+        bad_reply,
+        RelayFrame::Error {
+            code: RelayErrorCode::AuthFailed,
+            ..
+        }
+    ));
+
+    // 2. Expired timestamp beyond skew -> AuthFailed.
+    let mut ws_skew = connect_ws(&handle).await;
+    let stale_reg = RelayRegister::build(
+        valid_token.as_slice(),
+        room_id,
+        RelayRole::Client,
+        None,
+        now_secs().saturating_sub(600),
+        "nonce-stale",
+    )
+    .expect("build stale reg");
+    send_frame(&mut ws_skew, &RelayFrame::Register(stale_reg)).await;
+    assert!(matches!(
+        recv_frame(&mut ws_skew).await,
+        RelayFrame::Error {
+            code: RelayErrorCode::AuthFailed,
+            ..
+        }
+    ));
+
+    // 3. Protocol version mismatch -> ProtocolError.
+    let mut ws_proto = connect_ws(&handle).await;
+    let mut wrong_proto = RelayRegister::build(
+        valid_token.as_slice(),
+        room_id,
+        RelayRole::Client,
+        None,
+        now_secs(),
+        "nonce-proto",
+    )
+    .expect("build proto reg");
+    wrong_proto.protocol = "cliora-remote-v99".to_owned();
+    send_frame(&mut ws_proto, &RelayFrame::Register(wrong_proto)).await;
+    assert!(matches!(
+        recv_frame(&mut ws_proto).await,
+        RelayFrame::Error {
+            code: RelayErrorCode::ProtocolError,
+            ..
+        }
+    ));
+
+    // 4. First frame not Register -> ProtocolError.
+    let mut ws_non_reg = connect_ws(&handle).await;
+    send_frame(
+        &mut ws_non_reg,
+        &RelayFrame::Forward {
+            conn_id: "x".to_owned(),
+            payload: vec![0xDE, 0xAD],
+        },
+    )
+    .await;
+    assert!(matches!(
+        recv_frame(&mut ws_non_reg).await,
+        RelayFrame::Error {
+            code: RelayErrorCode::ProtocolError,
+            ..
+        }
+    ));
+
+    // 5. Valid host registration succeeds; replaying the exact same signed Register frame fails!
+    let signed_host_reg = RelayRegister::build(
+        valid_token.as_slice(),
+        room_id,
+        RelayRole::Host,
+        Some("host-a".to_owned()),
+        now_secs(),
+        "nonce-unique-1",
+    )
+    .expect("build host reg");
+
+    let mut host1_ws = connect_ws(&handle).await;
+    send_frame(&mut host1_ws, &RelayFrame::Register(signed_host_reg.clone())).await;
+    assert!(matches!(recv_frame(&mut host1_ws).await, RelayFrame::Registered(_)));
+
+    let mut replay_ws = connect_ws(&handle).await;
+    send_frame(&mut replay_ws, &RelayFrame::Register(signed_host_reg)).await;
+    assert!(matches!(
+        recv_frame(&mut replay_ws).await,
+        RelayFrame::Error {
+            code: RelayErrorCode::AuthFailed,
+            ..
+        }
+    ));
+
+    // 6. Second host with fresh nonce rejected with HostAlreadyConnected.
+    let (_host2_ws, host2_reply) = register_peer(
+        &handle,
+        valid_token.as_slice(),
+        room_id,
+        RelayRole::Host,
+        Some("host-b"),
+        "nonce-unique-2",
+    )
+    .await;
+    assert!(matches!(
+        host2_reply,
+        RelayFrame::Error {
+            code: RelayErrorCode::HostAlreadyConnected,
+            ..
+        }
+    ));
+
+    handle.shutdown().await;
+
+    // 7. StaticToken and RoomTokens modes also enforce strict auth.
+    let mut allowlist = HashMap::new();
+    allowlist.insert("allowed-room".to_owned(), b"room-specific-key".to_vec());
+    let allow_handle = RelayServer::bind(RelayConfig::with_room_tokens(loopback_addr(), allowlist))
+        .await
+        .expect("bind allowlist relay");
+
+    let (_denied_ws, denied_reply) = register_peer(
+        &allow_handle,
+        b"room-specific-key",
+        "unlisted-room",
+        RelayRole::Client,
+        None,
+        "nonce-unlisted",
+    )
+    .await;
+    assert!(matches!(
+        denied_reply,
+        RelayFrame::Error {
+            code: RelayErrorCode::AuthFailed,
+            ..
+        }
+    ));
+
+    let (_ok_ws, ok_reply) = register_peer(
+        &allow_handle,
+        b"room-specific-key",
+        "allowed-room",
+        RelayRole::Host,
+        None,
+        "nonce-allowed",
+    )
+    .await;
+    assert!(matches!(ok_reply, RelayFrame::Registered(_)));
+
+    allow_handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn host_offline_and_host_online_signaling() {
+    let token = b"static-room-token-for-lifecycle";
+    let config = RelayConfig::with_static_token(loopback_addr(), token.to_vec());
+    let handle = RelayServer::bind(config).await.expect("bind relay");
+    let room_id = "room-lifecycle";
+
+    // Client connects BEFORE host is online -> Registered { host_online: false }.
+    let (mut client1_ws, c1_reg) = register_peer(
+        &handle,
+        token,
+        room_id,
+        RelayRole::Client,
+        Some("c1"),
+        "n-c1",
+    )
+    .await;
+    assert!(matches!(
+        c1_reg,
+        RelayFrame::Registered(ref r) if !r.host_online && r.conn_id == "c1"
+    ));
+
+    // Forwarding while host is offline returns HostOffline error immediately.
+    send_frame(
+        &mut client1_ws,
+        &RelayFrame::Forward {
+            conn_id: "c1".to_owned(),
+            payload: vec![0xAA, 0xBB],
+        },
+    )
+    .await;
+    assert!(matches!(
+        recv_frame(&mut client1_ws).await,
+        RelayFrame::Error {
+            code: RelayErrorCode::HostOffline,
+            ..
+        }
+    ));
+
+    // Now host joins -> host gets Registered + ClientConnected(c1), and client1 gets HostOnline!
+    let (mut host_ws, host_reg) = register_peer(
+        &handle,
+        token,
+        room_id,
+        RelayRole::Host,
+        Some("h1"),
+        "n-h1",
+    )
+    .await;
+    assert!(matches!(host_reg, RelayFrame::Registered(ref r) if r.host_online));
+    assert_eq!(
+        recv_frame(&mut host_ws).await,
+        RelayFrame::ClientConnected {
+            room_id: room_id.to_owned(),
+            conn_id: "c1".to_owned(),
+        }
+    );
+    assert_eq!(
+        recv_frame(&mut client1_ws).await,
+        RelayFrame::HostOnline {
+            room_id: room_id.to_owned(),
+        }
+    );
+
+    // Second client joins while host is online.
+    let (mut client2_ws, c2_reg) = register_peer(
+        &handle,
+        token,
+        room_id,
+        RelayRole::Client,
+        Some("c2"),
+        "n-c2",
+    )
+    .await;
+    assert!(matches!(c2_reg, RelayFrame::Registered(ref r) if r.host_online));
+    assert_eq!(
+        recv_frame(&mut host_ws).await,
+        RelayFrame::ClientConnected {
+            room_id: room_id.to_owned(),
+            conn_id: "c2".to_owned(),
+        }
+    );
+
+    // Host disconnects -> BOTH clients immediately receive explicit HostOffline notification!
+    drop(host_ws);
+    match recv_frame(&mut client1_ws).await {
+        RelayFrame::HostOffline {
+            room_id: r, reason, ..
+        } => {
+            assert_eq!(r, room_id);
+            assert!(!reason.is_empty());
+        }
+        other => panic!("client1 expected HostOffline, got {other:?}"),
+    }
+    match recv_frame(&mut client2_ws).await {
+        RelayFrame::HostOffline {
+            room_id: r, reason, ..
+        } => {
+            assert_eq!(r, room_id);
+            assert!(!reason.is_empty());
+        }
+        other => panic!("client2 expected HostOffline, got {other:?}"),
+    }
+
+    // Drop remaining clients -> room and connection counters return cleanly to zero (stateless).
+    drop(client1_ws);
+    drop(client2_ws);
+    wait_until_stats(&handle, 0, 0).await;
+
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn frame_size_limit_enforcement_custom_and_8mib() {
+    // 1. Custom 4 KiB cap verifies FrameTooLarge error and clean peer isolation.
+    let token = b"frame-limit-token";
+    let custom_limit = 4096usize;
+    let config = RelayConfig::with_static_token(loopback_addr(), token.to_vec())
+        .max_frame_bytes(custom_limit);
+    let handle = RelayServer::bind(config).await.expect("bind relay");
+    let room_id = "room-limit";
+
+    let (mut host_ws, _) = register_peer(
+        &handle,
+        token,
+        room_id,
+        RelayRole::Host,
+        Some("h"),
+        "n-h",
+    )
+    .await;
+    let (mut client_ws, _) = register_peer(
+        &handle,
+        token,
+        room_id,
+        RelayRole::Client,
+        Some("c"),
+        "n-c",
+    )
+    .await;
+    assert!(matches!(
+        recv_frame(&mut host_ws).await,
+        RelayFrame::ClientConnected { .. }
+    ));
+
+    // Exact 4096-byte encoded Forward frame succeeds (`1B tag + 2B len + 1B "c" + 4092B payload`).
+    let exact_payload = vec![0x5Au8; custom_limit - 4];
+    let exact_frame = RelayFrame::Forward {
+        conn_id: "c".to_owned(),
+        payload: exact_payload.clone(),
+    };
+    assert_eq!(exact_frame.encode().unwrap().len(), custom_limit);
+    send_frame(&mut client_ws, &exact_frame).await;
+    match recv_frame(&mut host_ws).await {
+        RelayFrame::Forward { conn_id, payload } => {
+            assert_eq!(conn_id, "c");
+            assert_eq!(payload, exact_payload);
+        }
+        other => panic!("expected exact-limit Forward, got {other:?}"),
+    }
+
+    // Client sends a Forward frame with empty conn_id that fits within 4096B on the wire,
+    // but exceeds 4096B once the relay stamps the client's authenticated conn_id ("c") -> FrameTooLarge!
+    let stamped_overflow = RelayFrame::Forward {
+        conn_id: String::new(),
+        payload: vec![0x77u8; custom_limit - 3],
+    };
+    assert_eq!(stamped_overflow.encode().unwrap().len(), custom_limit);
+    send_frame(&mut client_ws, &stamped_overflow).await;
+    assert!(matches!(
+        recv_frame(&mut client_ws).await,
+        RelayFrame::Error {
+            code: RelayErrorCode::FrameTooLarge,
+            ..
+        }
+    ));
+
+    // 4097-byte binary frame exceeds limit -> client receives FrameTooLarge and is disconnected.
+    let oversized_frame = RelayFrame::Forward {
+        conn_id: "c".to_owned(),
+        payload: vec![0x99u8; custom_limit - 3],
+    };
+    let oversized_wire = oversized_frame.encode().expect("within 8MiB protocol max");
+    assert_eq!(oversized_wire.len(), custom_limit + 1);
+    client_ws
+        .send(Message::Binary(oversized_wire.into()))
+        .await
+        .expect("send oversized");
+
+    let err_reply = recv_frame(&mut client_ws).await;
+    assert!(matches!(
+        err_reply,
+        RelayFrame::Error {
+            code: RelayErrorCode::FrameTooLarge,
+            ..
+        }
+    ));
+
+    // Host stays healthy and receives ClientDisconnected for the evicted oversized sender.
+    assert!(matches!(
+        recv_frame(&mut host_ws).await,
+        RelayFrame::ClientDisconnected { ref conn_id, .. } if conn_id == "c"
+    ));
+    handle.shutdown().await;
+
+    // 2. Default 8 MiB boundary accepts max encrypted payload and rejects 8 MiB + 1 byte.
+    let handle_8m = RelayServer::bind(RelayConfig::with_static_token(
+        loopback_addr(),
+        token.to_vec(),
+    ))
+    .await
+    .expect("bind 8m relay");
+
+    let (mut h8, _) = register_peer(&handle_8m, token, "r8", RelayRole::Host, Some("h"), "nh8").await;
+    let (mut c8, _) =
+        register_peer(&handle_8m, token, "r8", RelayRole::Client, Some("c"), "nc8").await;
+    assert!(matches!(
+        recv_frame(&mut h8).await,
+        RelayFrame::ClientConnected { .. }
+    ));
+
+    let max_payload = vec![0x33u8; MAX_PLAINTEXT_BYTES];
+    send_frame(
+        &mut c8,
+        &RelayFrame::Forward {
+            conn_id: "c".to_owned(),
+            payload: max_payload.clone(),
+        },
+    )
+    .await;
+    match recv_frame(&mut h8).await {
+        RelayFrame::Forward { conn_id, payload } => {
+            assert_eq!(conn_id, "c");
+            assert_eq!(payload.len(), MAX_PLAINTEXT_BYTES);
+            assert_eq!(payload[0], 0x33);
+            assert_eq!(payload[MAX_PLAINTEXT_BYTES - 1], 0x33);
+        }
+        other => panic!("expected 8MiB-bounded Forward, got {other:?}"),
+    }
+
+    // Send 8 MiB + 1 raw binary message -> rejected with FrameTooLarge.
+    let over_8m = vec![0x03u8; MAX_FRAME_BYTES + 1];
+    c8.send(Message::Binary(over_8m.into()))
+        .await
+        .expect("send over-8m");
+    assert!(matches!(
+        recv_frame(&mut c8).await,
+        RelayFrame::Error {
+            code: RelayErrorCode::FrameTooLarge,
+            ..
+        }
+    ));
+
+    handle_8m.shutdown().await;
+}
+
+#[tokio::test]
+async fn connection_room_and_client_limits_enforced() {
+    let token = b"limits-token";
+    let config = RelayConfig::with_static_token(loopback_addr(), token.to_vec())
+        .max_connections(3)
+        .max_rooms(1)
+        .max_clients_per_room(1);
+    let handle = RelayServer::bind(config).await.expect("bind relay");
+
+    // 1 host + 1 client fill the single room's client cap (2 of 3 global conns).
+    let (mut host_ws, h_reg) =
+        register_peer(&handle, token, "r1", RelayRole::Host, Some("h1"), "nh1").await;
+    assert!(matches!(h_reg, RelayFrame::Registered(_)));
+    let (client1_ws, c1_reg) =
+        register_peer(&handle, token, "r1", RelayRole::Client, Some("c1"), "nc1").await;
+    assert!(matches!(c1_reg, RelayFrame::Registered(_)));
+    assert!(matches!(
+        recv_frame(&mut host_ws).await,
+        RelayFrame::ClientConnected { .. }
+    ));
+
+    // Second client in same room hits max_clients_per_room -> RoomFull.
+    let (_c2_ws, c2_reply) =
+        register_peer(&handle, token, "r1", RelayRole::Client, Some("c2"), "nc2").await;
+    assert!(matches!(
+        c2_reply,
+        RelayFrame::Error {
+            code: RelayErrorCode::RoomFull,
+            ..
+        }
+    ));
+
+    // Wait briefly for rejected c2 connection permit to drop before testing room cap.
+    wait_until_stats(&handle, 1, 2).await;
+
+    // Peer attempting to open a 2nd room hits max_rooms -> RoomFull.
+    let (_r2_ws, r2_reply) =
+        register_peer(&handle, token, "r2", RelayRole::Host, Some("h2"), "nh2").await;
+    assert!(matches!(
+        r2_reply,
+        RelayFrame::Error {
+            code: RelayErrorCode::RoomFull,
+            ..
+        }
+    ));
+    wait_until_stats(&handle, 1, 2).await;
+
+    // Open a 3rd WebSocket (unregistered yet) to reach global max_connections=3.
+    let third_ws = connect_ws(&handle).await;
+    wait_until_stats(&handle, 1, 3).await;
+
+    // 4th /ws upgrade is rejected with HTTP 503 Service Unavailable!
+    let err = connect_ws_result(&handle)
+        .await
+        .expect_err("4th websocket must fail with 503");
+    let err_str = err.to_string();
+    assert!(
+        err_str.contains("503"),
+        "expected HTTP 503 on connection limit, got: {err_str}"
+    );
+
+    // Meanwhile GET /healthz STILL responds 200 OK while WS capacity is saturated!
+    let health_resp = raw_http_request(
+        handle.local_addr(),
+        "GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert!(health_resp.starts_with("HTTP/1.1 200 OK\r\n"));
+
+    // Dropping the 3rd WS frees a slot.
+    drop(third_ws);
+    wait_until_stats(&handle, 1, 2).await;
+    let recovered_ws = connect_ws(&handle).await;
+    drop(recovered_ws);
+    drop(client1_ws);
+    drop(host_ws);
+    wait_until_stats(&handle, 0, 0).await;
+
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn heartbeat_liveness_and_idle_timeout_eviction() {
+    let token = b"heartbeat-token";
+    let config = RelayConfig::with_static_token(loopback_addr(), token.to_vec())
+        .heartbeat(Duration::from_millis(80), Duration::from_millis(240));
+    let handle = RelayServer::bind(config).await.expect("bind relay");
+
+    let (mut host_ws, _) =
+        register_peer(&handle, token, "hb-room", RelayRole::Host, Some("h"), "nh").await;
+    let (mut silent_client_ws, _) = register_peer(
+        &handle,
+        token,
+        "hb-room",
+        RelayRole::Client,
+        Some("silent"),
+        "nc",
+    )
+    .await;
+    assert!(matches!(
+        recv_frame(&mut host_ws).await,
+        RelayFrame::ClientConnected { .. }
+    ));
+
+    // Host actively answers relay Pings until the silent client is evicted for heartbeat timeout.
+    let mut saw_host_ping = false;
+    let mut saw_client_timeout_disconnect = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+
+    while tokio::time::Instant::now() < deadline && !saw_client_timeout_disconnect {
+        match recv_frame(&mut host_ws).await {
+            RelayFrame::Ping { timestamp } => {
+                saw_host_ping = true;
+                send_frame(&mut host_ws, &RelayFrame::Pong { timestamp }).await;
+            }
+            RelayFrame::ClientDisconnected {
+                conn_id, reason, ..
+            } => {
+                assert_eq!(conn_id, "silent");
+                assert_eq!(reason, "heartbeat_timeout");
+                saw_client_timeout_disconnect = true;
+            }
+            other => panic!("unexpected frame on host: {other:?}"),
+        }
+    }
+    assert!(saw_host_ping, "host should have received relay Ping frames");
+    assert!(
+        saw_client_timeout_disconnect,
+        "host should have been notified of silent client's heartbeat timeout"
+    );
+
+    // Silent client should have received Ping(s) followed by Error(Timeout).
+    let mut saw_timeout_err = false;
+    for _ in 0..8 {
+        match recv_frame(&mut silent_client_ws).await {
+            RelayFrame::Ping { .. } => continue,
+            RelayFrame::Error {
+                code: RelayErrorCode::Timeout,
+                ..
+            } => {
+                saw_timeout_err = true;
+                break;
+            }
+            other => panic!("unexpected frame on silent client: {other:?}"),
+        }
+    }
+    assert!(saw_timeout_err, "silent client must receive Timeout error");
+
+    // Host itself is still alive and responsive to client-initiated Ping -> Pong.
+    send_frame(&mut host_ws, &RelayFrame::Ping { timestamp: 98765 }).await;
+    loop {
+        match recv_frame(&mut host_ws).await {
+            RelayFrame::Ping { timestamp } => {
+                send_frame(&mut host_ws, &RelayFrame::Pong { timestamp }).await;
+            }
+            RelayFrame::Pong { timestamp } => {
+                assert_eq!(timestamp, 98765);
+                break;
+            }
+            other => panic!("expected Pong on alive host, got {other:?}"),
+        }
+    }
+
+    // Now attach an active client and let the HOST go silent -> client receives HostOffline(heartbeat_timeout)!
+    let (mut active_client_ws, c2_reg) = register_peer(
+        &handle,
+        token,
+        "hb-room",
+        RelayRole::Client,
+        Some("active-client"),
+        "nc-active",
+    )
+    .await;
+    assert!(matches!(c2_reg, RelayFrame::Registered(ref r) if r.host_online));
+
+    let mut saw_host_offline_timeout = false;
+    let host_timeout_deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    while tokio::time::Instant::now() < host_timeout_deadline && !saw_host_offline_timeout {
+        match recv_frame(&mut active_client_ws).await {
+            RelayFrame::Ping { timestamp } => {
+                send_frame(&mut active_client_ws, &RelayFrame::Pong { timestamp }).await;
+            }
+            RelayFrame::HostOffline {
+                room_id, reason, ..
+            } => {
+                assert_eq!(room_id, "hb-room");
+                assert_eq!(reason, "heartbeat_timeout");
+                saw_host_offline_timeout = true;
+            }
+            other => panic!("unexpected frame on active client: {other:?}"),
+        }
+    }
+    assert!(
+        saw_host_offline_timeout,
+        "active client must receive HostOffline when silent host times out"
+    );
+
+    handle.shutdown().await;
+}
+
+#[test]
+fn cli_validation_secret_redaction_and_derive_token() {
+    // Fails closed with no secret/token.
+    assert!(parse_cli_args(&[], |_| None).is_err());
+
+    // Fails closed if both --secret and --token are set.
+    let both = vec![
+        "--secret".to_owned(),
+        "s".to_owned(),
+        "--token".to_owned(),
+        "t".to_owned(),
+    ];
+    assert!(parse_cli_args(&both, |_| None).is_err());
+
+    // Debug formatting redacts secrets.
+    let cfg = RelayConfig::with_server_secret(loopback_addr(), b"top-secret-value-xyz".to_vec());
+    let dbg = format!("{cfg:?}");
+    assert!(!dbg.contains("top-secret-value-xyz"));
+    assert!(dbg.contains("[REDACTED]"));
+
+    let auth_tok = RelayAuth::StaticToken(zeroize::Zeroizing::new(b"static-secret-abc".to_vec()));
+    let auth_dbg = format!("{auth_tok:?}");
+    assert!(!auth_dbg.contains("static-secret-abc"));
+    assert!(auth_dbg.contains("[REDACTED]"));
+
+    // derive-token CLI matches mobile_protocol::derive_room_token.
+    let derive_args = vec![
+        "derive-token".to_owned(),
+        "--room-id".to_owned(),
+        "desk-01".to_owned(),
+        "--secret".to_owned(),
+        "master-secret".to_owned(),
+    ];
+    match parse_cli_args(&derive_args, |_| None).expect("parse derive-token") {
+        CliCommand::DeriveToken {
+            room_id,
+            server_secret,
+        } => {
+            let b64 = derive_room_token_b64(server_secret.as_slice(), &room_id).expect("derive");
+            let expected = B64.encode(derive_room_token(b"master-secret", "desk-01").as_slice());
+            assert_eq!(b64, expected);
+        }
+        other => panic!("expected DeriveToken, got {other:?}"),
+    }
+}
