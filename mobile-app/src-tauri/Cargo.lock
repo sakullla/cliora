@@ -487,7 +487,7 @@ dependencies = [
 
 [[package]]
 name = "cliora-mobile"
-version = "0.4.258"
+version = "0.4.259"
 dependencies = [
  "base64 0.22.1",
  "cliora-mobile-relay",
@@ -512,7 +512,7 @@ dependencies = [
 
 [[package]]
 name = "cliora-mobile-relay"
-version = "0.4.258"
+version = "0.4.259"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
@@ -2146,7 +2146,7 @@ dependencies = [
 
 [[package]]
 name = "mobile-protocol"
-version = "0.4.258"
+version = "0.4.259"
 dependencies = [
  "base64 0.22.1",
  "chacha20poly1305",

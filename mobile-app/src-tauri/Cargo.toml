@@ -1,6 +1,6 @@
 [package]
 name = "cliora-mobile"
-version = "0.4.258"
+version = "0.4.259"
 description = "Tauri 2 Mobile companion client engine for Cliora end-to-end encrypted remote control"
 edition = "2021"
 rust-version = "1.90"
