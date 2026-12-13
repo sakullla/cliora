@@ -66,7 +66,7 @@ for (const theme of ['light', 'dark'] as const) {
     const modal = await openSettings(page);
     await expect.poll(() => page.evaluate(() => document.documentElement.dataset.theme)).toBe(theme);
     const tabs = modal.getByRole('tablist', { name: '设置分类' }).getByRole('tab');
-    await expect(tabs).toHaveCount(6);
+    await expect(tabs).toHaveCount(7);
 
     // Wide rail: the global button reset used to center each row, so glyphs started at different x.
     const wide = await glyphGeometry(tabs);
