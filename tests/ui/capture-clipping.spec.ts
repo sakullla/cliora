@@ -28,6 +28,10 @@ test('reports text cut by an overflow-hidden or overflow-clip box with no sign o
   // A sideways scroller whose scrollbar is hidden reads as cut, too.
   const hiddenBar = await clips(page, `<div data-case="bar" style="width:120px;overflow-x:auto;scrollbar-width:none;white-space:nowrap">${LONG}</div>`);
   expect(hiddenBar.map((hit) => hit.selector)).toEqual([expect.stringContaining('[data-case="bar"]')]);
+
+  // A gradient edge overlay that is not shown (opacity 0) is no sign of truncation.
+  const hiddenFade = await clips(page, `<style>.fade{position:relative}.fade::after{content:'';position:absolute;inset:0 0 0 auto;width:28px;opacity:0;background:linear-gradient(to left,#fff,transparent)}</style><div class="fade"><div data-case="unfaded" style="width:120px;overflow-x:auto;scrollbar-width:none;white-space:nowrap">${LONG}</div></div>`);
+  expect(hiddenFade.map((hit) => hit.selector)).toEqual([expect.stringContaining('[data-case="unfaded"]')]);
 });
 
 test('does not report deliberate truncation, visible scrollers, hidden or screen-reader-only text', async ({ page }) => {
@@ -36,6 +40,8 @@ test('does not report deliberate truncation, visible scrollers, hidden or screen
     <div style="width:120px;overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2">${LONG} ${LONG}</div>
     <div style="width:120px;overflow:hidden;white-space:nowrap;mask-image:linear-gradient(90deg,#000 80%,transparent)">${LONG}</div>
     <div style="width:120px;height:60px;overflow-x:scroll;white-space:nowrap">${LONG}</div>
+    <style>.fade{position:relative}.fade::after{content:'';position:absolute;top:0;right:0;bottom:0;width:28px;background:linear-gradient(to left,#fff,transparent)}</style>
+    <div class="fade"><div style="width:120px;overflow-x:auto;scrollbar-width:none;white-space:nowrap">${LONG}</div></div>
     <div style="display:none"><div style="width:120px;overflow:hidden;white-space:nowrap">${LONG}</div></div>
     <span style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap">${LONG}</span>
     <div style="width:300px;white-space:normal">${LONG}</div>

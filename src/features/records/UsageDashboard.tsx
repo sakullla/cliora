@@ -429,7 +429,7 @@ export function UsageDashboard({ search, onSearchChange, favoriteOnly, onClearSe
         <div className={styles.metric}>
           <small><Icon name="connections" size={16} />{totals.unknownRequestRecords ? t('records.usage.knownCalls') : t('records.usage.calls')}</small>
           <strong>{totals.requests.toLocaleString()}</strong>
-          <span className={styles.metricNote}>{totals.unknownRequestRecords ? t('records.usage.sessionsOnly', { sessions: totals.sessions }) : t('records.usage.sessionsNote', { sessions: totals.sessions, detail: totals.unknownTokenRecords ? t('records.native.noTokens') : totals.requests ? t('records.usage.perRequest', { amount: formatTokens(totals.total / totals.requests) }) : t('records.usage.noRequests') })}</span>
+          <span className={styles.metricNote}>{totals.unknownRequestRecords ? t('records.usage.sessionsOnly', { count: totals.sessions }) : t('records.usage.sessionsNote', { count: totals.sessions, detail: totals.unknownTokenRecords ? t('records.native.noTokens') : totals.requests ? t('records.usage.perRequest', { amount: formatTokens(totals.total / totals.requests) }) : t('records.usage.noRequests') })}</span>
         </div>
         <div className={styles.metric}>
           <small><Icon name="leaf" size={16} />{t('records.usage.cacheHit')}</small>

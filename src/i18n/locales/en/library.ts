@@ -100,6 +100,7 @@ export default {
     editorDetails: 'Title, project, and tags',
     typesAria: 'Library item types',
     prompt: 'Prompts',
+    promptShort: 'prompt',
     rule: 'Long-term rules',
     ruleShort: 'rule',
     new: 'New {{kind}}',

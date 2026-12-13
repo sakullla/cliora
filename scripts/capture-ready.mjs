@@ -142,6 +142,12 @@ export function findOverflow({ allow = [
     // Ellipsis, a line clamp or a fading edge are the signs of deliberate truncation.
     if (style.textOverflow === 'ellipsis' || style.webkitLineClamp !== 'none' && style.webkitLineClamp !== '') continue;
     if (style.maskImage && style.maskImage !== 'none' || style.webkitMaskImage && style.webkitMaskImage !== 'none') continue;
+    // A fade can also be a shown gradient overlay (::before/::after) on the box or its wrapper.
+    const fades = (host) => ['::before', '::after'].some((pseudo) => {
+      const layer = getComputedStyle(host, pseudo);
+      return layer.content !== 'none' && layer.position === 'absolute' && /gradient/.test(layer.backgroundImage) && Number(layer.opacity) > 0;
+    });
+    if (fades(el) || el.parentElement && fades(el.parentElement)) continue;
     const rect = el.getBoundingClientRect();
     if (!rect.width || !rect.height || rect.bottom < 0 || rect.top > innerHeight || rect.right < 0 || rect.left > innerWidth) continue;
     // What sticks out: when all of it belongs to an allowed region (a terminal's helper inside its host), it is not a cut.
@@ -155,18 +161,128 @@ export function findOverflow({ allow = [
   return hits;
 }
 
+/** Capture languages: the app's two UI languages, `zh` first because it is the default gallery. */
+export const CAPTURE_LANGUAGES = ['zh', 'en'];
+
+/** Normalize a locale value (`zh`, `zh-CN`, `en`, `en-US`) to an app language. */
+export function captureLanguage(value) {
+  const text = String(value ?? '').trim().toLowerCase();
+  if (text.startsWith('en')) return 'en';
+  if (!text || text.startsWith('zh')) return 'zh';
+  throw new Error(`Unknown capture locale "${value}"; use zh, en or all`);
+}
+
+/** The browser locale that makes the app pick `language` on its own. */
+export const browserLocale = (language) => captureLanguage(language) === 'en' ? 'en-US' : 'zh-CN';
+
+/**
+ * `--locale zh|en|all` (or CLIORA_CAPTURE_LOCALE). Default `zh`, so a plain run keeps its
+ * Chinese gallery and file names; `all` captures zh first and then en.
+ */
+export function resolveCaptureLocales(argv = [], env = process.env) {
+  const raw = readOption(argv, '--locale', env.CLIORA_CAPTURE_LOCALE ?? 'zh');
+  const parts = String(raw).split(',').map((item) => item.trim()).filter(Boolean);
+  if (!parts.length || parts.includes('all')) return [...CAPTURE_LANGUAGES];
+  return CAPTURE_LANGUAGES.filter((language) => parts.some((part) => captureLanguage(part) === language));
+}
+
+/** File and directory suffix of a language: none for zh (the existing gallery), `-en` for English. */
+export const localeSuffix = (language) => captureLanguage(language) === 'zh' ? '' : `-${captureLanguage(language)}`;
+
+let catalogPromise = null;
+const loadCatalog = () => {
+  catalogPromise ??= import(new URL('../src/i18n/catalog.ts', import.meta.url).href).then((module) => module.translationResources);
+  return catalogPromise;
+};
+
+const escapeRegExp = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+const interpolate = (template, vars) => String(template).replace(/\{\{\s*(\w+)\s*\}\}/g, (match, name) => name in vars ? String(vars[name]) : match);
+
+function flatten(value, prefix, into) {
+  if (typeof value === 'string') into.set(prefix, value);
+  else if (value && typeof value === 'object') for (const [key, child] of Object.entries(value)) flatten(child, prefix ? `${prefix}.${key}` : key, into);
+  return into;
+}
+
+/**
+ * Build the label translator a capture scene uses to find controls in either language. It reads
+ * the app's own catalog (src/i18n/catalog.ts), so a scene names a control by its Chinese text and
+ * the English pass looks for whatever the catalog says that text is in English:
+ * - `t('首页')` → '首页' in zh, 'Home' in en. Text that is not a catalog value (fixture data such
+ *   as project or file names) is returned unchanged, because the page shows it unchanged.
+ * - `t('预览选中的 {{count}} 项', { count: 2 })` interpolates the catalog template; English plural
+ *   keys (`_one` / `_other`) are picked by `count`.
+ * - When one Chinese text has several English translations, a RegExp that matches any of them
+ *   whole is returned (Playwright ignores `exact` for a RegExp).
+ * - `t('…', { en: '…' })` names the English text directly, for copy the catalog does not hold
+ *   (adapter-owned editors).
+ * - `t.pattern('{{name}}，切换 CLI')` turns a template into a RegExp with each `{{var}}` as a wildcard;
+ *   `t.prefix` / `t.suffix` anchor only one end.
+ */
+export async function captureText(locale = 'zh') {
+  const language = captureLanguage(locale);
+  const { zh, en } = await loadCatalog();
+  const zhFlat = flatten(zh.translation, '', new Map());
+  const enFlat = flatten(en.translation, '', new Map());
+  const keysOf = new Map();
+  for (const [key, value] of zhFlat) {
+    if (!keysOf.has(value)) keysOf.set(value, []);
+    keysOf.get(value).push(key);
+  }
+  const englishOf = (zhText, vars = {}) => {
+    const found = new Set();
+    for (const key of keysOf.get(zhText) ?? []) {
+      const plural = typeof vars.count === 'number' ? enFlat.get(`${key}_${vars.count === 1 ? 'one' : 'other'}`) : undefined;
+      const value = plural ?? enFlat.get(key) ?? enFlat.get(`${key}_other`);
+      if (value !== undefined) found.add(value);
+    }
+    return [...found];
+  };
+  const t = (zhText, vars = {}) => {
+    const { en: explicit, ...values } = vars;
+    if (language === 'zh') return interpolate(zhText, values);
+    if (explicit !== undefined) return interpolate(explicit, values);
+    const english = englishOf(zhText, values).map((value) => interpolate(value, values));
+    if (!english.length) return interpolate(zhText, values);
+    if (english.length === 1) return english[0];
+    return new RegExp(`^(?:${english.map(escapeRegExp).join('|')})$`);
+  };
+  const templates = (zhTemplate, explicit) => language === 'zh' ? [zhTemplate] : explicit !== undefined ? [explicit] : (englishOf(zhTemplate).length ? englishOf(zhTemplate) : [zhTemplate]);
+  const source = (template) => template.split(/\{\{\s*\w+\s*\}\}/).map(escapeRegExp).join('.*?');
+  const build = (zhTemplate, { en: explicit, flags = '' } = {}, start = '^', end = '$') => new RegExp(`${start}(?:${templates(zhTemplate, explicit).map(source).join('|')})${end}`, flags);
+  t.language = language;
+  t.pattern = (zhTemplate, options) => build(zhTemplate, options);
+  t.prefix = (zhTemplate, options) => build(zhTemplate, options, '^', '');
+  t.suffix = (zhTemplate, options) => build(zhTemplate, options, '', '$');
+  t.contains = (zhTemplate, options) => build(zhTemplate, options, '', '');
+  return t;
+}
+
+/** Click a page in the main navigation by its Chinese label, in whichever language the page shows. */
+export async function openPage(page, t, label, { exact = true } = {}) {
+  await page.getByRole('navigation', { name: t('页面') }).getByRole('button', { name: t(label), exact }).click();
+}
+
+/** Where a language's gallery goes: zh keeps `out` (the existing gallery), other languages a sibling folder inside it. */
+export const localeOut = (out, language) => captureLanguage(language) === 'zh' ? out : path.join(out, captureLanguage(language));
+
 /** Switch the active CLI inside the 工具 workspace header. */
-export async function openCli(page, name) {
-  const region = page.getByRole('region', { name: '工具' });
-  if (!await region.isVisible()) await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工具', exact: true }).click();
+export async function openCli(page, name, t = null) {
+  t ??= await captureText('zh');
+  const region = page.getByRole('region', { name: t('工具') });
+  if (!await region.isVisible()) await openPage(page, t, '工具');
   const title = region.locator('[data-workspace-chrome] h2');
   await title.waitFor();
-  const picker = title.getByRole('button', { name: /，切换 CLI$/ });
-  if (await picker.count() && !(await picker.getAttribute('aria-label')).startsWith(`${name}，`)) {
+  const anyCli = t.pattern('{{name}}，切换 CLI');
+  const thisCli = t('{{name}}，切换 CLI', { name });
+  const matches = (label) => typeof thisCli === 'string' ? label === thisCli : thisCli.test(label);
+  const picker = title.getByRole('button', { name: anyCli });
+  if (await picker.count() && !matches(await picker.getAttribute('aria-label'))) {
     await picker.click();
-    await page.getByRole('listbox', { name: /，切换 CLI$/ }).getByRole('option').filter({ has: page.getByText(name, { exact: true }) }).click();
+    await page.getByRole('listbox', { name: anyCli }).getByRole('option').filter({ has: page.getByText(name, { exact: true }) }).click();
   }
-  await region.getByRole('heading', { level: 2, name: new RegExp(`^${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(，切换 CLI)?$`) }).waitFor();
+  const headings = [escapeRegExp(name), typeof thisCli === 'string' ? escapeRegExp(thisCli) : thisCli.source.replace(/^\^|\$$/g, '')];
+  await region.getByRole('heading', { level: 2, name: new RegExp(`^(?:${headings.join('|')})$`) }).waitFor();
 }
 
 export function resolveJobs(fallback = 3) {
@@ -316,8 +432,12 @@ export async function startPreview(root, buildDir = path.resolve(root, process.e
 const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[ch]));
 
 /** Write unified manifest JSON, index.html gallery, and README.md, then prune obsolete PNGs on success. */
-export function writeGallery(out, { title, manifestName, description = '', invocation = '', shots, failures, skipped = [], prune = null, extra = {} }) {
+export function writeGallery(out, { title, manifestName, description = '', invocation = '', shots, failures, skipped = [], prune = null, locale = null, extra = {} }) {
   fs.mkdirSync(out, { recursive: true });
+  if (locale) {
+    shots = shots.map((shot) => ({ ...shot, locale: shot.locale ?? locale }));
+    failures = failures.map((failure) => ({ ...failure, locale: failure.locale ?? locale }));
+  }
   const success = failures.length === 0 && shots.length > 0;
   // Keep the gallery in a stable order regardless of which pool worker finished first.
   shots = [...shots].sort((a, b) => String(a.file).localeCompare(String(b.file)));
@@ -326,6 +446,7 @@ export function writeGallery(out, { title, manifestName, description = '', invoc
     synthetic: true,
     acceptance: ACCEPTANCE,
     invocation,
+    ...(locale ? { locale } : {}),
     success,
     imageCount: shots.length,
     shots,
@@ -337,9 +458,9 @@ export function writeGallery(out, { title, manifestName, description = '', invoc
   const cards = shots.map((shot) => {
     const label = shot.title ?? shot.name;
     const problem = (shot.pageErrors?.length || shot.overflow || shot.actionError) ? ' · problem' : '';
-    return `<figure data-scenario="${escapeHtml(shot.name)}" data-theme="${escapeHtml(shot.theme)}" data-width="${shot.width}"><a href="${escapeHtml(shot.file)}" target="_blank" rel="noopener"><img loading="lazy" src="${escapeHtml(shot.file)}" alt="${escapeHtml(label)}"></a><figcaption>${escapeHtml(label)}<small>${escapeHtml(shot.theme)} · ${shot.width}px${problem}</small>${shot.state ? `<small>${escapeHtml(shot.state)}</small>` : ''}</figcaption></figure>`;
+    return `<figure data-scenario="${escapeHtml(shot.name)}" data-theme="${escapeHtml(shot.theme)}" data-width="${shot.width}"${shot.locale ? ` data-locale="${escapeHtml(shot.locale)}"` : ''}><a href="${escapeHtml(shot.file)}" target="_blank" rel="noopener"><img loading="lazy" src="${escapeHtml(shot.file)}" alt="${escapeHtml(label)}"></a><figcaption>${escapeHtml(label)}<small>${escapeHtml(shot.theme)} · ${shot.width}px${shot.locale && shot.locale !== 'zh' ? ` · ${escapeHtml(shot.locale)}` : ''}${problem}</small>${shot.state ? `<small>${escapeHtml(shot.state)}</small>` : ''}</figcaption></figure>`;
   }).join('\n');
-  fs.writeFileSync(path.join(out, 'index.html'), `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)}</title><style>body{margin:0;background:#111316;color:#eceef2;font:14px/1.5 system-ui}header{position:sticky;top:0;padding:18px 24px;background:#181b20;border-bottom:1px solid #2b303a;z-index:2}h1{font-size:20px;margin:0 0 6px}p{margin:4px 0;color:#9da5b4}a{color:#7dd3fc}main{padding:20px 24px;display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:18px}figure{margin:0;padding:10px;background:#181b20;border:1px solid #2b303a;border-radius:10px}img{width:100%;height:280px;object-fit:contain;background:#090a0d;border-radius:6px}figcaption{padding:8px 2px 0}small{display:block;color:#9da5b4;font-size:12px}</style></head><body><header><h1>${escapeHtml(title)}</h1><p>${success ? '捕获通过' : '捕获存在失败'} · ${shots.length} 张 · ${failures.length} 项失败 · <a href="${escapeHtml(manifestName)}">manifest</a></p><p>${escapeHtml(ACCEPTANCE_NOTE)}</p>${skipped.length ? `<p>仅宽屏场景（未在下列宽度截图）：${skipped.map((item) => `${escapeHtml(item.title)} @ ${item.width}px — ${escapeHtml(item.reason)}`).join('；')}</p>` : ''}</header><main>${cards}</main></body></html>`);
+  fs.writeFileSync(path.join(out, 'index.html'), `<!doctype html><html lang="${locale === 'en' ? 'en' : 'zh-CN'}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${escapeHtml(title)}</title><style>body{margin:0;background:#111316;color:#eceef2;font:14px/1.5 system-ui}header{position:sticky;top:0;padding:18px 24px;background:#181b20;border-bottom:1px solid #2b303a;z-index:2}h1{font-size:20px;margin:0 0 6px}p{margin:4px 0;color:#9da5b4}a{color:#7dd3fc}main{padding:20px 24px;display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:18px}figure{margin:0;padding:10px;background:#181b20;border:1px solid #2b303a;border-radius:10px}img{width:100%;height:280px;object-fit:contain;background:#090a0d;border-radius:6px}figcaption{padding:8px 2px 0}small{display:block;color:#9da5b4;font-size:12px}</style></head><body><header><h1>${escapeHtml(title)}</h1><p>${success ? '捕获通过' : '捕获存在失败'} · ${shots.length} 张 · ${failures.length} 项失败 · <a href="${escapeHtml(manifestName)}">manifest</a></p><p>${escapeHtml(ACCEPTANCE_NOTE)}</p>${skipped.length ? `<p>仅宽屏场景（未在下列宽度截图）：${skipped.map((item) => `${escapeHtml(item.title)} @ ${item.width}px — ${escapeHtml(item.reason)}`).join('；')}</p>` : ''}</header><main>${cards}</main></body></html>`);
   const rows = shots.map((shot) => `| ${shot.title ?? shot.name} | ${shot.theme} | ${shot.width} | [${shot.file}](${shot.file}) |`).join('\n');
   const skippedRows = skipped.length ? `\n## 仅宽屏场景\n\n| 场景 | 未截图宽度 | 最小宽度 | 理由 |\n| --- | --- | --- | --- |\n${skipped.map((item) => `| ${item.title} | ${item.width} | ${item.minWidth} | ${item.reason} |`).join('\n')}\n` : '';
   fs.writeFileSync(path.join(out, 'README.md'), `# ${title}\n\n[浏览图片画廊](index.html) · [机器可读清单](${manifestName})\n\n${description ? `${description}\n\n` : ''}${ACCEPTANCE_NOTE}\n\n本次共生成 ${shots.length} 张截图，${failures.length} 项失败。\n\n| 场景 | 主题 | 宽度 | 图片 |\n| --- | --- | --- | --- |\n${rows}\n${skippedRows}`);

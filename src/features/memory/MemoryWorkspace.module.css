@@ -4,7 +4,8 @@
 
 .sourceSelect { flex: 1 1 100%; min-width: 0; }
 .sourceSelect > button { min-height: 30px; font-size: var(--fs-control); }
-.typeFilter { display: flex; flex: 1 1 100%; flex-wrap: nowrap; align-items: center; gap: var(--space-0_5); min-width: 0; padding: var(--space-0_75); overflow-x: auto; scrollbar-width: none; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-2); }
+/* Longer labels (English) wrap onto a second row instead of scrolling the last option out of sight. */
+.typeFilter { display: flex; flex: 1 1 100%; flex-wrap: wrap; align-items: center; gap: var(--space-0_5); min-width: 0; padding: var(--space-0_75); overflow-x: auto; scrollbar-width: none; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-2); }
 .typeFilter::-webkit-scrollbar { display: none; }
 .typeFilter button { flex: 1 0 auto; min-height: var(--segmented-h-sm); padding: 0 var(--space-2); border: 1px solid transparent; border-radius: var(--radius-sm); background: transparent; box-shadow: none; color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-medium); transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease), box-shadow var(--fast) var(--ease); }
 .typeFilter button:hover:not(:disabled):not([aria-pressed="true"]) { background: var(--row-hover); color: var(--text); box-shadow: none; }

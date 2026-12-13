@@ -50,6 +50,7 @@ Common options for `verify-ui-captures.mjs` and `capture-product-ux.mjs`:
 - `--theme all|light|dark`: defaults to `all`. In default curated mode, each scene is assigned a single target theme (`sceneTheme`) before page launch, avoiding double-execution waste while keeping both themes represented.
 - `--size all|1360,900,720`: defaults to `1360` (minimum native desktop width is `720`; `640` requires explicit `--size` or `CLIORA_CAPTURE_640=1` / `--compat-640`).
 - `--full`: expand every area to its full scene list across all requested `theme × width` combinations.
+- `--locale zh|en|all` (or `CLIORA_CAPTURE_LOCALE`): defaults to `zh`, which keeps the existing folders and file names. `en` writes `en/<area>/` with `-en` file suffixes; `all` runs zh then en. Every shot in `manifest.json` records its `locale`. Scenes name controls by their Chinese text through `captureText` in `scripts/capture-ready.mjs`, which looks up the English text in `src/i18n/catalog.ts`.
 - `CLIORA_CAPTURE_JOBS`: concurrent page pool size inside the single shared Chromium browser (default `3`; set `1` for serial execution).
 - `CLIORA_PRODUCT_CAPTURE_OUT` / `CLIORA_CAPTURE_OUT`: override the output directory so a focused run does not replace an existing full gallery.
 - `CLIORA_PREVIEW_URL`: attach to an already-running preview/dev server (for example `http://127.0.0.1:1420` during `npm run tauri dev`) instead of starting an ephemeral Vite preview.

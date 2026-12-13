@@ -5,8 +5,8 @@ import { fileURLToPath } from 'node:url';
 import { chromium } from '@playwright/test';
 import { installPromptFixtureBridge } from './capture-prompt-fixtures.mjs';
 import {
-  findOverflow, isMainModule, parseCaptureArgs, planSkips, planTasks, previousCaptureCleanup,
-  runPool, settleCapture, startPreview, writeGallery,
+  browserLocale, captureLanguage, captureText, findOverflow, isMainModule, localeOut, localeSuffix, openPage, parseCaptureArgs, planSkips, planTasks,
+  previousCaptureCleanup, resolveCaptureLocales, runPool, settleCapture, startPreview, writeGallery,
 } from './capture-ready.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -417,11 +417,11 @@ async function installWorkbenchFixture(page, { theme, empty = false, acpMode = n
 }
 
 /** Open the inspector's 大纲 tab and return the outline list. */
-async function openOutline(page) {
+async function openOutline(page, t) {
   await page.locator('[data-tool="inspector"]').click();
   const inspector = page.locator('[data-acp-inspector]');
   await inspector.waitFor();
-  await inspector.getByRole('tab', { name: '大纲' }).click();
+  await inspector.getByRole('tab', { name: t('大纲') }).click();
   const outline = inspector.locator('[data-acp-outline]');
   await outline.locator('[data-acp-outline-turn]').first().waitFor();
   return outline;
@@ -446,11 +446,11 @@ async function assertInside(page, cardSelector, controlSelectors, rowSelector) {
 }
 
 export const workbenchScenes = [
-  { name: 'workbench-launcher', title: '工作台 · 居中直接输入启动器', state: 'empty direct-prompt launcher', empty: true, run: async (page) => { await page.locator('[data-workbench-launcher]').waitFor(); } },
-  { name: 'workbench-acp-conversation', title: 'Chat/ACP · 阅读优先主对话与折叠过程胶囊', state: 'conversation-first column + folded process pill', acpMode: 'conversation', run: async (page) => { await page.locator('[data-acp-body="acp1"] table').waitFor(); await page.locator('[data-acp-process]').first().waitFor(); } },
+  { name: 'workbench-launcher', title: '工作台 · 居中直接输入启动器', state: 'empty direct-prompt launcher', empty: true, run: async (page, { t }) => { await page.locator('[data-workbench-launcher]').waitFor(); } },
+  { name: 'workbench-acp-conversation', title: 'Chat/ACP · 阅读优先主对话与折叠过程胶囊', state: 'conversation-first column + folded process pill', acpMode: 'conversation', run: async (page, { t }) => { await page.locator('[data-acp-body="acp1"] table').waitFor(); await page.locator('[data-acp-process]').first().waitFor(); } },
   {
     name: 'workbench-acp-process-expanded', title: 'Chat/ACP · 展开思考/工具/Diff/终端过程', state: 'expanded process pill with inline diff & terminal', acpMode: 'conversation',
-    run: async (page) => {
+    run: async (page, { t }) => {
       await page.locator('[data-acp-body="acp1"] table').waitFor();
       const proc = page.locator('[data-acp-process]').first();
       await proc.locator('button').first().click();
@@ -464,7 +464,7 @@ export const workbenchScenes = [
   },
   {
     name: 'workbench-acp-composer-mentions', title: 'Chat/ACP · 现代输入卡与单栏 @ 上下文补全', state: 'floating composer + @ file mentions', acpMode: 'conversation',
-    run: async (page) => {
+    run: async (page, { t }) => {
       await page.locator('[data-acp-body="acp1"] table').waitFor();
       const input = page.locator('[data-acp-input-wrap] textarea');
       await input.waitFor();
@@ -475,21 +475,21 @@ export const workbenchScenes = [
       await menu.locator('[data-mention-kind="file"]').first().waitFor();
     },
   },
-  { name: 'workbench-acp-composer-commands', title: 'Chat/ACP · 斜杠命令与高上下文用量环', state: 'composer / slash commands + context ring', acpMode: 'commands', run: async (page) => { await page.locator('[data-acp-body="acp1"] table').waitFor(); const input = page.locator('[data-acp-input-wrap] textarea'); await input.waitFor(); await input.fill('/'); await page.locator('[data-acp-menu="commands"]').waitFor(); } },
-  { name: 'workbench-acp-permission', title: 'Chat/ACP · 权限审批阻塞聚焦卡', state: 'layer-1 permission approval card', acpMode: 'permission', run: async (page) => { await page.locator('[data-acp-body="acp1"]').waitFor(); await page.locator('[data-acp-ask-dock]').waitFor(); } },
-  { name: 'workbench-acp-batch-approval', title: 'Chat/ACP · 多项并发权限批量审批', state: 'layer-1 batch approval dock', acpMode: 'batch-approval', run: async (page) => { await page.locator('[data-acp-ask-dock]').waitFor(); } },
-  { name: 'workbench-acp-access', title: 'Chat/ACP · 工作区外文件访问授权卡', state: 'layer-1 out-of-workspace access card', acpMode: 'access', run: async (page) => { await page.locator('[data-acp-ask-dock]').waitFor(); } },
-  { name: 'workbench-acp-elicitation', title: 'Chat/ACP · Agent 表单提问阻塞卡', state: 'layer-1 elicitation form dock', acpMode: 'elicitation', run: async (page) => { await page.locator('[data-acp-body="acp1"] table').waitFor(); await page.locator('[data-acp-ask-dock]').waitFor(); } },
-  { name: 'workbench-acp-auth', title: 'Chat/ACP · CLI 登录鉴权卡', state: 'layer-1 auth required panel', acpMode: 'auth', run: async (page) => { await page.locator('[data-acp-body="acp1"] table').waitFor(); await page.locator('[data-acp-auth]').waitFor(); } },
-  { name: 'workbench-acp-ended', title: 'Chat/ACP · 会话断开与恢复条', state: 'ended/disconnected recovery bar', acpMode: 'ended', run: async (page) => { await page.locator('[data-acp-state="closed"]').waitFor(); } },
-  { name: 'workbench-acp-queue', title: 'Chat/ACP · 运行中排队与单行状态微条', state: 'running turn + layer-2 calm status/queue bar', acpMode: 'queue', run: async (page) => { await page.locator('[data-acp-state="running"]').waitFor(); await page.locator('[data-acp-queue]').waitFor(); } },
-  { name: 'workbench-acp-diff-drawer', title: 'Chat/ACP · 变更与 Diff 审查抽屉', state: 'focused changes & diff review drawer', acpMode: 'conversation', run: async (page) => { await page.locator('[data-tool="inspector"]').click(); await page.locator('[data-acp-inspector]').waitFor(); const firstFile = page.locator('[data-acp-inspector-file]').first(); if (await firstFile.count()) { await firstFile.click(); await page.locator('[data-acp-diff-drawer]').waitFor(); } } },
-  { name: 'workbench-acp-diff-error', title: 'Chat/ACP · Diff 读取失败清晰错误态', state: 'diff drawer file read error card', acpMode: 'diff-error', run: async (page) => { await page.locator('[data-tool="inspector"]').click(); await page.locator('[data-acp-inspector]').waitFor(); const scope = page.locator('[data-acp-inspector-scopes]').getByRole('radio', { name: /工作树|Git/i }).first(); if (await scope.count()) await scope.click(); await page.locator(`[data-acp-inspector-file="${acpDiffMissing}"]`).click(); await page.locator('[data-acp-diff-error-card]').waitFor(); } },
-  { name: 'workbench-active', title: '工作台 · 活跃 PTY 终端与项目分组会话栏', state: 'active PTY session & project-grouped rail', fixedTheme: 'dark', run: async (page) => { await page.locator('.xterm-screen').first().waitFor(); } },
+  { name: 'workbench-acp-composer-commands', title: 'Chat/ACP · 斜杠命令与高上下文用量环', state: 'composer / slash commands + context ring', acpMode: 'commands', run: async (page, { t }) => { await page.locator('[data-acp-body="acp1"] table').waitFor(); const input = page.locator('[data-acp-input-wrap] textarea'); await input.waitFor(); await input.fill('/'); await page.locator('[data-acp-menu="commands"]').waitFor(); } },
+  { name: 'workbench-acp-permission', title: 'Chat/ACP · 权限审批阻塞聚焦卡', state: 'layer-1 permission approval card', acpMode: 'permission', run: async (page, { t }) => { await page.locator('[data-acp-body="acp1"]').waitFor(); await page.locator('[data-acp-ask-dock]').waitFor(); } },
+  { name: 'workbench-acp-batch-approval', title: 'Chat/ACP · 多项并发权限批量审批', state: 'layer-1 batch approval dock', acpMode: 'batch-approval', run: async (page, { t }) => { await page.locator('[data-acp-ask-dock]').waitFor(); } },
+  { name: 'workbench-acp-access', title: 'Chat/ACP · 工作区外文件访问授权卡', state: 'layer-1 out-of-workspace access card', acpMode: 'access', run: async (page, { t }) => { await page.locator('[data-acp-ask-dock]').waitFor(); } },
+  { name: 'workbench-acp-elicitation', title: 'Chat/ACP · Agent 表单提问阻塞卡', state: 'layer-1 elicitation form dock', acpMode: 'elicitation', run: async (page, { t }) => { await page.locator('[data-acp-body="acp1"] table').waitFor(); await page.locator('[data-acp-ask-dock]').waitFor(); } },
+  { name: 'workbench-acp-auth', title: 'Chat/ACP · CLI 登录鉴权卡', state: 'layer-1 auth required panel', acpMode: 'auth', run: async (page, { t }) => { await page.locator('[data-acp-body="acp1"] table').waitFor(); await page.locator('[data-acp-auth]').waitFor(); } },
+  { name: 'workbench-acp-ended', title: 'Chat/ACP · 会话断开与恢复条', state: 'ended/disconnected recovery bar', acpMode: 'ended', run: async (page, { t }) => { await page.locator('[data-acp-state="closed"]').waitFor(); } },
+  { name: 'workbench-acp-queue', title: 'Chat/ACP · 运行中排队与单行状态微条', state: 'running turn + layer-2 calm status/queue bar', acpMode: 'queue', run: async (page, { t }) => { await page.locator('[data-acp-state="running"]').waitFor(); await page.locator('[data-acp-queue]').waitFor(); } },
+  { name: 'workbench-acp-diff-drawer', title: 'Chat/ACP · 变更与 Diff 审查抽屉', state: 'focused changes & diff review drawer', acpMode: 'conversation', run: async (page, { t }) => { await page.locator('[data-tool="inspector"]').click(); await page.locator('[data-acp-inspector]').waitFor(); const firstFile = page.locator('[data-acp-inspector-file]').first(); if (await firstFile.count()) { await firstFile.click(); await page.locator('[data-acp-diff-drawer]').waitFor(); } } },
+  { name: 'workbench-acp-diff-error', title: 'Chat/ACP · Diff 读取失败清晰错误态', state: 'diff drawer file read error card', acpMode: 'diff-error', run: async (page, { t }) => { await page.locator('[data-tool="inspector"]').click(); await page.locator('[data-acp-inspector]').waitFor(); const scope = page.locator('[data-acp-inspector-scopes]').getByRole('radio', { name: /工作树|Git|worktree/i }).first(); if (await scope.count()) await scope.click(); await page.locator(`[data-acp-inspector-file="${acpDiffMissing}"]`).click(); await page.locator('[data-acp-diff-error-card]').waitFor(); } },
+  { name: 'workbench-active', title: '工作台 · 活跃 PTY 终端与项目分组会话栏', state: 'active PTY session & project-grouped rail', fixedTheme: 'dark', run: async (page, { t }) => { await page.locator('.xterm-screen').first().waitFor(); } },
   {
     name: 'workbench-split', title: '工作台 · 双窗格分屏协作', state: 'split pane workbench',
     wideOnly: { minWidth: 1024, reason: '分屏按钮只在工作台框体宽度 ≥860px 时出现（SessionWorkbench splitRoom），窄于此时已有分屏会自动收起；720px 窗口没有分屏形态可截' },
-    run: async (page) => {
+    run: async (page, { t }) => {
       await page.locator('[data-tool="split"]').click();
       await page.getByRole('tab', { name: /Claude Code/ }).click();
       const screens = page.locator('.xterm-screen');
@@ -504,9 +504,9 @@ export const workbenchScenes = [
     name: 'workbench-macos-folded', title: 'macOS 原生顶栏 (40px) 与 48px 折叠侧栏', state: 'macOS {x:14,y:20} traffic lights + 40px chrome + 48px folded rail',
     acpMode: 'conversation', macos: true,
     wideOnly: { minWidth: 761, reason: '窗口 ≤760px 时侧栏改为单行顶栏，没有折叠侧栏按钮（shell.css 窄屏布局），48px 折叠侧栏只存在于宽屏' },
-    run: async (page) => {
+    run: async (page, { t }) => {
       await page.locator('[data-acp-body="acp1"] table').waitFor();
-      await page.getByRole('button', { name: '折叠侧栏', exact: true }).click();
+      await page.getByRole('button', { name: t('折叠侧栏'), exact: true }).click();
       await page.waitForFunction(() => document.querySelector('.shell')?.getAttribute('data-sidebar-collapsed') === 'true');
       const geometry = await page.evaluate(() => {
         const sidebar = document.querySelector('.sidebar')?.getBoundingClientRect();
@@ -525,10 +525,10 @@ export const workbenchScenes = [
       if (geometry.titleLeft < geometry.lightsRight + 4) throw new Error(`macOS traffic lights (${geometry.lightsRight}px) overlap titlebar content (${geometry.titleLeft}px)`);
     },
   },
-  { name: 'workbench-acp-narrow', title: 'Chat/ACP · 720px 窄屏工作台适配', state: '720px minimum desktop width', acpMode: 'conversation', fixedWidth: 720, run: async (page) => { await page.locator('[data-acp-body="acp1"] table').waitFor(); } },
+  { name: 'workbench-acp-narrow', title: 'Chat/ACP · 720px 窄屏工作台适配', state: '720px minimum desktop width', acpMode: 'conversation', fixedWidth: 720, run: async (page, { t }) => { await page.locator('[data-acp-body="acp1"] table').waitFor(); } },
   {
     name: 'workbench-acp-suggestions', title: 'Chat/ACP · 建议下一句芯片（Tab 采纳）', state: 'agent-published follow-up suggestions above the composer', acpMode: 'suggestions',
-    run: async (page) => {
+    run: async (page, { t }) => {
       const body = page.locator('[data-acp-body="acp1"]');
       await body.locator('table').waitFor();
       await body.locator('[data-acp-suggestions] [data-acp-suggestion]').nth(2).waitFor();
@@ -536,7 +536,7 @@ export const workbenchScenes = [
   },
   {
     name: 'workbench-acp-detail', title: 'Chat/ACP · 详细过程开启（Ctrl+O）', state: 'Ctrl+O detailed process: process, thoughts and tool steps open', acpMode: 'conversation',
-    run: async (page) => {
+    run: async (page, { t }) => {
       const body = page.locator('[data-acp-body="acp1"]');
       await body.locator('table').waitFor();
       await page.locator('[data-acp-input-wrap] textarea').focus();
@@ -548,7 +548,7 @@ export const workbenchScenes = [
   },
   {
     name: 'workbench-acp-review-comments', title: 'Chat/ACP · Diff 审阅：保留 Hunk 与行级批注', state: 'first hunk kept and folded, line comment on the second, send-all bar', acpMode: 'review',
-    run: async (page) => {
+    run: async (page, { t }) => {
       await page.locator('[data-tool="inspector"]').click();
       await page.locator('[data-acp-inspector]').waitFor();
       await page.locator('[data-acp-inspector-file]').first().click();
@@ -569,7 +569,7 @@ export const workbenchScenes = [
   },
   {
     name: 'workbench-acp-rewind', title: 'Chat/ACP · 回到此处（代码与对话）', state: 'rewind dialog: both / code / conversation with file preview', acpMode: 'rewind',
-    run: async (page) => {
+    run: async (page, { t }) => {
       const message = page.locator('[data-acp-body="acp1"] [data-item-id="u2"]');
       await message.waitFor();
       await message.hover();
@@ -580,16 +580,16 @@ export const workbenchScenes = [
   },
   {
     name: 'workbench-acp-outline', title: 'Chat/ACP · 对话大纲与书签', state: 'inspector outline with turn states, bookmarked messages starred in the log', acpMode: 'outline', bookmarks: { acp1: ['u2', 'm3'] },
-    run: async (page) => {
-      const outline = await openOutline(page);
+    run: async (page, { t }) => {
+      const outline = await openOutline(page, t);
       await outline.locator('[data-acp-outline-bookmarks]').waitFor();
       await page.locator('[data-acp-body="acp1"] [data-item-id="u2"] [data-acp-bookmark][aria-pressed="true"]').waitFor();
     },
   },
   {
     name: 'workbench-acp-outline-bookmarks', title: 'Chat/ACP · 大纲只看书签', state: 'outline filtered to bookmarked turns', acpMode: 'outline', bookmarks: { acp1: ['u2', 'm3'] },
-    run: async (page) => {
-      const outline = await openOutline(page);
+    run: async (page, { t }) => {
+      const outline = await openOutline(page, t);
       await outline.locator('[data-acp-outline-bookmarks]').click();
       await outline.locator('[data-acp-outline-bookmarks][aria-pressed="true"]').waitFor();
       await page.waitForFunction(() => document.querySelectorAll('[data-acp-outline-turn]').length === 2);
@@ -597,7 +597,7 @@ export const workbenchScenes = [
   },
   {
     name: 'workbench-acp-running-draft', title: 'Chat/ACP · 720px 运行中带草稿的动作行', state: 'running turn + draft: 加入队列 / 立即发送 / 停止 inside the card', acpMode: 'queue', fixedWidth: 720,
-    run: async (page) => {
+    run: async (page, { t }) => {
       await page.locator('[data-acp-state="running"]').waitFor();
       await page.locator('[data-acp-input-wrap] textarea').fill('完成后把失败用例单独列出来');
       const card = '[data-acp-body="acp1"] [data-acp-composer-card]';
@@ -607,7 +607,9 @@ export const workbenchScenes = [
   },
 ];
 
-export async function runWorkbenchCapture({ browser, url, out, themes = ['light', 'dark'], widths = [1360], full = false, only = '', jobs = 3, locale = process.env.CLIORA_CAPTURE_LOCALE ?? 'zh-CN', invocation = 'node scripts/capture-workbench.mjs' }) {
+export async function runWorkbenchCapture({ browser, url, out, themes = ['light', 'dark'], widths = [1360], full = false, only = '', jobs = 3, locale = 'zh', invocation = 'node scripts/capture-workbench.mjs' }) {
+  const language = captureLanguage(locale);
+  const t = await captureText(language);
   fs.mkdirSync(out, { recursive: true });
   const prune = previousCaptureCleanup(out, 'capture-workbench-manifest.json');
   const tasks = planTasks(workbenchScenes, { themes, widths, full, only });
@@ -616,15 +618,15 @@ export async function runWorkbenchCapture({ browser, url, out, themes = ['light'
   const shots = [];
   const failures = [];
   await runPool(tasks, jobs, async ({ scene, theme, width, shotName }) => {
-    const file = `${shotName}.png`;
-    const shot = { name: shotName, scenario: scene.name, title: scene.title, file, theme, width, state: scene.state, pageErrors: [], overflow: false, actionError: null };
+    const file = `${shotName}${localeSuffix(language)}.png`;
+    const shot = { name: shotName, scenario: scene.name, title: scene.title, file, theme, width, locale: language, state: scene.state, pageErrors: [], overflow: false, actionError: null };
     let context = null;
     let page = null;
     try {
       context = await browser.newContext({
         viewport: { width, height: width <= 760 ? 860 : 940 },
         deviceScaleFactor: scale,
-        locale,
+        locale: browserLocale(language),
         colorScheme: theme,
         reducedMotion: 'reduce',
         ...(scene.macos ? { userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15' } : {}),
@@ -632,14 +634,14 @@ export async function runWorkbenchCapture({ browser, url, out, themes = ['light'
       page = await context.newPage();
       page.setDefaultTimeout(30000);
       page.on('pageerror', (error) => shot.pageErrors.push(error.message));
-      await installWorkbenchFixture(page, { theme, empty: !!scene.empty, acpMode: scene.acpMode ?? null, remoteState: scene.remoteState ?? null, locale, bookmarks: scene.bookmarks ?? null });
+      await installWorkbenchFixture(page, { theme, empty: !!scene.empty, acpMode: scene.acpMode ?? null, remoteState: scene.remoteState ?? null, locale: browserLocale(language), bookmarks: scene.bookmarks ?? null });
       await page.addInitScript(installPromptFixtureBridge);
       if (scene.macos) await installMacosChrome(page);
       await page.goto(url);
-      await page.getByText('正在读取本机设置').waitFor({ state: 'hidden' }).catch(() => {});
+      await page.getByText(t('正在读取本机设置')).waitFor({ state: 'hidden' }).catch(() => {});
       await page.evaluate((t) => { document.documentElement.dataset.theme = t; }, theme);
-      await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
-      await scene.run(page, { theme, width });
+      await openPage(page, t, '工作台');
+      await scene.run(page, { theme, width, t });
       await settleCapture(page);
       const over = await page.evaluate(findOverflow);
       shot.overflow = over.length > 0;
@@ -665,6 +667,7 @@ export async function runWorkbenchCapture({ browser, url, out, themes = ['light'
     failures,
     skipped,
     prune,
+    locale: language,
   });
 }
 
@@ -680,9 +683,11 @@ if (isMainModule(import.meta.url)) {
   try {
     server = await startPreview(root);
     browser = await chromium.launch();
-    const manifest = await runWorkbenchCapture({ browser, url: server.url, out, ...parsed, invocation: ['node', 'scripts/capture-workbench.mjs', ...process.argv.slice(2)].join(' ') });
-    console.log(JSON.stringify({ out, imageCount: manifest.imageCount, failures: manifest.failures }, null, 2));
-    if (!manifest.success) process.exitCode = 1;
+    for (const locale of resolveCaptureLocales(process.argv.slice(2))) {
+      const manifest = await runWorkbenchCapture({ browser, url: server.url, out: localeOut(out, locale), ...parsed, locale, invocation: ['node', 'scripts/capture-workbench.mjs', ...process.argv.slice(2)].join(' ') });
+      console.log(JSON.stringify({ out: localeOut(out, locale), locale, imageCount: manifest.imageCount, failures: manifest.failures }, null, 2));
+      if (!manifest.success) process.exitCode = 1;
+    }
   } finally {
     await browser?.close().catch(() => {});
     await server?.close().catch(() => {});

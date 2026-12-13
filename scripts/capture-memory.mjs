@@ -4,8 +4,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from '@playwright/test';
 import {
-  findOverflow, isMainModule, openCli, parseCaptureArgs, planTasks,
-  previousCaptureCleanup, runPool, settleCapture, startPreview, writeGallery,
+  browserLocale, captureLanguage, captureText, findOverflow, isMainModule, localeOut, localeSuffix, openCli, parseCaptureArgs, planTasks,
+  previousCaptureCleanup, resolveCaptureLocales, runPool, settleCapture, startPreview, writeGallery,
 } from './capture-ready.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -104,16 +104,18 @@ function installMock(seed) {
 
 export const memoryScenarios = [
   { name: 'claude-overview', daily: true, tool: 'Claude Code', state: 'grouped memory overview' },
-  { name: 'claude-edit', daily: true, tool: 'Claude Code', state: 'editing memory document', run: async (page) => { await page.getByRole('button', { name: /User profile/i }).first().click(); await page.getByRole('button', { name: '编辑', exact: true }).click(); await page.getByRole('textbox', { name: '记忆正文' }).click(); await page.keyboard.press('End'); await page.keyboard.type(' 已编辑'); } },
+  { name: 'claude-edit', daily: true, tool: 'Claude Code', state: 'editing memory document', run: async (page, { t }) => { await page.getByRole('button', { name: /User profile/i }).first().click(); await page.getByRole('button', { name: t('编辑'), exact: true }).click(); await page.getByRole('textbox', { name: t('记忆正文') }).click(); await page.keyboard.press('End'); await page.keyboard.type(' 已编辑'); } },
   { name: 'qoder-partial-read', daily: true, tool: 'Qoder CN', state: 'partial read error preserved', seed: { unreadable: 'architecture' } },
-  { name: 'read-only', daily: true, tool: 'Beta', state: 'read-only memory store', run: async (page) => { await page.getByRole('button', { name: /Beta note|beta-note/i }).first().click(); } },
-  { name: 'engine-switches', tool: 'Alpha', state: 'per-item enable switches', run: async (page) => { await page.getByRole('button', { name: /Commit format/i }).click(); } },
-  { name: 'claude-filter', tool: 'Claude Code', state: 'filtered by feedback type', run: async (page) => { await page.getByRole('button', { name: '反馈', exact: true }).click(); } },
+  { name: 'read-only', daily: true, tool: 'Beta', state: 'read-only memory store', run: async (page, { t }) => { await page.getByRole('button', { name: /Beta note|beta-note/i }).first().click(); } },
+  { name: 'engine-switches', tool: 'Alpha', state: 'per-item enable switches', run: async (page, { t }) => { await page.getByRole('button', { name: /Commit format/i }).click(); } },
+  { name: 'claude-filter', tool: 'Claude Code', state: 'filtered by feedback type', run: async (page, { t }) => { await page.getByRole('button', { name: t('反馈'), exact: true }).click(); } },
   { name: 'claude-off', tool: 'Claude Code', state: 'master switch off', seed: { off: true } },
   { name: 'empty', tool: 'Delta', state: 'empty memory store' },
 ];
 
-export async function runMemoryCapture({ browser, url, out, themes = ['light', 'dark'], widths = [1360], full = false, only = '', jobs = 3, locale = process.env.CLIORA_CAPTURE_LOCALE ?? 'zh-CN', invocation = 'node scripts/capture-memory.mjs' }) {
+export async function runMemoryCapture({ browser, url, out, themes = ['light', 'dark'], widths = [1360], full = false, only = '', jobs = 3, locale = 'zh', invocation = 'node scripts/capture-memory.mjs' }) {
+  const language = captureLanguage(locale);
+  const t = await captureText(language);
   fs.mkdirSync(out, { recursive: true });
   const prune = previousCaptureCleanup(out, 'capture-memory-manifest.json');
   const pool = !only && !full ? memoryScenarios.filter((s) => s.daily) : memoryScenarios;
@@ -121,19 +123,19 @@ export async function runMemoryCapture({ browser, url, out, themes = ['light', '
   const shots = [];
   const failures = [];
   await runPool(tasks, jobs, async ({ scene, theme, width, shotName }) => {
-    const file = `${shotName}.png`;
-    const shot = { name: scene.name, file, theme, width, state: scene.state, pageErrors: [], overflow: false, actionError: null };
+    const file = `${shotName}${localeSuffix(language)}.png`;
+    const shot = { name: scene.name, file, theme, width, locale: language, state: scene.state, pageErrors: [], overflow: false, actionError: null };
     let page = null;
     try {
-      page = await browser.newPage({ viewport: { width, height: 940 }, locale, colorScheme: theme, reducedMotion: 'reduce' });
+      page = await browser.newPage({ viewport: { width, height: 940 }, locale: browserLocale(language), colorScheme: theme, reducedMotion: 'reduce' });
       page.setDefaultTimeout(30000);
       page.on('pageerror', (error) => shot.pageErrors.push(error.message));
       await page.addInitScript(installMock, { fixtures, theme, ...(scene.seed ?? {}) });
       await page.goto(url);
-      await openCli(page, scene.tool);
-      await page.getByRole('tab', { name: '记忆', exact: true }).click();
-      await page.getByRole('button', { name: '刷新记忆', exact: true }).waitFor();
-      await scene.run?.(page);
+      await openCli(page, scene.tool, t);
+      await page.getByRole('tab', { name: t('记忆'), exact: true }).click();
+      await page.getByRole('button', { name: t('刷新记忆'), exact: true }).waitFor();
+      await scene.run?.(page, { t });
       await settleCapture(page);
       const over = await page.evaluate(findOverflow);
       shot.overflow = over.length > 0;
@@ -157,6 +159,7 @@ export async function runMemoryCapture({ browser, url, out, themes = ['light', '
     shots,
     failures,
     prune,
+    locale: language,
   });
 }
 
@@ -172,9 +175,11 @@ if (isMainModule(import.meta.url)) {
   try {
     server = await startPreview(root);
     browser = await chromium.launch();
-    const manifest = await runMemoryCapture({ browser, url: server.url, out, ...parsed, invocation: ['node', 'scripts/capture-memory.mjs', ...process.argv.slice(2)].join(' ') });
-    console.log(JSON.stringify({ out, imageCount: manifest.imageCount, failures: manifest.failures }, null, 2));
-    if (!manifest.success) process.exitCode = 1;
+    for (const locale of resolveCaptureLocales(process.argv.slice(2))) {
+      const manifest = await runMemoryCapture({ browser, url: server.url, out: localeOut(out, locale), ...parsed, locale, invocation: ['node', 'scripts/capture-memory.mjs', ...process.argv.slice(2)].join(' ') });
+      console.log(JSON.stringify({ out: localeOut(out, locale), locale, imageCount: manifest.imageCount, failures: manifest.failures }, null, 2));
+      if (!manifest.success) process.exitCode = 1;
+    }
   } finally {
     await browser?.close().catch(() => {});
     await server?.close().catch(() => {});

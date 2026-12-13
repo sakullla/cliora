@@ -6,8 +6,8 @@ import { chromium } from '@playwright/test';
 import { installCaptureConfigurationProtocol } from './capture-configuration.mjs';
 import { installPromptFixtureBridge, installRichPromptFixtures } from './capture-prompt-fixtures.mjs';
 import {
-  findOverflow, isMainModule, openCli, parseCaptureArgs, planTasks,
-  previousCaptureCleanup, runPool, settleCapture, startPreview, writeGallery,
+  browserLocale, captureLanguage, captureText, findOverflow, isMainModule, localeSuffix, openCli, openPage, parseCaptureArgs, planTasks,
+  localeOut, previousCaptureCleanup, resolveCaptureLocales, runPool, settleCapture, startPreview, writeGallery,
 } from './capture-ready.mjs';
 import { mock } from './capture-ui-mock.mjs';
 import { qoderHistoryFixtures, workflowFixtures } from './capture-workflow-fixtures.mjs';
@@ -37,15 +37,16 @@ function failBadMcpPreview() {
 }
 
 /** Wait until the usage dashboard settled on the selected range: no skeleton, no refresh, KPI numbers painted. */
-async function waitUsageSettled(page) {
-  await page.getByRole('region', { name: '用量概览' }).locator('strong').first().waitFor();
-  await page.waitForFunction(() => {
-    const summary = document.querySelector('[aria-label="用量概览"]');
+async function waitUsageSettled(page, t) {
+  const labels = { summary: t('用量概览'), loading: t('正在加载用量') };
+  await page.getByRole('region', { name: labels.summary }).locator('strong').first().waitFor();
+  await page.waitForFunction(({ summary: summaryLabel, loading }) => {
+    const summary = document.querySelector(`[aria-label="${summaryLabel}"]`);
     const dashboard = summary?.closest('[class*="dashboard"]');
     if (!summary || !dashboard || dashboard.hasAttribute('data-loading') || dashboard.getAttribute('aria-busy') === 'true') return false;
-    if (document.querySelector('[role="status"][aria-label="正在加载用量"]')) return false;
+    if (document.querySelector(`[role="status"][aria-label="${loading}"]`)) return false;
     return [...summary.querySelectorAll('strong')].some((value) => /\d/.test(value.textContent ?? ''));
-  });
+  }, labels);
 }
 
 export const uiAreaDefinitions = {
@@ -56,51 +57,51 @@ export const uiAreaDefinitions = {
       {
         name: 'home-local', daily: true, title: '首页 · 本机项目与受管理工具', state: 'local projects & managed CLIs',
         mockOpts: (theme) => ({ theme, home: true }),
-        run: async (page) => {
+        run: async (page, { t }) => {
           await page.evaluate(() => { localStorage.setItem('cliora:remote-target', 'local'); });
           await page.reload();
-          await page.getByText('正在读取本机设置').waitFor({ state: 'hidden' }).catch(() => {});
-          await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '首页', exact: true }).click();
-          await page.getByRole('region', { name: '项目与启动' }).locator('[data-project-id="api-b"]').waitFor();
+          await page.getByText(t('正在读取本机设置')).waitFor({ state: 'hidden' }).catch(() => {});
+          await openPage(page, t, '首页');
+          await page.getByRole('region', { name: t('项目与启动') }).locator('[data-project-id="api-b"]').waitFor();
         },
       },
       {
         name: 'home-remote', daily: true, title: '首页 · 远程主机项目网格', state: 'remote host project grid',
         mockOpts: (theme) => ({ theme, home: true }),
-        run: async (page) => {
-          await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '首页', exact: true }).click();
-          const projects = page.getByRole('region', { name: '项目与启动' });
+        run: async (page, { t }) => {
+          await openPage(page, t, '首页');
+          const projects = page.getByRole('region', { name: t('项目与启动') });
           await page.waitForFunction(() => document.querySelector('[data-remote-read]')?.getAttribute('data-remote-read') === 'failed');
           await page.evaluate(() => sessionStorage.setItem('capture-home-remote-fail', '0'));
-          await projects.locator('[data-remote-read]').getByRole('button', { name: '重新读取远程项目', exact: true }).click();
+          await projects.locator('[data-remote-read]').getByRole('button', { name: t('重新读取远程项目'), exact: true }).click();
           await projects.locator('[data-project-id="remote:p7"]').waitFor();
         },
       },
       {
         name: 'projects-worktree', daily: true, title: '业务项目 · Worktree 回退提示', state: 'multi-repo workspace & worktree fallback',
         setup: async (page) => { await page.addInitScript(installWorkspaceFixtures); },
-        run: async (page) => {
-          await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '首页', exact: true }).click();
+        run: async (page, { t }) => {
+          await openPage(page, t, '首页');
           const project = page.locator('[data-business-workspaces]').first();
           await project.locator('[data-repository-id="repo-47"]').waitFor({ state: 'attached' });
           const row = project.locator('[data-repository-id="repo-0"]');
-          await row.getByLabel('api 工作目录').selectOption('/work/commerce/team-0/api-feature');
+          await row.getByLabel(`api ${t('工作目录')}`).selectOption('/work/commerce/team-0/api-feature');
           await page.evaluate(() => window.__workspaceFixture.setWorktrees('workspace-commerce', 'repo-0', [
             { name: 'main', branch: 'main', path: '/work/commerce/team-0/api', current: true },
             { name: 'hotfix', branch: 'hotfix/urgent', path: '/work/commerce/team-0/api-hotfix', current: false },
           ]));
-          await row.getByText('上次的工作目录已不可用').waitFor();
+          await row.getByText(t('上次的工作目录已不可用', { en: 'The previous working directory is unavailable' })).waitFor();
         },
       },
       {
         name: 'projects-batch-preview', title: '业务项目 · 批量添加仓库预览', state: 'batch repository scan preview',
         setup: async (page) => { await page.addInitScript(installWorkspaceFixtures); },
-        run: async (page) => {
-          await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '首页', exact: true }).click();
+        run: async (page, { t }) => {
+          await openPage(page, t, '首页');
           const project = page.locator('[data-business-workspaces]').first();
           await project.locator('[data-repository-id="repo-0"]').waitFor({ state: 'attached' });
-          await project.getByRole('button', { name: '添加仓库', exact: true }).click();
-          await page.getByRole('dialog', { name: '选择要添加的仓库' }).getByText('Permission denied').waitFor();
+          await project.getByRole('button', { name: t('添加仓库'), exact: true }).click();
+          await page.getByRole('dialog', { name: t('选择要添加的仓库') }).getByText('Permission denied').waitFor();
         },
       },
     ],
@@ -111,79 +112,79 @@ export const uiAreaDefinitions = {
     scenes: [
       {
         name: 'tools-quota', daily: true, title: '工具 · 配置列表与额度详情', state: 'Codex workspace & expanded quota details',
-        run: async (page) => {
-          await openCli(page, 'Codex');
-          const profiles = page.getByRole('region', { name: '工具' }).getByLabel('配置列表');
+        run: async (page, { t }) => {
+          await openCli(page, 'Codex', t);
+          const profiles = page.getByRole('region', { name: t('工具') }).getByLabel(t('配置列表'));
           await profiles.waitFor();
           const officialRow = profiles.locator('[data-profile-id="codex-work"]');
-          await officialRow.getByText('25% 已用', { exact: true }).first().waitFor();
-          await officialRow.locator('summary').filter({ hasText: /^额度详情/ }).first().click();
-          await officialRow.getByText('最近成功：', { exact: false }).first().waitFor();
+          await officialRow.getByText(t('{{percent}}% 已用', { percent: 25 }), { exact: true }).first().waitFor();
+          await officialRow.locator('summary').filter({ hasText: t.prefix('额度详情') }).first().click();
+          await officialRow.getByText(t.contains('最近成功：{{time}}')).first().waitFor();
         },
       },
       {
         name: 'tools-plugins', daily: true, title: '工具 · 原生插件与内容预览', state: 'Claude Code plugin list & item preview',
-        run: async (page) => {
-          await openCli(page, 'Claude Code');
-          await page.getByRole('tab', { name: '插件', exact: true }).click();
-          const list = page.getByRole('list', { name: '插件', exact: true });
+        run: async (page, { t }) => {
+          await openCli(page, 'Claude Code', t);
+          await page.getByRole('tab', { name: t('插件'), exact: true }).click();
+          const list = page.getByRole('list', { name: t('插件'), exact: true });
           await list.getByRole('button', { name: /Code Review/ }).click();
-          const details = page.getByRole('article', { name: '插件详情' });
-          await details.getByRole('list', { name: '插件内容' }).getByRole('button', { name: /reviewer/ }).first().click();
-          await page.getByText('检查改动影响').first().waitFor();
+          const details = page.getByRole('article', { name: t('插件详情') });
+          await details.getByRole('list', { name: t('插件内容') }).getByRole('button', { name: /reviewer/ }).first().click();
+          await page.getByText(t('检查改动影响')).first().waitFor();
           // The Markdown reader loads lazily; its fallback shows the raw text (`# Reviewer`). Wait for the rendered heading.
           await page.getByRole('heading', { name: 'Reviewer', exact: true }).waitFor();
         },
       },
       {
         name: 'tools-agents', daily: true, title: '工具 · 原生 Agent 定义阅读', state: 'Claude Code native agent reading view',
-        run: async (page) => {
-          await openCli(page, 'Claude Code');
+        run: async (page, { t }) => {
+          await openCli(page, 'Claude Code', t);
           await page.getByRole('tab', { name: 'Agents', exact: true }).click();
           await page.getByRole('listitem').filter({ has: page.getByText('reviewer', { exact: true }) }).getByRole('button').click();
-          const preview = page.getByRole('region', { name: 'Agent 定义预览' });
+          const preview = page.getByRole('region', { name: t('Agent 定义预览') });
           await preview.waitFor();
           // Rendered Markdown paragraph, not the lazy reader's raw-text <pre> fallback.
-          await preview.locator('p').filter({ hasText: '检查改动影响' }).waitFor();
+          await preview.locator('p').filter({ hasText: t('检查改动影响') }).waitFor();
         },
       },
       {
         name: 'tools-skills', daily: true, title: '工具 · Skill 清单与附带文件', state: 'Codex SKILL.md manifest & bundled files',
-        run: async (page) => {
-          await openCli(page, 'Codex');
+        run: async (page, { t }) => {
+          await openCli(page, 'Codex', t);
           await page.getByRole('tab', { name: 'Skill', exact: true }).click();
           const list = page.getByRole('region', { name: 'Skill' });
           await list.getByRole('button', { name: /pdf-processing/ }).click();
-          const preview = page.getByRole('region', { name: 'SKILL.md 预览' });
-          await preview.getByLabel('SKILL.md 字段').waitFor();
+          const preview = page.getByRole('region', { name: t('SKILL.md 预览') });
+          await preview.getByLabel(t('SKILL.md 字段')).waitFor();
           // Rendered Markdown, not the lazy reader's raw-text fallback (`# PDF 处理`).
-          await preview.getByRole('heading', { name: 'PDF 处理', exact: true }).waitFor();
+          await preview.getByRole('heading', { name: t('PDF 处理'), exact: true }).waitFor();
         },
       },
       {
         name: 'tools-mcp-conflict', daily: true, title: '工具 · MCP 编辑与写入冲突预览', state: 'Codex MCP inline diff conflict preview',
-        run: async (page) => {
-          await openCli(page, 'Codex');
+        run: async (page, { t }) => {
+          await openCli(page, 'Codex', t);
           await page.getByRole('tab', { name: 'MCP', exact: true }).click();
-          const tool = page.getByRole('region', { name: 'MCP 服务器' });
-          await tool.getByRole('button', { name: '查看 filesystem', exact: true }).click();
+          const tool = page.getByRole('region', { name: t('MCP 服务器') });
+          await tool.getByRole('button', { name: t('查看 {{name}}', { name: 'filesystem' }), exact: true }).click();
           const details = page.getByRole('article', { name: 'filesystem' });
-          await details.getByRole('button', { name: '编辑', exact: true }).click();
-          await details.getByRole('textbox', { name: '名称' }).fill('filesystem-local');
+          await details.getByRole('button', { name: t('编辑'), exact: true }).click();
+          await details.getByRole('textbox', { name: t('名称') }).fill('filesystem-local');
           await page.evaluate(() => { window.__captureMcpConflict = true; });
-          await details.getByRole('button', { name: '保存', exact: true }).click();
+          await details.getByRole('button', { name: t('保存'), exact: true }).click();
           await details.locator('[data-conflict="true"]').waitFor();
-          await details.locator('[role="status"][aria-label="当前 MCP"]').waitFor({ state: 'detached' }).catch(() => {});
-          await details.locator('[role="status"][aria-label="本次 MCP 修改"]').waitFor({ state: 'detached' }).catch(() => {});
+          await details.locator(`[role="status"][aria-label="${t('当前 MCP')}"]`).waitFor({ state: 'detached' }).catch(() => {});
+          await details.locator(`[role="status"][aria-label="${t('本次 MCP 修改')}"]`).waitFor({ state: 'detached' }).catch(() => {});
         },
       },
       {
         name: 'tools-skill-editor', title: '工具 · Skill 目录编辑', state: 'external SKILL.md editor with dirty state',
-        run: async (page) => {
-          await openCli(page, 'Codex');
+        run: async (page, { t }) => {
+          await openCli(page, 'Codex', t);
           await page.getByRole('tab', { name: 'Skill', exact: true }).click();
           await page.getByRole('region', { name: 'Skill' }).getByRole('button', { name: /crud-page/ }).click();
-          await page.getByRole('article').getByRole('button', { name: '编辑', exact: true }).click();
+          await page.getByRole('article').getByRole('button', { name: t('编辑'), exact: true }).click();
           const editor = page.getByRole('textbox', { name: 'SKILL.md' });
           await editor.click();
           await page.keyboard.press('End');
@@ -199,65 +200,65 @@ export const uiAreaDefinitions = {
       {
         name: 'prompts-scope', daily: true, title: '资料库 · 项目范围提示词', state: 'project-scoped prompt list',
         setup: async (page) => { await page.addInitScript(installWorkspaceFixtures); await page.addInitScript(installRichPromptFixtures); },
-        run: async (page) => {
-          await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '资料库', exact: true }).click();
+        run: async (page, { t }) => {
+          await openPage(page, t, '资料库');
           const panel = page.locator('[data-prompt-library]');
           await panel.locator('[data-library-id]').first().waitFor();
-          await panel.getByRole('button', { name: '项目筛选', exact: true }).click();
+          await panel.getByRole('button', { name: t('项目筛选'), exact: true }).click();
           await page.getByRole('option', { name: /^电商平台/ }).click();
-          await panel.getByRole('button', { name: '项目 A 发布', exact: true }).waitFor();
+          await panel.getByRole('button', { name: t('项目 A 发布'), exact: true }).waitFor();
         },
       },
       {
         name: 'prompts-edit', daily: true, title: '资料库 · 编辑提示词与密钥边界', state: 'prompt editor dialog',
         setup: async (page) => { await page.addInitScript(installWorkspaceFixtures); await page.addInitScript(installRichPromptFixtures); },
-        run: async (page) => {
-          await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '资料库', exact: true }).click();
+        run: async (page, { t }) => {
+          await openPage(page, t, '资料库');
           const panel = page.locator('[data-prompt-library]');
           await panel.locator('[data-library-id]').first().waitFor();
-          await panel.getByRole('button', { name: '项目筛选', exact: true }).click();
+          await panel.getByRole('button', { name: t('项目筛选'), exact: true }).click();
           await page.getByRole('option', { name: /^电商平台/ }).click();
-          await panel.getByRole('button', { name: '项目 A 发布', exact: true }).click();
-          await page.getByRole('dialog', { name: '编辑提示词' }).getByRole('textbox', { name: '资料正文', exact: true }).waitFor();
+          await panel.getByRole('button', { name: t('项目 A 发布'), exact: true }).click();
+          await page.getByRole('dialog', { name: t('编辑提示词') }).getByRole('textbox', { name: t('资料正文'), exact: true }).waitFor();
         },
       },
       {
         name: 'mcp-library-batch', daily: true, title: '资料库 · MCP 批量导入预览', state: 'library MCP batch import preview: good previewed, bad cannot be previewed',
         setup: async (page) => { await page.addInitScript(failBadMcpPreview); },
-        run: async (page) => {
-          await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '资料库', exact: true }).click();
+        run: async (page, { t }) => {
+          await openPage(page, t, '资料库');
           await page.getByRole('tab', { name: /^MCP/ }).click();
-          await page.getByRole('button', { name: '新建 MCP', exact: true }).first().click();
-          const dialog = page.getByRole('dialog', { name: '新建 MCP' });
-          await dialog.getByRole('button', { name: '粘贴导入' }).click();
-          await dialog.getByRole('textbox', { name: '粘贴 MCP JSON' }).fill(JSON.stringify({ mcpServers: { good: { command: 'npx', args: ['-y', 'good-server'] }, bad: { command: 'uvx', args: ['bad-server'] } } }));
-          await dialog.getByRole('button', { name: '解析并填入' }).click();
-          const review = page.getByRole('dialog', { name: '审查 MCP 导入' });
-          await review.getByRole('button', { name: '预览选中的 2 项' }).click();
-          await review.locator('[data-preview-state="unavailable"]').filter({ hasText: '无法预览' }).waitFor();
-          await review.getByText('找不到命令 uvx', { exact: false }).waitFor();
-          await review.getByRole('button', { name: '预览选中的 2 项' }).and(page.locator(':enabled')).waitFor();
+          await page.getByRole('button', { name: t('新建 MCP'), exact: true }).first().click();
+          const dialog = page.getByRole('dialog', { name: t('新建 MCP') });
+          await dialog.getByRole('button', { name: t('粘贴导入') }).click();
+          await dialog.getByRole('textbox', { name: t('粘贴 MCP JSON') }).fill(JSON.stringify({ mcpServers: { good: { command: 'npx', args: ['-y', 'good-server'] }, bad: { command: 'uvx', args: ['bad-server'] } } }));
+          await dialog.getByRole('button', { name: t('解析并填入') }).click();
+          const review = page.getByRole('dialog', { name: t('审查 MCP 导入') });
+          await review.getByRole('button', { name: t('预览选中的 {{count}} 项', { count: 2 }) }).click();
+          await review.locator('[data-preview-state="unavailable"]').filter({ hasText: t('无法预览') }).waitFor();
+          await review.getByText(t('找不到命令 uvx'), { exact: false }).waitFor();
+          await review.getByRole('button', { name: t('预览选中的 {{count}} 项', { count: 2 }) }).and(page.locator(':enabled')).waitFor();
         },
       },
       {
         name: 'rules-bindings', daily: true, title: '资料库 · 长期规则绑定与失败恢复', state: 'remote rule binding failure preserved in editor',
         mockOpts: (theme) => ({ theme, rules: true }),
-        run: async (page) => {
-          await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '资料库', exact: true }).click();
-          await page.getByRole('tab', { name: /^长期规则/ }).click();
-          await page.getByRole('button', { name: '项目协作约定', exact: true }).click();
+        run: async (page, { t }) => {
+          await openPage(page, t, '资料库');
+          await page.getByRole('tab', { name: t.prefix('长期规则') }).click();
+          await page.getByRole('button', { name: t('项目协作约定'), exact: true }).click();
           const dialog = page.getByRole('dialog');
-          await dialog.getByRole('textbox', { name: '资料正文', exact: true }).fill('保留规则编辑草稿，确认绑定后再分发。');
+          await dialog.getByRole('textbox', { name: t('资料正文'), exact: true }).fill('保留规则编辑草稿，确认绑定后再分发。');
           await page.evaluate(() => { window.__captureBindings.fail = true; window.__releaseBindings(); });
-          await dialog.getByText('无法读取规则写入状态。重试成功后可保存和分发规则。', { exact: true }).waitFor();
+          await dialog.getByText(t('无法读取规则写入状态。重试成功后可保存和分发规则。'), { exact: true }).waitFor();
         },
       },
       {
         name: 'library-skills', title: '资料库 · Skill 列表总览', state: 'library skill packages',
-        run: async (page) => {
-          await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '资料库', exact: true }).click();
+        run: async (page, { t }) => {
+          await openPage(page, t, '资料库');
           await page.getByRole('tab', { name: 'Skill', exact: true }).click();
-          await page.getByLabel('Skill 列表').getByRole('button', { name: 'code-review', exact: true }).waitFor();
+          await page.getByLabel(t('Skill 列表')).getByRole('button', { name: 'code-review', exact: true }).waitFor();
         },
       },
     ],
@@ -268,40 +269,40 @@ export const uiAreaDefinitions = {
     scenes: [
       {
         name: 'records-sessions', daily: true, title: '记录 · 会话列表与 Markdown 阅读', state: 'history session list & reader',
-        run: async (page, { width }) => {
-          await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '记录' }).click();
-          await page.getByLabel('会话列表').getByRole('button').first().waitFor();
-          if (width <= 760) await page.getByLabel('会话列表').getByRole('button').first().click();
-          await page.getByRole('button', { name: '复制代码', exact: true }).waitFor();
+        run: async (page, { width, t }) => {
+          await openPage(page, t, '记录', { exact: false });
+          await page.getByLabel(t('会话列表')).getByRole('button').first().waitFor();
+          if (width <= 760) await page.getByLabel(t('会话列表')).getByRole('button').first().click();
+          await page.getByRole('button', { name: t('复制代码'), exact: true }).waitFor();
         },
       },
       {
         name: 'records-usage', daily: true, title: '记录 · 近 7 天用量仪表盘', state: '7-day usage trend & top sessions',
-        run: async (page) => {
-          await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '记录' }).click();
-          await page.getByRole('tab', { name: '用量', exact: true }).click();
-          await page.getByRole('radio', { name: '近 7 天', exact: true }).click();
-          await page.getByRole('region', { name: '消耗最多的会话' }).waitFor();
-          await waitUsageSettled(page);
+        run: async (page, { t }) => {
+          await openPage(page, t, '记录', { exact: false });
+          await page.getByRole('tab', { name: t('用量'), exact: true }).click();
+          await page.getByRole('radio', { name: t('近 7 天'), exact: true }).click();
+          await page.getByRole('region', { name: t('消耗最多的会话') }).waitFor();
+          await waitUsageSettled(page, t);
         },
       },
       {
         name: 'grok-detail', daily: true, title: '记录 · Grok Token 与推断时间核对', state: 'native timestamp / inferred turn time',
         setup: async (page) => { await page.addInitScript(workflowFixtures); await page.addInitScript(annotateCaptureHistoryTools); },
-        run: async (page) => {
-          await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '记录' }).click();
+        run: async (page, { t }) => {
+          await openPage(page, t, '记录', { exact: false });
           await page.getByRole('button', { name: /Grok · Token 核对示例/ }).click();
-          await page.locator('time[title*="按轮次开始时间推断"]').waitFor();
+          await page.locator(`time[title*="${t('按轮次开始时间推断')}"]`).waitFor();
         },
       },
       {
         name: 'qoder-credits', daily: true, title: '记录 · Qoder CN 原生 Credits', state: 'credits trend without invented cost',
         setup: async (page) => { await page.addInitScript(qoderHistoryFixtures, { unknownAmounts: false }); },
-        run: async (page) => {
-          await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '记录' }).click();
+        run: async (page, { t }) => {
+          await openPage(page, t, '记录', { exact: false });
           await page.getByRole('button', { name: /Qoder CN · 原生 Credits 与会话/ }).click();
-          await page.getByRole('tab', { name: '用量', exact: true }).click();
-          await waitUsageSettled(page);
+          await page.getByRole('tab', { name: t('用量'), exact: true }).click();
+          await waitUsageSettled(page, t);
         },
       },
     ],
@@ -312,42 +313,42 @@ export const uiAreaDefinitions = {
     scenes: [
       {
         name: 'settings-general', daily: true, title: '设置 · 通用与外观', state: 'unified settings dialog chrome',
-        run: async (page) => {
-          await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '设置', exact: true }).click();
-          await page.getByRole('tab', { name: '同步与备份' }).waitFor();
+        run: async (page, { t }) => {
+          await openPage(page, t, '设置');
+          await page.getByRole('tab', { name: t('同步与备份') }).waitFor();
           await page.locator('.skeleton-page').first().waitFor({ state: 'detached' }).catch(() => {});
         },
       },
       {
         name: 'remote-hosts', daily: true, title: '设置 · 远程 SSH 主机鉴权失败', state: 'remote host editor & auth failure',
         mockOpts: (theme) => ({ theme, remoteHosts: true }),
-        run: async (page) => {
-          await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '设置', exact: true }).click();
-          await page.getByRole('tab', { name: '远程主机', exact: true }).click();
-          await page.getByRole('button', { name: '编辑 开发环境 · 远程 SSH', exact: true }).click();
-          const form = page.getByRole('form', { name: '编辑主机', exact: true });
+        run: async (page, { t }) => {
+          await openPage(page, t, '设置');
+          await page.getByRole('tab', { name: t('远程主机'), exact: true }).click();
+          await page.getByRole('button', { name: `${t('编辑')} 开发环境 · 远程 SSH`, exact: true }).click();
+          const form = page.getByRole('form', { name: t('编辑主机'), exact: true });
           await page.evaluate(() => { window.__hostCapture.failure = true; });
-          await form.getByRole('button', { name: '测试连接', exact: true }).click();
+          await form.getByRole('button', { name: t('测试连接'), exact: true }).click();
           await form.getByRole('status').filter({ hasText: 'Permission denied' }).waitFor();
         },
       },
       {
         name: 'write-recovery', daily: true, title: '远程写入恢复 · 核查部分提交结果', state: 'inspected partial write recovery dialog',
         mockOpts: (theme) => ({ theme, remoteHosts: true, writeRecovery: true }),
-        run: async (page) => {
-          await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '首页', exact: true }).click();
-          await page.getByRole('alert').getByRole('button', { name: '写入恢复', exact: true }).click();
-          const recovery = page.getByRole('dialog', { name: '远程写入与恢复', exact: true });
-          await recovery.getByRole('button', { name: '核查实际结果', exact: true }).click();
-          await recovery.getByText('实际为提交后版本', { exact: false }).waitFor();
+        run: async (page, { t }) => {
+          await openPage(page, t, '首页');
+          await page.getByRole('alert').getByRole('button', { name: t('写入恢复'), exact: true }).click();
+          const recovery = page.getByRole('dialog', { name: t('远程写入与恢复'), exact: true });
+          await recovery.getByRole('button', { name: t('核查实际结果'), exact: true }).click();
+          await recovery.getByText(t('实际为提交后版本'), { exact: false }).waitFor();
         },
       },
       {
         name: 'settings-launch', title: '设置 · 终端与启动模式', state: 'terminal & launch mode preferences',
-        run: async (page) => {
-          await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '设置', exact: true }).click();
-          await page.getByRole('tab', { name: '终端与启动' }).click();
-          await page.getByRole('region', { name: '终端与启动模式' }).waitFor();
+        run: async (page, { t }) => {
+          await openPage(page, t, '设置');
+          await page.getByRole('tab', { name: t('终端与启动') }).click();
+          await page.getByRole('region', { name: t('终端与启动模式') }).waitFor();
         },
       },
     ],
@@ -356,8 +357,10 @@ export const uiAreaDefinitions = {
 
 export const uiAreaNames = Object.keys(uiAreaDefinitions);
 
-export async function runUiAreaCapture({ area, browser, url, out, themes = ['light', 'dark'], widths = [1360], full = false, only = '', jobs = 3, locale = process.env.CLIORA_CAPTURE_LOCALE ?? 'zh-CN', invocation = `node scripts/capture-ui.mjs --${area}`, manifestName = `capture-ui-${area}-manifest.json`, sceneFilter = null }) {
+export async function runUiAreaCapture({ area, browser, url, out, themes = ['light', 'dark'], widths = [1360], full = false, only = '', jobs = 3, locale = 'zh', invocation = `node scripts/capture-ui.mjs --${area}`, manifestName = `capture-ui-${area}-manifest.json`, sceneFilter = null }) {
   const def = uiAreaDefinitions[area];
+  const language = captureLanguage(locale);
+  const t = await captureText(language);
   if (!def) throw new Error(`Unknown UI capture area "${area}". Expected one of: ${uiAreaNames.join(', ')}`);
   fs.mkdirSync(out, { recursive: true });
   const prune = previousCaptureCleanup(out, manifestName);
@@ -372,22 +375,22 @@ export async function runUiAreaCapture({ area, browser, url, out, themes = ['lig
   const shots = [];
   const failures = [];
   await runPool(tasks, jobs, async ({ scene, theme, width, shotName }) => {
-    const file = `${shotName}.png`;
-    const shot = { name: scene.name, title: scene.title, area, file, theme, width, state: scene.state, pageErrors: [], overflow: false, actionError: null };
+    const file = `${shotName}${localeSuffix(language)}.png`;
+    const shot = { name: scene.name, title: scene.title, area, file, theme, width, locale: language, state: scene.state, pageErrors: [], overflow: false, actionError: null };
     let page = null;
     try {
-      page = await browser.newPage({ viewport: { width, height: 1000 }, locale, colorScheme: theme, reducedMotion: 'reduce' });
+      page = await browser.newPage({ viewport: { width, height: 1000 }, locale: browserLocale(language), colorScheme: theme, reducedMotion: 'reduce' });
       page.setDefaultTimeout(30000);
       page.on('pageerror', (error) => shot.pageErrors.push(error.message));
       await page.clock.setFixedTime(FIXED_NOW);
       await page.addInitScript(mock, scene.mockOpts ? scene.mockOpts(theme) : theme);
       await installCaptureConfigurationProtocol(page);
       await page.addInitScript(installPromptFixtureBridge);
-      if (scene.setup) await scene.setup(page, { theme, width });
+      if (scene.setup) await scene.setup(page, { theme, width, t });
       await page.goto(url);
-      await page.getByText('正在读取本机设置').waitFor({ state: 'hidden' }).catch(() => {});
+      await page.getByText(t('正在读取本机设置')).waitFor({ state: 'hidden' }).catch(() => {});
       await page.evaluate((t) => { document.documentElement.dataset.theme = t; }, theme);
-      await scene.run(page, { theme, width });
+      await scene.run(page, { theme, width, t });
       await page.mouse.move(0, 0);
       await page.evaluate((t) => { document.documentElement.dataset.theme = t; }, theme);
       await settleCapture(page);
@@ -413,6 +416,7 @@ export async function runUiAreaCapture({ area, browser, url, out, themes = ['lig
     shots,
     failures,
     prune,
+    locale: language,
     extra: { area },
   });
 }
@@ -463,13 +467,15 @@ if (isMainModule(import.meta.url)) {
     server = await startPreview(root);
     browser = await chromium.launch();
     let failed = false;
-    for (const area of selectedAreas) {
-      const out = selectedAreas.length === 1 ? outRoot : path.join(outRoot, area);
-      const manifestName = flagArea ? `capture-ui-${flagArea}-manifest.json` : `capture-ui-${area}-manifest.json`;
-      const sceneFilter = flagArea ? flagMap[flagArea].scenes ?? null : null;
-      const manifest = await runUiAreaCapture({ area, browser, url: server.url, out, ...parsed, manifestName, sceneFilter, invocation: ['node', 'scripts/capture-ui.mjs', ...argv].join(' ') });
-      console.log(JSON.stringify({ area, out, manifestName, imageCount: manifest.imageCount, failures: manifest.failures }, null, 2));
-      if (!manifest.success) failed = true;
+    for (const locale of resolveCaptureLocales(argv)) {
+      for (const area of selectedAreas) {
+        const out = selectedAreas.length === 1 ? localeOut(outRoot, locale) : path.join(localeOut(outRoot, locale), area);
+        const manifestName = flagArea ? `capture-ui-${flagArea}-manifest.json` : `capture-ui-${area}-manifest.json`;
+        const sceneFilter = flagArea ? flagMap[flagArea].scenes ?? null : null;
+        const manifest = await runUiAreaCapture({ area, browser, url: server.url, out, ...parsed, locale, manifestName, sceneFilter, invocation: ['node', 'scripts/capture-ui.mjs', ...argv].join(' ') });
+        console.log(JSON.stringify({ area, locale, out, manifestName, imageCount: manifest.imageCount, failures: manifest.failures }, null, 2));
+        if (!manifest.success) failed = true;
+      }
     }
     if (failed) process.exitCode = 1;
   } finally {

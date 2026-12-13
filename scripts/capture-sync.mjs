@@ -4,8 +4,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from '@playwright/test';
 import {
-  findOverflow, isMainModule, parseCaptureArgs, planTasks, previousCaptureCleanup,
-  readOption, runPool, settleCapture, startPreview, writeGallery,
+  captureLanguage, findOverflow, isMainModule, localeOut, localeSuffix, parseCaptureArgs, planTasks, previousCaptureCleanup,
+  readOption, resolveCaptureLocales, runPool, settleCapture, startPreview, writeGallery,
 } from './capture-ready.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -90,7 +90,8 @@ function installMock(seed) {
   });
 }
 
-export async function runSyncCapture({ browser, url, out, themes = ['light', 'dark'], widths = [1360], full = false, only = '', jobs = 3, language = 'zh', invocation = 'node scripts/capture-sync.mjs' }) {
+export async function runSyncCapture({ browser, url, out, themes = ['light', 'dark'], widths = [1360], full = false, only = '', jobs = 3, locale = null, language = 'zh', invocation = 'node scripts/capture-sync.mjs' }) {
+  language = captureLanguage(locale ?? language);
   fs.mkdirSync(out, { recursive: true });
   const prune = previousCaptureCleanup(out, 'capture-sync-manifest.json');
   const pool = !only && !full ? syncScenarios.filter((s) => s.daily) : syncScenarios;
@@ -99,8 +100,8 @@ export async function runSyncCapture({ browser, url, out, themes = ['light', 'da
   const failures = [];
   const isEn = language === 'en';
   await runPool(tasks, jobs, async ({ scene, theme, width, shotName }) => {
-    const file = `${shotName}.png`;
-    const shot = { name: scene.name, file, theme, width, language, state: scene.state, pageErrors: [], overflow: false, actionError: null };
+    const file = `${shotName}${localeSuffix(language)}.png`;
+    const shot = { name: scene.name, file, theme, width, language, locale: language, state: scene.state, pageErrors: [], overflow: false, actionError: null };
     let page = null;
     try {
       page = await browser.newPage({ viewport: { width, height: 1000 }, locale: isEn ? 'en-US' : 'zh-CN', colorScheme: theme, reducedMotion: 'reduce' });
@@ -126,7 +127,7 @@ export async function runSyncCapture({ browser, url, out, themes = ['light', 'da
           await choose.first().click();
           await page.getByRole('dialog').last().waitFor();
           await settleCapture(page);
-          const dialogFile = `conflict-center-${theme}-${width}.png`;
+          const dialogFile = `conflict-center-${theme}-${width}${localeSuffix(language)}.png`;
           const dialogOver = await page.evaluate(findOverflow);
           await page.screenshot({ path: path.join(out, dialogFile), animations: 'disabled' });
           shots.push({ name: 'conflict-center', file: dialogFile, theme, width, language, state: 'conflict resolution dialog', pageErrors: [], overflow: dialogOver.length > 0, actionError: null });
@@ -149,13 +150,15 @@ export async function runSyncCapture({ browser, url, out, themes = ['light', 'da
     shots,
     failures,
     prune,
+    locale: language,
   });
 }
 
 if (isMainModule(import.meta.url)) {
   const parsed = parseCaptureArgs(process.argv.slice(2));
   if (parsed.list) { console.log(syncScenarios.map((s) => s.name).join('\n')); process.exit(0); }
-  const language = readOption(process.argv.slice(2), '--language', 'zh');
+  const argv = process.argv.slice(2);
+  const languages = argv.includes('--language') ? [captureLanguage(readOption(argv, '--language', 'zh'))] : resolveCaptureLocales(argv);
   const out = path.resolve(process.env.CLIORA_CAPTURE_OUT ?? path.join(root, 'docs/verification/ui-sync'));
   let server = null;
   let browser = null;
@@ -165,9 +168,11 @@ if (isMainModule(import.meta.url)) {
   try {
     server = await startPreview(root);
     browser = await chromium.launch();
-    const manifest = await runSyncCapture({ browser, url: server.url, out, ...parsed, language, invocation: ['node', 'scripts/capture-sync.mjs', ...process.argv.slice(2)].join(' ') });
-    console.log(JSON.stringify({ out, imageCount: manifest.imageCount, failures: manifest.failures }, null, 2));
-    if (!manifest.success) process.exitCode = 1;
+    for (const language of languages) {
+      const manifest = await runSyncCapture({ browser, url: server.url, out: localeOut(out, language), ...parsed, language, invocation: ['node', 'scripts/capture-sync.mjs', ...argv].join(' ') });
+      console.log(JSON.stringify({ out: localeOut(out, language), locale: language, imageCount: manifest.imageCount, failures: manifest.failures }, null, 2));
+      if (!manifest.success) process.exitCode = 1;
+    }
   } finally {
     await browser?.close().catch(() => {});
     await server?.close().catch(() => {});

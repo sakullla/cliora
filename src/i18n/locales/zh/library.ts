@@ -100,6 +100,7 @@ export default {
     editorDetails: '标题、项目与标签',
     typesAria: '资料类型',
     prompt: '提示词',
+    promptShort: '提示词',
     rule: '长期规则',
     ruleShort: '规则',
     new: '新建{{kind}}',

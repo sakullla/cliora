@@ -4,8 +4,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from '@playwright/test';
 import {
-  findOverflow, isMainModule, parseCaptureArgs, planTasks, previousCaptureCleanup,
-  runPool, settleCapture, startPreview, writeGallery,
+  browserLocale, captureLanguage, captureText, findOverflow, isMainModule, localeOut, localeSuffix, openPage, parseCaptureArgs, planTasks,
+  previousCaptureCleanup, resolveCaptureLocales, runPool, settleCapture, startPreview, writeGallery,
 } from './capture-ready.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -75,17 +75,19 @@ function installMock(seed) {
   });
 }
 
-const retry = (page) => page.locator('[data-rule-result]').getByRole('button', { name: '重试未完成的目标', exact: true }).click();
+const retry = (page, t) => page.locator('[data-rule-result]').getByRole('button', { name: t('重试未完成的目标'), exact: true }).click();
 export const ruleResultScenarios = [
   { name: 'partial', daily: true, state: '2 of 4 targets fail; retry offered', seed: { failing: ['opencode', 'kiro'] } },
   { name: 'conflict-kept', daily: true, state: 'declined replacement keeps conflict visible', seed: { conflicts: ['claude_code'] }, onConfirm: '取消' },
   { name: 'readback-pending', daily: true, state: 'placement readback failed: pending state', seed: { readbackFailsAfterSync: true } },
-  { name: 'retried', state: 'retry succeeds for failed targets', seed: { failing: ['opencode', 'kiro'] }, after: async (page) => { await page.evaluate(() => { window.__rules.failing = []; }); await retry(page); await page.locator('[data-rule-result]:not([data-tone])').waitFor(); } },
+  { name: 'retried', state: 'retry succeeds for failed targets', seed: { failing: ['opencode', 'kiro'] }, after: async (page, t) => { await page.evaluate(() => { window.__rules.failing = []; }); await retry(page, t); await page.locator('[data-rule-result]:not([data-tone])').waitFor(); } },
   { name: 'list-stale-distributed', state: 'list read fails after save while writes succeed', seed: { listFailsAfterSave: true } },
-  { name: 'outdated', state: 'rule changed elsewhere before retry', seed: { failing: ['kiro'] }, after: async (page) => { await page.evaluate(() => { window.__rules.failing = []; window.__bumpRule(); }); await retry(page); await page.locator('[data-rule-result]').getByText('规则已在别处更新或删除', { exact: false }).waitFor(); } },
+  { name: 'outdated', state: 'rule changed elsewhere before retry', seed: { failing: ['kiro'] }, after: async (page, t) => { await page.evaluate(() => { window.__rules.failing = []; window.__bumpRule(); }); await retry(page, t); await page.locator('[data-rule-result]').getByText(t.contains('规则已在别处更新或删除，没有重试写入。请关闭后重新打开这条规则。')).waitFor(); } },
 ];
 
-export async function runRuleResultsCapture({ browser, url, out, themes = ['light', 'dark'], widths = [1360], full = false, only = '', jobs = 3, invocation = 'node scripts/capture-library-rule-results.mjs' }) {
+export async function runRuleResultsCapture({ browser, url, out, themes = ['light', 'dark'], widths = [1360], full = false, only = '', jobs = 3, locale = 'zh', invocation = 'node scripts/capture-library-rule-results.mjs' }) {
+  const language = captureLanguage(locale);
+  const t = await captureText(language);
   fs.mkdirSync(out, { recursive: true });
   const prune = previousCaptureCleanup(out, 'capture-rule-results-manifest.json');
   const pool = !only && !full ? ruleResultScenarios.filter((s) => s.daily) : ruleResultScenarios;
@@ -93,26 +95,26 @@ export async function runRuleResultsCapture({ browser, url, out, themes = ['ligh
   const shots = [];
   const failures = [];
   await runPool(tasks, jobs, async ({ scene, theme, width, shotName }) => {
-    const file = `${shotName}.png`;
-    const shot = { name: scene.name, file, theme, width, state: scene.state, pageErrors: [], overflow: false, resultOverflow: false, actionError: null };
+    const file = `${shotName}${localeSuffix(language)}.png`;
+    const shot = { name: scene.name, file, theme, width, locale: language, state: scene.state, pageErrors: [], overflow: false, resultOverflow: false, actionError: null };
     let page = null;
     try {
-      page = await browser.newPage({ viewport: { width, height: 940 }, colorScheme: theme, locale: 'zh-CN', reducedMotion: 'reduce' });
+      page = await browser.newPage({ viewport: { width, height: 940 }, colorScheme: theme, locale: browserLocale(language), reducedMotion: 'reduce' });
       page.setDefaultTimeout(30000);
       page.on('pageerror', (error) => shot.pageErrors.push(error.message));
       await page.addInitScript(installMock, { tools, theme, ...scene.seed });
       await page.goto(url);
-      await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '资料库', exact: true }).click();
-      const library = page.getByRole('region', { name: '资料库内容' });
-      await library.getByRole('tab', { name: /长期规则/ }).click();
-      await library.getByRole('button', { name: 'Codex · 已生效', exact: true }).waitFor();
+      await openPage(page, t, '资料库');
+      const library = page.getByRole('region', { name: t('资料库内容') });
+      await library.getByRole('tab', { name: t.contains('长期规则') }).click();
+      await library.getByRole('button', { name: `Codex · ${t('已生效')}`, exact: true }).waitFor();
       await library.locator('[data-card-title]').first().click();
       const dialog = page.getByRole('dialog');
-      await dialog.getByRole('textbox', { name: '资料正文', exact: true }).fill('先运行完整测试，再提交；提交说明写清楚原因和验证结果。');
+      await dialog.getByRole('textbox', { name: t('资料正文'), exact: true }).fill('先运行完整测试，再提交；提交说明写清楚原因和验证结果。');
       await dialog.locator('[data-dialog-save]').click();
-      if (scene.onConfirm) await page.getByRole('dialog', { name: '替换规则文件？' }).getByRole('button', { name: scene.onConfirm, exact: true }).click();
+      if (scene.onConfirm) await page.getByRole('dialog', { name: t('替换规则文件？') }).getByRole('button', { name: t(scene.onConfirm), exact: true }).click();
       await page.locator('[data-rule-result]').waitFor();
-      await scene.after?.(page);
+      await scene.after?.(page, t);
       await settleCapture(page);
       const over = await page.evaluate(findOverflow);
       const resultOver = await page.evaluate(() => { const el = document.querySelector('[data-rule-result]'); return !!el && el.scrollWidth > el.clientWidth + 1; });
@@ -139,6 +141,7 @@ export async function runRuleResultsCapture({ browser, url, out, themes = ['ligh
     shots,
     failures,
     prune,
+    locale: language,
   });
 }
 
@@ -155,9 +158,11 @@ if (isMainModule(import.meta.url)) {
   try {
     server = await startPreview(root, buildDir);
     browser = await chromium.launch();
-    const manifest = await runRuleResultsCapture({ browser, url: server.url, out, ...parsed, invocation: ['node', 'scripts/capture-library-rule-results.mjs', ...process.argv.slice(2)].join(' ') });
-    console.log(JSON.stringify({ out, imageCount: manifest.imageCount, failures: manifest.failures }, null, 2));
-    if (!manifest.success) process.exitCode = 1;
+    for (const locale of resolveCaptureLocales(process.argv.slice(2))) {
+      const manifest = await runRuleResultsCapture({ browser, url: server.url, out: localeOut(out, locale), ...parsed, locale, invocation: ['node', 'scripts/capture-library-rule-results.mjs', ...process.argv.slice(2)].join(' ') });
+      console.log(JSON.stringify({ out: localeOut(out, locale), locale, imageCount: manifest.imageCount, failures: manifest.failures }, null, 2));
+      if (!manifest.success) process.exitCode = 1;
+    }
   } finally {
     await browser?.close().catch(() => {});
     await server?.close().catch(() => {});

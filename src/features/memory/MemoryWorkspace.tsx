@@ -868,7 +868,7 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
 
   return <DocumentWorkspace documentKey={compose ? 'new' : selected} label={t('tools.workspace.view.memory')} toolbarLabel={aggregate ? t('common.memory.toolbar') : undefined} onKeyDown={onEditorKey} backLabel={t('common.memory.back')} onBack={() => { void closeDocument(); }} closeLabel={t('tools.workspace.closeDocument')}
     heading={aggregate ? t('tools.workspace.view.memory') : undefined}
-    count={aggregate && total > 0 ? filtering ? t('common.memory.countFiltered', { filtered: visible.length, total }) : t('common.memory.countAll', { count: total, stores: listedStores.length }) : undefined}
+    count={aggregate && total > 0 ? filtering ? t('common.memory.countFiltered', { filtered: visible.length, total }) : t('common.memory.countAll', { count: total, stores: t('common.memory.sourceCount', { count: listedStores.length }) }) : undefined}
     actions={aggregate ? <>
       {limitation && !master && (writesOff || (!can('edit') && !canCreate))
         ? <Badge title={limitation}><Icon name="lock" size={11} />{t('common.memory.readOnly')}</Badge>

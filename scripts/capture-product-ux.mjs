@@ -7,8 +7,8 @@ import { runConfigurationCapture } from './capture-configuration.mjs';
 import { runRuleResultsCapture } from './capture-library-rule-results.mjs';
 import { runMemoryCapture } from './capture-memory.mjs';
 import {
-  ACCEPTANCE, ACCEPTANCE_NOTE, isMainModule, parseCaptureArgs,
-  readOption, startPreview,
+  ACCEPTANCE, ACCEPTANCE_NOTE, isMainModule, localeOut, parseCaptureArgs,
+  readOption, resolveCaptureLocales, startPreview,
 } from './capture-ready.mjs';
 import { runSyncCapture } from './capture-sync.mjs';
 import { runUiAreaCapture, uiAreaNames } from './capture-ui.mjs';
@@ -40,6 +40,7 @@ export async function runProductUxCapture({
   only = '',
   workbenchOnly = '',
   jobs = 3,
+  locales = ['zh'],
 } = {}) {
   const requested = only ? only.split(',').map((item) => item.trim()).filter(Boolean) : productAreaNames;
   const unknown = requested.filter((id) => !productAreaNames.includes(id));
@@ -65,35 +66,40 @@ export async function runProductUxCapture({
   try {
     server = await startPreview(root, buildDir);
     browser = await chromium.launch();
-    for (const area of selected) {
-      if (stopped) break;
-      const areaOut = path.join(out, area.id);
-      const areaStart = Date.now();
-      const areaOnly = area.id === 'workbench' ? workbenchOnly : '';
-      const manifest = await area.run({
-        browser,
-        url: server.url,
-        out: areaOut,
-        themes,
-        widths,
-        full,
-        only: areaOnly,
-        jobs,
-      });
-      const elapsedSec = ((Date.now() - areaStart) / 1000).toFixed(1);
-      const result = {
-        scene: area.id,
-        success: manifest.success,
-        imageCount: manifest.imageCount,
-        failures: manifest.failures,
-        durationMs: Date.now() - areaStart,
-        gallery: `${area.id}/index.html`,
-        manifest: `${area.id}/${area.manifest}`,
-      };
-      results.push(result);
-      for (const shot of manifest.shots) allShots.push({ area: area.id, ...shot, file: `${area.id}/${shot.file}` });
-      for (const failure of manifest.failures) allFailures.push({ area: area.id, ...failure });
-      console.log(`${area.id}: ${result.success ? 'passed' : 'failed'} (${result.imageCount} images, ${result.failures.length} failures, ${elapsedSec}s)`);
+    // zh keeps the existing `<area>/` folders; another language writes `<language>/<area>/` with suffixed files.
+    for (const locale of locales) {
+      for (const area of selected) {
+        if (stopped) break;
+        const folder = path.relative(out, path.join(localeOut(out, locale), area.id)).split(path.sep).join('/');
+        const areaStart = Date.now();
+        const areaOnly = area.id === 'workbench' ? workbenchOnly : '';
+        const manifest = await area.run({
+          browser,
+          url: server.url,
+          out: path.join(out, folder),
+          themes,
+          widths,
+          full,
+          only: areaOnly,
+          jobs,
+          locale,
+        });
+        const elapsedSec = ((Date.now() - areaStart) / 1000).toFixed(1);
+        const result = {
+          scene: area.id,
+          locale,
+          success: manifest.success,
+          imageCount: manifest.imageCount,
+          failures: manifest.failures,
+          durationMs: Date.now() - areaStart,
+          gallery: `${folder}/index.html`,
+          manifest: `${folder}/${area.manifest}`,
+        };
+        results.push(result);
+        for (const shot of manifest.shots) allShots.push({ area: area.id, ...shot, locale: shot.locale ?? locale, file: `${folder}/${shot.file}` });
+        for (const failure of manifest.failures) allFailures.push({ area: area.id, ...failure, locale: failure.locale ?? locale });
+        console.log(`${area.id} [${locale}]: ${result.success ? 'passed' : 'failed'} (${result.imageCount} images, ${result.failures.length} failures, ${elapsedSec}s)`);
+      }
     }
   } finally {
     await browser?.close().catch(() => {});
@@ -103,7 +109,7 @@ export async function runProductUxCapture({
   }
 
   const durationMs = Date.now() - startedAt;
-  const success = !stopped && allFailures.length === 0 && results.length === selected.length && results.every((r) => r.success);
+  const success = !stopped && allFailures.length === 0 && results.length === selected.length * locales.length && results.every((r) => r.success);
   const rootManifest = {
     capturedAt: new Date().toISOString(),
     synthetic: true,
@@ -111,15 +117,15 @@ export async function runProductUxCapture({
     success,
     durationMs,
     jobs,
-    matrix: { themes, widths, full },
+    matrix: { themes, widths, full, locales },
     imageCount: allShots.length,
     results,
     shots: allShots,
     failures: allFailures,
   };
   fs.writeFileSync(path.join(out, 'manifest.json'), JSON.stringify(rootManifest, null, 2) + '\n');
-  fs.writeFileSync(path.join(out, 'README.md'), `# Product UI/UX captures\n\n${ACCEPTANCE_NOTE}\n\nTotal: ${allShots.length} images, ${allFailures.length} failures, ${(durationMs / 1000).toFixed(1)}s (single preview + single browser, concurrency ${jobs}).\n\n${results.map((r) => `- [${r.scene}](${r.gallery}): ${r.success ? 'passed' : 'failed'} (${r.imageCount} images, ${(r.durationMs / 1000).toFixed(1)}s)`).join('\n')}\n`);
-  fs.writeFileSync(path.join(out, 'index.html'), `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>Product UI/UX captures</title><style>body{max-width:860px;margin:40px auto;padding:0 24px;font:15px/1.6 system-ui;background:#111316;color:#eceef2}a{color:#7dd3fc}li{margin:10px 0}p{color:#9da5b4}</style><h1>Product UI/UX captures</h1><p>${ACCEPTANCE_NOTE}</p><p>共 ${allShots.length} 张截图 · ${allFailures.length} 项失败 · 耗时 ${(durationMs / 1000).toFixed(1)}s（单预览 + 单浏览器，页面并发 ${jobs}）· <a href="manifest.json">manifest.json</a></p><ul>${results.map((r) => `<li><a href="${r.gallery}">${r.scene}</a> — ${r.success ? 'passed' : 'failed'} (${r.imageCount} images, ${(r.durationMs / 1000).toFixed(1)}s) · <a href="${r.manifest}">manifest</a></li>`).join('')}</ul></html>`);
+  fs.writeFileSync(path.join(out, 'README.md'), `# Product UI/UX captures\n\n${ACCEPTANCE_NOTE}\n\nTotal: ${allShots.length} images, ${allFailures.length} failures, ${(durationMs / 1000).toFixed(1)}s (single preview + single browser, concurrency ${jobs}).\n\n${results.map((r) => `- [${r.scene}${r.locale === 'zh' ? '' : ` (${r.locale})`}](${r.gallery}): ${r.success ? 'passed' : 'failed'} (${r.imageCount} images, ${(r.durationMs / 1000).toFixed(1)}s)`).join('\n')}\n`);
+  fs.writeFileSync(path.join(out, 'index.html'), `<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>Product UI/UX captures</title><style>body{max-width:860px;margin:40px auto;padding:0 24px;font:15px/1.6 system-ui;background:#111316;color:#eceef2}a{color:#7dd3fc}li{margin:10px 0}p{color:#9da5b4}</style><h1>Product UI/UX captures</h1><p>${ACCEPTANCE_NOTE}</p><p>共 ${allShots.length} 张截图 · ${allFailures.length} 项失败 · 耗时 ${(durationMs / 1000).toFixed(1)}s（单预览 + 单浏览器，页面并发 ${jobs}）· <a href="manifest.json">manifest.json</a></p><ul>${results.map((r) => `<li><a href="${r.gallery}">${r.scene}${r.locale === 'zh' ? '' : ` (${r.locale})`}</a> — ${r.success ? 'passed' : 'failed'} (${r.imageCount} images, ${(r.durationMs / 1000).toFixed(1)}s) · <a href="${r.manifest}">manifest</a></li>`).join('')}</ul></html>`);
   return rootManifest;
 }
 
@@ -138,6 +144,7 @@ if (isMainModule(import.meta.url)) {
     only: parsed.only,
     workbenchOnly,
     jobs: parsed.jobs,
+    locales: resolveCaptureLocales(argv),
   });
   if (!manifest.success) process.exitCode = 1;
 }

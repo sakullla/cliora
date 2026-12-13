@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { productAreaNames, runProductUxCapture } from './capture-product-ux.mjs';
-import { parseCaptureArgs, readOption } from './capture-ready.mjs';
+import { parseCaptureArgs, readOption, resolveCaptureLocales } from './capture-ready.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const argv = process.argv.slice(2);
@@ -55,21 +55,30 @@ function appendGapMatrix(out, manifest) {
   const link = (scene) => {
     const shots = shotsOf(scene);
     if (!shots.length) return `\`${scene}\`（本次未截图）`;
-    return `\`${scene}\`：${shots.map((shot) => `[${shot.theme} ${shot.width}](${shot.file})`).join(' · ')}`;
+    return `\`${scene}\`：${shots.map((shot) => `[${shot.theme} ${shot.width}${shot.locale && shot.locale !== 'zh' ? ` ${shot.locale}` : ''}](${shot.file})`).join(' · ')}`;
   };
+  // Language coverage: images per area and language, so a reader sees which areas have an English pass.
+  const locales = manifest.matrix.locales ?? ['zh'];
+  const areas = [...new Set(manifest.results.map((result) => result.scene))];
+  const cell = (area, locale) => {
+    const result = manifest.results.find((item) => item.scene === area && item.locale === locale);
+    if (!result) return '—';
+    return `[${result.imageCount} 张${result.failures.length ? `，${result.failures.length} 项失败` : ''}](${result.gallery})`;
+  };
+  const coverage = `\n## 语言覆盖\n\n本次按 ${locales.join('、')} 截图（宽度 ${manifest.matrix.widths.join('、')}，主题 ${manifest.matrix.themes.join('、')}）。中文图片在 \`<区域>/\`，英文图片在 \`en/<区域>/\`，文件名带 \`-en\` 后缀；manifest.json 的每张截图都带 \`locale\` 字段。\n\n| 区域 | ${locales.join(' | ')} |\n| --- | ${locales.map(() => '---').join(' | ')} |\n${areas.map((area) => `| ${area} | ${locales.map((locale) => cell(area, locale)).join(' | ')} |`).join('\n')}\n`;
   const closed = gapMatrix.closed.map((item) => `| ${item.id} | ${item.gap} | ${item.scenes.map(link).join('<br>')} |`).join('\n');
   const left = gapMatrix.notThisRound.map((item) => `| ${item.id} | ${item.gap} | ${item.reason} |`).join('\n');
   const skipped = [];
   for (const result of manifest.results) {
     try {
       const area = JSON.parse(fs.readFileSync(path.join(out, result.manifest), 'utf8'));
-      for (const item of area.skipped ?? []) skipped.push({ area: result.scene, ...item });
+      for (const item of area.skipped ?? []) skipped.push({ area: result.locale && result.locale !== 'zh' ? `${result.scene} (${result.locale})` : result.scene, ...item });
     } catch { /* An area that failed before writing its manifest has nothing to list. */ }
   }
   const wide = skipped.length
     ? `\n## 仅宽屏场景\n\n这些场景在较窄宽度下没有对应界面，未截图也不计为失败。\n\n| 区域 | 场景 | 未截图宽度 | 最小宽度 | 理由 |\n| --- | --- | --- | --- | --- |\n${skipped.map((item) => `| ${item.area} | ${item.name} | ${item.width} | ${item.minWidth} | ${item.reason} |`).join('\n')}\n`
     : '';
-  fs.appendFileSync(path.join(out, 'README.md'), `\n## 差距矩阵对照\n\n来源：\`docs/sakullla-workflow/2026-12-12-ui-ux-chat-acp-competitive-gap/01-exploration.md\` §4。\n\n### 本轮补齐\n\n| ID | 差距 | 截图场景 |\n| --- | --- | --- |\n${closed}\n\n### 本轮不做\n\n| ID | 差距 | 依据 |\n| --- | --- | --- |\n${left}\n${wide}`);
+  fs.appendFileSync(path.join(out, 'README.md'), `${coverage}\n## 差距矩阵对照\n\n来源：\`docs/sakullla-workflow/2026-12-12-ui-ux-chat-acp-competitive-gap/01-exploration.md\` §4。\n\n### 本轮补齐\n\n| ID | 差距 | 截图场景 |\n| --- | --- | --- |\n${closed}\n\n### 本轮不做\n\n| ID | 差距 | 依据 |\n| --- | --- | --- |\n${left}\n${wide}`);
 }
 
 const startedAt = Date.now();
@@ -89,6 +98,7 @@ const manifest = await runProductUxCapture({
   only: parsed.only,
   workbenchOnly,
   jobs: parsed.jobs,
+  locales: resolveCaptureLocales(argv),
 });
 appendGapMatrix(path.resolve(process.env.CLIORA_PRODUCT_CAPTURE_OUT ?? process.env.CLIORA_CAPTURE_OUT ?? path.join(root, 'docs/verification/product-ui-ux')), manifest);
 
@@ -97,7 +107,7 @@ console.log(`- 状态: ${manifest.success ? '通过' : '失败'} (${manifest.ima
 console.log(`- 总耗时: ${((Date.now() - startedAt) / 1000).toFixed(1)}s（单预览 + 单浏览器，并发 ${parsed.jobs}）`);
 if (manifest.failures.length) {
   for (const item of manifest.failures) {
-    console.error(`  FAIL [${item.area ?? ''}] ${item.name ?? ''} ${item.theme ?? ''} ${item.width ?? ''}: ${item.message ?? JSON.stringify(item.over ?? item)}`);
+    console.error(`  FAIL [${item.area ?? ''}${item.locale && item.locale !== 'zh' ? `/${item.locale}` : ''}] ${item.name ?? ''} ${item.theme ?? ''} ${item.width ?? ''}: ${item.message ?? JSON.stringify(item.over ?? item)}`);
   }
 }
 if (!manifest.success) {

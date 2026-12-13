@@ -5,8 +5,8 @@ import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 import { chromium } from '@playwright/test';
 import {
-  findOverflow, isMainModule, openCli, parseCaptureArgs, planTasks,
-  previousCaptureCleanup, runPool, settleCapture, startPreview, writeGallery,
+  browserLocale, captureLanguage, captureText, findOverflow, isMainModule, localeOut, localeSuffix, openCli, parseCaptureArgs, planTasks,
+  previousCaptureCleanup, resolveCaptureLocales, runPool, settleCapture, startPreview, writeGallery,
 } from './capture-ready.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -78,65 +78,67 @@ async function installPresentation(page, theme, names, rawTemplate) {
   }, { theme, names, rawTemplate });
 }
 
-async function driveConfigurationScene(page, scene) {
-  await openCli(page, toolNames[scene.tool]);
+async function driveConfigurationScene(page, scene, t) {
+  await openCli(page, toolNames[scene.tool], t);
   const action = scene.action;
   const dialog = page.locator('dialog.guide-dialog');
   if (action === 'accounts' || action === 'impact') {
-    await page.getByRole('tab', { name: '账号', exact: true }).click();
-    await page.getByRole('heading', { name: '账号与登录' }).waitFor();
-    await page.getByText('CLI 已登录', { exact: true }).waitFor();
+    await page.getByRole('tab', { name: t('账号'), exact: true }).click();
+    await page.getByRole('heading', { name: t('账号与登录') }).waitFor();
+    await page.getByText(t('CLI 已登录'), { exact: true }).waitFor();
     if (action === 'impact') {
-      await page.getByText('管理与关联', { exact: true }).first().click();
-      await page.getByText('官方额度查询', { exact: true }).waitFor();
+      await page.getByText(t('管理与关联'), { exact: true }).first().click();
+      await page.getByText(t('官方额度查询'), { exact: true }).waitFor();
     }
     return;
   }
-  if (action === 'common-results') await page.getByRole('button', { name: '通用配置', exact: true }).click();
-  else if (action === 'quick') await page.getByRole('button', { name: '新建配置', exact: true }).click();
-  else if (action === 'comparison') await page.getByRole('button', { name: '正在使用的文件', exact: true }).click();
-  else await page.locator('[data-profile-id="existing"]').getByRole('button', { name: '修改', exact: true }).click();
+  if (action === 'common-results') await page.getByRole('button', { name: t('通用配置'), exact: true }).click();
+  else if (action === 'quick') await page.getByRole('button', { name: t('新建配置'), exact: true }).click();
+  else if (action === 'comparison') await page.getByRole('button', { name: t('正在使用的文件'), exact: true }).click();
+  else await page.locator('[data-profile-id="existing"]').getByRole('button', { name: t('修改'), exact: true }).click();
   await dialog.waitFor();
   // The editor opens on a skeleton while the draft loads; capture the form, not the placeholder.
   await dialog.locator('[role="status"]').filter({ has: page.locator('.skeleton-block') }).waitFor({ state: 'detached' });
   await dialog.locator('input:visible, textarea:visible, select:visible').first().waitFor();
   // Quick mode hides the view tabs, so the raw-text tab is reached from advanced mode.
   if (action === 'advanced' || action === 'directory' || action === 'raw') {
-    const advanced = dialog.getByRole('button', { name: '高级配置', exact: true });
+    const advanced = dialog.getByRole('button', { name: t('高级配置'), exact: true });
     if (await advanced.getAttribute('aria-pressed') !== 'true') await advanced.click();
   }
   if (scene.details) {
     await dialog.getByRole('button', { name: /^one(?: ·|$)/ }).click();
-    await dialog.getByLabel('模型 one', { exact: true }).waitFor();
+    await dialog.getByLabel(t('模型 {{id}}', { id: 'one' }), { exact: true }).waitFor();
   }
   if (action === 'directory') {
-    await dialog.getByText('模型目录与连接检查', { exact: true }).click();
-    await dialog.getByRole('button', { name: '获取模型目录', exact: true }).click();
-    const directory = dialog.getByLabel('模型目录', { exact: true });
+    await dialog.getByText(t('模型目录与连接检查'), { exact: true }).click();
+    await dialog.getByRole('button', { name: t('获取模型目录'), exact: true }).click();
+    const directory = dialog.getByLabel(t('模型目录'), { exact: true });
     await directory.getByLabel('new-1', { exact: true }).check();
     await directory.getByLabel('new-2', { exact: true }).check();
   }
-  if (action === 'qoder-settings') await dialog.getByLabel('项目自动记忆', { exact: true }).waitFor();
-  if (action === 'antigravity-settings') await dialog.getByLabel('模型显示名', { exact: true }).waitFor();
+  if (action === 'qoder-settings') await dialog.getByLabel(t('项目自动记忆', { en: 'Project auto memory' }), { exact: true }).waitFor();
+  if (action === 'antigravity-settings') await dialog.getByLabel(t('模型显示名', { en: 'Model display name' }), { exact: true }).waitFor();
   if (action === 'raw') {
-    await dialog.getByRole('button', { name: '原生文本', exact: true }).click();
-    await dialog.getByRole('textbox', { name: 'settings 配置草稿' }).waitFor();
+    await dialog.getByRole('button', { name: t('原生文本'), exact: true }).click();
+    await dialog.getByRole('textbox', { name: t('{{role}} 配置草稿', { role: 'settings' }) }).waitFor();
   }
   if (action === 'comparison') {
-    await dialog.getByLabel('模型', { exact: true }).fill('my-edited-model');
+    await dialog.getByLabel(t('模型'), { exact: true }).fill('my-edited-model');
     await page.evaluate(() => { const state = window.configurationProtocol; const file = JSON.parse(state.disk.settings); file.values.model = 'external-model'; state.disk.settings = JSON.stringify(file); });
-    await dialog.getByRole('button', { name: '保存到当前文件', exact: true }).click();
+    await dialog.getByRole('button', { name: t('保存到当前文件'), exact: true }).click();
     await dialog.locator('[data-banner="conflict"]').waitFor();
   }
   if (action === 'common-results') {
-    await dialog.getByLabel('默认推理强度').selectOption('medium');
-    await dialog.getByText('更多保存操作', { exact: true }).click();
-    await dialog.getByRole('button', { name: '保存并应用到继承范围', exact: true }).click();
-    await dialog.getByText('通用配置已保存；部分范围应用失败，可逐项重试。').waitFor();
+    await dialog.getByLabel(t('默认推理强度')).selectOption('medium');
+    await dialog.getByText(t('更多保存操作'), { exact: true }).click();
+    await dialog.getByRole('button', { name: t('保存并应用到继承范围'), exact: true }).click();
+    await dialog.getByText(t('通用配置已保存；部分范围应用失败，可逐项重试。')).waitFor();
   }
 }
 
-export async function runConfigurationCapture({ browser, url, out, themes = ['light', 'dark'], widths = [1360], full = false, only = '', jobs = 3, invocation = 'node scripts/capture-configuration.mjs' }) {
+export async function runConfigurationCapture({ browser, url, out, themes = ['light', 'dark'], widths = [1360], full = false, only = '', jobs = 3, locale = 'zh', invocation = 'node scripts/capture-configuration.mjs' }) {
+  const language = captureLanguage(locale);
+  const t = await captureText(language);
   fs.mkdirSync(out, { recursive: true });
   const prune = previousCaptureCleanup(out, 'capture-configuration-manifest.json');
   const { installConfigurationWorkspace } = await fixtureInstaller();
@@ -146,17 +148,17 @@ export async function runConfigurationCapture({ browser, url, out, themes = ['li
   const shots = [];
   const failures = [];
   await runPool(tasks, jobs, async ({ scene, theme, width, shotName }) => {
-    const file = `${shotName}.png`;
-    const shot = { name: scene.name, title: scene.title, file, theme, width, state: scene.state, pageErrors: [], overflow: false, actionError: null };
+    const file = `${shotName}${localeSuffix(language)}.png`;
+    const shot = { name: scene.name, title: scene.title, file, theme, width, locale: language, state: scene.state, pageErrors: [], overflow: false, actionError: null };
     let page = null;
     try {
-      page = await browser.newPage({ baseURL: url, viewport: { width, height: 1000 }, locale: 'zh-CN', colorScheme: theme, reducedMotion: 'reduce' });
+      page = await browser.newPage({ baseURL: url, viewport: { width, height: 1000 }, locale: browserLocale(language), colorScheme: theme, reducedMotion: 'reduce' });
       page.setDefaultTimeout(30000);
       page.on('pageerror', (error) => shot.pageErrors.push(error.message));
       await installConfigurationWorkspace(page, scene.tool, true, false);
       await installPresentation(page, theme, toolNames, scene.action === 'raw' ? rawToml : null);
       await page.goto('/');
-      await driveConfigurationScene(page, scene);
+      await driveConfigurationScene(page, scene, t);
       await page.evaluate((t) => { document.documentElement.dataset.theme = t; }, theme);
       await settleCapture(page);
       const over = await page.evaluate(findOverflow);
@@ -181,6 +183,7 @@ export async function runConfigurationCapture({ browser, url, out, themes = ['li
     shots,
     failures,
     prune,
+    locale: language,
   });
 }
 
@@ -196,9 +199,11 @@ if (isMainModule(import.meta.url)) {
   try {
     server = await startPreview(root);
     browser = await chromium.launch();
-    const manifest = await runConfigurationCapture({ browser, url: server.url, out, ...parsed, invocation: ['node', 'scripts/capture-configuration.mjs', ...process.argv.slice(2)].join(' ') });
-    console.log(JSON.stringify({ out, imageCount: manifest.imageCount, failures: manifest.failures }, null, 2));
-    if (!manifest.success) process.exitCode = 1;
+    for (const locale of resolveCaptureLocales(process.argv.slice(2))) {
+      const manifest = await runConfigurationCapture({ browser, url: server.url, out: localeOut(out, locale), ...parsed, locale, invocation: ['node', 'scripts/capture-configuration.mjs', ...process.argv.slice(2)].join(' ') });
+      console.log(JSON.stringify({ out: localeOut(out, locale), locale, imageCount: manifest.imageCount, failures: manifest.failures }, null, 2));
+      if (!manifest.success) process.exitCode = 1;
+    }
   } finally {
     await browser?.close().catch(() => {});
     await server?.close().catch(() => {});

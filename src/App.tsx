@@ -999,7 +999,7 @@ export default function App() {
     document.querySelector<HTMLElement>('.home-launcher')?.scrollIntoView({ block: 'start', behavior: reduced ? 'auto' : 'smooth' });
   }
 
-  const libraryKindLabel = (kind: LibraryKind) => t(kind === 'prompt' ? 'library.page.prompt' : 'library.page.ruleShort');
+  const libraryKindLabel = (kind: LibraryKind) => t(kind === 'prompt' ? 'library.page.promptShort' : 'library.page.ruleShort');
   const recentProjects = useMemo(() => [...paletteProjects].sort((a, b) => (b.lastOpened ?? 0) - (a.lastOpened ?? 0)), [paletteProjects]);
   const projectCommands: CommandItem[] = recentProjects.map((project, index) => ({
     id: `project-${project.id}`,
