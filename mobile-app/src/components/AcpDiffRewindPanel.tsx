@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { buildNumberedDiffRows } from '@cliora/lib/textDiff';
-import { extractDiffHunks, type DiffHunk } from '@cliora/features/sessions/acp/diffHunksModel';
+import {
+  diffHunkRanges,
+  extractDiffHunks,
+  type DiffHunk,
+  type DiffHunkRange,
+} from '@cliora/features/sessions/acp/diffHunksModel';
 import { useMobileI18n } from '../i18n/mobileI18n';
 import { normalizeCommandError, remoteRpc } from '../lib/mobileClient';
 import { hunkToRemoteHunkRange, type CapabilitySet } from '../models/companionModels';
@@ -121,12 +126,14 @@ export function AcpDiffRewindPanel({
     if (reviewDiff?.available && (reviewDiff.baseText != null || reviewDiff.currentText != null)) {
       const built = buildNumberedDiffRows(reviewDiff.baseText, reviewDiff.currentText ?? '');
       const hunks = extractDiffHunks(built.rows);
-      return { ...built, hunks, source: 'review' as const };
+      const ranges = diffHunkRanges(built.rows, hunks);
+      return { ...built, hunks, ranges, source: 'review' as const };
     }
     if (fileDiff && !fileDiff.isBinary) {
       const built = buildNumberedDiffRows(fileDiff.oldText, fileDiff.newText);
       const hunks = extractDiffHunks(built.rows);
-      return { ...built, hunks, source: 'worktree' as const };
+      const ranges = diffHunkRanges(built.rows, hunks);
+      return { ...built, hunks, ranges, source: 'worktree' as const };
     }
     return null;
   }, [fileDiff, reviewDiff]);
@@ -177,7 +184,17 @@ export function AcpDiffRewindPanel({
           );
         }
       } else if (confirmState.kind === 'hunk' && diffModel) {
-        const range = hunkToRemoteHunkRange(diffModel.rows, confirmState.hunk);
+        const sharedRange: DiffHunkRange | undefined = diffModel.ranges.find(
+          (entry) => entry.index === confirmState.hunk.index,
+        );
+        const range = sharedRange
+          ? {
+              old_start: sharedRange.oldStart,
+              old_count: sharedRange.oldCount,
+              new_start: sharedRange.newStart,
+              new_count: sharedRange.newCount,
+            }
+          : hunkToRemoteHunkRange(diffModel.rows, confirmState.hunk);
         const target: RewindTarget = {
           kind: 'hunk',
           scope: 'all',

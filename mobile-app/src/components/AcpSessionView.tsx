@@ -4,6 +4,7 @@ import { collectBatchablePermissions } from '@cliora/features/sessions/acp/acpBa
 import { useMobileI18n } from '../i18n/mobileI18n';
 import { normalizeCommandError, remoteRpc } from '../lib/mobileClient';
 import {
+  buildEffectiveElicitationContent,
   formatRemainingCountdown,
   validateImageAttachment,
   type CapabilitySet,
@@ -19,6 +20,7 @@ import type {
 } from '../types/companion';
 import { AcpDiffRewindPanel } from './AcpDiffRewindPanel';
 import { AcpQueuePanel } from './AcpQueuePanel';
+import { IconCamera, IconClip, IconImage, IconLock, IconMic } from './Icons';
 
 type AcpSubTab = 'chat' | 'diff' | 'queue';
 
@@ -356,17 +358,20 @@ export function AcpSessionView({
     if (!el.requestId) return;
     let content: Record<string, unknown> | null = null;
     if (action === 'accept' && el.mode === 'form') {
-      const current = formValues[el.requestId] ?? {};
+      const effective = buildEffectiveElicitationContent(
+        el.requestedSchema?.properties,
+        formValues[el.requestId],
+      );
       const required = el.requestedSchema?.required ?? [];
       for (const fieldName of required) {
-        const val = current[fieldName];
+        const val = effective[fieldName];
         if (val === undefined || val === '' || (Array.isArray(val) && val.length === 0)) {
           const title = el.requestedSchema?.properties?.[fieldName]?.title || fieldName;
           setComposerError(t('acp.elicitation.required', { field: title }));
           return;
         }
       }
-      content = current;
+      content = effective;
     }
 
     setBusyAction(`el-${el.requestId}`);
@@ -476,8 +481,8 @@ export function AcpSessionView({
             onClick={handleToggleAutoApprove}
             data-testid="acp-auto-approve-btn"
           >
-            {capabilities.canSetAutoApprove ? '' : '🔒 '}
-            {t('acp.autoApprove')}
+            {!capabilities.canSetAutoApprove && <IconLock size={12} />}
+            <span>{t('acp.autoApprove')}</span>
           </button>
         </div>
 
@@ -613,7 +618,7 @@ export function AcpSessionView({
                       <div className="attach-chip-row">
                         {item.attachments.map((att, idx) => (
                           <span key={idx} className="pill pill--neutral">
-                            📎 {att.name}
+                            <IconClip size={12} /> {att.name}
                           </span>
                         ))}
                       </div>
@@ -750,7 +755,7 @@ export function AcpSessionView({
                               }
                               data-testid={`perm-opt-${perm.requestId}-${opt.optionId}`}
                             >
-                              {locked ? '🔒 ' : ''}
+                              {locked && <IconLock size={12} />}
                               {opt.name}
                             </button>
                           );
@@ -767,7 +772,7 @@ export function AcpSessionView({
                             onClick={() => handleAddPersistentRule(perm.requestId)}
                             data-testid={`perm-rule-${perm.requestId}`}
                           >
-                            {capabilities.canManagePersistentRules ? '' : '🔒 '}
+                            {!capabilities.canManagePersistentRules && <IconLock size={12} />}
                             {t('acp.ruleAlwaysAllow')} ({perm.ruleCandidate.label})
                           </button>
                         )}
@@ -897,26 +902,36 @@ export function AcpSessionView({
                             );
                           }
 
+                          const isNumeric = schema.type === 'number' || schema.type === 'integer';
+                          const rawValue =
+                            fieldKey in currentVals ? currentVals[fieldKey] : schema.default;
+                          const displayValue =
+                            rawValue === undefined || rawValue === null ? '' : String(rawValue);
+
                           return (
                             <label key={fieldKey} className="field">
                               <span className="field__label">{label}</span>
                               <input
-                                type={
-                                  schema.type === 'number' || schema.type === 'integer'
-                                    ? 'number'
-                                    : 'text'
-                                }
+                                type={isNumeric ? 'number' : 'text'}
                                 className="field__input"
-                                value={String(currentVals[fieldKey] ?? schema.default ?? '')}
-                                onChange={(e) =>
-                                  setElicitationField(
-                                    reqId,
-                                    fieldKey,
-                                    schema.type === 'number' || schema.type === 'integer'
-                                      ? Number(e.target.value)
-                                      : e.target.value,
-                                  )
-                                }
+                                value={displayValue}
+                                onChange={(e) => {
+                                  const nextStr = e.target.value;
+                                  if (isNumeric) {
+                                    if (nextStr === '') {
+                                      setElicitationField(reqId, fieldKey, undefined);
+                                    } else {
+                                      const parsed = Number(nextStr);
+                                      setElicitationField(
+                                        reqId,
+                                        fieldKey,
+                                        Number.isNaN(parsed) ? undefined : parsed,
+                                      );
+                                    }
+                                  } else {
+                                    setElicitationField(reqId, fieldKey, nextStr);
+                                  }
+                                }}
                                 data-testid={`el-field-${fieldKey}`}
                               />
                             </label>
@@ -982,7 +997,7 @@ export function AcpSessionView({
             <div className="attach-chip-row" data-testid="draft-attachments">
               {draftImages.map((img) => (
                 <span key={img.id} className="pill pill--accent">
-                  🖼 {img.name}
+                  <IconImage size={12} /> {img.name}
                   <button
                     type="button"
                     className="pill__remove"
@@ -1013,7 +1028,7 @@ export function AcpSessionView({
               aria-label={t('acp.photo')}
               data-testid="acp-photo-btn"
             >
-              📷
+              <IconCamera size={17} />
             </button>
             <button
               type="button"
@@ -1023,7 +1038,7 @@ export function AcpSessionView({
               aria-label={t('acp.voice')}
               data-testid="acp-voice-btn"
             >
-              {listening ? '🔴' : '🎤'}
+              <IconMic size={17} />
             </button>
             <textarea
               className="composer-bar__input"

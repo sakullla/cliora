@@ -3,6 +3,7 @@ import { useMobileI18n } from '../i18n/mobileI18n';
 import { normalizeCommandError, remoteRpc } from '../lib/mobileClient';
 import type { CapabilitySet } from '../models/companionModels';
 import type { AcpQueue } from '../types/companion';
+import { IconBolt, IconClip } from './Icons';
 
 type AcpQueuePanelProps = {
   sessionId: string;
@@ -111,7 +112,9 @@ export function AcpQueuePanel({ sessionId, queue, capabilities, onMutated }: Acp
                 <div className="card__top">
                   <span className="pill pill--neutral">#{idx + 1}</span>
                   {item.attachments?.length > 0 && (
-                    <span className="meta-text">📎 {item.attachments.length}</span>
+                    <span className="meta-text">
+                      <IconClip size={12} /> {item.attachments.length}
+                    </span>
                   )}
                 </div>
 
@@ -156,7 +159,7 @@ export function AcpQueuePanel({ sessionId, queue, capabilities, onMutated }: Acp
                         }
                         data-testid={`queue-send-now-${item.id}`}
                       >
-                        ⚡ {t('queue.sendNow')}
+                        <IconBolt size={12} /> {t('queue.sendNow')}
                       </button>
                       <button
                         type="button"

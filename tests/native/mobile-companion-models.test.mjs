@@ -1,14 +1,16 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { buildNumberedDiffRows } from '../../src/lib/textDiff.ts';
-import { extractDiffHunks } from '../../src/features/sessions/acp/diffHunksModel.ts';
+import { diffHunkRanges, extractDiffHunks } from '../../src/features/sessions/acp/diffHunksModel.ts';
 import {
   ATTENTION_PRIORITY,
+  buildEffectiveElicitationContent,
   buildPinnedAttentionList,
   buildPtyAccessorySequence,
   checkControlAction,
   classifyQuotaItem,
   computeMobilePtyDimensions,
+  decodeBase64Bytes,
   decodeUtf8Base64,
   deriveCapabilities,
   describeConnectionBanner,
@@ -18,6 +20,7 @@ import {
   formatRemainingCountdown,
   getPtyWidthMode,
   hunkToRemoteHunkRange,
+  ptyBytesPastEnd,
   resolveEffectiveConnectionState,
   shouldSendPtyResize,
   sortAttentionItems,
@@ -365,6 +368,24 @@ test('PTY width-mode ownership prevents desktop resize storms and encodes access
 
   const roundtrip = decodeUtf8Base64(encodeUtf8Base64('echo 你好 Cliora\r\n'));
   assert.equal(roundtrip, 'echo 你好 Cliora\r\n');
+
+  // Exact UTF-8 byte offsets and partial-overlap suffix slicing (R2/R6)
+  const chunk1 = decodeBase64Bytes(encodeUtf8Base64('你好')); // 6 UTF-8 bytes (not 2 UTF-16 chars)
+  assert.equal(chunk1.length, 6);
+  const step1 = ptyBytesPastEnd(chunk1, 100, null);
+  assert.equal(step1.endOffset, 106);
+  assert.equal(new TextDecoder().decode(step1.bytes), '你好');
+
+  // Duplicate chunk already before stream end is dropped
+  const dup = ptyBytesPastEnd(chunk1, 100, step1.endOffset);
+  assert.equal(dup.bytes.length, 0);
+  assert.equal(dup.endOffset, 106);
+
+  // Partially overlapping chunk starting at 103 ('好世界') slices exact fresh suffix ('世界')
+  const overlap = decodeBase64Bytes(encodeUtf8Base64('好世界')); // 9 UTF-8 bytes
+  const step2 = ptyBytesPastEnd(overlap, 103, step1.endOffset);
+  assert.equal(step2.endOffset, 112);
+  assert.equal(new TextDecoder().decode(step2.bytes), '世界');
 });
 
 test('Offline overview cache freshness, faithful quota classification, and history filtering', () => {
@@ -427,19 +448,75 @@ test('Offline overview cache freshness, faithful quota classification, and histo
   );
 });
 
-test('Shared diff hunk range conversion and image attachment validation preserve safety bounds', () => {
-  const oldText = 'line1\nline2\nline3\nline4\n';
-  const newText = 'line1\nline2-edited\nline2-extra\nline3\nline4\n';
-  const built = buildNumberedDiffRows(oldText, newText);
-  const hunks = extractDiffHunks(built.rows);
-  assert.equal(hunks.length, 1);
-  const range = hunkToRemoteHunkRange(built.rows, hunks[0]);
-  assert.deepEqual(range, {
-    old_start: 2,
-    old_count: 1,
-    new_start: 2,
-    new_count: 2,
-  });
+test('Shared diff hunk range conversion matches diffHunkRanges across line-1, mid-file, and post-skip pure insertions/deletions', () => {
+  const cases = [
+    {
+      name: 'replacement hunk',
+      oldText: 'line1\nline2\nline3\nline4\n',
+      newText: 'line1\nline2-edited\nline2-extra\nline3\nline4\n',
+      expected: [{ old_start: 2, old_count: 1, new_start: 2, new_count: 2 }],
+    },
+    {
+      name: 'line-1 pure insertion',
+      oldText: 'line1\nline2\n',
+      newText: 'inserted-top\nline1\nline2\n',
+      expected: [{ old_start: 1, old_count: 0, new_start: 1, new_count: 1 }],
+    },
+    {
+      name: 'line-1 pure deletion',
+      oldText: 'deleted-top\nline1\nline2\n',
+      newText: 'line1\nline2\n',
+      expected: [{ old_start: 1, old_count: 1, new_start: 1, new_count: 0 }],
+    },
+    {
+      name: 'mid-file pure deletion (line 2 of 3)',
+      oldText: 'line1\nline2\nline3\n',
+      newText: 'line1\nline3\n',
+      expected: [{ old_start: 2, old_count: 1, new_start: 2, new_count: 0 }],
+    },
+    {
+      name: 'mid-file pure insertion after line 1',
+      oldText: 'line1\nline2\n',
+      newText: 'line1\ninserted-mid\nline2\n',
+      expected: [{ old_start: 2, old_count: 0, new_start: 2, new_count: 1 }],
+    },
+    {
+      name: 'post-skip pure deletion after unchanged prefix',
+      oldText: Array.from({ length: 12 }, (_, i) => `l${i + 1}`).join('\n') + '\n',
+      newText:
+        Array.from({ length: 12 }, (_, i) => `l${i + 1}`)
+          .filter((l) => l !== 'l10')
+          .join('\n') + '\n',
+      expected: [{ old_start: 10, old_count: 1, new_start: 10, new_count: 0 }],
+    },
+  ];
+
+  for (const tc of cases) {
+    const built = buildNumberedDiffRows(tc.oldText, tc.newText);
+    const hunks = extractDiffHunks(built.rows);
+    const shared = diffHunkRanges(built.rows, hunks);
+    const actual = hunks.map((h) => hunkToRemoteHunkRange(built.rows, h));
+    assert.deepEqual(actual, tc.expected, `${tc.name} mismatch`);
+    assert.deepEqual(
+      actual,
+      shared.map((r) => ({
+        old_start: r.oldStart,
+        old_count: r.oldCount,
+        new_start: r.newStart,
+        new_count: r.newCount,
+      })),
+      `${tc.name} drifted from shared diffHunkRanges`,
+    );
+  }
+
+  // Elicitation default merging keeps schema defaults and respects explicit clear
+  assert.deepEqual(
+    buildEffectiveElicitationContent(
+      { env: { default: 'staging' }, retries: { default: 3 }, note: {} },
+      { retries: undefined, note: 'ok' },
+    ),
+    { env: 'staging', note: 'ok' },
+  );
 
   assert.deepEqual(
     validateImageAttachment({ mimeType: 'image/png', size: 1024 }, 0, { image: true }),

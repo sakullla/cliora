@@ -27,6 +27,7 @@ import type {
   OverviewFetchResult,
   PairOutcome,
   PtyGridState,
+  PtyReplayPayload,
   RemoteLaunchInteraction,
   RemoteSessionIndexEntry,
   SecretApprovalReadonlyNotice,
@@ -41,6 +42,7 @@ import { OverviewView } from './components/OverviewView';
 import { HostsView } from './components/HostsView';
 import { PairingSheet } from './components/PairingSheet';
 import { QuickLaunchSheet } from './components/QuickLaunchSheet';
+import { IconBolt, IconChart, IconDesktop } from './components/Icons';
 
 const DEFAULT_CONNECTION_STATUS: ConnectionStatus = {
   hostId: null,
@@ -75,7 +77,10 @@ function CompanionAppInner() {
   const [ptySessions, setPtySessions] = useState<Record<string, WorkbenchSession>>({});
   const [ptyGrids, setPtyGrids] = useState<Record<string, PtyGridState>>({});
   const [ptyOutputMap, setPtyOutputMap] = useState<
-    Record<string, Array<{ offset: number; dataBase64: string }>>
+    Record<string, Array<{ seq: number; offset: number; dataBase64: string }>>
+  >({});
+  const [ptyReconnectReplays, setPtyReconnectReplays] = useState<
+    Record<string, { seq: number; replay: PtyReplayPayload }>
   >({});
   const [unattachedRemote, setUnattachedRemote] = useState<RemoteSessionIndexEntry[]>([]);
   const [endedSessions, setEndedSessions] = useState<Record<string, SessionEndedInfo>>({});
@@ -91,6 +96,8 @@ function CompanionAppInner() {
   const [toast, setToast] = useState<string | null>(null);
 
   const toastTimerRef = useRef<number | null>(null);
+  const ptyChunkSeqRef = useRef(0);
+  const ptyReplaySeqRef = useRef(0);
   const activeHostIdRef = useRef<string | null>(null);
   activeHostIdRef.current = activeHostId;
 
@@ -108,6 +115,7 @@ function CompanionAppInner() {
     setPtySessions({});
     setPtyGrids({});
     setPtyOutputMap({});
+    setPtyReconnectReplays({});
     setUnattachedRemote([]);
     setEndedSessions({});
     setOverview(null);
@@ -263,6 +271,29 @@ function CompanionAppInner() {
               });
             }
           }
+          const ptyReplays = event.payload.result.pty_replays ?? [];
+          if (ptyReplays.length > 0) {
+            setPtyGrids((prev) => {
+              const next = { ...prev };
+              for (const replay of ptyReplays) {
+                next[replay.session_id] = {
+                  session_id: replay.session_id,
+                  cols: replay.cols,
+                  rows: replay.rows,
+                  owner: replay.owner,
+                };
+              }
+              return next;
+            });
+            setPtyReconnectReplays((prev) => {
+              const next = { ...prev };
+              for (const replay of ptyReplays) {
+                ptyReplaySeqRef.current += 1;
+                next[replay.session_id] = { seq: ptyReplaySeqRef.current, replay };
+              }
+              return next;
+            });
+          }
           break;
         }
         case 'remote_event': {
@@ -303,14 +334,18 @@ function CompanionAppInner() {
               }));
               break;
             case 'pty_output':
-              setPtyOutputMap((prev) => {
-                const existing = prev[ev.data.session_id] ?? [];
-                const next = [
-                  ...existing.slice(-200),
-                  { offset: ev.data.offset, dataBase64: ev.data.data_base64 },
-                ];
-                return { ...prev, [ev.data.session_id]: next };
-              });
+              ptyChunkSeqRef.current += 1;
+              {
+                const chunkSeq = ptyChunkSeqRef.current;
+                setPtyOutputMap((prev) => {
+                  const existing = prev[ev.data.session_id] ?? [];
+                  const next = [
+                    ...existing.slice(-200),
+                    { seq: chunkSeq, offset: ev.data.offset, dataBase64: ev.data.data_base64 },
+                  ];
+                  return { ...prev, [ev.data.session_id]: next };
+                });
+              }
               break;
             case 'pty_exit':
               setPtySessions((prev) => {
@@ -686,6 +721,7 @@ function CompanionAppInner() {
             permission={effectivePermission}
             capabilities={capabilities}
             liveOutputChunks={ptyOutputMap[activePtySession.id] ?? []}
+            reconnectReplay={ptyReconnectReplays[activePtySession.id] ?? null}
             onGridUpdated={(grid) =>
               setPtyGrids((prev) => ({ ...prev, [grid.session_id]: grid }))
             }
@@ -757,7 +793,7 @@ function CompanionAppInner() {
             data-testid="nav-workbench"
           >
             <span className="bottom-nav__icon">
-              ⚡
+              <IconBolt size={18} />
               {pinnedAttentionCount > 0 && (
                 <span className="nav-badge" data-testid="nav-attention-badge">
                   {pinnedAttentionCount}
@@ -773,7 +809,9 @@ function CompanionAppInner() {
             onClick={() => setTab('overview')}
             data-testid="nav-overview"
           >
-            <span className="bottom-nav__icon">📊</span>
+            <span className="bottom-nav__icon">
+              <IconChart size={18} />
+            </span>
             <span className="bottom-nav__label">{t('tab.overview')}</span>
           </button>
 
@@ -783,7 +821,9 @@ function CompanionAppInner() {
             onClick={() => setTab('hosts')}
             data-testid="nav-hosts"
           >
-            <span className="bottom-nav__icon">🖥</span>
+            <span className="bottom-nav__icon">
+              <IconDesktop size={18} />
+            </span>
             <span className="bottom-nav__label">{t('tab.hosts')}</span>
           </button>
         </nav>

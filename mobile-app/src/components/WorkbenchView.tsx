@@ -13,6 +13,7 @@ import type {
   SecretApprovalReadonlyNotice,
   WorkbenchSession,
 } from '../types/companion';
+import { IconPhone } from './Icons';
 
 type WorkbenchViewProps = {
   activeHost: HostProfileSummary | null;
@@ -132,7 +133,9 @@ export function WorkbenchView({
   if (!activeHost) {
     return (
       <div className="empty-hero" data-testid="no-host-empty">
-        <div className="empty-hero__icon">📱</div>
+        <div className="empty-hero__icon">
+          <IconPhone size={40} />
+        </div>
         <h2 className="empty-hero__title">{t('wb.noHostTitle')}</h2>
         <p className="empty-hero__desc">{t('wb.noHostDesc')}</p>
         <button

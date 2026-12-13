@@ -100,14 +100,16 @@ export function OverviewView({
     }
   }, [activeHost?.hostId, capabilities.isConnected]);
 
+  const isOfflineSnapshot = Boolean(overview?.fromCache) || !capabilities.isConnected;
+
   const freshness = useMemo(() => {
     const nowSecs = Math.floor(Date.now() / 1000);
     return evaluateOfflineCacheFreshness(
       overview?.cachedAt ?? overview?.snapshot.synced_at,
-      Boolean(overview?.fromCache),
+      isOfflineSnapshot,
       nowSecs,
     );
-  }, [overview]);
+  }, [overview, isOfflineSnapshot]);
 
   const handleRefreshQuota = async (toolId?: string | null) => {
     if (!capabilities.isConnected || !overview) return;
@@ -207,7 +209,11 @@ export function OverviewView({
           data-freshness={freshness.freshness}
         >
           <div>
-            <strong>{t('overview.offlineBanner', { time: formatTimestamp(overview.cachedAt) })}</strong>
+            <strong>
+              {t('overview.offlineBanner', {
+                time: formatTimestamp(overview.cachedAt || overview.snapshot.synced_at),
+              })}
+            </strong>
           </div>
           <span className="pill pill--warning">
             {t(`overview.freshness.${freshness.freshness}` as Parameters<typeof t>[0])}
@@ -370,7 +376,7 @@ export function OverviewView({
                           onClick={() => handleRefreshQuota(item.toolId ?? null)}
                           data-testid={`quota-retry-${cardId}`}
                         >
-                          ↻ {t('common.retry')}
+                          ↻ {classified.status === 'ok' ? t('common.refresh') : t('common.retry')}
                         </button>
                       </div>
                     )}

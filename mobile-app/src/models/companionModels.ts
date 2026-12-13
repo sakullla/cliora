@@ -459,14 +459,43 @@ export function encodeUtf8Base64(text: string): string {
   return btoa(binary);
 }
 
-export function decodeUtf8Base64(b64: string): string {
-  if (!b64) return '';
+export function decodeBase64Bytes(b64: string): Uint8Array {
+  if (!b64) return new Uint8Array(0);
   const binary = atob(b64);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i += 1) {
     bytes[i] = binary.charCodeAt(i);
   }
-  return new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+  return bytes;
+}
+
+export function decodeUtf8Base64(b64: string): string {
+  if (!b64) return '';
+  return new TextDecoder('utf-8', { fatal: false }).decode(decodeBase64Bytes(b64));
+}
+
+/**
+ * Exact byte-level PTY stream deduplication matching desktop `SessionTerminal.tsx::bytesPastEnd`.
+ * Uses raw decoded UTF-8 byte lengths (`Uint8Array.length`, never UTF-16 code units) and
+ * slices partially overlapping prefixes so reconnect / replay catch-up never duplicates or drops bytes.
+ */
+export function ptyBytesPastEnd(
+  bytes: Uint8Array,
+  offset: number | undefined,
+  endOffset: number | null,
+): { bytes: Uint8Array; endOffset: number | null } {
+  if (offset === undefined || !Number.isFinite(offset)) {
+    return { bytes, endOffset };
+  }
+  const chunkEnd = offset + bytes.length;
+  if (endOffset === null) {
+    return { bytes, endOffset: chunkEnd };
+  }
+  if (chunkEnd <= endOffset) {
+    return { bytes: new Uint8Array(0), endOffset };
+  }
+  const kept = offset >= endOffset ? bytes : bytes.subarray(endOffset - offset);
+  return { bytes: kept, endOffset: chunkEnd };
 }
 
 // ---------------------------------------------------------------------------
@@ -562,43 +591,48 @@ export function filterHistoryItems(
 // 6. Diff hunk range conversion & image attachment validation (R4, R5)
 // ---------------------------------------------------------------------------
 
+/**
+ * Converts a diff hunk in numbered unified rows into exact 1-based `RemoteHunkRange`
+ * coordinates matching `src/features/sessions/acp/diffHunksModel.ts::diffHunkRanges`
+ * and desktop `src-tauri/src/acp/checkpoint.rs::splice_hunk`.
+ *
+ * Tracks 1-based `nextOld`/`nextNew` cursors from the top of `rows` so pure insertions
+ * and pure deletions (including at line 1) always produce valid 1-based splice anchors.
+ */
 export function hunkToRemoteHunkRange(
   rows: readonly NumberedDiffRow[],
   hunk: { startRowIndex: number; endRowIndex: number },
 ): RemoteHunkRange {
-  let oldStart = 0;
+  let nextOld = 1;
+  let nextNew = 1;
+
+  for (let i = 0; i < hunk.startRowIndex && i < rows.length; i += 1) {
+    const row = rows[i];
+    if (row.kind === 'skip') {
+      nextOld = row.oldEnd + 1;
+      nextNew = row.newEnd + 1;
+    } else if (row.kind === 'equal') {
+      nextOld = (row.oldLine ?? nextOld) + 1;
+      nextNew = (row.newLine ?? nextNew) + 1;
+    } else if (row.kind === 'delete') {
+      nextOld = (row.oldLine ?? nextOld) + 1;
+    } else {
+      nextNew = (row.newLine ?? nextNew) + 1;
+    }
+  }
+
+  const oldStart = nextOld;
+  const newStart = nextNew;
   let oldCount = 0;
-  let newStart = 0;
   let newCount = 0;
 
   for (let i = hunk.startRowIndex; i <= hunk.endRowIndex && i < rows.length; i += 1) {
     const row = rows[i];
     if (row.kind === 'delete') {
-      if (oldCount === 0 && row.oldLine != null) oldStart = row.oldLine;
       oldCount += 1;
     } else if (row.kind === 'insert') {
-      if (newCount === 0 && row.newLine != null) newStart = row.newLine;
       newCount += 1;
     }
-  }
-
-  // Fill insertion/deletion anchor line from nearest preceding equal/skip row if one side has 0 count.
-  if (oldCount === 0 || newCount === 0) {
-    let prevOld = 0;
-    let prevNew = 0;
-    for (let i = hunk.startRowIndex - 1; i >= 0; i -= 1) {
-      const prev = rows[i];
-      if (prev.kind === 'skip') {
-        prevOld = prev.oldEnd;
-        prevNew = prev.newEnd;
-        break;
-      }
-      if (prev.oldLine != null && prevOld === 0) prevOld = prev.oldLine;
-      if (prev.newLine != null && prevNew === 0) prevNew = prev.newLine;
-      if (prevOld > 0 && prevNew > 0) break;
-    }
-    if (oldCount === 0) oldStart = prevOld;
-    if (newCount === 0) newStart = prevNew;
   }
 
   return {
@@ -607,6 +641,34 @@ export function hunkToRemoteHunkRange(
     new_start: newStart,
     new_count: newCount,
   };
+}
+
+/**
+ * Merges schema `default` values underneath user-entered elicitation form values
+ * so pre-filled fields participate in required-field validation and submission.
+ */
+export function buildEffectiveElicitationContent(
+  properties: Record<string, { default?: unknown }> | undefined,
+  entered: Record<string, unknown> | undefined,
+): Record<string, unknown> {
+  const merged: Record<string, unknown> = {};
+  if (properties) {
+    for (const [key, field] of Object.entries(properties)) {
+      if (field && field.default !== undefined) {
+        merged[key] = field.default;
+      }
+    }
+  }
+  if (entered) {
+    for (const [key, value] of Object.entries(entered)) {
+      if (value === undefined) {
+        delete merged[key];
+      } else {
+        merged[key] = value;
+      }
+    }
+  }
+  return merged;
 }
 
 export const SUPPORTED_IMAGE_MIME_TYPES = new Set([

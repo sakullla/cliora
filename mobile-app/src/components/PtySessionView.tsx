@@ -6,9 +6,10 @@ import { normalizeCommandError, remoteRpc } from '../lib/mobileClient';
 import {
   buildPtyAccessorySequence,
   computeMobilePtyDimensions,
-  decodeUtf8Base64,
+  decodeBase64Bytes,
   encodeUtf8Base64,
   getPtyWidthMode,
+  ptyBytesPastEnd,
   shouldSendPtyResize,
   type CapabilitySet,
   type PtyAccessoryKey,
@@ -16,8 +17,11 @@ import {
 import type {
   DevicePermission,
   PtyGridState,
+  PtyReplayPayload,
   WorkbenchSession,
 } from '../types/companion';
+
+type PtyLiveChunk = { seq: number; offset: number; dataBase64: string };
 
 type PtySessionViewProps = {
   session: WorkbenchSession;
@@ -25,7 +29,8 @@ type PtySessionViewProps = {
   deviceId: string | null;
   permission: DevicePermission | null | undefined;
   capabilities: CapabilitySet;
-  liveOutputChunks: Array<{ offset: number; dataBase64: string }>;
+  liveOutputChunks: PtyLiveChunk[];
+  reconnectReplay?: { seq: number; replay: PtyReplayPayload } | null;
   onGridUpdated: (grid: PtyGridState) => void;
   onBack: () => void;
   onRelaunch: () => void;
@@ -52,6 +57,7 @@ export function PtySessionView({
   permission,
   capabilities,
   liveOutputChunks,
+  reconnectReplay,
   onGridUpdated,
   onBack,
   onRelaunch,
@@ -69,11 +75,97 @@ export function PtySessionView({
   const stageRef = useRef<HTMLDivElement | null>(null);
   const termHostRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<Terminal | null>(null);
-  const lastAppliedOffsetRef = useRef<number>(0);
+  const decoderRef = useRef<TextDecoder>(new TextDecoder('utf-8', { fatal: false }));
+  const streamEndOffsetRef = useRef<number | null>(null);
+  const replayReadyRef = useRef<boolean>(false);
+  const pendingLiveRef = useRef<PtyLiveChunk[]>([]);
+  const lastSeenChunkSeqRef = useRef<number>(0);
+  const lastAppliedReconnectSeqRef = useRef<number>(0);
+  const onGridUpdatedRef = useRef(onGridUpdated);
+  onGridUpdatedRef.current = onGridUpdated;
 
   const widthState = getPtyWidthMode(grid, deviceId);
   const activeCols = grid?.cols ?? 100;
   const activeRows = grid?.rows ?? 30;
+
+  const writeDecodedBytes = useCallback((bytes: Uint8Array, resetFirst: boolean) => {
+    if (resetFirst) {
+      termRef.current?.reset();
+      decoderRef.current = new TextDecoder('utf-8', { fatal: false });
+    }
+    if (bytes.length === 0) {
+      if (resetFirst) setPlainTranscript('');
+      return;
+    }
+    const text = decoderRef.current.decode(bytes, { stream: true });
+    if (text) {
+      termRef.current?.write(text);
+    }
+    if (resetFirst) {
+      setPlainTranscript(text.slice(-32000));
+    } else if (text) {
+      setPlainTranscript((prev) => (prev + text).slice(-32000));
+    }
+  }, []);
+
+  const applyLiveChunkList = useCallback(
+    (chunks: readonly PtyLiveChunk[]) => {
+      if (!chunks.length) return;
+      let appended = '';
+      for (const chunk of chunks) {
+        const raw = decodeBase64Bytes(chunk.dataBase64);
+        const res = ptyBytesPastEnd(raw, chunk.offset, streamEndOffsetRef.current);
+        streamEndOffsetRef.current = res.endOffset;
+        if (res.bytes.length > 0) {
+          const text = decoderRef.current.decode(res.bytes, { stream: true });
+          if (text) {
+            termRef.current?.write(text);
+            appended += text;
+          }
+        }
+      }
+      if (appended) {
+        setPlainTranscript((prev) => (prev + appended).slice(-32000));
+      }
+    },
+    [],
+  );
+
+  const applyReplayPayload = useCallback(
+    (replay: PtyReplayPayload, forceReset: boolean) => {
+      const raw = decodeBase64Bytes(replay.data_base64);
+      const currentEnd = streamEndOffsetRef.current;
+      const needsReset =
+        forceReset ||
+        Boolean(replay.truncated) ||
+        currentEnd === null ||
+        replay.start_offset > currentEnd;
+
+      onGridUpdatedRef.current({
+        session_id: replay.session_id,
+        cols: replay.cols,
+        rows: replay.rows,
+        owner: replay.owner,
+      });
+
+      if (needsReset) {
+        setTruncated(Boolean(replay.truncated));
+        writeDecodedBytes(raw, true);
+        streamEndOffsetRef.current = replay.end_offset;
+      } else {
+        const res = ptyBytesPastEnd(raw, replay.start_offset, currentEnd);
+        if (res.bytes.length > 0) {
+          writeDecodedBytes(res.bytes, false);
+        }
+        streamEndOffsetRef.current = Math.max(
+          currentEnd,
+          replay.end_offset,
+          res.endOffset ?? replay.end_offset,
+        );
+      }
+    },
+    [writeDecodedBytes],
+  );
 
   // Mount xterm terminal instance once per session
   useEffect(() => {
@@ -96,7 +188,12 @@ export function PtySessionView({
     });
     term.open(hostEl);
     termRef.current = term;
-    lastAppliedOffsetRef.current = 0;
+    decoderRef.current = new TextDecoder('utf-8', { fatal: false });
+    streamEndOffsetRef.current = null;
+    replayReadyRef.current = false;
+    pendingLiveRef.current = [];
+    lastSeenChunkSeqRef.current = 0;
+    lastAppliedReconnectSeqRef.current = reconnectReplay?.seq ?? 0;
 
     return () => {
       term.dispose();
@@ -116,57 +213,65 @@ export function PtySessionView({
     }
   }, [fontSize, activeCols, activeRows]);
 
-  // Load initial replay snapshot
+  // Load initial replay snapshot; buffer any live chunks arriving before replay completes
   useEffect(() => {
     let cancelled = false;
+    replayReadyRef.current = false;
+    pendingLiveRef.current = [];
     setError(null);
+    setTruncated(false);
     setPlainTranscript('');
+
     remoteRpc
       .ptyReplay(session.id, null)
       .then((replay) => {
         if (cancelled) return;
-        setTruncated(Boolean(replay.truncated));
-        lastAppliedOffsetRef.current = replay.end_offset;
-        onGridUpdated({
-          session_id: replay.session_id,
-          cols: replay.cols,
-          rows: replay.rows,
-          owner: replay.owner,
-        });
-        const decoded = decodeUtf8Base64(replay.data_base64);
-        if (decoded) {
-          termRef.current?.write(decoded);
-          setPlainTranscript(decoded);
+        applyReplayPayload(replay, true);
+        replayReadyRef.current = true;
+        if (pendingLiveRef.current.length > 0) {
+          const queued = pendingLiveRef.current;
+          pendingLiveRef.current = [];
+          applyLiveChunkList(queued);
         }
       })
       .catch((err) => {
-        if (!cancelled) setError(normalizeCommandError(err).message);
+        if (!cancelled) {
+          replayReadyRef.current = true;
+          setError(normalizeCommandError(err).message);
+        }
       });
     return () => {
       cancelled = true;
     };
-  }, [session.id]);
+  }, [session.id, applyReplayPayload, applyLiveChunkList]);
 
-  // Append live PTY output chunks monotonically by offset
+  // Apply reconnect PTY catch-up delivered by `CompanionEvent::Subscribed.pty_replays` (R2/R6)
+  useEffect(() => {
+    if (!reconnectReplay) return;
+    if (reconnectReplay.seq <= lastAppliedReconnectSeqRef.current) return;
+    lastAppliedReconnectSeqRef.current = reconnectReplay.seq;
+    applyReplayPayload(reconnectReplay.replay, false);
+    replayReadyRef.current = true;
+    if (pendingLiveRef.current.length > 0) {
+      const queued = pendingLiveRef.current;
+      pendingLiveRef.current = [];
+      applyLiveChunkList(queued);
+    }
+  }, [reconnectReplay, applyReplayPayload, applyLiveChunkList]);
+
+  // Buffer or append live PTY output chunks monotonically using exact UTF-8 byte offsets
   useEffect(() => {
     if (!liveOutputChunks.length) return;
-    let appended = '';
-    for (const chunk of liveOutputChunks) {
-      if (chunk.offset < lastAppliedOffsetRef.current) continue;
-      const decoded = decodeUtf8Base64(chunk.dataBase64);
-      if (decoded) {
-        termRef.current?.write(decoded);
-        appended += decoded;
-      }
-      lastAppliedOffsetRef.current = Math.max(
-        lastAppliedOffsetRef.current,
-        chunk.offset + Math.max(1, decoded.length),
-      );
+    const fresh = liveOutputChunks.filter((c) => c.seq > lastSeenChunkSeqRef.current);
+    if (!fresh.length) return;
+    lastSeenChunkSeqRef.current = fresh[fresh.length - 1].seq;
+
+    if (!replayReadyRef.current) {
+      pendingLiveRef.current.push(...fresh);
+      return;
     }
-    if (appended) {
-      setPlainTranscript((prev) => (prev + appended).slice(-32000));
-    }
-  }, [liveOutputChunks]);
+    applyLiveChunkList(fresh);
+  }, [liveOutputChunks, applyLiveChunkList]);
 
   const sendRawSequence = useCallback(
     async (sequence: string) => {

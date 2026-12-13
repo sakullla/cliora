@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useMobileI18n } from '../i18n/mobileI18n';
 import { mobileApi, normalizeCommandError, triggerNativeQrScan } from '../lib/mobileClient';
 import type { NativeCapabilities, PairingTicketPreview, PairOutcome } from '../types/companion';
+import { IconCamera } from './Icons';
 
 type PairingSheetProps = {
   open: boolean;
@@ -128,7 +129,7 @@ export function PairingSheet({
             onClick={handleScanQr}
             data-testid="pair-scan-qr-btn"
           >
-            📷 {t('pair.scanQr')}
+            <IconCamera size={16} /> {t('pair.scanQr')}
           </button>
 
           {scanNotice && <div className="notice-box notice-box--info">{scanNotice}</div>}

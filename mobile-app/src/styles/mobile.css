@@ -342,6 +342,12 @@ textarea {
   color: var(--text-muted);
 }
 
+.card__label--icon {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
 .card__summary {
   font-size: 13px;
   color: var(--text);
@@ -444,6 +450,9 @@ textarea {
 }
 
 .pill-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   padding: 5px 9px;
   border-radius: 999px;
   border: 1px solid var(--border);
@@ -501,6 +510,19 @@ textarea {
 .chip.is-active {
   background: var(--accent);
   border-color: var(--accent);
+  color: #ffffff;
+}
+
+.chip.is-active .diff-stat-add {
+  color: #bbf7d0;
+}
+
+.chip.is-active .diff-stat-del {
+  color: #fecaca;
+}
+
+.chip.is-active .diff-status {
+  background: rgba(255, 255, 255, 0.22);
   color: #ffffff;
 }
 

@@ -1,10 +1,11 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useMobileI18n } from '../i18n/mobileI18n';
 import type {
   ConnectionStatus,
   DeviceIdentitySummary,
   HostProfileSummary,
 } from '../types/companion';
+import { IconLock } from './Icons';
 
 type HostsViewProps = {
   identity: DeviceIdentitySummary | null;
@@ -35,6 +36,10 @@ export function HostsView({
   const [deviceNameDraft, setDeviceNameDraft] = useState(identity?.deviceName ?? '');
   const [savingName, setSavingName] = useState(false);
   const [confirmRemoveHost, setConfirmRemoveHost] = useState<HostProfileSummary | null>(null);
+
+  useEffect(() => {
+    setDeviceNameDraft(identity?.deviceName ?? '');
+  }, [identity?.deviceName]);
 
   const handleSaveName = async () => {
     const trimmed = deviceNameDraft.trim();
@@ -185,15 +190,17 @@ export function HostsView({
                 <input
                   type="text"
                   className="field__input"
-                  value={deviceNameDraft || identity.deviceName}
+                  value={deviceNameDraft}
                   onChange={(e) => setDeviceNameDraft(e.target.value)}
                   aria-label={t('hosts.deviceName')}
+                  data-testid="hosts-device-name-input"
                 />
                 <button
                   type="button"
                   className="btn btn--sm btn--secondary"
-                  disabled={savingName}
+                  disabled={savingName || !deviceNameDraft.trim()}
                   onClick={handleSaveName}
+                  data-testid="hosts-device-name-save"
                 >
                   {t('common.save')}
                 </button>
@@ -228,7 +235,9 @@ export function HostsView({
       {/* Security Boundary Summary */}
       <section className="section">
         <div className="card card--subtle">
-          <div className="card__label">🔒 {t('hosts.securityTitle')}</div>
+          <div className="card__label card__label--icon">
+            <IconLock size={13} /> {t('hosts.securityTitle')}
+          </div>
           <p className="meta-text">{t('hosts.securityBody')}</p>
         </div>
       </section>

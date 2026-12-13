@@ -256,7 +256,13 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
               env: {
                 type: 'string',
                 title: 'Environment',
+                default: 'staging',
                 enum: ['staging', 'production'],
+              },
+              retries: {
+                type: 'integer',
+                title: 'Retries',
+                default: 2,
               },
               note: {
                 type: 'string',
@@ -557,6 +563,25 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
         usageCount: 3,
       },
     ];
+
+    const searchedOnlyHistory: any = {
+      id: 'hist-search-only',
+      toolId: 'codex',
+      nativeId: 'nat-search-99',
+      title: 'Deep archive memory cleanup',
+      cwd: '/srv/project/archive-service',
+      model: 'gpt-5-codex',
+      projectId: 'proj-archive',
+      startedAt: 1765500000000,
+      updatedAt: 1765510000000,
+      favorite: false,
+      partial: false,
+      stale: false,
+      messageCount: 5,
+      usageCount: 2,
+    };
+
+    const allSearchableHistory: any[] = [...recentHistory, searchedOnlyHistory];
 
     const usageReport = {
       generatedAt: 1765600000000,
@@ -1028,7 +1053,7 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
         case 'overview_history_list': {
           const q = (params?.query ?? '').toLowerCase();
           const tool = params?.tool_id ?? '';
-          const filtered = recentHistory.filter(
+          const filtered = allSearchableHistory.filter(
             (h) =>
               (!tool || h.toolId === tool) &&
               (!q || h.title.toLowerCase().includes(q)),
@@ -1036,7 +1061,7 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
           return { kind: 'overview_history_list', payload: { items: filtered, total: filtered.length, failures: [] } };
         }
         case 'overview_history_detail': {
-          const session = recentHistory.find((h) => h.id === params.session_id) ?? recentHistory[0];
+          const session = allSearchableHistory.find((h) => h.id === params.session_id) ?? recentHistory[0];
           return {
             kind: 'overview_history_detail',
             payload: {
@@ -1339,11 +1364,15 @@ test('ACP conversation: collapsible steps, sticky Layer-1 dock, Prompt Secrets r
   await page.getByTestId('access-once-req-access-1').click();
   await expect(page.getByTestId('dock-access-req-access-1')).toHaveCount(0);
 
-  // Structured Form Elicitation
-  await page.getByTestId('el-field-env').selectOption('staging');
+  // Structured Form Elicitation: schema.default for required `env` submits without re-selecting, and clearing numeric `retries` omits 0
+  await page.getByTestId('el-field-retries').fill('');
   await page.getByTestId('el-field-note').fill('mobile-verified');
   await page.getByTestId('el-accept-req-el-1').click();
   await expect(page.getByTestId('dock-elicitation-req-el-1')).toHaveCount(0);
+  const elCall = await page.evaluate(() =>
+    (window as any).__MOBILE_TEST_CONTROL__.rpcLog.find((r: any) => r.method === 'acp_respond_elicitation'),
+  );
+  expect(elCall?.params?.content).toEqual({ env: 'staging', note: 'mobile-verified' });
 
   // Photo attachment error (unsupported MIME) preserves typed draft text, then valid PNG attaches cleanly
   await page.getByTestId('acp-composer-input').fill('Check the screenshot and continue');
@@ -1465,6 +1494,58 @@ test('PTY terminal: replay truncation, accessory keybar, and desktop/mobile widt
   await page.getByTestId('pty-width-desktop-btn').click();
   await expect(page.getByTestId('pty-width-owner-badge')).toHaveAttribute('data-width-mode', 'desktop');
 
+  // Verify CompanionEvent::Subscribed.pty_replays catch-up + UTF-8 multibyte overlap deduplication (R2/R6)
+  await page.evaluate(() => {
+    const enc = (s: string) => {
+      const bytes = new TextEncoder().encode(s);
+      let bin = '';
+      for (const b of bytes) bin += String.fromCharCode(b);
+      return btoa(bin);
+    };
+    const delta = '你好世界\r\n';
+    const deltaBytes = new TextEncoder().encode(delta).length;
+    (window as any).__MOBILE_TEST_CONTROL__.emit({
+      kind: 'subscribed',
+      payload: {
+        host_id: 'host-studio',
+        result: {
+          acp_catchups: [],
+          pty_replays: [
+            {
+              session_id: 'pty-main',
+              data_base64: enc(delta),
+              start_offset: 1080,
+              end_offset: 1080 + deltaBytes,
+              cols: 120,
+              rows: 36,
+              truncated: false,
+              owner: { mode: 'desktop' },
+            },
+          ],
+          attention: [],
+          secret_notices: [],
+        },
+      },
+    });
+    // Send overlapping live chunk starting 3 bytes before end ('界\r\n' + 'DONE')
+    (window as any).__MOBILE_TEST_CONTROL__.emit({
+      kind: 'remote_event',
+      payload: {
+        host_id: 'host-studio',
+        seq: 130,
+        event: {
+          event: 'pty_output',
+          data: {
+            session_id: 'pty-main',
+            offset: 1080 + deltaBytes - 5,
+            data_base64: enc('界\r\nDONE'),
+          },
+        },
+      },
+    });
+  });
+  await expect(page.getByTestId('pty-transcript-mirror')).toContainText('你好世界\r\nDONE');
+
   const ptyWrites = await page.evaluate(() =>
     (window as any).__MOBILE_TEST_CONTROL__.rpcLog
       .filter((r: any) => r.method === 'pty_write_input')
@@ -1494,7 +1575,8 @@ test('Quick Launch & History Resume sheet respects locked YOLO and opens new ses
   await expect(page.getByTestId('acp-session-view')).toBeVisible();
   await expect(page.getByTestId('acp-timeline')).toContainText('/srv/project/cliora-wt');
 
-  // Resume from history via Quick Launch sheet
+  // Resume from history via Quick Launch sheet after having selected a worktree in New mode:
+  // worktree_path and target_id must NOT leak into resume request!
   await page.getByTestId('session-back-btn').click();
   await page.getByTestId('workbench-quick-launch-btn').click();
   await page.getByTestId('launch-mode-resume').click();
@@ -1502,6 +1584,38 @@ test('Quick Launch & History Resume sheet respects locked YOLO and opens new ses
   await page.getByTestId('launch-submit-btn').click();
 
   await expect(page.getByTestId('acp-timeline')).toContainText('Resumed native session nat-hist-1');
+  const resumeReq = await page.evaluate(() => {
+    const calls = (window as any).__MOBILE_TEST_CONTROL__.rpcLog.filter(
+      (r: any) => r.method === 'launch_session',
+    );
+    return calls[calls.length - 1]?.params?.request;
+  });
+  expect(resumeReq.resume_native_id).toBe('nat-hist-1');
+  expect(resumeReq.worktree_path).toBeNull();
+  expect(resumeReq.target_id).toBeNull();
+  expect(resumeReq.directory).toBe('/srv/project/cliora');
+
+  // Resume a searched-only history session (not in recent_history) from Overview -> History -> Detail
+  await page.getByTestId('session-back-btn').click();
+  await page.getByTestId('nav-overview').click();
+  await page.getByTestId('overview-tab-history').click();
+  await page.getByTestId('history-search-input').fill('archive');
+  await page.getByTestId('history-row-hist-search-only').click();
+  await page.getByTestId('history-detail-resume-btn').click();
+  await expect(page.getByTestId('quick-launch-sheet')).toBeVisible();
+  await expect(page.getByTestId('launch-resume-select')).toHaveValue('nat-search-99');
+  await page.getByTestId('launch-submit-btn').click();
+  const searchedResumeReq = await page.evaluate(() => {
+    const calls = (window as any).__MOBILE_TEST_CONTROL__.rpcLog.filter(
+      (r: any) => r.method === 'launch_session',
+    );
+    return calls[calls.length - 1]?.params?.request;
+  });
+  expect(searchedResumeReq.resume_native_id).toBe('nat-search-99');
+  expect(searchedResumeReq.directory).toBe('/srv/project/archive-service');
+  expect(searchedResumeReq.project_id).toBe('proj-archive');
+  expect(searchedResumeReq.worktree_path).toBeNull();
+  expect(searchedResumeReq.target_id).toBeNull();
   expect(pageErrors).toEqual([]);
 });
 
@@ -1552,11 +1666,24 @@ test('Read-only Overview (unsupported quota, error retry, history reader, offlin
   await expect(page.getByTestId('hosts-view')).toBeVisible();
   await expect(page.getByTestId('host-card-host-studio')).toBeVisible();
   await assertNoHorizontalOverflow(page, 'hosts-en');
+  // Device name input can be cleared cleanly and edited
+  await page.getByTestId('hosts-device-name-input').fill('');
+  await expect(page.getByTestId('hosts-device-name-input')).toHaveValue('');
+  await expect(page.getByTestId('hosts-device-name-save')).toBeDisabled();
+  await page.getByTestId('hosts-device-name-input').fill('My Pixel');
+  await page.getByTestId('hosts-device-name-save').click();
   await page.getByTestId('lang-zh-btn').click();
   await expect(page.getByTestId('nav-hosts')).toContainText('主机');
   await assertNoHorizontalOverflow(page, 'hosts-zh');
 
-  // Verify Offline Cache banner when host is offline
+  // Verify live connected -> host_offline transition immediately shows Offline Cache banner on Overview (R9)
+  await page.getByTestId('nav-overview').click();
+  await expect(page.getByTestId('overview-offline-cache-banner')).toHaveCount(0);
+  await page.evaluate(() => (window as any).__MOBILE_TEST_CONTROL__.setConnectionState('host_offline', 'desktop_sleeping'));
+  await expect(page.getByTestId('overview-offline-cache-banner')).toBeVisible();
+  await assertNoHorizontalOverflow(page, 'overview-live-to-offline-cache');
+
+  // Also verify initial-load offline cache banner
   await installMobileCompanionBridge(page, { paired: true, offlineOverview: true });
   await page.goto(baseUrl);
   await page.getByTestId('nav-overview').click();

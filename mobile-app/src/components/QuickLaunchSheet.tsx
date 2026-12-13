@@ -10,6 +10,7 @@ import type {
   RemoteLaunchMode,
   RemoteLaunchRequest,
 } from '../types/companion';
+import { IconLock } from './Icons';
 
 type QuickLaunchSheetProps = {
   open: boolean;
@@ -140,12 +141,40 @@ export function QuickLaunchSheet({
       .filter((a) => Boolean(a.id));
   }, [catalog]);
 
-  const resumableHistory = useMemo(
-    () => recentHistory.filter((item) => Boolean(item.nativeId)),
-    [recentHistory],
-  );
+  const resumableHistory = useMemo(() => {
+    const out: HistorySession[] = [];
+    const seen = new Set<string>();
+    if (initialResumeSession?.nativeId) {
+      seen.add(initialResumeSession.nativeId);
+      out.push(initialResumeSession);
+    }
+    for (const item of recentHistory) {
+      if (!item.nativeId || seen.has(item.nativeId)) continue;
+      seen.add(item.nativeId);
+      out.push(item);
+    }
+    return out;
+  }, [recentHistory, initialResumeSession]);
 
   if (!open) return null;
+
+  const resolveRemoteTargetIdForProject = (rawProjectId: string | null | undefined): string | null => {
+    if (!rawProjectId || !rawProjectId.startsWith('remote:')) return null;
+    const bareId = rawProjectId.slice('remote:'.length);
+    for (const target of catalog?.remote_targets ?? []) {
+      if (
+        target.projects?.some(
+          (rp) => rp.id === bareId || rp.remoteProjectKey === rawProjectId,
+        )
+      ) {
+        return target.id;
+      }
+    }
+    const matchingProj = catalog?.projects.find(
+      (p) => p.isRemote && (p.id === bareId || p.remoteProjectKey === rawProjectId),
+    );
+    return matchingProj?.targetId ?? null;
+  };
 
   const handleSubmit = async () => {
     if (!capabilities.canLaunchNormal) {
@@ -157,24 +186,41 @@ export function QuickLaunchSheet({
       return;
     }
 
-    const chosenHistory =
-      launchMode === 'resume'
-        ? resumableHistory.find((item) => item.nativeId === resumeNativeId) ?? null
-        : null;
+    const isResume = launchMode === 'resume';
+    const chosenHistory = isResume
+      ? resumableHistory.find((item) => item.nativeId === resumeNativeId) ??
+        (initialResumeSession?.nativeId === resumeNativeId ? initialResumeSession : null)
+      : null;
 
-    const resolvedTool = chosenHistory?.toolId || toolId || adapters[0]?.id || 'claude';
-    const request: RemoteLaunchRequest = {
-      tool_id: resolvedTool,
-      interaction,
-      project_id: chosenHistory?.projectId ?? (selectedProject ? selectedProject.id : null),
-      directory: chosenHistory?.cwd ?? (selectedProject?.path ?? null),
-      worktree_path: targetId === 'local' && worktreePath ? worktreePath : null,
-      target_id: targetId === 'local' ? null : targetId,
-      preset_id: interaction === 'acp' && presetId ? presetId : null,
-      mode: permMode,
-      initial_prompt: launchMode === 'new' && initialPrompt.trim() ? initialPrompt.trim() : null,
-      resume_native_id: launchMode === 'resume' && resumeNativeId ? resumeNativeId : null,
-    };
+    const resolvedTool = isResume
+      ? chosenHistory?.toolId || toolId || adapters[0]?.id || 'claude'
+      : toolId || adapters[0]?.id || 'claude';
+
+    const request: RemoteLaunchRequest = isResume
+      ? {
+          tool_id: resolvedTool,
+          interaction,
+          project_id: chosenHistory?.projectId ?? null,
+          directory: chosenHistory?.cwd ?? null,
+          worktree_path: null,
+          target_id: resolveRemoteTargetIdForProject(chosenHistory?.projectId),
+          preset_id: interaction === 'acp' && presetId ? presetId : null,
+          mode: permMode,
+          initial_prompt: null,
+          resume_native_id: resumeNativeId || chosenHistory?.nativeId || null,
+        }
+      : {
+          tool_id: resolvedTool,
+          interaction,
+          project_id: selectedProject ? selectedProject.id : null,
+          directory: selectedProject?.path ?? null,
+          worktree_path: targetId === 'local' && worktreePath ? worktreePath : null,
+          target_id: targetId === 'local' ? null : targetId,
+          preset_id: interaction === 'acp' && presetId ? presetId : null,
+          mode: permMode,
+          initial_prompt: initialPrompt.trim() ? initialPrompt.trim() : null,
+          resume_native_id: null,
+        };
 
     setSubmitting(true);
     setError(null);
@@ -378,7 +424,7 @@ export function QuickLaunchSheet({
                     disabled={!capabilities.canLaunchYolo}
                     data-testid="launch-perm-yolo"
                   >
-                    🔒 {t('launch.permYolo')}
+                    {!capabilities.canLaunchYolo && <IconLock size={12} />} {t('launch.permYolo')}
                   </button>
                 </div>
                 {!capabilities.canLaunchYolo && (
