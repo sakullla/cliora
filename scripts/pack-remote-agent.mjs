@@ -897,6 +897,9 @@ export function verifyReleaseAssetNames(assetNames, options) {
     if (name.startsWith('cliora-remote-agent') && name.endsWith('.sig')) {
       throw new Error(`Remote agent asset must use .minisig instead of .sig to isolate updater *.sig: ${name}`);
     }
+    if ((name.startsWith('Cliora-Mobile') || name.startsWith('cliora-mobile-relay')) && name.endsWith('.sig')) {
+      throw new Error(`Mobile/relay asset must not end with .sig to isolate updater *.sig: ${name}`);
+    }
   }
   if (options?.requireManifest) {
     if (!nameSet.has(MANIFEST_FILENAME)) {

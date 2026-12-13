@@ -126,3 +126,18 @@ test('MCP parse diagnostics and transport names are defined for every dynamic ke
   }
   assert.deepEqual(missing, []);
 });
+
+test('zh and en declare matching sessions.acp* keys, placeholders, and conversation code references', () => {
+  const zhSessions = bundles.zh.sessions;
+  const enSessions = bundles.en.sessions;
+  const acpKeys = (bundle) => Object.keys(bundle).filter((key) => key.startsWith('acp')).sort();
+  const placeholders = (text) => [...String(text).matchAll(/\{\{\s*([\w.]+)\s*\}\}/g)].map((match) => match[1]).sort();
+  const zhKeys = acpKeys(zhSessions);
+  const enKeys = acpKeys(enSessions);
+  assert.ok(zhKeys.length > 0);
+  assert.deepEqual(zhKeys.filter((key) => !enKeys.includes(key)), [], 'zh 有而 en 缺少的 acp 文案');
+  assert.deepEqual(enKeys.filter((key) => !zhKeys.includes(key)), [], 'en 有而 zh 缺少的 acp 文案');
+  for (const key of zhKeys) {
+    assert.deepEqual(placeholders(enSessions[key]), placeholders(zhSessions[key]), `sessions.${key} 的插值参数不一致`);
+  }
+});

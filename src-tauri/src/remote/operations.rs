@@ -395,7 +395,7 @@ impl Drop for Context {
 pub fn target_identity(target: &RemoteTarget) -> String {
     let mut identity = target.clone();
     identity.name.clear(); // Display labels never change the connection or recovery authority.
-    format!("{:x}", Sha256::digest(serde_json::to_vec(&identity).unwrap_or_default()))
+    crate::hex_lower(&Sha256::digest(serde_json::to_vec(&identity).unwrap_or_default()))
 }
 
 struct Registration { owner: String, token: String, context: Arc<Context> }

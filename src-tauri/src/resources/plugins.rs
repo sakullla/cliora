@@ -576,7 +576,7 @@ fn digest_path(path: &Path, output: &mut String, budget: &mut (usize, u64)) -> R
                     if size > 128 * 1024 * 1024 { return Err("插件文件超过校验上限".into()); }
                     digest.update(&buffer[..count]);
                 }
-                part.push_str(&format!("{:x}", digest.finalize()));
+                part.push_str(&crate::hex_lower(&digest.finalize()));
             }
         }
         Ok(part)

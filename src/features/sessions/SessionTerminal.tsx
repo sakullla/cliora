@@ -37,7 +37,14 @@ const activityGlyphListeners = new Map<string, Set<() => void>>();
 /** Publish the live activity glyph of a session; the titles that show it update on their own. */
 export function publishActivityGlyph(sessionId: string, glyph: string) {
   if ((activityGlyphs.get(sessionId) ?? '') === glyph) return;
-  activityGlyphs.set(sessionId, glyph);
+  if (glyph) activityGlyphs.set(sessionId, glyph);
+  else activityGlyphs.delete(sessionId);
+  activityGlyphListeners.get(sessionId)?.forEach((listener) => listener());
+}
+
+/** Release retained activity glyph state when a session is forgotten or closed. */
+export function clearActivityGlyph(sessionId: string) {
+  if (!activityGlyphs.delete(sessionId)) return;
   activityGlyphListeners.get(sessionId)?.forEach((listener) => listener());
 }
 

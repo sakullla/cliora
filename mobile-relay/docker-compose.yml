@@ -1,0 +1,23 @@
+services:
+  cliora-mobile-relay:
+    image: ghcr.io/sakullla/cliora-mobile-relay:${CLIORA_RELAY_IMAGE_TAG:-latest}
+    restart: unless-stopped
+    ports:
+      - "${CLIORA_RELAY_LISTEN:-127.0.0.1:8787}:8787"
+    environment:
+      CLIORA_RELAY_BIND: "0.0.0.0:8787"
+      CLIORA_RELAY_TOKEN_FILE: "/run/secrets/relay_token"
+    secrets:
+      - relay_token
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8787/healthz >/dev/null || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+secrets:
+  relay_token:
+    file: ${CLIORA_RELAY_TOKEN_FILE_PATH:-./relay_token.txt}

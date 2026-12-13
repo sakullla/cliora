@@ -168,38 +168,33 @@ server {
 }
 ```
 
-### 4. Docker / Docker Compose
+### 4. Docker / Docker Compose (GHCR Prebuilt Multi-Arch Image)
 
-Build from the repository root (so `mobile-protocol/` is available in the build context):
+Official multi-arch images (`linux/amd64` and `linux/arm64`) are published to GitHub Container Registry on every GitHub release:
+
+```text
+ghcr.io/sakullla/cliora-mobile-relay:latest
+ghcr.io/sakullla/cliora-mobile-relay:<version>
+```
+
+Quick start with [`mobile-relay/docker-compose.yml`](./docker-compose.yml):
+
+```bash
+cd mobile-relay
+openssl rand -base64 32 > relay_token.txt
+chmod 600 relay_token.txt
+docker compose up -d
+curl -fsS http://127.0.0.1:8787/healthz
+```
+
+Pin a specific release tag or listen address with environment variables:
+
+```bash
+CLIORA_RELAY_IMAGE_TAG=0.4.260 CLIORA_RELAY_LISTEN=127.0.0.1:8787 docker compose up -d
+```
+
+To build locally from source instead of pulling from GHCR (run from the repository root so `mobile-protocol/` is in the build context):
 
 ```bash
 docker build -f mobile-relay/Dockerfile -t cliora-mobile-relay:latest .
-```
-
-Example `docker-compose.yml`:
-
-```yaml
-services:
-  cliora-mobile-relay:
-    image: cliora-mobile-relay:latest
-    restart: unless-stopped
-    ports:
-      - "127.0.0.1:8787:8787"
-    environment:
-      CLIORA_RELAY_BIND: "0.0.0.0:8787"
-      CLIORA_RELAY_TOKEN_FILE: "/run/secrets/relay_token"
-    secrets:
-      - relay_token
-    read_only: true
-    security_opt:
-      - no-new-privileges:true
-    healthcheck:
-      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:8787/healthz >/dev/null || exit 1"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-
-secrets:
-  relay_token:
-    file: ./relay_token.txt
 ```

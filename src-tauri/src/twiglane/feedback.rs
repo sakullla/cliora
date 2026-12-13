@@ -287,9 +287,8 @@ fn digest_of(file: &FeedbackFile) -> Result<String, &'static str> {
         head_oid: &file.head_oid,
         comments: &file.comments,
     };
-    let mut hasher = Sha256::new();
-    serde_json::to_writer(&mut hasher, &body).map_err(|_| "feedback_invalid")?;
-    Ok(format!("{:x}", hasher.finalize()))
+    let serialized = serde_json::to_vec(&body).map_err(|_| "feedback_invalid")?;
+    Ok(crate::hex_lower(&Sha256::digest(&serialized)))
 }
 
 fn is_relative_repo_path(value: &str) -> bool {

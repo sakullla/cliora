@@ -192,7 +192,7 @@ impl Snapshot {
         digest.update(config.as_bytes());
         trust.bind(&mut digest);
         Ok(Self {
-            revision: format!("{:x}", digest.finalize()),
+            revision: crate::hex_lower(&digest.finalize()),
             hostname: hostname.ok_or("ssh_configuration_unavailable")?,
             config,
             app_proxy,

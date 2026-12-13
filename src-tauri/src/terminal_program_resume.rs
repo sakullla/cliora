@@ -100,7 +100,7 @@ impl ProgramResume {
         hash.update(body);
         hash.update(b":");
         hash.update(self.token.as_bytes());
-        let expected = format!("{:x}", hash.finalize());
+        let expected = crate::hex_lower(&hash.finalize());
         if expected.bytes().zip(mac.bytes()).fold(0, |difference, (a, b)| difference | (a ^ b)) != 0 {
             return None;
         }
@@ -153,7 +153,8 @@ mod tests {
 
     fn frame(body: &str, token: &str) -> Vec<u8> {
         let mac = Sha256::digest(format!("{body}:{token}"));
-        format!("\x1b]7577;{body}:mac={mac:x}\x1b\\").into_bytes()
+        let mac = crate::hex_lower(&mac);
+        format!("\x1b]7577;{body}:mac={mac}\x1b\\").into_bytes()
     }
 
     #[test]

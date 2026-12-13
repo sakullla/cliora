@@ -2,7 +2,7 @@ import { changedWorkspace, repositoryPlaces, WORKSPACES_CHANGED } from '../works
 import { FOCUS_REFRESH_INTERVAL } from '../../lib/workspaceEvents';
 import { describeReturnedReview } from './TwiglaneReviewResult';
 import type { BusinessWorkspace, WorkspaceSelection, WorkspaceSessionContext } from '../../types/workspaces';
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type MutableRefObject, type PointerEvent as ReactPointerEvent } from 'react';
+import { Fragment, Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type MutableRefObject, type PointerEvent as ReactPointerEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { createPortal } from 'react-dom';
 import { listen } from '@tauri-apps/api/event';
@@ -34,7 +34,7 @@ import type { HistorySession } from '../../types/history';
 import type { TerminalSemantics } from '../../adapters/contract';
 import type { RemoteProject, RemoteTarget } from '../../types/remote';
 import { SessionTitle, stableTitle } from './SessionTitle';
-import { SessionTerminal, ActivityGlyph, backgroundScrollbackRows, cleanTerminalTitle, encodeBase64, keyboardMovedToField, popupOwnsFocus, publishActivityGlyph, type OutputChunk, type TerminalBridge, type TerminalHandle, type TerminalMatch } from './SessionTerminal';
+import { clearActivityGlyph, SessionTerminal, ActivityGlyph, backgroundScrollbackRows, cleanTerminalTitle, encodeBase64, keyboardMovedToField, popupOwnsFocus, publishActivityGlyph, type OutputChunk, type TerminalBridge, type TerminalHandle, type TerminalMatch } from './SessionTerminal';
 import { PendingTerminalOutput } from './pendingOutput';
 import { SessionActivityIcon } from './SessionActivityIcon';
 import { splitActivityGlyph } from './railTitle';
@@ -87,7 +87,7 @@ import { TerminalAppearance } from './TerminalAppearance';
 import { WorkbenchShortcuts } from './WorkbenchShortcuts';
 import { ensureRemoteProject, lastRemoteDir, missingRemoteProjects, rememberRemoteDir, rememberedRemoteDir, remoteBaseName, remoteStartPath, useRemoteFolderPicker } from '../remote/remoteLaunch';
 import { requestWriteRecovery, useWriteRecoveryNeeded } from '../remote/writeReceipts';
-import { RemoteSshSettings } from '../settings/GeneralSettings';
+const RemoteSshSettings = lazy(() => import('../settings/GeneralSettings').then((m) => ({ default: m.RemoteSshSettings })));
 import styles from './SessionWorkbench.module.css';
 
 import { historyConversationRequest, isAcpLaunch, workbenchSessionId, type WorkbenchFailure, type RemoteWorkbenchIntent } from './workbenchLaunch';
@@ -1944,7 +1944,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     announcedReviews.current.add(reviewResultKey(review));
     setNotice(describeReview(review, status, unknownStatus).text);
   }, [reviewTarget, reviewStates, codeStatuses, codeStatusUnknown, reviewReadKeys]);
-  function sessionPromptContext(session: WorkbenchSession): PromptContext | null {
+  const sessionPromptContext = useCallback((session: WorkbenchSession): PromptContext | null => {
     const host = libraryHostId(session.projectId, remoteProjects);
     if (!host) return null;
     // The binding saved at launch wins while its project still has that repository. A session continued
@@ -1954,7 +1954,14 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     // Until the project list has loaded, a saved binding is kept as-is rather than judged stale.
     const scope = valid ?? (host === 'local' ? inferWorkspaceScope(session, businessWorkspaces) : null) ?? (businessWorkspaces.length ? null : saved);
     return { targetId: host === 'local' ? null : host, workspaceId: scope?.workspaceId ?? null, repositoryId: scope?.repositoryId ?? null };
-  }
+  }, [remoteProjects, businessContexts, businessWorkspaces]);
+  const promptContextBySessionId = useMemo(() => {
+    const map = new Map<string, PromptContext | null>();
+    for (const session of sessions) {
+      map.set(session.id, sessionPromptContext(session));
+    }
+    return map;
+  }, [sessions, sessionPromptContext]);
   /** The project binding a launch derived from a local session carries over (a new conversation
    *  in its directory, a restart or copy, a native session continued in a new pane), so the new
    *  session keeps the project its prompts, label and records belong to. */
@@ -2956,7 +2963,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     if (!session.running && remoteSessionMayExist(session)) return null;
     if (session.running && state.program) return null;
     const hint = commandHint(session.running ? state : { ...state, progress: null });
-    return hint ? { tone: hint.tone, label: t(hint.key, hint.params), activityTone: commandActivityTone(hint.tone) } : null;
+    return hint ? { tone: hint.tone, label: hint.params ? t(hint.key, hint.params) : t(hint.key), activityTone: commandActivityTone(hint.tone) } : null;
   }
 
   function forgetSession(id: string, options?: { preserveArrangement?: boolean }) {
@@ -2976,7 +2983,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     seenRunning.current.delete(id);
     endedSeenAt.current.delete(id);
     setTitles((current) => { if (!current.has(id)) return current; const next = new Map(current); next.delete(id); return next; });
-    publishActivityGlyph(id, '');
+    clearActivityGlyph(id);
     setActiveOutputIds((current) => { if (!current.has(id)) return current; const next = new Set(current); next.delete(id); return next; });
     setScrolledIds((current) => { if (!current.has(id)) return current; const next = new Set(current); next.delete(id); return next; });
     setAttentionIds((current) => { if (!current.has(id)) return current; const next = new Set(current); next.delete(id); return next; });
@@ -6316,7 +6323,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                   if (conversations.has(session.id)) return <AcpConversation key={session.id}
                     store={acpStore} sessionId={session.id} toolName={toolName(session)} active={visible} focused={focused} pane={split ? pane : undefined} header={split && visible ? paneHeader(session) : null}
                     inspectorOpen={inspectorPrefs[session.id] ?? null}
-                    promptContext={sessionPromptContext(session)} workspaces={businessWorkspaces} dropActive={visible && dropTarget === session.id} findOpen={findOpen && focused}
+                    promptContext={promptContextBySessionId.get(session.id) ?? null} workspaces={businessWorkspaces} dropActive={visible && dropTarget === session.id} findOpen={findOpen && focused}
                     reattaching={restoringIds.has(session.id)}
                     canOpenPath={nativeAvailable && !remotePane}
                     canOpenTwiglane={nativeAvailable && !!session.directory}
@@ -7096,6 +7103,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     />
     {worktreeSetupDialog()}
     {remotePicker.element}
-    <GuideDialog open={hostManagerOpen} title={t('sessions.manageHosts')} hint={t('settings.remoteSsh.description')} onClose={() => { setHostManagerOpen(false); setReload((value) => value + 1); }}><RemoteSshSettings enabled={remoteSshEnabled} busy={false} onChange={() => {}} showHosts showToggle={false} /></GuideDialog>
+    <GuideDialog open={hostManagerOpen} title={t('sessions.manageHosts')} hint={t('settings.remoteSsh.description')} onClose={() => { setHostManagerOpen(false); setReload((value) => value + 1); }}>{hostManagerOpen && <Suspense fallback={null}><RemoteSshSettings enabled={remoteSshEnabled} busy={false} onChange={() => {}} showHosts showToggle={false} /></Suspense>}</GuideDialog>
   </div>;
 }

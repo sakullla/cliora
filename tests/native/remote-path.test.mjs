@@ -1,18 +1,16 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import ts from 'typescript';
+import { transformWithOxc } from 'vite';
 
-const transpile = rel => ts.transpileModule(readFileSync(new URL(rel, import.meta.url), 'utf8'), {
-  compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
-}).outputText;
+const transpile = async rel => (await transformWithOxc(readFileSync(new URL(rel, import.meta.url), 'utf8'), rel)).code;
 const moduleUrl = code => `data:text/javascript;base64,${Buffer.from(code).toString('base64')}`;
 
-const remotePath = await import(moduleUrl(transpile('../../src/features/remote/remotePath.ts')));
+const remotePath = await import(moduleUrl(await transpile('../../src/features/remote/remotePath.ts')));
 
 async function loadFeedback() {
-  const code = transpile('../../src/lib/feedback.ts').replace(/^import .+;$/gm, line => {
-    if (line.includes("'../i18n'")) {
+  const code = (await transpile('../../src/lib/feedback.ts')).replace(/^import .+;$/gm, line => {
+    if (line.includes('../i18n')) {
       return "const i18n = { language: 'zh', resolvedLanguage: 'zh', t: key => key };";
     }
     throw new Error(`Unexpected runtime dependency: ${line}`);

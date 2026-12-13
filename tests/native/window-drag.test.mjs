@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import ts from 'typescript';
+import { transformWithOxc } from 'vite';
 
 const source = readFileSync(new URL('../../src/components/WindowControls.tsx', import.meta.url), 'utf8')
   .replace("import { useEffect, useState } from 'react';", 'const useEffect = () => {}; const useState = (v) => [v, () => {}];')
@@ -9,13 +9,9 @@ const source = readFileSync(new URL('../../src/components/WindowControls.tsx', i
   .replace("import { useTranslation } from 'react-i18next';", 'const useTranslation = () => ({ t: (k) => k });')
   .replace("import { native } from '../lib/native';", 'const native = { startWindowDragging: async () => {} };');
 
-const js = ts.transpileModule(source, {
-  compilerOptions: {
-    module: ts.ModuleKind.ESNext,
-    target: ts.ScriptTarget.ES2022,
-    jsx: ts.JsxEmit.React,
-  },
-}).outputText;
+const js = (await transformWithOxc(source, 'WindowControls.tsx', {
+  jsx: { runtime: 'classic' },
+})).code;
 
 const { isWindowDragTarget, windowDragRegionProps } = await import(
   `data:text/javascript;base64,${Buffer.from(js).toString('base64')}`

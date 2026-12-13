@@ -373,7 +373,17 @@ async function usageCommand<T>(name: string, args?: Record<string, unknown>): Pr
 }
 
 /** Feature modules add named wrappers here; components never invoke arbitrary commands. */
+const MAX_PROMPT_BASELINES = 256;
 const promptBaselines = new Map<string, Record<string, string>>();
+function setPromptBaseline(key: string, value: Record<string, string>) {
+  if (promptBaselines.has(key)) promptBaselines.delete(key);
+  promptBaselines.set(key, value);
+  while (promptBaselines.size > MAX_PROMPT_BASELINES) {
+    const oldest = promptBaselines.keys().next().value;
+    if (oldest === undefined) break;
+    promptBaselines.delete(oldest);
+  }
+}
 const promptPaths = ['$HOME/.cliora/library.json', '$HOME/.cliora/prompts-v1.json'];
 function promptCommand<T>(name: string, context: PromptContext, args: Record<string, unknown>, kind: 'read' | 'write', options?: RemoteOperationOptions<T>): Promise<T> {
   const targetId = context.targetId && context.targetId !== 'local' ? context.targetId : null;
@@ -390,7 +400,7 @@ function promptCommand<T>(name: string, context: PromptContext, args: Record<str
   if (kind === 'write' && (!expectedFiles || promptPaths.some(path => !(path in expectedFiles)))) {
     return Promise.reject({ message: i18n.t('prompts.baselineMissing'), action: i18n.t('prompts.retry') });
   }
-  if (kind === 'write' && batch && expectedFiles && !promptBaselines.has(writeKey)) promptBaselines.set(writeKey, { ...expectedFiles });
+  if (kind === 'write' && batch && expectedFiles && !promptBaselines.has(writeKey)) setPromptBaseline(writeKey, { ...expectedFiles });
   let observed: Record<string, string> = {};
   return remoteCommand<T>(name, { ...args, targetId }, kind, { ...options, ...(expectedFiles ? { expectedFiles } : {}), onVersions: versions => { observed = { ...versions }; options?.onVersions?.(versions); } }).then(value => {
     if (getRemoteIdentity(targetId) !== identity || promptPaths.some(path => !(path in observed))) return value;
@@ -398,9 +408,9 @@ function promptCommand<T>(name: string, context: PromptContext, args: Record<str
     // A read/confirmed write may inform future actions. An unsuccessful or receipt-only
     // batch must not silently rebase an existing preview onto unrelated remote changes.
     if (kind === 'read' || name !== 'apply_prompt_batch' || result?.writeApplied) {
-      promptBaselines.set(sourceKey, observed);
-      if (result?.id && typeof result.version === 'number') promptBaselines.set(`${identity}:document:${result.id}:${result.version}`, observed);
-      if (result?.operationId) promptBaselines.set(`${identity}:batch:${result.operationId}`, observed);
+      setPromptBaseline(sourceKey, observed);
+      if (result?.id && typeof result.version === 'number') setPromptBaseline(`${identity}:document:${result.id}:${result.version}`, observed);
+      if (result?.operationId) setPromptBaseline(`${identity}:batch:${result.operationId}`, observed);
     }
     return value;
   });

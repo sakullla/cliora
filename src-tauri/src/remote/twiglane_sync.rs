@@ -130,7 +130,7 @@ impl HostConfig {
         );
         let mut digest = Sha256::new();
         digest.update(canonical.as_bytes());
-        format!("{:x}", digest.finalize())
+        crate::hex_lower(&digest.finalize())
     }
 
     fn valid(&self) -> bool {

@@ -87,7 +87,9 @@ jobs:
             if [ -n "$FIXES" ]; then echo "### 修复"; echo "$FIXES"; echo ""; fi
             if [ -n "$OTHERS" ]; then echo "### 其他"; echo "$OTHERS"; echo ""; fi
             echo "---"
-            echo "Windows: NSIS 安装包；macOS: DMG（Apple Silicon，自签证书）；Linux: deb/AppImage。"
+            echo "桌面端：Windows NSIS 安装包；macOS DMG（Apple Silicon，自签证书）；Linux deb/AppImage。"
+            echo "移动端伴侣：Android arm64 APK（稳定发布签名，未配置密钥时回退可侧载签名）；iOS 未签名 IPA（供 AltStore / SideStore / Sideloadly 侧载）。"
+            echo "自建中继：\`cliora-mobile-relay\`（Linux x86_64 / aarch64 静态二进制）与多架构 GHCR 镜像 \`ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/cliora-mobile-relay:${GITHUB_REF_NAME#v}\`（支持 \`mobile-relay/docker-compose.yml\` 部署）。"
             echo ""
             echo "> macOS 包未经过 Apple 公证。首次启动如被 Gatekeeper 拦截，请在 Finder 中右键 Cliora.app 选择“打开”，或前往“系统设置 → 隐私与安全性”选择“仍要打开”。"
           } > release-notes.md
@@ -654,9 +656,513 @@ jobs:
             sleep $((attempt * 5))
           done
 
+  build-mobile-android:
+    name: Build Android APK (arm64)
+    needs: [gate, prepare]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Gradle cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-mobile-v1-${{ hashFiles('mobile-app/src-tauri/Cargo.lock') }}
+          restore-keys: |
+            gradle-mobile-v1-
+
+      - name: Setup Android SDK and NDK
+        shell: bash
+        run: |
+          set -euo pipefail
+          android_home="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          test -d "$android_home"
+          sdkmanager="$android_home/cmdline-tools/latest/bin/sdkmanager"
+          ndk_dir="$(ls -1d "$android_home"/ndk/* 2>/dev/null | sort -V | tail -1 || true)"
+          if [ -z "$ndk_dir" ] || [ ! -d "$ndk_dir" ]; then
+            yes | "$sdkmanager" --install "ndk;27.2.12479018" >/dev/null
+            ndk_dir="$android_home/ndk/27.2.12479018"
+          fi
+          build_tools_dir="$(ls -1d "$android_home"/build-tools/* 2>/dev/null | sort -V | tail -1 || true)"
+          if [ -z "$build_tools_dir" ] || [ ! -x "$build_tools_dir/apksigner" ] || [ ! -x "$build_tools_dir/zipalign" ]; then
+            yes | "$sdkmanager" --install "build-tools;35.0.0" >/dev/null
+            build_tools_dir="$android_home/build-tools/35.0.0"
+          fi
+          echo "ANDROID_HOME=$android_home" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$android_home" >> "$GITHUB_ENV"
+          echo "NDK_HOME=$ndk_dir" >> "$GITHUB_ENV"
+          echo "ANDROID_BUILD_TOOLS=$build_tools_dir" >> "$GITHUB_ENV"
+          echo "Using ANDROID_HOME=$android_home NDK_HOME=$ndk_dir BUILD_TOOLS=$build_tools_dir"
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          shared-key: mobile-android-v1-aarch64
+          workspaces: mobile-app/src-tauri -> target
+          cache-bin: false
+          save-if: false
+
+      - name: Install frontend dependencies
+        run: |
+          npm ci --prefer-offline --no-audit --no-fund
+          npm --prefix mobile-app ci --prefer-offline --no-audit --no-fund
+
+      - name: Verify mobile versions
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          node scripts/mobile-release.mjs check-versions --version "$version"
+
+      - name: Build Android arm64 APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          npm --prefix mobile-app run tauri -- android init --ci --skip-targets-install
+          node scripts/mobile-release.mjs patch-android --android-dir mobile-app/src-tauri/gen/android
+          npm --prefix mobile-app run tauri -- android build --apk --split-per-abi --target aarch64 --ci
+          git diff --exit-code mobile-app/src-tauri/Cargo.lock
+
+      - name: Sign and verify Android arm64 APK
+        shell: bash
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          raw_apk="$(find mobile-app/src-tauri/gen/android/app/build/outputs/apk -type f -name '*release*.apk' | sort | head -1)"
+          if [ -z "$raw_apk" ] || [ ! -f "$raw_apk" ]; then
+            echo "::error::Android release APK not found under build/outputs/apk"
+            find mobile-app/src-tauri/gen/android/app/build/outputs/apk -maxdepth 5 -ls || true
+            exit 1
+          fi
+          echo "Found raw APK: $raw_apk"
+          apk_entries="$(unzip -Z1 "$raw_apk")"
+          grep -F -x -q 'lib/arm64-v8a/libcliora_mobile_lib.so' <<< "$apk_entries"
+
+          out_dir="$RUNNER_TEMP/mobile-android-dist"
+          mkdir -p "$out_dir"
+          aligned_apk="$out_dir/aligned.apk"
+          signed_apk="$out_dir/Cliora-Mobile_${version}_arm64.apk"
+
+          "$ANDROID_BUILD_TOOLS/zipalign" -f -p 4 "$raw_apk" "$aligned_apk"
+
+          ks_path="$RUNNER_TEMP/cliora-android-release.keystore"
+          cleanup() {
+            rm -f "$ks_path"
+          }
+          trap cleanup EXIT
+
+          if [ -n "${ANDROID_KEYSTORE_BASE64:-}" ]; then
+            test -n "${ANDROID_KEYSTORE_PASSWORD:-}"
+            test -n "${ANDROID_KEY_ALIAS:-}"
+            ks_pass="$ANDROID_KEYSTORE_PASSWORD"
+            ks_alias="$ANDROID_KEY_ALIAS"
+            key_pass="${ANDROID_KEY_PASSWORD:-$ANDROID_KEYSTORE_PASSWORD}"
+            printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$ks_path"
+            echo "Signing Android APK with configured release keystore (alias=$ks_alias)."
+          else
+            ks_pass="$(openssl rand -hex 24)"
+            key_pass="$ks_pass"
+            ks_alias="cliora-mobile-sideload"
+            keytool -genkeypair -v \
+              -storetype PKCS12 \
+              -keystore "$ks_path" \
+              -alias "$ks_alias" \
+              -keyalg RSA \
+              -keysize 4096 \
+              -sigalg SHA256withRSA \
+              -validity 10000 \
+              -storepass "$ks_pass" \
+              -keypass "$key_pass" \
+              -dname "CN=Cliora Mobile Sideload, O=Cliora"
+            echo "::notice::ANDROID_KEYSTORE_BASE64 is not configured; signed APK with ephemeral sideload certificate."
+          fi
+
+          "$ANDROID_BUILD_TOOLS/apksigner" sign \
+            --ks "$ks_path" \
+            --ks-key-alias "$ks_alias" \
+            --ks-pass "pass:$ks_pass" \
+            --key-pass "pass:$key_pass" \
+            --v1-signing-enabled true \
+            --v2-signing-enabled true \
+            --v3-signing-enabled true \
+            --out "$signed_apk" \
+            "$aligned_apk"
+
+          "$ANDROID_BUILD_TOOLS/apksigner" verify --verbose --print-certs "$signed_apk"
+          test -f "$signed_apk"
+
+      - name: Upload Android APK to draft release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          apk="$RUNNER_TEMP/mobile-android-dist/Cliora-Mobile_${version}_arm64.apk"
+          test -f "$apk"
+          for attempt in 1 2 3; do
+            if gh release upload "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" "$apk" --clobber; then
+              exit 0
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            sleep $((attempt * 5))
+          done
+
+  build-mobile-ios:
+    name: Build iOS unsigned IPA
+    needs: [gate, prepare]
+    runs-on: macos-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          shared-key: mobile-ios-v1-aarch64
+          workspaces: mobile-app/src-tauri -> target
+          cache-bin: false
+          save-if: false
+
+      - name: Ensure XcodeGen is installed
+        run: command -v xcodegen >/dev/null 2>&1 || brew install xcodegen
+
+      - name: Install frontend dependencies
+        run: |
+          npm ci --prefer-offline --no-audit --no-fund
+          npm --prefix mobile-app ci --prefer-offline --no-audit --no-fund
+
+      - name: Verify mobile versions
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          node scripts/mobile-release.mjs check-versions --version "$version"
+
+      - name: Build unsigned iOS app and package IPA
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          npm --prefix mobile-app run build
+          APPLE_DEVELOPMENT_TEAM="0000000000" npm --prefix mobile-app run tauri -- ios init --ci --skip-targets-install
+          node scripts/mobile-release.mjs patch-ios --apple-dir mobile-app/src-tauri/gen/apple
+
+          xcodeproj="$(find mobile-app/src-tauri/gen/apple -maxdepth 1 -name '*.xcodeproj' -type d | head -1)"
+          if [ -z "$xcodeproj" ] || [ ! -d "$xcodeproj" ]; then
+            echo "::error::Generated iOS Xcode project not found under mobile-app/src-tauri/gen/apple"
+            exit 1
+          fi
+
+          scheme="$(xcodebuild -list -json -project "$xcodeproj" | jq -r '.project.schemes[] | select(endswith("_iOS"))' | head -1)"
+          if [ -z "$scheme" ]; then
+            scheme="$(xcodebuild -list -json -project "$xcodeproj" | jq -r '.project.schemes[0]')"
+          fi
+          echo "Building unsigned iOS app: project=$xcodeproj scheme=$scheme"
+
+          derived_dir="$RUNNER_TEMP/ios-derived"
+          rm -rf "$derived_dir"
+
+          xcodebuild \
+            -project "$xcodeproj" \
+            -scheme "$scheme" \
+            -configuration Release \
+            -sdk iphoneos \
+            -arch arm64 \
+            -derivedDataPath "$derived_dir" \
+            ONLY_ACTIVE_ARCH=YES \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGN_ENTITLEMENTS="" \
+            DEVELOPMENT_TEAM="" \
+            PROVISIONING_PROFILE_SPECIFIER="" \
+            build
+
+          git diff --exit-code mobile-app/src-tauri/Cargo.lock
+
+          app_path="$(find "$derived_dir/Build/Products/Release-iphoneos" -maxdepth 1 -name '*.app' -type d | head -1)"
+          if [ -z "$app_path" ] || [ ! -d "$app_path" ]; then
+            echo "::error::Built unsigned .app bundle not found under $derived_dir/Build/Products/Release-iphoneos"
+            find "$derived_dir/Build/Products" -maxdepth 3 -ls || true
+            exit 1
+          fi
+
+          exec_name="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' "$app_path/Info.plist")"
+          test -f "$app_path/$exec_name"
+          lipo_archs="$(lipo -archs "$app_path/$exec_name")"
+          echo "iOS executable architectures: $lipo_archs"
+          grep -F -w -q 'arm64' <<< "$lipo_archs"
+          rm -rf "$app_path/_CodeSignature"
+
+          stage_dir="$RUNNER_TEMP/ios-ipa-stage"
+          out_dir="$RUNNER_TEMP/mobile-ios-dist"
+          rm -rf "$stage_dir" "$out_dir"
+          mkdir -p "$stage_dir/Payload" "$out_dir"
+          ditto "$app_path" "$stage_dir/Payload/$(basename "$app_path")"
+
+          ipa_path="$out_dir/Cliora-Mobile_${version}_ios-unsigned.ipa"
+          (cd "$stage_dir" && zip -qry "$ipa_path" Payload)
+          test -f "$ipa_path"
+
+          ipa_entries="$(unzip -Z1 "$ipa_path")"
+          grep -Eq '^Payload/[^/]+\.app/Info\.plist$' <<< "$ipa_entries"
+          sig_entries="$(grep '_CodeSignature' <<< "$ipa_entries" || true)"
+          if [ -n "$sig_entries" ]; then
+            echo "::error::Unsigned IPA must not contain _CodeSignature entries"
+            printf '%s\n' "$sig_entries"
+            exit 1
+          fi
+
+      - name: Upload unsigned iOS IPA to draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          ipa="$RUNNER_TEMP/mobile-ios-dist/Cliora-Mobile_${version}_ios-unsigned.ipa"
+          test -f "$ipa"
+          for attempt in 1 2 3; do
+            if gh release upload "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" "$ipa" --clobber; then
+              exit 0
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            sleep $((attempt * 5))
+          done
+
+  build-mobile-relay:
+    name: Build mobile relay (${{ matrix.target }})
+    needs: [gate, prepare]
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-musl
+            arch: x86_64
+            docker-arch: amd64
+            builder: musl-gcc
+          - os: ubuntu-22.04
+            target: aarch64-unknown-linux-musl
+            arch: aarch64
+            docker-arch: arm64
+            builder: zigbuild
+
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
+          persist-credentials: false
+
+      - name: Setup Node
+        uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Rust cache
+        uses: swatinem/rust-cache@v2
+        with:
+          shared-key: mobile-relay-v1-${{ matrix.target }}
+          workspaces: mobile-relay -> target
+          cache-bin: false
+          save-if: false
+
+      - name: Install musl-tools (Linux x86_64)
+        if: matrix.builder == 'musl-gcc'
+        timeout-minutes: 10
+        run: |
+          set -euo pipefail
+          bash .github/scripts/install-linux-deps.sh --configure-only
+          sudo apt-get install -y --no-install-recommends musl-tools
+
+      - name: Setup Zig (Linux aarch64)
+        if: matrix.builder == 'zigbuild'
+        uses: mlugg/setup-zig@v2
+        with:
+          version: '0.14.1'
+
+      - name: Install cargo-zigbuild (Linux aarch64)
+        if: matrix.builder == 'zigbuild'
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-zigbuild
+
+      - name: Build mobile relay (Linux x86_64 static musl)
+        if: matrix.builder == 'musl-gcc'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          export CC_x86_64_unknown_linux_musl=musl-gcc
+          export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=musl-gcc
+          export RUSTFLAGS="-D warnings -C target-feature=+crt-static -C relocation-model=static"
+          cargo build --manifest-path mobile-relay/Cargo.toml --release --locked --target "$TARGET"
+          bin="mobile-relay/target/$TARGET/release/cliora-mobile-relay"
+          test -f "$bin"
+          file_info="$(file -b "$bin")"
+          echo "$file_info"
+          grep -Eq 'ELF 64-bit.*x86-64' <<< "$file_info"
+          dynamic_section="$(readelf -d "$bin")"
+          needed_entries="$(grep '(NEEDED)' <<< "$dynamic_section" || true)"
+          if [ -n "$needed_entries" ]; then
+            echo "::error::Linux x86_64 mobile relay must be statically linked without dynamic dependencies"
+            printf '%s\n' "$dynamic_section"
+            exit 1
+          fi
+          program_headers="$(readelf -l "$bin")"
+          interpreter="$(grep 'Requesting program interpreter' <<< "$program_headers" || true)"
+          if [ -n "$interpreter" ]; then
+            echo "::error::Linux x86_64 mobile relay must not request a program interpreter"
+            printf '%s\n' "$program_headers"
+            exit 1
+          fi
+
+      - name: Build mobile relay (Linux aarch64 static musl)
+        if: matrix.builder == 'zigbuild'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          export RUSTFLAGS="-D warnings -C target-feature=+crt-static -C relocation-model=static"
+          cargo zigbuild --manifest-path mobile-relay/Cargo.toml --release --locked --target "$TARGET"
+          bin="mobile-relay/target/$TARGET/release/cliora-mobile-relay"
+          test -f "$bin"
+          file_info="$(file -b "$bin")"
+          echo "$file_info"
+          grep -Eq 'ELF 64-bit.*ARM aarch64' <<< "$file_info"
+          dynamic_section="$(readelf -d "$bin")"
+          needed_entries="$(grep '(NEEDED)' <<< "$dynamic_section" || true)"
+          if [ -n "$needed_entries" ]; then
+            echo "::error::Linux aarch64 mobile relay must be statically linked without dynamic dependencies"
+            printf '%s\n' "$dynamic_section"
+            exit 1
+          fi
+          program_headers="$(readelf -l "$bin")"
+          interpreter="$(grep 'Requesting program interpreter' <<< "$program_headers" || true)"
+          if [ -n "$interpreter" ]; then
+            echo "::error::Linux aarch64 mobile relay must not request a program interpreter"
+            printf '%s\n' "$program_headers"
+            exit 1
+          fi
+
+      - name: Pack and verify mobile relay archive
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          out_dir="$RUNNER_TEMP/mobile-relay-dist"
+          node scripts/mobile-release.mjs pack-relay \
+            --target "$TARGET" \
+            --binary "mobile-relay/target/$TARGET/release/cliora-mobile-relay" \
+            --version "$version" \
+            --tag "$RELEASE_TAG" \
+            --check-cargo-version \
+            --out-dir "$out_dir"
+
+      - name: Upload mobile relay archive to draft release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          archive="$RUNNER_TEMP/mobile-relay-dist/cliora-mobile-relay_${version}_${TARGET}.tar.gz"
+          test -f "$archive"
+          for attempt in 1 2 3; do
+            if gh release upload "$RELEASE_TAG" -R "$GITHUB_REPOSITORY" "$archive" --clobber; then
+              exit 0
+            fi
+            if [ "$attempt" -eq 3 ]; then
+              exit 1
+            fi
+            sleep $((attempt * 5))
+          done
+
+      - name: Upload static relay binary for GHCR image
+        uses: actions/upload-artifact@v4
+        with:
+          name: cliora-mobile-relay-${{ matrix.docker-arch }}
+          path: mobile-relay/target/${{ matrix.target }}/release/cliora-mobile-relay
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
   verify-release:
     name: Verify and publish release
-    needs: [gate, prepare, release, build-remote-agents]
+    needs: [gate, prepare, release, build-remote-agents, build-mobile-android, build-mobile-ios, build-mobile-relay]
     runs-on: ubuntu-22.04
     permissions:
       contents: write
@@ -696,6 +1202,7 @@ jobs:
           echo "$ASSETS"
 
           printf '%s\n' "$ASSETS" | node scripts/pack-remote-agent.mjs check-assets --version "$version"
+          printf '%s\n' "$ASSETS" | node scripts/mobile-release.mjs check-assets --version "$version"
 
       - name: Verify desktop packages exclude remote agent
         shell: bash
@@ -767,9 +1274,9 @@ jobs:
           mkdir -p "$work"
           # 远端 Agent 清单使用 .minisig 后缀，确保此处 *.sig 仅收集桌面更新器签名。
           gh release download "$GITHUB_REF_NAME" "${repo[@]}" --pattern "*.sig" --dir "$work" --clobber
-          leaked_sigs="$(find "$work" -iname '*remote-agent*')"
+          leaked_sigs="$(find "$work" \( -iname '*remote-agent*' -o -iname '*mobile*' \))"
           if [ -n "$leaked_sigs" ]; then
-            echo "::error::Remote agent signature leaked into desktop updater *.sig glob"
+            echo "::error::Non-updater signature leaked into desktop updater *.sig glob"
             printf '%s\n' "$leaked_sigs"
             exit 1
           fi
@@ -823,6 +1330,7 @@ jobs:
           version="${GITHUB_REF_NAME#v}"
           ASSETS=$(gh api "repos/${GITHUB_REPOSITORY}/releases/${RELEASE_ID}" --jq '.assets[].name')
           printf '%s\n' "$ASSETS" | node scripts/pack-remote-agent.mjs check-assets --version "$version" --require-manifest
+          printf '%s\n' "$ASSETS" | node scripts/mobile-release.mjs check-assets --version "$version"
           grep -F -x -q "latest.json" <<< "$ASSETS"
 
       - name: Publish verified release
@@ -843,3 +1351,77 @@ jobs:
               ...context.repo, release_id: Number(process.env.RELEASE_ID), draft: false,
             });
             core.info(`Published release ${process.env.RELEASE_TAG} (id=${process.env.RELEASE_ID})`);
+
+  publish-mobile-relay-image:
+    name: Publish mobile relay multi-arch image to GHCR
+    needs: [gate, build-mobile-relay, verify-release]
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
+          persist-credentials: false
+
+      - name: Download prebuilt static relay binaries (amd64)
+        uses: actions/download-artifact@v4
+        with:
+          name: cliora-mobile-relay-amd64
+          path: docker-ctx/prebuilt/amd64
+
+      - name: Download prebuilt static relay binaries (arm64)
+        uses: actions/download-artifact@v4
+        with:
+          name: cliora-mobile-relay-arm64
+          path: docker-ctx/prebuilt/arm64
+
+      - name: Verify prebuilt relay binaries
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod 755 docker-ctx/prebuilt/amd64/cliora-mobile-relay docker-ctx/prebuilt/arm64/cliora-mobile-relay
+          file_amd64="$(file -b docker-ctx/prebuilt/amd64/cliora-mobile-relay)"
+          file_arm64="$(file -b docker-ctx/prebuilt/arm64/cliora-mobile-relay)"
+          echo "amd64: $file_amd64"
+          echo "arm64: $file_arm64"
+          grep -Eq 'ELF 64-bit.*x86-64' <<< "$file_amd64"
+          grep -Eq 'ELF 64-bit.*ARM aarch64' <<< "$file_arm64"
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/cliora-mobile-relay
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest
+            type=sha,prefix=sha-
+
+      - name: Build and push multi-arch GHCR image
+        uses: docker/build-push-action@v6
+        with:
+          context: docker-ctx
+          file: mobile-relay/Dockerfile.release
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}

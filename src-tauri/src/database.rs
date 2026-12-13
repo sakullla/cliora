@@ -25,6 +25,7 @@ impl Database {
     /// Independent consumers can read a configured desktop without creating or migrating its DB.
     pub(crate) fn open_read_only(path: &Path) -> Result<Self, OpenError> {
         let connection = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        connection.execute_batch("PRAGMA busy_timeout = 5000;")?;
         let version: u32 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         if version > LATEST_VERSION {
             return Err(OpenError::UnsupportedVersion(version));
@@ -44,7 +45,9 @@ impl Database {
     fn try_open_from_test_template(path: &Path) -> Result<Option<Self>, OpenError> {
         if path == Path::new(":memory:") {
             let mut connection = Connection::open(path)?;
-            connection.execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;")?;
+            connection.execute_batch(
+            "PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000; PRAGMA temp_store = MEMORY;",
+        )?;
             let tx = connection.transaction()?;
             tx.execute_batch(&test_template().schema_sql)?;
             tx.commit()?;
@@ -83,7 +86,9 @@ impl Database {
         if version > LATEST_VERSION {
             return Err(OpenError::UnsupportedVersion(version));
         }
-        connection.execute_batch("PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL;")?;
+        connection.execute_batch(
+            "PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000; PRAGMA temp_store = MEMORY;",
+        )?;
         if version == 0 {
             let tx = connection.transaction()?;
             tx.execute_batch(

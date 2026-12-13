@@ -18,7 +18,7 @@ export function agentIdentity(snapshot: AcpSessionSnapshot): string {
 /** How this conversation is carried: the transport, its host, its authentication
  *  and the error that stopped it. A certificate problem is named, never described
  *  as a connection this host could have made without checking it. */
-export function transportLine(t: (key: string, options?: Record<string, unknown>) => string, transport: AcpTransportStatus): string {
+export function transportLine(t: { (key: string): string; (key: string, options: Record<string, unknown>): string }, transport: AcpTransportStatus): string {
   const parts = [
     t(`sessions.acpTransportKind_${transport.kind}`),
     transport.host ?? t(`sessions.acpTransportTarget_${transport.target}`),
@@ -28,7 +28,7 @@ export function transportLine(t: (key: string, options?: Record<string, unknown>
   return parts.join(' · ');
 }
 
-export function transportFailure(t: (key: string, options?: Record<string, unknown>) => string, transport: AcpTransportStatus): string {
+export function transportFailure(t: { (key: string): string; (key: string, options: Record<string, unknown>): string }, transport: AcpTransportStatus): string {
   const error = transport.error;
   if (!error) return '';
   const certificate = error.certificate

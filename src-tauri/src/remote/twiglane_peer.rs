@@ -49,7 +49,7 @@ pub(super) fn host_identity(folder: &Path) -> Result<String> {
     let mut hash = Sha256::new();
     hash.update(b"cliora-twiglane-host-key-v1\0");
     hash.update(key);
-    Ok(format!("{:x}", hash.finalize()))
+    Ok(crate::hex_lower(&hash.finalize()))
 }
 
 pub(super) fn token(folder: &Path, catalog: &str, count: usize) -> Result<String> {
@@ -63,7 +63,7 @@ pub(super) fn token(folder: &Path, catalog: &str, count: usize) -> Result<String
         }
         hash.update(key);
     }
-    Ok(format!("{:x}", hash.finalize()))
+    Ok(crate::hex_lower(&hash.finalize()))
 }
 
 pub(super) fn callback(args: &[String]) -> Result<()> {

@@ -76,7 +76,7 @@ fn discover_sources(home: &Path, cancelled: &dyn Fn() -> bool, metadata: bool) -
     for source in &mut sources {
         let id = source.path.file_stem().and_then(|stem| stem.to_str()).and_then(|stem| stem.get(stem.len().saturating_sub(36)..));
         source.native_title = id.and_then(|id| titles.get(id)).cloned();
-        let title_hash = format!("{:x}", Sha256::digest(source.native_title.as_deref().unwrap_or("").as_bytes()));
+        let title_hash = crate::hex_lower(&Sha256::digest(source.native_title.as_deref().unwrap_or("").as_bytes()));
         source.fingerprint = format!("codex-context-v2|{title_hash}|{}", source.fingerprint);
     }
     Ok(sources)

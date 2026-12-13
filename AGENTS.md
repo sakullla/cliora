@@ -13,7 +13,7 @@ Cliora is a React/TypeScript desktop CLI manager powered by Tauri 2 and Rust.
 
 ## Build, Test, and Development Commands
 
-Install Node.js, Rust 1.90+ (required by the deep-link and single-instance plugins), and platform-specific Tauri prerequisites, then run `npm ci`.
+Install Node.js, Rust 1.100+ (required by the Tauri 2 / deep-link / single-instance stack), and platform-specific Tauri prerequisites, then run `npm ci`.
 
 The app registers the `cliora://` scheme through the deep-link plugin; `cliora://review` is the inbound side of the Twiglane review protocol implemented in `src-tauri/src/twiglane.rs` (v3, with strict v2 compatibility). Windows development builds and Linux register the scheme at runtime, macOS only through an installed bundle, so scheme registration is not verified by a build.
 
@@ -40,7 +40,7 @@ The browser suite is CPU-bound: a new page and a cold app load cost about 0.9 CP
 
 ## UI Capture
 
-Run `node scripts/verify-ui-captures.mjs` to build and capture the entire desktop gallery through **one Vite preview server and one shared Chromium browser** with a bounded concurrent page pool. It writes `docs/verification/product-ui-ux/index.html`, `README.md`, and a unified `manifest.json` (recording `acceptance: { kind: 'playwright-synthetic-ipc', nativePlatform: 'unverified' }`, `shots`, and `failures`). The pictures are not a local project and are not native platform acceptance. A running desktop window is separate: `scripts/drive-records.mjs` can capture it only when that process exposes a local WebView2 CDP endpoint. Do not resize or cover the Cliora window to produce these Playwright captures; the script sets its own viewport.
+Run `node scripts/verify-ui-captures.mjs` to build and capture the entire desktop gallery through **one Vite preview server and one shared Chromium browser** with a bounded concurrent page pool. It writes `docs/verification/product-ui-ux/index.html`, `README.md`, and a unified `manifest.json` (recording `acceptance: { kind: 'playwright-synthetic-ipc', nativePlatform: 'unverified' }`, `shots`, and `failures`). The pictures are not a local project and are not native platform acceptance. Do not resize or cover the Cliora window to produce these Playwright captures; the script sets its own viewport.
 
 Common options for `verify-ui-captures.mjs` and `capture-product-ux.mjs`:
 

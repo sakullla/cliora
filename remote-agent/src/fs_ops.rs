@@ -928,7 +928,7 @@ fn classify_file_io_error(error: &std::io::Error) -> RpcError {
 }
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    crate::tx::encode_hex(&Sha256::digest(bytes))
 }
 
 #[cfg(all(test, unix))]

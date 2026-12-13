@@ -1,0 +1,28 @@
+# Multi-arch release image packaging CI-built static musl binaries for GHCR.
+# Build context expected by release.yml:
+#   prebuilt/amd64/cliora-mobile-relay
+#   prebuilt/arm64/cliora-mobile-relay
+
+FROM debian:bookworm-slim
+
+ARG TARGETARCH
+
+LABEL org.opencontainers.image.title="cliora-mobile-relay" \
+      org.opencontainers.image.description="Standalone stateless E2EE WebSocket relay for Cliora mobile remote control" \
+      org.opencontainers.image.source="https://github.com/sakullla/cliora"
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates wget \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --system --uid 10001 --no-create-home cliora
+
+COPY --chmod=755 prebuilt/${TARGETARCH}/cliora-mobile-relay /usr/local/bin/cliora-mobile-relay
+
+USER cliora
+EXPOSE 8787
+ENV CLIORA_RELAY_BIND="0.0.0.0:8787"
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
+    CMD wget -qO- http://127.0.0.1:8787/healthz >/dev/null || exit 1
+
+ENTRYPOINT ["/usr/local/bin/cliora-mobile-relay"]

@@ -5,6 +5,7 @@
 //! block, perform network/DB I/O, or acquire any lock from `acp::SESSIONS` or `session_host::SESSIONS`.
 
 use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex};
 
 use mobile_protocol::{
@@ -79,6 +80,11 @@ impl AcpCatchUpBuffer {
         Some((events, *last_seq))
     }
 
+    pub fn clear(&mut self) {
+        self.sessions.clear();
+        self.last_states.clear();
+    }
+
     pub fn forget(&mut self, session_id: &str) {
         self.sessions.remove(session_id);
         self.last_states.remove(session_id);
@@ -89,6 +95,7 @@ struct EventBus {
     tx: broadcast::Sender<RemoteEvent>,
     catchup: Mutex<AcpCatchUpBuffer>,
     signals: Mutex<Option<mpsc::UnboundedSender<InternalSignal>>>,
+    signal_active: AtomicBool,
 }
 
 impl EventBus {
@@ -98,11 +105,22 @@ impl EventBus {
             tx,
             catchup: Mutex::new(AcpCatchUpBuffer::default()),
             signals: Mutex::new(None),
+            signal_active: AtomicBool::new(false),
         }
     }
 }
 
 static BUS: LazyLock<EventBus> = LazyLock::new(EventBus::new);
+
+/// Returns true when at least one authenticated mobile client is actively subscribed.
+pub fn has_subscribers() -> bool {
+    BUS.tx.receiver_count() > 0
+}
+
+/// Returns true when the mobile remote service or any live subscriber is active.
+pub fn is_active() -> bool {
+    BUS.signal_active.load(Ordering::Relaxed) || BUS.tx.receiver_count() > 0
+}
 
 /// Subscribe to live `RemoteEvent` pushes for an authenticated mobile connection.
 pub fn subscribe() -> broadcast::Receiver<RemoteEvent> {
@@ -111,12 +129,22 @@ pub fn subscribe() -> broadcast::Receiver<RemoteEvent> {
 
 /// Register the background Attention & Offline Notifier signal channel.
 pub fn register_signal_sender(sender: Option<mpsc::UnboundedSender<InternalSignal>>) {
+    let active = sender.is_some();
+    BUS.signal_active.store(active, Ordering::Relaxed);
     if let Ok(mut slot) = BUS.signals.lock() {
         *slot = sender;
+    }
+    if !active {
+        if let Ok(mut buf) = BUS.catchup.lock() {
+            buf.clear();
+        }
     }
 }
 
 fn send_signal(signal: InternalSignal) {
+    if !BUS.signal_active.load(Ordering::Relaxed) {
+        return;
+    }
     if let Ok(slot) = BUS.signals.lock() {
         if let Some(sender) = slot.as_ref() {
             let _ = sender.send(signal);
@@ -126,11 +154,16 @@ fn send_signal(signal: InternalSignal) {
 
 /// Broadcast a raw `RemoteEvent` to all live subscribers without blocking.
 pub fn broadcast_event(event: RemoteEvent) {
-    let _ = BUS.tx.send(event);
+    if BUS.tx.receiver_count() > 0 {
+        let _ = BUS.tx.send(event);
+    }
 }
 
 /// Non-blocking hook called from `acp::emit` (never acquires ACP locks or performs I/O).
 pub fn publish_acp_event(event: &AcpEvent) {
+    if !is_active() {
+        return;
+    }
     let Ok(payload) = serde_json::to_value(event) else {
         return;
     };
@@ -144,11 +177,13 @@ pub fn publish_acp_event(event: &AcpEvent) {
     } else {
         None
     };
-    broadcast_event(RemoteEvent::AcpEvent {
-        session_id: event.session_id.clone(),
-        seq: event.seq,
-        payload,
-    });
+    if has_subscribers() {
+        broadcast_event(RemoteEvent::AcpEvent {
+            session_id: event.session_id.clone(),
+            seq: event.seq,
+            payload,
+        });
+    }
 
     match &event.update {
         AcpUpdate::Status { status } => {
@@ -251,11 +286,13 @@ pub fn publish_pty_output(session_id: &str, offset: u64, data_base64: String) {
 
 /// Non-blocking hook called when a PTY session's state changes.
 pub fn publish_pty_state(snapshot: &SessionSnapshot) {
-    if let Ok(value) = serde_json::to_value(snapshot) {
-        broadcast_event(RemoteEvent::PtyState {
-            session_id: snapshot.id.clone(),
-            session: value,
-        });
+    if has_subscribers() {
+        if let Ok(value) = serde_json::to_value(snapshot) {
+            broadcast_event(RemoteEvent::PtyState {
+                session_id: snapshot.id.clone(),
+                session: value,
+            });
+        }
     }
     send_signal(InternalSignal::AttentionDirty);
 }

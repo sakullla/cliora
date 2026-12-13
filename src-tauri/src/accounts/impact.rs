@@ -101,10 +101,7 @@ pub(super) fn fingerprint(binding: &BindingRow) -> String {
         &binding.context,
         &binding.managed,&binding.common_version,&binding.common_revision,&binding.applied_profile,
     );
-    format!(
-        "{:x}",
-        Sha256::digest(serde_json::to_vec(&values).expect("binding projection is serializable"))
-    )
+    crate::hex_lower(&Sha256::digest(serde_json::to_vec(&values).expect("binding projection is serializable")))
 }
 pub(super) fn scope(key: &str) -> (Option<Scope>, Option<String>) {
     let (_, key) = super::selection::split_key(key);
@@ -157,7 +154,7 @@ pub fn query(db: &Database, id: &str) -> Result<AccountImpact, String> {
             let reason=if !active {Some("保留的范围记录，不能作为当前范围重新应用".into())} else if profile.is_none() {Some("关联配置已不存在，请到配置页处理".into())} else if !refers {Some("配置已更换认证来源，请到配置页重新应用".into())} else if row.tool!=account.tool_id || profile.is_some_and(|profile|profile.summary.tool_id!=account.tool_id) {Some("关联配置与账号的 CLI 不匹配".into())} else if !eligible {Some("账号尚不可用于应用，请完成登录或身份核验".into())} else {None};
             let request=if eligible {let profile=&profile.unwrap().summary;Some(AccountReapplyRequest {account_id:id.into(),expected_account_version:account.version,expected_context_id:current.clone().unwrap(),tool_id:row.tool.clone(),profile_id:profile.id.clone(),expected_profile_version:profile.version,expected_profile_revision:profile.revision.clone(),scope:scope.unwrap(),project_path:project_path.clone(),expected_binding_fingerprint:fingerprint(row)})} else {None};
             let project_name=if let Some(path)=&project_path {tx.query_row("SELECT name FROM projects WHERE path=?1",[path],|row|row.get::<_,String>(0)).optional().map_err(|_|storage())?} else {None};
-            scopes.push(AccountImpactScope {binding_id:format!("{:x}",Sha256::digest(serde_json::to_vec(&(&row.tool,&row.key)).unwrap())),tool_id:row.tool.clone(),profile_id:row.profile_id.clone(),profile_name:profile.map(|profile|profile.summary.name.clone()),profile_version:row.version,scope,project_path,project_name,context_id:row.context.clone(),context_kind:context_kind(row.context.as_deref(),&known),active,needs_reapply,can_reapply:eligible,reason,reapply_request:request});
+            scopes.push(AccountImpactScope {binding_id:crate::hex_lower(&Sha256::digest(serde_json::to_vec(&(&row.tool,&row.key)).unwrap())),tool_id:row.tool.clone(),profile_id:row.profile_id.clone(),profile_name:profile.map(|profile|profile.summary.name.clone()),profile_version:row.version,scope,project_path,project_name,context_id:row.context.clone(),context_kind:context_kind(row.context.as_deref(),&known),active,needs_reapply,can_reapply:eligible,reason,reapply_request:request});
         }
         let mut usage_references=vec![];
         {let mut statement=tx.prepare("SELECT id,version,json_extract(data,'$.config.label'),json_extract(data,'$.config.enabled'),json_extract(data,'$.config.identity.accountId'),json_extract(data,'$.config.identity.contextId'),json_extract(data,'$.config.identity.profileId'),json_extract(data,'$.config.program.kind') FROM usage_queries ORDER BY rowid").map_err(|_|storage())?;

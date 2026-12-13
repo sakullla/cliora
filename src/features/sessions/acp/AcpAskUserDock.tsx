@@ -87,7 +87,7 @@ function actionKindOf(item: AcpActionDockItem): AcpActionKind {
 
 function actionKindMeta(
   item: AcpActionDockItem,
-  t: (key: string, opts?: Record<string, unknown>) => string,
+  t: { (key: string): string; (key: string, opts: Record<string, unknown>): string },
 ): { icon: IconName; label: string } {
   if (item.kind === 'access') {
     return { icon: 'folder', label: t('sessions.acpCardAccess') };
@@ -122,7 +122,7 @@ function permissionActionKey(kind: string | null | undefined): string {
 function summarizeDockItem(
   item: AcpActionDockItem,
   directory: string | undefined,
-  t: (key: string, opts?: Record<string, unknown>) => string,
+  t: { (key: string): string; (key: string, opts: Record<string, unknown>): string },
   fallback: string,
 ): string {
   if (item.kind === 'access') {

@@ -25,13 +25,10 @@ pub struct PortableDeployment {
 impl PortableDeployment {
     pub(super) fn id(&self) -> String {
         let scope = paths::encode_scope(&self.scope_key);
-        format!(
-            "{:x}",
-            Sha256::digest(format!(
+        crate::hex_lower(&Sha256::digest(format!(
                 "{}\0{}\0{}\0{scope}",
                 self.resource_kind, self.resource_id, self.tool
-            ))
-        )
+            )))
     }
     pub(super) fn valid(&self) -> bool {
         let (_, scope) = crate::accounts::selection::split_key(&self.scope_key);

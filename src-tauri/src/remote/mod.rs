@@ -3073,7 +3073,7 @@ fn control_socket_path(root: &Path, target: &RemoteTarget) -> Option<String> {
         &target.identity_file,
     ))
     .ok()?;
-    let digest = format!("{:x}", Sha256::digest(identity));
+    let digest = crate::hex_lower(&Sha256::digest(identity));
     let path = root.join(format!("ctl-{}", &digest[..32]));
     let path = path.to_str()?;
     if path.len() > 80 {

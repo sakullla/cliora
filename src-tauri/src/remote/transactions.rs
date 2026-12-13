@@ -65,7 +65,7 @@ pub fn snapshot(id: &str) -> Versions {
 }
 
 pub fn digest(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    crate::hex_lower(&Sha256::digest(bytes))
 }
 
 pub fn observe(path: &str, bytes: Option<&[u8]>) {

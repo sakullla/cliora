@@ -3,7 +3,7 @@ name = "cliora-mobile-relay"
 version = "0.4.260"
 description = "Standalone stateless self-hosted E2EE WebSocket relay for Cliora mobile remote control"
 edition = "2021"
-rust-version = "1.90"
+rust-version = "1.100"
 
 [lints.rust]
 # rustc excludes linker_messages from the warnings lint group.
@@ -18,7 +18,7 @@ name = "cliora_mobile_relay"
 path = "src/lib.rs"
 
 [dependencies]
-base64 = "0.22"
+base64 = "0.23"
 futures-util = "0.3"
 mobile-protocol = { path = "../mobile-protocol" }
 serde = { version = "1", features = ["derive"] }

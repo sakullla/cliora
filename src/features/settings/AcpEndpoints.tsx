@@ -43,7 +43,7 @@ function addressLabel(row: AcpEndpointSummary) {
 }
 
 /** What a finished test says: the negotiation result, or the failure with its reason. */
-function testDetail(t: (key: string, options?: Record<string, unknown>) => string, result: EndpointTest) {
+function testDetail(t: { (key: string): string; (key: string, options: Record<string, unknown>): string }, result: EndpointTest) {
   if (!result.ok) {
     const certificate = result.certificate ? ` ${t(`sessions.acpTransportCertificate_${result.certificate}`)}` : '';
     return `${result.error ?? t('settings.acpEndpoints.testFailed')}${certificate}`;

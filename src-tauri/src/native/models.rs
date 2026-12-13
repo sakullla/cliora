@@ -311,7 +311,7 @@ fn cache_key(connection: &Connection) -> String {
         connection.base_url,
         connection.secret_ref.as_deref().unwrap_or("")
     );
-    format!("{:x}", Sha256::digest(input.as_bytes()))
+    crate::hex_lower(&Sha256::digest(input.as_bytes()))
 }
 
 fn now() -> u64 {

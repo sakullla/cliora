@@ -621,10 +621,7 @@ fn sessions_from_home_report(
             .filter(|id| super::valid_native_id(id))
             .is_none()
             .then(|| "原始记录没有可验证的恢复 ID".to_owned());
-        let digest = format!(
-            "{:x}",
-            Sha256::digest(format!("{}:{key}", adapter.id()).as_bytes())
-        );
+        let digest = crate::hex_lower(&Sha256::digest(format!("{}:{key}", adapter.id()).as_bytes()));
         let id = format!("remote-native:{target_id}:{}:{digest}", adapter.id());
         let message_count = parsed.messages.len();
         let usage_count = parsed.usage.len();

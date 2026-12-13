@@ -178,7 +178,7 @@ fn file_summary(bytes: &[u8]) -> (Option<String>, usize, String) {
     let text = (bytes.len() <= TEXT_PREVIEW_BYTES && !bytes.contains(&0))
         .then(|| std::str::from_utf8(bytes).ok().map(str::to_owned))
         .flatten();
-    (text, bytes.len(), format!("{:x}", Sha256::digest(bytes)))
+    (text, bytes.len(), crate::hex_lower(&Sha256::digest(bytes)))
 }
 
 fn compare_files(
@@ -1081,7 +1081,7 @@ fn digest(files: &BTreeMap<String, String>) -> Result<String, String> {
     // Hash serialized bytes directly; don't allocate a second complete base64 package.
     let mut hash = Sha256::new();
     serde_json::to_writer(HashWriter(&mut hash), files).map_err(|error| error.to_string())?;
-    Ok(format!("{:x}", hash.finalize()))
+    Ok(crate::hex_lower(&hash.finalize()))
 }
 struct HashWriter<'a>(&'a mut Sha256);
 impl std::io::Write for HashWriter<'_> {
@@ -1208,7 +1208,7 @@ fn inventory_digest(path: &Path) -> Result<String, String> {
         hash.update(b"\"");
     }
     hash.update(b"}");
-    Ok(format!("{:x}", hash.finalize()))
+    Ok(crate::hex_lower(&hash.finalize()))
 }
 
 fn local_candidate(source: &str) -> Result<Candidate, String> {
@@ -1646,7 +1646,7 @@ fn target_token(
         managed,
     ))
     .map_err(|error| error.to_string())?;
-    Ok(format!("{:x}", Sha256::digest(bound)))
+    Ok(crate::hex_lower(&Sha256::digest(bound)))
 }
 
 pub fn scan_native(

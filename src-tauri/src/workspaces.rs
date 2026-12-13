@@ -133,7 +133,7 @@ fn name(value: &str) -> Result<String, String> {
     Ok(value.into())
 }
 fn digest(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    crate::hex_lower(&Sha256::digest(bytes))
 }
 fn private_file(file: &File) -> Result<(), String> {
     #[cfg(unix)]

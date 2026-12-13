@@ -3,7 +3,7 @@ name = "cliora-remote-agent"
 version = "0.4.260"
 description = "Standalone cross-platform SSH remote agent for Cliora"
 edition = "2021"
-rust-version = "1.90"
+rust-version = "1.100"
 
 [lints.rust]
 linker_messages = "deny"
@@ -17,12 +17,12 @@ name = "cliora_remote_agent"
 path = "src/lib.rs"
 
 [dependencies]
-base64 = "0.22"
+base64 = "0.23"
 flate2 = "1"
-rusqlite = { version = "0.40", features = ["bundled", "limits"] }
+rusqlite = { version = "0.44", features = ["bundled", "limits"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-sha2 = "0.10"
+sha2 = "0.11"
 tempfile = "3"
 uuid = { version = "1", features = ["v4"] }
 
@@ -32,7 +32,7 @@ libc = "0.2"
 [target.'cfg(windows)'.dependencies]
 portable-pty = "0.9"
 tokio = { version = "1", features = ["rt", "net", "io-util", "sync", "time", "macros"] }
-windows-sys = { version = "0.61.2", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_Security_Authorization",

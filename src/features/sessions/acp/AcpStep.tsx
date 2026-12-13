@@ -61,7 +61,7 @@ export function toolExitOf(call: AcpToolCall, snapshot: AcpTimelineRowState): { 
 }
 
 /** The status chip of a failed call (ADR-4): "失败 · 退出码 N" when the exit is known. */
-export function failedStatusLabel(call: AcpToolCall, snapshot: AcpTimelineRowState, t: (key: string, opts?: Record<string, unknown>) => string): { label: string; exit: string | null } {
+export function failedStatusLabel(call: AcpToolCall, snapshot: AcpTimelineRowState, t: { (key: string): string; (key: string, opts: Record<string, unknown>): string }): { label: string; exit: string | null } {
   const exit = toolExitOf(call, snapshot);
   if (!exit) return { label: t('sessions.acpToolFailed'), exit: null };
   return 'code' in exit
@@ -71,7 +71,7 @@ export function failedStatusLabel(call: AcpToolCall, snapshot: AcpTimelineRowSta
 
 /** Short single-line reason shown on a folded failed step (exit code or first error line).
  *  With `omitExit` the exit is left to the status chip and only the error line remains. */
-export function failedStepHint(call: AcpToolCall, snapshot: AcpTimelineRowState, t: (key: string, opts?: Record<string, unknown>) => string, omitExit = false): string {
+export function failedStepHint(call: AcpToolCall, snapshot: AcpTimelineRowState, t: { (key: string): string; (key: string, opts: Record<string, unknown>): string }, omitExit = false): string {
   for (const content of call.content) {
     if (content.type === 'terminal') {
       const exit = acpTerminal(snapshot, content.terminalId)?.exitStatus;

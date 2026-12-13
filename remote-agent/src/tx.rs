@@ -230,8 +230,18 @@ pub fn is_terminal_outcome(outcome: &str) -> bool {
     )
 }
 
+pub fn encode_hex(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for &b in bytes {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
+}
+
 pub fn digest_hex(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    encode_hex(&Sha256::digest(bytes))
 }
 
 pub fn fingerprint(path: &Path) -> Result<String, RpcError> {
@@ -262,13 +272,20 @@ pub fn fingerprint(path: &Path) -> Result<String, RpcError> {
         )
     })?;
     let mut hasher = Sha256::new();
-    std::io::copy(&mut file, &mut hasher).map_err(|error| {
-        RpcError::new(
-            "tx_io_error",
-            format!("Failed hashing {}: {error}", path.display()),
-        )
-    })?;
-    Ok(format!("{:x}", hasher.finalize()))
+    let mut buf = [0u8; 8192];
+    loop {
+        let read = std::io::Read::read(&mut file, &mut buf).map_err(|error| {
+            RpcError::new(
+                "tx_io_error",
+                format!("Failed hashing {}: {error}", path.display()),
+            )
+        })?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buf[..read]);
+    }
+    Ok(encode_hex(&hasher.finalize()))
 }
 
 fn owned_restore(path: &Path, expected_hash: &str) -> bool {

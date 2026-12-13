@@ -88,7 +88,7 @@ fn verify_artifact(digest: &str, signature: &str) -> Result<()> {
         use sha2::{Digest, Sha256};
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Twiglane/remote-agent/agent");
         let bytes = std::fs::read(path).map_err(|_| "development_artifact_unavailable")?;
-        if format!("{:x}", Sha256::digest(bytes)) == digest {
+        if crate::hex_lower(&Sha256::digest(bytes)) == digest {
             return Ok(());
         }
         return Err("invalid_artifact");
@@ -513,7 +513,7 @@ mod tests {
             .unwrap();
         assert!(privacy.status.success(), "{}", String::from_utf8_lossy(&privacy.stderr));
         let bytes = b"binary\x00\xff\x0a\x0d\x1a";
-        let digest = format!("{:x}", Sha256::digest(bytes));
+        let digest = crate::hex_lower(&Sha256::digest(bytes));
         let run = |op: &str, input: &[u8]| {
             let command = windows_v2_command(op, &digest).unwrap();
             let mut words = command.split_ascii_whitespace();

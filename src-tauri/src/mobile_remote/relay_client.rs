@@ -15,7 +15,7 @@ use mobile_protocol::{
     RelayFrame, RelayRegister, RelayRole, TransportKind, DEFAULT_RELAY_HEARTBEAT_SECS,
     MAX_FRAME_BYTES,
 };
-use rand::RngCore;
+use rand::Rng;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;

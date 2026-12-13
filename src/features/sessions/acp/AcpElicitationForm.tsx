@@ -274,7 +274,7 @@ export function AcpElicitationForm({
     const value = values[name];
     const head = <span className={styles.fieldHead}>{visibleControls(labelText)}{required.has(name) && <span className={styles.fieldRequired} aria-hidden="true">*</span>}</span>;
     const hint = fieldCopy.description ? <span id={`${id}-hint`} className={styles.fieldHint}>{visibleControls(fieldCopy.description)}</span> : null;
-    const message = error ? <span id={`${id}-error`} className={styles.fieldError}>{t(error.key, error.values)}</span> : null;
+    const message = error ? <span id={`${id}-error`} className={styles.fieldError}>{error.values ? t(error.key, error.values) : t(error.key)}</span> : null;
 
     if (field.type === 'boolean') {
       return <div key={name} className={styles.field} data-field={name}>

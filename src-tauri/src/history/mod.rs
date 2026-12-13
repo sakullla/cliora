@@ -640,7 +640,7 @@ fn source_change_time(_path: &Path, metadata: &fs::Metadata, _cancelled: &dyn Fn
         let mut file = fs::File::open(_path).map_err(|e| e.to_string())?;
         let mut digest = Sha256::new(); let mut buffer = [0u8;64*1024];
         loop { check_cancelled(_cancelled)?; let count = file.read(&mut buffer).map_err(|e| e.to_string())?; if count == 0 {break;} digest.update(&buffer[..count]); }
-        Ok(format!("{:x}",digest.finalize()))
+        Ok(crate::hex_lower(&digest.finalize()))
     }
 }
 
@@ -916,7 +916,7 @@ pub(crate) fn raw_string_after<'a>(raw: &'a [u8], marker: &[u8]) -> Option<&'a [
 }
 
 fn stable_id(tool: &str, key: &str) -> String {
-    format!("{:x}", Sha256::digest(format!("{tool}:{key}").as_bytes()))
+    crate::hex_lower(&Sha256::digest(format!("{tool}:{key}").as_bytes()))
 }
 
 #[derive(Clone, Debug, Serialize)]

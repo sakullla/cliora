@@ -302,7 +302,7 @@ export function parseMcpServerCollection(text: string): McpParsedServer[] {
 }
 
 /** Text for each parse diagnostic; `t` is the i18n translate function. */
-export function mcpParseIssueTexts(t: (key: string, options?: Record<string, unknown>) => string, server: Pick<McpParsedServer, 'invalid' | 'unknownFields' | 'unknownTransport'>): string[] {
+export function mcpParseIssueTexts(t: { (key: string): string; (key: string, options: Record<string, unknown>): string }, server: Pick<McpParsedServer, 'invalid' | 'unknownFields' | 'unknownTransport'>): string[] {
   return server.invalid.map(issue => t('tools.mcp.parseIssue.' + issue, { fields: server.unknownFields.join(', '), transport: server.unknownTransport }));
 }
 

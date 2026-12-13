@@ -1047,7 +1047,7 @@ fn remote_terminal_plan(
         // Repeated recovery attempts for one origin contend for the same mux
         // name. The mux creates it atomically, so two calls cannot spawn twins.
         let session = if resume {
-            let digest = format!("{:x}", Sha256::digest(id));
+            let digest = crate::hex_lower(&Sha256::digest(id));
             remote_session_name(project_key, Some(&digest[..32]))
         } else { indexed.remote_session_id.clone() };
         (session, indexed.directory.clone(), indexed.mode, native_id)

@@ -1,16 +1,31 @@
-import { Children, cloneElement, isValidElement, useRef, useState, type ReactElement, type ReactNode } from 'react';
+import { Children, cloneElement, isValidElement, useEffect, useRef, useState, type ReactElement, type ReactNode } from 'react';
 import Markdown, { defaultUrlTransform, type ExtraProps } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkMath from 'remark-math';
 import { useTranslation } from 'react-i18next';
-import katex from 'katex';
-import 'katex/dist/katex.min.css';
 import { writeClipboard } from '../lib/clipboard';
 import { headingSlug, isFileLinkHref, isRelativeHref, looksLikeFilePath, scrollToAnchor, splitAnchor } from '../lib/markdownLinks';
-import { guardCurrencyMath, isAllowedMarkdownImageSrc, isSafeResolvedImageUrl, remarkMathGuard, renderLatexToHtml } from '../lib/mathGuard';
+import { guardCurrencyMath, isAllowedMarkdownImageSrc, isSafeResolvedImageUrl, remarkMathGuard, renderLatexToHtml, type KatexRenderFn } from '../lib/mathGuard';
 import { useAcpContextTarget } from '../features/sessions/acp/acpContextTarget';
 import { TextLink } from './TextLink';
 import styles from './MarkdownView.module.css';
+
+let cachedKatexRender: KatexRenderFn | null = null;
+let katexLoadPromise: Promise<KatexRenderFn> | null = null;
+
+function loadKatex(): Promise<KatexRenderFn> {
+  if (cachedKatexRender) return Promise.resolve(cachedKatexRender);
+  if (!katexLoadPromise) {
+    katexLoadPromise = Promise.all([
+      import('katex'),
+      import('katex/dist/katex.min.css'),
+    ]).then(([mod]) => {
+      cachedKatexRender = mod.default.renderToString;
+      return cachedKatexRender;
+    });
+  }
+  return katexLoadPromise;
+}
 
 export type MarkdownHighlight = {
   query: string;
@@ -212,6 +227,16 @@ export default function MarkdownView({ text, resolve, onOpen, files, onOpenExter
     ? <ContextFileLink path={path} open={open}>{link}</ContextFileLink>
     : link);
   const preparedText = guardCurrencyMath(wiki ? withWikiLinks(text) : text);
+  const mayHaveMath = preparedText.includes('$');
+  const [katexRender, setKatexRender] = useState<KatexRenderFn | null>(() => cachedKatexRender);
+  useEffect(() => {
+    if (!mayHaveMath || katexRender) return;
+    let alive = true;
+    void loadKatex().then((render) => {
+      if (alive) setKatexRender(() => render);
+    });
+    return () => { alive = false; };
+  }, [mayHaveMath, katexRender]);
   const urlTransform = (files?.acceptAbsolute || resolveImage)
     ? (url: string) => {
       if (files?.acceptAbsolute && isFileLinkHref(url)) return url;
@@ -251,7 +276,7 @@ export default function MarkdownView({ text, resolve, onOpen, files, onOpenExter
       const value = typeof children === 'string' ? children : null;
       const classes = className ? className.split(/\s+/) : [];
       if (classes.includes('math-inline') && value !== null) {
-        const html = renderLatexToHtml(value, false, katex.renderToString);
+        const html = katexRender ? renderLatexToHtml(value, false, katexRender) : null;
         if (html) {
           return <span className={styles.mathInline} data-markdown-math="inline" dangerouslySetInnerHTML={{ __html: html }} />;
         }
@@ -274,7 +299,7 @@ export default function MarkdownView({ text, resolve, onOpen, files, onOpenExter
       const hastNode = node as HastNode;
       if (isDisplayMathPre(hastNode)) {
         const source = textOf(hastNode);
-        const html = renderLatexToHtml(source, true, katex.renderToString);
+        const html = katexRender ? renderLatexToHtml(source, true, katexRender) : null;
         if (html) {
           return <div className={styles.mathDisplay} data-markdown-math="display" dangerouslySetInnerHTML={{ __html: html }} />;
         }

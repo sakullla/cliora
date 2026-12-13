@@ -197,7 +197,7 @@ fn load_uncached(
     let mut inventory = Inventory {
         plugins: adapter.parse_remote_inventory(&plugin_target, os, &documents, directories)
             .map_err(RemoteError::Storage)?,
-        baseline: format!("{:x}", Sha256::digest(serde_json::to_vec(&(
+        baseline: crate::hex_lower(&Sha256::digest(serde_json::to_vec(&(
             &target.id, target.updated_at, &plugin_target, &documents, directories,
         )).map_err(|_| invalid_response())?)),
         ..Inventory::default()

@@ -245,8 +245,10 @@ pub fn adopt_native(db: &Database, home: &Path, tool: &str, label: &str) -> Resu
     context::check_path(&root)?;
     let root = root.canonicalize().map_err(|_| "原生账号目录不存在")?;
     let id = format!(
-        "adopted-{tool}-{:x}",
-        Sha256::digest(root.to_string_lossy().to_lowercase().as_bytes())
+        "adopted-{tool}-{}",
+        crate::hex_lower(&Sha256::digest(
+            root.to_string_lossy().to_lowercase().as_bytes()
+        ))
     );
     if list(db)?.iter().any(|account| {
         account

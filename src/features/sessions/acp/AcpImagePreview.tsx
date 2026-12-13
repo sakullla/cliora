@@ -32,9 +32,9 @@ export function useAcpImages(messageId: string): readonly CachedImage[] {
  * person learns whether the original was too large, of a format this host does not
  * hold, undecodable, or simply not part of the history that was replayed.
  */
-export function mediaFailureText(t: (key: string, options?: Record<string, unknown>) => string, failure: MediaFailure): string {
+export function mediaFailureText(t: { (key: string): string; (key: string, options: Record<string, unknown>): string }, failure: MediaFailure): string {
   const message = mediaFailureMessage(failure);
-  return t(message.key, message.options);
+  return message.options ? t(message.key, message.options) : t(message.key);
 }
 
 /** A picture that is not shown, with the reason it is not (never a blank box). */

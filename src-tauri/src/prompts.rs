@@ -682,7 +682,7 @@ pub fn validate_batch(batch: &PromptBatch) -> Result<(), String> {
     Ok(())
 }
 pub fn item_digest(item: &BatchItem) -> Result<String, String> {
-    Ok(format!("{:x}", Sha256::digest(json(item)?.as_bytes())))
+    Ok(crate::hex_lower(&Sha256::digest(json(item)?.as_bytes())))
 }
 fn failed(item: &BatchItem, error: String) -> BatchItemResult {
     BatchItemResult {
@@ -864,7 +864,7 @@ pub fn preview_import(
     // replacement targets. Stable item IDs still let users keep copies or skip rows.
     let keys: Vec<_> = rows.iter().map(|row| (
         row.item.draft.title.to_ascii_lowercase(),
-        format!("{:x}", Sha256::digest(row.item.draft.body.as_bytes())),
+        crate::hex_lower(&Sha256::digest(row.item.draft.body.as_bytes())),
     )).collect();
     let mut titles: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
     let mut bodies: BTreeMap<&str, Vec<usize>> = BTreeMap::new();

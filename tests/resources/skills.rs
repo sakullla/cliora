@@ -1762,7 +1762,7 @@ fn streamed_inventory_matches_package_digest_and_list_metadata() {
         fs::write(root.join(name), bytes).unwrap();
     }
     let (_, _, files, expected) = snapshot(&root).unwrap();
-    assert_eq!(expected, format!("{:x}", Sha256::digest(serde_json::to_vec(&files).unwrap())));
+    assert_eq!(expected, crate::hex_lower(&Sha256::digest(serde_json::to_vec(&files).unwrap())));
     assert_eq!(inventory_digest(&root).unwrap(), expected);
     let db = Database::open(&temp.path().join("app.db")).unwrap();
     let imported = import_local(&db, root.to_str().unwrap(), None, None).unwrap();

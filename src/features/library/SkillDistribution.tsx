@@ -43,7 +43,7 @@ export function SkillDistribution({ item, tools, projects, installations, initia
   const firstProject = mine.find((entry) => entry.scope === 'project');
   const openOnProject = !initialTools.length && !globalIds.length && !!firstProject;
   const [scope, setScope] = useState<Scope>(openOnProject ? 'project' : 'global');
-  const [projectPath, setProjectPath] = useState<string | null>((openOnProject ? firstProject?.projectPath ?? null : null) ?? projects.find((item) => item.available && item.path)?.path ?? null);
+  const [projectPath, setProjectPath] = useState<string | null>((openOnProject ? firstProject?.projectPath : null) ?? projects.find((item) => item.available && item.path)?.path ?? null);
   const [selected, setSelected] = useState<string[]>(initialTools.length ? initialTools : openOnProject ? mine.filter((entry) => entry.scope === 'project' && samePath(entry.projectPath, firstProject?.projectPath)).map((entry) => entry.toolId) : globalIds);
   const [pending, setPending] = useState<Array<SkillTargetPreview & { toolId: string }>>([]);
   const [busy, setBusy] = useState(false);

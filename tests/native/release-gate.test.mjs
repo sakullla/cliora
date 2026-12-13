@@ -13,9 +13,12 @@ import {
   REMOTE_AGENT_TARGETS,
   archiveFilename,
   assertDesktopConfigExcludesRemoteAgent,
+  assertStaticLinuxAgent,
   createTarGz,
   createZip,
+  elfInterpreter,
   generateReleaseManifest,
+  getTargetSpec,
   packRemoteAgent,
   parseMinisignPubkey,
   readCargoPackageVersion,
@@ -28,6 +31,22 @@ import {
   verifyReleaseAssetNames,
   verifyRemoteAgentArchive,
 } from '../../scripts/pack-remote-agent.mjs';
+import {
+  MOBILE_RELAY_TARGETS,
+  OPTIONAL_ANDROID_FEATURES,
+  REQUIRED_ANDROID_PERMISSIONS,
+  REQUIRED_IOS_PLIST_STRINGS,
+  checkMobileVersions,
+  mobileAndroidApkFilename,
+  mobileIosIpaFilename,
+  mobileRelayArchiveFilename,
+  mobileReleaseAssetNames,
+  packMobileRelay,
+  patchAndroidManifest,
+  patchIosInfoPlist,
+  verifyMobileRelayArchive,
+  verifyMobileReleaseAssetNames,
+} from '../../scripts/mobile-release.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -429,7 +448,14 @@ test('release.yml, ci.yml, tauri.conf.json, Cargo.toml, and .gitignore enforce r
 
   const releaseYml = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'release.yml'), 'utf8');
   assert.match(releaseYml, /^\s{2}build-remote-agents:/m);
-  assert.match(releaseYml, /needs:\s*\[gate,\s*prepare,\s*release,\s*build-remote-agents\]/);
+  assert.match(releaseYml, /^\s{2}build-mobile-android:/m);
+  assert.match(releaseYml, /^\s{2}build-mobile-ios:/m);
+  assert.match(releaseYml, /^\s{2}build-mobile-relay:/m);
+  assert.match(releaseYml, /^\s{2}publish-mobile-relay-image:/m);
+  assert.match(
+    releaseYml,
+    /needs:\s*\[gate,\s*prepare,\s*release,\s*build-remote-agents,\s*build-mobile-android,\s*build-mobile-ios,\s*build-mobile-relay\]/,
+  );
   for (const spec of REMOTE_AGENT_TARGETS) {
     assert.ok(releaseYml.includes(spec.triple), `release.yml missing target ${spec.triple}`);
   }
@@ -460,4 +486,194 @@ test('release.yml, ci.yml, tauri.conf.json, Cargo.toml, and .gitignore enforce r
 
   const gitignore = fs.readFileSync(path.join(REPO_ROOT, '.gitignore'), 'utf8');
   assert.match(gitignore, /^remote-agent\/target\/$/m);
+});
+
+test('packs and verifies static Linux mobile relay archives and rejects dynamic ELF interpreters', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cliora-mobile-relay-pack-'));
+  try {
+    const version = readDefaultVersion(REPO_ROOT);
+    const outDir = path.join(tmpDir, 'dist');
+
+    for (const spec of MOBILE_RELAY_TARGETS) {
+      const binPath = path.join(tmpDir, `${spec.triple}-cliora-mobile-relay`);
+      fs.writeFileSync(binPath, Buffer.from(`static-relay-test-binary-${spec.triple}`));
+      const packed = packMobileRelay({
+        repoRoot: REPO_ROOT,
+        target: spec.triple,
+        binaryPath: binPath,
+        version,
+        expectedTag: `v${version}`,
+        checkCargoVersion: true,
+        outDir,
+      });
+
+      assert.equal(packed.archiveName, mobileRelayArchiveFilename(version, spec.triple));
+      assert.equal(packed.binaryName, 'cliora-mobile-relay');
+      const entries = readTarGz(fs.readFileSync(packed.archivePath));
+      assert.deepEqual(entries.map((entry) => entry.name), ['cliora-mobile-relay']);
+
+      const reverified = verifyMobileRelayArchive(packed.archivePath, { expectedTarget: spec.triple });
+      assert.equal(reverified.binarySha256, packed.binarySha256);
+    }
+
+    // Minimal ELF64 with PT_INTERP must be rejected before packing.
+    const interp = Buffer.from('/lib/ld-musl-x86_64.so.1\0');
+    const phoff = 64;
+    const phentsize = 56;
+    const dataStart = phoff + phentsize;
+    const dynamicElf = Buffer.alloc(dataStart + interp.length);
+    dynamicElf.writeUInt32BE(0x7f454c46, 0);
+    dynamicElf[4] = 2;
+    dynamicElf[5] = 1;
+    dynamicElf.writeBigUInt64LE(BigInt(phoff), 32);
+    dynamicElf.writeUInt16LE(phentsize, 54);
+    dynamicElf.writeUInt16LE(1, 56);
+    dynamicElf.writeUInt32LE(3, phoff);
+    dynamicElf.writeBigUInt64LE(BigInt(dataStart), phoff + 8);
+    dynamicElf.writeBigUInt64LE(BigInt(interp.length), phoff + 32);
+    interp.copy(dynamicElf, dataStart);
+
+    const dynamicBinPath = path.join(tmpDir, 'dynamic-relay');
+    fs.writeFileSync(dynamicBinPath, dynamicElf);
+    assert.throws(
+      () => packMobileRelay({
+        repoRoot: REPO_ROOT,
+        target: 'x86_64-unknown-linux-musl',
+        binaryPath: dynamicBinPath,
+        version,
+        outDir,
+      }),
+      /program interpreter \/lib\/ld-musl-x86_64\.so\.1/,
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('mobile manifest/plist patchers are idempotent and add required permissions', () => {
+  const sampleManifest = [
+    '<?xml version="1.0" encoding="utf-8"?>',
+    '<manifest xmlns:android="http://schemas.android.com/apk/res/android">',
+    '    <uses-permission android:name="android.permission.INTERNET" />',
+    '    <application android:label="Cliora Mobile">',
+    '    </application>',
+    '</manifest>',
+  ].join('\n');
+
+  const patchedManifest = patchAndroidManifest(sampleManifest);
+  for (const perm of REQUIRED_ANDROID_PERMISSIONS) {
+    const matches = patchedManifest.match(new RegExp(`android:name="${perm.replaceAll('.', '\\.')}"`, 'g')) ?? [];
+    assert.equal(matches.length, 1, `expected single permission entry for ${perm}`);
+  }
+  for (const feat of OPTIONAL_ANDROID_FEATURES) {
+    assert.ok(patchedManifest.includes(`android:name="${feat}" android:required="false"`));
+  }
+  assert.equal(patchAndroidManifest(patchedManifest), patchedManifest);
+
+  const samplePlist = [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<plist version="1.0">',
+    '<dict>',
+    '\t<key>CFBundleIdentifier</key>',
+    '\t<string>com.cliora.mobile</string>',
+    '</dict>',
+    '</plist>',
+  ].join('\n');
+
+  const patchedPlist = patchIosInfoPlist(samplePlist);
+  for (const key of Object.keys(REQUIRED_IOS_PLIST_STRINGS)) {
+    assert.ok(patchedPlist.includes(`<key>${key}</key>`), `missing iOS plist key ${key}`);
+  }
+  assert.ok(patchedPlist.includes('<key>ITSAppUsesNonExemptEncryption</key>'));
+  assert.equal(patchIosInfoPlist(patchedPlist), patchedPlist);
+});
+
+test('mobile/relay release asset gate, version sync, GHCR compose, and workflow contract stay consistent', () => {
+  const version = readDefaultVersion(REPO_ROOT);
+  assert.deepEqual(checkMobileVersions(version, REPO_ROOT), { ok: true, version });
+
+  const mobilePkg = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'mobile-app', 'package.json'), 'utf8'));
+  assert.equal(mobilePkg.scripts?.tauri, 'node ../node_modules/@tauri-apps/cli/tauri.js');
+
+  const mobileAssets = mobileReleaseAssetNames(version);
+  assert.ok(mobileAssets.includes(mobileAndroidApkFilename(version)));
+  assert.ok(mobileAssets.includes(mobileIosIpaFilename(version)));
+  for (const spec of MOBILE_RELAY_TARGETS) {
+    assert.ok(mobileAssets.includes(mobileRelayArchiveFilename(version, spec.triple)));
+  }
+  assert.equal(verifyMobileReleaseAssetNames(mobileAssets, { version }), true);
+
+  for (const missing of mobileAssets) {
+    assert.throws(
+      () => verifyMobileReleaseAssetNames(mobileAssets.filter((name) => name !== missing), { version }),
+      new RegExp(missing.replaceAll('.', '\\.')),
+    );
+  }
+  assert.throws(
+    () => verifyMobileReleaseAssetNames([...mobileAssets, `${mobileAndroidApkFilename(version)}.sig`], { version }),
+    /must not end with \.sig/,
+  );
+
+  const releaseYml = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'release.yml'), 'utf8');
+  assert.ok(releaseYml.includes('ANDROID_KEYSTORE_BASE64'));
+  assert.ok(releaseYml.includes('ANDROID_KEYSTORE_PASSWORD'));
+  assert.ok(releaseYml.includes('ANDROID_KEY_ALIAS'));
+  assert.ok(releaseYml.includes('ANDROID_KEY_PASSWORD'));
+  assert.ok(releaseYml.includes('cliora-mobile-sideload'));
+  assert.ok(releaseYml.includes('android build --apk --split-per-abi --target aarch64 --ci'));
+  assert.ok(releaseYml.includes('CODE_SIGNING_ALLOWED=NO'));
+  assert.ok(releaseYml.includes('ios-unsigned.ipa'));
+  assert.ok(releaseYml.includes('mobile-relay/Dockerfile.release'));
+  assert.ok(releaseYml.includes('ghcr.io/${{ github.repository_owner }}/cliora-mobile-relay'));
+  assert.ok(releaseYml.includes('docker/setup-qemu-action@v3'));
+  assert.ok(releaseYml.includes('platforms: linux/amd64,linux/arm64'));
+  assert.ok(releaseYml.includes('packages: write'));
+  assert.ok(releaseYml.includes('node scripts/mobile-release.mjs check-assets --version "$version"'));
+
+  const ciYml = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'ci.yml'), 'utf8');
+  assert.ok(ciYml.includes('cargo test --locked --manifest-path mobile-protocol/Cargo.toml'));
+  assert.ok(ciYml.includes('cargo test --locked --manifest-path mobile-relay/Cargo.toml'));
+
+  const composeYml = fs.readFileSync(path.join(REPO_ROOT, 'mobile-relay', 'docker-compose.yml'), 'utf8');
+  assert.ok(composeYml.includes('ghcr.io/sakullla/cliora-mobile-relay:'));
+  assert.ok(composeYml.includes('CLIORA_RELAY_TOKEN_FILE: "/run/secrets/relay_token"'));
+
+  const releaseDockerfile = fs.readFileSync(path.join(REPO_ROOT, 'mobile-relay', 'Dockerfile.release'), 'utf8');
+  assert.ok(releaseDockerfile.includes('ARG TARGETARCH'));
+  assert.ok(releaseDockerfile.includes('prebuilt/${TARGETARCH}/cliora-mobile-relay'));
+});
+
+test('static Linux remote agent loader check refuses PT_INTERP and accepts static ELF', () => {
+  const buildElf = (headers) => {
+    const phoff = 64;
+    const phentsize = 56;
+    const dataStart = phoff + phentsize * headers.length;
+    const payloads = headers.map((header) => Buffer.from(header.data ?? ''));
+    const buffer = Buffer.alloc(dataStart + payloads.reduce((sum, item) => sum + item.length, 0));
+    buffer.writeUInt32BE(0x7f454c46, 0);
+    buffer[4] = 2;
+    buffer[5] = 1;
+    buffer.writeBigUInt64LE(BigInt(phoff), 32);
+    buffer.writeUInt16LE(phentsize, 54);
+    buffer.writeUInt16LE(headers.length, 56);
+    let cursor = dataStart;
+    headers.forEach((header, index) => {
+      const at = phoff + index * phentsize;
+      buffer.writeUInt32LE(header.type, at);
+      buffer.writeBigUInt64LE(BigInt(cursor), at + 8);
+      buffer.writeBigUInt64LE(BigInt(payloads[index].length), at + 32);
+      payloads[index].copy(buffer, cursor);
+      cursor += payloads[index].length;
+    });
+    return buffer;
+  };
+  const dynamicPie = buildElf([{ type: 6 }, { type: 3, data: '/lib/ld-musl-x86_64.so.1\0' }, { type: 1 }]);
+  assert.equal(elfInterpreter(dynamicPie), '/lib/ld-musl-x86_64.so.1');
+  assert.throws(() => assertStaticLinuxAgent(getTargetSpec('x86_64-unknown-linux-musl'), dynamicPie), /program interpreter \/lib\/ld-musl-x86_64\.so\.1/);
+  assert.throws(() => assertStaticLinuxAgent(getTargetSpec('aarch64-unknown-linux-musl'), dynamicPie), /must be fully static/);
+  const fullyStatic = buildElf([{ type: 1 }, { type: 1 }]);
+  assert.equal(elfInterpreter(fullyStatic), null);
+  assert.doesNotThrow(() => assertStaticLinuxAgent(getTargetSpec('x86_64-unknown-linux-musl'), fullyStatic));
+  assert.doesNotThrow(() => assertStaticLinuxAgent(getTargetSpec('aarch64-apple-darwin'), buildElf([{ type: 3, data: '/usr/lib/dyld\0' }])));
+  assert.equal(elfInterpreter(Buffer.from('not an elf image')), null);
 });

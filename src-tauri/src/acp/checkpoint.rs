@@ -219,7 +219,7 @@ struct LoadedReview {
 }
 
 fn content_hash(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    crate::hex_lower(&Sha256::digest(bytes))
 }
 
 fn hash_or_absent(bytes: Option<&[u8]>) -> String {

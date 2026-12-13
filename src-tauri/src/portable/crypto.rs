@@ -1,9 +1,9 @@
 use base64::{engine::general_purpose::STANDARD, Engine};
 use chacha20poly1305::{
     aead::{Aead, KeyInit, Payload},
-    Key, XChaCha20Poly1305, XNonce,
+    XChaCha20Poly1305, XNonce,
 };
-use rand::Rng;
+use rand::RngExt;
 use serde::{Deserialize, Serialize};
 
 const MAX_CONTAINER: usize = 96 * 1024 * 1024;
@@ -162,18 +162,18 @@ pub fn seal(password: &str, purpose: &str, plaintext: &[u8]) -> Result<Vec<u8>, 
     };
     let aad = header_bytes(&header)?;
     let wrap_key = wrapping_key(password, &header)?;
-    let wrapped_key = XChaCha20Poly1305::new(Key::from_slice(&wrap_key))
+    let wrapped_key = XChaCha20Poly1305::new((&wrap_key).into())
         .encrypt(
-            XNonce::from_slice(&decode::<24>(&header.wrap_nonce)?),
+            &XNonce::from(decode::<24>(&header.wrap_nonce)?),
             Payload {
                 msg: &data_key,
                 aad: &aad,
             },
         )
         .map_err(|_| "无法加密资料密钥".to_string())?;
-    let ciphertext = XChaCha20Poly1305::new(Key::from_slice(&data_key))
+    let ciphertext = XChaCha20Poly1305::new((&data_key).into())
         .encrypt(
-            XNonce::from_slice(&decode::<24>(&header.content_nonce)?),
+            &XNonce::from(decode::<24>(&header.content_nonce)?),
             Payload {
                 msg: plaintext,
                 aad: &aad,
@@ -214,9 +214,9 @@ pub fn open(password: &str, purpose: &str, bytes: &[u8]) -> Result<Vec<u8>, Stri
     if wrapped.len() != 48 {
         return Err("资料密钥长度无效".into());
     }
-    let data_key = XChaCha20Poly1305::new(Key::from_slice(&wrap_key))
+    let data_key = XChaCha20Poly1305::new((&wrap_key).into())
         .decrypt(
-            XNonce::from_slice(&decode::<24>(&header.wrap_nonce)?),
+            &XNonce::from(decode::<24>(&header.wrap_nonce)?),
             Payload {
                 msg: &wrapped,
                 aad: &aad,
@@ -232,9 +232,9 @@ pub fn open(password: &str, purpose: &str, bytes: &[u8]) -> Result<Vec<u8>, Stri
     if ciphertext.len() > MAX_PLAINTEXT + 16 {
         return Err("配置包解密大小超过限制".into());
     }
-    let plaintext = XChaCha20Poly1305::new(Key::from_slice(&data_key))
+    let plaintext = XChaCha20Poly1305::new((&data_key).into())
         .decrypt(
-            XNonce::from_slice(&decode::<24>(&header.content_nonce)?),
+            &XNonce::from(decode::<24>(&header.content_nonce)?),
             Payload {
                 msg: &ciphertext,
                 aad: &aad,
@@ -331,9 +331,9 @@ pub fn rewrap_sync_space(
     let nonce = random::<24>();
     let wrap_key = sync_wrapping_key(password, &salt)?;
     let aad = format!("cliora-sync-space-v1:{space_id}");
-    let wrapped = XChaCha20Poly1305::new(Key::from_slice(&wrap_key))
+    let wrapped = XChaCha20Poly1305::new((&wrap_key).into())
         .encrypt(
-            XNonce::from_slice(&nonce),
+            &XNonce::from(nonce),
             Payload {
                 msg: key,
                 aad: aad.as_bytes(),
@@ -418,8 +418,8 @@ pub fn open_sync_space(password: &str, bytes: &[u8]) -> Result<(String, [u8; 32]
             return Err("同步空间密钥长度无效".into());
         }
         let wrap_key = sync_wrapping_key(password, &salt)?;
-        if let Ok(data_key) = XChaCha20Poly1305::new(Key::from_slice(&wrap_key)).decrypt(
-            XNonce::from_slice(&nonce),
+        if let Ok(data_key) = XChaCha20Poly1305::new((&wrap_key).into()).decrypt(
+            &XNonce::from(nonce),
             Payload {
                 msg: &ciphertext,
                 aad: aad.as_bytes(),
@@ -442,18 +442,18 @@ pub fn seal_sync(key: &[u8; 32], space_id: &str, plaintext: &[u8]) -> Result<Vec
     let wrap_nonce = random::<24>();
     let object_key = random::<32>();
     let aad = format!("cliora-sync-v1:{space_id}");
-    let wrapped_key = XChaCha20Poly1305::new(Key::from_slice(key))
+    let wrapped_key = XChaCha20Poly1305::new(key.into())
         .encrypt(
-            XNonce::from_slice(&wrap_nonce),
+            &XNonce::from(wrap_nonce),
             Payload {
                 msg: &object_key,
                 aad: aad.as_bytes(),
             },
         )
         .map_err(|_| "无法包装同步对象密钥".to_string())?;
-    let ciphertext = XChaCha20Poly1305::new(Key::from_slice(&object_key))
+    let ciphertext = XChaCha20Poly1305::new((&object_key).into())
         .encrypt(
-            XNonce::from_slice(&nonce),
+            &XNonce::from(nonce),
             Payload {
                 msg: plaintext,
                 aad: aad.as_bytes(),
@@ -503,9 +503,9 @@ pub fn open_sync(key: &[u8; 32], space_id: &str, bytes: &[u8]) -> Result<Vec<u8>
         return Err("同步密文超过大小限制".into());
     }
     let aad = format!("cliora-sync-v1:{space_id}");
-    let object_key = XChaCha20Poly1305::new(Key::from_slice(key))
+    let object_key = XChaCha20Poly1305::new(key.into())
         .decrypt(
-            XNonce::from_slice(&wrap_nonce),
+            &XNonce::from(wrap_nonce),
             Payload {
                 msg: &wrapped,
                 aad: aad.as_bytes(),
@@ -515,9 +515,9 @@ pub fn open_sync(key: &[u8; 32], space_id: &str, bytes: &[u8]) -> Result<Vec<u8>
     let object_key: [u8; 32] = object_key
         .try_into()
         .map_err(|_| "同步对象密钥长度无效".to_string())?;
-    XChaCha20Poly1305::new(Key::from_slice(&object_key))
+    XChaCha20Poly1305::new((&object_key).into())
         .decrypt(
-            XNonce::from_slice(&nonce),
+            &XNonce::from(nonce),
             Payload {
                 msg: &ciphertext,
                 aad: aad.as_bytes(),

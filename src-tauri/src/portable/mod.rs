@@ -306,7 +306,7 @@ impl PortableEntity {
             _ => {}
         }
         let bytes = serde_json::to_vec(&normalized).map_err(|_| "无法核对迁移资料".to_string())?;
-        Ok(format!("{:x}", Sha256::digest(bytes)))
+        Ok(crate::hex_lower(&Sha256::digest(bytes)))
     }
     pub fn label(&self) -> String {
         match &self.payload {
@@ -1274,9 +1274,9 @@ fn preview_content(entity: &PortableEntity) -> Result<String, String> {
             *encoded = match std::str::from_utf8(&bytes) {
                 Ok(text) => text.chars().take(8_000).collect(),
                 Err(_) => format!(
-                    "<二进制资源，{} 字节，SHA-256 {:x}>",
+                    "<二进制资源，{} 字节，SHA-256 {}>",
                     bytes.len(),
-                    Sha256::digest(&bytes)
+                    crate::hex_lower(&Sha256::digest(&bytes))
                 ),
             };
         }
@@ -1783,7 +1783,7 @@ pub(crate) fn binding_id(tool: &str, scope_key: &str) -> String {
     if raw.len() <= 200 {
         raw
     } else {
-        format!("{:x}", Sha256::digest(raw.as_bytes()))
+        crate::hex_lower(&Sha256::digest(raw.as_bytes()))
     }
 }
 

@@ -177,7 +177,7 @@ fn sources_in(root: &Path, cancelled: &dyn Fn() -> bool) -> Result<Vec<HistorySo
             &mut child_stamps,
         );
         child_stamps.sort();
-        let child_stamp = format!("{:x}", Sha256::digest(child_stamps.join("\n").as_bytes()));
+        let child_stamp = crate::hex_lower(&Sha256::digest(child_stamps.join("\n").as_bytes()));
         let (fingerprint, fingerprint_error) = match &item.stamp {
             Ok(value) => (
                 format!(
@@ -939,10 +939,7 @@ fn safe_workspace(value: Option<String>) -> Option<String> {
 }
 
 fn identity_stamp(title: Option<&str>, cwd: Option<&str>) -> String {
-    format!(
-        "{:x}",
-        Sha256::digest(format!("{}\n{}", title.unwrap_or(""), cwd.unwrap_or("")).as_bytes())
-    )
+    crate::hex_lower(&Sha256::digest(format!("{}\n{}", title.unwrap_or(""), cwd.unwrap_or("")).as_bytes()))
 }
 
 fn read_children(path: &Path) -> Result<Vec<String>, String> {

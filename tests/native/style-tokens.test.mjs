@@ -187,4 +187,22 @@ test('tokens.css omits removed legacy tokens and base.css avoids global control 
   assert.doesNotMatch(baseCss, /input\[type=["']search["']\][^{]*\{[^}]*--search-icon/);
   assert.doesNotMatch(baseCss, /\.setting-row\b/);
   assert.doesNotMatch(baseCss, /\.rowContext\b/);
+  assert.match(baseCss, /@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[\s\S]*animation-duration:\s*\.01ms\s*!important[\s\S]*transition-duration:\s*0s\s*!important/);
+});
+
+test('no stylesheet uses a :has() without a subject of its own', () => {
+  const offenders = [];
+  for (const file of files) {
+    const text = readFileSync(new URL(file, root), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
+    const pattern = /([^{}]+)\{/g;
+    let match;
+    while ((match = pattern.exec(text))) {
+      const selector = match[1].trim();
+      if (!selector || selector.startsWith('@')) continue;
+      if (/(^|[\s>+~,*])\:has\(/.test(selector)) {
+        offenders.push(`${file}: ${selector.replace(/\s+/g, ' ')}`);
+      }
+    }
+  }
+  assert.deepEqual(offenders, []);
 });

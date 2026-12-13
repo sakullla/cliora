@@ -1068,7 +1068,6 @@ fn select_tables(
             })?;
             let projected_names: Vec<String> = stmt
                 .column_names()
-                .into_iter()
                 .map(str::to_owned)
                 .collect();
             let orig_pk: HashMap<&str, bool> =
@@ -1706,7 +1705,7 @@ fn compute_fingerprint(
             format!("Failed computing history fingerprint: {error}"),
         )
     })?;
-    Ok(format!("{:x}", Sha256::digest(&canonical)))
+    Ok(crate::tx::encode_hex(&Sha256::digest(&canonical)))
 }
 
 /// Case-sensitive glob matcher compatible with Python's `fnmatch.fnmatchcase`

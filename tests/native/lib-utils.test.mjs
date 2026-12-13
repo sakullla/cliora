@@ -1,6 +1,51 @@
-import test from 'node:test';
 import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { attachmentPastes, quoteAttachmentPath } from '../../src/adapters/attachments.ts';
+import { BoundedCache } from '../../src/lib/boundedCache.ts';
 import { inferWorkspaceScope } from '../../src/lib/workspaceScope.ts';
+
+test('attachment formatting extends through a capability, without a shared CLI switch', () => {
+  const paths = ['/project/a.png', '/project/b.png'];
+  const adapter = { id: 'future-cli', attachmentPastes: list => list.map(item => `@${item}`) };
+  assert.deepEqual(attachmentPastes(adapter, paths), ['@/project/a.png', '@/project/b.png']);
+  assert.deepEqual(attachmentPastes({ id: 'unknown' }, paths), ['/project/a.png /project/b.png']);
+});
+
+test('attachment paths preserve spaces and Windows paths while rejecting terminal controls', () => {
+  assert.equal(quoteAttachmentPath('C:\\work\\图 片.png'), '"C:/work/图 片.png"');
+  assert.equal(quoteAttachmentPath('/project/图 片.png'), '"/project/图 片.png"');
+  assert.equal(quoteAttachmentPath('/tmp/$(id).png'), '"/tmp/\\$(id).png"');
+  for (const badPath of ['', '/tmp/a\nenter', '/tmp/\x1b[201~', '/tmp/a\0.png']) {
+    assert.throws(() => attachmentPastes({ id: 'future-cli', attachmentPastes: () => ['unsafe'] }, [badPath]));
+  }
+});
+
+test('presentation caches evict least recently used entries and replace without growing', () => {
+  const cache = new BoundedCache(2);
+  cache.set('a', 1); cache.set('b', 2);
+  assert.equal(cache.get('a'), 1);
+  cache.set('c', 3);
+  assert.equal(cache.get('b'), undefined);
+  cache.set('a', 4);
+  assert.equal(cache.size, 2);
+  assert.equal(cache.get('a'), 4);
+  cache.delete('a');
+  assert.equal(cache.get('a'), undefined);
+});
+
+test('reads do not renew TTL and writes prune expired entries across keys', t => {
+  let now = 100;
+  t.mock.method(Date, 'now', () => now);
+  const cache = new BoundedCache(3, 20);
+  cache.set('a', 1); cache.set('b', 2);
+  now = 119;
+  assert.equal(cache.get('a'), 1);
+  now = 120;
+  assert.equal(cache.get('a'), undefined);
+  cache.set('c', 3);
+  assert.equal(cache.size, 1);
+  assert.equal(cache.get('b'), undefined);
+});
 
 const location = (path, extra = {}) => ({ id: path, hostId: 'h', path, projectId: null, targetId: null, available: true, kind: 'repository', reason: null, worktrees: [], ...extra });
 const workspaces = [

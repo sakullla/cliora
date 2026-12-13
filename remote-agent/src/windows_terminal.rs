@@ -23,8 +23,8 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 type History = (VecDeque<Arc<[u8]>>, usize, broadcast::Sender<Arc<[u8]>>);
 
 fn pipe(id: &str) -> Result<String> {
-    let hash = Sha256::digest(windows_security::current_sid()?.as_bytes());
-    Ok(format!(r"\\.\pipe\cliora-session-{:x}-{id}", hash))
+    let hash = crate::tx::encode_hex(&Sha256::digest(windows_security::current_sid()?.as_bytes()));
+    Ok(format!(r"\\.\pipe\cliora-session-{hash}-{id}"))
 }
 
 fn owner_file(dir: &Path, id: &str) -> io::Result<File> {

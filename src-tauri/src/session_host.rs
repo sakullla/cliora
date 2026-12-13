@@ -1367,12 +1367,16 @@ fn flush_output(id: &str, bytes: &[u8]) {
         raw.push(bytes);
     }
     let data_base64 = base64::engine::general_purpose::STANDARD.encode(bytes);
+    let forward_mobile = crate::mobile_remote::events::has_subscribers();
+    let mobile_payload = forward_mobile.then(|| data_base64.clone());
     emit(OUTPUT_EVENT, SessionBytes {
         session_id: id.to_owned(),
-        data_base64: data_base64.clone(),
+        data_base64,
         offset,
     });
-    crate::mobile_remote::events::publish_pty_output(id, offset, data_base64);
+    if let Some(payload) = mobile_payload {
+        crate::mobile_remote::events::publish_pty_output(id, offset, payload);
+    }
 }
 
 /// Strip only this attachment's bounded control sequences, including split reads.

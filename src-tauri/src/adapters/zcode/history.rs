@@ -211,7 +211,7 @@ fn internal_database_index(database: &Path, cancelled: &dyn Fn() -> bool) -> Res
         if let Some(hash) = hashes.get_mut(&id) { hash.update(usage.as_bytes()); }
     }
     fold_transcript_revision(&connection, &mut hashes, cancelled)?;
-    let sessions = hashes.into_iter().map(|(id, hash)| (id, format!("{:x}", hash.finalize()))).collect();
+    let sessions = hashes.into_iter().map(|(id, hash)| (id, crate::hex_lower(&hash.finalize()))).collect();
     Ok(InternalIndex { sessions })
 }
 

@@ -65,7 +65,7 @@ fn build_aead_nonce(prefix: &[u8; 4], seq: u64) -> Nonce {
     let mut nonce_bytes = [0u8; 12];
     nonce_bytes[0..4].copy_from_slice(prefix);
     nonce_bytes[4..12].copy_from_slice(&seq.to_be_bytes());
-    *Nonce::from_slice(&nonce_bytes)
+    Nonce::from(nonce_bytes)
 }
 
 fn build_header(direction: Direction, seq: u64) -> [u8; ENCRYPTED_HEADER_LEN] {
@@ -95,7 +95,7 @@ impl std::fmt::Debug for SendCipher {
 
 impl SendCipher {
     fn new(key: &Zeroizing<[u8; 32]>, nonce_prefix: [u8; 4], direction: Direction) -> Self {
-        let cipher = ChaCha20Poly1305::new(key.as_ref().into());
+        let cipher = ChaCha20Poly1305::new((&**key).into());
         Self {
             cipher,
             direction,
@@ -171,7 +171,7 @@ impl RecvCipher {
         nonce_prefix: [u8; 4],
         expected_direction: Direction,
     ) -> Self {
-        let cipher = ChaCha20Poly1305::new(key.as_ref().into());
+        let cipher = ChaCha20Poly1305::new((&**key).into());
         Self {
             cipher,
             expected_direction,

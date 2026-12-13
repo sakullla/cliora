@@ -204,7 +204,7 @@ pub fn valid_sha256(value: &str) -> bool {
 }
 
 pub fn sha256_hex(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    crate::hex_lower(&Sha256::digest(bytes))
 }
 
 /// Domain-separated message signed by the Cliora release minisign key.
@@ -401,7 +401,10 @@ fn extract_zip(archive_bytes: &[u8]) -> Result<RawArchiveEntries, String> {
         if file.is_symlink() {
             return Err("归档包含不允许的符号链接".into());
         }
-        let Some(name) = normalized_entry_name(file.name())? else {
+        let raw_name = file
+            .name()
+            .map_err(|error| format!("读取 zip 条目名称失败：{error}"))?;
+        let Some(name) = normalized_entry_name(raw_name.as_ref())? else {
             continue;
         };
         let size = file.size();

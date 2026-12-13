@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { sameDraftRequest } from '../../src/lib/draftGuard.ts';
+import { importedConnection } from '../../src/lib/nativeDraft.ts';
 import { createConfigurationSession, configurationAction, configurationApplicationState, configurationLiveState, configurationConnectionIdentity, rememberConfigurationApiBuffer, configurationRequestMatches } from '../../src/lib/configurationDraft.ts';
 const initial = { sessionId: 'one', revision: 0, issues: [], profile: { files: {} } };
 function deferred() { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; }
@@ -190,4 +192,31 @@ test('the live strip states only what the binding supports: applied, invalid, un
   // A project without its own binding is never reported as reading any configuration.
   assert.deepEqual(configurationLiveState(null, profiles, common, 'project', false), { tone: 'neutral', state: 'project_unbound', profile: null });
   assert.deepEqual(configurationLiveState(null, profiles, common, 'global', false), { tone: 'neutral', state: 'unapplied', profile: null });
+});
+
+test('late native IPC result cannot replace an edited or switched draft', () => {
+  const draft = { id: 'profile-1', files: { settings: 'original' } };
+  const started = { context: JSON.stringify(['codex', 'global', '', 'profile-1', 'profile']), revision: 8, draft };
+  assert.equal(sameDraftRequest(started, { ...started }), true);
+  assert.equal(sameDraftRequest(started, { ...started, revision: 9 }), false);
+  assert.equal(sameDraftRequest(started, { ...started, draft: { ...draft, files: { settings: 'new typing' } } }), false);
+  for (const context of [
+    ['pi', 'global', '', 'profile-1', 'profile'],
+    ['codex', 'project', '/repo', 'profile-1', 'profile'],
+    ['codex', 'global', '', 'profile-2', 'profile'],
+    ['codex', 'global', '', 'profile-1', 'common'],
+  ]) {
+    assert.equal(sameDraftRequest(started, { ...started, context: JSON.stringify(context) }), false);
+  }
+});
+
+test('native import preserves key-only isolation and explicit account updates', () => {
+  const current = { providerId: 'anthropic', interfaceFormat: 'anthropic_messages', baseUrl: 'https://api.anthropic.com', model: 'old-model', secretRef: 'old-key', authEnvVar: null };
+  const inspection = (connection) => ({ providerId: 'anthropic', model: null, connection, reasoningEffort: null });
+  assert.equal(importedConnection({ inspection: inspection(null), migratedSecret: true }, current), null);
+  assert.equal(importedConnection({ inspection: inspection(null), migratedSecret: false }, current), current);
+  const found = { ...current, model: 'edited-model', secretRef: 'native-key' };
+  assert.equal(importedConnection({ inspection: inspection(found), migratedSecret: true }, current).secretRef, 'native-key');
+  assert.equal(importedConnection({ inspection: inspection({ ...found, secretRef: null }), migratedSecret: false }, current).secretRef, 'old-key');
+  assert.equal(importedConnection({ inspection: inspection({ ...found, providerId: 'other', secretRef: null }), migratedSecret: false }, current).secretRef, null);
 });

@@ -1,23 +1,27 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import ts from 'typescript';
+import { transformWithOxc } from 'vite';
 
-const transpilePath = rel => ts.transpileModule(readFileSync(new URL(rel, import.meta.url), 'utf8'), {
-  compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
-}).outputText;
+const transpilePath = async rel => (await transformWithOxc(readFileSync(new URL(rel, import.meta.url), 'utf8'), rel)).code;
 const transpile = name => transpilePath(`../../src/lib/${name}.ts`);
 const moduleUrl = code => `data:text/javascript;base64,${Buffer.from(code).toString('base64')}`;
 
 async function loadNative() {
-  const code = transpile('native').replace(/^import .+;$/gm, line => {
-    if (line.includes("'./remoteOperations'")) return `const { RemoteOperations, remoteCacheDomain } = await import('${moduleUrl(transpile('remoteOperations'))}');`;
-    if (line.includes("'../features/remote/remotePath'")) return `const { detectRemotePathStyle, isAbsoluteRemotePath, isAnchoredRemotePath, isWindowsAbsolutePath, isWindowsDriveLike, normalizeRemotePath, parseRemoteOs, sameRemotePath } = await import('${moduleUrl(transpilePath('../../src/features/remote/remotePath.ts'))}');`;
-    if (line.includes("'./secretCommands'")) return `const { prepareLocalSecretPrompt } = await import('${moduleUrl(transpile('secretCommands'))}');`;
-    if (line.includes("'@tauri-apps/api/core'")) return 'const invoke = (...args) => globalThis.__targetIdentityInvoke(...args); const isTauri = () => true;';
-    if (line.includes("'./onboarding'")) return 'const markOnboardingLaunched = () => {};';
-    if (line.includes("'../i18n'")) return "const i18n = { language: 'zh', t: key => key }; const bindLanguagePersist = () => {};";
-    if (line.includes("remote/writeReceipts")) return "const getWriteReceipts = () => globalThis.__writeReceipts ?? []; const getWriteFaults = () => globalThis.__writeFaults ?? []; const rememberWriteReceipt = () => {}; const unresolvedWrite = item => !['committed', 'rolled_back', 'prepare_failed', 'conflict_before_commit'].includes(item.outcome); const rememberWriteFault = (targetId, targetRevision) => globalThis.__writeFaults.push({ targetId, targetRevision }); const requestWriteRecovery = targetId => globalThis.window.dispatchEvent(new CustomEvent('cliora:remote-write-recovery', { detail: { targetId } }));";
+  const [nativeCode, remoteOpsCode, remotePathCode, secretCommandsCode] = await Promise.all([
+    transpile('native'),
+    transpile('remoteOperations'),
+    transpilePath('../../src/features/remote/remotePath.ts'),
+    transpile('secretCommands'),
+  ]);
+  const code = nativeCode.replace(/^import .+;$/gm, line => {
+    if (line.includes('./remoteOperations')) return `const { RemoteOperations, remoteCacheDomain } = await import('${moduleUrl(remoteOpsCode)}');`;
+    if (line.includes('../features/remote/remotePath')) return `const { detectRemotePathStyle, isAbsoluteRemotePath, isAnchoredRemotePath, isWindowsAbsolutePath, isWindowsDriveLike, normalizeRemotePath, parseRemoteOs, sameRemotePath } = await import('${moduleUrl(remotePathCode)}');`;
+    if (line.includes('./secretCommands')) return `const { prepareLocalSecretPrompt } = await import('${moduleUrl(secretCommandsCode)}');`;
+    if (line.includes('@tauri-apps/api/core')) return 'const invoke = (...args) => globalThis.__targetIdentityInvoke(...args); const isTauri = () => true;';
+    if (line.includes('./onboarding')) return 'const markOnboardingLaunched = () => {};';
+    if (line.includes('../i18n')) return "const i18n = { language: 'zh', t: key => key }; const bindLanguagePersist = () => {};";
+    if (line.includes('remote/writeReceipts')) return "const getWriteReceipts = () => globalThis.__writeReceipts ?? []; const getWriteFaults = () => globalThis.__writeFaults ?? []; const rememberWriteReceipt = () => {}; const unresolvedWrite = item => !['committed', 'rolled_back', 'prepare_failed', 'conflict_before_commit'].includes(item.outcome); const rememberWriteFault = (targetId, targetRevision) => globalThis.__writeFaults.push({ targetId, targetRevision }); const requestWriteRecovery = targetId => globalThis.window.dispatchEvent(new CustomEvent('cliora:remote-write-recovery', { detail: { targetId } }));";
     throw new Error(`Unexpected runtime dependency: ${line}`);
   });
   return import(moduleUrl(code));

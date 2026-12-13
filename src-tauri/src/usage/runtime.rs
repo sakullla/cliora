@@ -485,8 +485,8 @@ fn run(input: &HelperInput, start: Instant, request_origins:&mut Vec<String>, bu
                 return Err(error(UsageErrorCode::Timeout, UsageStage::Http, "HTTP 请求超时（含 DNS 与响应读取）"));
             }
             arm();
-            // One job at a time: an infinite microtask chain cannot starve host checks.
-            let pending = ctx.execute_pending_job();
+            // Drain pending microtasks under the interrupt handler so infinite chains cannot starve host checks.
+            let pending = ctx.drain_jobs().is_err();
             disarm();
             if interrupted.get() { return Err(vm_error()); }
             if terminal_limit.get() { return Err(limit(UsageStage::Http)); }

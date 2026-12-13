@@ -200,7 +200,7 @@ fn subagent_fingerprint(
         digest.update(path.to_string_lossy().as_bytes());
         digest.update(child_material_stamp(path, cancelled)?.as_bytes());
     }
-    Ok(Some(format!("{:x}", digest.finalize())))
+    Ok(Some(crate::hex_lower(&digest.finalize())))
 }
 
 pub fn parse(source: &HistorySource) -> Result<ParsedSession, String> {

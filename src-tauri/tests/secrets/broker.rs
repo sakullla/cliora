@@ -306,7 +306,7 @@ fn an_edited_absolute_executable_invalidates_the_registered_digest() {
     legacy.update(format!("cliora-secret-executor-v1\0{}\0\0executable\0{}\0", script.display(), script.display()));
     legacy.update((initial.len() as u64).to_le_bytes());
     legacy.update(initial.as_bytes());
-    assert_eq!(executor.digest, format!("{:x}", legacy.finalize()));
+    assert_eq!(executor.digest, crate::hex_lower(&legacy.finalize()));
     let installation = installation(&database);
     grant(&database, &installation.id, &secret.id, &executor.id).unwrap();
     let first = use_request(&database, &store, &installation.id, &secret.id, &executor.id);

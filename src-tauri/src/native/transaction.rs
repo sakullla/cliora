@@ -8,9 +8,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use base64::{engine::general_purpose::STANDARD, Engine};
 use chacha20poly1305::{
     aead::{Aead, KeyInit},
-    ChaCha20Poly1305, Key, Nonce,
+    ChaCha20Poly1305, Nonce,
 };
-use rand::Rng;
+use rand::RngExt;
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -124,7 +124,7 @@ fn backup_created_at() -> i64 {
 }
 
 pub fn fingerprint(bytes: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(bytes))
+    crate::hex_lower(&Sha256::digest(bytes))
 }
 
 const INTEGRITY_KEY_ID: &str = "native-integrity-key-v1";
@@ -144,7 +144,7 @@ fn hmac_digest(key: &[u8; 32], digest: &[u8]) -> String {
     let mut outer = Sha256::new();
     outer.update(outer_pad);
     outer.update(inner.finalize());
-    format!("{DIGEST_PREFIX}{:x}", outer.finalize())
+    format!("{DIGEST_PREFIX}{}", crate::hex_lower(&outer.finalize()))
 }
 
 pub fn keyed_fingerprint(key: &[u8; 32], bytes: &[u8]) -> String {
@@ -580,24 +580,25 @@ fn set_status(db: &Database, id: &str, status: &str) -> Result<(), String> {
 }
 
 fn encrypt(key: &[u8; 32], original: &[u8]) -> Result<(String, String), String> {
-    let cipher = ChaCha20Poly1305::new(Key::from_slice(key));
+    let cipher = ChaCha20Poly1305::new(key.into());
     let mut nonce_bytes = [0_u8; 12];
     rand::rng().fill(&mut nonce_bytes);
     let encrypted = cipher
-        .encrypt(Nonce::from_slice(&nonce_bytes), original)
+        .encrypt(&Nonce::from(nonce_bytes), original)
         .map_err(|_| "无法加密原生备份")?;
     Ok((STANDARD.encode(encrypted), STANDARD.encode(nonce_bytes)))
 }
 
 fn decrypt(key: &[u8; 32], encrypted: &str, nonce: &str) -> Result<Vec<u8>, String> {
     let ciphertext = STANDARD.decode(encrypted).map_err(|_| "原生备份内容损坏")?;
-    let nonce = STANDARD.decode(nonce).map_err(|_| "原生备份标识损坏")?;
-    if nonce.len() != 12 {
-        return Err("原生备份标识长度错误".into());
-    }
-    let cipher = ChaCha20Poly1305::new(Key::from_slice(key));
+    let nonce: [u8; 12] = STANDARD
+        .decode(nonce)
+        .map_err(|_| "原生备份标识损坏")?
+        .try_into()
+        .map_err(|_| "原生备份标识长度错误")?;
+    let cipher = ChaCha20Poly1305::new(key.into());
     cipher
-        .decrypt(Nonce::from_slice(&nonce), ciphertext.as_ref())
+        .decrypt(&Nonce::from(nonce), ciphertext.as_ref())
         .map_err(|_| "无法解密原生备份".into())
 }
 
