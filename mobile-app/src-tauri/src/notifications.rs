@@ -3,7 +3,7 @@
 //! All notification titles and bodies pass through `mobile_protocol::sanitize_notification_text`
 //! so lock-screen alerts never display raw source code, diffs, prompts, or secret values.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 
 use mobile_protocol::{
@@ -41,6 +41,9 @@ pub struct LocalNotificationPayload {
     pub timestamp: u64,
 }
 
+/// Maximum number of recent native OS notification ID -> route entries retained in memory.
+pub const MAX_NOTIFICATION_ROUTE_ENTRIES: usize = 128;
+
 /// Strictly desensitized navigation target extracted from a native OS notification tap.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -51,6 +54,145 @@ pub struct LocalNotificationRoute {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_kind: Option<String>,
     pub kind: String,
+}
+
+impl LocalNotificationRoute {
+    /// Construct a strictly desensitized navigation route from a dispatched notification payload.
+    pub fn from_payload(payload: &LocalNotificationPayload) -> Option<Self> {
+        let host_id = payload.host_id.trim();
+        if host_id.is_empty() {
+            return None;
+        }
+        let session_id = payload
+            .session_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+        let session_kind = normalize_session_kind(payload.session_kind.as_deref());
+        let kind = sanitize_notification_text(&payload.kind, 32);
+        Some(Self {
+            host_id: host_id.to_owned(),
+            session_id,
+            session_kind,
+            kind: if kind.is_empty() {
+                "info".to_owned()
+            } else {
+                kind
+            },
+        })
+    }
+}
+
+struct NotificationRouteState {
+    next_id: i32,
+    order: VecDeque<i32>,
+    routes: HashMap<i32, LocalNotificationRoute>,
+}
+
+/// Bounded in-memory fallback registry mapping native OS notification IDs to desensitized routes.
+///
+/// Required on platforms such as iOS (`tauri-plugin-notification` 2.8.1) where `ActiveNotification`
+/// delivered to `on_action` omits `extra` and only exposes the numeric notification `id`.
+pub struct NotificationRouteRegistry {
+    max_entries: usize,
+    state: Mutex<NotificationRouteState>,
+}
+
+impl Default for NotificationRouteRegistry {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl NotificationRouteRegistry {
+    pub fn new() -> Self {
+        Self::with_capacity(MAX_NOTIFICATION_ROUTE_ENTRIES)
+    }
+
+    pub fn with_capacity(max_entries: usize) -> Self {
+        Self {
+            max_entries,
+            state: Mutex::new(NotificationRouteState {
+                next_id: 1,
+                order: VecDeque::with_capacity(max_entries.min(MAX_NOTIFICATION_ROUTE_ENTRIES)),
+                routes: HashMap::with_capacity(max_entries.min(MAX_NOTIFICATION_ROUTE_ENTRIES)),
+            }),
+        }
+    }
+
+    fn allocate_id_locked(state: &mut NotificationRouteState) -> i32 {
+        let id = state.next_id;
+        state.next_id = if state.next_id == i32::MAX {
+            1
+        } else {
+            state.next_id + 1
+        };
+        id
+    }
+
+    /// Allocate a monotonic positive `i32` notification ID and store `id -> route` with FIFO eviction.
+    pub fn register(&self, route: LocalNotificationRoute) -> i32 {
+        let mut state = self.state.lock().unwrap_or_else(|err| err.into_inner());
+        let id = Self::allocate_id_locked(&mut state);
+        if self.max_entries > 0 {
+            if state.routes.contains_key(&id) {
+                state.order.retain(|existing| *existing != id);
+            } else {
+                while state.routes.len() >= self.max_entries {
+                    if let Some(evicted) = state.order.pop_front() {
+                        state.routes.remove(&evicted);
+                    } else {
+                        state.routes.clear();
+                        break;
+                    }
+                }
+            }
+            state.order.push_back(id);
+            state.routes.insert(id, route);
+        }
+        id
+    }
+
+    /// Allocate a monotonic positive `i32` notification ID and record the payload's route when valid.
+    pub fn register_payload(&self, payload: &LocalNotificationPayload) -> i32 {
+        if let Some(route) = LocalNotificationRoute::from_payload(payload) {
+            self.register(route)
+        } else {
+            let mut state = self.state.lock().unwrap_or_else(|err| err.into_inner());
+            Self::allocate_id_locked(&mut state)
+        }
+    }
+
+    /// Look up the desensitized route previously recorded for `notification_id`.
+    pub fn lookup(&self, notification_id: i32) -> Option<LocalNotificationRoute> {
+        if notification_id <= 0 {
+            return None;
+        }
+        let state = self.state.lock().unwrap_or_else(|err| err.into_inner());
+        state.routes.get(&notification_id).cloned()
+    }
+
+    pub fn len(&self) -> usize {
+        let state = self.state.lock().unwrap_or_else(|err| err.into_inner());
+        state.routes.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+}
+
+/// Resolve the click-to-navigate route for a native OS notification action.
+///
+/// Prefers routing extras attached to the OS notification when present (Android / desktop) and
+/// falls back to the in-memory [`NotificationRouteRegistry`] by numeric notification ID (iOS).
+pub fn resolve_action_route(
+    extra: &HashMap<String, Value>,
+    notification_id: i32,
+    registry: &NotificationRouteRegistry,
+) -> Option<LocalNotificationRoute> {
+    route_from_action_extras(extra).or_else(|| registry.lookup(notification_id))
 }
 
 fn session_kind_str(kind: SessionKind) -> &'static str {
@@ -177,11 +319,19 @@ impl LocalNotificationDispatcher for RecordingNotificationDispatcher {
 /// Production Tauri 2 Mobile dispatcher invoking `tauri-plugin-notification` + WebView event fallback.
 pub struct TauriNotificationDispatcher {
     app: AppHandle,
+    route_registry: Arc<NotificationRouteRegistry>,
 }
 
 impl TauriNotificationDispatcher {
-    pub fn new(app: AppHandle) -> Self {
-        Self { app }
+    pub fn new(app: AppHandle, route_registry: Arc<NotificationRouteRegistry>) -> Self {
+        Self {
+            app,
+            route_registry,
+        }
+    }
+
+    pub fn route_registry(&self) -> &Arc<NotificationRouteRegistry> {
+        &self.route_registry
     }
 }
 
@@ -190,12 +340,17 @@ impl LocalNotificationDispatcher for TauriNotificationDispatcher {
         // Always emit to WebView for in-app banner / badge visibility.
         let _ = self.app.emit(LOCAL_NOTIFICATION_EVENT, &payload);
 
+        // Allocate an explicit monotonic positive i32 notification ID and record its desensitized
+        // route so iOS `on_action` taps (where `ActiveNotification` omits `extra`) still route.
+        let notif_id = self.route_registry.register_payload(&payload);
+
         // Best-effort native OS notification via `tauri-plugin-notification` (never blocks).
         // Attach strictly desensitized routing metadata for click-to-navigate handling.
         let mut builder = self
             .app
             .notification()
             .builder()
+            .id(notif_id)
             .title(&payload.title)
             .body(&payload.body)
             .auto_cancel();
@@ -733,5 +888,162 @@ mod tests {
         assert_eq!(manual[1].session_kind, None);
         let manual_none_json = serde_json::to_value(&manual[1]).expect("serialize manual");
         assert!(manual_none_json.get("sessionKind").is_none());
+    }
+
+    fn sample_payload(host_id: &str, session_id: Option<&str>, session_kind: Option<&str>, kind: &str) -> LocalNotificationPayload {
+        LocalNotificationPayload {
+            id: format!("notif:{host_id}:{}", session_id.unwrap_or("none")),
+            host_id: host_id.to_owned(),
+            host_name: "Studio Mac".to_owned(),
+            kind: kind.to_owned(),
+            title: "Approval Required".to_owned(),
+            body: "Desensitized body".to_owned(),
+            session_id: session_id.map(str::to_owned),
+            session_kind: session_kind.map(str::to_owned),
+            timestamp: 1_700_001_000,
+        }
+    }
+
+    #[test]
+    fn route_registry_resolves_ios_empty_extra_fallback_and_wraps_positive_ids() {
+        let registry = NotificationRouteRegistry::new();
+        assert!(registry.is_empty());
+
+        let first_payload = sample_payload("host-ios", Some("acp-7"), Some("acp"), "approval");
+        let second_payload =
+            sample_payload("host-ios-2", Some("pty-3"), Some("pty"), "failure");
+
+        let id1 = registry.register_payload(&first_payload);
+        let id2 = registry.register_payload(&second_payload);
+        assert_eq!(id1, 1);
+        assert_eq!(id2, 2);
+        assert_eq!(registry.len(), 2);
+
+        // iOS ActiveNotification omits `extra`; resolve_action_route falls back to registry by ID.
+        let empty_extras = HashMap::new();
+        assert_eq!(
+            resolve_action_route(&empty_extras, id1, &registry),
+            Some(LocalNotificationRoute {
+                host_id: "host-ios".to_owned(),
+                session_id: Some("acp-7".to_owned()),
+                session_kind: Some("acp".to_owned()),
+                kind: "approval".to_owned(),
+            })
+        );
+        assert_eq!(
+            resolve_action_route(&empty_extras, id2, &registry),
+            Some(LocalNotificationRoute {
+                host_id: "host-ios-2".to_owned(),
+                session_id: Some("pty-3".to_owned()),
+                session_kind: Some("pty".to_owned()),
+                kind: "failure".to_owned(),
+            })
+        );
+
+        // Non-positive sentinel IDs (e.g. iOS `-1`) and unknown IDs resolve to None.
+        assert_eq!(resolve_action_route(&empty_extras, -1, &registry), None);
+        assert_eq!(resolve_action_route(&empty_extras, 0, &registry), None);
+        assert_eq!(resolve_action_route(&empty_extras, 999, &registry), None);
+
+        // Verify safe wrap-around from i32::MAX back to 1 (never negative or zero).
+        {
+            let mut state = registry.state.lock().expect("lock state");
+            state.next_id = i32::MAX;
+        }
+        let max_id = registry.register_payload(&sample_payload(
+            "host-wrap-max",
+            Some("acp-max"),
+            Some("acp"),
+            "completed",
+        ));
+        let wrapped_id = registry.register_payload(&sample_payload(
+            "host-wrap-one",
+            Some("acp-one"),
+            Some("acp"),
+            "completed",
+        ));
+        assert_eq!(max_id, i32::MAX);
+        assert_eq!(wrapped_id, 1);
+        assert_eq!(
+            registry.lookup(max_id).map(|r| r.host_id),
+            Some("host-wrap-max".to_owned())
+        );
+        assert_eq!(
+            registry.lookup(wrapped_id).map(|r| r.host_id),
+            Some("host-wrap-one".to_owned())
+        );
+    }
+
+    #[test]
+    fn route_registry_evicts_oldest_entries_fifo_at_128_cap() {
+        let registry = NotificationRouteRegistry::new();
+        let total = MAX_NOTIFICATION_ROUTE_ENTRIES + 7;
+
+        for idx in 1..=total {
+            let payload = sample_payload(
+                &format!("host-{idx}"),
+                Some(&format!("acp-{idx}")),
+                Some("acp"),
+                "approval",
+            );
+            let allocated = registry.register_payload(&payload);
+            assert_eq!(allocated, idx as i32);
+        }
+
+        assert_eq!(registry.len(), MAX_NOTIFICATION_ROUTE_ENTRIES);
+
+        // First 7 entries must have been evicted in FIFO order.
+        for evicted_id in 1..=7 {
+            assert_eq!(registry.lookup(evicted_id), None);
+        }
+
+        // Remaining 128 entries (8..=135) must remain resolvable.
+        for kept_id in 8..=(total as i32) {
+            let route = registry
+                .lookup(kept_id)
+                .expect("kept entry within 128-entry cap");
+            assert_eq!(route.host_id, format!("host-{kept_id}"));
+            assert_eq!(route.session_id.as_deref(), Some(format!("acp-{kept_id}").as_str()));
+        }
+    }
+
+    #[test]
+    fn resolve_action_route_prefers_extras_over_registry_fallback() {
+        let registry = NotificationRouteRegistry::new();
+        let notif_id = registry.register_payload(&sample_payload(
+            "host-fallback",
+            Some("acp-fallback"),
+            Some("acp"),
+            "approval",
+        ));
+
+        let mut extras = HashMap::new();
+        extras.insert("hostId".to_owned(), Value::String("host-from-extra".to_owned()));
+        extras.insert("sessionId".to_owned(), Value::String("pty-extra".to_owned()));
+        extras.insert("sessionKind".to_owned(), Value::String("pty".to_owned()));
+        extras.insert("category".to_owned(), Value::String("failure".to_owned()));
+
+        assert_eq!(
+            resolve_action_route(&extras, notif_id, &registry),
+            Some(LocalNotificationRoute {
+                host_id: "host-from-extra".to_owned(),
+                session_id: Some("pty-extra".to_owned()),
+                session_kind: Some("pty".to_owned()),
+                kind: "failure".to_owned(),
+            })
+        );
+
+        // If extras lacks a valid hostId, fall back cleanly to the registered route.
+        let mut incomplete_extras = HashMap::new();
+        incomplete_extras.insert("hostId".to_owned(), Value::String("   ".to_owned()));
+        assert_eq!(
+            resolve_action_route(&incomplete_extras, notif_id, &registry),
+            Some(LocalNotificationRoute {
+                host_id: "host-fallback".to_owned(),
+                session_id: Some("acp-fallback".to_owned()),
+                session_kind: Some("acp".to_owned()),
+                kind: "approval".to_owned(),
+            })
+        );
     }
 }

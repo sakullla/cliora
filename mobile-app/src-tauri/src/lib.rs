@@ -19,7 +19,8 @@ use tauri_plugin_notification::NotificationExt;
 use crate::commands::MobileAppState;
 use crate::connection::{CompanionEvent, ConnectionConfig, MobileConnectionManager};
 use crate::notifications::{
-    route_from_action_extras, TauriNotificationDispatcher, LOCAL_NOTIFICATION_ACTION_EVENT,
+    resolve_action_route, NotificationRouteRegistry, TauriNotificationDispatcher,
+    LOCAL_NOTIFICATION_ACTION_EVENT,
 };
 use crate::storage::MobileStore;
 
@@ -49,7 +50,11 @@ pub fn run() {
                 MobileStore::open(data_dir)
                     .map_err(|err| std::io::Error::other(err.to_string()))?,
             );
-            let dispatcher = Arc::new(TauriNotificationDispatcher::new(app.handle().clone()));
+            let route_registry = Arc::new(NotificationRouteRegistry::new());
+            let dispatcher = Arc::new(TauriNotificationDispatcher::new(
+                app.handle().clone(),
+                Arc::clone(&route_registry),
+            ));
             let manager =
                 MobileConnectionManager::new(store, dispatcher, ConnectionConfig::default());
 
@@ -73,14 +78,14 @@ pub fn run() {
 
             // Forward native OS notification taps to the mobile WebView for host/session routing.
             let tap_app = app.handle().clone();
+            let tap_registry = Arc::clone(&route_registry);
             let _ = app.notification().on_action(move |performed| {
                 if performed.action_id() == "dismiss" {
                     return;
                 }
-                if let Some(route) = performed
-                    .notification()
-                    .and_then(|notification| route_from_action_extras(notification.extra()))
-                {
+                if let Some(route) = performed.notification().and_then(|notification| {
+                    resolve_action_route(notification.extra(), notification.id(), &tap_registry)
+                }) {
                     let _ = tap_app.emit(LOCAL_NOTIFICATION_ACTION_EVENT, &route);
                 }
             });
