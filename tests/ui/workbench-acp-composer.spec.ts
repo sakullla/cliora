@@ -42,6 +42,51 @@ test('floating composer sends on Enter, inserts newline on Shift+Enter, preserve
   await expect.poll(() => page.evaluate(() => (window as any).__acpTest.prompts)).toEqual([['a1', '第一行\n第二行']]);
 });
 
+test('composer clears draft immediately while acp_prompt is in flight and rolls back if it later fails', async ({ page }) => {
+  await installAcpMock(page, {
+    conversations: [snapshot({ id: 'a1', directory: 'C:/work', info: { title: '会话一', updatedAt: null, usage: null } })],
+  });
+  await openWorkbench(page);
+
+  const input = page.locator('[data-acp-body="a1"] [data-acp-input-wrap] textarea');
+  await expect(input).toBeVisible();
+
+  // Hold acp_prompt open to simulate backend emitting user bubble + running state
+  // while checkpoint capture / wire write is still finishing.
+  await page.evaluate(() => {
+    const internals = (window as any).__TAURI_INTERNALS__;
+    const origInvoke = internals.invoke.bind(internals);
+    (window as any).__promptHold = null;
+    internals.invoke = async (command: string, args: Record<string, unknown> = {}) => {
+      if (command === 'acp_prompt') {
+        (window as any).__acpSessionState(args.sessionId, {
+          state: 'running',
+          timeline: [{ kind: 'message', id: 'u-1', role: 'user', text: String(args.text ?? ''), truncated: false, turnId: 'turn-1', attachments: [] }],
+        });
+        return await new Promise<void>((resolve, reject) => {
+          (window as any).__promptHold = { resolve, reject };
+        });
+      }
+      return origInvoke(command, args);
+    };
+  });
+
+  await input.fill('拉取下最新代码');
+  await input.press('Enter');
+
+  // Even before acp_prompt resolves, the input must already be cleared (no ghost text
+  // next to 加入队列 / 正在输出).
+  await expect(input).toHaveValue('');
+  await expect(page.locator('[data-acp-body="a1"] [data-acp-enqueue]')).toHaveCount(0);
+
+  // If the in-flight send later fails and the user hasn't typed anything new, restore the draft.
+  await page.evaluate(() => {
+    (window as any).__promptHold.reject(new Error('模拟发送失败'));
+  });
+  await expect(page.locator('[data-acp-body="a1"] [role="alert"]').first()).toContainText('模拟发送失败');
+  await expect(input).toHaveValue('拉取下最新代码');
+});
+
 test('long paste folds into a numbered chip, expands cleanly, and composes byte-for-byte on send', async ({ page }) => {
   await installAcpMock(page, { conversations: [snapshot({ id: 'a1' })] });
   await openWorkbench(page);

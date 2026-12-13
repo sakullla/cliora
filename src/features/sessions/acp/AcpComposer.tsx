@@ -1413,7 +1413,24 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
       throw new Error(t('sessions.acpSendBusy'));
     }
     setError('');
-    const sentDraft = draft;
+    const sentDraft = draftRef.current;
+    const sentTextBlocks = textBlocks;
+    if (fromDraft) {
+      // Clear the composer optimistically once validation and the single-send lock pass:
+      // the backend publishes the user bubble and flips the session to `running` before
+      // local checkpoint capture and wire write finish, so waiting for `deliver()` to
+      // resolve would leave the just-sent text sitting in the input beside `加入队列`.
+      // Reading `draftRef.current` also avoids stale React closures on rapid IME commits.
+      draftRef.current = '';
+      caretRef.current = 0;
+      draftDirtyRef.current = false;
+      clearAcpDraft(sessionId);
+      clearUnsavedAcpDraftAttachments(sessionId);
+      setDraftAttachmentsReloadLost(false);
+      setTextBlocks([]);
+      setDraft('');
+      setCaret(0);
+    }
     let accepted = false;
     try {
       await deliver(text, items);
@@ -1426,19 +1443,17 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
       resetImageSeqIfEmpty(remaining);
       setNotices([]);
       setAnnouncement(now ? t('sessions.acpSendAnnounceNow') : t('sessions.acpSendAnnounceSent'));
-      if (fromDraft) {
-        if (draftRef.current === sentDraft) {
-          draftRef.current = '';
-          draftDirtyRef.current = false;
-          clearAcpDraft(sessionId);
-          setTextBlocks([]);
-        }
-        clearUnsavedAcpDraftAttachments(sessionId);
-        setDraftAttachmentsReloadLost(false);
-        setDraft((current) => (current === sentDraft ? '' : current));
-      }
     } catch (value) {
-      if (fromDraft) setError(errorText(value));
+      if (fromDraft) {
+        if (!draftRef.current && sentDraft) {
+          draftRef.current = sentDraft;
+          caretRef.current = sentDraft.length;
+          setTextBlocks(sentTextBlocks);
+          setDraft(sentDraft);
+          setCaret(sentDraft.length);
+        }
+        setError(errorText(value));
+      }
       throw value;
     } finally {
       void accepted;
@@ -1836,11 +1851,12 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
       setBlocked('reading');
       return;
     }
+    const trimmed = draftRef.current.trim();
     if (turnBusy) {
-      void enqueue(draft.trim(), true, now);
+      void enqueue(trimmed, true, now);
       return;
     }
-    void send(draft.trim(), true, now).catch(() => {});
+    void send(trimmed, true, now).catch(() => {});
   }
 
   useImperativeHandle(ref, () => ({
