@@ -2062,7 +2062,31 @@ mod tests {
             })
         );
 
-        // Local Terminal history resume maps to `request.session_id` and leaves `envelope.resume_native_id` None.
+        // Seed an indexed local `history_sessions` row where internal `id != native_id`.
+        db.with_connection(|conn| {
+            conn.execute(
+                "INSERT INTO history_sessions (
+                    id, tool, source_key, source_path, source_fingerprint, native_id,
+                    title, cwd, model, started_at, updated_at, messages_json, usage_json,
+                    message_count, usage_count, partial, stale, favorite, project_id
+                 ) VALUES (
+                    'hashed-internal-row-id', 'codex', 'codex:/tmp/r.jsonl#native-thread-9',
+                    '/tmp/r.jsonl', 'fp-1', 'native-thread-9', 'Indexed Chat', ?1, 'gpt-5',
+                    100, 200, '[]', '[]', 0, 0, 0, 0, 0, 'local-p1'
+                 )",
+                rusqlite::params![repo_dir.path().to_string_lossy().to_string()],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(
+            crate::history::unique_session_id(&db, "codex", "native-thread-9").unwrap(),
+            Some("hashed-internal-row-id".into())
+        );
+
+        // Local Terminal history resume MUST preserve `native_id` in `request.session_id`
+        // (not replace it with internal `history_sessions.id`), leaving `envelope.resume_native_id` None.
         let local_term_resume = build_launch_envelope(
             &db,
             RemoteLaunchRequest {
@@ -2077,12 +2101,15 @@ mod tests {
                 preset_id: None,
                 mode: RemoteLaunchMode::Normal,
                 initial_prompt: None,
-                resume_native_id: Some("hist-local-9".into()),
+                resume_native_id: Some("native-thread-9".into()),
             },
         )
         .expect("local terminal resume envelope");
         assert!(local_term_resume.resume_native_id.is_none());
-        assert_eq!(local_term_resume.request.session_id.as_deref(), Some("hist-local-9"));
+        assert_eq!(
+            local_term_resume.request.session_id.as_deref(),
+            Some("native-thread-9")
+        );
 
         // 2. Overview quota strictly classifies adapters by `official_usage()` (not local history association).
         let overview = dispatch_rpc(ctx, RpcRequest::OverviewSnapshot).await;

@@ -899,13 +899,11 @@ pub(crate) fn build_launch_envelope(
                 None,
                 None,
             ),
-            // Local Terminal history resume uses `LaunchRequest.session_id` (resolving native_id -> history id when present).
+            // Local Terminal history resume passes the CLI's `native_id` directly in `LaunchRequest.session_id`
+            // so `launch::plan_with_stage_for` resolves it once via `history::unique_session_id` -> `history::resume_plan`
+            // (preserving retained account context and surfacing multi-account ambiguity errors).
             (crate::launch::InteractionMode::Terminal, false, Some(native_id)) => {
-                let resolved_id = crate::history::unique_session_id(db, &request.tool_id, &native_id)
-                    .ok()
-                    .flatten()
-                    .unwrap_or(native_id);
-                (Some(resolved_id), None, None, request.initial_prompt)
+                (Some(native_id), None, None, request.initial_prompt)
             }
             // Regular Terminal launch (local or remote).
             (crate::launch::InteractionMode::Terminal, true, None) => (
