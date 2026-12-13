@@ -7,6 +7,7 @@ import {
   buildEffectiveElicitationContent,
   buildPinnedAttentionList,
   buildPtyAccessorySequence,
+  buildRemoteHostLookup,
   checkControlAction,
   classifyQuotaItem,
   computeMobilePtyDimensions,
@@ -20,8 +21,12 @@ import {
   formatRemainingCountdown,
   getPtyWidthMode,
   hunkToRemoteHunkRange,
+  isPersistentPermissionOptionKind,
   ptyBytesPastEnd,
   resolveEffectiveConnectionState,
+  resolveNotificationNavigationTarget,
+  resolveSessionRemoteHost,
+  shouldAutoConnectOnBootstrap,
   shouldSendPtyResize,
   sortAttentionItems,
   transitionConnectionStatus,
@@ -537,5 +542,133 @@ test('Shared diff hunk range conversion matches diffHunkRanges across line-1, mi
   assert.deepEqual(
     validateImageAttachment({ mimeType: 'image/png', size: 1024 }, 8, { image: true }),
     { ok: false, code: 'too_many' },
+  );
+});
+
+test('Cold-boot auto-connect policy, persistent option lock, notification routing, and SSH remote project -> target resolution', () => {
+  // 1. Cold-boot auto-connect (R1/R2)
+  assert.equal(
+    shouldAutoConnectOnBootstrap('host-studio', { state: 'host_offline', reason: null }),
+    true,
+  );
+  assert.equal(
+    shouldAutoConnectOnBootstrap('host-studio', { state: 'host_offline', reason: '   ' }),
+    true,
+  );
+  assert.equal(
+    shouldAutoConnectOnBootstrap('host-studio', { state: 'host_offline', reason: 'disconnected' }),
+    false,
+  );
+  assert.equal(
+    shouldAutoConnectOnBootstrap('host-studio', { state: 'host_offline', reason: 'device_revoked' }),
+    false,
+  );
+  assert.equal(
+    shouldAutoConnectOnBootstrap('host-studio', { state: 'connected', reason: null }),
+    false,
+  );
+  assert.equal(
+    shouldAutoConnectOnBootstrap(null, { state: 'host_offline', reason: null }),
+    false,
+  );
+
+  // 2. Persistent permission option lock (R10)
+  assert.equal(isPersistentPermissionOptionKind('allow_always'), true);
+  assert.equal(isPersistentPermissionOptionKind('reject_always'), true);
+  assert.equal(isPersistentPermissionOptionKind('custom_always'), true);
+  assert.equal(isPersistentPermissionOptionKind('allow_once'), false);
+  assert.equal(isPersistentPermissionOptionKind('reject_once'), false);
+  assert.equal(isPersistentPermissionOptionKind(null), false);
+
+  // 3. Local notification click-to-navigate routing (R8)
+  assert.deepEqual(
+    resolveNotificationNavigationTarget({
+      kind: 'approval',
+      sessionId: 'acp-macmini',
+      sessionKind: 'acp',
+    }),
+    { screen: 'acp', sessionId: 'acp-macmini' },
+  );
+  assert.deepEqual(
+    resolveNotificationNavigationTarget({
+      kind: 'failure',
+      sessionId: 'pty-main',
+      sessionKind: 'pty',
+    }),
+    { screen: 'pty', sessionId: 'pty-main' },
+  );
+  assert.deepEqual(
+    resolveNotificationNavigationTarget(
+      { kind: 'failure', sessionId: 'pty-main', sessionKind: null },
+      new Set(['pty-main']),
+    ),
+    { screen: 'pty', sessionId: 'pty-main' },
+  );
+  assert.deepEqual(
+    resolveNotificationNavigationTarget({
+      kind: 'secret_desktop_only',
+      sessionId: 'acp-main',
+      sessionKind: 'secret_prompt',
+    }),
+    { screen: 'workbench' },
+  );
+  assert.deepEqual(
+    resolveNotificationNavigationTarget({
+      kind: 'approval',
+      sessionId: null,
+      sessionKind: 'acp',
+    }),
+    { screen: 'workbench' },
+  );
+
+  // 4. SSH remote:<remote_project_id> -> RemoteTarget ID & display name resolution (R3)
+  const lookup = buildRemoteHostLookup({
+    remoteTargets: [
+      {
+        id: 'prod-gpu',
+        name: 'Prod GPU',
+        host: '10.0.0.9',
+        projects: [
+          {
+            id: 'gpu-proj',
+            targetId: 'prod-gpu',
+            remoteProjectKey: 'remote:gpu-proj',
+          },
+        ],
+      },
+    ],
+    attention: [
+      {
+        session_id: 'pty-attn-fallback',
+        target_id: 'staging-box',
+        host_label: 'Staging Box',
+      },
+    ],
+  });
+
+  // Attached SSH PTY session resolves remote:gpu-proj -> targetId='prod-gpu', hostLabel='Prod GPU'
+  assert.deepEqual(
+    resolveSessionRemoteHost({ id: 'pty-ssh-1', projectId: 'remote:gpu-proj' }, lookup),
+    { isRemote: true, targetId: 'prod-gpu', hostLabel: 'Prod GPU' },
+  );
+  // Unattached remote session with targetId resolves to the same canonical targetId + display name
+  assert.deepEqual(
+    resolveSessionRemoteHost({ projectId: 'remote:gpu-proj', targetId: 'prod-gpu' }, lookup),
+    { isRemote: true, targetId: 'prod-gpu', hostLabel: 'Prod GPU' },
+  );
+  // Fallback via attention item when launch catalog lacks the remote project
+  assert.deepEqual(
+    resolveSessionRemoteHost({ id: 'pty-attn-fallback', projectId: 'remote:unknown-proj' }, lookup),
+    { isRemote: true, targetId: 'staging-box', hostLabel: 'Staging Box' },
+  );
+  // Raw fallback when neither catalog nor attention knows the remote project
+  assert.deepEqual(
+    resolveSessionRemoteHost({ id: 'pty-orphan', projectId: 'remote:orphan-proj' }, lookup),
+    { isRemote: true, targetId: 'orphan-proj', hostLabel: 'orphan-proj' },
+  );
+  // Local project stays local
+  assert.deepEqual(
+    resolveSessionRemoteHost({ id: 'pty-local', projectId: 'proj-cliora' }, lookup),
+    { isRemote: false, targetId: null, hostLabel: 'local' },
   );
 });

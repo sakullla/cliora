@@ -2,13 +2,16 @@ import { useEffect, useMemo, useState } from 'react';
 import { useMobileI18n } from '../i18n/mobileI18n';
 import {
   buildPinnedAttentionList,
+  buildRemoteHostLookup,
   formatRemainingCountdown,
+  resolveSessionRemoteHost,
   type CapabilitySet,
 } from '../models/companionModels';
 import type {
   AcpSessionSnapshot,
   AttentionItem,
   HostProfileSummary,
+  LaunchCatalogPayload,
   RemoteSessionIndexEntry,
   SecretApprovalReadonlyNotice,
   WorkbenchSession,
@@ -23,6 +26,7 @@ type WorkbenchViewProps = {
   acpSessions: AcpSessionSnapshot[];
   ptySessions: WorkbenchSession[];
   unattachedRemoteSessions: RemoteSessionIndexEntry[];
+  launchCatalog?: LaunchCatalogPayload | null;
   attachingId: string | null;
   onOpenAcp: (sessionId: string) => void;
   onOpenPty: (sessionId: string) => void;
@@ -32,14 +36,6 @@ type WorkbenchViewProps = {
   onRefresh: () => void;
 };
 
-function hostLabelOfSession(projectId: string | null | undefined, defaultLocal: string): string {
-  if (!projectId) return defaultLocal;
-  if (projectId.startsWith('remote:')) {
-    return projectId.slice('remote:'.length) || 'SSH';
-  }
-  return defaultLocal;
-}
-
 export function WorkbenchView({
   activeHost,
   capabilities,
@@ -48,6 +44,7 @@ export function WorkbenchView({
   acpSessions,
   ptySessions,
   unattachedRemoteSessions,
+  launchCatalog,
   attachingId,
   onOpenAcp,
   onOpenPty,
@@ -70,64 +67,122 @@ export function WorkbenchView({
     [attention, secretNotices],
   );
 
+  const remoteHostLookup = useMemo(
+    () =>
+      buildRemoteHostLookup({
+        remoteTargets: launchCatalog?.remote_targets,
+        remoteProjects: launchCatalog?.projects,
+        attention: pinnedAttention,
+        unattachedRemoteSessions,
+      }),
+    [launchCatalog, pinnedAttention, unattachedRemoteSessions],
+  );
+
+  const resolveAcpHost = (s: AcpSessionSnapshot) => {
+    const isSshTransport = s.transport?.kind === 'sshStdio';
+    const transportTargetId =
+      isSshTransport && s.transport?.target && s.transport.target !== 'local'
+        ? s.transport.target
+        : null;
+    const transportHostName = isSshTransport && s.transport?.name ? s.transport.name : null;
+    return resolveSessionRemoteHost(
+      {
+        id: s.id,
+        projectId: s.projectId,
+        targetId: transportTargetId,
+        hostLabel: transportHostName,
+      },
+      remoteHostLookup,
+    );
+  };
+
+  const resolvePtyHost = (s: WorkbenchSession) =>
+    resolveSessionRemoteHost({ id: s.id, projectId: s.projectId }, remoteHostLookup);
+
+  const resolveAttentionHost = (item: AttentionItem) =>
+    resolveSessionRemoteHost(
+      {
+        id: item.session_id,
+        targetId: item.target_id,
+        hostLabel: item.host_label,
+      },
+      remoteHostLookup,
+    );
+
+  const resolveUnattachedHost = (entry: RemoteSessionIndexEntry) =>
+    resolveSessionRemoteHost(
+      {
+        projectId: entry.projectId,
+        targetId: entry.targetId,
+      },
+      remoteHostLookup,
+    );
+
   const hostFilterOptions = useMemo(() => {
-    const labels = new Set<string>(['local']);
+    const remoteChips = new Map<string, string>();
+    const registerRemote = (resolved: { isRemote: boolean; targetId: string | null; hostLabel: string }) => {
+      if (!resolved.isRemote) return;
+      const id = resolved.targetId || resolved.hostLabel;
+      if (!id || id === 'local') return;
+      const existing = remoteChips.get(id);
+      if (!existing || existing === id) {
+        remoteChips.set(id, resolved.hostLabel || id);
+      }
+    };
+
     for (const item of pinnedAttention) {
-      if (item.host_label && item.host_label !== 'local') labels.add(item.host_label);
+      registerRemote(resolveAttentionHost(item));
     }
     for (const s of acpSessions) {
-      if (s.projectId?.startsWith('remote:')) {
-        labels.add(hostLabelOfSession(s.projectId, 'local'));
-      }
+      registerRemote(resolveAcpHost(s));
     }
     for (const s of ptySessions) {
-      if (s.projectId?.startsWith('remote:')) {
-        labels.add(hostLabelOfSession(s.projectId, 'local'));
-      }
+      registerRemote(resolvePtyHost(s));
     }
     for (const r of unattachedRemoteSessions) {
-      if (r.targetId) labels.add(r.targetId);
+      registerRemote(resolveUnattachedHost(r));
     }
-    return ['all', ...Array.from(labels)];
-  }, [pinnedAttention, acpSessions, ptySessions, unattachedRemoteSessions]);
 
-  const matchesHostFilter = (label: string, targetId?: string | null) => {
+    return [
+      { id: 'all', label: t('common.all') },
+      { id: 'local', label: t('common.local') },
+      ...Array.from(remoteChips.entries()).map(([id, label]) => ({
+        id,
+        label: `SSH · ${label}`,
+      })),
+    ];
+  }, [pinnedAttention, acpSessions, ptySessions, unattachedRemoteSessions, remoteHostLookup, t]);
+
+  useEffect(() => {
+    if (hostFilter !== 'all' && !hostFilterOptions.some((opt) => opt.id === hostFilter)) {
+      setHostFilter('all');
+    }
+  }, [hostFilter, hostFilterOptions]);
+
+  const matchesHostFilter = (resolved: { isRemote: boolean; targetId: string | null; hostLabel: string }) => {
     if (hostFilter === 'all') return true;
-    if (hostFilter === 'local') return label === 'local' && !targetId;
-    return label === hostFilter || targetId === hostFilter;
+    if (hostFilter === 'local') return !resolved.isRemote;
+    return resolved.targetId === hostFilter || resolved.hostLabel === hostFilter;
   };
 
   const visibleAttention = useMemo(
-    () => pinnedAttention.filter((item) => matchesHostFilter(item.host_label, item.target_id)),
-    [pinnedAttention, hostFilter],
+    () => pinnedAttention.filter((item) => matchesHostFilter(resolveAttentionHost(item))),
+    [pinnedAttention, hostFilter, remoteHostLookup],
   );
 
   const visibleAcp = useMemo(
-    () =>
-      acpSessions.filter((s) =>
-        matchesHostFilter(
-          s.projectId?.startsWith('remote:') ? hostLabelOfSession(s.projectId, 'local') : 'local',
-          s.projectId?.startsWith('remote:') ? hostLabelOfSession(s.projectId, 'local') : null,
-        ),
-      ),
-    [acpSessions, hostFilter],
+    () => acpSessions.filter((s) => matchesHostFilter(resolveAcpHost(s))),
+    [acpSessions, hostFilter, remoteHostLookup],
   );
 
   const visiblePty = useMemo(
-    () =>
-      ptySessions.filter((s) =>
-        matchesHostFilter(
-          s.projectId?.startsWith('remote:') ? hostLabelOfSession(s.projectId, 'local') : 'local',
-          s.projectId?.startsWith('remote:') ? hostLabelOfSession(s.projectId, 'local') : null,
-        ),
-      ),
-    [ptySessions, hostFilter],
+    () => ptySessions.filter((s) => matchesHostFilter(resolvePtyHost(s))),
+    [ptySessions, hostFilter, remoteHostLookup],
   );
 
   const visibleUnattached = useMemo(
-    () =>
-      unattachedRemoteSessions.filter((r) => matchesHostFilter(r.targetId || 'remote', r.targetId)),
-    [unattachedRemoteSessions, hostFilter],
+    () => unattachedRemoteSessions.filter((r) => matchesHostFilter(resolveUnattachedHost(r))),
+    [unattachedRemoteSessions, hostFilter, remoteHostLookup],
   );
 
   if (!activeHost) {
@@ -162,13 +217,13 @@ export function WorkbenchView({
         <div className="chip-scroll" role="tablist" aria-label="Host filter">
           {hostFilterOptions.map((option) => (
             <button
-              key={option}
+              key={option.id}
               type="button"
-              className={`chip ${hostFilter === option ? 'is-active' : ''}`}
-              onClick={() => setHostFilter(option)}
-              data-testid={`host-filter-${option}`}
+              className={`chip ${hostFilter === option.id ? 'is-active' : ''}`}
+              onClick={() => setHostFilter(option.id)}
+              data-testid={`host-filter-${option.id}`}
             >
-              {option === 'all' ? t('common.all') : option === 'local' ? t('common.local') : `SSH · ${option}`}
+              {option.label}
             </button>
           ))}
         </div>
@@ -218,6 +273,7 @@ export function WorkbenchView({
                       ? 'wb.attn.answer'
                       : 'wb.attn.failure';
 
+              const resolvedHost = resolveAttentionHost(item);
               return (
                 <div
                   key={item.item_id}
@@ -230,7 +286,7 @@ export function WorkbenchView({
                       {t(badgeKey)}
                     </span>
                     <span className="pill pill--neutral">
-                      {item.host_label === 'local' ? t('common.local') : `SSH · ${item.host_label}`}
+                      {resolvedHost.isRemote ? `SSH · ${resolvedHost.hostLabel}` : t('common.local')}
                     </span>
                     {countdown && <span className="meta-text">{t('wb.secretExpires', { time: countdown })}</span>}
                   </div>
@@ -290,7 +346,7 @@ export function WorkbenchView({
           <div className="card-list">
             {visibleAcp.map((session) => {
               const title = session.info?.title || session.directory.split('/').pop() || session.id;
-              const isRemote = Boolean(session.projectId?.startsWith('remote:'));
+              const resolvedHost = resolveAcpHost(session);
               const stateKey = `wb.state.${session.state}` as Parameters<typeof t>[0];
               return (
                 <button
@@ -303,9 +359,7 @@ export function WorkbenchView({
                   <div className="card__top">
                     <span className="pill pill--accent">{t('wb.kind.acp')}</span>
                     <span className="pill pill--neutral">
-                      {isRemote
-                        ? `SSH · ${hostLabelOfSession(session.projectId, t('common.local'))}`
-                        : t('common.local')}
+                      {resolvedHost.isRemote ? `SSH · ${resolvedHost.hostLabel}` : t('common.local')}
                     </span>
                     <span
                       className={`pill ${
@@ -329,7 +383,7 @@ export function WorkbenchView({
 
             {visiblePty.map((session) => {
               const title = session.directory.split('/').pop() || session.id;
-              const isRemote = Boolean(session.projectId?.startsWith('remote:'));
+              const resolvedHost = resolvePtyHost(session);
               return (
                 <button
                   key={session.id}
@@ -341,9 +395,7 @@ export function WorkbenchView({
                   <div className="card__top">
                     <span className="pill pill--dark">{t('wb.kind.pty')}</span>
                     <span className="pill pill--neutral">
-                      {isRemote
-                        ? `SSH · ${hostLabelOfSession(session.projectId, t('common.local'))}`
-                        : t('common.local')}
+                      {resolvedHost.isRemote ? `SSH · ${resolvedHost.hostLabel}` : t('common.local')}
                     </span>
                     <span className={`pill ${session.running ? 'pill--ok' : 'pill--neutral'}`}>
                       {session.running ? t('wb.state.running') : t('wb.state.exited')}
@@ -367,14 +419,16 @@ export function WorkbenchView({
             <h2 className="section__title">{t('wb.unattachedTitle')}</h2>
           </div>
           <div className="card-list">
-            {visibleUnattached.map((entry) => (
+            {visibleUnattached.map((entry) => {
+              const resolvedHost = resolveUnattachedHost(entry);
+              return (
               <div
                 key={entry.remoteSessionId}
                 className="card"
                 data-testid={`unattached-ssh-${entry.remoteSessionId}`}
               >
                 <div className="card__top">
-                  <span className="pill pill--neutral">SSH · {entry.targetId}</span>
+                  <span className="pill pill--neutral">SSH · {resolvedHost.hostLabel}</span>
                   <span className="pill pill--accent">
                     {entry.interaction === 'acp' ? t('wb.kind.acp') : t('wb.kind.pty')}
                   </span>
@@ -394,7 +448,8 @@ export function WorkbenchView({
                   </button>
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
         </section>
       )}

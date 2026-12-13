@@ -28,7 +28,10 @@ import type {
   HostSyncCursors,
   LaunchCatalogPayload,
   LaunchResult,
+  LocalNotificationPayload,
+  LocalNotificationRoute,
   NativeCapabilities,
+  NotificationSessionKind,
   OfflineOverviewCache,
   OverviewFailure,
   OverviewFetchResult,
@@ -49,10 +52,16 @@ import type {
 
 export const COMPANION_EVENT_NAME = 'cliora-mobile:event';
 export const CONNECTION_STATUS_EVENT_NAME = 'cliora-mobile:connection-status';
+export const LOCAL_NOTIFICATION_EVENT_NAME = 'cliora-mobile:local-notification';
+export const LOCAL_NOTIFICATION_ACTION_EVENT_NAME = 'cliora-mobile:local-notification-action';
+
+export type { LocalNotificationPayload, LocalNotificationRoute, NotificationSessionKind };
 
 export interface MobileCompanionBridge {
   invoke: <T = unknown>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
   subscribe?: (handler: (event: CompanionEvent) => void) => () => void;
+  subscribeLocalNotifications?: (handler: (payload: LocalNotificationPayload) => void) => () => void;
+  subscribeLocalNotificationActions?: (handler: (route: LocalNotificationRoute) => void) => () => void;
   scanQr?: () => Promise<string | null>;
 }
 
@@ -184,6 +193,44 @@ export async function subscribeCompanionEvents(
   return () => {};
 }
 
+export async function subscribeLocalNotifications(
+  handler: (payload: LocalNotificationPayload) => void,
+): Promise<() => void> {
+  const bridge = getInjectedBridge();
+  if (bridge?.subscribeLocalNotifications) {
+    return bridge.subscribeLocalNotifications(handler);
+  }
+  if (hasTauriRuntime()) {
+    const unlisten = await listen<LocalNotificationPayload>(
+      LOCAL_NOTIFICATION_EVENT_NAME,
+      (evt) => {
+        if (evt.payload) handler(evt.payload);
+      },
+    );
+    return unlisten;
+  }
+  return () => {};
+}
+
+export async function subscribeLocalNotificationActions(
+  handler: (route: LocalNotificationRoute) => void,
+): Promise<() => void> {
+  const bridge = getInjectedBridge();
+  if (bridge?.subscribeLocalNotificationActions) {
+    return bridge.subscribeLocalNotificationActions(handler);
+  }
+  if (hasTauriRuntime()) {
+    const unlisten = await listen<LocalNotificationRoute>(
+      LOCAL_NOTIFICATION_ACTION_EVENT_NAME,
+      (evt) => {
+        if (evt.payload) handler(evt.payload);
+      },
+    );
+    return unlisten;
+  }
+  return () => {};
+}
+
 export async function triggerNativeQrScan(): Promise<string | null> {
   const bridge = getInjectedBridge();
   if (bridge?.scanQr) {
@@ -255,12 +302,14 @@ export const mobileApi = {
     body: string,
     kind?: string | null,
     sessionId?: string | null,
+    sessionKind?: NotificationSessionKind | null,
   ) =>
     callNative<boolean>('mobile_dispatch_local_notification', {
       title,
       body,
       kind: kind ?? null,
       sessionId: sessionId ?? null,
+      sessionKind: sessionKind ?? null,
     }),
 
   nativeCapabilities: () => callNative<NativeCapabilities>('mobile_native_capabilities'),

@@ -275,6 +275,11 @@ const zhMessages = {
   'pair.error.pairing_expired': '配对码已过期，请在桌面端重新生成一次性配对码。',
   'pair.error.pairing_replayed': '该一次性配对码已被使用，请在桌面端重新生成。',
   'pair.error.pairing_invalid': '配对码格式无效或校验失败，请检查后重试。',
+
+  // Local Notifications (R8)
+  'notif.tapToOpen': '点击查看',
+  'notif.dismiss': '关闭通知',
+  'notif.hostNotFound': '未找到通知对应的桌面主机',
 } as const;
 
 export type MobileMessageKey = keyof typeof zhMessages;
@@ -549,6 +554,11 @@ const enMessages: Record<MobileMessageKey, string> = {
   'pair.error.pairing_expired': 'Pairing code expired. Generate a fresh single-use code on desktop.',
   'pair.error.pairing_replayed': 'This single-use pairing code was already used. Generate a new one on desktop.',
   'pair.error.pairing_invalid': 'Invalid pairing code or verification failed. Check the code and try again.',
+
+  // Local Notifications (R8)
+  'notif.tapToOpen': 'Tap to open',
+  'notif.dismiss': 'Dismiss notification',
+  'notif.hostNotFound': 'Desktop host for notification not found',
 };
 
 const dictionaries: Record<MobileLocale, Record<MobileMessageKey, string>> = {

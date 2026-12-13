@@ -82,6 +82,8 @@ type HarnessOptions = {
   permission?: 'control' | 'readonly';
   allowPersistentRules?: boolean;
   offlineOverview?: boolean;
+  coldBootOffline?: boolean;
+  initialOfflineReason?: string | null;
   imageCapability?: boolean;
 };
 
@@ -89,10 +91,19 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
   await page.addInitScript((opts: HarnessOptions) => {
     const win = window as unknown as Record<string, any>;
     const listeners = new Set<(event: any) => void>();
+    const localNotifListeners = new Set<(payload: any) => void>();
+    const localNotifActionListeners = new Set<(route: any) => void>();
     const rpcLog: Array<{ method: string; params?: any }> = [];
+    const invokedCommands: Array<{ cmd: string; args: any }> = [];
 
     const emit = (event: any) => {
       for (const fn of listeners) fn(event);
+    };
+    const emitLocalNotification = (payload: any) => {
+      for (const fn of localNotifListeners) fn(payload);
+    };
+    const emitLocalNotificationAction = (route: any) => {
+      for (const fn of localNotifActionListeners) fn(route);
     };
 
     let deviceName = 'iPhone 16 Pro';
@@ -131,20 +142,30 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
     const hosts: any[] = opts.paired === false ? [] : [hostA, hostB];
     let activeHostId: string | null = opts.paired === false ? null : hostA.hostId;
 
+    const startsOffline = Boolean(
+      opts.offlineOverview || opts.coldBootOffline || opts.initialOfflineReason,
+    );
+    const initialReason =
+      opts.initialOfflineReason !== undefined
+        ? opts.initialOfflineReason
+        : opts.offlineOverview
+          ? 'desktop_sleeping'
+          : null;
+
     const connStatus: any = {
       hostId: activeHostId,
       hostName: activeHostId ? hostA.hostName : null,
-      state: activeHostId ? (opts.offlineOverview ? 'host_offline' : 'connected') : 'host_offline',
-      activeTransport: activeHostId && !opts.offlineOverview ? 'lan' : null,
-      activeEndpoint: activeHostId && !opts.offlineOverview ? 'ws://192.168.1.20:37219/ws' : null,
+      state: activeHostId ? (startsOffline ? 'host_offline' : 'connected') : 'host_offline',
+      activeTransport: activeHostId && !startsOffline ? 'lan' : null,
+      activeEndpoint: activeHostId && !startsOffline ? 'ws://192.168.1.20:37219/ws' : null,
       permission: activeHostId ? hostA.permission : null,
       allowPersistentRules: Boolean(opts.allowPersistentRules ?? false),
       sessionBindingId: 'bind-001',
-      reason: opts.offlineOverview ? 'desktop_sleeping' : null,
+      reason: initialReason,
       attemptCount: 0,
       lastConnectedAt: 1765600000,
       routeAttempts: [
-        { kind: 'lan', url: 'ws://192.168.1.20:37219/ws', outcome: opts.offlineOverview ? 'host_offline' : 'connected', detail: null },
+        { kind: 'lan', url: 'ws://192.168.1.20:37219/ws', outcome: startsOffline ? 'host_offline' : 'connected', detail: null },
       ],
     };
 
@@ -199,7 +220,9 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
             subject: 'cargo test --lib',
             options: [
               { optionId: 'allow-once-1', name: '允许一次', kind: 'allow_once' },
+              { optionId: 'allow-always-1', name: '始终允许', kind: 'allow_always' },
               { optionId: 'reject-once-1', name: '拒绝一次', kind: 'reject_once' },
+              { optionId: 'reject-always-1', name: '始终拒绝', kind: 'reject_always' },
             ],
             ruleCandidate: {
               toolKind: 'execute',
@@ -1087,7 +1110,10 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
 
     win.__MOBILE_TEST_CONTROL__ = {
       rpcLog,
+      invokedCommands,
       emit,
+      emitLocalNotification,
+      emitLocalNotificationAction,
       setConnectionState: (state: string, reason?: string | null) => {
         connStatus.state = state;
         connStatus.reason = reason ?? null;
@@ -1117,7 +1143,16 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
         listeners.add(handler);
         return () => listeners.delete(handler);
       },
+      subscribeLocalNotifications: (handler: (payload: any) => void) => {
+        localNotifListeners.add(handler);
+        return () => localNotifListeners.delete(handler);
+      },
+      subscribeLocalNotificationActions: (handler: (route: any) => void) => {
+        localNotifActionListeners.add(handler);
+        return () => localNotifActionListeners.delete(handler);
+      },
       invoke: async (cmd: string, args: Record<string, any> = {}) => {
+        invokedCommands.push({ cmd, args });
         switch (cmd) {
           case 'mobile_get_device_identity':
             return {
@@ -1320,15 +1355,24 @@ test('Attention pinning order, Prompt Secrets red line, and unattached SSH sessi
   await expect(secretCard).toContainText('严禁审批或读取 Prompt Secrets');
   await expect(secretCard.locator('button')).toHaveCount(0);
 
-  // Local + SSH host filtering
+  // Local + SSH host filtering uses configured SSH target display name (`Prod GPU`)
+  await expect(page.getByTestId('host-filter-prod-gpu')).toContainText('SSH · Prod GPU');
   await page.getByTestId('host-filter-prod-gpu').click();
   await expect(page.getByTestId('unattached-ssh-rem-ssh-01')).toBeVisible();
+  await expect(page.getByTestId('unattached-ssh-rem-ssh-01')).toContainText('SSH · Prod GPU');
   await assertNoHorizontalOverflow(page, 'workbench-ssh-filtered');
 
-  // Attach unattached SSH remote session
+  // Attach unattached SSH remote session (`projectId: 'remote:gpu-proj'`) and verify it groups under `prod-gpu`
   await page.getByTestId('attach-ssh-btn-rem-ssh-01').click();
   await expect(page.getByTestId('pty-session-view')).toBeVisible();
   await assertNoHorizontalOverflow(page, 'ssh-attached-pty');
+
+  await page.getByTestId('session-back-btn').click();
+  await expect(page.getByTestId('host-filter-gpu-proj')).toHaveCount(0);
+  await page.getByTestId('host-filter-prod-gpu').click();
+  await expect(page.getByTestId('pty-session-card-pty-ssh-attached')).toBeVisible();
+  await expect(page.getByTestId('pty-session-card-pty-ssh-attached')).toContainText('SSH · Prod GPU');
+  await assertNoHorizontalOverflow(page, 'workbench-ssh-attached-grouped');
 
   expect(pageErrors).toEqual([]);
 });
@@ -1348,12 +1392,16 @@ test('ACP conversation: collapsible steps, sticky Layer-1 dock, Prompt Secrets r
   await page.getByTestId('tool-toggle-tool-1').click();
   await expect(page.getByTestId('tool-body-tool-1')).toContainText('cargo test --lib');
 
-  // Sticky Action Dock verifies Prompt Secrets red line (0 buttons), locked persistent rule & autoApprove
+  // Sticky Action Dock verifies Prompt Secrets red line (0 buttons), locked persistent rule, allow_always/reject_always & autoApprove
   const secretDockCard = page.getByTestId('dock-secret-redline-card');
   await expect(secretDockCard).toContainText('PROD_OPENAI_KEY');
   await expect(secretDockCard.locator('button')).toHaveCount(0);
   await expect(page.getByTestId('acp-auto-approve-btn')).toBeDisabled();
   await expect(page.getByTestId('perm-rule-req-perm-1')).toBeDisabled();
+  await expect(page.getByTestId('perm-opt-req-perm-1-allow-always-1')).toBeDisabled();
+  await expect(page.getByTestId('perm-opt-req-perm-1-reject-always-1')).toBeDisabled();
+  await expect(page.getByTestId('perm-opt-req-perm-1-allow-once-1')).toBeEnabled();
+  await expect(page.getByTestId('perm-opt-req-perm-1-reject-once-1')).toBeEnabled();
 
   // Batch allow 2 ordinary permissions
   await expect(page.getByTestId('batch-allow-btn')).toBeVisible();
@@ -1689,6 +1737,144 @@ test('Read-only Overview (unsupported quota, error retry, history reader, offlin
   await page.getByTestId('nav-overview').click();
   await expect(page.getByTestId('overview-offline-cache-banner')).toBeVisible();
   await assertNoHorizontalOverflow(page, 'overview-offline-cache');
+
+  expect(pageErrors).toEqual([]);
+});
+
+test('Cold-boot auto-connects paired desktop host when initial state is host_offline with reason=null, and respects explicit revocation', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  // 1. Real cold-boot scenario: paired activeHostId, initial state='host_offline', reason=null
+  await installMobileCompanionBridge(page, { paired: true, coldBootOffline: true });
+  await page.goto(baseUrl);
+
+  // Workbench loads cleanly without getting stuck on a false HostOffline banner
+  await expect(page.getByTestId('workbench-view')).toBeVisible();
+  await expect(page.getByTestId('acp-session-card-acp-main')).toBeVisible();
+  await expect(page.getByTestId('connection-banner')).toHaveCount(0);
+  await assertNoHorizontalOverflow(page, 'cold-boot-auto-connected');
+
+  const connectCalls = await page.evaluate(() =>
+    (window as any).__MOBILE_TEST_CONTROL__.invokedCommands.filter(
+      (entry: any) => entry.cmd === 'mobile_connect',
+    ),
+  );
+  expect(connectCalls.length).toBeGreaterThanOrEqual(1);
+  expect(connectCalls[0].args?.hostId).toBe('host-studio');
+
+  // 2. Explicit revocation reason must NOT auto-connect on bootstrap
+  await installMobileCompanionBridge(page, {
+    paired: true,
+    initialOfflineReason: 'device_revoked',
+  });
+  await page.goto(baseUrl);
+  await expect(page.getByTestId('connection-banner')).toHaveAttribute('data-connection-state', 'host_offline');
+  await expect(page.getByTestId('connection-banner')).toContainText('吊销');
+  await assertNoHorizontalOverflow(page, 'cold-boot-revoked-no-autoconnect');
+
+  const revokedConnectCalls = await page.evaluate(() =>
+    (window as any).__MOBILE_TEST_CONTROL__.invokedCommands.filter(
+      (entry: any) => entry.cmd === 'mobile_connect',
+    ),
+  );
+  expect(revokedConnectCalls).toHaveLength(0);
+
+  expect(pageErrors).toEqual([]);
+});
+
+test('Local notification banner & OS notification action navigate to target host/session and keep Prompt Secrets desktop-only', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+  await installMobileCompanionBridge(page, { paired: true });
+
+  await page.goto(baseUrl);
+  await expect(page.getByTestId('workbench-view')).toBeVisible();
+
+  // (a) Receive cliora-mobile:local-notification for ACP approval on another paired host -> tap banner switches host & opens ACP session
+  await page.evaluate(() => {
+    (window as any).__MOBILE_TEST_CONTROL__.emitLocalNotification({
+      id: 'notif-1',
+      hostId: 'host-macmini',
+      hostName: 'MacMini-Build',
+      kind: 'approval',
+      title: 'Approval needed',
+      body: 'MacMini Release Pipeline awaits approval',
+      sessionId: 'acp-macmini',
+      sessionKind: 'acp',
+      timestamp: 1765600200,
+    });
+  });
+
+  await expect(page.getByTestId('local-notification-banner')).toBeVisible();
+  await expect(page.getByTestId('local-notification-banner')).toContainText('MacMini-Build');
+  await assertNoHorizontalOverflow(page, 'local-notification-banner-visible');
+
+  await page.getByTestId('local-notification-open-btn').click();
+  await expect(page.getByTestId('local-notification-banner')).toHaveCount(0);
+  await expect(page.getByTestId('header-host-switcher')).toContainText('MacMini-Build');
+  await expect(page.getByTestId('acp-session-view')).toBeVisible();
+  await expect(page.getByTestId('acp-timeline')).toContainText('MacMini-Build workspace ready');
+  await assertNoHorizontalOverflow(page, 'notif-navigated-acp-other-host');
+
+  // (b) Receive cliora-mobile:local-notification-action (native OS tap) for PTY session on host-studio -> opens PTY terminal
+  await page.evaluate(() => {
+    (window as any).__MOBILE_TEST_CONTROL__.emitLocalNotificationAction({
+      hostId: 'host-studio',
+      sessionId: 'pty-main',
+      sessionKind: 'pty',
+      kind: 'failure',
+    });
+  });
+
+  await expect(page.getByTestId('header-host-switcher')).toContainText('Studio-Linux');
+  await expect(page.getByTestId('pty-session-view')).toBeVisible();
+  await assertNoHorizontalOverflow(page, 'notif-action-navigated-pty');
+
+  // (c) Tap a secret_desktop_only notification -> navigates to Workbench Attention without any secret approval button
+  await page.evaluate(() => {
+    (window as any).__MOBILE_TEST_CONTROL__.emitLocalNotification({
+      id: 'notif-secret-1',
+      hostId: 'host-studio',
+      hostName: 'Studio-Linux',
+      kind: 'secret_desktop_only',
+      title: 'Prompt Secrets approval on desktop',
+      body: 'Aliases: PROD_OPENAI_KEY',
+      sessionId: 'acp-main',
+      sessionKind: 'secret_prompt',
+      timestamp: 1765600260,
+    });
+  });
+
+  const secretBanner = page.getByTestId('local-notification-banner');
+  await expect(secretBanner).toHaveAttribute('data-notification-kind', 'secret_desktop_only');
+  await expect(secretBanner).toContainText('PROD_OPENAI_KEY');
+  await page.getByTestId('local-notification-open-btn').click();
+
+  await expect(page.getByTestId('workbench-view')).toBeVisible();
+  const secretCard = page.locator('[data-attention-kind="secret_desktop_only"]').first();
+  await expect(secretCard).toBeVisible();
+  await expect(secretCard.locator('button')).toHaveCount(0);
+  await assertNoHorizontalOverflow(page, 'notif-navigated-secret-workbench');
+
+  // Verify dismiss button closes banner without navigating away
+  await page.evaluate(() => {
+    (window as any).__MOBILE_TEST_CONTROL__.emitLocalNotification({
+      id: 'notif-dismiss-1',
+      hostId: 'host-macmini',
+      hostName: 'MacMini-Build',
+      kind: 'completed',
+      title: 'Turn completed',
+      body: 'Ready for review',
+      sessionId: 'acp-macmini',
+      sessionKind: 'acp',
+      timestamp: 1765600300,
+    });
+  });
+  await expect(page.getByTestId('local-notification-banner')).toBeVisible();
+  await page.getByTestId('local-notification-dismiss-btn').click();
+  await expect(page.getByTestId('local-notification-banner')).toHaveCount(0);
+  await expect(page.getByTestId('header-host-switcher')).toContainText('Studio-Linux');
 
   expect(pageErrors).toEqual([]);
 });

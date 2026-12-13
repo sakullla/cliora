@@ -1614,3 +1614,90 @@ textarea {
   text-align: center;
   box-shadow: 0 8px 20px rgba(0, 0, 0, 0.25);
 }
+
+/* In-app Local Notification Banner (R8) */
+.notif-banner {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+  max-width: 100%;
+}
+
+.notif-banner--info {
+  background: var(--accent-soft);
+  border-bottom-color: #93c5fd;
+  color: #1e3a8a;
+}
+
+.notif-banner--danger {
+  background: var(--danger-soft);
+  border-bottom-color: #fca5a5;
+  color: #7f1d1d;
+}
+
+.notif-banner__main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.notif-banner__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 11px;
+  font-weight: 700;
+}
+
+.notif-banner__host {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.notif-banner__cta {
+  flex-shrink: 0;
+  opacity: 0.85;
+}
+
+.notif-banner__title {
+  font-size: 13px;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.notif-banner__body {
+  font-size: 12px;
+  opacity: 0.9;
+  overflow-wrap: anywhere;
+}
+
+.notif-banner__dismiss {
+  flex-shrink: 0;
+  align-self: flex-start;
+  width: 28px;
+  height: 28px;
+  border: 0;
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.08);
+  color: inherit;
+  font-size: 16px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}

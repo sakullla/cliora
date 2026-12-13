@@ -6,6 +6,7 @@ import { normalizeCommandError, remoteRpc } from '../lib/mobileClient';
 import {
   buildEffectiveElicitationContent,
   formatRemainingCountdown,
+  isPersistentPermissionOptionKind,
   validateImageAttachment,
   type CapabilitySet,
 } from '../models/companionModels';
@@ -735,7 +736,7 @@ export function AcpSessionView({
                     {capabilities.canApproveStandard && (
                       <div className="action-row">
                         {perm.options.map((opt) => {
-                          const isPersistentOption = opt.kind === 'allow_always';
+                          const isPersistentOption = isPersistentPermissionOptionKind(opt.kind);
                           const locked = isPersistentOption && !capabilities.canManagePersistentRules;
                           return (
                             <button

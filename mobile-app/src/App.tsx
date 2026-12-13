@@ -6,11 +6,15 @@ import {
   normalizeCommandError,
   remoteRpc,
   subscribeCompanionEvents,
+  subscribeLocalNotificationActions,
+  subscribeLocalNotifications,
 } from './lib/mobileClient';
 import {
   buildPinnedAttentionList,
   deriveCapabilities,
   resolveEffectiveConnectionState,
+  resolveNotificationNavigationTarget,
+  shouldAutoConnectOnBootstrap,
 } from './models/companionModels';
 import type {
   AcpSessionSnapshot,
@@ -22,7 +26,10 @@ import type {
   DeviceIdentitySummary,
   HistorySession,
   HostProfileSummary,
+  LaunchCatalogPayload,
   LaunchResult,
+  LocalNotificationPayload,
+  LocalNotificationRoute,
   NativeCapabilities,
   OverviewFetchResult,
   PairOutcome,
@@ -33,6 +40,7 @@ import type {
   SecretApprovalReadonlyNotice,
   SessionEndedInfo,
   WorkbenchSession,
+  WorkbenchSnapshotPayload,
 } from './types/companion';
 import { ConnectionBanner } from './components/ConnectionBanner';
 import { WorkbenchView } from './components/WorkbenchView';
@@ -87,6 +95,7 @@ function CompanionAppInner() {
   const [worktreeRefreshTokens, setWorktreeRefreshTokens] = useState<Record<string, number>>({});
 
   const [overview, setOverview] = useState<OverviewFetchResult | null>(null);
+  const [launchCatalog, setLaunchCatalog] = useState<LaunchCatalogPayload | null>(null);
   const [attachingId, setAttachingId] = useState<string | null>(null);
 
   const [pairSheetOpen, setPairSheetOpen] = useState(false);
@@ -94,17 +103,51 @@ function CompanionAppInner() {
   const [resumeTarget, setResumeTarget] = useState<HistorySession | null>(null);
   const [hostMenuOpen, setHostMenuOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const [inAppNotification, setInAppNotification] = useState<LocalNotificationPayload | null>(null);
 
   const toastTimerRef = useRef<number | null>(null);
+  const notifTimerRef = useRef<number | null>(null);
   const ptyChunkSeqRef = useRef(0);
   const ptyReplaySeqRef = useRef(0);
   const activeHostIdRef = useRef<string | null>(null);
   activeHostIdRef.current = activeHostId;
+  const hostsRef = useRef<HostProfileSummary[]>([]);
+  hostsRef.current = hosts;
+  const ptySessionsRef = useRef<Record<string, WorkbenchSession>>({});
+  ptySessionsRef.current = ptySessions;
+  const connectionStatusRef = useRef<ConnectionStatus>(DEFAULT_CONNECTION_STATUS);
+  connectionStatusRef.current = connectionStatus;
 
   const showToast = useCallback((message: string) => {
     setToast(message);
     if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
     toastTimerRef.current = window.setTimeout(() => setToast(null), 3200);
+  }, []);
+
+  const dismissInAppNotification = useCallback(() => {
+    if (notifTimerRef.current) {
+      window.clearTimeout(notifTimerRef.current);
+      notifTimerRef.current = null;
+    }
+    setInAppNotification(null);
+  }, []);
+
+  const showInAppNotification = useCallback((payload: LocalNotificationPayload) => {
+    setInAppNotification(payload);
+    if (notifTimerRef.current) {
+      window.clearTimeout(notifTimerRef.current);
+    }
+    notifTimerRef.current = window.setTimeout(() => {
+      notifTimerRef.current = null;
+      setInAppNotification(null);
+    }, 10_000);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+      if (notifTimerRef.current) window.clearTimeout(notifTimerRef.current);
+    };
   }, []);
 
   const clearHostScopedState = useCallback(() => {
@@ -119,11 +162,14 @@ function CompanionAppInner() {
     setUnattachedRemote([]);
     setEndedSessions({});
     setOverview(null);
+    setLaunchCatalog(null);
   }, []);
 
-  const loadWorkbench = useCallback(async () => {
+  const loadWorkbench = useCallback(async (): Promise<WorkbenchSnapshotPayload | null> => {
     try {
+      const requestedHostId = activeHostIdRef.current;
       const snap = await remoteRpc.workbenchSnapshot();
+      if (activeHostIdRef.current !== requestedHostId) return null;
       setAttention(snap.attention ?? []);
       setSecretNotices(snap.secret_notices ?? []);
       const nextAcp: Record<string, AcpSessionSnapshot> = {};
@@ -136,14 +182,25 @@ function CompanionAppInner() {
         nextPty[p.id] = p;
       }
       setPtySessions(nextPty);
+      ptySessionsRef.current = nextPty;
       const nextGrids: Record<string, PtyGridState> = {};
       for (const g of snap.pty_grids ?? []) {
         nextGrids[g.session_id] = g;
       }
       setPtyGrids(nextGrids);
       setUnattachedRemote(snap.unattached_remote_sessions ?? []);
+      remoteRpc
+        .launchCatalog()
+        .then((catalog) => {
+          if (activeHostIdRef.current === requestedHostId) {
+            setLaunchCatalog(catalog);
+          }
+        })
+        .catch(() => {});
+      return snap;
     } catch {
       // Connection banner handles offline / reconnecting state cleanly
+      return null;
     }
   }, []);
 
@@ -176,19 +233,39 @@ function CompanionAppInner() {
     ]);
     setIdentity(ident);
     setHosts(hostList.hosts);
-    setActiveHostId(hostList.activeHostId ?? null);
-    setConnectionStatus(conn);
+    hostsRef.current = hostList.hosts;
+    const initialHostId = hostList.activeHostId ?? null;
+    setActiveHostId(initialHostId);
+    activeHostIdRef.current = initialHostId;
     setNativeCaps(caps);
 
-    if (hostList.activeHostId && conn.state === 'connected') {
+    let effectiveConn = conn;
+    if (shouldAutoConnectOnBootstrap(initialHostId, conn)) {
+      const connectingStatus: ConnectionStatus = {
+        ...conn,
+        state: 'reconnecting',
+        attemptCount: Math.max(1, conn.attemptCount),
+      };
+      setConnectionStatus(connectingStatus);
+      connectionStatusRef.current = connectingStatus;
+      try {
+        effectiveConn = await mobileApi.connect(initialHostId);
+      } catch {
+        effectiveConn = await mobileApi.getConnectionStatus().catch(() => conn);
+      }
+    }
+    setConnectionStatus(effectiveConn);
+    connectionStatusRef.current = effectiveConn;
+
+    if (initialHostId && effectiveConn.state === 'connected') {
       await loadWorkbench();
       mobileApi
-        .getOverview(hostList.activeHostId, false)
+        .getOverview(initialHostId, false)
         .then(setOverview)
         .catch(() => {});
-    } else if (hostList.activeHostId) {
+    } else if (initialHostId) {
       mobileApi
-        .getOverview(hostList.activeHostId, true)
+        .getOverview(initialHostId, true)
         .then(setOverview)
         .catch(() => {});
     }
@@ -494,29 +571,127 @@ function CompanionAppInner() {
     [attention, secretNotices],
   );
 
-  const handleSelectHost = async (hostId: string) => {
-    setHostMenuOpen(false);
-    clearHostScopedState();
-    setActiveHostId(hostId);
-    try {
-      const status = await mobileApi.selectHost(hostId, true);
-      setConnectionStatus(status);
-      if (status.state === 'connected') {
-        await loadWorkbench();
-        mobileApi
-          .getOverview(hostId, false)
-          .then(setOverview)
-          .catch(() => {});
-      } else {
-        mobileApi
-          .getOverview(hostId, true)
-          .then(setOverview)
-          .catch(() => {});
+  const handleSelectHost = useCallback(
+    async (
+      hostId: string,
+    ): Promise<{ status: ConnectionStatus | null; snapshot: WorkbenchSnapshotPayload | null }> => {
+      setHostMenuOpen(false);
+      clearHostScopedState();
+      setActiveHostId(hostId);
+      activeHostIdRef.current = hostId;
+      try {
+        const status = await mobileApi.selectHost(hostId, true);
+        setConnectionStatus(status);
+        connectionStatusRef.current = status;
+        if (status.state === 'connected') {
+          const snapshot = await loadWorkbench();
+          mobileApi
+            .getOverview(hostId, false)
+            .then(setOverview)
+            .catch(() => {});
+          return { status, snapshot };
+        } else {
+          mobileApi
+            .getOverview(hostId, true)
+            .then(setOverview)
+            .catch(() => {});
+          return { status, snapshot: null };
+        }
+      } catch (err) {
+        showToast(normalizeCommandError(err).message);
+        return { status: null, snapshot: null };
       }
-    } catch (err) {
-      showToast(normalizeCommandError(err).message);
-    }
-  };
+    },
+    [clearHostScopedState, loadWorkbench, showToast],
+  );
+
+  const navigateFromNotificationRoute = useCallback(
+    async (route: LocalNotificationRoute) => {
+      dismissInAppNotification();
+      setHostMenuOpen(false);
+      setPairSheetOpen(false);
+      setLaunchSheetOpen(false);
+
+      const targetHostId = route.hostId?.trim() || '';
+      let knownPtyIds = new Set(Object.keys(ptySessionsRef.current));
+      let isConnected = connectionStatusRef.current.state === 'connected';
+
+      if (targetHostId && targetHostId !== activeHostIdRef.current) {
+        let knownHosts = hostsRef.current;
+        if (!knownHosts.some((h) => h.hostId === targetHostId)) {
+          try {
+            const refreshed = await mobileApi.listHosts();
+            knownHosts = refreshed.hosts;
+            setHosts(refreshed.hosts);
+            hostsRef.current = refreshed.hosts;
+          } catch {
+            // ignore refresh failure
+          }
+        }
+        if (!knownHosts.some((h) => h.hostId === targetHostId)) {
+          showToast(t('notif.hostNotFound'));
+          return;
+        }
+        const { status, snapshot } = await handleSelectHost(targetHostId);
+        isConnected = status?.state === 'connected';
+        knownPtyIds = new Set((snapshot?.pty_sessions ?? []).map((p) => p.id));
+      }
+
+      const target = resolveNotificationNavigationTarget(route, knownPtyIds);
+      setTab('workbench');
+
+      if (target.screen === 'workbench') {
+        setActiveSession(null);
+        return;
+      }
+
+      if (target.screen === 'pty') {
+        if (!knownPtyIds.has(target.sessionId) && isConnected) {
+          await loadWorkbench();
+        }
+        setActiveSession({ kind: 'pty', sessionId: target.sessionId });
+        return;
+      }
+
+      setActiveSession({ kind: 'acp', sessionId: target.sessionId });
+      if (isConnected) {
+        await refreshAcpSnapshot(target.sessionId);
+      }
+    },
+    [dismissInAppNotification, handleSelectHost, loadWorkbench, refreshAcpSnapshot, showToast, t],
+  );
+
+  const navigateFromNotificationRouteRef = useRef(navigateFromNotificationRoute);
+  navigateFromNotificationRouteRef.current = navigateFromNotificationRoute;
+
+  // Local notification display + click-to-navigate subscriptions (R8)
+  useEffect(() => {
+    let cleanupNotif: (() => void) | null = null;
+    let cleanupAction: (() => void) | null = null;
+    let active = true;
+
+    subscribeLocalNotifications((payload) => {
+      if (!active) return;
+      showInAppNotification(payload);
+    }).then((unsub) => {
+      if (active) cleanupNotif = unsub;
+      else unsub();
+    });
+
+    subscribeLocalNotificationActions((route) => {
+      if (!active) return;
+      void navigateFromNotificationRouteRef.current(route);
+    }).then((unsub) => {
+      if (active) cleanupAction = unsub;
+      else unsub();
+    });
+
+    return () => {
+      active = false;
+      cleanupNotif?.();
+      cleanupAction?.();
+    };
+  }, [showInAppNotification]);
 
   const handlePaired = async (outcome: PairOutcome) => {
     setPairSheetOpen(false);
@@ -686,6 +861,54 @@ function CompanionAppInner() {
         </div>
       )}
 
+      {/* Actionable Desensitized In-App Local Notification Banner (R8) */}
+      {inAppNotification && (
+        <div
+          className={`notif-banner ${
+            inAppNotification.kind === 'secret_desktop_only' || inAppNotification.kind === 'failure'
+              ? 'notif-banner--danger'
+              : 'notif-banner--info'
+          }`}
+          role="status"
+          data-testid="local-notification-banner"
+          data-notification-kind={inAppNotification.kind}
+        >
+          <button
+            type="button"
+            className="notif-banner__main"
+            onClick={() =>
+              void navigateFromNotificationRoute({
+                hostId: inAppNotification.hostId,
+                sessionId: inAppNotification.sessionId ?? null,
+                sessionKind: inAppNotification.sessionKind ?? null,
+                kind: inAppNotification.kind,
+              })
+            }
+            data-testid="local-notification-open-btn"
+          >
+            <div className="notif-banner__header">
+              <span className="notif-banner__host">
+                {inAppNotification.hostName || inAppNotification.hostId}
+              </span>
+              <span className="notif-banner__cta">{t('notif.tapToOpen')}</span>
+            </div>
+            <div className="notif-banner__title">{inAppNotification.title}</div>
+            {inAppNotification.body && (
+              <div className="notif-banner__body">{inAppNotification.body}</div>
+            )}
+          </button>
+          <button
+            type="button"
+            className="notif-banner__dismiss"
+            aria-label={t('notif.dismiss')}
+            onClick={dismissInAppNotification}
+            data-testid="local-notification-dismiss-btn"
+          >
+            ×
+          </button>
+        </div>
+      )}
+
       {/* Explicit Three-State Connection Banner (R2) */}
       {activeHost && (
         <ConnectionBanner
@@ -741,6 +964,7 @@ function CompanionAppInner() {
             acpSessions={Object.values(acpSessions)}
             ptySessions={Object.values(ptySessions)}
             unattachedRemoteSessions={unattachedRemote}
+            launchCatalog={launchCatalog}
             attachingId={attachingId}
             onOpenAcp={(id) => void handleOpenAcp(id)}
             onOpenPty={handleOpenPty}

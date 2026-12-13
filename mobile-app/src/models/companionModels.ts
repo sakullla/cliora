@@ -703,3 +703,225 @@ export function validateImageAttachment(
   }
   return { ok: true };
 }
+
+// ---------------------------------------------------------------------------
+// 7. Cold-boot auto-connect, persistent option lock, notification routing & SSH host alignment
+// ---------------------------------------------------------------------------
+
+/**
+ * Determines whether the mobile companion should automatically initiate `mobile_connect`
+ * during cold-start bootstrap.
+ *
+ * Connects only when a paired `activeHostId` exists, initial state is `host_offline`,
+ * and there is no explicit user disconnect or revocation reason (`reason` is null/empty).
+ */
+export function shouldAutoConnectOnBootstrap(
+  activeHostId: string | null | undefined,
+  status: Pick<MinimalConnectionStatus, 'state' | 'reason'>,
+): boolean {
+  if (!activeHostId || !activeHostId.trim()) return false;
+  if (status.state !== 'host_offline') return false;
+  return !(status.reason && status.reason.trim().length > 0);
+}
+
+/**
+ * Matches desktop backend `rpc_handler.rs` persistent permission option gating (R10):
+ * locks `allow_always`, `reject_always`, and any `*_always` persistent option kind
+ * when `allowPersistentRules` is disabled.
+ */
+export function isPersistentPermissionOptionKind(kind: string | null | undefined): boolean {
+  if (!kind) return false;
+  return kind === 'allow_always' || kind === 'reject_always' || kind.endsWith('_always');
+}
+
+export type NotificationNavigationTarget =
+  | { screen: 'workbench' }
+  | { screen: 'acp'; sessionId: string }
+  | { screen: 'pty'; sessionId: string };
+
+/**
+ * Resolves the in-app target screen from a desensitized local notification payload or OS action route (R8).
+ * Prompt Secrets notices (`secret_desktop_only` / `secret_prompt`) ALWAYS route to Workbench Attention
+ * rather than any approval screen.
+ */
+export function resolveNotificationNavigationTarget(
+  route: {
+    kind?: string | null;
+    sessionId?: string | null;
+    sessionKind?: string | null;
+  },
+  knownPtySessionIds: ReadonlySet<string> = new Set(),
+): NotificationNavigationTarget {
+  const sessionId = route.sessionId?.trim() || '';
+  const kind = (route.kind ?? '').trim();
+  const sessionKind = (route.sessionKind ?? '').trim();
+
+  if (kind === 'secret_desktop_only' || sessionKind === 'secret_prompt' || !sessionId) {
+    return { screen: 'workbench' };
+  }
+  if (sessionKind === 'pty' || knownPtySessionIds.has(sessionId)) {
+    return { screen: 'pty', sessionId };
+  }
+  return { screen: 'acp', sessionId };
+}
+
+export type ResolvedSessionHost = {
+  isRemote: boolean;
+  targetId: string | null;
+  hostLabel: string;
+};
+
+export type RemoteHostLookup = {
+  targetNameById: ReadonlyMap<string, string>;
+  projectToTargetId: ReadonlyMap<string, string>;
+  sessionHostBySessionId: ReadonlyMap<string, { targetId: string | null; hostLabel: string }>;
+};
+
+export type RemoteHostLookupInput = {
+  remoteTargets?: ReadonlyArray<{
+    id: string;
+    name?: string | null;
+    host?: string | null;
+    projects?: ReadonlyArray<{
+      id: string;
+      targetId?: string | null;
+      remoteProjectKey?: string | null;
+    }>;
+  }> | null;
+  remoteProjects?: ReadonlyArray<{
+    id: string;
+    isRemote?: boolean;
+    targetId?: string | null;
+    remoteProjectKey?: string | null;
+  }> | null;
+  attention?: ReadonlyArray<Pick<AttentionItem, 'session_id' | 'target_id' | 'host_label'>> | null;
+  unattachedRemoteSessions?: ReadonlyArray<{
+    projectId?: string | null;
+    targetId?: string | null;
+  }> | null;
+};
+
+/**
+ * Builds lookup tables resolving `remote:<remote_project_id>` keys and SSH target IDs
+ * into canonical `(targetId, displayHostLabel)` pairs so attached SSH PTY sessions,
+ * SSH ACP sessions, Attention items, and unattached SSH sessions group under one host chip.
+ */
+export function buildRemoteHostLookup(input: RemoteHostLookupInput): RemoteHostLookup {
+  const targetNameById = new Map<string, string>();
+  const projectToTargetId = new Map<string, string>();
+  const sessionHostBySessionId = new Map<string, { targetId: string | null; hostLabel: string }>();
+
+  const registerProjectMapping = (rawKey: string | null | undefined, targetId: string | null | undefined) => {
+    const key = rawKey?.trim();
+    const tid = targetId?.trim();
+    if (!key || !tid) return;
+    const bare = key.startsWith('remote:') ? key.slice('remote:'.length).trim() : key;
+    if (!bare) return;
+    if (!projectToTargetId.has(bare)) projectToTargetId.set(bare, tid);
+    if (!projectToTargetId.has(`remote:${bare}`)) projectToTargetId.set(`remote:${bare}`, tid);
+  };
+
+  for (const target of input.remoteTargets ?? []) {
+    const tid = target.id?.trim();
+    if (!tid) continue;
+    const display = target.name?.trim() || target.host?.trim() || tid;
+    targetNameById.set(tid, display);
+    for (const rp of target.projects ?? []) {
+      const rpTargetId = rp.targetId?.trim() || tid;
+      registerProjectMapping(rp.id, rpTargetId);
+      registerProjectMapping(rp.remoteProjectKey, rpTargetId);
+    }
+  }
+
+  for (const proj of input.remoteProjects ?? []) {
+    if (!proj.targetId) continue;
+    if (proj.isRemote || proj.id.startsWith('remote:') || proj.remoteProjectKey) {
+      registerProjectMapping(proj.id, proj.targetId);
+      registerProjectMapping(proj.remoteProjectKey, proj.targetId);
+    }
+  }
+
+  for (const entry of input.unattachedRemoteSessions ?? []) {
+    registerProjectMapping(entry.projectId, entry.targetId);
+  }
+
+  for (const item of input.attention ?? []) {
+    const sid = item.session_id?.trim();
+    if (!sid) continue;
+    const tid = item.target_id?.trim() || null;
+    const rawLabel = item.host_label?.trim() || '';
+    const isRemote = Boolean(tid || (rawLabel && rawLabel !== 'local'));
+    if (!isRemote) continue;
+    const label = (tid && targetNameById.get(tid)) || (rawLabel && rawLabel !== 'local' ? rawLabel : tid || 'SSH');
+    sessionHostBySessionId.set(sid, { targetId: tid, hostLabel: label });
+  }
+
+  return { targetNameById, projectToTargetId, sessionHostBySessionId };
+}
+
+/**
+ * Resolves a session's remote SSH target ID and display label using launch catalog metadata,
+ * attention fallback, and finally raw project ID fallback.
+ */
+export function resolveSessionRemoteHost(
+  session: {
+    id?: string | null;
+    projectId?: string | null;
+    targetId?: string | null;
+    hostLabel?: string | null;
+  },
+  lookup: RemoteHostLookup,
+): ResolvedSessionHost {
+  const explicitTargetId = session.targetId?.trim() || null;
+  if (explicitTargetId) {
+    const rawLabel = session.hostLabel?.trim();
+    const hostLabel =
+      lookup.targetNameById.get(explicitTargetId) ||
+      (rawLabel && rawLabel !== 'local' ? rawLabel : explicitTargetId);
+    return { isRemote: true, targetId: explicitTargetId, hostLabel };
+  }
+
+  const projectId = session.projectId?.trim() || '';
+  if (projectId.startsWith('remote:')) {
+    const bare = projectId.slice('remote:'.length).trim();
+    const mappedTargetId = lookup.projectToTargetId.get(projectId) ?? lookup.projectToTargetId.get(bare);
+    if (mappedTargetId) {
+      return {
+        isRemote: true,
+        targetId: mappedTargetId,
+        hostLabel: lookup.targetNameById.get(mappedTargetId) || mappedTargetId,
+      };
+    }
+
+    const fromAttention = session.id ? lookup.sessionHostBySessionId.get(session.id) : undefined;
+    if (fromAttention) {
+      const tid = fromAttention.targetId || bare || 'SSH';
+      return {
+        isRemote: true,
+        targetId: tid,
+        hostLabel:
+          (fromAttention.targetId && lookup.targetNameById.get(fromAttention.targetId)) ||
+          fromAttention.hostLabel ||
+          tid,
+      };
+    }
+
+    const fallbackId = bare.split(':')[0] || bare || 'SSH';
+    return {
+      isRemote: true,
+      targetId: fallbackId,
+      hostLabel: lookup.targetNameById.get(fallbackId) || fallbackId,
+    };
+  }
+
+  const fromAttention = session.id ? lookup.sessionHostBySessionId.get(session.id) : undefined;
+  if (fromAttention) {
+    return {
+      isRemote: true,
+      targetId: fromAttention.targetId,
+      hostLabel: fromAttention.hostLabel,
+    };
+  }
+
+  return { isRemote: false, targetId: null, hostLabel: 'local' };
+}

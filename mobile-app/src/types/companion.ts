@@ -498,3 +498,27 @@ export type AppTab = 'workbench' | 'overview' | 'hosts';
 export type ActiveSessionRoute =
   | { kind: 'acp'; sessionId: string }
   | { kind: 'pty'; sessionId: string };
+
+/** Strictly normalized session kind carried by local notifications (`notifications.rs`). */
+export type NotificationSessionKind = 'acp' | 'pty' | 'secret_prompt';
+
+/** Mirrors `mobile-app/src-tauri/src/notifications.rs::LocalNotificationPayload`. */
+export type LocalNotificationPayload = {
+  id: string;
+  hostId: string;
+  hostName: string;
+  kind: string;
+  title: string;
+  body: string;
+  sessionId?: string | null;
+  sessionKind?: NotificationSessionKind | null;
+  timestamp: number;
+};
+
+/** Mirrors `mobile-app/src-tauri/src/notifications.rs::LocalNotificationRoute`. */
+export type LocalNotificationRoute = {
+  hostId: string;
+  sessionId?: string | null;
+  sessionKind?: NotificationSessionKind | null;
+  kind: string;
+};
