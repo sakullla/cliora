@@ -64,6 +64,11 @@ impl From<ClientError> for CommandError {
                 message: payload.message,
                 retryable: false,
             },
+            ClientError::Transport(TransportError::PairingExpired(msg)) => Self {
+                code: "pairing_expired".to_owned(),
+                message: msg,
+                retryable: false,
+            },
             ClientError::Transport(TransportError::InvalidPairingUri(msg)) => Self {
                 code: "pairing_invalid".to_owned(),
                 message: msg,
@@ -158,10 +163,16 @@ pub fn mobile_update_device_name(
 
 #[tauri::command]
 pub fn mobile_inspect_pairing_uri(uri: String) -> Result<PairingTicketPreview, CommandError> {
-    inspect_pairing_uri(&uri, unix_now_secs()).map_err(|err| CommandError {
-        code: "pairing_invalid".to_owned(),
-        message: err.to_string(),
-        retryable: false,
+    inspect_pairing_uri(&uri, unix_now_secs()).map_err(|err| {
+        let code = match err {
+            mobile_protocol::ProtocolError::PairingTicketExpired { .. } => "pairing_expired",
+            _ => "pairing_invalid",
+        };
+        CommandError {
+            code: code.to_owned(),
+            message: err.to_string(),
+            retryable: false,
+        }
     })
 }
 

@@ -333,6 +333,10 @@ impl MobileConnectionManager {
         .await?;
 
         let host_summary = self.inner.store.upsert_host(profile, true)?;
+        // Immediately tear down any active session or reconnect loop bound to a previous host
+        // before publishing `HostSwitched` so RPCs and live events can never leak across hosts.
+        self.disconnect_internal(Some(&host_summary), Some("paired".to_owned()))
+            .await;
         let _ = self.inner.event_tx.send(CompanionEvent::HostSwitched {
             host_id: host_summary.host_id.clone(),
         });
@@ -453,7 +457,12 @@ impl MobileConnectionManager {
                 };
                 self.set_status(status);
                 if self.inner.config.auto_reconnect {
-                    spawn_reconnect_loop(Arc::clone(&self.inner), host.host_id.clone(), generation);
+                    spawn_reconnect_loop(
+                        Arc::clone(&self.inner),
+                        host.host_id.clone(),
+                        generation,
+                        Some(reason.clone()),
+                    );
                 }
                 Err(ClientError::Transport(TransportError::HostOffline {
                     reason,
@@ -477,7 +486,12 @@ impl MobileConnectionManager {
                 };
                 self.set_status(status);
                 if self.inner.config.auto_reconnect {
-                    spawn_reconnect_loop(Arc::clone(&self.inner), host.host_id.clone(), generation);
+                    spawn_reconnect_loop(
+                        Arc::clone(&self.inner),
+                        host.host_id.clone(),
+                        generation,
+                        None,
+                    );
                 }
                 Err(ClientError::Transport(TransportError::Unreachable {
                     message,
@@ -1078,6 +1092,10 @@ async fn run_encrypted_session_loop(
         ));
     }
 
+    // Serialize generation check, live-handle teardown, status transition, and reconnect spawn
+    // under `connect_gate` so a stale session can never race against `disconnect` or `select_host`.
+    let _gate = inner.connect_gate.lock().await;
+
     // Remove this live handle ONLY if it still matches our generation.
     if let Ok(mut live) = inner.live.lock() {
         if live
@@ -1110,14 +1128,19 @@ async fn run_encrypted_session_loop(
                 permission: prev.permission,
                 allow_persistent_rules: prev.allow_persistent_rules,
                 session_binding_id: None,
-                reason: Some(offline_reason),
+                reason: Some(offline_reason.clone()),
                 attempt_count: 0,
                 last_connected_at: prev.last_connected_at,
                 route_attempts: Vec::new(),
             },
         );
         if inner.config.auto_reconnect && !device_revoked {
-            spawn_reconnect_loop(Arc::clone(&inner), host_id, generation);
+            spawn_reconnect_loop(
+                Arc::clone(&inner),
+                host_id,
+                generation,
+                Some(offline_reason),
+            );
         }
     } else {
         set_status_inner(
@@ -1138,12 +1161,17 @@ async fn run_encrypted_session_loop(
             },
         );
         if inner.config.auto_reconnect {
-            spawn_reconnect_loop(Arc::clone(&inner), host_id, generation);
+            spawn_reconnect_loop(Arc::clone(&inner), host_id, generation, None);
         }
     }
 }
 
-fn spawn_reconnect_loop(inner: Arc<ManagerInner>, host_id: String, generation: u64) {
+fn spawn_reconnect_loop(
+    inner: Arc<ManagerInner>,
+    host_id: String,
+    generation: u64,
+    mut confirmed_offline_reason: Option<String>,
+) {
     let task_inner = Arc::clone(&inner);
     let task = tokio::spawn(async move {
         let mut backoff = task_inner.config.reconnect_initial_backoff;
@@ -1162,111 +1190,171 @@ fn spawn_reconnect_loop(inner: Arc<ManagerInner>, host_id: String, generation: u
             };
 
             attempt_count = attempt_count.saturating_add(1);
-            match connect_and_handshake(
+            let outcome = connect_and_handshake(
                 &host,
                 &device_identity,
                 unix_now_secs(),
                 &task_inner.config.transport,
             )
-            .await
+            .await;
+
+            // Serialize generation validation + session/status commit under `connect_gate` so
+            // a stale background retry can never install a zombie session after `disconnect`/`select_host`.
+            let mut stale_session: Option<EstablishedSession> = None;
+            let mut connected_now = false;
+            let mut should_break = false;
             {
-                Ok(established) => {
-                    if task_inner.generation.load(Ordering::Acquire) != generation {
-                        established.transport.close().await;
-                        break;
+                let _gate = task_inner.connect_gate.lock().await;
+                if task_inner.generation.load(Ordering::Acquire) != generation {
+                    if let Ok(established) = outcome {
+                        stale_session = Some(established);
                     }
-                    let _ = install_established_session_inner(
-                        &task_inner,
-                        &host,
-                        generation,
-                        established,
-                    );
-                    let _ = run_subscribe_catchup_inner(&task_inner, &host_id, generation).await;
-                    break;
-                }
-                Err(TransportError::HostOffline { reason, attempts }) => {
-                    if task_inner.generation.load(Ordering::Acquire) != generation {
-                        break;
+                    should_break = true;
+                } else {
+                    match outcome {
+                        Ok(established) => {
+                            let _ = install_established_session_inner(
+                                &task_inner,
+                                &host,
+                                generation,
+                                established,
+                            );
+                            connected_now = true;
+                            should_break = true;
+                        }
+                        Err(TransportError::HostOffline { reason, attempts }) => {
+                            confirmed_offline_reason = Some(reason.clone());
+                            set_status_inner(
+                                &task_inner,
+                                ConnectionStatus {
+                                    host_id: Some(host.host_id.clone()),
+                                    host_name: Some(host.host_name.clone()),
+                                    state: ConnectionState::HostOffline,
+                                    active_transport: None,
+                                    active_endpoint: None,
+                                    permission: Some(host.permission),
+                                    allow_persistent_rules: host.allow_persistent_rules,
+                                    session_binding_id: None,
+                                    reason: Some(reason),
+                                    attempt_count,
+                                    last_connected_at: host.last_connected_at,
+                                    route_attempts: attempts,
+                                },
+                            );
+                        }
+                        Err(TransportError::DeviceRevoked(msg)) => {
+                            set_status_inner(
+                                &task_inner,
+                                ConnectionStatus {
+                                    host_id: Some(host.host_id.clone()),
+                                    host_name: Some(host.host_name.clone()),
+                                    state: ConnectionState::HostOffline,
+                                    permission: Some(host.permission),
+                                    allow_persistent_rules: false,
+                                    reason: Some(format!("device_revoked: {msg}")),
+                                    attempt_count,
+                                    last_connected_at: host.last_connected_at,
+                                    ..ConnectionStatus::default()
+                                },
+                            );
+                            should_break = true;
+                        }
+                        Err(TransportError::HandshakeFailed(msg)) => {
+                            set_status_inner(
+                                &task_inner,
+                                ConnectionStatus {
+                                    host_id: Some(host.host_id.clone()),
+                                    host_name: Some(host.host_name.clone()),
+                                    state: ConnectionState::HostOffline,
+                                    permission: Some(host.permission),
+                                    allow_persistent_rules: host.allow_persistent_rules,
+                                    reason: Some(format!("handshake_failed: {msg}")),
+                                    attempt_count,
+                                    last_connected_at: host.last_connected_at,
+                                    ..ConnectionStatus::default()
+                                },
+                            );
+                            should_break = true;
+                        }
+                        Err(TransportError::HandshakeRejected(err)) => {
+                            set_status_inner(
+                                &task_inner,
+                                ConnectionStatus {
+                                    host_id: Some(host.host_id.clone()),
+                                    host_name: Some(host.host_name.clone()),
+                                    state: ConnectionState::HostOffline,
+                                    permission: Some(host.permission),
+                                    allow_persistent_rules: host.allow_persistent_rules,
+                                    reason: Some(err.message),
+                                    attempt_count,
+                                    last_connected_at: host.last_connected_at,
+                                    ..ConnectionStatus::default()
+                                },
+                            );
+                            should_break = true;
+                        }
+                        Err(TransportError::Unreachable { message, attempts }) => {
+                            // Preserve a confirmed `HostOffline` state (e.g. desktop stopped remote
+                            // service or exited on LAN/Tailscale/Tunnel) instead of flipping back
+                            // to `Reconnecting` while waiting for desktop to come back online.
+                            let (state, reason) = match confirmed_offline_reason.as_ref() {
+                                Some(offline_reason) => {
+                                    (ConnectionState::HostOffline, Some(offline_reason.clone()))
+                                }
+                                None => (ConnectionState::Reconnecting, Some(message)),
+                            };
+                            set_status_inner(
+                                &task_inner,
+                                ConnectionStatus {
+                                    host_id: Some(host.host_id.clone()),
+                                    host_name: Some(host.host_name.clone()),
+                                    state,
+                                    active_transport: None,
+                                    active_endpoint: None,
+                                    permission: Some(host.permission),
+                                    allow_persistent_rules: host.allow_persistent_rules,
+                                    session_binding_id: None,
+                                    reason,
+                                    attempt_count,
+                                    last_connected_at: host.last_connected_at,
+                                    route_attempts: attempts,
+                                },
+                            );
+                        }
+                        Err(other) => {
+                            let (state, reason) = match confirmed_offline_reason.as_ref() {
+                                Some(offline_reason) => {
+                                    (ConnectionState::HostOffline, Some(offline_reason.clone()))
+                                }
+                                None => (ConnectionState::Reconnecting, Some(other.to_string())),
+                            };
+                            set_status_inner(
+                                &task_inner,
+                                ConnectionStatus {
+                                    host_id: Some(host.host_id.clone()),
+                                    host_name: Some(host.host_name.clone()),
+                                    state,
+                                    permission: Some(host.permission),
+                                    allow_persistent_rules: host.allow_persistent_rules,
+                                    reason,
+                                    attempt_count,
+                                    last_connected_at: host.last_connected_at,
+                                    ..ConnectionStatus::default()
+                                },
+                            );
+                        }
                     }
-                    set_status_inner(
-                        &task_inner,
-                        ConnectionStatus {
-                            host_id: Some(host.host_id.clone()),
-                            host_name: Some(host.host_name.clone()),
-                            state: ConnectionState::HostOffline,
-                            active_transport: None,
-                            active_endpoint: None,
-                            permission: Some(host.permission),
-                            allow_persistent_rules: host.allow_persistent_rules,
-                            session_binding_id: None,
-                            reason: Some(reason),
-                            attempt_count,
-                            last_connected_at: host.last_connected_at,
-                            route_attempts: attempts,
-                        },
-                    );
                 }
-                Err(TransportError::DeviceRevoked(msg)) => {
-                    if task_inner.generation.load(Ordering::Acquire) != generation {
-                        break;
-                    }
-                    set_status_inner(
-                        &task_inner,
-                        ConnectionStatus {
-                            host_id: Some(host.host_id.clone()),
-                            host_name: Some(host.host_name.clone()),
-                            state: ConnectionState::HostOffline,
-                            permission: Some(host.permission),
-                            allow_persistent_rules: false,
-                            reason: Some(format!("device_revoked: {msg}")),
-                            attempt_count,
-                            last_connected_at: host.last_connected_at,
-                            ..ConnectionStatus::default()
-                        },
-                    );
-                    break;
-                }
-                Err(TransportError::Unreachable { message, attempts }) => {
-                    if task_inner.generation.load(Ordering::Acquire) != generation {
-                        break;
-                    }
-                    set_status_inner(
-                        &task_inner,
-                        ConnectionStatus {
-                            host_id: Some(host.host_id.clone()),
-                            host_name: Some(host.host_name.clone()),
-                            state: ConnectionState::Reconnecting,
-                            active_transport: None,
-                            active_endpoint: None,
-                            permission: Some(host.permission),
-                            allow_persistent_rules: host.allow_persistent_rules,
-                            session_binding_id: None,
-                            reason: Some(message),
-                            attempt_count,
-                            last_connected_at: host.last_connected_at,
-                            route_attempts: attempts,
-                        },
-                    );
-                }
-                Err(other) => {
-                    if task_inner.generation.load(Ordering::Acquire) != generation {
-                        break;
-                    }
-                    set_status_inner(
-                        &task_inner,
-                        ConnectionStatus {
-                            host_id: Some(host.host_id.clone()),
-                            host_name: Some(host.host_name.clone()),
-                            state: ConnectionState::Reconnecting,
-                            permission: Some(host.permission),
-                            allow_persistent_rules: host.allow_persistent_rules,
-                            reason: Some(other.to_string()),
-                            attempt_count,
-                            last_connected_at: host.last_connected_at,
-                            ..ConnectionStatus::default()
-                        },
-                    );
-                }
+            }
+
+            if let Some(established) = stale_session {
+                established.transport.close().await;
+            }
+            if connected_now {
+                let _ = run_subscribe_catchup_inner(&task_inner, &host_id, generation).await;
+            }
+            if should_break {
+                break;
             }
 
             backoff = (backoff * 2).min(task_inner.config.reconnect_max_backoff);
@@ -1316,6 +1404,11 @@ fn handle_live_remote_event(
         RemoteEvent::PtyGridChanged(grid) => {
             if let Ok(mut reg) = inner.sync_registry.lock() {
                 reg.host_mut(host_id).record_pty_grid(grid.clone());
+            }
+        }
+        RemoteEvent::PtyState { session, .. } => {
+            if let Ok(mut reg) = inner.sync_registry.lock() {
+                ended_info = reg.host_mut(host_id).record_pty_snapshot(session, now);
             }
         }
         RemoteEvent::PtyExit {
@@ -1415,7 +1508,37 @@ fn apply_rpc_response_side_effects(
                     &wb.acp_sessions,
                     &wb.pty_sessions,
                     &wb.pty_grids,
+                    now,
                 );
+            }
+        }
+        RpcResponse::AcpSessions { sessions } => {
+            if let Ok(mut reg) = inner.sync_registry.lock() {
+                let host_sync = reg.host_mut(host_id);
+                for session in sessions {
+                    host_sync.record_acp_snapshot(session, now);
+                }
+            }
+        }
+        RpcResponse::AcpSnapshot { session } => {
+            let ended_info = inner
+                .sync_registry
+                .lock()
+                .ok()
+                .and_then(|mut reg| reg.host_mut(host_id).record_acp_snapshot(session, now));
+            if let Some(info) = ended_info {
+                let _ = inner.event_tx.send(CompanionEvent::SessionEnded {
+                    host_id: host_id.to_owned(),
+                    info,
+                });
+            }
+        }
+        RpcResponse::PtySessions { sessions } => {
+            if let Ok(mut reg) = inner.sync_registry.lock() {
+                let host_sync = reg.host_mut(host_id);
+                for session in sessions {
+                    host_sync.record_pty_snapshot(session, now);
+                }
             }
         }
         RpcResponse::AcpCatchUp(payload) => {

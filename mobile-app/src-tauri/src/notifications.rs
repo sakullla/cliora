@@ -11,10 +11,12 @@ use mobile_protocol::{
     SecretApprovalReadonlyNotice,
 };
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use tauri::{AppHandle, Emitter};
 use tauri_plugin_notification::NotificationExt;
 
 use crate::storage::unix_now_secs;
+use crate::sync::extract_acp_state;
 
 /// Event name emitted to the mobile WebView whenever a local notification is dispatched.
 pub const LOCAL_NOTIFICATION_EVENT: &str = "cliora-mobile:local-notification";
@@ -118,6 +120,7 @@ impl LocalNotificationDispatcher for TauriNotificationDispatcher {
 pub struct NotificationRouter {
     dispatcher: Arc<dyn LocalNotificationDispatcher>,
     seen: Mutex<HashMap<String, u64>>,
+    last_acp_states: Mutex<HashMap<String, String>>,
 }
 
 impl NotificationRouter {
@@ -125,6 +128,7 @@ impl NotificationRouter {
         Self {
             dispatcher,
             seen: Mutex::new(HashMap::new()),
+            last_acp_states: Mutex::new(HashMap::new()),
         }
     }
 
@@ -138,6 +142,13 @@ impl NotificationRouter {
                 for item in items {
                     self.dispatch_attention_item(host_id, host_name, item);
                 }
+            }
+            RemoteEvent::AcpEvent {
+                session_id,
+                seq,
+                payload,
+            } => {
+                self.handle_acp_state_transition(host_id, host_name, session_id, *seq, payload);
             }
             RemoteEvent::PtyExit {
                 session_id,
@@ -198,6 +209,60 @@ impl NotificationRouter {
         })
     }
 
+    /// Mirror desktop's edge-triggered ACP turn completion (`running|stopping|waiting_permission` ->
+    /// `ready` with `lastTurnReason == "end_turn"`) for R8 task-completed local alerts.
+    fn handle_acp_state_transition(
+        &self,
+        host_id: &str,
+        host_name: &str,
+        session_id: &str,
+        seq: u64,
+        payload: &Value,
+    ) {
+        let Some(next_state) = extract_acp_state(payload) else {
+            return;
+        };
+        let state_key = format!("{host_id}:{session_id}");
+        let prev_state = {
+            let Ok(mut map) = self.last_acp_states.lock() else {
+                return;
+            };
+            if map.len() > 256 {
+                map.clear();
+            }
+            map.insert(state_key, next_state.to_owned())
+        };
+
+        let transitioned_from_active = matches!(
+            prev_state.as_deref(),
+            Some("running" | "stopping" | "waiting_permission")
+        );
+        let last_turn_reason = payload
+            .get("status")
+            .and_then(|s| s.get("lastTurnReason").or_else(|| s.get("last_turn_reason")))
+            .and_then(Value::as_str);
+
+        if transitioned_from_active && next_state == "ready" && last_turn_reason == Some("end_turn")
+        {
+            let dedup_key = format!("{host_id}:completed:{session_id}");
+            if !self.should_dispatch(&dedup_key, seq.max(1)) {
+                return;
+            }
+            let safe_host = sanitize_notification_text(host_name, 48);
+            let safe_session = sanitize_notification_text(session_id, 32);
+            self.dispatcher.dispatch(LocalNotificationPayload {
+                id: format!("{dedup_key}:{seq}"),
+                host_id: host_id.to_owned(),
+                host_name: safe_host.clone(),
+                kind: "completed".to_owned(),
+                title: format!("{safe_host} · Task Completed"),
+                body: format!("ACP session {safe_session} finished its turn."),
+                session_id: Some(session_id.to_owned()),
+                timestamp: unix_now_secs(),
+            });
+        }
+    }
+
     fn dispatch_secret_notice(
         &self,
         host_id: &str,
@@ -211,17 +276,16 @@ impl NotificationRouter {
             .filter(|a| !a.is_empty())
             .collect::<Vec<_>>()
             .join(", ");
+        // Canonical dedup key shared with `AttentionKind::SecretDesktopOnly` items.
         let dedup_key = format!("{host_id}:secret:{}", notice.expires_at);
-        if !self.should_dispatch(&dedup_key, notice.expires_at) {
+        if !self.should_dispatch(&dedup_key, notice.expires_at.max(1)) {
             return;
         }
         let safe_host = sanitize_notification_text(host_name, 48);
         let body = if aliases_joined.is_empty() {
             "Return to your desktop host to approve Prompt Secrets.".to_owned()
         } else {
-            format!(
-                "Desktop-only secret approval needed ({aliases_joined}). Return to desktop."
-            )
+            format!("Desktop-only secret approval needed ({aliases_joined}). Return to desktop.")
         };
         self.dispatcher.dispatch(LocalNotificationPayload {
             id: dedup_key,
@@ -236,8 +300,22 @@ impl NotificationRouter {
     }
 
     fn dispatch_attention_item(&self, host_id: &str, host_name: &str, item: &AttentionItem) {
-        let dedup_key = format!("{host_id}:attn:{}", item.item_id);
-        if !self.should_dispatch(&dedup_key, item.updated_at.max(1)) {
+        let (dedup_key, version) = match item.kind {
+            // Share the canonical secret dedup key with `SecretPendingReadonly` so desktop's
+            // paired broadcast (`SecretPendingReadonly` + `AttentionUpdated`) fires only once.
+            AttentionKind::SecretDesktopOnly => match item.expires_at {
+                Some(exp) => (format!("{host_id}:secret:{exp}"), exp.max(1)),
+                None => (
+                    format!("{host_id}:secret:{}", item.item_id),
+                    item.updated_at.max(1),
+                ),
+            },
+            _ => (
+                format!("{host_id}:attn:{}", item.item_id),
+                item.updated_at.max(1),
+            ),
+        };
+        if !self.should_dispatch(&dedup_key, version) {
             return;
         }
         let (kind_tag, heading) = match item.kind {
@@ -253,7 +331,17 @@ impl NotificationRouter {
             .as_deref()
             .map(|p| sanitize_notification_text(p, 40))
             .unwrap_or_default();
-        let body = if safe_project.is_empty() {
+        let body = if item.kind == AttentionKind::SecretDesktopOnly && !item.secret_aliases.is_empty()
+        {
+            let aliases = item
+                .secret_aliases
+                .iter()
+                .map(|a| sanitize_notification_text(a, 32))
+                .filter(|a| !a.is_empty())
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("Desktop-only secret approval needed ({aliases}). Return to desktop.")
+        } else if safe_project.is_empty() {
             format!("{safe_title} ({heading})")
         } else {
             format!("{safe_project} · {safe_title}")
@@ -290,9 +378,10 @@ impl NotificationRouter {
 mod tests {
     use super::*;
     use mobile_protocol::SessionKind;
+    use serde_json::json;
 
     #[test]
-    fn deduplicates_and_desensitizes_local_notifications() {
+    fn deduplicates_secret_pair_and_notifies_on_acp_turn_completion() {
         let recorder = Arc::new(RecordingNotificationDispatcher::new());
         let router = NotificationRouter::new(recorder.clone());
 
@@ -318,30 +407,81 @@ mod tests {
             secret_notices: vec![],
         };
         router.handle_remote_event("host1", "MacBook", &ev);
-        // Same item + updated_at is deduplicated.
         router.handle_remote_event("host1", "MacBook", &ev);
 
         let sent = recorder.take_all();
         assert_eq!(sent.len(), 1);
         assert_eq!(sent[0].kind, "approval");
         assert!(!sent[0].body.contains('\n'));
-        // Never leaks summary/raw diff content into lock-screen body.
         assert!(!sent[0].body.contains("API_KEY"));
 
-        // Secret notice omits secret values and flags desktop-only action.
+        // SecretPendingReadonly + AttentionUpdated(SecretDesktopOnly) for the same prompt deduplicate to 1 alert.
+        let secret_expires = 1_700_000_500;
         router.handle_remote_event(
             "host1",
             "MacBook",
             &RemoteEvent::SecretPendingReadonly(SecretApprovalReadonlyNotice {
                 aliases: vec!["OPENAI_API_KEY".to_owned()],
                 source: "mcp".to_owned(),
-                expires_at: 1_700_000_500,
+                expires_at: secret_expires,
                 session_id: Some("acp-1".to_owned()),
             }),
+        );
+        router.handle_remote_event(
+            "host1",
+            "MacBook",
+            &RemoteEvent::AttentionUpdated {
+                items: vec![AttentionItem {
+                    item_id: "secret-item-1".to_owned(),
+                    kind: AttentionKind::SecretDesktopOnly,
+                    session_id: Some("acp-1".to_owned()),
+                    session_kind: SessionKind::SecretPrompt,
+                    host_label: "local".to_owned(),
+                    target_id: None,
+                    title: "Prompt Secrets".to_owned(),
+                    project_name: None,
+                    tool_id: None,
+                    summary: "Return to desktop".to_owned(),
+                    pending_count: 1,
+                    expires_at: Some(secret_expires),
+                    updated_at: 1_700_000_400,
+                    secret_aliases: vec!["OPENAI_API_KEY".to_owned()],
+                }],
+                secret_notices: vec![],
+            },
         );
         let secrets = recorder.take_all();
         assert_eq!(secrets.len(), 1);
         assert_eq!(secrets[0].kind, "secret_desktop_only");
         assert!(secrets[0].body.contains("OPENAI_API_KEY"));
+
+        // ACP running -> ready (end_turn) triggers desensitized task-completed notification.
+        router.handle_remote_event(
+            "host1",
+            "MacBook",
+            &RemoteEvent::AcpEvent {
+                session_id: "acp-9".to_owned(),
+                seq: 1,
+                payload: json!({"sessionId": "acp-9", "seq": 1, "kind": "status", "status": {"state": "running"}}),
+            },
+        );
+        router.handle_remote_event(
+            "host1",
+            "MacBook",
+            &RemoteEvent::AcpEvent {
+                session_id: "acp-9".to_owned(),
+                seq: 2,
+                payload: json!({
+                    "sessionId": "acp-9",
+                    "seq": 2,
+                    "kind": "status",
+                    "status": {"state": "ready", "lastTurnReason": "end_turn"}
+                }),
+            },
+        );
+        let completed = recorder.take_all();
+        assert_eq!(completed.len(), 1);
+        assert_eq!(completed[0].kind, "completed");
+        assert_eq!(completed[0].session_id.as_deref(), Some("acp-9"));
     }
 }

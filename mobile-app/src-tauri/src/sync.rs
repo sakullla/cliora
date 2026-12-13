@@ -44,7 +44,8 @@ pub struct HostSyncState {
 
 impl HostSyncState {
     /// Record an incoming live `RemoteEvent::AcpEvent`, advancing `acp_cursors[session_id]`
-    /// monotonically and detecting terminal session states (`ended`/`failed`/`closed`).
+    /// monotonically and detecting terminal session states (`ended`/`failed`/`closed`/`exited`)
+    /// from desktop's flattened `AcpEvent` JSON shape (`payload.status.state` / `payload.snapshot.state`).
     pub fn record_acp_event(
         &mut self,
         session_id: &str,
@@ -58,25 +59,101 @@ impl HostSyncState {
         }
 
         if let Some(state_str) = extract_acp_state(payload) {
-            match state_str {
-                "ended" | "failed" | "closed" | "exited" => {
-                    let info = SessionEndedInfo {
-                        session_id: session_id.to_owned(),
-                        reason: format!("acp_{state_str}"),
-                        exit_code: None,
-                        ended_at: now,
-                    };
-                    self.ended_sessions
-                        .insert(session_id.to_owned(), info.clone());
-                    return Some(info);
-                }
-                "running" | "ready" | "starting" | "waiting_permission" | "stopping" => {
-                    self.ended_sessions.remove(session_id);
-                }
-                _ => {}
-            }
+            return self.apply_acp_state(
+                session_id,
+                state_str,
+                extract_acp_end_reason(payload),
+                now,
+            );
         }
         None
+    }
+
+    /// Record a full ACP session snapshot (`RpcResponse::AcpSnapshot` or `WorkbenchSnapshot.acp_sessions`).
+    pub fn record_acp_snapshot(&mut self, snapshot: &Value, now: u64) -> Option<SessionEndedInfo> {
+        let session_id = snapshot
+            .get("id")
+            .or_else(|| snapshot.get("sessionId"))
+            .and_then(Value::as_str)?;
+        let seq = snapshot.get("seq").and_then(Value::as_u64).unwrap_or(0);
+        let entry = self.acp_cursors.entry(session_id.to_owned()).or_insert(0);
+        if seq > *entry {
+            *entry = seq;
+        }
+        let state_str = extract_acp_state(snapshot)?;
+        self.apply_acp_state(
+            session_id,
+            state_str,
+            extract_acp_end_reason(snapshot),
+            now,
+        )
+    }
+
+    /// Record a desktop PTY `SessionSnapshot` (`WorkbenchSnapshot.pty_sessions`, `PtySessions`, or `RemoteEvent::PtyState`).
+    pub fn record_pty_snapshot(&mut self, session: &Value, now: u64) -> Option<SessionEndedInfo> {
+        let session_id = session
+            .get("id")
+            .or_else(|| session.get("sessionId"))
+            .and_then(Value::as_str)?;
+        self.pty_offsets.entry(session_id.to_owned()).or_insert(0);
+
+        match session.get("running").and_then(Value::as_bool) {
+            Some(false) => {
+                let exit_code = session
+                    .get("exitCode")
+                    .or_else(|| session.get("exit_code"))
+                    .and_then(Value::as_i64)
+                    .and_then(|v| i32::try_from(v).ok());
+                let exit_reason = session
+                    .get("exitReason")
+                    .or_else(|| session.get("exit_reason"))
+                    .and_then(Value::as_str)
+                    .filter(|s| !s.is_empty());
+                let reason = match (exit_reason, exit_code) {
+                    (Some(r), _) => format!("pty_{r}"),
+                    (None, Some(code)) => format!("pty_exited_{code}"),
+                    (None, None) => "pty_exited".to_owned(),
+                };
+                Some(self.mark_session_ended(session_id, reason, exit_code, now))
+            }
+            Some(true) => {
+                self.ended_sessions.remove(session_id);
+                None
+            }
+            None => None,
+        }
+    }
+
+    fn apply_acp_state(
+        &mut self,
+        session_id: &str,
+        state_str: &str,
+        end_reason: Option<&str>,
+        now: u64,
+    ) -> Option<SessionEndedInfo> {
+        match state_str {
+            "ended" | "failed" | "closed" | "exited" => {
+                let reason = end_reason
+                    .filter(|s| !s.is_empty())
+                    .map(|r| format!("acp_{r}"))
+                    .unwrap_or_else(|| format!("acp_{state_str}"));
+                let info = SessionEndedInfo {
+                    session_id: session_id.to_owned(),
+                    reason,
+                    exit_code: None,
+                    ended_at: now,
+                };
+                self.ended_sessions
+                    .insert(session_id.to_owned(), info.clone());
+                Some(info)
+            }
+            "running" | "ready" | "starting" | "waiting_permission" | "stopping"
+            | "auth_required" => {
+                self.ended_sessions.remove(session_id);
+                None
+            }
+            _ => None,
+        }
     }
 
     /// Apply a catch-up response (`Delta` or `FullSnapshot`) and advance the ACP cursor.
@@ -106,20 +183,13 @@ impl HostSyncState {
                 if *latest_seq > *entry {
                     *entry = *latest_seq;
                 }
-                if let Some(state_str) = snapshot.get("state").and_then(Value::as_str) {
-                    if matches!(state_str, "ended" | "failed" | "closed" | "exited") {
-                        self.ended_sessions.insert(
-                            session_id.clone(),
-                            SessionEndedInfo {
-                                session_id: session_id.clone(),
-                                reason: format!("acp_{state_str}"),
-                                exit_code: None,
-                                ended_at: now,
-                            },
-                        );
-                    } else {
-                        self.ended_sessions.remove(session_id);
-                    }
+                if let Some(state_str) = extract_acp_state(snapshot) {
+                    self.apply_acp_state(
+                        session_id,
+                        state_str,
+                        extract_acp_end_reason(snapshot),
+                        now,
+                    );
                 }
             }
         }
@@ -167,37 +237,20 @@ impl HostSyncState {
         self.pty_grids.insert(grid.session_id.clone(), grid);
     }
 
-    /// Seed cursors from a fresh `WorkbenchSnapshot` so subsequent reconnects immediately
-    /// catch up active sessions even before any live events arrive.
+    /// Seed cursors and already-ended states from a fresh `WorkbenchSnapshot` so subsequent
+    /// reconnects immediately catch up active sessions and ended sessions report `SessionEnded`.
     pub fn seed_from_workbench(
         &mut self,
         acp_sessions: &[Value],
         pty_sessions: &[Value],
         pty_grids: &[PtyGridState],
+        now: u64,
     ) {
         for session in acp_sessions {
-            let Some(id) = session
-                .get("id")
-                .or_else(|| session.get("sessionId"))
-                .and_then(Value::as_str)
-            else {
-                continue;
-            };
-            let seq = session.get("seq").and_then(Value::as_u64).unwrap_or(0);
-            let entry = self.acp_cursors.entry(id.to_owned()).or_insert(0);
-            if seq > *entry {
-                *entry = seq;
-            }
+            self.record_acp_snapshot(session, now);
         }
         for session in pty_sessions {
-            let Some(id) = session
-                .get("id")
-                .or_else(|| session.get("sessionId"))
-                .and_then(Value::as_str)
-            else {
-                continue;
-            };
-            self.pty_offsets.entry(id.to_owned()).or_insert(0);
+            self.record_pty_snapshot(session, now);
         }
         for grid in pty_grids {
             self.record_pty_grid(grid.clone());
@@ -304,24 +357,47 @@ impl SyncRegistry {
     }
 }
 
-fn extract_acp_state(payload: &Value) -> Option<&str> {
+/// Extract ACP session state from desktop's flattened `AcpEvent` JSON shape:
+/// - `{"kind": "status", "status": {"state": "..."}}`
+/// - `{"kind": "snapshot", "snapshot": {"state": "..."}}`
+/// - `AcpSessionSnapshot` directly (`{"state": "..."}`).
+pub fn extract_acp_state(payload: &Value) -> Option<&str> {
     if let Some(state) = payload
-        .get("update")
-        .and_then(|u| u.get("status"))
+        .get("status")
         .and_then(|s| s.get("state"))
         .and_then(Value::as_str)
     {
         return Some(state);
     }
     if let Some(state) = payload
-        .get("update")
-        .and_then(|u| u.get("snapshot"))
+        .get("snapshot")
         .and_then(|s| s.get("state"))
         .and_then(Value::as_str)
     {
         return Some(state);
     }
     payload.get("state").and_then(Value::as_str)
+}
+
+fn extract_acp_end_reason(payload: &Value) -> Option<&str> {
+    if let Some(reason) = payload
+        .get("status")
+        .and_then(|s| s.get("endReason").or_else(|| s.get("end_reason")))
+        .and_then(Value::as_str)
+    {
+        return Some(reason);
+    }
+    if let Some(reason) = payload
+        .get("snapshot")
+        .and_then(|s| s.get("endReason").or_else(|| s.get("end_reason")))
+        .and_then(Value::as_str)
+    {
+        return Some(reason);
+    }
+    payload
+        .get("endReason")
+        .or_else(|| payload.get("end_reason"))
+        .and_then(Value::as_str)
 }
 
 #[cfg(test)]
@@ -334,9 +410,14 @@ mod tests {
     fn tracks_acp_seq_and_pty_byte_offsets_monotonically() {
         let mut state = HostSyncState::default();
 
-        // ACP live events advance monotonically and ignore out-of-order regressions.
+        // Real desktop flattened AcpEvent JSON shape: `{"sessionId", "seq", "kind": "status", "status": {...}}`.
         assert!(state
-            .record_acp_event("acp-1", 10, &json!({"update": {"status": {"state": "running"}}}), 100)
+            .record_acp_event(
+                "acp-1",
+                10,
+                &json!({"sessionId": "acp-1", "seq": 10, "kind": "status", "status": {"state": "running"}}),
+                100,
+            )
             .is_none());
         assert!(state
             .record_acp_event("acp-1", 7, &json!({}), 101)
@@ -347,12 +428,16 @@ mod tests {
         state.apply_acp_catchup(
             &AcpCatchUpPayload::Delta {
                 session_id: "acp-1".to_owned(),
-                events: vec![json!({"seq": 11}), json!({"seq": 12})],
+                events: vec![
+                    json!({"sessionId": "acp-1", "seq": 11, "kind": "status", "status": {"state": "auth_required"}}),
+                    json!({"sessionId": "acp-1", "seq": 12, "kind": "status", "status": {"state": "ready"}}),
+                ],
                 latest_seq: 12,
             },
             102,
         );
         assert_eq!(state.acp_cursor("acp-1"), Some(12));
+        assert!(!state.is_session_ended("acp-1"));
 
         // PTY output offset = start_offset + decoded byte length.
         let chunk = B64_STD.encode(b"hello world"); // 11 bytes
@@ -386,15 +471,65 @@ mod tests {
     }
 
     #[test]
-    fn isolates_cursors_and_session_ended_state_between_hosts() {
+    fn detects_flattened_acp_ended_states_and_workbench_seeded_ended_sessions() {
         let mut reg = SyncRegistry::default();
-        reg.host_mut("host-a")
-            .record_acp_event("s1", 42, &json!({"update": {"status": {"state": "ended"}}}), 500);
-        reg.host_mut("host-b")
-            .record_acp_event("s1", 3, &json!({"update": {"status": {"state": "running"}}}), 500);
+
+        // Flattened desktop status event with `state: "closed"`.
+        let ended = reg.host_mut("host-a").record_acp_event(
+            "s1",
+            42,
+            &json!({
+                "sessionId": "s1",
+                "seq": 42,
+                "kind": "status",
+                "status": { "state": "closed", "endReason": "user_closed" }
+            }),
+            500,
+        );
+        assert_eq!(ended.as_ref().map(|e| e.reason.as_str()), Some("acp_user_closed"));
+
+        // Flattened desktop snapshot event with `state: "failed"`.
+        let failed = reg.host_mut("host-a").record_acp_event(
+            "s2",
+            5,
+            &json!({
+                "sessionId": "s2",
+                "seq": 5,
+                "kind": "snapshot",
+                "snapshot": { "id": "s2", "seq": 5, "state": "failed" }
+            }),
+            501,
+        );
+        assert_eq!(failed.as_ref().map(|e| e.reason.as_str()), Some("acp_failed"));
+
+        // `auth_required` is live and clears ended state.
+        assert!(reg
+            .host_mut("host-b")
+            .record_acp_event(
+                "s1",
+                3,
+                &json!({"sessionId": "s1", "seq": 3, "kind": "status", "status": {"state": "auth_required"}}),
+                500,
+            )
+            .is_none());
+
+        // Workbench seed captures already-ended ACP (`closed`) and PTY (`running: false`) sessions.
+        reg.host_mut("host-b").seed_from_workbench(
+            &[json!({"id": "acp-old", "seq": 9, "state": "closed"})],
+            &[
+                json!({"id": "pty-dead", "running": false, "exitCode": 2, "exitReason": "exited"}),
+                json!({"id": "pty-live", "running": true}),
+            ],
+            &[],
+            600,
+        );
 
         assert_eq!(
             reg.session_connection_state("host-a", "s1", ConnectionState::Connected),
+            ConnectionState::SessionEnded
+        );
+        assert_eq!(
+            reg.session_connection_state("host-a", "s2", ConnectionState::Connected),
             ConnectionState::SessionEnded
         );
         assert_eq!(
@@ -402,10 +537,19 @@ mod tests {
             ConnectionState::Connected
         );
         assert_eq!(
-            reg.session_connection_state("host-b", "s1", ConnectionState::HostOffline),
-            ConnectionState::HostOffline
+            reg.session_connection_state("host-b", "acp-old", ConnectionState::Connected),
+            ConnectionState::SessionEnded
+        );
+        assert_eq!(
+            reg.session_connection_state("host-b", "pty-dead", ConnectionState::Connected),
+            ConnectionState::SessionEnded
+        );
+        assert_eq!(
+            reg.session_connection_state("host-b", "pty-live", ConnectionState::Connected),
+            ConnectionState::Connected
         );
         assert_eq!(reg.snapshot("host-a").acp_cursors.get("s1"), Some(&42));
         assert_eq!(reg.snapshot("host-b").acp_cursors.get("s1"), Some(&3));
+        assert_eq!(reg.snapshot("host-b").acp_cursors.get("acp-old"), Some(&9));
     }
 }

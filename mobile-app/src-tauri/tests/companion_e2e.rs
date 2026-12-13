@@ -279,7 +279,14 @@ fn handle_mock_rpc(
             for (sid, after) in acp_cursors {
                 if acp_latest > after {
                     let events: Vec<_> = ((after + 1)..=acp_latest)
-                        .map(|s| json!({ "seq": s, "update": { "status": { "state": "running" } } }))
+                        .map(|s| {
+                            json!({
+                                "sessionId": sid,
+                                "seq": s,
+                                "kind": "status",
+                                "status": { "state": "running" }
+                            })
+                        })
                         .collect();
                     acp_catchups.push(AcpCatchUpPayload::Delta {
                         session_id: sid,
@@ -314,6 +321,16 @@ fn handle_mock_rpc(
                 }),
             }
         }
+        RpcRequest::AcpGetSnapshot { session_id } => RpcResult::Ok {
+            data: RpcResponse::AcpSnapshot {
+                session: json!({
+                    "id": session_id,
+                    "seq": 9,
+                    "state": "closed",
+                    "endReason": "completed"
+                }),
+            },
+        },
         RpcRequest::WorkbenchSnapshot => RpcResult::Ok {
             data: RpcResponse::WorkbenchSnapshot(WorkbenchSnapshotPayload {
                 host_id,
@@ -321,8 +338,14 @@ fn handle_mock_rpc(
                 generated_at: now,
                 attention: vec![],
                 secret_notices: vec![],
-                acp_sessions: vec![json!({ "id": "acp-1", "seq": 1 })],
-                pty_sessions: vec![json!({ "id": "pty-1" })],
+                acp_sessions: vec![
+                    json!({ "id": "acp-1", "seq": 1, "state": "running" }),
+                    json!({ "id": "acp-ended-wb", "seq": 4, "state": "failed" }),
+                ],
+                pty_sessions: vec![
+                    json!({ "id": "pty-1", "running": true }),
+                    json!({ "id": "pty-ended-wb", "running": false, "exitCode": 1, "exitReason": "exited" }),
+                ],
                 pty_grids: vec![PtyGridState {
                     session_id: "pty-1".to_owned(),
                     cols: 120,
@@ -949,12 +972,17 @@ async fn tracks_acp_seq_and_pty_replay_offsets_across_reconnect() {
     manager.connect_host(None).await.expect("initial connect");
     let _ = host.take_subscribe_log();
 
-    // Stream live ACP events (seq 1..=3) and PTY output (offset 0 + 5 bytes = 5).
+    // Stream live flattened desktop ACP events (seq 1..=3) and PTY output (offset 0 + 5 bytes = 5).
     for seq in 1..=3u64 {
         host.push_event(RemoteEvent::AcpEvent {
             session_id: "acp-1".to_owned(),
             seq,
-            payload: json!({ "seq": seq, "update": { "status": { "state": "running" } } }),
+            payload: json!({
+                "sessionId": "acp-1",
+                "seq": seq,
+                "kind": "status",
+                "status": { "state": "running" }
+            }),
         });
     }
     host.push_event(RemoteEvent::PtyOutput {
@@ -1232,4 +1260,247 @@ async fn auto_reconnects_from_host_offline_and_persists_live_policy_changes() {
     manager.disconnect().await;
     host_bridge.stop().await;
     relay.shutdown().await;
+}
+
+#[tokio::test]
+async fn direct_lan_service_disabled_stays_host_offline_under_auto_reconnect() {
+    let host = MockHostState::new("Direct LAN Desktop", None);
+    let direct = MockDirectServer::start(host.clone()).await;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(MobileStore::open(dir.path().to_path_buf()).unwrap());
+    host.authorize_device(
+        store.device_identity().unwrap().public_identity(),
+        DevicePermission::Control,
+    );
+    let host_pub = host.identity.public_identity();
+    store
+        .upsert_host(
+            StoredHostProfile {
+                host_id: host_pub.host_id(),
+                host_name: "Direct LAN Desktop".to_owned(),
+                host_pubkey_b64: host_pub.to_b64(),
+                host_fingerprint: host_pub.fingerprint(),
+                permission: DevicePermission::Control,
+                allow_persistent_rules: false,
+                endpoints: vec![EndpointCandidate::new(TransportKind::Lan, direct.ws_url())],
+                relay_room_id: None,
+                relay_room_token_b64: None,
+                paired_at: unix_now_secs(),
+                last_connected_at: None,
+                last_transport: None,
+            },
+            true,
+        )
+        .unwrap();
+
+    // Use default-like `auto_reconnect: true` with fast retry backoff (80ms) to verify
+    // multiple reconnect ticks NEVER clobber confirmed `HostOffline` back to `Reconnecting`.
+    let mut cfg = fast_config(true);
+    cfg.reconnect_initial_backoff = Duration::from_millis(80);
+    cfg.reconnect_max_backoff = Duration::from_millis(120);
+
+    let manager = MobileConnectionManager::new(
+        Arc::clone(&store),
+        Arc::new(RecordingNotificationDispatcher::new()),
+        cfg,
+    );
+    let mut events = manager.subscribe_events();
+
+    let status = manager.connect_host(None).await.expect("connect direct LAN");
+    assert_eq!(status.state, ConnectionState::Connected);
+    let _ = manager
+        .send_rpc(RpcRequest::HostStatus)
+        .await
+        .expect("rpc ready");
+
+    // Simulate desktop disabling remote control: pushes `HostShuttingDown("service_disabled")`
+    // and stops its TCP listener (so retries get connection refused -> TransportError::Unreachable).
+    host.push_event(RemoteEvent::HostShuttingDown {
+        reason: "service_disabled".to_owned(),
+    });
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if manager.status().state == ConnectionState::HostOffline {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+    .expect("received HostShuttingDown -> HostOffline");
+    direct.stop().await;
+
+    // Wait through at least 3 background retry attempts and verify state remains strictly `HostOffline`.
+    tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            let st = manager.status();
+            assert_eq!(
+                st.state,
+                ConnectionState::HostOffline,
+                "confirmed HostOffline must NOT flip back to Reconnecting on retry tick"
+            );
+            assert_eq!(st.reason.as_deref(), Some("service_disabled"));
+            if st.attempt_count >= 3 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .expect("completed >= 3 retry attempts while preserving HostOffline");
+
+    // Confirm no `ConnectionStatusChanged(Reconnecting)` event was emitted after `HostOffline`.
+    let mut saw_offline = false;
+    while let Ok(ev) = events.try_recv() {
+        if let CompanionEvent::ConnectionStatusChanged(st) = ev {
+            if st.state == ConnectionState::HostOffline {
+                saw_offline = true;
+            } else if saw_offline {
+                assert_ne!(
+                    st.state,
+                    ConnectionState::Reconnecting,
+                    "must not emit Reconnecting after confirmed HostOffline"
+                );
+            }
+        }
+    }
+    assert!(saw_offline);
+
+    manager.disconnect().await;
+}
+
+#[tokio::test]
+async fn detects_flattened_acp_ended_events_and_disconnects_old_host_when_pairing_new_host() {
+    let host_a = MockHostState::new("Host Alpha", None);
+    let host_b = MockHostState::new("Host Beta", None);
+    let srv_a = MockDirectServer::start(host_a.clone()).await;
+    let srv_b = MockDirectServer::start(host_b.clone()).await;
+
+    host_a.set_endpoints(vec![EndpointCandidate::new(TransportKind::Lan, srv_a.ws_url())]);
+    host_b.set_endpoints(vec![EndpointCandidate::new(TransportKind::Lan, srv_b.ws_url())]);
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(MobileStore::open(dir.path().to_path_buf()).unwrap());
+    let manager = MobileConnectionManager::new(
+        Arc::clone(&store),
+        Arc::new(RecordingNotificationDispatcher::new()),
+        fast_config(true),
+    );
+    let mut events = manager.subscribe_events();
+
+    // Pair and connect to Host Alpha.
+    let uri_a = host_a.issue_pairing_uri(None);
+    let paired_a = manager.pair_with_uri(&uri_a, None).await.expect("pair A");
+    manager
+        .connect_host(Some(&paired_a.host.host_id))
+        .await
+        .expect("connect A");
+
+    // WorkbenchSnapshot seeds already-ended ACP (`acp-ended-wb`) and PTY (`pty-ended-wb`) sessions.
+    let _ = manager
+        .send_rpc(RpcRequest::WorkbenchSnapshot)
+        .await
+        .expect("workbench snapshot");
+    assert_eq!(
+        manager.session_connection_state("acp-ended-wb", None).unwrap(),
+        ConnectionState::SessionEnded
+    );
+    assert_eq!(
+        manager.session_connection_state("pty-ended-wb", None).unwrap(),
+        ConnectionState::SessionEnded
+    );
+    assert_eq!(
+        manager.session_connection_state("acp-1", None).unwrap(),
+        ConnectionState::Connected
+    );
+
+    // RpcResponse::AcpSnapshot records ended state (`closed`).
+    let _ = manager
+        .send_rpc(RpcRequest::AcpGetSnapshot {
+            session_id: "acp-snap-closed".to_owned(),
+        })
+        .await
+        .expect("acp snapshot");
+    assert_eq!(
+        manager
+            .session_connection_state("acp-snap-closed", None)
+            .unwrap(),
+        ConnectionState::SessionEnded
+    );
+
+    // Real flattened desktop `AcpEvent` with `kind: "status", status: { state: "closed" }`
+    // transitions live session `acp-1` to `SessionEnded` and emits `CompanionEvent::SessionEnded`.
+    host_a.push_event(RemoteEvent::AcpEvent {
+        session_id: "acp-1".to_owned(),
+        seq: 10,
+        payload: json!({
+            "sessionId": "acp-1",
+            "seq": 10,
+            "kind": "status",
+            "status": {
+                "state": "closed",
+                "endReason": "user_closed"
+            }
+        }),
+    });
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if let Ok(CompanionEvent::SessionEnded { info, .. }) = events.recv().await {
+                if info.session_id == "acp-1" {
+                    assert_eq!(info.reason, "acp_user_closed");
+                    break;
+                }
+            }
+        }
+    })
+    .await
+    .expect("flattened ACP status event emitted SessionEnded");
+    assert_eq!(
+        manager.session_connection_state("acp-1", None).unwrap(),
+        ConnectionState::SessionEnded
+    );
+
+    // Pairing Host Beta while actively connected to Host Alpha MUST disconnect Host Alpha first!
+    let uri_b = host_b.issue_pairing_uri(None);
+    let paired_b = manager.pair_with_uri(&uri_b, None).await.expect("pair B");
+    assert_eq!(
+        manager.status().host_id.as_deref(),
+        Some(paired_b.host.host_id.as_str())
+    );
+    assert_eq!(manager.status().state, ConnectionState::HostOffline);
+
+    // Subsequent RPCs must NOT route to old Host Alpha.
+    let err = manager
+        .send_rpc(RpcRequest::HostStatus)
+        .await
+        .expect_err("must not route RPC to old host after pairing new host");
+    assert!(matches!(err, ClientError::NotConnected(_)));
+
+    // Locally expired pairing ticket maps to `TransportError::PairingExpired` -> `CommandError(pairing_expired)`.
+    let expired_ticket = PairingTicket::issue(
+        &host_b.identity,
+        "Host Beta",
+        vec![EndpointCandidate::new(TransportKind::Lan, srv_b.ws_url())],
+        None,
+        None,
+        1_000_000,
+        60,
+    )
+    .unwrap();
+    let expired_uri = expired_ticket.encode_uri().unwrap();
+    let expired_err = manager
+        .pair_with_uri(&expired_uri, None)
+        .await
+        .expect_err("expired ticket must fail");
+    assert!(matches!(
+        expired_err,
+        ClientError::Transport(TransportError::PairingExpired(_))
+    ));
+    let cmd_err = cliora_mobile_lib::commands::CommandError::from(expired_err);
+    assert_eq!(cmd_err.code, "pairing_expired");
+
+    manager.disconnect().await;
+    srv_a.stop().await;
+    srv_b.stop().await;
 }

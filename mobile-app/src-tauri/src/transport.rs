@@ -80,6 +80,9 @@ pub enum TransportError {
     #[error("invalid pairing URI: {0}")]
     InvalidPairingUri(String),
 
+    #[error("pairing ticket expired: {0}")]
+    PairingExpired(String),
+
     #[error("pairing rejected ({:?}): {}", .0.code, .0.message)]
     PairingRejected(RpcErrorPayload),
 
@@ -293,8 +296,12 @@ pub async fn pair_with_uri(
     now: u64,
     config: &TransportConfig,
 ) -> Result<(StoredHostProfile, TransportKind, Vec<RouteAttemptSummary>), TransportError> {
-    let ticket = PairingTicket::decode_uri(uri, now)
-        .map_err(|err| TransportError::InvalidPairingUri(err.to_string()))?;
+    let ticket = PairingTicket::decode_uri(uri, now).map_err(|err| match err {
+        ProtocolError::PairingTicketExpired { .. } => {
+            TransportError::PairingExpired(err.to_string())
+        }
+        other => TransportError::InvalidPairingUri(other.to_string()),
+    })?;
     let host_pub = ticket
         .host_public_identity()
         .map_err(|err| TransportError::InvalidPairingUri(err.to_string()))?;
