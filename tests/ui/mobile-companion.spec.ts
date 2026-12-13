@@ -1,0 +1,1567 @@
+import http from 'node:http';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { expect, test, type Page } from '@playwright/test';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const MOBILE_DIST_DIR = path.resolve(__dirname, '../../mobile-app/dist');
+
+const MIME_TYPES: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.json': 'application/json; charset=utf-8',
+  '.woff2': 'font/woff2',
+};
+
+let server: http.Server;
+let baseUrl = '';
+
+test.use({
+  viewport: { width: 390, height: 844 },
+  locale: 'zh-CN',
+});
+
+test.beforeAll(async () => {
+  if (!fs.existsSync(path.join(MOBILE_DIST_DIR, 'index.html'))) {
+    throw new Error(
+      `mobile-app/dist/index.html not found at ${MOBILE_DIST_DIR}. Run 'npm --prefix mobile-app run build' first.`,
+    );
+  }
+
+  server = http.createServer((req, res) => {
+    const rawUrl = (req.url ?? '/').split('?')[0];
+    const relPath = rawUrl === '/' ? 'index.html' : rawUrl.replace(/^\/+/, '');
+    const safePath = path.normalize(relPath).replace(/^(\.\.(\/|\\|$))+/, '');
+    let filePath = path.join(MOBILE_DIST_DIR, safePath);
+    if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+      filePath = path.join(MOBILE_DIST_DIR, 'index.html');
+    }
+    const ext = path.extname(filePath).toLowerCase();
+    res.writeHead(200, { 'Content-Type': MIME_TYPES[ext] ?? 'application/octet-stream' });
+    fs.createReadStream(filePath).pipe(res);
+  });
+
+  await new Promise<void>((resolve) => {
+    server.listen(0, '127.0.0.1', () => resolve());
+  });
+  const addr = server.address();
+  if (!addr || typeof addr === 'string') {
+    throw new Error('Failed to bind mobile companion preview server');
+  }
+  baseUrl = `http://127.0.0.1:${addr.port}`;
+});
+
+test.afterAll(async () => {
+  if (server) {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+});
+
+async function assertNoHorizontalOverflow(page: Page, contextLabel: string) {
+  const metrics = await page.evaluate(() => ({
+    innerWidth: window.innerWidth,
+    docScrollWidth: document.documentElement.scrollWidth,
+    bodyScrollWidth: document.body.scrollWidth,
+  }));
+  expect(
+    metrics.docScrollWidth,
+    `Horizontal overflow (${contextLabel}): docScrollWidth=${metrics.docScrollWidth} > innerWidth=${metrics.innerWidth}`,
+  ).toBeLessThanOrEqual(metrics.innerWidth);
+  expect(
+    metrics.bodyScrollWidth,
+    `Body horizontal overflow (${contextLabel}): bodyScrollWidth=${metrics.bodyScrollWidth} > innerWidth=${metrics.innerWidth}`,
+  ).toBeLessThanOrEqual(metrics.innerWidth);
+}
+
+type HarnessOptions = {
+  paired?: boolean;
+  permission?: 'control' | 'readonly';
+  allowPersistentRules?: boolean;
+  offlineOverview?: boolean;
+  imageCapability?: boolean;
+};
+
+async function installMobileCompanionBridge(page: Page, options: HarnessOptions = {}) {
+  await page.addInitScript((opts: HarnessOptions) => {
+    const win = window as unknown as Record<string, any>;
+    const listeners = new Set<(event: any) => void>();
+    const rpcLog: Array<{ method: string; params?: any }> = [];
+
+    const emit = (event: any) => {
+      for (const fn of listeners) fn(event);
+    };
+
+    let deviceName = 'iPhone 16 Pro';
+    const hostA = {
+      hostId: 'host-studio',
+      hostName: 'Studio-Linux',
+      hostPubkeyB64: 'HOST_A_PUBKEY',
+      hostFingerprint: 'A1B2-C3D4-E5F6-0001',
+      permission: opts.permission ?? 'control',
+      allowPersistentRules: Boolean(opts.allowPersistentRules ?? false),
+      endpoints: [
+        { kind: 'lan', url: 'ws://192.168.1.20:37219/ws', priority: 0 },
+        { kind: 'relay', url: 'wss://relay.selfhosted.local/ws', priority: 3 },
+      ],
+      relayRoomId: 'room-studio',
+      hasRelayToken: true,
+      pairedAt: 1765500000,
+      lastConnectedAt: 1765600000,
+      lastTransport: 'lan',
+    };
+    const hostB = {
+      hostId: 'host-macmini',
+      hostName: 'MacMini-Build',
+      hostPubkeyB64: 'HOST_B_PUBKEY',
+      hostFingerprint: 'F0E1-D2C3-B4A5-0002',
+      permission: 'readonly',
+      allowPersistentRules: false,
+      endpoints: [{ kind: 'tailscale', url: 'ws://100.88.1.5:37219/ws', priority: 1 }],
+      relayRoomId: null,
+      hasRelayToken: false,
+      pairedAt: 1765550000,
+      lastConnectedAt: 1765599000,
+      lastTransport: 'tailscale',
+    };
+
+    const hosts: any[] = opts.paired === false ? [] : [hostA, hostB];
+    let activeHostId: string | null = opts.paired === false ? null : hostA.hostId;
+
+    const connStatus: any = {
+      hostId: activeHostId,
+      hostName: activeHostId ? hostA.hostName : null,
+      state: activeHostId ? (opts.offlineOverview ? 'host_offline' : 'connected') : 'host_offline',
+      activeTransport: activeHostId && !opts.offlineOverview ? 'lan' : null,
+      activeEndpoint: activeHostId && !opts.offlineOverview ? 'ws://192.168.1.20:37219/ws' : null,
+      permission: activeHostId ? hostA.permission : null,
+      allowPersistentRules: Boolean(opts.allowPersistentRules ?? false),
+      sessionBindingId: 'bind-001',
+      reason: opts.offlineOverview ? 'desktop_sleeping' : null,
+      attemptCount: 0,
+      lastConnectedAt: 1765600000,
+      routeAttempts: [
+        { kind: 'lan', url: 'ws://192.168.1.20:37219/ws', outcome: opts.offlineOverview ? 'host_offline' : 'connected', detail: null },
+      ],
+    };
+
+    const acpSessionA: any = {
+      id: 'acp-main',
+      toolId: 'claude',
+      projectId: 'proj-cliora',
+      directory: '/srv/project/cliora',
+      mode: 'normal',
+      interaction: 'acp',
+      state: 'waiting_permission',
+      nativeSessionId: 'native-claude-1',
+      resume: 'none',
+      authError: null,
+      timeline: [
+        {
+          kind: 'message',
+          id: 'm-user-1',
+          role: 'user',
+          text: 'Refactor remote authz and run tests',
+          truncated: false,
+          turnId: 'turn-1',
+          subagent: null,
+        },
+        {
+          kind: 'message',
+          id: 'm-agent-1',
+          role: 'agent',
+          text: Array.from({ length: 16 }, (_, i) => `Agent analysis line ${i + 1}: checking module boundaries.`).join('\n'),
+          truncated: false,
+          turnId: 'turn-1',
+          subagent: null,
+        },
+        {
+          kind: 'tool',
+          id: 'tool-1',
+          callId: 'call-1',
+          title: 'Run cargo test',
+          toolKind: 'execute',
+          status: 'pending',
+          content: [{ type: 'text', text: 'running 14 tests...' }],
+          locations: [],
+          rawInput: '{"command":"cargo test --lib"}',
+          output: { text: 'test result: pending approval', error: false, truncated: false },
+          capabilities: [],
+          turnId: 'turn-1',
+          subagent: null,
+          permission: {
+            requestId: 'req-perm-1',
+            turnId: 'turn-1',
+            description: 'Execute test suite',
+            subject: 'cargo test --lib',
+            options: [
+              { optionId: 'allow-once-1', name: '允许一次', kind: 'allow_once' },
+              { optionId: 'reject-once-1', name: '拒绝一次', kind: 'reject_once' },
+            ],
+            ruleCandidate: {
+              toolKind: 'execute',
+              commandPrefix: 'cargo test',
+              label: 'cargo test',
+            },
+          },
+        },
+        {
+          kind: 'tool',
+          id: 'tool-2',
+          callId: 'call-2',
+          title: 'Read src/authz.rs',
+          toolKind: 'read',
+          status: 'pending',
+          content: [],
+          locations: [],
+          rawInput: '{"path":"src/authz.rs"}',
+          capabilities: [],
+          turnId: 'turn-1',
+          subagent: null,
+          permission: {
+            requestId: 'req-perm-2',
+            turnId: 'turn-1',
+            description: 'Read source file',
+            options: [
+              { optionId: 'allow-once-2', name: '允许一次', kind: 'allow_once' },
+              { optionId: 'reject-once-2', name: '拒绝一次', kind: 'reject_once' },
+            ],
+          },
+        },
+        {
+          kind: 'access',
+          id: 'acc-item-1',
+          accessKind: 'read',
+          path: '/etc/cliora/extra.toml',
+          detail: 'Inspect shared config',
+          decision: 'pending',
+          requestId: 'req-access-1',
+          diff: null,
+          turnId: 'turn-1',
+          subagent: null,
+          userPath: null,
+        },
+        {
+          kind: 'elicitation',
+          id: 'el-item-1',
+          mode: 'form',
+          message: 'Choose target deployment environment',
+          requestedSchema: {
+            type: 'object',
+            required: ['env'],
+            properties: {
+              env: {
+                type: 'string',
+                title: 'Environment',
+                enum: ['staging', 'production'],
+              },
+              note: {
+                type: 'string',
+                title: 'Release Note',
+              },
+            },
+          },
+          toolCallId: null,
+          elicitationId: null,
+          url: null,
+          site: null,
+          detail: null,
+          decision: 'pending',
+          requestId: 'req-el-1',
+          turnId: 'turn-1',
+          subagent: null,
+        },
+      ],
+      pending: ['req-perm-1', 'req-perm-2', 'req-access-1', 'req-el-1'],
+      grants: [],
+      terminals: [],
+      omittedTerminalIds: [],
+      plans: [],
+      plan: [
+        { content: 'Audit mobile authz', priority: 'high', status: 'completed' },
+        { content: 'Run unit & E2E verification', priority: 'high', status: 'in_progress' },
+      ],
+      commands: [],
+      config: { modes: null, options: [], models: null },
+      info: { title: 'Mobile Authz Refactor', updatedAt: null, usage: null },
+      agent: {
+        protocolVersion: 1,
+        agentInfo: { name: 'claude', title: 'Claude Code', version: '1.0' },
+        promptCapabilities: {
+          image: opts.imageCapability !== false,
+          audio: false,
+          embeddedContext: true,
+        },
+        sessionCapabilities: { list: true, resume: true, delete: false, close: true, fork: true },
+        loadSession: true,
+        authMethods: [],
+        systemPrompt: { append: true, override: false },
+        logout: false,
+      },
+      connection: {
+        preference: 'v1',
+        requested: 1,
+        version: 1,
+        generation: 1,
+        transport: 'stdio',
+        target: 'local',
+        downgrade: null,
+        limits: [],
+      },
+      foreground: {
+        state: 'requires_action',
+        stopReason: null,
+        insertion: { state: 'none', messageId: null, idempotencyKey: null },
+      },
+      background: { known: false, items: [] },
+      media: [],
+      diagnostics: [],
+      lastTurnReason: '',
+      endReason: '',
+      seq: 12,
+      services: { kind: 'local', fs: true, terminal: true, files: true, reason: null },
+      transport: {
+        kind: 'stdio',
+        target: 'local',
+        name: null,
+        host: null,
+        scheme: null,
+        secure: null,
+        auth: 'none',
+        generation: 1,
+        phase: 'ready',
+        error: null,
+      },
+      queue: {
+        items: [
+          { id: 'q-1', text: 'Then summarize diff changes', attachments: [] },
+        ],
+        paused: false,
+        error: '',
+      },
+      suggestions: [],
+      autoApprove: false,
+      autoApproveToggle: true,
+    };
+
+    const acpSessionHostB: any = {
+      ...acpSessionA,
+      id: 'acp-macmini',
+      directory: '/Users/dev/mac-service',
+      state: 'ready',
+      pending: [],
+      timeline: [
+        {
+          kind: 'message',
+          id: 'm-b-1',
+          role: 'agent',
+          text: 'MacMini-Build workspace ready',
+          truncated: false,
+          turnId: 't-b',
+          subagent: null,
+        },
+      ],
+      info: { title: 'MacMini Release Pipeline', updatedAt: null, usage: null },
+    };
+
+    const ptySessionA: any = {
+      id: 'pty-main',
+      toolId: 'codex',
+      projectId: 'proj-cliora',
+      directory: '/srv/project/cliora',
+      mode: 'normal',
+      running: true,
+      exitCode: null,
+      startedAt: 1765599500,
+    };
+
+    let ptyGrid: any = {
+      session_id: 'pty-main',
+      cols: 120,
+      rows: 36,
+      owner: { mode: 'desktop' },
+    };
+
+    let unattachedRemote: any[] = [
+      {
+        interaction: 'terminal',
+        controlled: true,
+        remoteSessionId: 'rem-ssh-01',
+        projectId: 'remote:gpu-proj',
+        targetId: 'prod-gpu',
+        toolId: 'claude',
+        directory: '/workspace/train-pipeline',
+        mode: 'normal',
+        startedAt: 1765590000,
+        lastSeenAt: 1765600000,
+      },
+    ];
+
+    const secretNotices: any[] = [
+      {
+        aliases: ['PROD_OPENAI_KEY', 'GITHUB_PAT'],
+        source: 'claude-code',
+        expires_at: Math.floor(Date.now() / 1000) + 180,
+        session_id: 'acp-main',
+      },
+    ];
+
+    const attentionHostA: any[] = [
+      {
+        item_id: 'attn-fail',
+        kind: 'failure',
+        session_id: 'acp-main',
+        session_kind: 'acp',
+        host_label: 'prod-gpu',
+        target_id: 'prod-gpu',
+        title: 'GPU Worker Lint Failure',
+        project_name: 'train-pipeline',
+        tool_id: 'codex',
+        summary: 'eslint exited with code 2',
+        pending_count: 1,
+        updated_at: 1765600010,
+      },
+      {
+        item_id: 'attn-answer',
+        kind: 'answer',
+        session_id: 'acp-main',
+        session_kind: 'acp',
+        host_label: 'local',
+        target_id: null,
+        title: 'Mobile Authz Refactor',
+        project_name: 'cliora',
+        tool_id: 'claude',
+        summary: 'Choose target deployment environment',
+        pending_count: 1,
+        updated_at: 1765600050,
+      },
+      {
+        item_id: 'attn-approval',
+        kind: 'approval',
+        session_id: 'acp-main',
+        session_kind: 'acp',
+        host_label: 'local',
+        target_id: null,
+        title: 'Mobile Authz Refactor',
+        project_name: 'cliora',
+        tool_id: 'claude',
+        summary: 'Run cargo test & read authz.rs',
+        pending_count: 2,
+        updated_at: 1765600080,
+      },
+    ];
+
+    let quotaItems: any[] = [
+      {
+        queryId: 'q-claude',
+        name: 'Claude Pro Quota',
+        toolId: 'claude',
+        supported: true,
+        status: 'ok',
+        enabled: true,
+        cache: {
+          queryId: 'q-claude',
+          generation: 1,
+          attemptedAt: '2026-12-13T10:00:00Z',
+          errors: [],
+          success: {
+            source: 'official',
+            attemptedAt: '2026-12-13T10:00:00Z',
+            measuredAt: '2026-12-13T10:00:00Z',
+            result: {
+              schemaVersion: 1,
+              status: 'success',
+              errors: [],
+              metrics: [
+                {
+                  id: 'm1',
+                  label: '5h Rolling Window',
+                  subject: 'plan',
+                  subjectId: null,
+                  unit: { kind: 'requests' },
+                  used: 38,
+                  remaining: 62,
+                  total: 100,
+                  sourcePercent: 38,
+                  unlimited: false,
+                  expiresAt: null,
+                  neverExpires: true,
+                  window: null,
+                  missingReason: null,
+                },
+              ],
+            },
+          },
+        },
+      },
+      {
+        queryId: 'q-codex',
+        name: 'Codex Quota',
+        toolId: 'codex',
+        supported: true,
+        status: 'error',
+        enabled: true,
+        cache: {
+          queryId: 'q-codex',
+          generation: 1,
+          attemptedAt: '2026-12-13T09:50:00Z',
+          success: null,
+          errors: [{ code: 'network', stage: 'http', message: 'Upstream timeout (504)', retryAfterSeconds: 30, metricId: null }],
+        },
+      },
+      {
+        queryId: null,
+        name: 'Aider CLI',
+        toolId: 'aider',
+        supported: false,
+        status: 'unsupported',
+        reason: 'CLI adapter does not support official quota queries',
+        cache: null,
+      },
+    ];
+
+    const recentHistory: any[] = [
+      {
+        id: 'hist-1',
+        toolId: 'claude',
+        nativeId: 'nat-hist-1',
+        title: 'Implement E2EE relay handshake',
+        cwd: '/srv/project/cliora',
+        model: 'claude-sonnet-4',
+        projectId: 'proj-cliora',
+        startedAt: 1765580000000,
+        updatedAt: 1765590000000,
+        favorite: false,
+        partial: false,
+        stale: false,
+        messageCount: 14,
+        usageCount: 6,
+      },
+      {
+        id: 'hist-2',
+        toolId: 'codex',
+        nativeId: 'nat-hist-2',
+        title: 'Fix SQLite v43 migration',
+        cwd: '/srv/project/cliora',
+        model: 'gpt-5-codex',
+        projectId: 'proj-cliora',
+        startedAt: 1765570000000,
+        updatedAt: 1765575000000,
+        favorite: false,
+        partial: false,
+        stale: false,
+        messageCount: 8,
+        usageCount: 3,
+      },
+    ];
+
+    const usageReport = {
+      generatedAt: 1765600000000,
+      from: 1765000000000,
+      to: 1765600000000,
+      bucket: 'day',
+      currency: 'USD',
+      totals: {
+        requests: 42,
+        usageRecords: 42,
+        unknownRequestRecords: 0,
+        sessions: 9,
+        input: 120000,
+        cacheRead: 30000,
+        cacheWrite: 10000,
+        output: 45000,
+        total: 205000,
+        cost: 3.45,
+        unpricedTokens: 0,
+      },
+      previous: null,
+      timeline: [],
+      byTool: [
+        { key: 'claude', label: 'Claude Code', toolId: 'claude', model: null, projectId: null, priced: true, totals: { requests: 28, usageRecords: 28, unknownRequestRecords: 0, sessions: 6, input: 80000, cacheRead: 20000, cacheWrite: 5000, output: 30000, total: 135000, cost: 2.3, unpricedTokens: 0 } },
+        { key: 'codex', label: 'Codex', toolId: 'codex', model: null, projectId: null, priced: true, totals: { requests: 14, usageRecords: 14, unknownRequestRecords: 0, sessions: 3, input: 40000, cacheRead: 10000, cacheWrite: 5000, output: 15000, total: 70000, cost: 1.15, unpricedTokens: 0 } },
+      ],
+      byModel: [
+        { key: 'claude-sonnet-4', label: 'claude-sonnet-4', toolId: 'claude', model: 'claude-sonnet-4', projectId: null, priced: true, totals: { requests: 28, usageRecords: 28, unknownRequestRecords: 0, sessions: 6, input: 80000, cacheRead: 20000, cacheWrite: 5000, output: 30000, total: 135000, cost: 2.3, unpricedTokens: 0 } },
+      ],
+      byProject: [],
+      topSessions: [],
+      models: ['claude-sonnet-4'],
+      untimedRequests: 0,
+      duplicateRequests: 0,
+      partialSessions: 0,
+      staleSessions: 0,
+      mixedCurrency: false,
+      latestEventAt: 1765600000000,
+      priceSources: ['builtin'],
+      scans: [],
+    };
+
+    const extraAcpSessions: Record<string, any> = {};
+    const extraPtySessions: Record<string, any> = {};
+
+    const findAcp = (id: string) => {
+      if (id === acpSessionA.id) return acpSessionA;
+      if (id === acpSessionHostB.id) return acpSessionHostB;
+      return extraAcpSessions[id];
+    };
+
+    const handleRpc = async (request: { method: string; params?: any }) => {
+      rpcLog.push(request);
+      const { method, params } = request;
+      switch (method) {
+        case 'workbench_snapshot': {
+          if (activeHostId === hostB.hostId) {
+            return {
+              kind: 'workbench_snapshot',
+              payload: {
+                host_id: hostB.hostId,
+                host_name: hostB.hostName,
+                generated_at: 1765600000,
+                attention: [],
+                secret_notices: [],
+                acp_sessions: [acpSessionHostB],
+                pty_sessions: [],
+                pty_grids: [],
+                unattached_remote_sessions: [],
+              },
+            };
+          }
+          return {
+            kind: 'workbench_snapshot',
+            payload: {
+              host_id: hostA.hostId,
+              host_name: hostA.hostName,
+              generated_at: 1765600000,
+              attention: attentionHostA,
+              secret_notices: secretNotices,
+              acp_sessions: [acpSessionA, ...Object.values(extraAcpSessions)],
+              pty_sessions: [ptySessionA, ...Object.values(extraPtySessions)],
+              pty_grids: [ptyGrid],
+              unattached_remote_sessions: unattachedRemote,
+            },
+          };
+        }
+        case 'acp_get_snapshot': {
+          const snap = findAcp(params.session_id) ?? acpSessionA;
+          return { kind: 'acp_snapshot', payload: { session: structuredClone(snap) } };
+        }
+        case 'acp_respond_batch_permission': {
+          const settledIds = new Set((params.decisions ?? []).map((d: any) => d.request_id));
+          acpSessionA.pending = acpSessionA.pending.filter((id: string) => !settledIds.has(id));
+          return { kind: 'action_ack', payload: { settled: true, already_settled: false } };
+        }
+        case 'acp_respond_permission': {
+          acpSessionA.pending = acpSessionA.pending.filter((id: string) => id !== params.request_id);
+          return { kind: 'action_ack', payload: { settled: true, already_settled: false } };
+        }
+        case 'acp_respond_access': {
+          acpSessionA.pending = acpSessionA.pending.filter((id: string) => id !== params.request_id);
+          return { kind: 'action_ack', payload: { settled: true, already_settled: false } };
+        }
+        case 'acp_respond_elicitation': {
+          acpSessionA.pending = acpSessionA.pending.filter((id: string) => id !== params.request_id);
+          return { kind: 'action_ack', payload: { settled: true, already_settled: false } };
+        }
+        case 'acp_send_prompt': {
+          acpSessionA.state = 'running';
+          acpSessionA.timeline.push({
+            kind: 'message',
+            id: `m-user-${Date.now()}`,
+            role: 'user',
+            text: params.text,
+            truncated: false,
+            turnId: 'turn-2',
+            subagent: null,
+            attachments: (params.attachments ?? []).map((a: any) => ({
+              type: a.type,
+              name: a.mime_type || 'attachment',
+              delivery: null,
+            })),
+          });
+          return { kind: 'action_ack', payload: { settled: true, already_settled: false } };
+        }
+        case 'acp_stop_turn': {
+          acpSessionA.state = 'ready';
+          return { kind: 'action_ack', payload: { settled: true, already_settled: false } };
+        }
+        case 'acp_queue_add': {
+          acpSessionA.queue.items.push({
+            id: `q-${acpSessionA.queue.items.length + 1}`,
+            text: params.text,
+            attachments: [],
+          });
+          return { kind: 'action_ack', payload: { settled: true, already_settled: false } };
+        }
+        case 'acp_queue_update': {
+          acpSessionA.queue.items = acpSessionA.queue.items.map((item: any) =>
+            item.id === params.item_id ? { ...item, text: params.text } : item,
+          );
+          return { kind: 'action_ack', payload: { settled: true, already_settled: false } };
+        }
+        case 'acp_queue_remove': {
+          acpSessionA.queue.items = acpSessionA.queue.items.filter((i: any) => i.id !== params.item_id);
+          return { kind: 'action_ack', payload: { settled: true, already_settled: false } };
+        }
+        case 'acp_queue_set_paused': {
+          acpSessionA.queue.paused = Boolean(params.paused);
+          return { kind: 'action_ack', payload: { settled: true, already_settled: false } };
+        }
+        case 'acp_queue_send_now': {
+          acpSessionA.queue.items = acpSessionA.queue.items.filter((i: any) => i.id !== params.item_id);
+          return { kind: 'action_ack', payload: { settled: true, already_settled: false } };
+        }
+        case 'acp_get_worktree_diff':
+          return {
+            kind: 'acp_worktree_diff',
+            payload: {
+              diff: {
+                available: true,
+                reason: null,
+                branch: 'feat/mobile-control',
+                truncated: false,
+                files: [
+                  { path: 'src/authz.rs', oldPath: null, status: 'modify', staged: false, unstaged: true, additions: 3, deletions: 1 },
+                  { path: 'src/notify.rs', oldPath: null, status: 'add', staged: false, unstaged: true, additions: 4, deletions: 0 },
+                ],
+              },
+            },
+          };
+        case 'acp_get_worktree_file_diff':
+          return {
+            kind: 'acp_worktree_file_diff',
+            payload: {
+              diff:
+                params.path === 'src/notify.rs'
+                  ? {
+                      path: 'src/notify.rs',
+                      oldPath: null,
+                      change: 'add',
+                      oldText: null,
+                      newText: 'pub fn send_desensitized() {\n  // zero secret payloads\n}\n',
+                      isBinary: false,
+                      truncated: false,
+                    }
+                  : {
+                      path: 'src/authz.rs',
+                      oldPath: null,
+                      change: 'modify',
+                      oldText: 'pub fn allow_secret() -> bool {\n  false\n}\n',
+                      newText: 'pub fn allow_secret() -> bool {\n  // Prompt Secrets desktop-only red line\n  let very_long_diagnostic_identifier_for_mobile_wrap_verification = "never_allow_mobile_secret";\n  false\n}\n',
+                      isBinary: false,
+                      truncated: false,
+                    },
+            },
+          };
+        case 'acp_review_file_diff':
+          return {
+            kind: 'acp_review_file_diff',
+            payload: {
+              diff: {
+                available: true,
+                reason: null,
+                path: params.path,
+                baseText: 'pub fn allow_secret() -> bool {\n  false\n}\n',
+                currentText: 'pub fn allow_secret() -> bool {\n  // Prompt Secrets desktop-only red line\n  let very_long_diagnostic_identifier_for_mobile_wrap_verification = "never_allow_mobile_secret";\n  false\n}\n',
+                baseRef: 'blob-base-1',
+                currentHash: 'sha256-cur-1',
+              },
+            },
+          };
+        case 'acp_list_checkpoints':
+          return {
+            kind: 'acp_checkpoints',
+            payload: {
+              checkpoints: {
+                available: true,
+                reason: null,
+                items: [
+                  {
+                    turnId: 'turn-1',
+                    promptPreview: 'Refactor remote authz and run tests',
+                    createdAtMs: 1765599000000,
+                    changedFiles: 2,
+                    paths: ['src/authz.rs', 'src/notify.rs'],
+                  },
+                ],
+              },
+            },
+          };
+        case 'acp_preview_rewind':
+          return {
+            kind: 'acp_rewind_preview',
+            payload: {
+              preview: {
+                turnId: 'turn-1',
+                path: null,
+                hasExternalConflicts: true,
+                files: [
+                  { path: 'src/authz.rs', action: 'restore', externalModified: true },
+                  { path: 'src/notify.rs', action: 'delete', externalModified: false },
+                ],
+              },
+            },
+          };
+        case 'acp_rewind_checkpoint':
+          if (params.target?.kind === 'hunk') {
+            return {
+              kind: 'acp_hunk_revert_result',
+              payload: { status: 'reverted', reason: null, path: params.target.path, undo_id: 'undo-hunk-1' },
+            };
+          }
+          return {
+            kind: 'acp_revert_result',
+            payload: {
+              turn_id: params.target.turn_id,
+              restored: ['src/authz.rs'],
+              deleted: ['src/notify.rs'],
+              undo_id: 'undo-turn-1',
+            },
+          };
+        case 'acp_undo_rewind':
+          return {
+            kind: 'acp_undo_result',
+            payload: { status: 'restored', reason: null, paths: ['src/authz.rs', 'src/notify.rs'] },
+          };
+        case 'pty_replay':
+          return {
+            kind: 'pty_replay',
+            payload: {
+              session_id: params.session_id,
+              data_base64: btoa('$ cargo test --workspace\r\nrunning 42 tests... ok\r\n$ '),
+              start_offset: 1024,
+              end_offset: 1080,
+              cols: ptyGrid.cols,
+              rows: ptyGrid.rows,
+              truncated: true,
+              owner: ptyGrid.owner,
+            },
+          };
+        case 'pty_write_input':
+          return { kind: 'action_ack', payload: { settled: true, already_settled: false } };
+        case 'pty_set_width_mode':
+          ptyGrid = {
+            session_id: params.session_id,
+            cols: params.take_control ? (params.cols ?? 48) : 120,
+            rows: params.take_control ? (params.rows ?? 24) : 36,
+            owner: params.take_control ? { mode: 'mobile', device_id: 'dev-iphone-1' } : { mode: 'desktop' },
+          };
+          return { kind: 'pty_grid', payload: ptyGrid };
+        case 'launch_catalog':
+          return {
+            kind: 'launch_catalog',
+            payload: {
+              generated_at: 1765600000,
+              projects: [
+                {
+                  id: 'proj-cliora',
+                  name: 'Cliora',
+                  path: '/srv/project/cliora',
+                  available: true,
+                  preferredTool: 'claude',
+                  lastOpened: 1765600000,
+                  modelOverrides: {},
+                  selectedProfiles: {},
+                  appliedProfiles: {},
+                  reapplyProfiles: {},
+                  isRemote: false,
+                  worktrees: [
+                    { name: 'wt-mobile', branch: 'feat/mobile-control', path: '/srv/project/cliora-wt', current: false },
+                  ],
+                },
+              ],
+              workspaces: [],
+              presets: [
+                {
+                  id: 'preset-strict',
+                  name: 'Strict Review Preset',
+                  protocol: 'v1',
+                  additionalDirectories: [],
+                  systemPrompt: null,
+                  mcpServers: [],
+                  endpointId: null,
+                  updatedAt: 1765600000,
+                },
+              ],
+              adapters: [
+                { descriptor: { id: 'claude', name: 'Claude Code' } },
+                { descriptor: { id: 'codex', name: 'Codex CLI' } },
+              ],
+              remote_targets: [
+                {
+                  id: 'prod-gpu',
+                  name: 'Prod GPU',
+                  host: '10.0.0.9',
+                  port: 22,
+                  user: 'ml',
+                  authMethod: 'key',
+                  enabled: true,
+                  createdAt: 1765500000,
+                  updatedAt: 1765500000,
+                  projects: [
+                    {
+                      id: 'gpu-proj',
+                      targetId: 'prod-gpu',
+                      name: 'Train Pipeline',
+                      path: '/workspace/train-pipeline',
+                      updatedAt: 1765500000,
+                      remoteProjectKey: 'remote:gpu-proj',
+                    },
+                  ],
+                },
+              ],
+            },
+          };
+        case 'launch_session': {
+          const newId = params.request.resume_native_id ? 'acp-resumed-1' : 'acp-launched-1';
+          extraAcpSessions[newId] = {
+            ...acpSessionA,
+            id: newId,
+            state: 'ready',
+            pending: [],
+            timeline: [
+              {
+                kind: 'message',
+                id: `m-${newId}`,
+                role: 'agent',
+                text: params.request.resume_native_id
+                  ? `Resumed native session ${params.request.resume_native_id}`
+                  : `Started new session in ${params.request.worktree_path || params.request.directory}`,
+                truncated: false,
+                turnId: 't-new',
+                subagent: null,
+              },
+            ],
+            info: {
+              title: params.request.resume_native_id ? 'Resumed Session' : 'Quick Launched Session',
+              updatedAt: null,
+              usage: null,
+            },
+          };
+          return {
+            kind: 'launch_result',
+            payload: {
+              result: {
+                toolId: params.request.tool_id,
+                projectId: params.request.project_id ?? null,
+                mode: params.request.mode ?? 'normal',
+                terminal: 'workbench',
+                interaction: params.request.interaction,
+                status: 'acp_started',
+                sessionId: newId,
+              },
+            },
+          };
+        }
+        case 'attach_remote_session': {
+          unattachedRemote = unattachedRemote.filter((r) => r.remoteSessionId !== params.remote_session_id);
+          const attachedId = 'pty-ssh-attached';
+          extraPtySessions[attachedId] = {
+            id: attachedId,
+            toolId: 'claude',
+            projectId: 'remote:gpu-proj',
+            directory: '/workspace/train-pipeline',
+            mode: 'normal',
+            running: true,
+            exitCode: null,
+          };
+          return {
+            kind: 'launch_result',
+            payload: {
+              result: {
+                toolId: 'claude',
+                projectId: 'remote:gpu-proj',
+                mode: 'normal',
+                terminal: 'workbench',
+                interaction: 'terminal',
+                status: 'session_started',
+                sessionId: attachedId,
+              },
+            },
+          };
+        }
+        case 'overview_refresh_quota': {
+          quotaItems = quotaItems.map((q) =>
+            q.queryId === 'q-codex'
+              ? {
+                  ...q,
+                  status: 'ok',
+                  cache: {
+                    ...q.cache,
+                    errors: [],
+                    success: {
+                      source: 'official',
+                      attemptedAt: '2026-12-13T10:12:00Z',
+                      measuredAt: '2026-12-13T10:12:00Z',
+                      result: {
+                        schemaVersion: 1,
+                        status: 'success',
+                        errors: [],
+                        metrics: [
+                          {
+                            id: 'codex-m1',
+                            label: 'Daily Allowance',
+                            subject: 'plan',
+                            subjectId: null,
+                            unit: { kind: 'requests' },
+                            used: 12,
+                            remaining: 88,
+                            total: 100,
+                            sourcePercent: 12,
+                            unlimited: false,
+                            expiresAt: null,
+                            neverExpires: true,
+                            window: null,
+                            missingReason: null,
+                          },
+                        ],
+                      },
+                    },
+                  },
+                }
+              : q,
+          );
+          return { kind: 'overview_quota', payload: { items: quotaItems, synced_at: 1765600200 } };
+        }
+        case 'overview_history_list': {
+          const q = (params?.query ?? '').toLowerCase();
+          const tool = params?.tool_id ?? '';
+          const filtered = recentHistory.filter(
+            (h) =>
+              (!tool || h.toolId === tool) &&
+              (!q || h.title.toLowerCase().includes(q)),
+          );
+          return { kind: 'overview_history_list', payload: { items: filtered, total: filtered.length, failures: [] } };
+        }
+        case 'overview_history_detail': {
+          const session = recentHistory.find((h) => h.id === params.session_id) ?? recentHistory[0];
+          return {
+            kind: 'overview_history_detail',
+            payload: {
+              detail: {
+                session,
+                messages: [
+                  { id: 'hm-1', role: 'user', text: 'Implement relay framing', timestamp: 1765580000000 },
+                  { id: 'hm-2', role: 'assistant', text: 'Done with ChaCha20-Poly1305 AEAD and anti-replay counters.', timestamp: 1765580060000 },
+                ],
+                usage: [],
+                totals: usageReport.totals,
+                resumeReason: null,
+              },
+            },
+          };
+        }
+        case 'overview_usage_report':
+          return { kind: 'overview_usage_report', payload: { report: usageReport, synced_at: 1765600100 } };
+        default:
+          throw { code: 'not_found', message: `Unhandled RPC ${method}`, retryable: false };
+      }
+    };
+
+    win.__MOBILE_TEST_CONTROL__ = {
+      rpcLog,
+      emit,
+      setConnectionState: (state: string, reason?: string | null) => {
+        connStatus.state = state;
+        connStatus.reason = reason ?? null;
+        connStatus.attemptCount = state === 'reconnecting' ? 2 : 0;
+        connStatus.activeTransport = state === 'connected' ? 'lan' : null;
+        emit({ kind: 'connection_status_changed', payload: { ...connStatus } });
+      },
+      setDevicePolicy: (permission: 'readonly' | 'control', allowPersistentRules: boolean) => {
+        connStatus.permission = permission;
+        connStatus.allowPersistentRules = allowPersistentRules;
+        emit({
+          kind: 'remote_event',
+          payload: {
+            host_id: activeHostId,
+            seq: 99,
+            event: {
+              event: 'device_policy_changed',
+              data: { permission, allow_persistent_rules: allowPersistentRules },
+            },
+          },
+        });
+      },
+    };
+
+    win.__CLIORA_MOBILE_BRIDGE__ = {
+      subscribe: (handler: (event: any) => void) => {
+        listeners.add(handler);
+        return () => listeners.delete(handler);
+      },
+      invoke: async (cmd: string, args: Record<string, any> = {}) => {
+        switch (cmd) {
+          case 'mobile_get_device_identity':
+            return {
+              deviceId: 'dev-iphone-1',
+              devicePubkeyB64: 'DEV_PUBKEY',
+              fingerprint: '1122-3344-5566-7788',
+              deviceName,
+              platform: 'ios',
+            };
+          case 'mobile_update_device_name':
+            deviceName = args.name;
+            return {
+              deviceId: 'dev-iphone-1',
+              devicePubkeyB64: 'DEV_PUBKEY',
+              fingerprint: '1122-3344-5566-7788',
+              deviceName,
+              platform: 'ios',
+            };
+          case 'mobile_native_capabilities':
+            return {
+              platform: 'ios',
+              nativeNotifications: true,
+              cameraQrScanner: false,
+              photoPicker: true,
+              voiceDictation: true,
+            };
+          case 'mobile_list_hosts':
+            return { activeHostId, hosts: [...hosts] };
+          case 'mobile_get_connection_status':
+            return { ...connStatus };
+          case 'mobile_inspect_pairing_uri':
+            if (String(args.uri).includes('expired')) {
+              throw { code: 'pairing_expired', message: 'Ticket expired', retryable: false };
+            }
+            if (!String(args.uri).startsWith('cliora-pair://v1/')) {
+              throw { code: 'pairing_invalid', message: 'Invalid URI', retryable: false };
+            }
+            return {
+              ticketId: 'tkt-1',
+              hostId: hostA.hostId,
+              hostName: hostA.hostName,
+              hostFingerprint: hostA.hostFingerprint,
+              endpoints: hostA.endpoints,
+              relayRoomId: hostA.relayRoomId,
+              hasRelayToken: true,
+              issuedAt: 1765599900,
+              expiresAt: 1765600200,
+            };
+          case 'mobile_pair_host':
+            if (String(args.uri).includes('expired')) {
+              throw { code: 'pairing_expired', message: 'Ticket expired', retryable: false };
+            }
+            if (!hosts.some((h) => h.hostId === hostA.hostId)) {
+              hosts.push(hostA, hostB);
+            }
+            activeHostId = hostA.hostId;
+            connStatus.hostId = hostA.hostId;
+            connStatus.hostName = hostA.hostName;
+            connStatus.state = 'connected';
+            connStatus.activeTransport = 'lan';
+            connStatus.permission = hostA.permission;
+            return { host: hostA, transport: 'lan', attempts: [] };
+          case 'mobile_select_host': {
+            const found = hosts.find((h) => h.hostId === args.hostId) ?? hostA;
+            activeHostId = found.hostId;
+            connStatus.hostId = found.hostId;
+            connStatus.hostName = found.hostName;
+            connStatus.state = 'connected';
+            connStatus.activeTransport = found.lastTransport ?? 'lan';
+            connStatus.permission = found.permission;
+            connStatus.allowPersistentRules = found.allowPersistentRules;
+            connStatus.reason = null;
+            return { ...connStatus };
+          }
+          case 'mobile_connect':
+            connStatus.state = 'connected';
+            connStatus.activeTransport = 'lan';
+            connStatus.reason = null;
+            return { ...connStatus };
+          case 'mobile_disconnect':
+            connStatus.state = 'host_offline';
+            connStatus.activeTransport = null;
+            return { ...connStatus };
+          case 'mobile_notify_foreground':
+            return { ...connStatus };
+          case 'mobile_send_rpc':
+            return handleRpc(args.request);
+          case 'mobile_get_overview': {
+            const fromCache = Boolean(args.preferCache || connStatus.state !== 'connected');
+            return {
+              hostId: activeHostId ?? hostA.hostId,
+              hostName: activeHostId === hostB.hostId ? hostB.hostName : hostA.hostName,
+              fromCache,
+              cachedAt: 1765598000,
+              snapshot: {
+                host_id: activeHostId ?? hostA.hostId,
+                host_name: activeHostId === hostB.hostId ? hostB.hostName : hostA.hostName,
+                synced_at: 1765600000,
+                adapter_catalog: {},
+                quota_items: quotaItems,
+                usage_report: usageReport,
+                recent_history: recentHistory,
+                failures: [],
+              },
+            };
+          }
+          default:
+            return null;
+        }
+      },
+    };
+  }, options);
+}
+
+test('pairing flow, multi-desktop host switching, and three-state connection banner at 390x844', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+  await installMobileCompanionBridge(page, { paired: false });
+
+  await page.goto(baseUrl);
+  await expect(page.getByTestId('no-host-empty')).toBeVisible();
+  await assertNoHorizontalOverflow(page, 'empty-unpaired');
+
+  // Open Pairing Sheet and verify expired code rejection + valid ticket preview & pairing
+  await page.getByTestId('empty-pair-btn').click();
+  await expect(page.getByTestId('pairing-sheet')).toBeVisible();
+  await page.getByTestId('pair-uri-input').fill('cliora-pair://v1/expired-ticket');
+  await expect(page.getByTestId('pair-error')).toContainText('已过期');
+  await assertNoHorizontalOverflow(page, 'pairing-expired');
+
+  await page.getByTestId('pair-uri-input').fill('cliora-pair://v1/valid-studio-ticket');
+  await expect(page.getByTestId('pair-ticket-preview')).toContainText('Studio-Linux');
+  await expect(page.getByTestId('pair-ticket-preview')).toContainText('LAN → RELAY');
+  await page.getByTestId('pair-submit-btn').click();
+
+  await expect(page.getByTestId('workbench-view')).toBeVisible();
+  await expect(page.getByTestId('header-host-switcher')).toContainText('Studio-Linux');
+  await assertNoHorizontalOverflow(page, 'workbench-after-pair');
+
+  // Multi-desktop host switching isolates data cleanly
+  await page.getByTestId('header-host-switcher').click();
+  await expect(page.getByTestId('host-switcher-popover')).toBeVisible();
+  await page.getByTestId('quick-switch-host-host-macmini').click();
+  await expect(page.getByTestId('header-host-switcher')).toContainText('MacMini-Build');
+  await expect(page.getByTestId('acp-session-card-acp-macmini')).toBeVisible();
+  await expect(page.getByTestId('acp-session-card-acp-main')).toHaveCount(0);
+  await assertNoHorizontalOverflow(page, 'host-b-switched');
+
+  // Explicit three-state connection banners: reconnecting -> host_offline -> connected
+  await page.evaluate(() => (window as any).__MOBILE_TEST_CONTROL__.setConnectionState('reconnecting', 'wifi_lost'));
+  await expect(page.getByTestId('connection-banner')).toHaveAttribute('data-connection-state', 'reconnecting');
+  await expect(page.getByTestId('connection-banner')).toContainText('桌面任务可能仍在运行');
+  await assertNoHorizontalOverflow(page, 'banner-reconnecting');
+
+  await page.evaluate(() => (window as any).__MOBILE_TEST_CONTROL__.setConnectionState('host_offline', 'desktop_sleeping'));
+  await expect(page.getByTestId('connection-banner')).toHaveAttribute('data-connection-state', 'host_offline');
+  await expect(page.getByTestId('connection-banner')).toContainText('桌面主机已离线或休眠');
+  await assertNoHorizontalOverflow(page, 'banner-host-offline');
+
+  // Verify explicit session_ended banner inside a session when PTY exits while host stays connected
+  await page.evaluate(() => (window as any).__MOBILE_TEST_CONTROL__.setConnectionState('connected', null));
+  await page.getByTestId('header-host-switcher').click();
+  await page.getByTestId('quick-switch-host-host-studio').click();
+  await page.getByTestId('pty-session-card-pty-main').click();
+  await page.evaluate(() =>
+    (window as any).__MOBILE_TEST_CONTROL__.emit({
+      kind: 'remote_event',
+      payload: {
+        host_id: 'host-studio',
+        seq: 120,
+        event: { event: 'pty_exit', data: { session_id: 'pty-main', exit_code: 0 } },
+      },
+    }),
+  );
+  await expect(page.getByTestId('connection-banner')).toHaveAttribute('data-connection-state', 'session_ended');
+  await expect(page.getByTestId('connection-banner')).toContainText('当前会话已结束');
+  await expect(page.getByTestId('pty-command-input')).toBeDisabled();
+  await assertNoHorizontalOverflow(page, 'banner-session-ended');
+
+  expect(pageErrors).toEqual([]);
+});
+
+test('Attention pinning order, Prompt Secrets red line, and unattached SSH session attach', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+  await installMobileCompanionBridge(page, { paired: true });
+
+  await page.goto(baseUrl);
+  await expect(page.getByTestId('attention-list')).toBeVisible();
+
+  // Verify strict priority order: secret_desktop_only > approval > answer > failure
+  const kinds = await page
+    .locator('[data-testid^="attention-card-"]')
+    .evaluateAll((els) => els.map((el) => el.getAttribute('data-attention-kind')));
+  expect(kinds).toEqual(['secret_desktop_only', 'approval', 'answer', 'failure']);
+
+  // Prompt Secrets card displays aliases + desktop-only notice and ZERO approve buttons
+  const secretCard = page.locator('[data-attention-kind="secret_desktop_only"]').first();
+  await expect(secretCard).toContainText('PROD_OPENAI_KEY, GITHUB_PAT');
+  await expect(secretCard).toContainText('严禁审批或读取 Prompt Secrets');
+  await expect(secretCard.locator('button')).toHaveCount(0);
+
+  // Local + SSH host filtering
+  await page.getByTestId('host-filter-prod-gpu').click();
+  await expect(page.getByTestId('unattached-ssh-rem-ssh-01')).toBeVisible();
+  await assertNoHorizontalOverflow(page, 'workbench-ssh-filtered');
+
+  // Attach unattached SSH remote session
+  await page.getByTestId('attach-ssh-btn-rem-ssh-01').click();
+  await expect(page.getByTestId('pty-session-view')).toBeVisible();
+  await assertNoHorizontalOverflow(page, 'ssh-attached-pty');
+
+  expect(pageErrors).toEqual([]);
+});
+
+test('ACP conversation: collapsible steps, sticky Layer-1 dock, Prompt Secrets red line, photo/voice, queue, stop & readonly lock', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+  await installMobileCompanionBridge(page, { paired: true, allowPersistentRules: false });
+
+  await page.goto(baseUrl);
+  await page.getByTestId('acp-session-card-acp-main').click();
+  await expect(page.getByTestId('acp-session-view')).toBeVisible();
+  await assertNoHorizontalOverflow(page, 'acp-chat-initial');
+
+  // Collapsible tool step expands on tap
+  await expect(page.getByTestId('tool-body-tool-1')).toHaveCount(0);
+  await page.getByTestId('tool-toggle-tool-1').click();
+  await expect(page.getByTestId('tool-body-tool-1')).toContainText('cargo test --lib');
+
+  // Sticky Action Dock verifies Prompt Secrets red line (0 buttons), locked persistent rule & autoApprove
+  const secretDockCard = page.getByTestId('dock-secret-redline-card');
+  await expect(secretDockCard).toContainText('PROD_OPENAI_KEY');
+  await expect(secretDockCard.locator('button')).toHaveCount(0);
+  await expect(page.getByTestId('acp-auto-approve-btn')).toBeDisabled();
+  await expect(page.getByTestId('perm-rule-req-perm-1')).toBeDisabled();
+
+  // Batch allow 2 ordinary permissions
+  await expect(page.getByTestId('batch-allow-btn')).toBeVisible();
+  await page.getByTestId('batch-allow-btn').click();
+  await expect(page.getByTestId('dock-perm-req-perm-1')).toHaveCount(0);
+
+  // Out-of-directory access confirmation
+  await page.getByTestId('access-once-req-access-1').click();
+  await expect(page.getByTestId('dock-access-req-access-1')).toHaveCount(0);
+
+  // Structured Form Elicitation
+  await page.getByTestId('el-field-env').selectOption('staging');
+  await page.getByTestId('el-field-note').fill('mobile-verified');
+  await page.getByTestId('el-accept-req-el-1').click();
+  await expect(page.getByTestId('dock-elicitation-req-el-1')).toHaveCount(0);
+
+  // Photo attachment error (unsupported MIME) preserves typed draft text, then valid PNG attaches cleanly
+  await page.getByTestId('acp-composer-input').fill('Check the screenshot and continue');
+  await page.getByTestId('acp-photo-input').setInputFiles({
+    name: 'notes.pdf',
+    mimeType: 'application/pdf',
+    buffer: Buffer.from('%PDF-1.4'),
+  });
+  await expect(page.getByTestId('composer-error')).toContainText('仅支持 PNG');
+  await expect(page.getByTestId('acp-composer-input')).toHaveValue('Check the screenshot and continue');
+
+  await page.getByTestId('acp-photo-input').setInputFiles({
+    name: 'bug.png',
+    mimeType: 'image/png',
+    buffer: Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+  });
+  await expect(page.getByTestId('draft-attachments')).toContainText('bug.png');
+
+  await page.getByTestId('acp-voice-btn').click();
+  await expect(page.getByTestId('acp-composer-input')).toHaveValue('Check the screenshot and continue');
+
+  await page.getByTestId('acp-send-btn').click();
+  await expect(page.getByTestId('acp-stop-btn')).toBeVisible();
+  await page.getByTestId('acp-stop-btn').click();
+  await expect(page.getByTestId('acp-send-btn')).toBeVisible();
+
+  // Queue sub-tab: add, edit, pause/resume, send-now
+  await page.getByTestId('acp-subtab-queue').click();
+  await expect(page.getByTestId('acp-queue-panel')).toBeVisible();
+  await assertNoHorizontalOverflow(page, 'acp-queue');
+  await page.getByTestId('queue-add-input').fill('Run clippy next');
+  await page.getByTestId('queue-add-btn').click();
+  await expect(page.getByTestId('queue-item-q-2')).toContainText('Run clippy next');
+  await page.getByTestId('queue-toggle-pause-btn').click();
+  await expect(page.getByTestId('acp-queue-panel')).toContainText('队列已暂停');
+  await page.getByTestId('queue-send-now-q-2').click();
+  await expect(page.getByTestId('queue-item-q-2')).toHaveCount(0);
+
+  // Live downgrade to readonly locks composer & queue mutations immediately
+  await page.evaluate(() => (window as any).__MOBILE_TEST_CONTROL__.setDevicePolicy('readonly', false));
+  await expect(page.getByTestId('acp-readonly-notice')).toBeVisible();
+  await expect(page.getByTestId('queue-toggle-pause-btn')).toBeDisabled();
+
+  expect(pageErrors).toEqual([]);
+});
+
+test('ACP mobile stacked colored Diff and confirmed Turn/Hunk checkpoint rewind & undo', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+  await installMobileCompanionBridge(page, { paired: true });
+
+  await page.goto(baseUrl);
+  await page.getByTestId('acp-session-card-acp-main').click();
+  await page.getByTestId('acp-subtab-diff').click();
+
+  await expect(page.getByTestId('acp-diff-panel')).toBeVisible();
+  await expect(page.getByTestId('stacked-diff-view')).toBeVisible();
+  await assertNoHorizontalOverflow(page, 'acp-diff-wrap-on');
+
+  // Toggle long-line wrap off and verify page still has zero horizontal overflow (scroll stays inside diff card)
+  await page.getByTestId('diff-wrap-toggle').click();
+  await expect(page.getByTestId('diff-wrap-toggle')).toContainText('折行：关');
+  await assertNoHorizontalOverflow(page, 'acp-diff-wrap-off');
+
+  // Quick jump between files
+  await page.getByTestId('diff-file-chip-src/notify.rs').click();
+  await expect(page.getByTestId('stacked-diff-view')).toContainText('src/notify.rs');
+  await page.getByTestId('diff-file-chip-src/authz.rs').click();
+
+  // Confirmed Hunk Rewind
+  await page.getByTestId('hunk-rewind-btn-0').click();
+  await expect(page.getByTestId('rewind-confirm-dialog')).toBeVisible();
+  await page.getByTestId('rewind-confirm-submit').click();
+  await expect(page.getByTestId('undo-rewind-banner')).toBeVisible();
+
+  // Confirmed Turn Checkpoint Preview + Rewind + Undo
+  await page.getByTestId('checkpoint-preview-btn-turn-1').click();
+  await expect(page.getByTestId('rewind-confirm-dialog')).toContainText('外部修改冲突');
+  await expect(page.getByTestId('rewind-confirm-dialog')).toContainText('src/authz.rs');
+  await assertNoHorizontalOverflow(page, 'rewind-confirm-dialog');
+  await page.getByTestId('rewind-confirm-submit').click();
+  await expect(page.getByTestId('undo-rewind-banner')).toBeVisible();
+
+  // Confirm Undo Rewind
+  await page.getByTestId('undo-rewind-btn').click();
+  await expect(page.getByTestId('rewind-confirm-dialog')).toBeVisible();
+  await page.getByTestId('rewind-confirm-submit').click();
+  await expect(page.getByTestId('undo-rewind-banner')).toHaveCount(0);
+
+  expect(pageErrors).toEqual([]);
+});
+
+test('PTY terminal: replay truncation, accessory keybar, and desktop/mobile width toggle', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+  await installMobileCompanionBridge(page, { paired: true });
+
+  await page.goto(baseUrl);
+  await page.getByTestId('pty-session-card-pty-main').click();
+
+  await expect(page.getByTestId('pty-session-view')).toBeVisible();
+  await expect(page.getByTestId('pty-truncated-banner')).toBeVisible();
+  await expect(page.getByTestId('pty-width-owner-badge')).toHaveAttribute('data-width-mode', 'desktop');
+  await expect(page.getByTestId('pty-width-owner-badge')).toContainText('120×36');
+  await assertNoHorizontalOverflow(page, 'pty-desktop-width-120cols');
+
+  // Accessory keybar sends Esc, Ctrl+C, Up arrow, and soft-keyboard command
+  await page.getByTestId('pty-key-esc').click();
+  await page.getByTestId('pty-key-ctrl_c').click();
+  await page.getByTestId('pty-key-up').click();
+  await page.getByTestId('pty-command-input').fill('ls -la');
+  await page.getByTestId('pty-send-btn').click();
+
+  // Explicitly take mobile width control, then return to desktop width
+  await page.getByTestId('pty-width-mobile-btn').click();
+  await expect(page.getByTestId('pty-width-owner-badge')).toHaveAttribute('data-width-mode', 'mobile');
+  await assertNoHorizontalOverflow(page, 'pty-mobile-width');
+
+  await page.getByTestId('pty-width-desktop-btn').click();
+  await expect(page.getByTestId('pty-width-owner-badge')).toHaveAttribute('data-width-mode', 'desktop');
+
+  const ptyWrites = await page.evaluate(() =>
+    (window as any).__MOBILE_TEST_CONTROL__.rpcLog
+      .filter((r: any) => r.method === 'pty_write_input')
+      .map((r: any) => atob(r.params.data_base64)),
+  );
+  expect(ptyWrites).toEqual(['\x1b', '\x03', '\x1b[A', 'ls -la\r']);
+
+  expect(pageErrors).toEqual([]);
+});
+
+test('Quick Launch & History Resume sheet respects locked YOLO and opens new sessions', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+  await installMobileCompanionBridge(page, { paired: true, allowPersistentRules: false });
+
+  await page.goto(baseUrl);
+  await page.getByTestId('workbench-quick-launch-btn').click();
+  await expect(page.getByTestId('quick-launch-sheet')).toBeVisible();
+  await expect(page.getByTestId('launch-perm-yolo')).toBeDisabled();
+  await assertNoHorizontalOverflow(page, 'quick-launch-sheet');
+
+  await page.getByTestId('launch-worktree-select').selectOption('/srv/project/cliora-wt');
+  await page.getByTestId('launch-preset-select').selectOption('preset-strict');
+  await page.getByTestId('launch-prompt-input').fill('Verify mobile build');
+  await page.getByTestId('launch-submit-btn').click();
+
+  await expect(page.getByTestId('acp-session-view')).toBeVisible();
+  await expect(page.getByTestId('acp-timeline')).toContainText('/srv/project/cliora-wt');
+
+  // Resume from history via Quick Launch sheet
+  await page.getByTestId('session-back-btn').click();
+  await page.getByTestId('workbench-quick-launch-btn').click();
+  await page.getByTestId('launch-mode-resume').click();
+  await page.getByTestId('launch-resume-select').selectOption('nat-hist-1');
+  await page.getByTestId('launch-submit-btn').click();
+
+  await expect(page.getByTestId('acp-timeline')).toContainText('Resumed native session nat-hist-1');
+  expect(pageErrors).toEqual([]);
+});
+
+test('Read-only Overview (unsupported quota, error retry, history reader, offline cache) & zh/en switching', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+  await installMobileCompanionBridge(page, { paired: true });
+
+  await page.goto(baseUrl);
+  await page.getByTestId('nav-overview').click();
+  await expect(page.getByTestId('overview-view')).toBeVisible();
+  await assertNoHorizontalOverflow(page, 'overview-quota');
+
+  // Verify ok, error + retry, and unsupported adapter quota cards
+  await expect(page.getByTestId('quota-card-q-claude')).toHaveAttribute('data-quota-status', 'ok');
+  await expect(page.getByTestId('quota-card-aider')).toHaveAttribute('data-quota-status', 'unsupported');
+  await expect(page.getByTestId('quota-reason-aider')).toContainText('does not support official quota queries');
+  await expect(page.getByTestId('quota-card-q-codex')).toHaveAttribute('data-quota-status', 'error');
+  await expect(page.getByTestId('quota-error-q-codex')).toContainText('Upstream timeout');
+
+  // Retry errored quota card
+  await page.getByTestId('quota-retry-q-codex').click();
+  await expect(page.getByTestId('quota-card-q-codex')).toHaveAttribute('data-quota-status', 'ok');
+
+  // Searchable History reader + detail modal
+  await page.getByTestId('overview-tab-history').click();
+  await page.getByTestId('history-search-input').fill('SQLite');
+  await expect(page.getByTestId('history-row-hist-2')).toBeVisible();
+  await expect(page.getByTestId('history-row-hist-1')).toHaveCount(0);
+  await page.getByTestId('history-row-hist-2').click();
+  await expect(page.getByTestId('history-detail-modal')).toContainText('ChaCha20-Poly1305');
+  await assertNoHorizontalOverflow(page, 'overview-history-detail');
+  await page.getByTestId('history-detail-modal').getByRole('button', { name: '关闭' }).click();
+
+  // Usage summary tab
+  await page.getByTestId('overview-tab-usage').click();
+  await expect(page.getByTestId('overview-usage-panel')).toContainText('205.0k');
+  await assertNoHorizontalOverflow(page, 'overview-usage');
+
+  // Bilingual zh <-> en switching & Hosts tab layout check
+  await page.getByTestId('header-lang-toggle').click();
+  await expect(page.getByTestId('nav-workbench')).toContainText('Workbench');
+  await expect(page.getByTestId('nav-overview')).toContainText('Overview');
+  await expect(page.getByTestId('nav-hosts')).toContainText('Hosts');
+  await assertNoHorizontalOverflow(page, 'overview-en');
+
+  await page.getByTestId('nav-hosts').click();
+  await expect(page.getByTestId('hosts-view')).toBeVisible();
+  await expect(page.getByTestId('host-card-host-studio')).toBeVisible();
+  await assertNoHorizontalOverflow(page, 'hosts-en');
+  await page.getByTestId('lang-zh-btn').click();
+  await expect(page.getByTestId('nav-hosts')).toContainText('主机');
+  await assertNoHorizontalOverflow(page, 'hosts-zh');
+
+  // Verify Offline Cache banner when host is offline
+  await installMobileCompanionBridge(page, { paired: true, offlineOverview: true });
+  await page.goto(baseUrl);
+  await page.getByTestId('nav-overview').click();
+  await expect(page.getByTestId('overview-offline-cache-banner')).toBeVisible();
+  await assertNoHorizontalOverflow(page, 'overview-offline-cache');
+
+  expect(pageErrors).toEqual([]);
+});

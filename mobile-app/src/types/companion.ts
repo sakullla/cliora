@@ -1,0 +1,500 @@
+import type {
+  AccessDecision,
+  AttentionItem,
+  AttentionKind,
+  BatchPermissionDecision,
+  ConnectionState,
+  DevicePermission,
+  DevicePlatform,
+  ElicitationAction,
+  EndpointCandidate,
+  MobileRemoteErrorCode,
+  PtyGridState,
+  PtyWidthOwner,
+  RemoteAcpAttachment,
+  RemoteHunkRange,
+  RemoteLaunchInteraction,
+  RemoteLaunchMode,
+  RemoteLaunchRequest,
+  RewindTarget,
+  RpcErrorPayload,
+  SecretApprovalReadonlyNotice,
+  SessionKind,
+  TransportKind,
+} from '@cliora/types/mobileRemote';
+import type {
+  AcpAccess,
+  AcpCheckpointList,
+  AcpElicitation,
+  AcpEvent,
+  AcpHunkRevertResult,
+  AcpQueue,
+  AcpRevertPreview,
+  AcpRevertResult,
+  AcpReviewFileDiff,
+  AcpSessionSnapshot,
+  AcpTimelineItem,
+  AcpToolCall,
+  AcpUndoResult,
+  AcpWorktreeChanges,
+  AcpWorktreeFileDiff,
+} from '@cliora/types/acp';
+import type {
+  LaunchResult,
+  Project,
+  RemoteSessionIndexEntry,
+  WorkbenchSession,
+  WorkbenchWorktree,
+} from '@cliora/types/launch';
+import type { HistoryDetail, HistorySession, UsageReport } from '@cliora/types/history';
+import type { UsageCache, UsageError, UsageMetric } from '@cliora/types/usage';
+import type { RemoteProject, RemoteTarget } from '@cliora/types/remote';
+import type { AcpLaunchPreset } from '@cliora/types/acpPresets';
+
+export type {
+  AccessDecision,
+  AcpAccess,
+  AcpCheckpointList,
+  AcpElicitation,
+  AcpEvent,
+  AcpHunkRevertResult,
+  AcpLaunchPreset,
+  AcpQueue,
+  AcpRevertPreview,
+  AcpRevertResult,
+  AcpReviewFileDiff,
+  AcpSessionSnapshot,
+  AcpTimelineItem,
+  AcpToolCall,
+  AcpUndoResult,
+  AcpWorktreeChanges,
+  AcpWorktreeFileDiff,
+  AttentionItem,
+  AttentionKind,
+  BatchPermissionDecision,
+  ConnectionState,
+  DevicePermission,
+  DevicePlatform,
+  ElicitationAction,
+  EndpointCandidate,
+  HistoryDetail,
+  HistorySession,
+  LaunchResult,
+  MobileRemoteErrorCode,
+  Project,
+  PtyGridState,
+  PtyWidthOwner,
+  RemoteAcpAttachment,
+  RemoteHunkRange,
+  RemoteLaunchInteraction,
+  RemoteLaunchMode,
+  RemoteLaunchRequest,
+  RemoteProject,
+  RemoteSessionIndexEntry,
+  RemoteTarget,
+  RewindTarget,
+  RpcErrorPayload,
+  SecretApprovalReadonlyNotice,
+  SessionKind,
+  TransportKind,
+  UsageCache,
+  UsageError,
+  UsageMetric,
+  UsageReport,
+  WorkbenchSession,
+  WorkbenchWorktree,
+};
+
+/** Mirrors `mobile-app/src-tauri/src/commands.rs::CommandError`. */
+export type CommandError = {
+  code: string;
+  message: string;
+  retryable: boolean;
+};
+
+/** Mirrors `mobile-app/src-tauri/src/commands.rs::NativeCapabilities`. */
+export type NativeCapabilities = {
+  platform: DevicePlatform;
+  nativeNotifications: boolean;
+  cameraQrScanner: boolean;
+  photoPicker: boolean;
+  voiceDictation: boolean;
+};
+
+/** Mirrors `mobile-app/src-tauri/src/storage.rs::DeviceIdentitySummary`. */
+export type DeviceIdentitySummary = {
+  deviceId: string;
+  devicePubkeyB64: string;
+  fingerprint: string;
+  deviceName: string;
+  platform: DevicePlatform;
+};
+
+/** Mirrors `mobile-app/src-tauri/src/storage.rs::HostProfileSummary`. */
+export type HostProfileSummary = {
+  hostId: string;
+  hostName: string;
+  hostPubkeyB64: string;
+  hostFingerprint: string;
+  permission: DevicePermission;
+  allowPersistentRules: boolean;
+  endpoints: EndpointCandidate[];
+  relayRoomId?: string | null;
+  hasRelayToken: boolean;
+  pairedAt: number;
+  lastConnectedAt?: number | null;
+  lastTransport?: TransportKind | null;
+};
+
+/** Mirrors `mobile-app/src-tauri/src/storage.rs::HostListResponse`. */
+export type HostListResponse = {
+  activeHostId?: string | null;
+  hosts: HostProfileSummary[];
+};
+
+/** Mirrors `mobile-app/src-tauri/src/transport.rs::RouteAttemptSummary`. */
+export type RouteAttemptSummary = {
+  kind: TransportKind;
+  url: string;
+  outcome: 'connected' | 'host_offline' | 'failed' | 'skipped' | string;
+  detail?: string | null;
+};
+
+/** Mirrors `mobile-app/src-tauri/src/transport.rs::PairingTicketPreview`. */
+export type PairingTicketPreview = {
+  ticketId: string;
+  hostId: string;
+  hostName: string;
+  hostFingerprint: string;
+  endpoints: EndpointCandidate[];
+  relayRoomId?: string | null;
+  hasRelayToken: boolean;
+  issuedAt: number;
+  expiresAt: number;
+};
+
+/** Mirrors `mobile-app/src-tauri/src/connection.rs::PairOutcome`. */
+export type PairOutcome = {
+  host: HostProfileSummary;
+  transport: TransportKind;
+  attempts: RouteAttemptSummary[];
+};
+
+/** Mirrors `mobile-app/src-tauri/src/connection.rs::ConnectionStatus`. */
+export type ConnectionStatus = {
+  hostId?: string | null;
+  hostName?: string | null;
+  state: ConnectionState;
+  activeTransport?: TransportKind | null;
+  activeEndpoint?: string | null;
+  permission?: DevicePermission | null;
+  allowPersistentRules: boolean;
+  sessionBindingId?: string | null;
+  reason?: string | null;
+  attemptCount: number;
+  lastConnectedAt?: number | null;
+  routeAttempts: RouteAttemptSummary[];
+};
+
+/** Mirrors `mobile-app/src-tauri/src/sync.rs::SessionEndedInfo`. */
+export type SessionEndedInfo = {
+  sessionId: string;
+  reason: string;
+  exitCode?: number | null;
+  endedAt: number;
+};
+
+/** Mirrors `mobile-app/src-tauri/src/sync.rs::HostSyncCursors`. */
+export type HostSyncCursors = {
+  hostId: string;
+  acpCursors: Record<string, number>;
+  ptyOffsets: Record<string, number>;
+  ptyGrids: Record<string, PtyGridState>;
+  endedSessions: Record<string, SessionEndedInfo>;
+};
+
+export type CatalogProject = Project & {
+  isRemote?: boolean;
+  targetId?: string;
+  remoteProjectKey?: string;
+  worktrees?: WorkbenchWorktree[];
+  worktreeError?: string;
+};
+
+export type CatalogRemoteTarget = RemoteTarget & {
+  projects?: Array<RemoteProject & { remoteProjectKey?: string }>;
+};
+
+export type CatalogAdapter = {
+  descriptor?: {
+    id: string;
+    name: string;
+  };
+  id?: string;
+  name?: string;
+  installed?: boolean;
+  acp?: boolean;
+  acpSupported?: boolean;
+  yoloSupported?: boolean;
+};
+
+/** Mirrors `mobile_protocol::LaunchCatalogPayload`. */
+export type LaunchCatalogPayload = {
+  generated_at: number;
+  projects: CatalogProject[];
+  workspaces: Array<Record<string, unknown>>;
+  presets: AcpLaunchPreset[];
+  adapters: CatalogAdapter[];
+  remote_targets: CatalogRemoteTarget[];
+};
+
+/** Mirrors one entry produced by `src-tauri/src/mobile_remote/rpc_handler.rs::build_quota_items`. */
+export type QuotaOverviewItem = {
+  queryId?: string | null;
+  name: string;
+  site?: string | null;
+  toolId?: string | null;
+  supported: boolean;
+  status: 'ok' | 'error' | 'unsupported' | 'unconfigured' | 'idle' | string;
+  enabled?: boolean;
+  reason?: string | null;
+  cache?: UsageCache | null;
+};
+
+export type OverviewFailure = {
+  source?: string;
+  toolId?: string;
+  error?: string;
+  message?: string;
+};
+
+/** Mirrors `mobile_protocol::OverviewSnapshotPayload`. */
+export type OverviewSnapshotPayload = {
+  host_id: string;
+  host_name: string;
+  synced_at: number;
+  adapter_catalog: Record<string, unknown>;
+  quota_items: QuotaOverviewItem[];
+  usage_report: UsageReport | null;
+  recent_history: HistorySession[];
+  failures: OverviewFailure[];
+};
+
+/** Mirrors `mobile-app/src-tauri/src/connection.rs::OverviewFetchResult`. */
+export type OverviewFetchResult = {
+  hostId: string;
+  hostName: string;
+  fromCache: boolean;
+  cachedAt: number;
+  snapshot: OverviewSnapshotPayload;
+};
+
+/** Mirrors `mobile_protocol::OfflineOverviewCache`. */
+export type OfflineOverviewCache = {
+  host_id: string;
+  host_name: string;
+  cached_at: number;
+  snapshot: OverviewSnapshotPayload;
+};
+
+/** Mirrors `mobile_protocol::WorkbenchSnapshotPayload`. */
+export type WorkbenchSnapshotPayload = {
+  host_id: string;
+  host_name: string;
+  generated_at: number;
+  attention: AttentionItem[];
+  secret_notices: SecretApprovalReadonlyNotice[];
+  acp_sessions: AcpSessionSnapshot[];
+  pty_sessions: WorkbenchSession[];
+  pty_grids: PtyGridState[];
+  unattached_remote_sessions: RemoteSessionIndexEntry[];
+};
+
+export type AcpCatchUpPayload =
+  | {
+      mode: 'delta';
+      session_id: string;
+      events: AcpEvent[];
+      latest_seq: number;
+    }
+  | {
+      mode: 'full_snapshot';
+      session_id: string;
+      snapshot: AcpSessionSnapshot;
+      latest_seq: number;
+      truncated: boolean;
+    };
+
+export type PtyReplayPayload = {
+  session_id: string;
+  data_base64: string;
+  start_offset: number;
+  end_offset: number;
+  cols: number;
+  rows: number;
+  truncated: boolean;
+  owner: PtyWidthOwner;
+};
+
+export type ActionAckPayload = {
+  settled: boolean;
+  already_settled: boolean;
+  detail?: string | null;
+};
+
+export type SubscribeResult = {
+  acp_catchups: AcpCatchUpPayload[];
+  pty_replays: PtyReplayPayload[];
+  attention: AttentionItem[];
+  secret_notices: SecretApprovalReadonlyNotice[];
+};
+
+export type HostStatusPayload = {
+  host_id: string;
+  host_name: string;
+  protocol: string;
+  app_version: string;
+  permission: DevicePermission;
+  allow_persistent_rules: boolean;
+  keep_awake_enabled: boolean;
+  transport: TransportKind;
+  server_time: number;
+};
+
+export type AcpRevertOutcomePayload = {
+  turn_id: string;
+  restored: string[];
+  deleted: string[];
+  undo_id?: string | null;
+};
+
+export type AcpHunkRevertOutcomePayload = {
+  status: string;
+  reason?: string | null;
+  path: string;
+  undo_id?: string | null;
+};
+
+export type AcpUndoOutcomePayload = {
+  status: string;
+  reason?: string | null;
+  paths: string[];
+};
+
+/** Mirrors `mobile_protocol::RpcRequest` (`#[serde(tag = "method", content = "params", rename_all = "snake_case")]`). */
+export type RpcRequest =
+  | { method: 'host_status' }
+  | { method: 'subscribe'; params: { acp_cursors: Record<string, number>; pty_offsets: Record<string, number> } }
+  | { method: 'workbench_snapshot' }
+  | { method: 'attention_list' }
+  | { method: 'acp_list_sessions' }
+  | { method: 'acp_get_snapshot'; params: { session_id: string } }
+  | { method: 'acp_catch_up'; params: { session_id: string; after_seq: number } }
+  | { method: 'acp_get_media'; params: { session_id: string; media_id: string } }
+  | { method: 'acp_get_worktree_diff'; params: { session_id: string } }
+  | { method: 'acp_get_worktree_file_diff'; params: { session_id: string; path: string } }
+  | { method: 'acp_review_file_diff'; params: { session_id: string; scope: string; path: string } }
+  | { method: 'acp_list_checkpoints'; params: { session_id: string } }
+  | { method: 'acp_preview_rewind'; params: { session_id: string; target: RewindTarget } }
+  | { method: 'acp_send_prompt'; params: { session_id: string; text: string; attachments: RemoteAcpAttachment[] } }
+  | { method: 'acp_stop_turn'; params: { session_id: string } }
+  | {
+      method: 'acp_respond_permission';
+      params: { session_id: string; request_id: string; option_id?: string | null; cancelled?: boolean };
+    }
+  | { method: 'acp_respond_batch_permission'; params: { session_id: string; decisions: BatchPermissionDecision[] } }
+  | { method: 'acp_respond_access'; params: { session_id: string; request_id: string; decision: AccessDecision } }
+  | {
+      method: 'acp_respond_elicitation';
+      params: { session_id: string; request_id: string; action: ElicitationAction; content?: Record<string, unknown> | null };
+    }
+  | { method: 'acp_queue_add'; params: { session_id: string; text: string; attachments: RemoteAcpAttachment[] } }
+  | { method: 'acp_queue_update'; params: { session_id: string; item_id: string; text: string } }
+  | { method: 'acp_queue_remove'; params: { session_id: string; item_id: string } }
+  | { method: 'acp_queue_set_paused'; params: { session_id: string; paused: boolean } }
+  | { method: 'acp_queue_send_now'; params: { session_id: string; item_id: string } }
+  | { method: 'acp_rewind_checkpoint'; params: { session_id: string; target: RewindTarget; confirmed: boolean } }
+  | { method: 'acp_undo_rewind'; params: { session_id: string; undo_id: string; confirmed: boolean } }
+  | { method: 'acp_add_permission_rule'; params: { session_id: string; request_id: string } }
+  | { method: 'acp_set_auto_approve'; params: { session_id: string; enabled: boolean } }
+  | { method: 'pty_list_sessions' }
+  | { method: 'pty_replay'; params: { session_id: string; after_offset?: number | null } }
+  | { method: 'pty_write_input'; params: { session_id: string; data_base64: string } }
+  | {
+      method: 'pty_set_width_mode';
+      params: { session_id: string; take_control: boolean; cols?: number | null; rows?: number | null };
+    }
+  | { method: 'pty_resize'; params: { session_id: string; cols: number; rows: number } }
+  | { method: 'pty_close'; params: { session_id: string } }
+  | { method: 'launch_catalog' }
+  | { method: 'launch_session'; params: { request: RemoteLaunchRequest } }
+  | { method: 'attach_remote_session'; params: { target_id: string; remote_session_id: string } }
+  | { method: 'overview_snapshot' }
+  | { method: 'overview_refresh_quota'; params: { tool_id?: string | null } }
+  | {
+      method: 'overview_history_list';
+      params: { query?: string | null; tool_id?: string | null; limit?: number | null; offset?: number | null };
+    }
+  | { method: 'overview_history_detail'; params: { session_id: string; source?: string | null } }
+  | { method: 'overview_usage_report'; params: { days?: number | null } };
+
+/** Mirrors `mobile_protocol::RpcResponse` (`#[serde(tag = "kind", content = "payload", rename_all = "snake_case")]`). */
+export type RpcResponse =
+  | { kind: 'host_status'; payload: HostStatusPayload }
+  | { kind: 'subscribed'; payload: SubscribeResult }
+  | { kind: 'workbench_snapshot'; payload: WorkbenchSnapshotPayload }
+  | { kind: 'attention_list'; payload: { items: AttentionItem[]; secret_notices: SecretApprovalReadonlyNotice[] } }
+  | { kind: 'acp_sessions'; payload: { sessions: AcpSessionSnapshot[] } }
+  | { kind: 'acp_snapshot'; payload: { session: AcpSessionSnapshot } }
+  | { kind: 'acp_catch_up'; payload: AcpCatchUpPayload }
+  | { kind: 'acp_media'; payload: { mime_type: string; data_base64: string } }
+  | { kind: 'acp_worktree_diff'; payload: { diff: AcpWorktreeChanges } }
+  | { kind: 'acp_worktree_file_diff'; payload: { diff: AcpWorktreeFileDiff } }
+  | { kind: 'acp_review_file_diff'; payload: { diff: AcpReviewFileDiff } }
+  | { kind: 'acp_checkpoints'; payload: { checkpoints: AcpCheckpointList } }
+  | { kind: 'acp_rewind_preview'; payload: { preview: AcpRevertPreview | AcpReviewFileDiff } }
+  | { kind: 'acp_revert_result'; payload: AcpRevertOutcomePayload }
+  | { kind: 'acp_hunk_revert_result'; payload: AcpHunkRevertOutcomePayload }
+  | { kind: 'acp_undo_result'; payload: AcpUndoOutcomePayload }
+  | { kind: 'acp_permission_rule'; payload: { rule: Record<string, unknown> } }
+  | { kind: 'action_ack'; payload: ActionAckPayload }
+  | { kind: 'pty_sessions'; payload: { sessions: WorkbenchSession[] } }
+  | { kind: 'pty_replay'; payload: PtyReplayPayload }
+  | { kind: 'pty_grid'; payload: PtyGridState }
+  | { kind: 'launch_catalog'; payload: LaunchCatalogPayload }
+  | { kind: 'launch_result'; payload: { result: LaunchResult } }
+  | { kind: 'overview_snapshot'; payload: OverviewSnapshotPayload }
+  | { kind: 'overview_quota'; payload: { items: QuotaOverviewItem[]; synced_at: number } }
+  | { kind: 'overview_history_list'; payload: { items: HistorySession[]; total?: number | null; failures: OverviewFailure[] } }
+  | { kind: 'overview_history_detail'; payload: { detail: HistoryDetail } }
+  | { kind: 'overview_usage_report'; payload: { report: UsageReport; synced_at: number } };
+
+/** Mirrors `mobile_protocol::RemoteEvent` (`#[serde(tag = "event", content = "data", rename_all = "snake_case")]`). */
+export type RemoteEvent =
+  | { event: 'attention_updated'; data: { items: AttentionItem[]; secret_notices: SecretApprovalReadonlyNotice[] } }
+  | { event: 'acp_event'; data: { session_id: string; seq: number; payload: AcpEvent } }
+  | { event: 'acp_worktree_changed'; data: { session_id: string; reason: string } }
+  | { event: 'pty_created'; data: { session: WorkbenchSession } }
+  | { event: 'pty_output'; data: { session_id: string; offset: number; data_base64: string } }
+  | { event: 'pty_state'; data: { session_id: string; session: WorkbenchSession } }
+  | { event: 'pty_exit'; data: { session_id: string; exit_code?: number | null; state_revision?: number | null } }
+  | { event: 'pty_grid_changed'; data: PtyGridState }
+  | { event: 'secret_pending_readonly'; data: SecretApprovalReadonlyNotice }
+  | { event: 'secret_pending_cleared'; data: { remaining: number } }
+  | { event: 'device_policy_changed'; data: { permission: DevicePermission; allow_persistent_rules: boolean } }
+  | { event: 'host_shutting_down'; data: { reason: string } };
+
+/** Mirrors `mobile-app/src-tauri/src/connection.rs::CompanionEvent`. */
+export type CompanionEvent =
+  | { kind: 'connection_status_changed'; payload: ConnectionStatus }
+  | { kind: 'subscribed'; payload: { host_id: string; result: SubscribeResult } }
+  | { kind: 'remote_event'; payload: { host_id: string; seq: number; event: RemoteEvent } }
+  | { kind: 'session_ended'; payload: { host_id: string; info: SessionEndedInfo } }
+  | { kind: 'host_switched'; payload: { host_id: string } }
+  | { kind: 'overview_cached'; payload: { host_id: string; cached_at: number } };
+
+export type AppTab = 'workbench' | 'overview' | 'hosts';
+
+export type ActiveSessionRoute =
+  | { kind: 'acp'; sessionId: string }
+  | { kind: 'pty'; sessionId: string };

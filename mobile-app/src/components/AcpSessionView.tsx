@@ -1,0 +1,1083 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { acpIsLive, acpTurnActive } from '@cliora/features/sessions/acpSession';
+import { collectBatchablePermissions } from '@cliora/features/sessions/acp/acpBatchApproval';
+import { useMobileI18n } from '../i18n/mobileI18n';
+import { normalizeCommandError, remoteRpc } from '../lib/mobileClient';
+import {
+  formatRemainingCountdown,
+  validateImageAttachment,
+  type CapabilitySet,
+} from '../models/companionModels';
+import type {
+  AcpAccess,
+  AcpElicitation,
+  AcpSessionSnapshot,
+  AcpTimelineItem,
+  AcpToolCall,
+  RemoteAcpAttachment,
+  SecretApprovalReadonlyNotice,
+} from '../types/companion';
+import { AcpDiffRewindPanel } from './AcpDiffRewindPanel';
+import { AcpQueuePanel } from './AcpQueuePanel';
+
+type AcpSubTab = 'chat' | 'diff' | 'queue';
+
+type DraftImage = {
+  id: string;
+  name: string;
+  mimeType: string;
+  dataBase64: string;
+  size: number;
+};
+
+type AcpSessionViewProps = {
+  snapshot: AcpSessionSnapshot;
+  secretNotices: SecretApprovalReadonlyNotice[];
+  capabilities: CapabilitySet;
+  worktreeRefreshToken: number;
+  onBack: () => void;
+  onRefreshSnapshot: (sessionId: string) => Promise<void>;
+  onToast: (message: string) => void;
+};
+
+type BrowserSpeechRecognition = {
+  lang: string;
+  interimResults: boolean;
+  maxAlternatives: number;
+  start: () => void;
+  stop: () => void;
+  onresult: ((event: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
+  onerror: ((event: { error?: string }) => void) | null;
+  onend: (() => void) | null;
+};
+
+const LONG_MESSAGE_LINE_THRESHOLD = 12;
+
+export function AcpSessionView({
+  snapshot,
+  secretNotices,
+  capabilities,
+  worktreeRefreshToken,
+  onBack,
+  onRefreshSnapshot,
+  onToast,
+}: AcpSessionViewProps) {
+  const { t, locale } = useMobileI18n();
+  const [subTab, setSubTab] = useState<AcpSubTab>('chat');
+  const [planExpanded, setPlanExpanded] = useState(false);
+  const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
+  const [draftText, setDraftText] = useState('');
+  const [draftImages, setDraftImages] = useState<DraftImage[]>([]);
+  const [composerError, setComposerError] = useState<string | null>(null);
+  const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
+  const [listening, setListening] = useState(false);
+  const [busyAction, setBusyAction] = useState<string | null>(null);
+  const [formValues, setFormValues] = useState<Record<string, Record<string, unknown>>>({});
+  const [nowSecs, setNowSecs] = useState<number>(() => Math.floor(Date.now() / 1000));
+
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNowSecs(Math.floor(Date.now() / 1000)), 1000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      try {
+        recognitionRef.current?.stop();
+      } catch {
+        // ignore stop errors on unmount
+      }
+    };
+  }, []);
+
+  const sessionLive = acpIsLive(snapshot);
+  const turnActive = acpTurnActive(snapshot);
+  const authRequired = snapshot.state === 'auth_required';
+
+  const pendingSet = useMemo(() => new Set(snapshot.pending ?? []), [snapshot.pending]);
+
+  const livePendingItems = useMemo(() => {
+    const out: AcpTimelineItem[] = [];
+    for (const item of snapshot.timeline) {
+      if (item.kind === 'tool' && item.permission && pendingSet.has(item.permission.requestId)) {
+        out.push(item);
+      } else if (item.kind === 'access' && item.decision === 'pending' && item.requestId && pendingSet.has(item.requestId)) {
+        out.push(item);
+      } else if (
+        item.kind === 'elicitation' &&
+        item.decision === 'pending' &&
+        item.requestId &&
+        pendingSet.has(item.requestId)
+      ) {
+        out.push(item);
+      }
+    }
+    return out;
+  }, [snapshot.timeline, pendingSet]);
+
+  const relevantSecretNotices = useMemo(
+    () => secretNotices.filter((n) => !n.session_id || n.session_id === snapshot.id),
+    [secretNotices, snapshot.id],
+  );
+
+  const batchPlan = useMemo(() => collectBatchablePermissions(livePendingItems), [livePendingItems]);
+
+  const dockItemCount = livePendingItems.length + relevantSecretNotices.length;
+
+  const toggleExpand = (id: string) => {
+    setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
+  const handleFileChange = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(event.target.files ?? []);
+    event.target.value = '';
+    if (!files.length) return;
+    setComposerError(null);
+
+    for (const file of files) {
+      const check = validateImageAttachment(
+        { mimeType: file.type, size: file.size },
+        draftImages.length,
+        snapshot.agent?.promptCapabilities,
+      );
+      if (!check.ok) {
+        setComposerError(t(`acp.attachError.${check.code}`));
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = () => {
+        const result = typeof reader.result === 'string' ? reader.result : '';
+        const base64 = result.includes(',') ? result.split(',')[1] : result;
+        if (!base64) return;
+        setDraftImages((prev) => [
+          ...prev,
+          {
+            id: `img-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            name: file.name || 'photo.png',
+            mimeType: file.type || 'image/png',
+            dataBase64: base64,
+            size: file.size,
+          },
+        ]);
+      };
+      reader.readAsDataURL(file);
+    }
+  };
+
+  const handleToggleVoice = () => {
+    setVoiceNotice(null);
+    if (listening) {
+      try {
+        recognitionRef.current?.stop();
+      } catch {
+        // ignore
+      }
+      setListening(false);
+      return;
+    }
+
+    const win = window as unknown as Record<string, unknown>;
+    const Ctor = (win.SpeechRecognition ?? win.webkitSpeechRecognition) as
+      | (new () => BrowserSpeechRecognition)
+      | undefined;
+
+    if (!Ctor) {
+      setVoiceNotice(t('acp.voiceFallback'));
+      return;
+    }
+
+    try {
+      const rec = new Ctor();
+      rec.lang = locale === 'zh' ? 'zh-CN' : 'en-US';
+      rec.interimResults = false;
+      rec.maxAlternatives = 1;
+      rec.onresult = (event) => {
+        const transcript = event.results?.[0]?.[0]?.transcript?.trim();
+        if (transcript) {
+          setDraftText((prev) => (prev ? `${prev} ${transcript}` : transcript));
+        }
+      };
+      rec.onerror = () => {
+        setListening(false);
+        setVoiceNotice(t('acp.voiceFallback'));
+      };
+      rec.onend = () => {
+        setListening(false);
+      };
+      recognitionRef.current = rec;
+      setListening(true);
+      rec.start();
+    } catch {
+      setListening(false);
+      setVoiceNotice(t('acp.voiceFallback'));
+    }
+  };
+
+  const buildAttachments = (): RemoteAcpAttachment[] =>
+    draftImages.map((img) => ({
+      type: 'image',
+      mime_type: img.mimeType,
+      data_base64: img.dataBase64,
+    }));
+
+  const handleSend = async (asQueue: boolean) => {
+    const trimmed = draftText.trim();
+    if (!trimmed && draftImages.length === 0) return;
+    setBusyAction(asQueue ? 'queue' : 'send');
+    setComposerError(null);
+    try {
+      const attachments = buildAttachments();
+      if (asQueue) {
+        await remoteRpc.acpQueueAdd(snapshot.id, trimmed, attachments);
+      } else {
+        await remoteRpc.acpSendPrompt(snapshot.id, trimmed, attachments);
+      }
+      setDraftText('');
+      setDraftImages([]);
+      await onRefreshSnapshot(snapshot.id);
+    } catch (err) {
+      setComposerError(normalizeCommandError(err).message);
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleStopTurn = async () => {
+    setBusyAction('stop');
+    setComposerError(null);
+    try {
+      await remoteRpc.acpStopTurn(snapshot.id);
+      await onRefreshSnapshot(snapshot.id);
+    } catch (err) {
+      setComposerError(normalizeCommandError(err).message);
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleToggleAutoApprove = async () => {
+    if (!capabilities.canSetAutoApprove) {
+      onToast(t('acp.autoApproveLocked'));
+      return;
+    }
+    setBusyAction('auto_approve');
+    try {
+      await remoteRpc.acpSetAutoApprove(snapshot.id, !snapshot.autoApprove);
+      await onRefreshSnapshot(snapshot.id);
+    } catch (err) {
+      setComposerError(normalizeCommandError(err).message);
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleRespondPermission = async (
+    requestId: string,
+    optionId: string | null,
+    cancelled = false,
+  ) => {
+    setBusyAction(`perm-${requestId}`);
+    try {
+      const ack = await remoteRpc.acpRespondPermission(snapshot.id, requestId, optionId, cancelled);
+      if (ack.already_settled) {
+        onToast(t('acp.alreadySettled'));
+      }
+      await onRefreshSnapshot(snapshot.id);
+    } catch (err) {
+      setComposerError(normalizeCommandError(err).message);
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleAddPersistentRule = async (requestId: string) => {
+    if (!capabilities.canManagePersistentRules) {
+      onToast(t('acp.ruleLocked'));
+      return;
+    }
+    setBusyAction(`rule-${requestId}`);
+    try {
+      await remoteRpc.acpAddPermissionRule(snapshot.id, requestId);
+      await onRefreshSnapshot(snapshot.id);
+    } catch (err) {
+      setComposerError(normalizeCommandError(err).message);
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleBatchRespond = async (mode: 'allow' | 'reject') => {
+    const plan = mode === 'allow' ? batchPlan.allowOnce : batchPlan.rejectOnce;
+    if (plan.length < 2) return;
+    setBusyAction(`batch-${mode}`);
+    try {
+      const ack = await remoteRpc.acpRespondBatchPermission(
+        snapshot.id,
+        plan.map((item) => ({
+          request_id: item.requestId,
+          option_id: item.optionId,
+          cancelled: false,
+        })),
+      );
+      if (ack.already_settled) {
+        onToast(t('acp.alreadySettled'));
+      }
+      await onRefreshSnapshot(snapshot.id);
+    } catch (err) {
+      setComposerError(normalizeCommandError(err).message);
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleRespondAccess = async (
+    requestId: string,
+    decision: 'once' | 'session' | 'deny',
+  ) => {
+    setBusyAction(`acc-${requestId}`);
+    try {
+      const ack = await remoteRpc.acpRespondAccess(snapshot.id, requestId, decision);
+      if (ack.already_settled) onToast(t('acp.alreadySettled'));
+      await onRefreshSnapshot(snapshot.id);
+    } catch (err) {
+      setComposerError(normalizeCommandError(err).message);
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleRespondElicitation = async (
+    el: AcpElicitation,
+    action: 'accept' | 'decline' | 'cancel',
+  ) => {
+    if (!el.requestId) return;
+    let content: Record<string, unknown> | null = null;
+    if (action === 'accept' && el.mode === 'form') {
+      const current = formValues[el.requestId] ?? {};
+      const required = el.requestedSchema?.required ?? [];
+      for (const fieldName of required) {
+        const val = current[fieldName];
+        if (val === undefined || val === '' || (Array.isArray(val) && val.length === 0)) {
+          const title = el.requestedSchema?.properties?.[fieldName]?.title || fieldName;
+          setComposerError(t('acp.elicitation.required', { field: title }));
+          return;
+        }
+      }
+      content = current;
+    }
+
+    setBusyAction(`el-${el.requestId}`);
+    setComposerError(null);
+    try {
+      const ack = await remoteRpc.acpRespondElicitation(snapshot.id, el.requestId, action, content);
+      if (ack.already_settled) onToast(t('acp.alreadySettled'));
+      await onRefreshSnapshot(snapshot.id);
+    } catch (err) {
+      setComposerError(normalizeCommandError(err).message);
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const setElicitationField = (requestId: string, field: string, value: unknown) => {
+    setFormValues((prev) => ({
+      ...prev,
+      [requestId]: {
+        ...(prev[requestId] ?? {}),
+        [field]: value,
+      },
+    }));
+  };
+
+  const title = snapshot.info?.title || snapshot.directory.split('/').pop() || snapshot.id;
+  const completedPlanCount = (snapshot.plan ?? []).filter((e) => e.status === 'completed').length;
+  const stateKey = `wb.state.${snapshot.state}` as Parameters<typeof t>[0];
+
+  const renderToolCard = (item: AcpToolCall) => {
+    const isOpen = Boolean(expandedIds[item.id]);
+    const textBlocks = item.content.filter((c) => c.type === 'text');
+    const diffBlocks = item.content.filter((c) => c.type === 'diff');
+    return (
+      <div key={item.id} className="tool-capsule" data-testid={`tool-step-${item.id}`}>
+        <button
+          type="button"
+          className="tool-capsule__header"
+          onClick={() => toggleExpand(item.id)}
+          aria-expanded={isOpen}
+          data-testid={`tool-toggle-${item.id}`}
+        >
+          <span className="pill pill--neutral">{item.toolKind}</span>
+          <span className="tool-capsule__title">{item.title || item.callId}</span>
+          <span
+            className={`pill ${
+              item.status === 'failed'
+                ? 'pill--danger'
+                : item.status === 'completed'
+                  ? 'pill--ok'
+                  : 'pill--warning'
+            }`}
+          >
+            {item.status}
+          </span>
+          <span className="tool-capsule__chev">{isOpen ? '▾' : '▸'}</span>
+        </button>
+
+        {isOpen && (
+          <div className="tool-capsule__body" data-testid={`tool-body-${item.id}`}>
+            {item.rawInput && (
+              <pre className="code-box">{item.rawInput}</pre>
+            )}
+            {item.output?.text && (
+              <pre className={`code-box ${item.output.error ? 'code-box--error' : ''}`}>
+                {item.output.text}
+              </pre>
+            )}
+            {textBlocks.map((block, i) => (
+              <pre key={i} className="code-box">
+                {block.type === 'text' ? block.text : ''}
+              </pre>
+            ))}
+            {diffBlocks.map((block, i) =>
+              block.type === 'diff' ? (
+                <div key={i} className="inline-diff-chip">
+                  <span className="pill pill--accent">{block.change}</span>
+                  <span className="mono-wrap">{block.path}</span>
+                </div>
+              ) : null,
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  return (
+    <div className="session-screen" data-testid="acp-session-view">
+      {/* Sticky Session Header */}
+      <div className="session-header">
+        <div className="session-header__row">
+          <button type="button" className="btn btn--sm btn--ghost" onClick={onBack} data-testid="session-back-btn">
+            ← {t('common.back')}
+          </button>
+          <div className="session-header__title-wrap">
+            <div className="session-header__title">{title}</div>
+            <div className="session-header__sub">
+              {snapshot.toolId} · {t(stateKey)}
+            </div>
+          </div>
+          <button
+            type="button"
+            className={`pill-btn ${snapshot.autoApprove ? 'pill-btn--warn' : ''}`}
+            disabled={!capabilities.canSetAutoApprove || busyAction === 'auto_approve'}
+            title={!capabilities.canSetAutoApprove ? t('acp.autoApproveLocked') : undefined}
+            onClick={handleToggleAutoApprove}
+            data-testid="acp-auto-approve-btn"
+          >
+            {capabilities.canSetAutoApprove ? '' : '🔒 '}
+            {t('acp.autoApprove')}
+          </button>
+        </div>
+
+        <div className="segmented segmented--compact">
+          <button
+            type="button"
+            className={`segmented__btn ${subTab === 'chat' ? 'is-active' : ''}`}
+            onClick={() => setSubTab('chat')}
+            data-testid="acp-subtab-chat"
+          >
+            {t('acp.tab.chat')}
+          </button>
+          <button
+            type="button"
+            className={`segmented__btn ${subTab === 'diff' ? 'is-active' : ''}`}
+            onClick={() => setSubTab('diff')}
+            data-testid="acp-subtab-diff"
+          >
+            {t('acp.tab.diff')}
+          </button>
+          <button
+            type="button"
+            className={`segmented__btn ${subTab === 'queue' ? 'is-active' : ''}`}
+            onClick={() => setSubTab('queue')}
+            data-testid="acp-subtab-queue"
+          >
+            {t('acp.tab.queue')}
+            {snapshot.queue?.items.length > 0 && (
+              <span className="pill pill--accent">{snapshot.queue.items.length}</span>
+            )}
+          </button>
+        </div>
+      </div>
+
+      {/* Main Scrollable Area */}
+      <div className="session-scroll">
+        {capabilities.isReadOnly && (
+          <div className="notice-box notice-box--info" data-testid="acp-readonly-notice">
+            {t('wb.readonlyHint')}
+          </div>
+        )}
+
+        {authRequired && (
+          <div className="notice-box notice-box--warning" data-testid="acp-auth-required">
+            {t('acp.authRequired')}
+            {snapshot.authError ? ` (${snapshot.authError})` : ''}
+          </div>
+        )}
+
+        {!sessionLive && (
+          <div className="notice-box notice-box--info" data-testid="acp-ended-notice">
+            {t('acp.endedHint', { reason: snapshot.endReason || snapshot.state })}
+          </div>
+        )}
+
+        {subTab === 'diff' ? (
+          <AcpDiffRewindPanel
+            sessionId={snapshot.id}
+            capabilities={capabilities}
+            refreshToken={worktreeRefreshToken}
+            onToast={onToast}
+          />
+        ) : subTab === 'queue' ? (
+          <AcpQueuePanel
+            sessionId={snapshot.id}
+            queue={snapshot.queue ?? { items: [], paused: false, error: '' }}
+            capabilities={capabilities}
+            onMutated={() => void onRefreshSnapshot(snapshot.id)}
+          />
+        ) : (
+          <div className="timeline-stack" data-testid="acp-timeline">
+            {/* Collapsible Plan Progress */}
+            {snapshot.plan?.length > 0 && (
+              <div className="card card--subtle" data-testid="acp-plan-card">
+                <button
+                  type="button"
+                  className="collapse-header"
+                  onClick={() => setPlanExpanded((p) => !p)}
+                >
+                  <span>
+                    {t('acp.planTitle', {
+                      done: completedPlanCount,
+                      total: snapshot.plan.length,
+                    })}
+                  </span>
+                  <span>{planExpanded ? '▾' : '▸'}</span>
+                </button>
+                {planExpanded && (
+                  <ul className="plan-list">
+                    {snapshot.plan.map((entry, idx) => (
+                      <li key={idx} className={`plan-item plan-item--${entry.status}`}>
+                        <span>
+                          {entry.status === 'completed'
+                            ? '✓'
+                            : entry.status === 'in_progress'
+                              ? '●'
+                              : '○'}
+                        </span>
+                        <span>{entry.content}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+
+            {/* Timeline items */}
+            {snapshot.timeline.map((item) => {
+              if (item.kind === 'message') {
+                const isThought = item.role === 'thought';
+                const lines = item.text.split('\n');
+                const isLong = lines.length > LONG_MESSAGE_LINE_THRESHOLD || item.text.length > 700;
+                const isExpanded = Boolean(expandedIds[item.id]);
+                const shouldCollapse = (isThought || isLong) && !isExpanded;
+                const visibleText = shouldCollapse
+                  ? isThought
+                    ? lines.slice(0, 2).join('\n')
+                    : lines.slice(0, 6).join('\n') + '…'
+                  : item.text;
+
+                return (
+                  <article
+                    key={item.id}
+                    className={`msg-bubble msg-bubble--${item.role}`}
+                    data-testid={`acp-msg-${item.id}`}
+                  >
+                    <div className="msg-bubble__meta">
+                      <span>{t(`acp.role.${item.role}`)}</span>
+                      {item.truncated && <span className="pill pill--warning">{t('acp.truncated')}</span>}
+                    </div>
+                    <div className="msg-bubble__text">{visibleText}</div>
+                    {item.attachments && item.attachments.length > 0 && (
+                      <div className="attach-chip-row">
+                        {item.attachments.map((att, idx) => (
+                          <span key={idx} className="pill pill--neutral">
+                            📎 {att.name}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    {(isThought || isLong) && (
+                      <button
+                        type="button"
+                        className="btn-link"
+                        onClick={() => toggleExpand(item.id)}
+                        data-testid={`msg-expand-${item.id}`}
+                      >
+                        {isExpanded
+                          ? t('acp.collapseLong')
+                          : t('acp.expandLong', { lines: lines.length })}
+                      </button>
+                    )}
+                  </article>
+                );
+              }
+
+              if (item.kind === 'tool') {
+                return renderToolCard(item);
+              }
+
+              if (item.kind === 'notice') {
+                return (
+                  <div
+                    key={item.id}
+                    className={`notice-box notice-box--${item.level === 'error' ? 'danger' : item.level === 'warning' ? 'warning' : 'info'}`}
+                  >
+                    {item.text}
+                  </div>
+                );
+              }
+
+              return null;
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Authoritative Sticky Layer-1 Action Dock (R4, R10) */}
+      {subTab === 'chat' && dockItemCount > 0 && (
+        <div className="sticky-dock" data-testid="acp-action-dock">
+          <div className="sticky-dock__header">
+            <span>{t('acp.dockTitle', { count: dockItemCount })}</span>
+            {batchPlan.hasBatchActions && capabilities.canApproveStandard && (
+              <div className="sticky-dock__batch">
+                {batchPlan.canBatchAllow && (
+                  <button
+                    type="button"
+                    className="btn btn--xs btn--primary"
+                    disabled={busyAction !== null}
+                    onClick={() => handleBatchRespond('allow')}
+                    data-testid="batch-allow-btn"
+                  >
+                    {t('acp.batchAllow', { count: batchPlan.allowOnce.length })}
+                  </button>
+                )}
+                {batchPlan.canBatchReject && (
+                  <button
+                    type="button"
+                    className="btn btn--xs btn--danger-outline"
+                    disabled={busyAction !== null}
+                    onClick={() => handleBatchRespond('reject')}
+                    data-testid="batch-reject-btn"
+                  >
+                    {t('acp.batchReject', { count: batchPlan.rejectOnce.length })}
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div className="sticky-dock__cards">
+            {/* Prompt Secrets Red-Line Readonly Cards (NO approve buttons!) */}
+            {relevantSecretNotices.map((notice, idx) => (
+              <div
+                key={`sec-${idx}-${notice.expires_at}`}
+                className="dock-card dock-card--secret"
+                data-testid="dock-secret-redline-card"
+              >
+                <div className="card__top">
+                  <span className="pill pill--danger">{t('wb.attn.secret_desktop_only')}</span>
+                  <span className="meta-text">
+                    {formatRemainingCountdown(notice.expires_at, nowSecs)
+                      ? t('wb.secretExpires', {
+                          time: formatRemainingCountdown(notice.expires_at, nowSecs)!,
+                        })
+                      : ''}
+                  </span>
+                </div>
+                <div className="dock-card__title">
+                  {t('wb.secretAliases', { aliases: notice.aliases.join(', ') })}
+                </div>
+                <div className="secret-redline-box__notice">{t('wb.secretCardNotice')}</div>
+              </div>
+            ))}
+
+            {/* Tool Permissions, Access Confirmations, Elicitations */}
+            {livePendingItems.map((item) => {
+              if (item.kind === 'tool' && item.permission) {
+                const perm = item.permission;
+                return (
+                  <div
+                    key={perm.requestId}
+                    className="dock-card"
+                    data-testid={`dock-perm-${perm.requestId}`}
+                  >
+                    <div className="dock-card__title">{item.title || item.callId}</div>
+                    {perm.description && <div className="meta-text">{perm.description}</div>}
+                    {perm.subject && <div className="meta-text mono-wrap">{perm.subject}</div>}
+
+                    {capabilities.canApproveStandard && (
+                      <div className="action-row">
+                        {perm.options.map((opt) => {
+                          const isPersistentOption = opt.kind === 'allow_always';
+                          const locked = isPersistentOption && !capabilities.canManagePersistentRules;
+                          return (
+                            <button
+                              key={opt.optionId}
+                              type="button"
+                              className={`btn btn--xs ${
+                                opt.kind.startsWith('allow')
+                                  ? 'btn--primary'
+                                  : opt.kind.startsWith('reject')
+                                    ? 'btn--danger-outline'
+                                    : 'btn--secondary'
+                              }`}
+                              disabled={busyAction !== null || locked}
+                              title={locked ? t('acp.ruleLocked') : undefined}
+                              onClick={() =>
+                                handleRespondPermission(perm.requestId, opt.optionId, false)
+                              }
+                              data-testid={`perm-opt-${perm.requestId}-${opt.optionId}`}
+                            >
+                              {locked ? '🔒 ' : ''}
+                              {opt.name}
+                            </button>
+                          );
+                        })}
+
+                        {perm.ruleCandidate && (
+                          <button
+                            type="button"
+                            className="btn btn--xs btn--secondary"
+                            disabled={busyAction !== null || !capabilities.canManagePersistentRules}
+                            title={
+                              !capabilities.canManagePersistentRules ? t('acp.ruleLocked') : undefined
+                            }
+                            onClick={() => handleAddPersistentRule(perm.requestId)}
+                            data-testid={`perm-rule-${perm.requestId}`}
+                          >
+                            {capabilities.canManagePersistentRules ? '' : '🔒 '}
+                            {t('acp.ruleAlwaysAllow')} ({perm.ruleCandidate.label})
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              }
+
+              if (item.kind === 'access' && item.requestId) {
+                const acc: AcpAccess = item;
+                return (
+                  <div
+                    key={acc.requestId}
+                    className="dock-card"
+                    data-testid={`dock-access-${acc.requestId}`}
+                  >
+                    <div className="dock-card__title">
+                      {t('acp.access.title', { kind: acc.accessKind })}
+                    </div>
+                    <div className="meta-text mono-wrap">{acc.path}</div>
+                    {acc.detail && <div className="meta-text mono-wrap">{acc.detail}</div>}
+                    {capabilities.canApproveStandard && (
+                      <div className="action-row">
+                        <button
+                          type="button"
+                          className="btn btn--xs btn--primary"
+                          disabled={busyAction !== null}
+                          onClick={() => handleRespondAccess(acc.requestId!, 'once')}
+                          data-testid={`access-once-${acc.requestId}`}
+                        >
+                          {t('acp.access.once')}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn--xs btn--secondary"
+                          disabled={busyAction !== null}
+                          onClick={() => handleRespondAccess(acc.requestId!, 'session')}
+                          data-testid={`access-session-${acc.requestId}`}
+                        >
+                          {t('acp.access.session')}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn--xs btn--danger-outline"
+                          disabled={busyAction !== null}
+                          onClick={() => handleRespondAccess(acc.requestId!, 'deny')}
+                          data-testid={`access-deny-${acc.requestId}`}
+                        >
+                          {t('acp.access.deny')}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              }
+
+              if (item.kind === 'elicitation' && item.requestId) {
+                const el: AcpElicitation = item;
+                const reqId: string = item.requestId;
+                const currentVals = formValues[reqId] ?? {};
+                const props = Object.entries(el.requestedSchema?.properties ?? {});
+                return (
+                  <div
+                    key={reqId}
+                    className="dock-card"
+                    data-testid={`dock-elicitation-${reqId}`}
+                  >
+                    <div className="dock-card__title">
+                      {el.mode === 'url'
+                        ? t('acp.elicitation.urlTitle')
+                        : t('acp.elicitation.formTitle')}
+                    </div>
+                    <div className="body-text">{el.message}</div>
+                    {el.mode === 'url' && el.url && (
+                      <div className="meta-text mono-wrap">
+                        {el.site ? `${el.site} · ` : ''}
+                        {el.url}
+                      </div>
+                    )}
+
+                    {el.mode === 'form' && capabilities.canApproveStandard && (
+                      <div className="elicitation-fields">
+                        {props.map(([fieldKey, schema]) => {
+                          const label = schema.title || fieldKey;
+                          const choices =
+                            schema.enum?.map((v) => ({ value: v, title: v })) ??
+                            schema.oneOf?.map((o) => ({ value: o.const, title: o.title || o.const })) ??
+                            schema.anyOf?.map((o) => ({ value: o.const, title: o.title || o.const }));
+
+                          if (schema.type === 'boolean') {
+                            return (
+                              <label key={fieldKey} className="checkbox-row">
+                                <input
+                                  type="checkbox"
+                                  checked={Boolean(currentVals[fieldKey] ?? schema.default ?? false)}
+                                  onChange={(e) =>
+                                    setElicitationField(reqId, fieldKey, e.target.checked)
+                                  }
+                                  data-testid={`el-field-${fieldKey}`}
+                                />
+                                <span>{label}</span>
+                              </label>
+                            );
+                          }
+
+                          if (choices && choices.length > 0) {
+                            return (
+                              <label key={fieldKey} className="field">
+                                <span className="field__label">{label}</span>
+                                <select
+                                  className="field__select"
+                                  value={String(currentVals[fieldKey] ?? schema.default ?? '')}
+                                  onChange={(e) =>
+                                    setElicitationField(reqId, fieldKey, e.target.value)
+                                  }
+                                  data-testid={`el-field-${fieldKey}`}
+                                >
+                                  <option value="">--</option>
+                                  {choices.map((c) => (
+                                    <option key={c.value} value={c.value}>
+                                      {c.title}
+                                    </option>
+                                  ))}
+                                </select>
+                              </label>
+                            );
+                          }
+
+                          return (
+                            <label key={fieldKey} className="field">
+                              <span className="field__label">{label}</span>
+                              <input
+                                type={
+                                  schema.type === 'number' || schema.type === 'integer'
+                                    ? 'number'
+                                    : 'text'
+                                }
+                                className="field__input"
+                                value={String(currentVals[fieldKey] ?? schema.default ?? '')}
+                                onChange={(e) =>
+                                  setElicitationField(
+                                    reqId,
+                                    fieldKey,
+                                    schema.type === 'number' || schema.type === 'integer'
+                                      ? Number(e.target.value)
+                                      : e.target.value,
+                                  )
+                                }
+                                data-testid={`el-field-${fieldKey}`}
+                              />
+                            </label>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {capabilities.canApproveStandard && (
+                      <div className="action-row">
+                        <button
+                          type="button"
+                          className="btn btn--xs btn--primary"
+                          disabled={busyAction !== null}
+                          onClick={() => handleRespondElicitation(el, 'accept')}
+                          data-testid={`el-accept-${reqId}`}
+                        >
+                          {t('acp.elicitation.accept')}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn--xs btn--danger-outline"
+                          disabled={busyAction !== null}
+                          onClick={() => handleRespondElicitation(el, 'decline')}
+                          data-testid={`el-decline-${reqId}`}
+                        >
+                          {t('acp.elicitation.decline')}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn--xs btn--ghost"
+                          disabled={busyAction !== null}
+                          onClick={() => handleRespondElicitation(el, 'cancel')}
+                        >
+                          {t('acp.elicitation.cancel')}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              }
+              return null;
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Mobile Composer Bar (Chat sub-tab) */}
+      {subTab === 'chat' && (
+        <div className="composer-bar" data-testid="acp-composer">
+          {composerError && (
+            <div className="notice-box notice-box--danger" role="alert" data-testid="composer-error">
+              {composerError}
+            </div>
+          )}
+          {voiceNotice && (
+            <div className="notice-box notice-box--info" data-testid="voice-notice">
+              {voiceNotice}
+            </div>
+          )}
+
+          {draftImages.length > 0 && (
+            <div className="attach-chip-row" data-testid="draft-attachments">
+              {draftImages.map((img) => (
+                <span key={img.id} className="pill pill--accent">
+                  🖼 {img.name}
+                  <button
+                    type="button"
+                    className="pill__remove"
+                    onClick={() => setDraftImages((prev) => prev.filter((item) => item.id !== img.id))}
+                    aria-label={t('common.delete')}
+                  >
+                    ×
+                  </button>
+                </span>
+              ))}
+            </div>
+          )}
+
+          <div className="composer-bar__row">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/png,image/jpeg,image/gif,image/webp"
+              className="sr-only"
+              onChange={handleFileChange}
+              data-testid="acp-photo-input"
+            />
+            <button
+              type="button"
+              className="icon-btn"
+              disabled={!capabilities.canWriteSession || authRequired}
+              onClick={() => fileInputRef.current?.click()}
+              aria-label={t('acp.photo')}
+              data-testid="acp-photo-btn"
+            >
+              📷
+            </button>
+            <button
+              type="button"
+              className={`icon-btn ${listening ? 'is-active' : ''}`}
+              disabled={!capabilities.canWriteSession || authRequired}
+              onClick={handleToggleVoice}
+              aria-label={t('acp.voice')}
+              data-testid="acp-voice-btn"
+            >
+              {listening ? '🔴' : '🎤'}
+            </button>
+            <textarea
+              className="composer-bar__input"
+              rows={2}
+              value={draftText}
+              onChange={(e) => setDraftText(e.target.value)}
+              disabled={!capabilities.canWriteSession || authRequired}
+              placeholder={
+                listening ? t('acp.voiceListening') : t('acp.composerPlaceholder')
+              }
+              data-testid="acp-composer-input"
+            />
+            <div className="composer-bar__submit-col">
+              {turnActive && capabilities.canWriteSession ? (
+                <>
+                  <button
+                    type="button"
+                    className="btn btn--sm btn--danger"
+                    disabled={busyAction !== null}
+                    onClick={handleStopTurn}
+                    data-testid="acp-stop-btn"
+                  >
+                    ■ {t('acp.stop')}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn--xs btn--secondary"
+                    disabled={busyAction !== null || (!draftText.trim() && draftImages.length === 0)}
+                    onClick={() => handleSend(true)}
+                    data-testid="acp-enqueue-btn"
+                  >
+                    + {t('acp.enqueue')}
+                  </button>
+                </>
+              ) : (
+                <button
+                  type="button"
+                  className="btn btn--sm btn--primary"
+                  disabled={
+                    !capabilities.canWriteSession ||
+                    authRequired ||
+                    busyAction !== null ||
+                    (!draftText.trim() && draftImages.length === 0)
+                  }
+                  onClick={() => handleSend(false)}
+                  data-testid="acp-send-btn"
+                >
+                  {t('acp.send')}
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
