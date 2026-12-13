@@ -969,7 +969,7 @@ export default {
     scopeLabel: 'Configuration scope',
     switchTool: '{{name}}, switch CLI',
     searchTool: 'Search CLIs',
-    scopeGlobal: 'Global configuration',
+    scopeGlobal: 'Global config',
     contextLocal: 'This device',
     contextRemote: 'Remote host',
     contextAria: 'Current context: {{context}}',

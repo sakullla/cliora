@@ -2117,9 +2117,11 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     : <button type="button" className={styles.button} data-variant="stop" disabled={stopDisabled} aria-label={isStopping ? t('sessions.acpStopping') : t('sessions.acpStop')} title={t('sessions.acpStopHint')} onClick={stopTurn}><Icon name="square" size={12} />{isStopping ? t('sessions.acpStopping') : t('sessions.acpStop')}</button>;
   const sendHint = t('sessions.acpSendHint', { mod: modLabel });
   const queueing = live && phase.action === 'stop' && hasDraft && canSend;
-  // The fold is measured for one width and one set of buttons; a new width or phase
-  // starts again from the unfolded row, and the layout effect folds it before paint.
-  const fitKey = `${composerWidth}|${live}|${phase.action}|${queueing}|${compact}|${isStopping}|${showForceStop}`;
+  // The fold is measured for one width and one set of buttons; a new width, phase or
+  // setting (a longer model or mode name) starts again from the unfolded row, and the
+  // layout effect folds it before paint.
+  const settingsKey = useMemo(() => JSON.stringify(snapshot.config), [snapshot.config]);
+  const fitKey = `${composerWidth}|${live}|${phase.action}|${queueing}|${compact}|${isStopping}|${showForceStop}|${settingsKey}`;
   const actionsRowRef = useRef<HTMLDivElement | null>(null);
   const [fit, setFit] = useState({ key: '', fold: 0 });
   const fold = fit.key === fitKey ? fit.fold : 0;

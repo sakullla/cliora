@@ -739,6 +739,8 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
       setCheckpoints(result);
       return result;
     } catch {
+      // A failed read is not "loaded": the next activation or inspector open retries it.
+      if (checkpointsSeqRef.current === seq && checkpointsLoadedForRef.current === sessionId) checkpointsLoadedForRef.current = null;
       return null;
     }
   }, [bridge, sessionId]);

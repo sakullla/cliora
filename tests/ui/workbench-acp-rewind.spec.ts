@@ -103,13 +103,38 @@ test('a fork that fails after the code went back says so and undoes the code fro
   const failure = dialog.locator('[data-acp-rewind-error]');
   await expect(failure).toContainText('代码已回退，但对话分叉失败');
   await expect(failure).toContainText('agent refused');
-  // Trying again would only fork: the code is already back.
+  // Trying again would only fork: the code is already back, and its choices stay off.
   await expect(dialog.locator('[data-acp-rewind-option="conversation"] input')).toBeChecked();
+  await expect(dialog.locator('[data-acp-rewind-option="both"] input')).toBeDisabled();
+  await expect(dialog.locator('[data-acp-rewind-option="code"] input')).toBeDisabled();
 
   await failure.locator('[data-acp-rewind-undo]').click();
   await expect(dialog).toBeHidden();
   await expect.poll(async () => (await acpTest(page)).undos).toEqual([['a1', 'undo-1']]);
   expect((await acpTest(page)).prompts).toEqual([]);
+});
+
+test('a retry after a failed fork only forks and leaves one toast with the first code undo', async ({ page }) => {
+  await installAcpMock(page, { conversations: [rewindSnapshot()], checkpoints: CHECKPOINTS, revertPreviews: PREVIEW, failFork: 'agent refused' });
+  await openWorkbench(page);
+
+  const dialog = await openRewind(page, 'u1');
+  await expect(dialog.locator('[data-acp-rewind-files]')).toContainText('src/retry.ts');
+  await dialog.locator('[data-acp-rewind-confirm]').click();
+  await expect(dialog.locator('[data-acp-rewind-error] [data-acp-rewind-undo]')).toBeVisible();
+
+  await page.evaluate(() => { (window as any).__acpTest.failFork = null; });
+  await dialog.locator('[data-acp-rewind-confirm]').click();
+  await expect(dialog).toBeHidden();
+
+  const state = await acpTest(page);
+  // The code went back once; the fork was asked twice (the refused one, then the retry).
+  expect(state.reverts).toEqual([['a1', 'turn-1', null]]);
+  expect(state.forks).toEqual([['a1', 'native-1', 'u1'], ['a1', 'native-1', 'u1']]);
+  const undo = page.locator('[data-toast-action]', { hasText: '撤销代码回退' });
+  await expect(undo).toHaveCount(1);
+  await undo.click();
+  await expect.poll(async () => (await acpTest(page)).undos).toEqual([['a1', 'undo-1']]);
 });
 
 for (const close of ['cancel', 'escape'] as const) {

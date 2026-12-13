@@ -88,7 +88,9 @@ export function findOverflow({ allow = [
     return `${el.tagName.toLowerCase()}${className}${marks}`;
   };
   if (occlusion) {
-    const layers = '[role="menu"],[role="listbox"],[role="dialog"],[role="alertdialog"],[role="tooltip"],[popover]';
+    // Open layers cover what lies under them on purpose; so does a drawer laid out as an overlay
+    // (the narrow-window Inspector) over the conversation it slides across.
+    const layers = '[role="menu"],[role="listbox"],[role="dialog"],[role="alertdialog"],[role="tooltip"],[popover],[data-layout="overlay"]';
     const shown = (el) => el.checkVisibility({ opacityProperty: true, visibilityProperty: true });
     const range = document.createRange();
     const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
@@ -142,13 +144,27 @@ export function findOverflow({ allow = [
     // Ellipsis, a line clamp or a fading edge are the signs of deliberate truncation.
     if (style.textOverflow === 'ellipsis' || style.webkitLineClamp !== 'none' && style.webkitLineClamp !== '') continue;
     if (style.maskImage && style.maskImage !== 'none' || style.webkitMaskImage && style.webkitMaskImage !== 'none') continue;
-    // A fade can also be a shown gradient overlay (::before/::after) on the box or its wrapper.
-    const fades = (host) => ['::before', '::after'].some((pseudo) => {
-      const layer = getComputedStyle(host, pseudo);
-      return layer.content !== 'none' && layer.position === 'absolute' && /gradient/.test(layer.backgroundImage) && Number(layer.opacity) > 0;
-    });
-    if (fades(el) || el.parentElement && fades(el.parentElement)) continue;
     const rect = el.getBoundingClientRect();
+    // A fade can also be a shown gradient overlay (::before/::after) on the box or its wrapper, but only a
+    // narrow one lying on the edge where the content is hidden; a decorative full-size layer is no sign.
+    const hiddenRight = el.scrollLeft + el.clientWidth < el.scrollWidth - 1;
+    const hiddenLeft = el.scrollLeft > 1;
+    const edgeFades = (host) => {
+      const box = host.getBoundingClientRect();
+      const sides = new Set();
+      for (const pseudo of ['::before', '::after']) {
+        const layer = getComputedStyle(host, pseudo);
+        if (layer.content === 'none' || layer.position !== 'absolute' || !/gradient/.test(layer.backgroundImage) || !(Number(layer.opacity) > 0)) continue;
+        const width = parseFloat(layer.width);
+        const left = box.left + host.clientLeft + parseFloat(layer.left);
+        if (!(width > 0) || !Number.isFinite(left) || width > Math.max(64, rect.width * 0.25)) continue;
+        if (left <= rect.right + 2 && left + width >= rect.right - 2) sides.add('right');
+        if (left <= rect.left + 2 && left + width >= rect.left - 2) sides.add('left');
+      }
+      return sides;
+    };
+    const faded = new Set([...edgeFades(el), ...(el.parentElement ? edgeFades(el.parentElement) : [])]);
+    if ((hiddenRight || hiddenLeft) && (!hiddenRight || faded.has('right')) && (!hiddenLeft || faded.has('left'))) continue;
     if (!rect.width || !rect.height || rect.bottom < 0 || rect.top > innerHeight || rect.right < 0 || rect.left > innerWidth) continue;
     // What sticks out: when all of it belongs to an allowed region (a terminal's helper inside its host), it is not a cut.
     const sources = [...el.querySelectorAll('*')].filter((child) => {

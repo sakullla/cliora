@@ -56,15 +56,35 @@ export function AcpRewindDialog({
   const { t } = useTranslation();
   const groupName = useId();
   const [chosen, setChosen] = useState<AcpRewindMode | null>(null);
-  const mode = resolveRewindMode(options, chosen);
+  // A code revert that a failed fork left behind; it outlives a retry, and closing the
+  // dialog hands it to a toast instead of dropping it.
+  const [leftUndo, setLeftUndoState] = useState<{ undoId: string; error: string } | null>(null);
+  const leftUndoRef = useRef<{ undoId: string; error: string } | null>(null);
+  const setLeftUndo = (value: { undoId: string; error: string } | null) => {
+    leftUndoRef.current = value;
+    setLeftUndoState(value);
+  };
+  // Once the code went back, going back in the code again would only bury the first undo:
+  // the code choices stay off and a retry only forks.
+  const shownOptions = leftUndo
+    ? options.map((option) => (rewindTouchesCode(option.mode) ? { ...option, available: false, reason: null } : option))
+    : options;
+  const mode = resolveRewindMode(shownOptions, chosen);
   const codeAvailable = options.some((option) => option.mode === 'code' && option.available);
   const [preview, setPreview] = useState<{ loading: boolean; data: AcpRevertPreview | null; error: string }>({ loading: false, data: null, error: '' });
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState<{ error: string } | null>(null);
-  // A code revert that a failed fork left behind; it outlives a retry, and closing the
-  // dialog hands it to a toast instead of dropping it.
-  const [leftUndo, setLeftUndo] = useState<{ undoId: string; error: string } | null>(null);
   const requested = useRef(false);
+  const onLeaveUndoRef = useRef(onLeaveUndo);
+  onLeaveUndoRef.current = onLeaveUndo;
+
+  // Unmounted without a close (the conversation was reset under it): the undo still
+  // goes to a toast.
+  useEffect(() => () => {
+    const pending = leftUndoRef.current;
+    leftUndoRef.current = null;
+    if (pending) onLeaveUndoRef.current(pending.undoId, pending.error);
+  }, []);
 
   // The file list is read once, as soon as the code part is known to be possible.
   useEffect(() => {
@@ -95,12 +115,15 @@ export function AcpRewindDialog({
     try {
       const outcome = await onConfirm(mode, touchesCode ? preview.data : null);
       if (outcome.ok) {
-        if (leftUndo) onLeaveUndo(leftUndo.undoId, null);
+        const pending = leftUndoRef.current;
+        leftUndoRef.current = null;
+        if (pending) onLeaveUndo(pending.undoId, null);
         onClose();
         return;
       }
       setFailure({ error: outcome.error });
-      if (outcome.undoId) setLeftUndo({ undoId: outcome.undoId, error: outcome.error });
+      // Keep the first undo: it is the one that leads back to the original code.
+      if (outcome.undoId && !leftUndoRef.current) setLeftUndo({ undoId: outcome.undoId, error: outcome.error });
       // The code already went back: trying again only forks.
       if (outcome.codeDone && options.some((option) => option.mode === 'conversation' && option.available)) {
         setChosen('conversation');
@@ -123,7 +146,9 @@ export function AcpRewindDialog({
 
   function dismiss() {
     if (busy) return;
-    if (leftUndo) onLeaveUndo(leftUndo.undoId, leftUndo.error);
+    const pending = leftUndoRef.current;
+    leftUndoRef.current = null;
+    if (pending) onLeaveUndo(pending.undoId, pending.error);
     onClose();
   }
 
@@ -135,7 +160,7 @@ export function AcpRewindDialog({
   return createPortal(<GuideDialog open title={t('sessions.acpRewind')} hint={previewText(prompt) || undefined} closeDisabled={busy} onClose={dismiss}>
     <div className={styles.revertDialogBody} data-acp-rewind-dialog="">
       <div className={styles.rewindOptions} role="radiogroup" aria-label={t('sessions.acpRewind')}>
-        {options.map((option) => <label
+        {shownOptions.map((option) => <label
           key={option.mode}
           className={styles.rewindOption}
           data-acp-rewind-option={option.mode}

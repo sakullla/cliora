@@ -30,8 +30,16 @@ test('reports text cut by an overflow-hidden or overflow-clip box with no sign o
   expect(hiddenBar.map((hit) => hit.selector)).toEqual([expect.stringContaining('[data-case="bar"]')]);
 
   // A gradient edge overlay that is not shown (opacity 0) is no sign of truncation.
-  const hiddenFade = await clips(page, `<style>.fade{position:relative}.fade::after{content:'';position:absolute;inset:0 0 0 auto;width:28px;opacity:0;background:linear-gradient(to left,#fff,transparent)}</style><div class="fade"><div data-case="unfaded" style="width:120px;overflow-x:auto;scrollbar-width:none;white-space:nowrap">${LONG}</div></div>`);
+  const hiddenFade = await clips(page, `<style>.fade{position:relative;width:120px}.fade::after{content:'';position:absolute;inset:0 0 0 auto;width:28px;opacity:0;background:linear-gradient(to left,#fff,transparent)}</style><div class="fade"><div data-case="unfaded" style="width:120px;overflow-x:auto;scrollbar-width:none;white-space:nowrap">${LONG}</div></div>`);
   expect(hiddenFade.map((hit) => hit.selector)).toEqual([expect.stringContaining('[data-case="unfaded"]')]);
+
+  // A decorative full-size gradient layer on the wrapper is no fade at the cut edge.
+  const wash = await clips(page, `<style>.wash{position:relative;width:120px}.wash::before{content:'';position:absolute;inset:0;background:radial-gradient(circle,#eef,transparent)}</style><div class="wash"><div data-case="washed" style="width:120px;overflow:hidden;white-space:nowrap">${LONG}</div></div>`);
+  expect(wash.map((hit) => hit.selector)).toEqual([expect.stringContaining('[data-case="washed"]')]);
+
+  // A narrow fade on the other edge does not cover the edge where the text is cut.
+  const wrongEdge = await clips(page, `<style>.lfade{position:relative;width:120px}.lfade::after{content:'';position:absolute;top:0;left:0;bottom:0;width:28px;background:linear-gradient(to right,#fff,transparent)}</style><div class="lfade"><div data-case="left-faded" style="width:120px;overflow:hidden;white-space:nowrap">${LONG}</div></div>`);
+  expect(wrongEdge.map((hit) => hit.selector)).toEqual([expect.stringContaining('[data-case="left-faded"]')]);
 });
 
 test('does not report deliberate truncation, visible scrollers, hidden or screen-reader-only text', async ({ page }) => {
@@ -40,7 +48,7 @@ test('does not report deliberate truncation, visible scrollers, hidden or screen
     <div style="width:120px;overflow:hidden;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2">${LONG} ${LONG}</div>
     <div style="width:120px;overflow:hidden;white-space:nowrap;mask-image:linear-gradient(90deg,#000 80%,transparent)">${LONG}</div>
     <div style="width:120px;height:60px;overflow-x:scroll;white-space:nowrap">${LONG}</div>
-    <style>.fade{position:relative}.fade::after{content:'';position:absolute;top:0;right:0;bottom:0;width:28px;background:linear-gradient(to left,#fff,transparent)}</style>
+    <style>.fade{position:relative;width:120px}.fade::after{content:'';position:absolute;top:0;right:0;bottom:0;width:28px;background:linear-gradient(to left,#fff,transparent)}</style>
     <div class="fade"><div style="width:120px;overflow-x:auto;scrollbar-width:none;white-space:nowrap">${LONG}</div></div>
     <div style="display:none"><div style="width:120px;overflow:hidden;white-space:nowrap">${LONG}</div></div>
     <span style="position:absolute;width:1px;height:1px;overflow:hidden;clip:rect(0 0 0 0);white-space:nowrap">${LONG}</span>
@@ -93,6 +101,10 @@ test('does not report text covered whole, text under an open layer, or a cover t
     <div style="position:relative;width:240px;height:40px">
       <span style="position:absolute;right:8px;top:10px;white-space:nowrap">正在输出内容</span>
       <div role="menu" style="position:absolute;right:0;top:0;bottom:0;width:60px;background:#eee"></div>
+    </div>
+    <div style="position:relative;width:240px;height:40px">
+      <span style="position:absolute;right:8px;top:10px;white-space:nowrap">正在输出内容</span>
+      <aside data-layout="overlay" style="position:absolute;right:0;top:0;bottom:0;width:60px;background:#eee"><div style="height:20px"></div></aside>
     </div>
     <div style="position:relative;width:240px;height:40px">
       <span style="position:absolute;right:8px;top:10px;white-space:nowrap">正在输出内容</span>
