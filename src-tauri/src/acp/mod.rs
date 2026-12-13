@@ -4835,12 +4835,104 @@ fn emit(event: AcpEvent) {
     #[cfg(test)]
     tests::record(&event);
     report_power(&event);
+    crate::mobile_remote::events::publish_acp_event(&event);
     if let Some(app) = APP.get() {
         let pump = EMIT_PUMP.get_or_init(|| start_emit_pump(app.clone()));
         let mut queue = guard(&pump.queue);
         queue.push_back(event);
         pump.wake.notify_one();
     }
+}
+
+/// Broadcast a worktree-changed sync event after a checkpoint/hunk revert or undo (R5, ADR-4).
+/// Must only be called after releasing `Session::checkpoints` and `Session::order` locks.
+pub(crate) fn emit_worktree_changed(session_id: &str, reason: &str) {
+    if let Some(app) = APP.get() {
+        let _ = app.emit(
+            "cliora:acp-worktree-changed",
+            serde_json::json!({
+                "sessionId": session_id,
+                "reason": reason,
+            }),
+        );
+    }
+    crate::mobile_remote::events::publish_acp_worktree_changed(session_id, reason);
+}
+
+/// Lightweight backend-authoritative summary of one live ACP session for the
+/// Attention aggregator (R3, ADR-4). Reads only metadata without cloning timeline history.
+#[derive(Clone, Debug)]
+pub(crate) struct AcpAttentionSummary {
+    pub id: String,
+    pub tool_id: String,
+    pub directory: String,
+    pub title: String,
+    pub state: &'static str,
+    pub last_turn_reason: &'static str,
+    pub end_reason: &'static str,
+    pub auth_error: Option<String>,
+    pub target_id: Option<String>,
+    pub host_label: String,
+    pub pending_approvals: u32,
+    pub pending_answers: u32,
+    pub seq: u64,
+}
+
+/// Read lightweight authoritative summaries for all ACP sessions in lock-safe order
+/// (cloning `Arc<Session>` before dropping `SESSIONS`).
+pub(crate) fn list_attention_summaries() -> Vec<AcpAttentionSummary> {
+    let all: Vec<Arc<Session>> = sessions().values().cloned().collect();
+    let mut out = Vec::with_capacity(all.len());
+    for session in all {
+        let state = *guard(&session.state);
+        let last_turn_reason = *guard(&session.last_turn_reason);
+        let end_reason = *guard(&session.end_reason);
+        let auth_error = guard(&session.auth_error).clone();
+        let title = guard(&session.info)
+            .title
+            .clone()
+            .unwrap_or_default();
+        let pending_permissions = guard(&session.permissions).len();
+        let pending_accesses = session.access_pending_ids().len();
+        let pending_elicitations = session.elicitation_pending_ids().len();
+        let pending_urls = session.url_pending_ids().len();
+        let (target_id, host_label) = match session.channel() {
+            Some(channel) => {
+                let target = channel.target();
+                let label = if target.name.trim().is_empty() {
+                    target.host.clone()
+                } else {
+                    target.name.clone()
+                };
+                (Some(target.id.clone()), label)
+            }
+            None => (
+                session
+                    .project_id
+                    .as_deref()
+                    .and_then(|id| id.strip_prefix("remote:"))
+                    .map(|rest| rest.split(':').next().unwrap_or(rest).to_owned()),
+                "local".to_owned(),
+            ),
+        };
+        out.push(AcpAttentionSummary {
+            id: session.id.clone(),
+            tool_id: session.tool_id.clone(),
+            directory: session.directory.display().to_string(),
+            title,
+            state,
+            last_turn_reason,
+            end_reason,
+            auth_error,
+            target_id,
+            host_label,
+            pending_approvals: u32::try_from(pending_permissions + pending_accesses).unwrap_or(u32::MAX),
+            pending_answers: u32::try_from(pending_elicitations + pending_urls).unwrap_or(u32::MAX),
+            seq: session.seq.load(Ordering::SeqCst),
+        });
+    }
+    out.sort_by(|a, b| a.id.cmp(&b.id));
+    out
 }
 
 /// Every published state reaches the keep-awake hold (ADR-8): a status or a

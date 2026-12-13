@@ -43,6 +43,7 @@ pub fn is_generating(state: &str) -> bool {
 pub struct Controller<I: Inhibitor> {
     inhibitor: I,
     enabled: bool,
+    remote_keep_awake: bool,
     generating: BTreeSet<String>,
     held: bool,
     /// The last attempt failed; it is not retried on every status report of
@@ -52,7 +53,14 @@ pub struct Controller<I: Inhibitor> {
 
 impl<I: Inhibitor> Controller<I> {
     pub fn new(inhibitor: I, enabled: bool) -> Self {
-        Self { inhibitor, enabled, generating: BTreeSet::new(), held: false, failed: false }
+        Self {
+            inhibitor,
+            enabled,
+            remote_keep_awake: false,
+            generating: BTreeSet::new(),
+            held: false,
+            failed: false,
+        }
     }
 
     /// Record the state a session published.
@@ -79,13 +87,23 @@ impl<I: Inhibitor> Controller<I> {
         self.sync();
     }
 
+    /// Independent keep-awake hold for Mobile Remote Control (R1, ADR-5).
+    /// Combined via logical OR with `keep_awake_while_generating`.
+    pub fn set_remote_keep_awake(&mut self, active: bool) {
+        if self.remote_keep_awake != active {
+            self.failed = false;
+        }
+        self.remote_keep_awake = active;
+        self.sync();
+    }
+
     #[cfg(test)]
     pub fn held(&self) -> bool {
         self.held
     }
 
     fn sync(&mut self) {
-        let wanted = self.enabled && !self.generating.is_empty();
+        let wanted = (self.enabled && !self.generating.is_empty()) || self.remote_keep_awake;
         if wanted {
             if self.held || self.failed {
                 return;
@@ -148,6 +166,13 @@ pub fn apply_settings(app: &AppHandle) {
 pub fn set_enabled(enabled: bool) {
     if let Some(mut controller) = controller() {
         controller.set_enabled(enabled);
+    }
+}
+
+/// Enable or release the independent remote-control keep-awake hold (R1, ADR-5).
+pub fn set_remote_keep_awake(active: bool) {
+    if let Some(mut controller) = controller() {
+        controller.set_remote_keep_awake(active);
     }
 }
 
@@ -449,6 +474,42 @@ mod tests {
         controller.report("a", "running");
         assert_eq!(counts(&calls), (2, 0));
         assert!(controller.held());
+    }
+
+    #[test]
+    fn remote_keep_awake_holds_independently_and_shares_single_platform_hold() {
+        let (mut controller, calls) = controller(false);
+        // Works even when keep_awake_while_generating is off and no sessions are generating.
+        controller.set_remote_keep_awake(true);
+        assert!(controller.held());
+        assert_eq!(counts(&calls), (1, 0));
+
+        // Generating sessions share the already-acquired hold.
+        controller.set_enabled(true);
+        controller.report("s1", "running");
+        assert!(controller.held());
+        assert_eq!(counts(&calls), (1, 0));
+
+        // Stopping generation keeps the hold while remote_keep_awake is active.
+        controller.report("s1", "ready");
+        assert!(controller.held());
+        assert_eq!(counts(&calls), (1, 0));
+
+        // Turning off remote_keep_awake releases the hold when idle.
+        controller.set_remote_keep_awake(false);
+        assert!(!controller.held());
+        assert_eq!(counts(&calls), (1, 1));
+
+        // Turning off remote_keep_awake during generation keeps the hold until generation ends.
+        controller.set_remote_keep_awake(true);
+        controller.report("s2", "running");
+        assert_eq!(counts(&calls), (2, 1));
+        controller.set_remote_keep_awake(false);
+        assert!(controller.held());
+        assert_eq!(counts(&calls), (2, 1));
+        controller.report("s2", "ready");
+        assert!(!controller.held());
+        assert_eq!(counts(&calls), (2, 2));
     }
 
     /// The real Windows call: the dedicated thread takes the execution state

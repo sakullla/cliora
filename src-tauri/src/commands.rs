@@ -6629,6 +6629,10 @@ pub fn set_registered_managed_tools(
     Ok(catalog)
 }
 
+pub(crate) fn adapter_catalog_for_db(database: &Database) -> Result<AdapterCatalog, ApiError> {
+    adapter_catalog(database)
+}
+
 fn adapter_catalog(database: &Database) -> Result<AdapterCatalog, ApiError> {
     let registry = adapters::Registry::builtins();
     let preferences = database.preferences().map_err(storage_error)?;
@@ -9677,4 +9681,163 @@ pub async fn revoke_secret_mcp_installation(
         crate::secrets::mcp::revoke(&db, &registry, &home()?, &target).map_err(native_error)
     })
     .await
+}
+
+// --- Mobile Remote Control desktop Settings & PTY width sync commands (R1–R10) ---
+
+#[tauri::command]
+pub async fn mobile_remote_status(
+    app: AppHandle,
+) -> Result<crate::mobile_remote::MobileRemoteStatus, ApiError> {
+    blocking(move || {
+        let db = app.state::<AppState>().database(&app)?;
+        crate::mobile_remote::get_status(&db).map_err(native_error)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn mobile_remote_update_config(
+    app: AppHandle,
+    update: crate::mobile_remote::storage::MobileRemoteConfigUpdate,
+) -> Result<crate::mobile_remote::MobileRemoteStatus, ApiError> {
+    let db = app.state::<AppState>().database(&app)?;
+    crate::mobile_remote::update_config(db, Some(app), update)
+        .await
+        .map_err(native_error)
+}
+
+#[tauri::command]
+pub async fn mobile_remote_issue_pairing_ticket(
+    app: AppHandle,
+    ttl_seconds: Option<u64>,
+) -> Result<crate::mobile_remote::IssuedPairingTicket, ApiError> {
+    blocking(move || {
+        let db = app.state::<AppState>().database(&app)?;
+        crate::mobile_remote::issue_pairing_ticket(&db, ttl_seconds).map_err(native_error)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn mobile_remote_list_devices(
+    app: AppHandle,
+    include_revoked: Option<bool>,
+) -> Result<Vec<crate::mobile_remote::storage::PairedDeviceRecord>, ApiError> {
+    blocking(move || {
+        let db = app.state::<AppState>().database(&app)?;
+        crate::mobile_remote::list_paired_devices(&db, include_revoked.unwrap_or(false))
+            .map_err(native_error)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn mobile_remote_set_device_permission(
+    app: AppHandle,
+    device_id: String,
+    permission: mobile_protocol::DevicePermission,
+) -> Result<crate::mobile_remote::storage::PairedDeviceRecord, ApiError> {
+    blocking(move || {
+        let db = app.state::<AppState>().database(&app)?;
+        crate::mobile_remote::update_device_permission(&db, &device_id, permission)
+            .map_err(native_error)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn mobile_remote_revoke_device(
+    app: AppHandle,
+    device_id: String,
+) -> Result<crate::mobile_remote::storage::PairedDeviceRecord, ApiError> {
+    blocking(move || {
+        let db = app.state::<AppState>().database(&app)?;
+        crate::mobile_remote::revoke_paired_device(&db, &device_id).map_err(native_error)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn mobile_remote_list_notify_channels(
+    app: AppHandle,
+) -> Result<Vec<crate::mobile_remote::storage::NotifyChannelRecord>, ApiError> {
+    blocking(move || {
+        let db = app.state::<AppState>().database(&app)?;
+        crate::mobile_remote::get_notify_channels(&db).map_err(native_error)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn mobile_remote_save_notify_channel(
+    app: AppHandle,
+    draft: crate::mobile_remote::storage::NotifyChannelDraft,
+) -> Result<crate::mobile_remote::storage::NotifyChannelRecord, ApiError> {
+    blocking(move || {
+        let db = app.state::<AppState>().database(&app)?;
+        crate::mobile_remote::upsert_notify_channel(&db, draft).map_err(native_error)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn mobile_remote_delete_notify_channel(
+    app: AppHandle,
+    channel_id: String,
+) -> Result<(), ApiError> {
+    blocking(move || {
+        let db = app.state::<AppState>().database(&app)?;
+        crate::mobile_remote::remove_notify_channel(&db, &channel_id).map_err(native_error)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn mobile_remote_test_notify_channel(
+    app: AppHandle,
+    channel_id: String,
+) -> Result<crate::mobile_remote::notify::NotifyDeliveryResult, ApiError> {
+    let db = app.state::<AppState>().database(&app)?;
+    crate::mobile_remote::test_notify_channel(db, channel_id)
+        .await
+        .map_err(native_error)
+}
+
+#[tauri::command]
+pub async fn mobile_remote_list_audit(
+    app: AppHandle,
+    limit: Option<u32>,
+) -> Result<Vec<mobile_protocol::RemoteAuditEntry>, ApiError> {
+    blocking(move || {
+        let db = app.state::<AppState>().database(&app)?;
+        crate::mobile_remote::get_audit_log(&db, limit.unwrap_or(100)).map_err(native_error)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn mobile_remote_reclaim_pty_width(
+    session_id: String,
+    cols: Option<u16>,
+    rows: Option<u16>,
+) -> Result<mobile_protocol::PtyGridState, ApiError> {
+    blocking(move || {
+        let size = match (cols, rows) {
+            (Some(c), Some(r)) => Some((c, r)),
+            _ => None,
+        };
+        crate::session_host::set_width_owner(
+            &session_id,
+            mobile_protocol::PtyWidthOwner::Desktop,
+            size,
+        )
+        .map_err(native_error)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn mobile_remote_list_pty_grids() -> Result<Vec<mobile_protocol::PtyGridState>, ApiError> {
+    blocking(|| Ok(crate::session_host::list_grid_states())).await
 }

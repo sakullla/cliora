@@ -475,6 +475,16 @@ pub fn sync(app: &AppHandle, snapshot: AttentionSnapshot) {
     crate::tray::schedule_refresh(app);
 }
 
+/// Sync desktop tray badge counts from backend-authoritative Attention when the
+/// desktop main window is hidden in tray or unfocused (R3, ADR-4).
+pub(crate) fn sync_backend_badge(app: &AppHandle, attention_count: usize, running_count: usize) {
+    if focused(app) {
+        return;
+    }
+    update_badge_with_counts(app, attention_count, running_count);
+    crate::tray::schedule_refresh(app);
+}
+
 pub fn notify_completed(
     app: &AppHandle,
     session_id: &str,

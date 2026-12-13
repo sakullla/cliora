@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
@@ -25,6 +25,8 @@ const OUTPUT_CHANNEL_CAPACITY: usize = 256;
 const OUTPUT_EVENT: &str = "cliora:session-output";
 const EXIT_EVENT: &str = "cliora:session-exit";
 const STATE_EVENT: &str = "cliora:session-state";
+const CREATED_EVENT: &str = "cliora:session-created";
+const GRID_EVENT: &str = "cliora:session-grid";
 const CONNECTING: u8 = 0;
 const CONNECTED: u8 = 1;
 const DISCONNECTED: u8 = 2;
@@ -480,6 +482,73 @@ struct SessionExit {
     state_revision: u64,
 }
 
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SessionGridEvent {
+    session_id: String,
+    cols: u16,
+    rows: u16,
+    owner: mobile_protocol::PtyWidthOwner,
+}
+
+/// Bounded raw-byte ring buffer tracking exact stream offsets for mobile PTY delta replay (ADR-3).
+struct RawOffsetBuffer {
+    bytes: VecDeque<u8>,
+    end: u64,
+    limit: usize,
+}
+
+impl RawOffsetBuffer {
+    fn new(limit: usize) -> Self {
+        Self {
+            bytes: VecDeque::new(),
+            end: 0,
+            limit,
+        }
+    }
+
+    fn push(&mut self, data: &[u8]) {
+        self.end = self.end.saturating_add(data.len() as u64);
+        if data.len() >= self.limit {
+            self.bytes.clear();
+            self.bytes.extend(&data[data.len() - self.limit..]);
+            return;
+        }
+        let overflow = self
+            .bytes
+            .len()
+            .saturating_add(data.len())
+            .saturating_sub(self.limit);
+        if overflow > 0 {
+            self.bytes.drain(..overflow);
+        }
+        self.bytes.extend(data);
+    }
+
+    fn start_offset(&self) -> u64 {
+        self.end.saturating_sub(self.bytes.len() as u64)
+    }
+
+    /// Return `Some(delta_bytes)` if `after_offset` is still retained in this buffer,
+    /// or `None` when the buffer has wrapped past `after_offset` (caller falls back to full snapshot).
+    fn delta_since(&self, after_offset: u64) -> Option<Vec<u8>> {
+        let start = self.start_offset();
+        if after_offset < start || after_offset > self.end {
+            return None;
+        }
+        let skip = usize::try_from(after_offset - start).ok()?;
+        let mut out = Vec::with_capacity(self.bytes.len().saturating_sub(skip));
+        let (first, second) = self.bytes.as_slices();
+        if skip < first.len() {
+            out.extend_from_slice(&first[skip..]);
+            out.extend_from_slice(second);
+        } else {
+            out.extend_from_slice(&second[skip - first.len()..]);
+        }
+        Some(out)
+    }
+}
+
 struct Session {
     id: String,
     sequence: u64,
@@ -496,10 +565,12 @@ struct Session {
     master: Mutex<Option<Box<dyn MasterPty + Send>>>,
     writer: Mutex<Option<Box<dyn Write + Send>>>,
     grid: Mutex<PtySize>,
+    width_owner: Mutex<mobile_protocol::PtyWidthOwner>,
     transport_generation: AtomicU64,
     child: Mutex<Box<dyn Child + Send + Sync>>,
     killer: Mutex<Box<dyn ChildKiller + Send + Sync>>,
     replay: Mutex<ReplayBuffer>,
+    raw_replay: Mutex<RawOffsetBuffer>,
     remote: bool,
     executable: std::path::PathBuf,
     remote_session_id: Option<String>,
@@ -629,10 +700,12 @@ pub(crate) fn start_with_baseline(plan: LaunchPlan, credential: Option<&(String,
         master: Mutex::new(Some(pair.master)),
         writer: Mutex::new(Some(writer)),
         grid: Mutex::new(size),
+        width_owner: Mutex::new(mobile_protocol::PtyWidthOwner::Desktop),
         transport_generation: AtomicU64::new(0),
         killer: Mutex::new(child.clone_killer()),
         child: Mutex::new(child),
         replay: Mutex::new(ReplayBuffer::new(REPLAY_LIMIT)),
+        raw_replay: Mutex::new(RawOffsetBuffer::new(REPLAY_LIMIT)),
         program_resume: program_resume.map(Mutex::new),
         remote,
         executable: program,
@@ -653,6 +726,9 @@ pub(crate) fn start_with_baseline(plan: LaunchPlan, credential: Option<&(String,
         end_child(&session);
         return Err(error);
     }
+    let created_snapshot = session.snapshot();
+    emit(CREATED_EVENT, created_snapshot.clone());
+    crate::mobile_remote::events::publish_pty_created(&created_snapshot);
     Ok(LaunchResult {
         tool_id: plan.tool_id,
         project_id: plan.project_id,
@@ -787,6 +863,168 @@ pub fn replay_snapshot(id: &str) -> Result<ReplaySnapshot, String> {
     Ok(ReplaySnapshot { data_base64: base64::engine::general_purpose::STANDARD.encode(bytes), end_offset, cols: size.cols, rows: size.rows })
 }
 
+/// Replay PTY bytes for mobile remote clients with exact offset catch-up or full snapshot fallback (R2, R6, ADR-3).
+pub fn replay_since(id: &str, after_offset: Option<u64>) -> Result<mobile_protocol::PtyReplayPayload, String> {
+    let session = lookup(id)?;
+    let size = *session.grid.lock().map_err(|_| "会话状态不可用")?;
+    let owner = session
+        .width_owner
+        .lock()
+        .map_err(|_| "会话状态不可用")?
+        .clone();
+    if let Some(cursor) = after_offset {
+        let raw = session.raw_replay.lock().map_err(|_| "会话状态不可用")?;
+        if let Some(delta) = raw.delta_since(cursor) {
+            return Ok(mobile_protocol::PtyReplayPayload {
+                session_id: id.to_owned(),
+                data_base64: base64::engine::general_purpose::STANDARD.encode(delta),
+                start_offset: cursor,
+                end_offset: raw.end,
+                cols: size.cols,
+                rows: size.rows,
+                truncated: false,
+                owner,
+            });
+        }
+    }
+    let (bytes, end_offset) = session.replay.lock().map_err(|_| "会话状态不可用")?.snapshot();
+    let raw_start = session
+        .raw_replay
+        .lock()
+        .map_err(|_| "会话状态不可用")?
+        .start_offset();
+    let truncated = match after_offset {
+        Some(cursor) => cursor < raw_start || cursor > end_offset,
+        None => raw_start > 0,
+    };
+    Ok(mobile_protocol::PtyReplayPayload {
+        session_id: id.to_owned(),
+        data_base64: base64::engine::general_purpose::STANDARD.encode(bytes),
+        start_offset: raw_start,
+        end_offset,
+        cols: size.cols,
+        rows: size.rows,
+        truncated,
+        owner,
+    })
+}
+
+/// Return current grid size and width ownership for one PTY session (R6, ADR-4).
+pub fn grid_state(id: &str) -> Result<mobile_protocol::PtyGridState, String> {
+    let session = lookup(id)?;
+    let size = *session.grid.lock().map_err(|_| "会话状态不可用")?;
+    let owner = session
+        .width_owner
+        .lock()
+        .map_err(|_| "会话状态不可用")?
+        .clone();
+    Ok(mobile_protocol::PtyGridState {
+        session_id: id.to_owned(),
+        cols: size.cols,
+        rows: size.rows,
+        owner,
+    })
+}
+
+/// Return grid states for all live/retained PTY sessions.
+pub fn list_grid_states() -> Vec<mobile_protocol::PtyGridState> {
+    let mut items: Vec<_> = sessions().values().cloned().collect();
+    items.sort_by_key(|session| session.sequence);
+    items
+        .into_iter()
+        .filter_map(|session| {
+            let size = *session.grid.lock().ok()?;
+            let owner = session.width_owner.lock().ok()?.clone();
+            Some(mobile_protocol::PtyGridState {
+                session_id: session.id.clone(),
+                cols: size.cols,
+                rows: size.rows,
+                owner,
+            })
+        })
+        .collect()
+}
+
+/// Explicitly transfer PTY terminal column width ownership (desktop vs mobile) and optionally resize (R6, ADR-4).
+pub fn set_width_owner(
+    id: &str,
+    owner: mobile_protocol::PtyWidthOwner,
+    requested_size: Option<(u16, u16)>,
+) -> Result<mobile_protocol::PtyGridState, String> {
+    let session = lookup(id)?;
+    if !session.running.load(Ordering::SeqCst) {
+        return Err("会话已经结束".into());
+    }
+    *session.width_owner.lock().map_err(|_| "会话状态不可用")? = owner.clone();
+    if let Some((cols, rows)) = requested_size {
+        resize_inner(&session, cols, rows)?;
+    }
+    let state = grid_state(id)?;
+    emit_grid_state(&state);
+    Ok(state)
+}
+
+/// Resize a PTY session only when `requester` currently owns terminal width (R6).
+pub fn resize_owned(
+    id: &str,
+    cols: u16,
+    rows: u16,
+    requester: &mobile_protocol::PtyWidthOwner,
+) -> Result<mobile_protocol::PtyGridState, String> {
+    let session = lookup(id)?;
+    if !session.running.load(Ordering::SeqCst) {
+        return Err("会话已经结束".into());
+    }
+    let current_owner = session
+        .width_owner
+        .lock()
+        .map_err(|_| "会话状态不可用")?
+        .clone();
+    if &current_owner != requester {
+        return Err("当前终端列宽由另一端控制，请先切换宽度归属".into());
+    }
+    resize_inner(&session, cols, rows)?;
+    let state = grid_state(id)?;
+    emit_grid_state(&state);
+    Ok(state)
+}
+
+/// Release width ownership back to Desktop for all PTY sessions owned by a disconnected mobile device.
+pub fn release_mobile_width_owner(device_id: &str) {
+    let all: Vec<Arc<Session>> = sessions().values().cloned().collect();
+    for session in all {
+        let released = if let Ok(mut owner) = session.width_owner.lock() {
+            match &*owner {
+                mobile_protocol::PtyWidthOwner::Mobile { device_id: held } if held == device_id => {
+                    *owner = mobile_protocol::PtyWidthOwner::Desktop;
+                    true
+                }
+                _ => false,
+            }
+        } else {
+            false
+        };
+        if released {
+            if let Ok(state) = grid_state(&session.id) {
+                emit_grid_state(&state);
+            }
+        }
+    }
+}
+
+fn emit_grid_state(state: &mobile_protocol::PtyGridState) {
+    emit(
+        GRID_EVENT,
+        SessionGridEvent {
+            session_id: state.session_id.clone(),
+            cols: state.cols,
+            rows: state.rows,
+            owner: state.owner.clone(),
+        },
+    );
+    crate::mobile_remote::events::publish_pty_grid(state.clone());
+}
+
 pub fn write(id: &str, data_base64: &str) -> Result<(), String> {
     write_bytes(id, &decode_input(data_base64)?)
 }
@@ -806,11 +1044,10 @@ pub(crate) fn write_bytes(id: &str, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-pub fn resize(id: &str, cols: u16, rows: u16) -> Result<(), String> {
+fn resize_inner(session: &Session, cols: u16, rows: u16) -> Result<bool, String> {
     if !(1..=500).contains(&cols) || !(1..=500).contains(&rows) {
         return Err("会话尺寸无效".into());
     }
-    let session = lookup(id)?;
     if !session.running.load(Ordering::SeqCst) {
         return Err("会话已经结束".into());
     }
@@ -821,12 +1058,23 @@ pub fn resize(id: &str, cols: u16, rows: u16) -> Result<(), String> {
     // a session re-sends its unchanged grid. Inline TUIs (Kiro, Ink-based CLIs) then
     // repaint below the previous frame and the status lines appear twice.
     if master.get_size().is_ok_and(|size| size.cols == cols && size.rows == rows) {
-        return Ok(());
+        return Ok(false);
     }
     master
         .resize(PtySize { rows, cols, pixel_width: 0, pixel_height: 0 })
         .map_err(|error| format!("无法调整会话尺寸：{error}"))?;
     *session.grid.lock().map_err(|_| "会话状态不可用")? = PtySize { rows, cols, pixel_width: 0, pixel_height: 0 };
+    Ok(true)
+}
+
+pub fn resize(id: &str, cols: u16, rows: u16) -> Result<(), String> {
+    let session = lookup(id)?;
+    let changed = resize_inner(&session, cols, rows)?;
+    if changed {
+        if let Ok(state) = grid_state(id) {
+            emit_grid_state(&state);
+        }
+    }
     Ok(())
 }
 
@@ -1105,11 +1353,16 @@ fn flush_output(id: &str, bytes: &[u8]) {
         let Ok(mut replay) = session.replay.lock() else { return };
         replay.push(bytes)
     };
+    if let Ok(mut raw) = session.raw_replay.lock() {
+        raw.push(bytes);
+    }
+    let data_base64 = base64::engine::general_purpose::STANDARD.encode(bytes);
     emit(OUTPUT_EVENT, SessionBytes {
         session_id: id.to_owned(),
-        data_base64: base64::engine::general_purpose::STANDARD.encode(bytes),
+        data_base64: data_base64.clone(),
         offset,
     });
+    crate::mobile_remote::events::publish_pty_output(id, offset, data_base64);
 }
 
 /// Strip only this attachment's bounded control sequences, including split reads.
@@ -1256,6 +1509,7 @@ fn read_output(session: Arc<Session>, mut reader: Box<dyn Read + Send>, generati
 
 fn emit_exit(id: &str, exit_code: Option<i32>, state_revision: u64) {
     emit(EXIT_EVENT, SessionExit { session_id: id.to_owned(), exit_code, state_revision });
+    crate::mobile_remote::events::publish_pty_exit(id, exit_code, state_revision);
 }
 
 fn emit<T: Serialize + Clone>(event: &str, payload: T) {
@@ -1310,7 +1564,9 @@ impl Session {
 
     fn notify_state(&self) -> u64 {
         let revision = self.state_revision.fetch_add(1, Ordering::SeqCst) + 1;
-        emit(STATE_EVENT, self.snapshot());
+        let snapshot = self.snapshot();
+        emit(STATE_EVENT, snapshot.clone());
+        crate::mobile_remote::events::publish_pty_state(&snapshot);
         revision
     }
 

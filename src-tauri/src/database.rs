@@ -19,7 +19,7 @@ pub struct Database {
     read_path: Option<std::path::PathBuf>,
 }
 
-pub(crate) const LATEST_VERSION: u32 = 42;
+pub(crate) const LATEST_VERSION: u32 = 43;
 
 impl Database {
     /// Independent consumers can read a configured desktop without creating or migrating its DB.
@@ -944,7 +944,75 @@ impl Database {
             )?;
             tx.commit()?;
         }
-        crate::secrets::audit::prune(&connection, crate::prompts::timestamp())?;
+        if version < 43 {
+            // Mobile remote control configuration, paired devices, offline notification channels,
+            // and bounded audit trail (ADR-6). Strictly local-only: no sync_outbox triggers so
+            // device keys, relay settings, notification channels, and audit records never enter sync.
+            let tx = connection.transaction()?;
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS remote_mobile_config (
+                   singleton INTEGER PRIMARY KEY NOT NULL CHECK(singleton = 1),
+                   enabled INTEGER NOT NULL DEFAULT 0,
+                   bind_port INTEGER NOT NULL DEFAULT 37219,
+                   keep_awake INTEGER NOT NULL DEFAULT 0,
+                   allow_persistent_rules INTEGER NOT NULL DEFAULT 0,
+                   host_name TEXT NOT NULL DEFAULT '',
+                   host_id TEXT NOT NULL DEFAULT '',
+                   host_pubkey_b64 TEXT NOT NULL DEFAULT '',
+                   tunnel_url TEXT NOT NULL DEFAULT '',
+                   relay_url TEXT NOT NULL DEFAULT '',
+                   relay_room_id TEXT NOT NULL DEFAULT '',
+                   relay_token_credential_id TEXT NOT NULL DEFAULT '',
+                   notify_always_external INTEGER NOT NULL DEFAULT 0,
+                   updated_at INTEGER NOT NULL DEFAULT 0
+                 );
+                 CREATE TABLE IF NOT EXISTS remote_mobile_devices (
+                   device_id TEXT PRIMARY KEY NOT NULL,
+                   name TEXT NOT NULL,
+                   platform TEXT NOT NULL,
+                   pubkey_b64 TEXT NOT NULL,
+                   permission_level TEXT NOT NULL CHECK(permission_level IN ('readonly', 'control')),
+                   created_at INTEGER NOT NULL,
+                   last_seen_at INTEGER NOT NULL,
+                   last_transport TEXT,
+                   revoked_at INTEGER
+                 );
+                 CREATE INDEX IF NOT EXISTS idx_remote_mobile_devices_active
+                   ON remote_mobile_devices(revoked_at, last_seen_at DESC);
+                 CREATE TABLE IF NOT EXISTS remote_notify_channels (
+                   channel_id TEXT PRIMARY KEY NOT NULL,
+                   kind TEXT NOT NULL CHECK(kind IN ('webhook', 'ntfy', 'bark')),
+                   name TEXT NOT NULL,
+                   endpoint_url TEXT NOT NULL,
+                   credential_id TEXT,
+                   enabled INTEGER NOT NULL DEFAULT 1,
+                   events_json TEXT NOT NULL CHECK(json_valid(events_json)),
+                   last_status TEXT,
+                   last_error TEXT,
+                   last_sent_at INTEGER,
+                   created_at INTEGER NOT NULL
+                 );
+                 CREATE TABLE IF NOT EXISTS remote_mobile_audit (
+                   id TEXT PRIMARY KEY NOT NULL,
+                   timestamp INTEGER NOT NULL,
+                   event_kind TEXT NOT NULL,
+                   outcome TEXT NOT NULL,
+                   device_id TEXT,
+                   device_name TEXT,
+                   transport TEXT,
+                   action TEXT,
+                   session_id TEXT,
+                   reason_code TEXT
+                 );
+                 CREATE INDEX IF NOT EXISTS idx_remote_mobile_audit_ts
+                   ON remote_mobile_audit(timestamp DESC, id DESC);
+                 PRAGMA user_version = 43;",
+            )?;
+            tx.commit()?;
+        }
+        let now = crate::prompts::timestamp();
+        crate::secrets::audit::prune(&connection, now)?;
+        crate::mobile_remote::storage::prune_audit(&connection, i64::try_from(now).unwrap_or(0))?;
         Ok(Self {
             connection: Mutex::new(connection),
             read_path: (path != Path::new(":memory:") && !path.as_os_str().is_empty())
@@ -1082,6 +1150,16 @@ fn test_template() -> &'static TestTemplate {
 /// strict CREATE TABLE checks and never repair a contradictory user_version.
 #[cfg(test)]
 pub(crate) fn remove_later_fixture_tables(conn: &Connection, target_version: u32) -> rusqlite::Result<()> {
+    if target_version < 43 {
+        for table in [
+            "remote_mobile_audit",
+            "remote_notify_channels",
+            "remote_mobile_devices",
+            "remote_mobile_config",
+        ] {
+            conn.execute_batch(&format!("DROP TABLE IF EXISTS {table};"))?;
+        }
+    }
     if target_version < 42 {
         conn.execute_batch("DROP TABLE IF EXISTS acp_permission_rules;")?;
     }
@@ -1524,5 +1602,81 @@ mod tests {
         assert_eq!(expected.0, LATEST_VERSION);
         assert_eq!(schema(&templated_disk), expected);
         assert_eq!(schema(&templated_mem), expected);
+    }
+
+    #[test]
+    fn v42_database_migrates_to_v43_with_local_only_mobile_remote_tables() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("cliora-v42.db");
+        {
+            let db = Database::open(&path).unwrap();
+            db.with_connection(|conn| {
+                conn.execute(
+                    "INSERT INTO acp_permission_rules
+                       (id, project_key, tool_id, tool_kind, command_prefix, label, created_at)
+                     VALUES ('rule-1', '/repo', 'codex', 'bash', 'cargo test', 'Allow tests', 100)",
+                    [],
+                )
+                .map_err(|error| error.to_string())?;
+                super::remove_later_fixture_tables(conn, 42)
+                    .map_err(|error| error.to_string())?;
+                conn.execute_batch("PRAGMA user_version = 42;")
+                    .map_err(|error| error.to_string())?;
+                Ok(())
+            })
+            .unwrap();
+        }
+
+        let db = Database::open(&path).unwrap();
+        db.with_connection(|conn| {
+            let version: u32 = conn
+                .query_row("PRAGMA user_version", [], |row| row.get(0))
+                .map_err(|error| error.to_string())?;
+            assert_eq!(version, LATEST_VERSION);
+
+            // Existing v42 data survives untouched.
+            let rule_label: String = conn
+                .query_row(
+                    "SELECT label FROM acp_permission_rules WHERE id = 'rule-1'",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(|error| error.to_string())?;
+            assert_eq!(rule_label, "Allow tests");
+
+            // All 4 v43 tables exist and have zero sync_outbox triggers (strictly local-only).
+            for table in [
+                "remote_mobile_config",
+                "remote_mobile_devices",
+                "remote_notify_channels",
+                "remote_mobile_audit",
+            ] {
+                let count: i64 = conn
+                    .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| row.get(0))
+                    .map_err(|error| error.to_string())?;
+                assert_eq!(count, 0);
+
+                let triggers: i64 = conn
+                    .query_row(
+                        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ?1",
+                        params![table],
+                        |row| row.get(0),
+                    )
+                    .map_err(|error| error.to_string())?;
+                assert_eq!(triggers, 0, "table {table} must remain local-only without sync triggers");
+            }
+            Ok(())
+        })
+        .unwrap();
+
+        // Higher user_version must fail closed.
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch("PRAGMA user_version = 44;").unwrap();
+        }
+        assert!(matches!(
+            Database::open(&path),
+            Err(OpenError::UnsupportedVersion(44))
+        ));
     }
 }

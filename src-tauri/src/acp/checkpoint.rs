@@ -1283,6 +1283,7 @@ impl Session {
             )
         };
         self.notice("info", "checkpoint_reverted", detail);
+        super::emit_worktree_changed(&self.id, "checkpoint_reverted");
         Ok(result)
     }
 }
@@ -1314,10 +1315,15 @@ impl Session {
         if let Some(reason) = target_unavailable(self.target()) {
             return Ok(refused("unavailable", Some(reason)));
         }
-        self.with_idle_checkpoints(|store| {
-            store.revert_hunk_local(&self.directory, scope, path, base_ref, expected_hash, hunk)
-        })
-        .unwrap_or_else(|| Ok(refused("turn_busy", None)))
+        let outcome = self
+            .with_idle_checkpoints(|store| {
+                store.revert_hunk_local(&self.directory, scope, path, base_ref, expected_hash, hunk)
+            })
+            .unwrap_or_else(|| Ok(refused("turn_busy", None)))?;
+        if outcome.status == "reverted" {
+            super::emit_worktree_changed(&self.id, "hunk_reverted");
+        }
+        Ok(outcome)
     }
 
     pub(super) fn undo_revert(&self, undo_id: &str) -> Result<AcpUndoResult, String> {
@@ -1334,6 +1340,7 @@ impl Session {
                 "revert_undone",
                 format!("已撤销上一次回退，恢复 {} 个文件（{}）。", result.paths.len(), result.paths.join("、")),
             );
+            super::emit_worktree_changed(&self.id, "revert_undone");
         }
         Ok(result)
     }

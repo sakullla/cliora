@@ -90,6 +90,7 @@ pub mod library;
 pub mod git_context;
 pub mod git_status;
 pub mod git_worktree;
+pub mod mobile_remote;
 #[cfg(all(test, target_os = "macos"))]
 #[path = "../../tests/platform/macos.rs"]
 mod macos_tests;
@@ -188,6 +189,7 @@ pub fn run() {
             // The secret broker serves the CLI (and later MCP) helper for this user
             // session; every request is authorized and audited here.
             commands::start_secret_broker(app.handle());
+            mobile_remote::install(app.handle().clone());
             let usage_handle = app.handle().clone();
             std::thread::spawn(move || loop {
                 let _ = commands::usage_background_tick(&usage_handle);
@@ -652,7 +654,20 @@ pub fn run() {
             commands::prepare_native_import_from_disk,
             commands::read_native_file_for_edit,
             commands::set_codex_reasoning_effort,
-            commands::preview_native_profile
+            commands::preview_native_profile,
+            commands::mobile_remote_status,
+            commands::mobile_remote_update_config,
+            commands::mobile_remote_issue_pairing_ticket,
+            commands::mobile_remote_list_devices,
+            commands::mobile_remote_set_device_permission,
+            commands::mobile_remote_revoke_device,
+            commands::mobile_remote_list_notify_channels,
+            commands::mobile_remote_save_notify_channel,
+            commands::mobile_remote_delete_notify_channel,
+            commands::mobile_remote_test_notify_channel,
+            commands::mobile_remote_list_audit,
+            commands::mobile_remote_reclaim_pty_width,
+            commands::mobile_remote_list_pty_grids
         ])
         .build(tauri::generate_context!())
         .expect("failed to run Cliora")
@@ -691,6 +706,7 @@ async fn auto_check_update(handle: tauri::AppHandle) {
 /// Dock click on macOS. A hidden main window stays hidden unless we show it.
 fn handle_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
     if matches!(event, tauri::RunEvent::ExitRequested { .. }) {
+        mobile_remote::shutdown();
         if let Err(error) = commands::checkpoint_workbench(app) {
             eprintln!("工作台恢复检查点保存失败：{error}");
         }

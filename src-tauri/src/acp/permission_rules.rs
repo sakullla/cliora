@@ -521,7 +521,7 @@ mod tests {
         let db = Database::open(&path).unwrap();
         db.with_connection(|conn| {
             let version: u32 = conn.query_row("PRAGMA user_version", [], |row| row.get(0)).map_err(|e| e.to_string())?;
-            assert_eq!(version, 42);
+            assert!(version >= 42);
             assert_eq!(version, crate::database::LATEST_VERSION);
             Ok(())
         })
