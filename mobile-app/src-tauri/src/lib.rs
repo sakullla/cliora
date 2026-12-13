@@ -14,10 +14,13 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use tauri::{Emitter, Manager};
+use tauri_plugin_notification::NotificationExt;
 
 use crate::commands::MobileAppState;
 use crate::connection::{CompanionEvent, ConnectionConfig, MobileConnectionManager};
-use crate::notifications::TauriNotificationDispatcher;
+use crate::notifications::{
+    route_from_action_extras, TauriNotificationDispatcher, LOCAL_NOTIFICATION_ACTION_EVENT,
+};
 use crate::storage::MobileStore;
 
 /// Unified Tauri WebView event channel for all companion updates.
@@ -65,6 +68,20 @@ pub fn run() {
                         Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                     }
+                }
+            });
+
+            // Forward native OS notification taps to the mobile WebView for host/session routing.
+            let tap_app = app.handle().clone();
+            let _ = app.notification().on_action(move |performed| {
+                if performed.action_id() == "dismiss" {
+                    return;
+                }
+                if let Some(route) = performed
+                    .notification()
+                    .and_then(|notification| route_from_action_extras(notification.extra()))
+                {
+                    let _ = tap_app.emit(LOCAL_NOTIFICATION_ACTION_EVENT, &route);
                 }
             });
 

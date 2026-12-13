@@ -329,10 +329,15 @@ pub fn mobile_dispatch_local_notification(
     body: String,
     kind: Option<String>,
     session_id: Option<String>,
+    session_kind: Option<String>,
 ) -> bool {
-    state
-        .manager
-        .dispatch_local_notification(&title, &body, kind.as_deref(), session_id)
+    state.manager.dispatch_local_notification(
+        &title,
+        &body,
+        kind.as_deref(),
+        session_id,
+        session_kind.as_deref(),
+    )
 }
 
 #[tauri::command]

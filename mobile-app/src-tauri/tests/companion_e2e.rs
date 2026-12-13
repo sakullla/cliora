@@ -704,8 +704,12 @@ async fn encrypted_pairing_and_rpc_roundtrip_through_live_relay() {
     .expect("received both local notifications");
 
     let notes = notifier.take_all();
-    assert!(notes.iter().any(|n| n.kind == "secret_desktop_only" && n.body.contains("ANTHROPIC_API_KEY")));
-    assert!(notes.iter().any(|n| n.kind == "approval" && !n.body.contains("SHOULD_NOT_APPEAR")));
+    assert!(notes.iter().any(|n| n.kind == "secret_desktop_only"
+        && n.session_kind.as_deref() == Some("secret_prompt")
+        && n.body.contains("ANTHROPIC_API_KEY")));
+    assert!(notes.iter().any(|n| n.kind == "approval"
+        && n.session_kind.as_deref() == Some("acp")
+        && !n.body.contains("SHOULD_NOT_APPEAR")));
 
     manager.disconnect().await;
     host_bridge.stop().await;

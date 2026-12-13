@@ -692,6 +692,7 @@ impl MobileConnectionManager {
         body: &str,
         kind: Option<&str>,
         session_id: Option<String>,
+        session_kind: Option<&str>,
     ) -> bool {
         let status = self.status();
         let host_id = status.host_id.unwrap_or_else(|| "local".to_owned());
@@ -705,6 +706,7 @@ impl MobileConnectionManager {
             title,
             body,
             session_id,
+            session_kind,
         )
     }
 

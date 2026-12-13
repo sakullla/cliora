@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use mobile_protocol::{
     sanitize_notification_text, AttentionItem, AttentionKind, RemoteEvent,
-    SecretApprovalReadonlyNotice,
+    SecretApprovalReadonlyNotice, SessionKind,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -20,6 +20,9 @@ use crate::sync::extract_acp_state;
 
 /// Event name emitted to the mobile WebView whenever a local notification is dispatched.
 pub const LOCAL_NOTIFICATION_EVENT: &str = "cliora-mobile:local-notification";
+
+/// Event name emitted to the mobile WebView when the user taps a native OS notification.
+pub const LOCAL_NOTIFICATION_ACTION_EVENT: &str = "cliora-mobile:local-notification-action";
 
 /// Strictly desensitized payload passed to the native OS notification hook and WebView toast listener.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -33,7 +36,89 @@ pub struct LocalNotificationPayload {
     pub body: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_kind: Option<String>,
     pub timestamp: u64,
+}
+
+/// Strictly desensitized navigation target extracted from a native OS notification tap.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalNotificationRoute {
+    pub host_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_kind: Option<String>,
+    pub kind: String,
+}
+
+fn session_kind_str(kind: SessionKind) -> &'static str {
+    match kind {
+        SessionKind::Acp => "acp",
+        SessionKind::Pty => "pty",
+        SessionKind::SecretPrompt => "secret_prompt",
+    }
+}
+
+fn normalize_session_kind(raw: Option<&str>) -> Option<String> {
+    match raw.map(str::trim) {
+        Some("acp") => Some("acp".to_owned()),
+        Some("pty") => Some("pty".to_owned()),
+        Some("secret_prompt") => Some("secret_prompt".to_owned()),
+        _ => None,
+    }
+}
+
+/// Build strictly desensitized routing metadata pairs attached to native OS notifications.
+pub fn notification_routing_extras(payload: &LocalNotificationPayload) -> Vec<(&'static str, String)> {
+    let mut extras = vec![
+        ("hostId", payload.host_id.clone()),
+        ("category", payload.kind.clone()),
+        ("kind", payload.kind.clone()),
+    ];
+    if let Some(ref session_id) = payload.session_id {
+        if !session_id.is_empty() {
+            extras.push(("sessionId", session_id.clone()));
+        }
+    }
+    if let Some(ref session_kind) = payload.session_kind {
+        if let Some(normalized) = normalize_session_kind(Some(session_kind)) {
+            extras.push(("sessionKind", normalized));
+        }
+    }
+    extras
+}
+
+/// Extract a desensitized navigation route from `tauri-plugin-notification` action extras.
+pub fn route_from_action_extras(extra: &HashMap<String, Value>) -> Option<LocalNotificationRoute> {
+    let host_id = extra
+        .get("hostId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())?
+        .to_owned();
+    let session_id = extra
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let session_kind = normalize_session_kind(extra.get("sessionKind").and_then(Value::as_str));
+    let kind = extra
+        .get("category")
+        .or_else(|| extra.get("kind"))
+        .and_then(Value::as_str)
+        .map(|s| sanitize_notification_text(s, 32))
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "info".to_owned());
+
+    Some(LocalNotificationRoute {
+        host_id,
+        session_id,
+        session_kind,
+        kind,
+    })
 }
 
 /// Pluggable local notification sink (native Tauri plugin in production, recorder in tests).
@@ -106,13 +191,18 @@ impl LocalNotificationDispatcher for TauriNotificationDispatcher {
         let _ = self.app.emit(LOCAL_NOTIFICATION_EVENT, &payload);
 
         // Best-effort native OS notification via `tauri-plugin-notification` (never blocks).
-        self.app
+        // Attach strictly desensitized routing metadata for click-to-navigate handling.
+        let mut builder = self
+            .app
             .notification()
             .builder()
             .title(&payload.title)
             .body(&payload.body)
-            .show()
-            .is_ok()
+            .auto_cancel();
+        for (key, value) in notification_routing_extras(&payload) {
+            builder = builder.extra(key, value);
+        }
+        builder.show().is_ok()
     }
 }
 
@@ -170,6 +260,7 @@ impl NotificationRouter {
                             sanitize_notification_text(session_id, 32)
                         ),
                         session_id: Some(session_id.clone()),
+                        session_kind: Some("pty".to_owned()),
                         timestamp: now,
                     });
                 }
@@ -179,6 +270,7 @@ impl NotificationRouter {
     }
 
     /// Explicitly trigger a sanitized local notification from a frontend command.
+    #[allow(clippy::too_many_arguments)]
     pub fn dispatch_manual(
         &self,
         host_id: &str,
@@ -187,6 +279,7 @@ impl NotificationRouter {
         title: &str,
         body: &str,
         session_id: Option<String>,
+        session_kind: Option<&str>,
     ) -> bool {
         let now = unix_now_secs();
         let safe_host = sanitize_notification_text(host_name, 48);
@@ -205,6 +298,7 @@ impl NotificationRouter {
             title: safe_title,
             body: safe_body,
             session_id,
+            session_kind: normalize_session_kind(session_kind),
             timestamp: now,
         })
     }
@@ -258,6 +352,7 @@ impl NotificationRouter {
                 title: format!("{safe_host} · Task Completed"),
                 body: format!("ACP session {safe_session} finished its turn."),
                 session_id: Some(session_id.to_owned()),
+                session_kind: Some("acp".to_owned()),
                 timestamp: unix_now_secs(),
             });
         }
@@ -295,6 +390,7 @@ impl NotificationRouter {
             title: format!("{safe_host} · Desktop Secret Approval"),
             body: sanitize_notification_text(&body, 140),
             session_id: notice.session_id.clone(),
+            session_kind: Some("secret_prompt".to_owned()),
             timestamp: unix_now_secs(),
         });
     }
@@ -355,6 +451,7 @@ impl NotificationRouter {
             title: format!("{safe_host} · {heading}"),
             body: sanitize_notification_text(&body, 140),
             session_id: item.session_id.clone(),
+            session_kind: Some(session_kind_str(item.session_kind).to_owned()),
             timestamp: item.updated_at,
         });
     }
@@ -377,7 +474,6 @@ impl NotificationRouter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use mobile_protocol::SessionKind;
     use serde_json::json;
 
     #[test]
@@ -412,6 +508,7 @@ mod tests {
         let sent = recorder.take_all();
         assert_eq!(sent.len(), 1);
         assert_eq!(sent[0].kind, "approval");
+        assert_eq!(sent[0].session_kind.as_deref(), Some("acp"));
         assert!(!sent[0].body.contains('\n'));
         assert!(!sent[0].body.contains("API_KEY"));
 
@@ -453,6 +550,7 @@ mod tests {
         let secrets = recorder.take_all();
         assert_eq!(secrets.len(), 1);
         assert_eq!(secrets[0].kind, "secret_desktop_only");
+        assert_eq!(secrets[0].session_kind.as_deref(), Some("secret_prompt"));
         assert!(secrets[0].body.contains("OPENAI_API_KEY"));
 
         // ACP running -> ready (end_turn) triggers desensitized task-completed notification.
@@ -483,5 +581,157 @@ mod tests {
         assert_eq!(completed.len(), 1);
         assert_eq!(completed[0].kind, "completed");
         assert_eq!(completed[0].session_id.as_deref(), Some("acp-9"));
+        assert_eq!(completed[0].session_kind.as_deref(), Some("acp"));
+    }
+
+    #[test]
+    fn populates_session_kind_camel_case_json_and_desensitized_routing_extras() {
+        let recorder = Arc::new(RecordingNotificationDispatcher::new());
+        let router = NotificationRouter::new(recorder.clone());
+
+        // 1. PTY Attention failure maps SessionKind::Pty -> "pty".
+        router.handle_remote_event(
+            "host-pty",
+            "Build Box",
+            &RemoteEvent::AttentionUpdated {
+                items: vec![AttentionItem {
+                    item_id: "pty-attn-1".to_owned(),
+                    kind: AttentionKind::Failure,
+                    session_id: Some("pty-42".to_owned()),
+                    session_kind: SessionKind::Pty,
+                    host_label: "local".to_owned(),
+                    target_id: None,
+                    title: "cargo test failed".to_owned(),
+                    project_name: Some("cliora".to_owned()),
+                    tool_id: None,
+                    summary: "SECRET_TOKEN=leaked".to_owned(),
+                    pending_count: 1,
+                    expires_at: None,
+                    updated_at: 1_700_000_010,
+                    secret_aliases: vec![],
+                }],
+                secret_notices: vec![],
+            },
+        );
+        // 2. Non-zero PtyExit also sets session_kind = "pty".
+        router.handle_remote_event(
+            "host-pty",
+            "Build Box",
+            &RemoteEvent::PtyExit {
+                session_id: "pty-99".to_owned(),
+                exit_code: Some(137),
+                state_revision: Some(4),
+            },
+        );
+        // 3. AttentionItem with SessionKind::SecretPrompt sets session_kind = "secret_prompt".
+        router.handle_remote_event(
+            "host-sec",
+            "Studio Mac",
+            &RemoteEvent::AttentionUpdated {
+                items: vec![AttentionItem {
+                    item_id: "secret-attn-2".to_owned(),
+                    kind: AttentionKind::SecretDesktopOnly,
+                    session_id: Some("acp-sec".to_owned()),
+                    session_kind: SessionKind::SecretPrompt,
+                    host_label: "local".to_owned(),
+                    target_id: None,
+                    title: "Prompt Secrets".to_owned(),
+                    project_name: None,
+                    tool_id: None,
+                    summary: "raw_secret=never_shown".to_owned(),
+                    pending_count: 1,
+                    expires_at: Some(1_700_000_999),
+                    updated_at: 1_700_000_020,
+                    secret_aliases: vec!["STRIPE_KEY".to_owned()],
+                }],
+                secret_notices: vec![],
+            },
+        );
+
+        let sent = recorder.take_all();
+        assert_eq!(sent.len(), 3);
+
+        // Verify PTY Attention item payload + camelCase serialization + extras roundtrip.
+        assert_eq!(sent[0].kind, "failure");
+        assert_eq!(sent[0].session_id.as_deref(), Some("pty-42"));
+        assert_eq!(sent[0].session_kind.as_deref(), Some("pty"));
+        let serialized = serde_json::to_value(&sent[0]).expect("serialize payload");
+        assert_eq!(serialized["hostId"], "host-pty");
+        assert_eq!(serialized["sessionId"], "pty-42");
+        assert_eq!(serialized["sessionKind"], "pty");
+        assert_eq!(serialized["kind"], "failure");
+        assert!(!serialized.to_string().contains("SECRET_TOKEN"));
+
+        let extras_map: HashMap<String, Value> = notification_routing_extras(&sent[0])
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), Value::String(v)))
+            .collect();
+        assert_eq!(
+            extras_map.get("hostId").and_then(Value::as_str),
+            Some("host-pty")
+        );
+        assert_eq!(
+            extras_map.get("sessionId").and_then(Value::as_str),
+            Some("pty-42")
+        );
+        assert_eq!(
+            extras_map.get("sessionKind").and_then(Value::as_str),
+            Some("pty")
+        );
+        assert_eq!(
+            extras_map.get("category").and_then(Value::as_str),
+            Some("failure")
+        );
+        // Extras only contain routing metadata, never free-form body text.
+        assert!(!extras_map.contains_key("body"));
+        assert!(!extras_map.contains_key("title"));
+
+        let route = route_from_action_extras(&extras_map).expect("extract route");
+        assert_eq!(
+            route,
+            LocalNotificationRoute {
+                host_id: "host-pty".to_owned(),
+                session_id: Some("pty-42".to_owned()),
+                session_kind: Some("pty".to_owned()),
+                kind: "failure".to_owned(),
+            }
+        );
+
+        // Verify PtyExit payload.
+        assert_eq!(sent[1].kind, "failure");
+        assert_eq!(sent[1].session_id.as_deref(), Some("pty-99"));
+        assert_eq!(sent[1].session_kind.as_deref(), Some("pty"));
+
+        // Verify SecretDesktopOnly AttentionItem payload.
+        assert_eq!(sent[2].kind, "secret_desktop_only");
+        assert_eq!(sent[2].session_id.as_deref(), Some("acp-sec"));
+        assert_eq!(sent[2].session_kind.as_deref(), Some("secret_prompt"));
+        assert!(!sent[2].body.contains("raw_secret"));
+
+        // Manual dispatch sanitizes session_kind (accepts allowlisted values, drops unknown).
+        assert!(router.dispatch_manual(
+            "host-1",
+            "Mac",
+            "approval",
+            "Title",
+            "Body",
+            Some("acp-3".to_owned()),
+            Some("acp"),
+        ));
+        assert!(router.dispatch_manual(
+            "host-1",
+            "Mac",
+            "info",
+            "Title",
+            "Body",
+            None,
+            Some("unexpected_kind"),
+        ));
+        let manual = recorder.take_all();
+        assert_eq!(manual.len(), 2);
+        assert_eq!(manual[0].session_kind.as_deref(), Some("acp"));
+        assert_eq!(manual[1].session_kind, None);
+        let manual_none_json = serde_json::to_value(&manual[1]).expect("serialize manual");
+        assert!(manual_none_json.get("sessionKind").is_none());
     }
 }
