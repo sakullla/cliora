@@ -4140,6 +4140,15 @@ impl Session {
         Ok(())
     }
 
+    fn pending_permission_option_kind(&self, request_id: &str, option_id: &str) -> Option<String> {
+        let permissions = guard(&self.permissions);
+        permissions
+            .iter()
+            .find(|item| item.request_id == request_id)
+            .and_then(|item| item.options.iter().find(|opt| opt.option_id == option_id))
+            .map(|opt| opt.kind.clone())
+    }
+
     fn respond(&self, request_id: &str, option_id: Option<&str>) -> Result<(), String> {
         let pending = {
             let mut permissions = guard(&self.permissions);
@@ -5409,6 +5418,18 @@ fn now_epoch_ms() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_millis() as u64)
         .unwrap_or(0)
+}
+
+/// Look up the protocol `kind` (e.g. `allow_once`, `allow_always`, `reject_always`)
+/// of a pending permission option without consuming or modifying the card.
+pub fn pending_permission_option_kind(
+    id: &str,
+    request_id: &str,
+    option_id: &str,
+) -> Option<String> {
+    lookup(id)
+        .ok()?
+        .pending_permission_option_kind(request_id, option_id)
 }
 
 /// Answer a pending authorization request. The option must belong to the card;

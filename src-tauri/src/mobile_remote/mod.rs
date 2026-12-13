@@ -35,7 +35,7 @@ use tokio::sync::mpsc;
 
 use crate::credentials::{AppCredentialStore, CredentialStore};
 use crate::database::Database;
-use crate::mobile_remote::attention::{collect_live_attention, AttentionTracker};
+use crate::mobile_remote::attention::{collect_live_attention_with_db, AttentionTracker};
 use crate::mobile_remote::events::InternalSignal;
 use crate::mobile_remote::network::{build_endpoint_candidates, normalize_ws_url};
 use crate::mobile_remote::notify::{
@@ -305,11 +305,12 @@ fn handle_internal_signal(
     tracker: &mut AttentionTracker,
     signal: InternalSignal,
 ) {
-    let attn = collect_live_attention();
+    let db = crate::commands::app_database(app);
+    let attn = collect_live_attention_with_db(db.as_deref());
     events::publish_attention_updated(attn.items.clone(), attn.secret_notices.clone());
     crate::attention::sync_backend_badge(app, attn.items.len(), attn.running_count);
 
-    let Some(db) = crate::commands::app_database(app) else {
+    let Some(db) = db else {
         return;
     };
     let Ok(cfg) = load_config(&db) else {
@@ -2294,6 +2295,366 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    #[tokio::test]
+    async fn persistent_permission_options_locked_for_single_and_batch_until_desktop_enables() {
+        use std::io::{BufRead, BufReader, Write};
+        use std::time::{Duration, Instant};
+
+        use crate::acp::{AcpIo, AcpStart, ProtocolPreference, SessionEnvironment};
+        use crate::adapters::{AcpCommand, LaunchMode};
+        use crate::mobile_remote::rpc_handler::{dispatch_rpc, RpcContext};
+        use crate::mobile_remote::storage::{
+            list_audit, load_config, save_config, MobileRemoteConfigUpdate,
+        };
+        use mobile_protocol::{
+            AuditEventKind, AuditOutcome, BatchPermissionDecision, ErrorCode, RpcRequest,
+            RpcResponse, RpcResult, TransportKind,
+        };
+
+        let (db, creds, _shared) = test_host_shared();
+        // Ensure allow_persistent_rules is false (default).
+        let cfg = load_config(&db).unwrap();
+        assert!(!cfg.allow_persistent_rules);
+
+        let ctx = RpcContext {
+            db: db.clone(),
+            app: None,
+            device_id: "dev-control-perm".into(),
+            device_name: "Pixel".into(),
+            transport: TransportKind::Lan,
+        };
+
+        let (c2s_r, c2s_w) = os_pipe::pipe_pair();
+        let (s2c_r, mut s2c_w) = os_pipe::pipe_pair();
+
+        let agent_thread = std::thread::spawn(move || {
+            let mut reader = BufReader::new(c2s_r);
+            let mut line = String::new();
+            let mut answered = 0usize;
+            while reader.read_line(&mut line).unwrap_or(0) > 0 {
+                let raw = std::mem::take(&mut line);
+                let Ok(msg) = serde_json::from_str::<serde_json::Value>(&raw) else {
+                    continue;
+                };
+                let method = msg.get("method").and_then(|v| v.as_str()).unwrap_or("");
+                let id = msg.get("id").cloned();
+                if method == "initialize" {
+                    let reply = serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": {
+                            "protocolVersion": 1,
+                            "agentCapabilities": {},
+                            "agentInfo": { "name": "mock-perm-agent", "version": "1.0" }
+                        }
+                    });
+                    let _ = writeln!(s2c_w, "{reply}");
+                    let _ = s2c_w.flush();
+                } else if method == "session/new" {
+                    let reply = serde_json::json!({
+                        "jsonrpc": "2.0",
+                        "id": id,
+                        "result": { "sessionId": "native-perm-1" }
+                    });
+                    let _ = writeln!(s2c_w, "{reply}");
+                    let _ = s2c_w.flush();
+                } else if method == "session/prompt" {
+                    // Emit two pending permission cards offering allow_once, allow_always, and reject_always
+                    // using custom optionIds so backend must inspect `option.kind`.
+                    for (perm_id, tc_id) in [(901, "tc-perm-1"), (902, "tc-perm-2")] {
+                        let perm = serde_json::json!({
+                            "jsonrpc": "2.0",
+                            "id": perm_id,
+                            "method": "session/request_permission",
+                            "params": {
+                                "sessionId": "native-perm-1",
+                                "toolCall": {
+                                    "toolCallId": tc_id,
+                                    "title": format!("Tool {tc_id}"),
+                                    "kind": "execute",
+                                    "status": "pending"
+                                },
+                                "options": [
+                                    { "optionId": "opt-once", "name": "Allow once", "kind": "allow_once" },
+                                    { "optionId": "opt-always", "name": "Allow always", "kind": "allow_always" },
+                                    { "optionId": "opt-reject-always", "name": "Reject always", "kind": "reject_always" }
+                                ]
+                            }
+                        });
+                        let _ = writeln!(s2c_w, "{perm}");
+                        let _ = s2c_w.flush();
+                    }
+                } else if matches!(id, Some(ref v) if v == &serde_json::json!(901) || v == &serde_json::json!(902)) {
+                    answered += 1;
+                    if answered >= 2 {
+                        let done = serde_json::json!({
+                            "jsonrpc": "2.0",
+                            "id": 3,
+                            "result": { "stopReason": "end_turn" }
+                        });
+                        let _ = writeln!(s2c_w, "{done}");
+                        let _ = s2c_w.flush();
+                    }
+                }
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let spec = AcpStart {
+            tool_id: "codex".into(),
+            project_id: None,
+            directory: dir.path().to_path_buf(),
+            mode: LaunchMode::Normal,
+            command: AcpCommand {
+                program: std::path::PathBuf::new(),
+                args: vec![],
+                environment: vec![],
+                remove_environment: vec![],
+                origin: "test",
+                yolo: None,
+                yolo_mode: None,
+            },
+            environment: vec![],
+            remove_environment: vec![],
+            credential: None,
+            session_markers: &[],
+            initial_prompt: None,
+            resume_native_id: None,
+            timeout: Duration::from_secs(5),
+            yolo_mode: None,
+            protocol: ProtocolPreference::V1Only,
+            session_environment: SessionEnvironment::default(),
+            endpoint: None,
+            remote_target: None,
+            ssh_owner: None,
+        };
+        let io = AcpIo {
+            reader: Box::new(s2c_r),
+            writer: Box::new(c2s_w),
+            diagnostics: None,
+            shutdown: Some(Box::new(|| {})),
+        };
+        let snap = crate::acp::open(spec, io).expect("open mock acp session");
+        let sid = snap.id.clone();
+
+        let sent = dispatch_rpc(
+            ctx.clone(),
+            RpcRequest::AcpSendPrompt {
+                session_id: sid.clone(),
+                text: "Trigger two permissions".into(),
+                attachments: vec![],
+            },
+        )
+        .await;
+        assert!(matches!(sent, RpcResult::Ok { .. }));
+
+        // Wait until both permission cards arrive.
+        let mut pending_ids = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while Instant::now() < deadline {
+            if let Ok(cur) = crate::acp::snapshot(&sid) {
+                if cur.pending.len() >= 2 {
+                    pending_ids = cur.pending.clone();
+                    break;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(pending_ids.len(), 2, "both permission requests arrived");
+        let req1 = pending_ids[0].clone();
+        let req2 = pending_ids[1].clone();
+
+        // 1. Single allow_always rejected when allow_persistent_rules = false.
+        let denied_allow = dispatch_rpc(
+            ctx.clone(),
+            RpcRequest::AcpRespondPermission {
+                session_id: sid.clone(),
+                request_id: req1.clone(),
+                option_id: Some("opt-always".into()),
+                cancelled: false,
+            },
+        )
+        .await;
+        assert!(matches!(
+            denied_allow,
+            RpcResult::Err { ref error } if error.code == ErrorCode::ForbiddenHighRiskLocked
+        ));
+
+        // 2. Single reject_always also rejected when allow_persistent_rules = false.
+        let denied_reject = dispatch_rpc(
+            ctx.clone(),
+            RpcRequest::AcpRespondPermission {
+                session_id: sid.clone(),
+                request_id: req1.clone(),
+                option_id: Some("opt-reject-always".into()),
+                cancelled: false,
+            },
+        )
+        .await;
+        assert!(matches!(
+            denied_reject,
+            RpcResult::Err { ref error } if error.code == ErrorCode::ForbiddenHighRiskLocked
+        ));
+
+        // 3. Batch containing [allow_once, allow_always] fails atomically WITHOUT settling req1!
+        let denied_batch = dispatch_rpc(
+            ctx.clone(),
+            RpcRequest::AcpRespondBatchPermission {
+                session_id: sid.clone(),
+                decisions: vec![
+                    BatchPermissionDecision {
+                        request_id: req1.clone(),
+                        option_id: Some("opt-once".into()),
+                        cancelled: false,
+                    },
+                    BatchPermissionDecision {
+                        request_id: req2.clone(),
+                        option_id: Some("opt-always".into()),
+                        cancelled: false,
+                    },
+                ],
+            },
+        )
+        .await;
+        assert!(matches!(
+            denied_batch,
+            RpcResult::Err { ref error } if error.code == ErrorCode::ForbiddenHighRiskLocked
+        ));
+
+        // Both cards must still be pending (atomic rejection did not partially settle req1).
+        let after_denied = crate::acp::snapshot(&sid).unwrap();
+        assert_eq!(after_denied.pending.len(), 2);
+
+        // Verify ForbiddenRejected / ForbiddenHighRiskLocked audit entries were recorded.
+        let audits = list_audit(&db, 20).unwrap();
+        assert!(audits.iter().any(|entry| {
+            entry.event_kind == AuditEventKind::ForbiddenRejected
+                && entry.outcome == AuditOutcome::Denied
+                && entry.reason_code == Some(ErrorCode::ForbiddenHighRiskLocked)
+                && entry.action.as_deref() == Some("acp_respond_permission")
+        }));
+        assert!(audits.iter().any(|entry| {
+            entry.event_kind == AuditEventKind::ForbiddenRejected
+                && entry.outcome == AuditOutcome::Denied
+                && entry.reason_code == Some(ErrorCode::ForbiddenHighRiskLocked)
+                && entry.action.as_deref() == Some("acp_respond_batch_permission")
+        }));
+
+        // 4. allow_once on req1 succeeds even while allow_persistent_rules = false.
+        let once_ok = dispatch_rpc(
+            ctx.clone(),
+            RpcRequest::AcpRespondPermission {
+                session_id: sid.clone(),
+                request_id: req1.clone(),
+                option_id: Some("opt-once".into()),
+                cancelled: false,
+            },
+        )
+        .await;
+        assert!(matches!(
+            once_ok,
+            RpcResult::Ok {
+                data: RpcResponse::ActionAck(ack)
+            } if ack.settled
+        ));
+
+        // 5. After desktop explicitly enables allow_persistent_rules, allow_always on req2 succeeds.
+        save_config(
+            &db,
+            &creds,
+            MobileRemoteConfigUpdate {
+                allow_persistent_rules: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let always_ok = dispatch_rpc(
+            ctx.clone(),
+            RpcRequest::AcpRespondPermission {
+                session_id: sid.clone(),
+                request_id: req2.clone(),
+                option_id: Some("opt-always".into()),
+                cancelled: false,
+            },
+        )
+        .await;
+        assert!(matches!(
+            always_ok,
+            RpcResult::Ok {
+                data: RpcResponse::ActionAck(ack)
+            } if ack.settled
+        ));
+
+        let _ = crate::acp::close(&sid);
+        let _ = agent_thread.join();
+    }
+
+    #[test]
+    fn relay_room_token_base64_threshold_matches_mobile_relay_16_byte_minimum() {
+        use base64::engine::general_purpose::STANDARD as B64_STD;
+        use base64::Engine as _;
+        use crate::mobile_remote::storage::{load_relay_room_token, CRED_RELAY_TOKEN};
+        use mobile_protocol::{
+            compute_relay_register_mac, verify_relay_register_mac, RelayRegister, RelayRole,
+            PROTOCOL_NAME,
+        };
+
+        let creds = MemoryCredentials::default();
+
+        // 1. 16-char Base64-shaped passphrase ("cliorarelaytoken" decodes to 12 bytes < 16)
+        // must stay raw UTF-8 bytes so it matches mobile-relay's MIN_DECODED_B64_TOKEN_LEN = 16.
+        creds.put(CRED_RELAY_TOKEN, "cliorarelaytoken").unwrap();
+        let loaded = load_relay_room_token(&creds).unwrap().unwrap();
+        assert_eq!(loaded.bytes.as_slice(), b"cliorarelaytoken");
+        assert_eq!(
+            B64_STD.decode(loaded.b64.as_str()).unwrap(),
+            b"cliorarelaytoken"
+        );
+
+        // Verify HMAC auth computed by desktop matches relay verifying with raw UTF-8 passphrase.
+        let now = 1_700_000_000u64;
+        let nonce_b64 = B64_STD.encode([7u8; 16]);
+        let auth_mac = compute_relay_register_mac(
+            loaded.bytes.as_slice(),
+            "host-room-1",
+            RelayRole::Host,
+            None,
+            now,
+            &nonce_b64,
+        )
+        .unwrap();
+        let register = RelayRegister {
+            protocol: PROTOCOL_NAME.to_owned(),
+            room_id: "host-room-1".to_owned(),
+            role: RelayRole::Host,
+            conn_id: None,
+            timestamp: now,
+            nonce_b64,
+            auth_mac_b64: auth_mac,
+        };
+        assert!(verify_relay_register_mac(b"cliorarelaytoken", &register, now, 300).is_ok());
+
+        // 2. 12-char Base64-shaped passphrase ("mysecret1234" decodes to 9 bytes < 16) stays raw UTF-8.
+        creds.put(CRED_RELAY_TOKEN, "mysecret1234").unwrap();
+        let loaded_12 = load_relay_room_token(&creds).unwrap().unwrap();
+        assert_eq!(loaded_12.bytes.as_slice(), b"mysecret1234");
+
+        // 3. 32-byte Base64 token (44 chars, decodes to 32 bytes >= 16) decodes to the 32 raw bytes.
+        let raw_32 = [0xA5u8; 32];
+        let b64_32 = B64_STD.encode(raw_32);
+        creds.put(CRED_RELAY_TOKEN, &b64_32).unwrap();
+        let loaded_32 = load_relay_room_token(&creds).unwrap().unwrap();
+        assert_eq!(loaded_32.bytes.as_slice(), &raw_32);
+        assert_eq!(loaded_32.b64.as_str(), b64_32);
+
+        // 4. 16-byte Base64 token (24 chars, decodes to 16 bytes >= 16) decodes to the 16 raw bytes.
+        let raw_16 = [0x3Cu8; 16];
+        let b64_16 = B64_STD.encode(raw_16);
+        creds.put(CRED_RELAY_TOKEN, &b64_16).unwrap();
+        let loaded_16 = load_relay_room_token(&creds).unwrap().unwrap();
+        assert_eq!(loaded_16.bytes.as_slice(), &raw_16);
     }
 
     mod os_pipe {

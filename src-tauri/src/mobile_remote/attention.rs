@@ -6,7 +6,7 @@
 //!
 //! Priority ordering: `secret_desktop_only` > `approval` > `answer` > `failure`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use mobile_protocol::{
@@ -14,9 +14,55 @@ use mobile_protocol::{
 };
 
 use crate::acp::AcpAttentionSummary;
+use crate::database::Database;
 use crate::mobile_remote::storage::unix_now_secs;
 use crate::secrets::approval::ReadonlyPendingNotice;
 use crate::session_host::SessionSnapshot;
+
+/// Mapping from `remote_project.id` -> `(target.id, target_display_label)`.
+pub(crate) type RemoteProjectHostMap = HashMap<String, (String, String)>;
+
+/// Build a lookup map from remote project ID to `(target_id, host_label)` using the DB.
+pub(crate) fn build_remote_project_host_map(db: &Database) -> RemoteProjectHostMap {
+    let targets: HashMap<String, String> = crate::remote::list_targets(db)
+        .unwrap_or_default()
+        .into_iter()
+        .map(|target| {
+            let label = if target.name.trim().is_empty() {
+                target.host
+            } else {
+                target.name
+            };
+            (target.id, label)
+        })
+        .collect();
+    let mut map = HashMap::new();
+    for project in crate::remote::list_projects(db, None).unwrap_or_default() {
+        let label = targets
+            .get(&project.target_id)
+            .cloned()
+            .unwrap_or_else(|| format!("ssh:{}", project.target_id));
+        map.insert(project.id, (project.target_id, label));
+    }
+    map
+}
+
+/// Resolve a PTY `project_id` (`remote:<remote_project_id>`) into `(target_id, host_label)`.
+pub(crate) fn resolve_pty_remote_host(
+    project_id: Option<&str>,
+    remote_hosts: Option<&RemoteProjectHostMap>,
+) -> (Option<String>, String) {
+    let Some(rest) = project_id.and_then(|id| id.strip_prefix("remote:")) else {
+        return (None, "local".to_owned());
+    };
+    if let Some(map) = remote_hosts {
+        if let Some((target_id, host_label)) = map.get(rest) {
+            return (Some(target_id.clone()), host_label.clone());
+        }
+    }
+    let tid = rest.split(':').next().unwrap_or(rest).to_owned();
+    (Some(tid.clone()), format!("ssh:{tid}"))
+}
 
 /// Result of aggregating backend-authoritative attention state.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -27,18 +73,37 @@ pub struct BackendAttentionSnapshot {
 }
 
 /// Collect live authoritative Attention directly from backend session registries.
+#[allow(dead_code)]
 pub fn collect_live_attention() -> BackendAttentionSnapshot {
+    collect_live_attention_with_db(None)
+}
+
+/// Collect live authoritative Attention, resolving remote PTY project IDs to SSH targets when `db` is available.
+pub fn collect_live_attention_with_db(db: Option<&Database>) -> BackendAttentionSnapshot {
     let acp = crate::acp::list_attention_summaries();
     let pty = crate::session_host::list();
     let secrets = crate::secrets::approval::list_pending_readonly();
-    aggregate_attention(&acp, &pty, &secrets, unix_now_secs())
+    let remote_hosts = db.map(build_remote_project_host_map);
+    aggregate_attention_with_hosts(&acp, &pty, &secrets, remote_hosts.as_ref(), unix_now_secs())
 }
 
 /// Pure aggregation function (unit-testable headless without Tauri window or spawned processes).
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn aggregate_attention(
     acp_sessions: &[AcpAttentionSummary],
     pty_sessions: &[SessionSnapshot],
     pending_secrets: &[ReadonlyPendingNotice],
+    now: u64,
+) -> BackendAttentionSnapshot {
+    aggregate_attention_with_hosts(acp_sessions, pty_sessions, pending_secrets, None, now)
+}
+
+/// Pure aggregation function with optional remote project -> SSH target mapping.
+pub(crate) fn aggregate_attention_with_hosts(
+    acp_sessions: &[AcpAttentionSummary],
+    pty_sessions: &[SessionSnapshot],
+    pending_secrets: &[ReadonlyPendingNotice],
+    remote_hosts: Option<&RemoteProjectHostMap>,
     now: u64,
 ) -> BackendAttentionSnapshot {
     let mut items = Vec::new();
@@ -179,17 +244,8 @@ pub(crate) fn aggregate_attention(
         let title = project_name
             .clone()
             .unwrap_or_else(|| session.tool_id.clone());
-        let (target_id, host_label) = match session
-            .project_id
-            .as_deref()
-            .and_then(|id| id.strip_prefix("remote:"))
-        {
-            Some(rest) => {
-                let tid = rest.split(':').next().unwrap_or(rest).to_owned();
-                (Some(tid.clone()), format!("ssh:{tid}"))
-            }
-            None => (None, "local".to_owned()),
-        };
+        let (target_id, host_label) =
+            resolve_pty_remote_host(session.project_id.as_deref(), remote_hosts);
 
         if session.running {
             running_count += 1;
@@ -361,5 +417,54 @@ mod tests {
         let mut tracker = AttentionTracker::default();
         assert_eq!(tracker.diff_new(&snap.items).len(), 5);
         assert!(tracker.diff_new(&snap.items).is_empty());
+    }
+
+    #[test]
+    fn pty_attention_resolves_remote_project_id_to_ssh_target_id_and_name() {
+        let mut pty_session = sample_pty("p-ssh", false, Some(1), "disconnected");
+        pty_session.project_id = Some("remote:rp-web-1".to_owned());
+
+        let mut remote_hosts = RemoteProjectHostMap::new();
+        remote_hosts.insert(
+            "rp-web-1".to_owned(),
+            ("target-prod-eu".to_owned(), "Prod EU".to_owned()),
+        );
+
+        let snap = aggregate_attention_with_hosts(&[], &[pty_session], &[], Some(&remote_hosts), 1000);
+        assert_eq!(snap.items.len(), 1);
+        let item = &snap.items[0];
+        assert_eq!(item.target_id.as_deref(), Some("target-prod-eu"));
+        assert_eq!(item.host_label, "Prod EU");
+
+        // Verify DB-backed map resolution as well.
+        let tmp = tempfile::tempdir().unwrap();
+        let db = Database::open(&tmp.path().join("attn.db")).unwrap();
+        db.with_connection(|conn| {
+            conn.execute(
+                "INSERT INTO remote_targets (id, name, host, port, user_name, auth_method, enabled, created_at, updated_at)
+                 VALUES ('t-staging', 'Staging Box', '10.0.0.8', 22, 'ops', 'agent', 1, 100, 100)",
+                [],
+            )
+            .map_err(|e| e.to_string())?;
+            conn.execute(
+                "INSERT INTO remote_projects (id, target_id, name, path, preferred_tool, updated_at)
+                 VALUES ('rp-api', 't-staging', 'API', '/srv/api', NULL, 100)",
+                [],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(())
+        })
+        .unwrap();
+
+        let db_map = build_remote_project_host_map(&db);
+        let (tid, label) = resolve_pty_remote_host(Some("remote:rp-api"), Some(&db_map));
+        assert_eq!(tid.as_deref(), Some("t-staging"));
+        assert_eq!(label, "Staging Box");
+
+        // Unknown remote project falls back gracefully.
+        let (fallback_tid, fallback_label) =
+            resolve_pty_remote_host(Some("remote:unknown-rp"), Some(&db_map));
+        assert_eq!(fallback_tid.as_deref(), Some("unknown-rp"));
+        assert_eq!(fallback_label, "ssh:unknown-rp");
     }
 }

@@ -20,7 +20,10 @@ use crate::acp::AcpAttachment;
 use crate::adapters::LaunchMode;
 use crate::database::Database;
 use crate::history::HistoryFilter;
-use crate::mobile_remote::attention::collect_live_attention;
+use crate::mobile_remote::attention::{
+    build_remote_project_host_map, collect_live_attention_with_db, resolve_pty_remote_host,
+    RemoteProjectHostMap,
+};
 use crate::mobile_remote::events::acp_catch_up;
 use crate::mobile_remote::storage::{get_device, load_config, record_audit, unix_now_secs};
 
@@ -54,10 +57,10 @@ fn dispatch_blocking(ctx: &RpcContext, request: RpcRequest) -> Result<RpcRespons
         RpcRequest::Subscribe {
             acp_cursors,
             pty_offsets,
-        } => handle_subscribe(acp_cursors, pty_offsets),
+        } => handle_subscribe(ctx, acp_cursors, pty_offsets),
         RpcRequest::WorkbenchSnapshot => handle_workbench_snapshot(ctx),
         RpcRequest::AttentionList => {
-            let attn = collect_live_attention();
+            let attn = collect_live_attention_with_db(Some(&ctx.db));
             Ok(RpcResponse::AttentionList {
                 items: attn.items,
                 secret_notices: attn.secret_notices,
@@ -172,6 +175,15 @@ fn dispatch_blocking(ctx: &RpcContext, request: RpcRequest) -> Result<RpcRespons
             cancelled,
         } => {
             let opt = if cancelled { None } else { option_id.as_deref() };
+            if let Some(opt_id) = opt {
+                ensure_permission_option_allowed(
+                    ctx,
+                    &session_id,
+                    &request_id,
+                    opt_id,
+                    "acp_respond_permission",
+                )?;
+            }
             let ack = settle_idempotently(&session_id, &request_id, || {
                 crate::acp::respond_permission(&session_id, &request_id, opt)
             })?;
@@ -187,6 +199,21 @@ fn dispatch_blocking(ctx: &RpcContext, request: RpcRequest) -> Result<RpcRespons
             session_id,
             decisions,
         } => {
+            // Atomic pre-check: validate ALL non-cancelled decisions BEFORE settling ANY decision,
+            // so a tampered batch containing a persistent option cannot partially settle.
+            for decision in &decisions {
+                if !decision.cancelled {
+                    if let Some(opt_id) = decision.option_id.as_deref() {
+                        ensure_permission_option_allowed(
+                            ctx,
+                            &session_id,
+                            &decision.request_id,
+                            opt_id,
+                            "acp_respond_batch_permission",
+                        )?;
+                    }
+                }
+            }
             let mut settled_count = 0usize;
             let mut already_count = 0usize;
             for decision in decisions {
@@ -485,9 +512,10 @@ fn dispatch_blocking(ctx: &RpcContext, request: RpcRequest) -> Result<RpcRespons
 
         // --- PTY Terminal ---
         RpcRequest::PtyListSessions => {
+            let remote_hosts = build_remote_project_host_map(&ctx.db);
             let sessions = crate::session_host::list()
                 .into_iter()
-                .filter_map(|s| serde_json::to_value(s).ok())
+                .filter_map(|s| serialize_pty_session(&s, &remote_hosts))
                 .collect();
             Ok(RpcResponse::PtySessions { sessions })
         }
@@ -606,6 +634,7 @@ fn handle_host_status(ctx: &RpcContext) -> Result<RpcResponse, RpcErrorPayload> 
 }
 
 fn handle_subscribe(
+    ctx: &RpcContext,
     acp_cursors: std::collections::BTreeMap<String, u64>,
     pty_offsets: std::collections::BTreeMap<String, u64>,
 ) -> Result<RpcResponse, RpcErrorPayload> {
@@ -621,7 +650,7 @@ fn handle_subscribe(
             pty_replays.push(payload);
         }
     }
-    let attn = collect_live_attention();
+    let attn = collect_live_attention_with_db(Some(&ctx.db));
     Ok(RpcResponse::Subscribed(SubscribeResult {
         acp_catchups,
         pty_replays,
@@ -633,7 +662,8 @@ fn handle_subscribe(
 fn handle_workbench_snapshot(ctx: &RpcContext) -> Result<RpcResponse, RpcErrorPayload> {
     let cfg = load_config(&ctx.db)
         .map_err(|err| RpcErrorPayload::new(ErrorCode::InternalError, err))?;
-    let attn = collect_live_attention();
+    let attn = collect_live_attention_with_db(Some(&ctx.db));
+    let remote_hosts = build_remote_project_host_map(&ctx.db);
     let acp_list = crate::acp::list();
     let pty_list = crate::session_host::list();
     let pty_grids = crate::session_host::list_grid_states();
@@ -663,11 +693,25 @@ fn handle_workbench_snapshot(ctx: &RpcContext) -> Result<RpcResponse, RpcErrorPa
             .collect(),
         pty_sessions: pty_list
             .into_iter()
-            .filter_map(|s| serde_json::to_value(s).ok())
+            .filter_map(|s| serialize_pty_session(&s, &remote_hosts))
             .collect(),
         pty_grids,
         unattached_remote_sessions,
     }))
+}
+
+fn serialize_pty_session(
+    session: &crate::session_host::SessionSnapshot,
+    remote_hosts: &RemoteProjectHostMap,
+) -> Option<Value> {
+    let mut val = serde_json::to_value(session).ok()?;
+    let (target_id, host_label) =
+        resolve_pty_remote_host(session.project_id.as_deref(), Some(remote_hosts));
+    if let (Some(tid), Some(obj)) = (target_id, val.as_object_mut()) {
+        obj.insert("targetId".to_owned(), Value::String(tid));
+        obj.insert("hostLabel".to_owned(), Value::String(host_label));
+    }
+    Some(val)
 }
 
 fn handle_launch_catalog(ctx: &RpcContext) -> Result<RpcResponse, RpcErrorPayload> {
@@ -1437,6 +1481,45 @@ fn to_json<T: serde::Serialize>(value: &T) -> Result<Value, RpcErrorPayload> {
             format!("Serialization error: {err}"),
         )
     })
+}
+
+fn is_persistent_permission_kind(kind: &str) -> bool {
+    let normalized = kind.trim().to_ascii_lowercase();
+    matches!(normalized.as_str(), "allow_always" | "reject_always")
+        || normalized.ends_with("_always")
+}
+
+fn ensure_permission_option_allowed(
+    ctx: &RpcContext,
+    session_id: &str,
+    request_id: &str,
+    option_id: &str,
+    action: &str,
+) -> Result<(), RpcErrorPayload> {
+    let Some(kind) = crate::acp::pending_permission_option_kind(session_id, request_id, option_id)
+    else {
+        return Ok(());
+    };
+    if !is_persistent_permission_kind(&kind) {
+        return Ok(());
+    }
+    let cfg = load_config(&ctx.db)
+        .map_err(|err| RpcErrorPayload::new(ErrorCode::InternalError, err))?;
+    if !cfg.allow_persistent_rules {
+        let _ = record_audit(
+            &ctx.db,
+            AuditEventKind::ForbiddenRejected,
+            AuditOutcome::Denied,
+            Some(&ctx.device_id),
+            Some(&ctx.device_name),
+            Some(ctx.transport),
+            Some(action),
+            Some(session_id),
+            Some(ErrorCode::ForbiddenHighRiskLocked),
+        );
+        return Err(RpcErrorPayload::forbidden_high_risk_locked(action));
+    }
+    Ok(())
 }
 
 fn audit_allowed(

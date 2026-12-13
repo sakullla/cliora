@@ -431,7 +431,9 @@ pub async fn run_peer_session(
                     }
                     Err(broadcast::error::RecvError::Lagged(_)) => {
                         // Subscriber lagged: push fresh Attention snapshot so UI never drifts.
-                        let attn = crate::mobile_remote::attention::collect_live_attention();
+                        let attn = crate::mobile_remote::attention::collect_live_attention_with_db(
+                            Some(&shared.db),
+                        );
                         event_seq = event_seq.saturating_add(1);
                         let wire = WireMessage::Event {
                             seq: event_seq,

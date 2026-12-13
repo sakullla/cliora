@@ -542,8 +542,16 @@ pub struct RelayRoomToken {
     pub b64: Zeroizing<String>,
 }
 
+/// Minimum decoded byte length before treating a configured relay token as Base64-encoded
+/// raw key bytes rather than a raw UTF-8 passphrase. Matches
+/// `mobile-relay/src/config.rs::MIN_DECODED_B64_TOKEN_LEN` (16 bytes) so 4-char-aligned
+/// alphanumeric passphrases shorter than 22 chars (e.g. `"cliorarelaytoken"`) are not
+/// unexpectedly Base64-decoded into shorter bytes that fail HMAC auth on the relay.
+const MIN_DECODED_B64_TOKEN_LEN: usize = 16;
+
 /// Load the relay room token bytes from `CredentialStore` if configured.
-/// Supports either base64-encoded 32-byte tokens (matching `cliora-mobile-relay` `derive_room_token_b64`)
+/// Supports either base64-encoded tokens decoding to at least 16 raw bytes (matching
+/// `cliora-mobile-relay`'s `derive_room_token_b64` and `MIN_DECODED_B64_TOKEN_LEN`)
 /// or raw UTF-8 shared token strings.
 pub fn load_relay_room_token(
     creds: &dyn CredentialStore,
@@ -556,7 +564,7 @@ pub fn load_relay_room_token(
         return Ok(None);
     }
     let token_bytes = match B64_STD.decode(&trimmed) {
-        Ok(decoded) if !decoded.is_empty() => decoded,
+        Ok(decoded) if decoded.len() >= MIN_DECODED_B64_TOKEN_LEN => decoded,
         _ => trimmed.as_bytes().to_vec(),
     };
     let token_b64 = B64_STD.encode(&token_bytes);
