@@ -1,0 +1,43 @@
+[package]
+name = "cliora-mobile"
+version = "0.4.258"
+description = "Tauri 2 Mobile companion client engine for Cliora end-to-end encrypted remote control"
+edition = "2021"
+rust-version = "1.90"
+
+[lints.rust]
+# rustc excludes linker_messages from the warnings lint group.
+linker_messages = "deny"
+
+[lib]
+name = "cliora_mobile_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[features]
+default = []
+custom-protocol = ["tauri/custom-protocol"]
+
+[build-dependencies]
+tauri-build = { version = "2.5", features = [] }
+
+[dependencies]
+base64 = "0.22"
+dirs = "7"
+futures-util = "0.3"
+getrandom = { version = "0.4", features = ["sys_rng"] }
+mobile-protocol = { path = "../../mobile-protocol" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2.10", features = [] }
+tauri-plugin-notification = "2.8.1"
+tauri-plugin-opener = "2"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "sync", "time"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake", "connect", "rustls-tls-native-roots"] }
+url = "2"
+x25519-dalek = { version = "3.0", features = ["getrandom", "static_secrets", "zeroize"] }
+zeroize = { version = "1.9", features = ["derive"] }
+
+[dev-dependencies]
+cliora-mobile-relay = { path = "../../mobile-relay" }
+tempfile = "3"

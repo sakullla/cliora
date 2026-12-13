@@ -1,0 +1,97 @@
+//! Standalone Tauri 2 Mobile companion Rust library (`cliora_mobile_lib`) for Cliora remote control.
+//!
+//! Built with `crate-type = ["staticlib", "cdylib", "rlib"]` and `#[cfg_attr(mobile, tauri::mobile_entry_point)]`
+//! for iOS and Android native targets while remaining fully testable on Linux hosts.
+
+pub mod commands;
+pub mod connection;
+pub mod notifications;
+pub mod storage;
+pub mod sync;
+pub mod transport;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use tauri::{Emitter, Manager};
+
+use crate::commands::MobileAppState;
+use crate::connection::{CompanionEvent, ConnectionConfig, MobileConnectionManager};
+use crate::notifications::TauriNotificationDispatcher;
+use crate::storage::MobileStore;
+
+/// Unified Tauri WebView event channel for all companion updates.
+pub const COMPANION_EVENT_NAME: &str = "cliora-mobile:event";
+
+/// Convenience Tauri WebView event channel carrying the latest [`connection::ConnectionStatus`].
+pub const CONNECTION_STATUS_EVENT_NAME: &str = "cliora-mobile:connection-status";
+
+fn resolve_store_dir(app: &tauri::App) -> PathBuf {
+    app.path()
+        .app_data_dir()
+        .ok()
+        .or_else(|| dirs::data_local_dir().map(|dir| dir.join("com.cliora.mobile")))
+        .unwrap_or_else(|| std::env::temp_dir().join("cliora-mobile"))
+}
+
+/// Tauri 2 Mobile & Desktop preview entry point.
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_opener::init())
+        .setup(|app| {
+            let data_dir = resolve_store_dir(app);
+            let store = Arc::new(
+                MobileStore::open(data_dir)
+                    .map_err(|err| std::io::Error::other(err.to_string()))?,
+            );
+            let dispatcher = Arc::new(TauriNotificationDispatcher::new(app.handle().clone()));
+            let manager =
+                MobileConnectionManager::new(store, dispatcher, ConnectionConfig::default());
+
+            // Bridge live companion events to the mobile WebView.
+            let mut event_rx = manager.subscribe_events();
+            let app_handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    match event_rx.recv().await {
+                        Ok(event) => {
+                            if let CompanionEvent::ConnectionStatusChanged(ref status) = event {
+                                let _ = app_handle.emit(CONNECTION_STATUS_EVENT_NAME, status);
+                            }
+                            let _ = app_handle.emit(COMPANION_EVENT_NAME, &event);
+                        }
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                    }
+                }
+            });
+
+            app.manage(MobileAppState { manager });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::mobile_get_device_identity,
+            commands::mobile_update_device_name,
+            commands::mobile_inspect_pairing_uri,
+            commands::mobile_pair_host,
+            commands::mobile_list_hosts,
+            commands::mobile_select_host,
+            commands::mobile_remove_host,
+            commands::mobile_update_host_endpoints,
+            commands::mobile_connect,
+            commands::mobile_disconnect,
+            commands::mobile_get_connection_status,
+            commands::mobile_get_session_connection_state,
+            commands::mobile_notify_foreground,
+            commands::mobile_send_rpc,
+            commands::mobile_get_sync_cursors,
+            commands::mobile_get_overview,
+            commands::mobile_get_cached_overview,
+            commands::mobile_dispatch_local_notification,
+            commands::mobile_native_capabilities,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Cliora Mobile companion application");
+}
