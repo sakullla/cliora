@@ -437,6 +437,40 @@ impl Drop for RegistrationGuard {
     }
 }
 
+/// Ensures the per-connection writer task can never outlive `handle_ws_connection` or leak
+/// sockets/buffers after `ConnectionPermit` is released.
+struct AbortOnDrop(Option<JoinHandle<()>>);
+
+impl AbortOnDrop {
+    fn new(handle: JoinHandle<()>) -> Self {
+        Self(Some(handle))
+    }
+
+    async fn abort_and_wait(mut self) {
+        if let Some(handle) = self.0.take() {
+            handle.abort();
+            let _ = handle.await;
+        }
+    }
+
+    async fn finish_or_abort(mut self, timeout: Duration) {
+        if let Some(mut handle) = self.0.take() {
+            if tokio::time::timeout(timeout, &mut handle).await.is_err() {
+                handle.abort();
+                let _ = handle.await;
+            }
+        }
+    }
+}
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        if let Some(handle) = self.0.take() {
+            handle.abort();
+        }
+    }
+}
+
 type RelayWsStream = tokio_tungstenite::WebSocketStream<PrefixedStream<TcpStream>>;
 
 async fn send_error_and_close(
@@ -491,7 +525,10 @@ async fn handle_ws_connection(
         }
     };
 
-    let (outbound_tx, mut outbound_rx) = mpsc::channel::<OutboundItem>(config.outbound_queue_capacity);
+    let queue_cap = config
+        .outbound_queue_capacity
+        .max(config.max_clients_per_room.saturating_add(1));
+    let (outbound_tx, mut outbound_rx) = mpsc::channel::<OutboundItem>(queue_cap);
     let (cancel_tx, mut cancel_rx) = watch::channel(false);
 
     let peer = match hub.register(register, outbound_tx.clone(), cancel_tx.clone()) {
@@ -517,7 +554,7 @@ async fn handle_ws_connection(
     let writer_cancel = cancel_tx.clone();
     let write_timeout = config.heartbeat_timeout;
 
-    let writer_task = tokio::spawn(async move {
+    let writer_guard = AbortOnDrop::new(tokio::spawn(async move {
         while let Some(item) = outbound_rx.recv().await {
             match item {
                 OutboundItem::Binary(bytes) => {
@@ -552,7 +589,7 @@ async fn handle_ws_connection(
             }
         }
         let _ = tokio::time::timeout(FINAL_FLUSH_TIMEOUT, ws_sink.close()).await;
-    });
+    }));
 
     // Phase 2: Active opaque ciphertext routing + heartbeat liveness loop.
     let mut last_activity = Instant::now();
@@ -561,6 +598,7 @@ async fn handle_ws_connection(
         config.heartbeat_interval,
     );
     heartbeat_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut flush_final = false;
 
     loop {
         let idle_deadline = tokio::time::Instant::from_std(last_activity + config.heartbeat_timeout);
@@ -584,11 +622,13 @@ async fn handle_ws_connection(
                     code: RelayErrorCode::Timeout,
                     message: "heartbeat idle timeout".to_owned(),
                 });
-                let _ = outbound_tx.try_send(OutboundItem::CloseWithError {
-                    frame: err_frame,
-                    close_code: CloseCode::Policy,
-                    reason: "heartbeat_timeout",
-                });
+                flush_final = outbound_tx
+                    .try_send(OutboundItem::CloseWithError {
+                        frame: err_frame,
+                        close_code: CloseCode::Policy,
+                        reason: "heartbeat_timeout",
+                    })
+                    .is_ok();
                 break;
             }
             _ = heartbeat_tick.tick() => {
@@ -614,11 +654,13 @@ async fn handle_ws_connection(
                                     config.max_frame_bytes
                                 ),
                             });
-                            let _ = outbound_tx.try_send(OutboundItem::CloseWithError {
-                                frame: err_frame,
-                                close_code: CloseCode::Size,
-                                reason: "frame_too_large",
-                            });
+                            flush_final = outbound_tx
+                                .try_send(OutboundItem::CloseWithError {
+                                    frame: err_frame,
+                                    close_code: CloseCode::Size,
+                                    reason: "frame_too_large",
+                                })
+                                .is_ok();
                             break;
                         }
 
@@ -653,11 +695,13 @@ async fn handle_ws_connection(
                                     code: RelayErrorCode::ProtocolError,
                                     message: "unexpected control frame after registration".to_owned(),
                                 });
-                                let _ = outbound_tx.try_send(OutboundItem::CloseWithError {
-                                    frame: err_frame,
-                                    close_code: CloseCode::Protocol,
-                                    reason: "protocol_error",
-                                });
+                                flush_final = outbound_tx
+                                    .try_send(OutboundItem::CloseWithError {
+                                        frame: err_frame,
+                                        close_code: CloseCode::Protocol,
+                                        reason: "protocol_error",
+                                    })
+                                    .is_ok();
                                 break;
                             }
                             Err(ProtocolError::FrameTooLarge { len, max }) => {
@@ -666,11 +710,13 @@ async fn handle_ws_connection(
                                     code: RelayErrorCode::FrameTooLarge,
                                     message: format!("frame size {len} exceeds limit {max}"),
                                 });
-                                let _ = outbound_tx.try_send(OutboundItem::CloseWithError {
-                                    frame: err_frame,
-                                    close_code: CloseCode::Size,
-                                    reason: "frame_too_large",
-                                });
+                                flush_final = outbound_tx
+                                    .try_send(OutboundItem::CloseWithError {
+                                        frame: err_frame,
+                                        close_code: CloseCode::Size,
+                                        reason: "frame_too_large",
+                                    })
+                                    .is_ok();
                                 break;
                             }
                             Err(err) => {
@@ -679,11 +725,13 @@ async fn handle_ws_connection(
                                     code: RelayErrorCode::ProtocolError,
                                     message: err.to_string(),
                                 });
-                                let _ = outbound_tx.try_send(OutboundItem::CloseWithError {
-                                    frame: err_frame,
-                                    close_code: CloseCode::Protocol,
-                                    reason: "invalid_frame",
-                                });
+                                flush_final = outbound_tx
+                                    .try_send(OutboundItem::CloseWithError {
+                                        frame: err_frame,
+                                        close_code: CloseCode::Protocol,
+                                        reason: "invalid_frame",
+                                    })
+                                    .is_ok();
                                 break;
                             }
                         }
@@ -693,6 +741,7 @@ async fn handle_ws_connection(
                     }
                     Some(Ok(Message::Close(_))) => {
                         guard.reason = "peer_closed";
+                        flush_final = true;
                         break;
                     }
                     Some(Ok(Message::Text(_))) => {
@@ -701,11 +750,13 @@ async fn handle_ws_connection(
                             code: RelayErrorCode::ProtocolError,
                             message: "text WebSocket frames are not supported; use binary RelayFrame".to_owned(),
                         });
-                        let _ = outbound_tx.try_send(OutboundItem::CloseWithError {
-                            frame: err_frame,
-                            close_code: CloseCode::Unsupported,
-                            reason: "binary_required",
-                        });
+                        flush_final = outbound_tx
+                            .try_send(OutboundItem::CloseWithError {
+                                frame: err_frame,
+                                close_code: CloseCode::Unsupported,
+                                reason: "binary_required",
+                            })
+                            .is_ok();
                         break;
                     }
                     Some(Ok(Message::Frame(_))) => {}
@@ -718,11 +769,13 @@ async fn handle_ws_connection(
                                 config.max_frame_bytes
                             ),
                         });
-                        let _ = outbound_tx.try_send(OutboundItem::CloseWithError {
-                            frame: err_frame,
-                            close_code: CloseCode::Size,
-                            reason: "frame_too_large",
-                        });
+                        flush_final = outbound_tx
+                            .try_send(OutboundItem::CloseWithError {
+                                frame: err_frame,
+                                close_code: CloseCode::Size,
+                                reason: "frame_too_large",
+                            })
+                            .is_ok();
                         break;
                     }
                     Some(Err(_)) => {
@@ -739,10 +792,15 @@ async fn handle_ws_connection(
     }
 
     // Unregister immediately so peers learn of `HostOffline` / `ClientDisconnected` without
-    // waiting for final TCP close flushing.
+    // waiting for final TCP close flushing, then deterministically terminate `writer_guard`
+    // BEFORE returning and dropping `_permit` (`ConnectionPermit`).
     drop(guard);
     drop(outbound_tx);
-    let _ = tokio::time::timeout(FINAL_FLUSH_TIMEOUT, writer_task).await;
+    if flush_final {
+        writer_guard.finish_or_abort(FINAL_FLUSH_TIMEOUT).await;
+    } else {
+        writer_guard.abort_and_wait().await;
+    }
 }
 
 async fn read_register_frame(

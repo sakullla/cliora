@@ -54,6 +54,13 @@ Derive a room-specific token without sharing the master secret:
 cliora-mobile-relay derive-token --room-id studio-mac --secret-file /etc/cliora-relay/secret
 ```
 
+### Room Token Byte Contract (`--token` and `--secret`)
+
+Both `openssl rand -base64 32` (Option A) and `cliora-mobile-relay derive-token` (Option B) produce a standard Base64 string encoding 32 random/HMAC-derived bytes, matching `PairingTicket.relay_room_token_b64`.
+
+- **Canonical client key**: Base64-decode standard Base64 room tokens into their 32 raw key bytes (falling back to raw UTF-8 bytes for custom non-Base64 passphrases) before signing `RelayRegister` with `mobile_protocol::RelayRegister::build`.
+- **Server interoperability**: `cliora-mobile-relay` accepts both the 32 raw bytes (`derive_room_token` / Base64-decoded `relay_room_token_b64`) and the verbatim UTF-8 bytes of the pasted Base64 string in both `--secret` and `--token` modes, so direct Rust callers and pasted Settings tokens always authenticate consistently.
+
 > **Note:** Always terminate TLS (`wss://`) in front of `cliora-mobile-relay` using Caddy, Nginx, Traefik, or Cloudflare Tunnel when exposed to the internet. Although Cliora encrypts all session traffic end-to-end, TLS protects WebSocket upgrades and room metadata on the wire.
 
 ## Endpoints

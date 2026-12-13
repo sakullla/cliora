@@ -2,7 +2,7 @@
 # Run from repository root so the sibling `mobile-protocol` path dependency is in context:
 #   docker build -f mobile-relay/Dockerfile -t cliora-mobile-relay:latest .
 
-FROM rust:1.90-slim AS builder
+FROM rust:1.90-slim-bookworm AS builder
 WORKDIR /build
 
 COPY mobile-protocol ./mobile-protocol

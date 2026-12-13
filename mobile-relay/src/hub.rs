@@ -16,9 +16,10 @@ use mobile_protocol::{
     RelayRegistered, RelayRole, MAX_RELAY_CONN_ID_LEN,
 };
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use tokio::sync::{mpsc, watch};
 
-use crate::config::{validate_room_id, RelayConfig};
+use crate::config::{validate_room_id, RelayConfig, MAX_RELAY_NONCE_LEN};
 
 /// Maximum entries tracked in the volatile registration nonce anti-replay cache.
 const MAX_NONCE_CACHE_ENTRIES: usize = 65_536;
@@ -102,14 +103,31 @@ impl Room {
 
 #[derive(Default)]
 struct NonceCache {
-    entries: HashMap<(String, String), u64>,
+    /// Fixed-size 32-byte SHA-256 digest of length-prefixed `(room_id, nonce_b64)` -> expiry unix secs.
+    entries: HashMap<[u8; 32], u64>,
 }
 
 impl NonceCache {
-    fn check_and_insert(&mut self, room_id: &str, nonce_b64: &str, now: u64, ttl: u64) -> bool {
-        let key = (room_id.to_owned(), nonce_b64.to_owned());
-        if let Some(&expires_at) = self.entries.get(&key) {
-            if expires_at > now {
+    fn digest_key(room_id: &str, nonce_b64: &str) -> [u8; 32] {
+        let mut hasher = Sha256::new();
+        hasher.update(b"cliora-relay-nonce-key-v1:");
+        hasher.update((room_id.len() as u32).to_be_bytes());
+        hasher.update(room_id.as_bytes());
+        hasher.update((nonce_b64.len() as u32).to_be_bytes());
+        hasher.update(nonce_b64.as_bytes());
+        hasher.finalize().into()
+    }
+
+    fn check_and_insert(
+        &mut self,
+        room_id: &str,
+        nonce_b64: &str,
+        now: u64,
+        expires_at: u64,
+    ) -> bool {
+        let key = Self::digest_key(room_id, nonce_b64);
+        if let Some(&existing_expiry) = self.entries.get(&key) {
+            if existing_expiry > now {
                 return false;
             }
         }
@@ -122,15 +140,24 @@ impl NonceCache {
                 .entries
                 .iter()
                 .min_by_key(|(_, &exp)| exp)
-                .map(|(k, _)| k.clone())
+                .map(|(&k, _)| k)
             {
                 self.entries.remove(&oldest_key);
             }
         }
 
-        self.entries.insert(key, now.saturating_add(ttl));
+        self.entries.insert(key, expires_at);
         true
     }
+}
+
+/// Compute the nonce anti-replay expiry timestamp so a valid future-skewed `RelayRegister`
+/// cannot be replayed at any point while `verify_relay_register_mac` would still accept it.
+fn nonce_expiry_secs(register_timestamp: u64, now: u64, max_skew_secs: u64) -> u64 {
+    register_timestamp
+        .saturating_add(max_skew_secs)
+        .saturating_add(1)
+        .max(now.saturating_add(1))
 }
 
 /// Shared volatile hub coordinating rooms, auth checks, and opaque ciphertext routing.
@@ -203,6 +230,16 @@ impl RelayHub {
         validate_room_id(&register.room_id)
             .map_err(|msg| (RelayErrorCode::AuthFailed, msg.to_owned()))?;
 
+        if register.nonce_b64.is_empty()
+            || register.nonce_b64.len() > MAX_RELAY_NONCE_LEN
+            || register.nonce_b64.chars().any(char::is_control)
+        {
+            return Err((
+                RelayErrorCode::AuthFailed,
+                "invalid registration nonce".to_owned(),
+            ));
+        }
+
         if let Some(ref conn_id) = register.conn_id {
             if conn_id.is_empty()
                 || conn_id.len() > MAX_RELAY_CONN_ID_LEN
@@ -215,44 +252,52 @@ impl RelayHub {
             }
         }
 
-        let expected_token = self
-            .config
-            .auth
-            .resolve_room_token(&register.room_id)
-            .ok_or_else(|| {
-                (
-                    RelayErrorCode::AuthFailed,
-                    "room authentication failed".to_owned(),
-                )
-            })?;
+        let candidate_tokens = self.config.auth.resolve_room_tokens(&register.room_id);
+        if candidate_tokens.is_empty() {
+            return Err((
+                RelayErrorCode::AuthFailed,
+                "room authentication failed".to_owned(),
+            ));
+        }
 
         let now = unix_timestamp_secs();
-        if let Err(err) = verify_relay_register_mac(
-            expected_token.as_slice(),
-            &register,
-            now,
-            self.config.auth_clock_skew_secs,
-        ) {
-            return match err {
-                ProtocolError::ProtocolVersionMismatch { expected, actual } => Err((
-                    RelayErrorCode::ProtocolError,
-                    format!("protocol mismatch: expected {expected}, got {actual}"),
-                )),
-                _ => Err((
-                    RelayErrorCode::AuthFailed,
-                    "room authentication failed".to_owned(),
-                )),
-            };
+        let mut verified = false;
+        for token in &candidate_tokens {
+            match verify_relay_register_mac(
+                token.as_slice(),
+                &register,
+                now,
+                self.config.auth_clock_skew_secs,
+            ) {
+                Ok(()) => {
+                    verified = true;
+                    break;
+                }
+                Err(ProtocolError::ProtocolVersionMismatch { expected, actual }) => {
+                    return Err((
+                        RelayErrorCode::ProtocolError,
+                        format!("protocol mismatch: expected {expected}, got {actual}"),
+                    ));
+                }
+                Err(_) => {}
+            }
+        }
+        if !verified {
+            return Err((
+                RelayErrorCode::AuthFailed,
+                "room authentication failed".to_owned(),
+            ));
         }
 
         // Record nonce only AFTER HMAC verification succeeds so unauthenticated peers cannot
-        // fill the nonce cache.
-        let nonce_ttl = self.config.auth_clock_skew_secs.saturating_add(1);
+        // fill the nonce cache, and retain it until `register.timestamp + skew` has passed.
+        let expires_at =
+            nonce_expiry_secs(register.timestamp, now, self.config.auth_clock_skew_secs);
         let fresh_nonce = self
             .seen_nonces
             .lock()
             .expect("nonce cache mutex poisoned")
-            .check_and_insert(&register.room_id, &register.nonce_b64, now, nonce_ttl);
+            .check_and_insert(&register.room_id, &register.nonce_b64, now, expires_at);
         if !fresh_nonce {
             return Err((
                 RelayErrorCode::AuthFailed,
@@ -549,4 +594,36 @@ pub(crate) fn unix_timestamp_secs() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_secs()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{nonce_expiry_secs, NonceCache};
+
+    #[test]
+    fn nonce_cache_blocks_future_skewed_replay_for_entire_validity_window() {
+        let mut cache = NonceCache::default();
+        let now = 10_000u64;
+        let skew = 300u64;
+        // Peer clock is ahead by the maximum allowed skew (+300s).
+        let peer_ts = now + skew;
+        let expires_at = nonce_expiry_secs(peer_ts, now, skew);
+        assert_eq!(expires_at, peer_ts + skew + 1);
+
+        assert!(cache.check_and_insert("room-a", "nonce-1", now, expires_at));
+        // Previously expired at `now + skew + 1` (10_301), leaving 10_301..=10_600 replayable!
+        // Now still rejected throughout the entire window where `peer_ts` passes skew checks.
+        assert!(!cache.check_and_insert("room-a", "nonce-1", now + skew + 1, expires_at));
+        assert!(!cache.check_and_insert("room-a", "nonce-1", peer_ts + skew, expires_at));
+        // Only once `peer_ts` itself would be rejected by skew check (`now >= peer_ts + skew + 1`)
+        // may the entry expire.
+        assert!(cache.check_and_insert("room-a", "nonce-1", peer_ts + skew + 1, expires_at + 10));
+    }
+
+    #[test]
+    fn nonce_cache_keys_are_room_scoped_without_boundary_ambiguity() {
+        let mut cache = NonceCache::default();
+        assert!(cache.check_and_insert("room\0a", "b", 100, 500));
+        assert!(cache.check_and_insert("room", "a\0b", 100, 500));
+    }
 }

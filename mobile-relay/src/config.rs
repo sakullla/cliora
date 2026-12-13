@@ -24,6 +24,12 @@ pub const MIN_FRAME_BYTES: usize = 1024;
 /// Maximum room identifier length in bytes.
 pub const MAX_ROOM_ID_LEN: usize = 128;
 
+/// Maximum registration nonce string length in bytes.
+pub const MAX_RELAY_NONCE_LEN: usize = 128;
+
+/// Minimum decoded byte length for treating a Base64-encoded static/room token as raw key bytes.
+const MIN_DECODED_B64_TOKEN_LEN: usize = 16;
+
 /// Default maximum total concurrent WebSocket connections across all rooms.
 pub const DEFAULT_MAX_CONNECTIONS: usize = 1024;
 
@@ -81,15 +87,34 @@ impl fmt::Debug for RelayAuth {
 }
 
 impl RelayAuth {
-    /// Resolve the expected room token bytes for `room_id`, or `None` if the room is not allowed.
-    pub(crate) fn resolve_room_token(&self, room_id: &str) -> Option<Zeroizing<Vec<u8>>> {
+    /// Resolve the accepted HMAC room-token byte candidates for `room_id`, or an empty `Vec`
+    /// if the room is not allowed.
+    ///
+    /// Canonical byte contract across all modes:
+    /// - `ServerSecret`: accepts the canonical 32 raw bytes from `mobile_protocol::derive_room_token`
+    ///   (matching direct Rust callers and Base64-decoded `PairingTicket.relay_room_token_b64`) as
+    ///   well as the UTF-8 bytes of its standard Base64 encoding (`derive_room_token_b64`, matching
+    ///   clients that pass the pasted settings token string verbatim as UTF-8).
+    /// - `StaticToken` / `RoomTokens`: accepts the configured token bytes verbatim, and if the
+    ///   configured token is a valid standard Base64 string decoding to `>= 16` bytes (such as
+    ///   `openssl rand -base64 32` or `derive-token` output), also accepts those decoded raw bytes
+    ///   so Base64-decoding clients (`relay_room_token_b64`) and verbatim UTF-8 clients interoperate
+    ///   identically across `--token` and `--secret` deployments.
+    pub(crate) fn resolve_room_tokens(&self, room_id: &str) -> Vec<Zeroizing<Vec<u8>>> {
         match self {
             Self::ServerSecret(secret) => {
                 let derived = derive_room_token(secret.as_slice(), room_id);
-                Some(Zeroizing::new(derived.as_slice().to_vec()))
+                let b64 = B64.encode(derived.as_slice()).into_bytes();
+                vec![
+                    Zeroizing::new(derived.as_slice().to_vec()),
+                    Zeroizing::new(b64),
+                ]
             }
-            Self::StaticToken(token) => Some(token.clone()),
-            Self::RoomTokens(map) => map.get(room_id).cloned(),
+            Self::StaticToken(token) => expand_token_candidates(token),
+            Self::RoomTokens(map) => map
+                .get(room_id)
+                .map(expand_token_candidates)
+                .unwrap_or_default(),
         }
     }
 
@@ -300,13 +325,28 @@ impl RelayConfig {
                 "heartbeat_timeout must be strictly greater than heartbeat_interval".to_owned(),
             ));
         }
-        if self.outbound_queue_capacity == 0 {
-            return Err(RelayError::InvalidConfig(
-                "outbound_queue_capacity must be at least 1".to_owned(),
-            ));
+        if self.outbound_queue_capacity <= self.max_clients_per_room {
+            return Err(RelayError::InvalidConfig(format!(
+                "outbound_queue_capacity ({}) must be greater than max_clients_per_room ({})",
+                self.outbound_queue_capacity, self.max_clients_per_room
+            )));
         }
         Ok(())
     }
+}
+
+fn expand_token_candidates(token: &Zeroizing<Vec<u8>>) -> Vec<Zeroizing<Vec<u8>>> {
+    let mut candidates = vec![token.clone()];
+    if let Ok(as_str) = std::str::from_utf8(token.as_slice()) {
+        if let Ok(decoded) = B64.decode(as_str) {
+            if decoded.len() >= MIN_DECODED_B64_TOKEN_LEN
+                && decoded.as_slice() != token.as_slice()
+            {
+                candidates.push(Zeroizing::new(decoded));
+            }
+        }
+    }
+    candidates
 }
 
 /// Parsed CLI command for `cliora-mobile-relay`.
@@ -365,11 +405,16 @@ where
         }
     }
 
-    let mut bind_str = get_env("CLIORA_RELAY_BIND").unwrap_or_else(|| DEFAULT_BIND_ADDR.to_owned());
-    let mut secret_val = get_env("CLIORA_RELAY_SECRET");
-    let mut secret_file = get_env("CLIORA_RELAY_SECRET_FILE");
-    let mut token_val = get_env("CLIORA_RELAY_TOKEN");
-    let mut token_file = get_env("CLIORA_RELAY_TOKEN_FILE");
+    let mut bind_str =
+        get_non_empty_env(&get_env, "CLIORA_RELAY_BIND").unwrap_or_else(|| DEFAULT_BIND_ADDR.to_owned());
+    let env_secret_val = get_non_empty_env(&get_env, "CLIORA_RELAY_SECRET");
+    let env_secret_file = get_non_empty_env(&get_env, "CLIORA_RELAY_SECRET_FILE");
+    let env_token_val = get_non_empty_env(&get_env, "CLIORA_RELAY_TOKEN");
+    let env_token_file = get_non_empty_env(&get_env, "CLIORA_RELAY_TOKEN_FILE");
+    let mut cli_secret_val: Option<String> = None;
+    let mut cli_secret_file: Option<String> = None;
+    let mut cli_token_val: Option<String> = None;
+    let mut cli_token_file: Option<String> = None;
     let mut max_frame_bytes = parse_env_usize(&get_env, "CLIORA_RELAY_MAX_FRAME_BYTES", MAX_FRAME_BYTES)?;
     let mut max_connections =
         parse_env_usize(&get_env, "CLIORA_RELAY_MAX_CONNECTIONS", DEFAULT_MAX_CONNECTIONS)?;
@@ -411,20 +456,20 @@ where
                 bind_str = next_arg(args, &mut idx, "--bind")?;
             }
             "--secret" => {
-                secret_val = Some(next_arg(args, &mut idx, "--secret")?);
-                secret_file = None;
+                cli_secret_val = Some(next_arg(args, &mut idx, "--secret")?);
+                cli_secret_file = None;
             }
             "--secret-file" => {
-                secret_file = Some(next_arg(args, &mut idx, "--secret-file")?);
-                secret_val = None;
+                cli_secret_file = Some(next_arg(args, &mut idx, "--secret-file")?);
+                cli_secret_val = None;
             }
             "--token" => {
-                token_val = Some(next_arg(args, &mut idx, "--token")?);
-                token_file = None;
+                cli_token_val = Some(next_arg(args, &mut idx, "--token")?);
+                cli_token_file = None;
             }
             "--token-file" => {
-                token_file = Some(next_arg(args, &mut idx, "--token-file")?);
-                token_val = None;
+                cli_token_file = Some(next_arg(args, &mut idx, "--token-file")?);
+                cli_token_val = None;
             }
             "--max-frame-bytes" => {
                 max_frame_bytes = parse_usize_flag(args, &mut idx, "--max-frame-bytes")?;
@@ -466,14 +511,29 @@ where
         RelayError::InvalidConfig(format!("invalid bind address '{bind_str}': {err}"))
     })?;
 
-    let has_secret = secret_val.is_some() || secret_file.is_some();
-    let has_token = token_val.is_some() || token_file.is_some();
-    if has_secret && has_token {
+    // CLI auth flags take precedence over environment auth variables, while conflicting flags
+    // at the same precedence layer (both --secret and --token, or both env vars without CLI
+    // override) fail closed.
+    let cli_has_secret = cli_secret_val.is_some() || cli_secret_file.is_some();
+    let cli_has_token = cli_token_val.is_some() || cli_token_file.is_some();
+    if cli_has_secret && cli_has_token {
         return Err(RelayError::InvalidConfig(
-            "cannot configure both --secret/CLIORA_RELAY_SECRET and --token/CLIORA_RELAY_TOKEN"
-                .to_owned(),
+            "cannot configure both --secret/--secret-file and --token/--token-file".to_owned(),
         ));
     }
+
+    let (secret_val, secret_file, token_val, token_file) = if cli_has_secret || cli_has_token {
+        (cli_secret_val, cli_secret_file, cli_token_val, cli_token_file)
+    } else {
+        let env_has_secret = env_secret_val.is_some() || env_secret_file.is_some();
+        let env_has_token = env_token_val.is_some() || env_token_file.is_some();
+        if env_has_secret && env_has_token {
+            return Err(RelayError::InvalidConfig(
+                "cannot configure both CLIORA_RELAY_SECRET* and CLIORA_RELAY_TOKEN*".to_owned(),
+            ));
+        }
+        (env_secret_val, env_secret_file, env_token_val, env_token_file)
+    };
 
     let auth = if let Some(path) = secret_file {
         RelayAuth::ServerSecret(read_secret_file(Path::new(&path))?)
@@ -512,8 +572,8 @@ where
     F: Fn(&str) -> Option<String>,
 {
     let mut room_id: Option<String> = None;
-    let mut secret_val = get_env("CLIORA_RELAY_SECRET");
-    let mut secret_file = get_env("CLIORA_RELAY_SECRET_FILE");
+    let mut secret_val = get_non_empty_env(&get_env, "CLIORA_RELAY_SECRET");
+    let mut secret_file = get_non_empty_env(&get_env, "CLIORA_RELAY_SECRET_FILE");
 
     let mut idx = 0usize;
     while idx < args.len() {
@@ -583,6 +643,13 @@ fn parse_u64_flag(args: &[String], idx: &mut usize, flag: &str) -> Result<u64, R
     let raw = next_arg(args, idx, flag)?;
     raw.parse::<u64>()
         .map_err(|err| RelayError::InvalidConfig(format!("invalid {flag} '{raw}': {err}")))
+}
+
+fn get_non_empty_env<F>(get_env: &F, key: &str) -> Option<String>
+where
+    F: Fn(&str) -> Option<String>,
+{
+    get_env(key).filter(|raw| !raw.is_empty())
 }
 
 fn parse_env_usize<F>(get_env: &F, key: &str, default: usize) -> Result<usize, RelayError>

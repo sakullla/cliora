@@ -1197,4 +1197,362 @@ fn cli_validation_secret_redaction_and_derive_token() {
         }
         other => panic!("expected DeriveToken, got {other:?}"),
     }
+
+    // CLI auth flags override opposite auth env vars cleanly.
+    let cli_secret_over_env_token = parse_cli_args(
+        &["--secret".to_owned(), "cli-master".to_owned()],
+        |key| match key {
+            "CLIORA_RELAY_TOKEN" => Some("env-token".to_owned()),
+            _ => None,
+        },
+    )
+    .expect("CLI --secret must override CLIORA_RELAY_TOKEN");
+    assert!(matches!(
+        cli_secret_over_env_token,
+        CliCommand::Serve(cfg) if matches!(cfg.auth, RelayAuth::ServerSecret(_))
+    ));
+
+    let cli_token_over_env_secret = parse_cli_args(
+        &["--token".to_owned(), "cli-tok".to_owned()],
+        |key| match key {
+            "CLIORA_RELAY_SECRET" => Some("env-secret".to_owned()),
+            _ => None,
+        },
+    )
+    .expect("CLI --token must override CLIORA_RELAY_SECRET");
+    assert!(matches!(
+        cli_token_over_env_secret,
+        CliCommand::Serve(cfg) if matches!(cfg.auth, RelayAuth::StaticToken(_))
+    ));
+
+    // Empty env vars are treated as unset (no spurious conflict).
+    let empty_secret_env = parse_cli_args(&[], |key| match key {
+        "CLIORA_RELAY_SECRET" => Some(String::new()),
+        "CLIORA_RELAY_SECRET_FILE" => Some(String::new()),
+        "CLIORA_RELAY_TOKEN" => Some("env-only-token".to_owned()),
+        _ => None,
+    })
+    .expect("empty CLIORA_RELAY_SECRET must be ignored");
+    assert!(matches!(
+        empty_secret_env,
+        CliCommand::Serve(cfg) if matches!(cfg.auth, RelayAuth::StaticToken(_))
+    ));
+
+    // Both non-empty env auth vars without CLI override still fail closed.
+    assert!(parse_cli_args(&[], |key| match key {
+        "CLIORA_RELAY_SECRET" => Some("env-sec".to_owned()),
+        "CLIORA_RELAY_TOKEN" => Some("env-tok".to_owned()),
+        _ => None,
+    })
+    .is_err());
+
+    // outbound_queue_capacity <= max_clients_per_room is rejected by validate().
+    let bad_queue_cfg = RelayConfig::with_static_token(loopback_addr(), b"tok".to_vec())
+        .max_clients_per_room(8)
+        .outbound_queue_capacity(8);
+    assert!(bad_queue_cfg.validate().is_err());
+}
+
+#[tokio::test]
+async fn room_token_byte_contract_interoperates_across_secret_and_static_modes() {
+    // 1. ServerSecret mode: accepts BOTH `derive_room_token_b64` UTF-8 bytes AND raw 32-byte key.
+    let master_secret = b"relay-master-contract-secret";
+    let secret_handle = RelayServer::bind(RelayConfig::with_server_secret(
+        loopback_addr(),
+        master_secret.to_vec(),
+    ))
+    .await
+    .expect("bind secret relay");
+
+    let room_id = "studio-mac";
+    let derived_b64 = derive_room_token_b64(master_secret, room_id).expect("derive b64");
+    let derived_raw = derive_room_token(master_secret, room_id);
+
+    // Host authenticates with the exact UTF-8 output string of `cliora-mobile-relay derive-token`.
+    let (mut host_ws, host_reply) = register_peer(
+        &secret_handle,
+        derived_b64.as_bytes(),
+        room_id,
+        RelayRole::Host,
+        Some("host-b64"),
+        "n-contract-h1",
+    )
+    .await;
+    assert!(matches!(host_reply, RelayFrame::Registered(_)));
+
+    // Client authenticates with the 32 raw bytes from `derive_room_token` (or Base64-decoded
+    // `PairingTicket.relay_room_token_b64`).
+    let (mut client_ws, client_reply) = register_peer(
+        &secret_handle,
+        derived_raw.as_slice(),
+        room_id,
+        RelayRole::Client,
+        Some("client-raw"),
+        "n-contract-c1",
+    )
+    .await;
+    assert!(matches!(
+        client_reply,
+        RelayFrame::Registered(ref r) if r.host_online && r.conn_id == "client-raw"
+    ));
+    assert!(matches!(
+        recv_frame(&mut host_ws).await,
+        RelayFrame::ClientConnected { ref conn_id, .. } if conn_id == "client-raw"
+    ));
+
+    // Bidirectional forwarding works seamlessly between them.
+    send_frame(
+        &mut client_ws,
+        &RelayFrame::Forward {
+            conn_id: "client-raw".to_owned(),
+            payload: vec![1, 2, 3],
+        },
+    )
+    .await;
+    assert_eq!(
+        recv_frame(&mut host_ws).await,
+        RelayFrame::Forward {
+            conn_id: "client-raw".to_owned(),
+            payload: vec![1, 2, 3],
+        }
+    );
+
+    // Oversized nonce (> 128 bytes) is rejected even when signed with a valid room token.
+    let huge_nonce = "a".repeat(256);
+    let (_ws_huge_nonce, huge_reply) = register_peer(
+        &secret_handle,
+        derived_raw.as_slice(),
+        room_id,
+        RelayRole::Client,
+        None,
+        &huge_nonce,
+    )
+    .await;
+    assert!(matches!(
+        huge_reply,
+        RelayFrame::Error {
+            code: RelayErrorCode::AuthFailed,
+            ..
+        }
+    ));
+
+    secret_handle.shutdown().await;
+
+    // 2. StaticToken mode configured with a 44-char standard Base64 token (like `openssl rand -base64 32`):
+    // accepts BOTH raw UTF-8 string bytes AND Base64-decoded 32 raw bytes!
+    let raw_32 = [0x42u8; 32];
+    let static_b64 = B64.encode(raw_32);
+    let static_handle = RelayServer::bind(RelayConfig::with_static_token(
+        loopback_addr(),
+        static_b64.as_bytes().to_vec(),
+    ))
+    .await
+    .expect("bind static b64 relay");
+
+    let (_h_ws, h_reply) = register_peer(
+        &static_handle,
+        static_b64.as_bytes(),
+        "room-static",
+        RelayRole::Host,
+        Some("h-utf8"),
+        "n-st-h",
+    )
+    .await;
+    assert!(matches!(h_reply, RelayFrame::Registered(_)));
+
+    let (_c_ws, c_reply) = register_peer(
+        &static_handle,
+        &raw_32,
+        "room-static",
+        RelayRole::Client,
+        Some("c-decoded"),
+        "n-st-c",
+    )
+    .await;
+    assert!(matches!(
+        c_reply,
+        RelayFrame::Registered(ref r) if r.host_online
+    ));
+
+    let (_bad_ws, bad_reply) = register_peer(
+        &static_handle,
+        &[0x99u8; 32],
+        "room-static",
+        RelayRole::Client,
+        None,
+        "n-st-bad",
+    )
+    .await;
+    assert!(matches!(
+        bad_reply,
+        RelayFrame::Error {
+            code: RelayErrorCode::AuthFailed,
+            ..
+        }
+    ));
+
+    static_handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn slow_consumer_disconnect_aborts_writer_and_reclaims_connection_slot() {
+    let token = b"backpressure-token";
+    let config = RelayConfig::with_static_token(loopback_addr(), token.to_vec())
+        .max_connections(2)
+        .max_clients_per_room(2)
+        .outbound_queue_capacity(3);
+    let handle = RelayServer::bind(config).await.expect("bind relay");
+
+    let (mut host_ws, _) = register_peer(
+        &handle,
+        token,
+        "bp-room",
+        RelayRole::Host,
+        Some("host"),
+        "n-bp-h",
+    )
+    .await;
+    let (_stalled_client_ws, _) = register_peer(
+        &handle,
+        token,
+        "bp-room",
+        RelayRole::Client,
+        Some("stalled"),
+        "n-bp-c1",
+    )
+    .await;
+    assert!(matches!(
+        recv_frame(&mut host_ws).await,
+        RelayFrame::ClientConnected { .. }
+    ));
+
+    // Flood large frames toward the non-reading client while concurrently draining host_ws
+    // so host_ws itself stays responsive and receives `ClientDisconnected` as soon as the
+    // stalled client's TCP send buffer + bounded 3-slot outbound queue saturate.
+    let (mut host_sink, mut host_rx) = host_ws.split();
+    let chunk = vec![0xABu8; 256 * 1024];
+    let encoded_chunk = RelayFrame::Forward {
+        conn_id: "stalled".to_owned(),
+        payload: chunk,
+    }
+    .encode()
+    .expect("encode chunk");
+
+    let flood_task = tokio::spawn(async move {
+        for _ in 0..128 {
+            if host_sink
+                .send(Message::Binary(encoded_chunk.clone().into()))
+                .await
+                .is_err()
+            {
+                break;
+            }
+        }
+        host_sink
+    });
+
+    let mut saw_disconnected = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while tokio::time::Instant::now() < deadline {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        match tokio::time::timeout(remaining, host_rx.next()).await {
+            Ok(Some(Ok(Message::Binary(bytes)))) => match RelayFrame::decode(&bytes).unwrap() {
+                RelayFrame::ClientDisconnected {
+                    conn_id, reason, ..
+                } => {
+                    assert_eq!(conn_id, "stalled");
+                    assert_eq!(reason, "slow_consumer_or_write_error");
+                    saw_disconnected = true;
+                    break;
+                }
+                RelayFrame::Error {
+                    code: RelayErrorCode::ClientNotFound,
+                    ..
+                } => continue,
+                other => panic!("unexpected frame on host: {other:?}"),
+            },
+            Ok(Some(Ok(Message::Ping(_) | Message::Pong(_)))) => continue,
+            other => panic!("unexpected host stream result: {other:?}"),
+        }
+    }
+    assert!(saw_disconnected, "stalled client must be evicted promptly");
+    flood_task.abort();
+    let _ = flood_task.await;
+
+    // Connection slot is reclaimed cleanly (down to 1) so a healthy replacement client can connect
+    // immediately under `max_connections = 2`.
+    wait_until_stats(&handle, 1, 1).await;
+    let (_healthy_client_ws, c2_reply) = register_peer(
+        &handle,
+        token,
+        "bp-room",
+        RelayRole::Client,
+        Some("healthy"),
+        "n-bp-c2",
+    )
+    .await;
+    assert!(matches!(c2_reply, RelayFrame::Registered(_)));
+    drop(host_rx);
+
+    handle.shutdown().await;
+}
+
+#[tokio::test]
+async fn host_joining_multiple_waiting_clients_receives_all_client_connected_notices() {
+    let token = b"multi-wait-token";
+    let config = RelayConfig::with_static_token(loopback_addr(), token.to_vec())
+        .max_clients_per_room(3)
+        .outbound_queue_capacity(4);
+    let handle = RelayServer::bind(config).await.expect("bind relay");
+
+    let mut clients = Vec::new();
+    for i in 1..=3 {
+        let cid = format!("wait-{i}");
+        let nonce = format!("n-w-{i}");
+        let (ws, reply) = register_peer(
+            &handle,
+            token,
+            "wait-room",
+            RelayRole::Client,
+            Some(&cid),
+            &nonce,
+        )
+        .await;
+        assert!(matches!(reply, RelayFrame::Registered(ref r) if !r.host_online));
+        clients.push(ws);
+    }
+
+    let (mut host_ws, host_reg) = register_peer(
+        &handle,
+        token,
+        "wait-room",
+        RelayRole::Host,
+        Some("late-host"),
+        "n-late-host",
+    )
+    .await;
+    assert!(matches!(host_reg, RelayFrame::Registered(ref r) if r.host_online));
+
+    let mut seen_ids = Vec::new();
+    for _ in 0..3 {
+        match recv_frame(&mut host_ws).await {
+            RelayFrame::ClientConnected { room_id, conn_id } => {
+                assert_eq!(room_id, "wait-room");
+                seen_ids.push(conn_id);
+            }
+            other => panic!("expected ClientConnected, got {other:?}"),
+        }
+    }
+    assert_eq!(seen_ids, vec!["wait-1", "wait-2", "wait-3"]);
+
+    for ws in &mut clients {
+        assert_eq!(
+            recv_frame(ws).await,
+            RelayFrame::HostOnline {
+                room_id: "wait-room".to_owned()
+            }
+        );
+    }
+
+    handle.shutdown().await;
 }

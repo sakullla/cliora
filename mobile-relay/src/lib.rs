@@ -17,7 +17,7 @@ pub use config::{
     derive_room_token_b64, parse_cli_args, read_secret_file, CliCommand, RelayAuth, RelayConfig,
     RelayError, CLI_USAGE, DEFAULT_AUTH_TIMEOUT_SECS, DEFAULT_BIND_ADDR,
     DEFAULT_MAX_CLIENTS_PER_ROOM, DEFAULT_MAX_CONNECTIONS, DEFAULT_MAX_ROOMS,
-    DEFAULT_OUTBOUND_QUEUE_CAPACITY, MAX_ROOM_ID_LEN, MIN_FRAME_BYTES,
+    DEFAULT_OUTBOUND_QUEUE_CAPACITY, MAX_RELAY_NONCE_LEN, MAX_ROOM_ID_LEN, MIN_FRAME_BYTES,
 };
 pub use hub::RelayStats;
 pub use server::{HealthzPayload, RelayHandle, RelayServer};
