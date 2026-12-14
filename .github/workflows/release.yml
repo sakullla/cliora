@@ -845,7 +845,7 @@ jobs:
 
   build-mobile-ios:
     name: Build iOS unsigned IPA
-    needs: [gate, prepare]
+    needs: [gate, prepare, build-remote-agents]
     runs-on: macos-latest
     timeout-minutes: 60
     permissions:
@@ -899,43 +899,16 @@ jobs:
           APPLE_DEVELOPMENT_TEAM="0000000000" npm --prefix mobile-app run tauri -- ios init --ci --skip-targets-install
           node scripts/mobile-release.mjs patch-ios --apple-dir mobile-app/src-tauri/gen/apple
 
-          xcodeproj="$(find mobile-app/src-tauri/gen/apple -maxdepth 1 -name '*.xcodeproj' -type d | head -1)"
-          if [ -z "$xcodeproj" ] || [ ! -d "$xcodeproj" ]; then
-            echo "::error::Generated iOS Xcode project not found under mobile-app/src-tauri/gen/apple"
-            exit 1
-          fi
-
-          scheme="$(xcodebuild -list -json -project "$xcodeproj" | jq -r '.project.schemes[] | select(endswith("_iOS"))' | head -1)"
-          if [ -z "$scheme" ]; then
-            scheme="$(xcodebuild -list -json -project "$xcodeproj" | jq -r '.project.schemes[0]')"
-          fi
-          echo "Building unsigned iOS app: project=$xcodeproj scheme=$scheme"
-
-          derived_dir="$RUNNER_TEMP/ios-derived"
-          rm -rf "$derived_dir"
-
-          xcodebuild \
-            -project "$xcodeproj" \
-            -scheme "$scheme" \
-            -configuration Release \
-            -sdk iphoneos \
-            -arch arm64 \
-            -derivedDataPath "$derived_dir" \
-            ONLY_ACTIVE_ARCH=YES \
-            CODE_SIGNING_ALLOWED=NO \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
-            CODE_SIGN_ENTITLEMENTS="" \
-            DEVELOPMENT_TEAM="" \
-            PROVISIONING_PROFILE_SPECIFIER="" \
-            build
+          # Use `tauri ios build --no-sign --archive-only` (which starts `.tauri/cli-options-server.json`
+          # required by Tauri CLI v2.10+ xcode-script and passes CODE_SIGNING_ALLOWED=NO internally).
+          APPLE_DEVELOPMENT_TEAM="0000000000" npm --prefix mobile-app run tauri -- ios build --ci --target aarch64 --no-sign --archive-only
 
           git diff --exit-code mobile-app/src-tauri/Cargo.lock
 
-          app_path="$(find "$derived_dir/Build/Products/Release-iphoneos" -maxdepth 1 -name '*.app' -type d | head -1)"
+          app_path="$(find mobile-app/src-tauri/gen/apple/build -name '*.app' -type d | head -1)"
           if [ -z "$app_path" ] || [ ! -d "$app_path" ]; then
-            echo "::error::Built unsigned .app bundle not found under $derived_dir/Build/Products/Release-iphoneos"
-            find "$derived_dir/Build/Products" -maxdepth 3 -ls || true
+            echo "::error::Built unsigned .app bundle not found under mobile-app/src-tauri/gen/apple/build"
+            find mobile-app/src-tauri/gen/apple/build -maxdepth 5 -ls || true
             exit 1
           fi
 
