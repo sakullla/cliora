@@ -1,7 +1,7 @@
 {
   "name": "cliora",
   "private": true,
-  "version": "0.4.260",
+  "version": "0.4.261",
   "type": "module",
   "scripts": {
     "dev": "vite",
