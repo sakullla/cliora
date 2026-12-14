@@ -189,7 +189,9 @@ test('R4b: high-frequency streaming keeps bottom lock after jump-to-latest or ma
   await expect.poll(async () => log.evaluate((el) => Math.max(0, el.scrollHeight - el.clientHeight - el.scrollTop))).toBeLessThanOrEqual(32);
   await expect(jumpBtn).toBeHidden();
 
-  // Scroll up again, then manually scroll back to the bottom during ongoing rapid streaming.
+  // Scroll up again (re-centering mouse over the timeline after clicking jumpBtn),
+  // then manually scroll back to the bottom during ongoing rapid streaming.
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
   await page.mouse.wheel(0, -1200);
   await log.evaluate((el) => {
     el.scrollTop = Math.max(0, el.scrollHeight - el.clientHeight - 600);
@@ -329,14 +331,23 @@ test('R6: expanded process, standalone thought, and step thought fold via >=14px
   const body = page.locator('[data-acp-body="a1"]');
   await expect(body).toBeVisible();
 
-  // 1) Standalone thought: open it, check >=14px left rail, click rail to collapse, click summary to re-open.
+  // 1) Standalone thought: open it, check >=14px left rail, keyboard-activate rail to verify focus returns to summary,
+  //    then re-open and click rail with mouse.
   const standaloneThought = body.locator('[data-item-id="standalone-thought"]');
+  const thoughtSummary = standaloneThought.locator('summary');
   await standaloneThought.scrollIntoViewIfNeeded();
-  await standaloneThought.locator('summary').click();
+  await thoughtSummary.click();
   const thoughtRail = standaloneThought.locator('[data-acp-fold-rail="thought"]');
   await expect(thoughtRail).toBeVisible();
   const thoughtRailBox = (await thoughtRail.boundingBox())!;
   expect(thoughtRailBox.width).toBeGreaterThanOrEqual(14);
+  await thoughtRail.focus();
+  await page.keyboard.press('Enter');
+  await expect(thoughtRail).toHaveCount(0);
+  await expect(standaloneThought).not.toHaveAttribute('open', '');
+  await expect(thoughtSummary).toBeFocused();
+  await thoughtSummary.click();
+  await expect(thoughtRail).toBeVisible();
   await thoughtRail.click();
   await expect(thoughtRail).toHaveCount(0);
   await expect(standaloneThought).not.toHaveAttribute('open', '');
@@ -349,35 +360,24 @@ test('R6: expanded process, standalone thought, and step thought fold via >=14px
   const processRailBox = (await processRail.boundingBox())!;
   expect(processRailBox.width).toBeGreaterThanOrEqual(14);
 
-  // Open process-internal thought step and verify its >=14px left rail folds it cleanly.
+  // Open process-internal thought step and verify its >=14px left rail folds it cleanly and restores focus.
   const stepThought = process.locator('[data-item-id="step-th-1"]');
+  const stepThoughtToggle = stepThought.locator('button[aria-expanded]').first();
   await stepThought.scrollIntoViewIfNeeded();
-  await stepThought.locator('button[aria-expanded]').first().click();
+  await stepThoughtToggle.click();
   const stepThoughtRail = stepThought.locator('[data-acp-fold-rail="step-thought"]');
   await expect(stepThoughtRail).toBeVisible();
   const stepThoughtRailBox = (await stepThoughtRail.boundingBox())!;
   expect(stepThoughtRailBox.width).toBeGreaterThanOrEqual(14);
-  await stepThoughtRail.click();
+  await stepThoughtRail.focus();
+  await page.keyboard.press('Enter');
   await expect(stepThoughtRail).toHaveCount(0);
+  await expect(stepThoughtToggle).toBeFocused();
 
-  // 3) Expand one tool step inside process and verify dragging to select text in body does NOT collapse process.
-  const toolStep = process.locator('[data-item-id="tool:call-tall-0"]');
-  await toolStep.locator('button[aria-expanded]').first().click();
-  await expect(toolStep).toContainText('SELECTABLE_PROCESS_TEXT_1');
-  const toolText = toolStep.getByText('SELECTABLE_PROCESS_TEXT_1').first();
-  const textBox = (await toolText.boundingBox())!;
-  await page.mouse.move(textBox.x + 4, textBox.y + textBox.height / 2);
-  await page.mouse.down();
-  await page.mouse.move(textBox.x + Math.min(textBox.width - 4, 140), textBox.y + textBox.height / 2);
-  await page.mouse.up();
-  const selectedText = await page.evaluate(() => window.getSelection()?.toString() ?? '');
-  expect(selectedText.length).toBeGreaterThan(0);
-  await expect(processRail).toBeVisible();
-
-  // Clear selection, expand a few more steps so process is tall, and scroll past the process header
-  // so the user is partway down the expanded process while its header is above the viewport top.
-  await page.evaluate(() => window.getSelection()?.removeAllRanges());
-  for (const idx of [1, 2, 3, 4]) {
+  // 3) Expand tool steps so process is tall, scroll past the process header, drag-select body text
+  //    (verifying dragging does NOT accidentally collapse), and while text remains highlighted/selected
+  //    click the left rail directly WITHOUT clearing selection — it must fold immediately and anchor header!
+  for (const idx of [0, 1, 2, 3, 4]) {
     await process.locator(`[data-item-id="tool:call-tall-${idx}"] button[aria-expanded]`).first().click();
   }
   await process.evaluate((sec) => {
@@ -394,7 +394,21 @@ test('R6: expanded process, standalone thought, and step thought fold via >=14px
   });
   expect(headAboveViewport).toBe(true);
 
-  // Click the visible portion of the left collapse rail: process folds and header anchors back into view!
+  const visibleToolStep = process.locator('[data-item-id="tool:call-tall-2"]');
+  await expect(visibleToolStep).toContainText('SELECTABLE_PROCESS_TEXT_3');
+  const toolText = visibleToolStep.getByText('SELECTABLE_PROCESS_TEXT_3').first();
+  const textBox = (await toolText.boundingBox())!;
+  await page.mouse.move(textBox.x + 4, textBox.y + textBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(textBox.x + Math.min(textBox.width - 4, 140), textBox.y + textBox.height / 2);
+  await page.mouse.up();
+  const selectedText = await page.evaluate(() => window.getSelection()?.toString() ?? '');
+  expect(selectedText.length).toBeGreaterThan(0);
+  // Dragging text inside the body must not accidentally fold the process.
+  await expect(processRail).toBeVisible();
+
+  // Keep the body text actively selected (do NOT clear selection!) and click the visible left collapse rail:
+  // the dedicated rail button must fold immediately and anchor the collapsed header back into view.
   const railVisiblePoint = await processRail.evaluate((btn) => {
     const scroller = btn.closest('[role="log"]')!;
     const sRect = scroller.getBoundingClientRect();

@@ -1,4 +1,4 @@
-import { memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
+import { memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon, type IconName } from '../../../components/Icon';
 import type { AcpToolCall } from '../../../types/acp';
@@ -13,7 +13,7 @@ import { AcpToolBody, renderRuns, toolOutputText, toolSummaryOf } from './AcpToo
 import { useAcpContextTarget } from './acpContextTarget';
 import { isAutoApprovalCode, stepSummaryShown, type ProcessItem } from './timelineModel';
 import { TimelineFollowContext, toolBodyPropsEqual, useViewMemory, type AcpTimelineRowState } from './acpRenderCache';
-import { acpInputStreaming, computeFoldAnchorScrollTop, hasNonEmptySelectionIn, inlineRuns, parseCommandOutput, previewText, stripOuterCodeFence, toolKindOf, toolKindView, toolStatusKey } from './acpView';
+import { acpInputStreaming, computeFoldAnchorScrollTop, inlineRuns, parseCommandOutput, previewText, stripOuterCodeFence, toolKindOf, toolKindView, toolStatusKey } from './acpView';
 import styles from './acp.module.css';
 
 /** The open body redraws only when what it shows changes, not on every snapshot. */
@@ -183,7 +183,6 @@ export const AcpStep = memo(function AcpStep({
   const { t } = useTranslation();
   const bodyId = useId();
   const toggleRef = useRef<HTMLButtonElement | null>(null);
-  const thoughtBodyRef = useRef<HTMLDivElement | null>(null);
   const pendingThoughtAnchor = useRef(false);
   const [override, setOverride] = useViewMemory<boolean | null>(`step:${item.id}`, null);
   // The detailed process (ADR-4) opens thoughts, long interim text and tool steps.
@@ -298,8 +297,7 @@ export const AcpStep = memo(function AcpStep({
   if (item.kind === 'message') {
     const open = override ?? detail;
     const preview = previewText(item.text);
-    const collapseThoughtFromRail = () => {
-      if (hasNonEmptySelectionIn(thoughtBodyRef.current)) return;
+    const collapseThoughtFromRail = (event: MouseEvent<HTMLButtonElement>) => {
       const head = toggleRef.current;
       const scroller = head?.closest<HTMLElement>('[role="log"]');
       if (head && scroller) {
@@ -308,6 +306,9 @@ export const AcpStep = memo(function AcpStep({
           suspendFollow();
           pendingThoughtAnchor.current = true;
         }
+      }
+      if (event.detail === 0 || document.activeElement === event.currentTarget) {
+        head?.focus({ preventScroll: true });
       }
       setOverride(false);
     };
@@ -331,7 +332,7 @@ export const AcpStep = memo(function AcpStep({
         {latest && streaming && <span className={styles.stepPulse} aria-hidden="true" />}
         <span className={styles.stepPreview}>{open ? t('sessions.acpRoleThought') : preview ? renderRuns(preview, searchQuery, searchCase) : ' '}</span>
       </button>
-      {open && <div id={bodyId} ref={thoughtBodyRef} className={styles.stepBodyRail}>
+      {open && <div id={bodyId} className={styles.stepBodyRail}>
         <button
           type="button"
           className={`${styles.collapseRail} ${styles.stepCollapseRail}`}

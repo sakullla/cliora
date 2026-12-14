@@ -617,7 +617,14 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     ? inspectorDockedWidth
     : 0;
   const runPhase = acpRunPhase(snapshot);
-  const compacting = Boolean(runPhase.compaction && live && !login);
+  const compacting = Boolean(
+    runPhase.compaction
+    && live
+    && !login
+    && snapshot.state !== 'starting'
+    && runPhase.phase !== 'waiting_permission'
+    && runPhase.phase !== 'waiting_answer',
+  );
   // Hide the duplicate waiting status pill whenever an approval/question decision surface
   // (expanded or minimized Action Dock, or inline pending cards / AcpPendingBar) is already shown (R5).
   const hasVisiblePendingSurface = dockItems.length > 0 || waitingApprovals.length > 0;

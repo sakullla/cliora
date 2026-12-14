@@ -143,6 +143,22 @@ test('R4: evaluateScrollFollowTransition stays pinned during rapid streaming gro
   });
   assert.deepEqual(midHistoryScrollDuringBurst, { atBottom: false, snapToBottom: false, clearFollowHold: false });
 
+  // Even within the 400ms userUp window, actively scrolling downward back to the bottom re-locks cleanly.
+  const quickDownAfterUp = evaluateScrollFollowTransition({
+    following: false,
+    followHold: false,
+    scrollTop: 1500,
+    scrollHeight: 2040,
+    clientHeight: 500,
+    prevTop: 1200,
+    prevHeight: 2000,
+    prevClientHeight: 500,
+    userUp: true,
+    userDown: false,
+    scrollbarDrag: false,
+  });
+  assert.deepEqual(quickDownAfterUp, { atBottom: true, snapToBottom: true, clearFollowHold: true });
+
   // When followHold is active (e.g. after expanding earlier steps) and no downward user scroll occurs,
   // staying within slack does not accidentally re-enable follow.
   const heldAtBottom = evaluateScrollFollowTransition({

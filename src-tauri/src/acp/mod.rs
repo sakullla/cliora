@@ -2592,7 +2592,7 @@ impl Session {
             text.push_str(&kinds.join("、"));
         }
         let turn_id = self.current_turn_id();
-        if role == "agent" && !self.replaying.load(Ordering::SeqCst) {
+        if matches!(role, "agent" | "thought") && !self.replaying.load(Ordering::SeqCst) {
             self.settle_running_compactions(subagent, "completed");
         }
         let (outcome, refreshed_subagent, bound_message) = {
@@ -2680,7 +2680,7 @@ impl Session {
             _ => None,
         };
         let turn_id = self.current_turn_id();
-        if role == "agent" && !self.replaying.load(Ordering::SeqCst) {
+        if matches!(role, "agent" | "thought") && !self.replaying.load(Ordering::SeqCst) {
             self.settle_running_compactions(subagent, "completed");
         }
         let (item, refreshed, adopted) = {
@@ -2777,6 +2777,9 @@ impl Session {
             self.diagnostic("工具更新缺少调用编号，已忽略");
             return;
         };
+        if !self.replaying.load(Ordering::SeqCst) {
+            self.settle_running_compactions(subagent, "completed");
+        }
         media.publish(self);
         // A command the agent ran itself, reported through `_meta`: its terminal
         // record goes out before the card that embeds it.
@@ -2928,8 +2931,16 @@ impl Session {
                 AcpTimelineItem::Subagent(entry)
             };
             self.emit_update(AcpUpdate::Item { item });
-            if matches!(state, "idle" | "cancelled" | "failed") && self.prune_background_item(child) {
-                self.publish_status();
+            if matches!(state, "idle" | "cancelled" | "failed") {
+                let compaction_status = match state {
+                    "cancelled" => "cancelled",
+                    "failed" => "failed",
+                    _ => "completed",
+                };
+                self.settle_running_compactions(Some(child), compaction_status);
+                if self.prune_background_item(child) {
+                    self.publish_status();
+                }
             }
             return;
         }
@@ -2986,6 +2997,14 @@ impl Session {
                 self.finish_turn(&turn_id, reason);
                 return;
             }
+            // Even without an open turn (e.g. idle auto-compaction between turns), a terminal
+            // state_update must settle any lingering running root compaction.
+            let compaction_status = match reason {
+                "cancelled" => "cancelled",
+                "failed" | "disconnected" => "failed",
+                _ => "completed",
+            };
+            self.settle_running_compactions(None, compaction_status);
         }
         // Nothing was settled: the session's own state may still change (a card
         // answered meanwhile, or a stop that is still waiting for its result).
@@ -3197,6 +3216,7 @@ impl Session {
         }
         *guard(&self.resume) = "resumed";
         *guard(&self.foreground) = AcpForeground::default();
+        self.settle_all_running_compactions("completed");
         self.settle_state();
     }
 
@@ -3320,6 +3340,19 @@ impl Session {
         if subagent.is_none() {
             *guard(&self.compaction_baseline_used) = None;
         }
+        for item in settled {
+            self.emit_update(AcpUpdate::Item { item: AcpTimelineItem::Compaction(item) });
+        }
+    }
+
+    /// Auto-settle all running compaction entries across root and child scopes
+    /// (e.g. when a historical replay finishes).
+    fn settle_all_running_compactions(&self, status: &'static str) {
+        let settled = guard(&self.timeline).settle_all_running_compactions(status);
+        if settled.is_empty() {
+            return;
+        }
+        *guard(&self.compaction_baseline_used) = None;
         for item in settled {
             self.emit_update(AcpUpdate::Item { item: AcpTimelineItem::Compaction(item) });
         }
@@ -6340,6 +6373,10 @@ impl Session {
                         // The replayed updates are on their way; the first prompt
                         // of this session also ends the state (see begin_turn).
                         self.replaying.store(true, Ordering::SeqCst);
+                    } else if method == "session/load" {
+                        // v1 `session/load` replayed synchronously before returning:
+                        // settle any compaction left running in the historical stream.
+                        self.settle_all_running_compactions("completed");
                     }
                     return Ok(true);
                 }
@@ -7316,6 +7353,197 @@ mod refinement_tests {
                 })
                 .expect("c-exit 存在");
             assert_eq!(c_exit.status, "cancelled");
+            worker.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn running_compaction_auto_settles_on_idle_state_replay_and_tool_or_thought() {
+        // 1) Terminal state_update with NO open turn (idle background compaction on root & failed on child).
+        {
+            let directory = temp_dir();
+            let (io, mut agent) = pair();
+            let worker = std::thread::spawn(move || {
+                v2_open(&mut agent, "v2-compact-idle");
+                // No prompt sent -> open turn is None.
+                update(
+                    &agent,
+                    "v2-compact-idle",
+                    json!({ "sessionUpdate": "compaction_update", "compactionId": "c-idle-root", "status": "running", "progress": 500 }),
+                );
+                update(
+                    &agent,
+                    "v2-compact-idle",
+                    json!({ "sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn" }),
+                );
+                // Register a child subagent, start a child compaction, then settle child via terminal state_update.
+                update(
+                    &agent,
+                    "v2-compact-idle",
+                    json!({ "sessionUpdate": "subagent_update", "sessionId": "child-compact-1", "title": "子任务", "state": "running" }),
+                );
+                update(
+                    &agent,
+                    "child-compact-1",
+                    json!({ "sessionUpdate": "compaction_update", "compactionId": "c-idle-child", "status": "running" }),
+                );
+                update(
+                    &agent,
+                    "child-compact-1",
+                    json!({ "sessionUpdate": "state_update", "state": "failed" }),
+                );
+                agent.stay_connected();
+            });
+            let snap = open(v2_spec(directory.path()), io).unwrap();
+            wait_for(
+                || {
+                    let current = snapshot_of(&snap.id);
+                    let root_done = current.timeline.iter().any(|item| matches!(
+                        item,
+                        AcpTimelineItem::Compaction(c) if c.compaction_id == "c-idle-root" && c.status == "completed"
+                    ));
+                    let child_done = current.timeline.iter().any(|item| matches!(
+                        item,
+                        AcpTimelineItem::Compaction(c) if c.compaction_id == "c-idle-child" && c.status == "failed"
+                    ));
+                    (root_done && child_done).then_some(())
+                },
+                "无 open turn 的终态 state_update 应自动收口主/子作用域 running 压缩项",
+            );
+            close(&snap.id).unwrap();
+            worker.join().unwrap();
+        }
+
+        // 2) v2 replay_complete settles any unclosed running compaction from history replay.
+        {
+            let directory = temp_dir();
+            let (io, mut agent) = pair();
+            let worker = std::thread::spawn(move || {
+                let initialize = agent.next_line();
+                reply(
+                    &agent,
+                    &initialize,
+                    json!({
+                        "protocolVersion": 2,
+                        "info": { "name": "fixture-v2", "title": "Fixture v2", "version": "2.0.0" },
+                        "capabilities": { "session": { "resume": {} } },
+                    }),
+                );
+                let resumed = agent.next_line();
+                assert_eq!(resumed["method"], "session/resume");
+                reply(&agent, &resumed, json!({ "sessionId": "v2-replay-1" }));
+                update(
+                    &agent,
+                    "v2-replay-1",
+                    json!({ "sessionUpdate": "compaction_update", "compactionId": "c-v2-replay", "status": "running" }),
+                );
+                update(&agent, "v2-replay-1", json!({ "sessionUpdate": "replay_complete" }));
+                agent.stay_connected();
+            });
+            let mut start = v2_spec(directory.path());
+            start.resume_native_id = Some("v2-replay-1".into());
+            let snap = open(start, io).unwrap();
+            wait_for(
+                || {
+                    snapshot_of(&snap.id).timeline.iter().find_map(|item| match item {
+                        AcpTimelineItem::Compaction(c) if c.compaction_id == "c-v2-replay" && c.status == "completed" => Some(()),
+                        _ => None,
+                    })
+                },
+                "v2 replay_complete 自动收口回放遗留的 running 压缩项",
+            );
+            close(&snap.id).unwrap();
+            worker.join().unwrap();
+        }
+
+        // 3) v1 session/load completion settles any unclosed running compaction from history load.
+        {
+            let directory = temp_dir();
+            let (io, mut agent) = pair();
+            let worker = std::thread::spawn(move || {
+                let initialize = agent.next_line();
+                reply(
+                    &agent,
+                    &initialize,
+                    json!({
+                        "protocolVersion": 1,
+                        "agentCapabilities": { "loadSession": true },
+                    }),
+                );
+                let load = agent.next_line();
+                assert_eq!(load["method"], "session/load");
+                update(
+                    &agent,
+                    "v1-load-1",
+                    json!({ "sessionUpdate": "compaction_update", "compactionId": "c-v1-load", "status": "running" }),
+                );
+                reply(&agent, &load, json!({ "sessionId": "v1-load-1" }));
+                agent.stay_connected();
+            });
+            let mut start = spec(directory.path());
+            start.resume_native_id = Some("v1-load-1".into());
+            let snap = open(start, io).unwrap();
+            let c_load = snapshot_of(&snap.id)
+                .timeline
+                .into_iter()
+                .find_map(|item| match item {
+                    AcpTimelineItem::Compaction(c) if c.compaction_id == "c-v1-load" => Some(c),
+                    _ => None,
+                })
+                .expect("v1 session/load 压缩项存在");
+            assert_eq!(c_load.status, "completed");
+            close(&snap.id).unwrap();
+            worker.join().unwrap();
+        }
+
+        // 4) Non-replay tool_call (upsert_tool) and agent_thought_chunk settle running compaction immediately.
+        {
+            let directory = temp_dir();
+            let (io, mut agent) = pair();
+            let worker = std::thread::spawn(move || {
+                v2_open(&mut agent, "v2-compact-progress");
+                let prompt = agent.next_line();
+                reply(&agent, &prompt, json!({ "messageId": "u-1" }));
+                update(
+                    &agent,
+                    "v2-compact-progress",
+                    json!({ "sessionUpdate": "compaction_update", "compactionId": "c-before-tool", "status": "running" }),
+                );
+                update(
+                    &agent,
+                    "v2-compact-progress",
+                    json!({ "sessionUpdate": "tool_call", "toolCallId": "call-after-c1", "title": "读取文件", "kind": "read", "status": "in_progress" }),
+                );
+                update(
+                    &agent,
+                    "v2-compact-progress",
+                    json!({ "sessionUpdate": "compaction_update", "compactionId": "c-before-thought", "status": "running" }),
+                );
+                update(
+                    &agent,
+                    "v2-compact-progress",
+                    json!({ "sessionUpdate": "agent_thought_chunk", "content": { "type": "text", "text": "继续思考下一步" } }),
+                );
+                agent.stay_connected();
+            });
+            let snap = open(v2_spec(directory.path()), io).unwrap();
+            prompt_with(&snap.id, "压缩后调用工具与思考", &[], None).unwrap();
+            wait_for(
+                || {
+                    let current = snapshot_of(&snap.id);
+                    let settled_tool = current.timeline.iter().any(|item| matches!(
+                        item,
+                        AcpTimelineItem::Compaction(c) if c.compaction_id == "c-before-tool" && c.status == "completed"
+                    ));
+                    let settled_thought = current.timeline.iter().any(|item| matches!(
+                        item,
+                        AcpTimelineItem::Compaction(c) if c.compaction_id == "c-before-thought" && c.status == "completed"
+                    ));
+                    (settled_tool && settled_thought).then_some(())
+                },
+                "tool_call 与 agent_thought_chunk 推进时应自动收口 running 压缩项",
+            );
+            close(&snap.id).unwrap();
             worker.join().unwrap();
         }
     }

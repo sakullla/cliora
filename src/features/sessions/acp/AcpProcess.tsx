@@ -1,4 +1,4 @@
-import { memo, useContext, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useContext, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import {
@@ -9,7 +9,7 @@ import { AcpDuration } from './AcpDuration';
 import { AcpStep } from './AcpStep';
 import { AcpDetailContext } from './acpDetailContext';
 import { TimelineFollowContext, useViewMemory, type AcpTimelineRowState } from './acpRenderCache';
-import { computeFoldAnchorScrollTop, hasNonEmptySelectionIn, toolKindView } from './acpView';
+import { computeFoldAnchorScrollTop, toolKindView } from './acpView';
 import { extractChangedFiles, summarizeChangedFiles, type ChangedFileEntry } from './changedFilesModel';
 import { processItemKind, type TimelineSegment } from './timelineModel';
 import styles from './acp.module.css';
@@ -177,8 +177,7 @@ export const AcpProcess = memo(function AcpProcess({
     setChoice(!open);
   }
 
-  function collapseFromRail() {
-    if (hasNonEmptySelectionIn(bodyRef.current)) return;
+  function collapseFromRail(event: MouseEvent<HTMLButtonElement>) {
     const head = toggleRef.current;
     const scroller = head?.closest<HTMLElement>('[role="log"]');
     if (head && scroller) {
@@ -187,6 +186,9 @@ export const AcpProcess = memo(function AcpProcess({
         suspendFollow();
         pendingCollapseAnchor.current = true;
       }
+    }
+    if (event.detail === 0 || document.activeElement === event.currentTarget) {
+      head?.focus({ preventScroll: true });
     }
     setChoice(false);
   }

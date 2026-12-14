@@ -980,10 +980,10 @@ export function evaluateScrollFollowTransition(input: ScrollFollowInput): Scroll
   }
 
   // Not currently following.
-  if (input.userUp) {
+  const activeDown = input.userDown || movedDown;
+  if (input.userUp && !movedDown) {
     return { atBottom: false, snapToBottom: false, clearFollowHold: false };
   }
-  const activeDown = input.userDown || movedDown;
   if (distance <= slack) {
     if (!input.followHold || activeDown) {
       return { atBottom: true, snapToBottom: heightGrowth > 0 && distance > 1, clearFollowHold: true };

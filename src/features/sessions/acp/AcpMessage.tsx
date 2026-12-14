@@ -1,4 +1,4 @@
-import { lazy, memo, Suspense, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { lazy, memo, Suspense, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import type { MarkdownFileLinks } from '../../../components/MarkdownView';
@@ -364,7 +364,6 @@ export const AcpMessage = memo(function AcpMessage({
   const structuredBodyId = useId();
   const messageRef = useRef<HTMLDivElement | null>(null);
   const thoughtSummaryRef = useRef<HTMLElement | null>(null);
-  const thoughtBodyRef = useRef<HTMLDivElement | null>(null);
   const pendingThoughtAnchor = useRef(false);
   const structuredHeadRef = useRef<HTMLButtonElement | null>(null);
   // A thought folds unless the detailed process is shown (ADR-4) or the reader chose.
@@ -569,8 +568,7 @@ export const AcpMessage = memo(function AcpMessage({
 
   if (role === 'thought') {
     const preview = previewText(message.text);
-    const collapseThoughtFromRail = () => {
-      if (hasNonEmptySelectionIn(thoughtBodyRef.current)) return;
+    const collapseThoughtFromRail = (event: MouseEvent<HTMLButtonElement>) => {
       const head = thoughtSummaryRef.current;
       const scroller = head?.closest<HTMLElement>('[role="log"]');
       if (head && scroller) {
@@ -579,6 +577,9 @@ export const AcpMessage = memo(function AcpMessage({
           suspendFollow();
           pendingThoughtAnchor.current = true;
         }
+      }
+      if (event.detail === 0 || document.activeElement === event.currentTarget) {
+        head?.focus({ preventScroll: true });
       }
       setThoughtOpen(false);
     };
@@ -615,7 +616,7 @@ export const AcpMessage = memo(function AcpMessage({
           {renderRuns(preview, searchQuery, searchCase)}
         </span>}
       </summary>
-      {thoughtOpen && <div ref={thoughtBodyRef} className={styles.thoughtBodyWrap}>
+      {thoughtOpen && <div className={styles.thoughtBodyWrap}>
         <button
           type="button"
           className={`${styles.collapseRail} ${styles.thoughtCollapseRail}`}
