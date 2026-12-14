@@ -6587,9 +6587,13 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     {/* Wide windows show the session list in the app sidebar, where it replaces the page list. */}
     {railHost && showRail && createPortal(<>
       {rail}
-      {!railSlim && <div className={styles.resizer} role="separator" aria-orientation="vertical" aria-label={t('sessions.resizeRail')} title={t('sessions.resizeRail')} tabIndex={0} onPointerDown={startRailResize} onDoubleClick={() => updateRailWidth(DEFAULT_RAIL_WIDTH)} onKeyDown={(event: ReactKeyboardEvent<HTMLDivElement>) => {
+      {/* A focusable separator is a window splitter: it exposes its size range and current value, and
+          the arrow keys move it in steps while Home/End jump to the bounds. */}
+      {!railSlim && <div className={styles.resizer} role="separator" aria-orientation="vertical" aria-label={t('sessions.resizeRail')} title={t('sessions.resizeRail')} aria-valuemin={MIN_RAIL_WIDTH} aria-valuemax={MAX_RAIL_WIDTH} aria-valuenow={railWidth} tabIndex={0} onPointerDown={startRailResize} onDoubleClick={() => updateRailWidth(DEFAULT_RAIL_WIDTH)} onKeyDown={(event: ReactKeyboardEvent<HTMLDivElement>) => {
         if (event.key === 'ArrowLeft') { event.preventDefault(); updateRailWidth(railWidth - 16); }
         if (event.key === 'ArrowRight') { event.preventDefault(); updateRailWidth(railWidth + 16); }
+        if (event.key === 'Home') { event.preventDefault(); updateRailWidth(MIN_RAIL_WIDTH); }
+        if (event.key === 'End') { event.preventDefault(); updateRailWidth(MAX_RAIL_WIDTH); }
       }} />}
     </>, railHost)}
 

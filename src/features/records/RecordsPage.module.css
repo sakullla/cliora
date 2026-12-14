@@ -189,7 +189,7 @@
 .detailMeta > span:not(.modelBadge) { display: inline-flex; align-items: center; gap: var(--space-1); min-width: 0; overflow-wrap: anywhere; }
 .detailMeta > span > svg { flex: none; }
 .cwdChip,
-.cwdChip:hover:not(:disabled) { display: inline-flex; align-items: center; gap: var(--space-1); min-width: 0; min-height: 22px; margin: calc(var(--space-0_5) * -1) calc(var(--space-1) * -1); padding: 0 var(--space-1_5); border: 1px solid transparent; border-radius: var(--radius-xs); background: transparent; color: var(--text-3); font-size: var(--fs-caption); font-weight: var(--fw-regular); box-shadow: none; }
+.cwdChip:hover:not(:disabled) { display: inline-flex; align-items: center; gap: var(--space-1); min-width: 0; min-height: 24px; margin: calc(var(--space-0_5) * -1) calc(var(--space-1) * -1); padding: 0 var(--space-1_5); border: 1px solid transparent; border-radius: var(--radius-xs); background: transparent; color: var(--text-3); font-size: var(--fs-caption); font-weight: var(--fw-regular); box-shadow: none; }
 .cwdChip:hover:not(:disabled) { background: var(--surface-2); color: var(--text); }
 .cwdChip > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .cwdChip > svg { flex: none; }

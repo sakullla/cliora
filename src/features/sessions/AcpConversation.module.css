@@ -167,7 +167,7 @@
   border: 1px solid color-mix(in srgb, var(--accent) 24%, transparent);
   border-radius: var(--radius-xl);
   background: color-mix(in srgb, var(--accent) 11%, var(--acp-surface));
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 .dropCard strong { font-size: var(--fs-title); font-weight: var(--fw-semibold); letter-spacing: -.01em; overflow-wrap: anywhere; }
 .dropCard > span:last-child { color: var(--text-3); font-size: var(--fs-caption); overflow-wrap: anywhere; }

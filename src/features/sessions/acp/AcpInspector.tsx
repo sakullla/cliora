@@ -685,6 +685,11 @@ export const AcpInspector = memo(function AcpInspector({
             role="separator"
             aria-orientation="vertical"
             aria-label={t('sessions.acpDiffDrawerResize')}
+            // A focusable separator is a window splitter, so it reports its range and current size.
+            // The bounds come from the same clamp the pointer and keyboard use (a huge width hits the upper bound).
+            aria-valuemin={clampInspectorWidth(0, drawerMode, parentWidth)}
+            aria-valuemax={clampInspectorWidth(1e6, drawerMode, parentWidth)}
+            aria-valuenow={Math.round(resolvedWidth)}
             tabIndex={0}
             onPointerDown={startResize}
             onKeyDown={resizeWithKeyboard}

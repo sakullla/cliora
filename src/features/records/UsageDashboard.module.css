@@ -79,7 +79,7 @@ button.metricNote:hover:not(:disabled) { background: none; color: var(--text); t
 /* Data boundaries: unknown, partial and unpriced figures keep their own badges. */
 .boundary { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-1_5); padding: var(--space-1_5) var(--space-2_5); border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-2); color: var(--text-2); font-size: var(--fs-caption); }
 .boundaryLead { display: inline-flex; flex: none; align-items: center; gap: var(--space-1_5); margin-right: var(--space-1); color: var(--text-3); font-weight: var(--fw-medium); }
-.boundaryChip { display: inline-flex; align-items: center; max-width: 100%; min-height: 22px; padding: 0 var(--space-2); overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-pill); background: var(--surface); color: var(--text-2); font-size: var(--fs-caption); box-shadow: none; text-overflow: ellipsis; white-space: nowrap; }
+.boundaryChip { display: inline-flex; align-items: center; max-width: 100%; min-height: 24px; padding: 0 var(--space-2); overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-pill); background: var(--surface); color: var(--text-2); font-size: var(--fs-caption); box-shadow: none; text-overflow: ellipsis; white-space: nowrap; }
 .boundaryChip[data-tone="warning"] { border-color: var(--warning-line); background: var(--warning-soft); color: var(--warning); }
 button.boundaryChip { color: var(--text-2); text-decoration: underline dotted; text-underline-offset: 3px; }
 button.boundaryChip:hover:not(:disabled) { border-color: var(--warning-line); background: var(--warning-soft); color: var(--warning); }

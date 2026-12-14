@@ -234,7 +234,9 @@ pre.lead { font-family: inherit; white-space: pre-wrap; overflow-wrap: anywhere;
 .row[aria-current] { background: var(--surface); box-shadow: var(--shadow-xs), inset 0 0 0 1px var(--accent-line); }
 .row[aria-current]::before { content: ''; position: absolute; top: 10px; bottom: 10px; left: 4px; width: 3px; border-radius: var(--radius-pill); background: var(--accent); }
 .row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
-.row[data-disabled] .rowTitle strong, .row[data-disabled] .rowSummary, .row[data-disabled] .rowMeta { opacity: .6; }
+/* A disabled entry is still readable content (the row stays selectable), so it is muted with
+   compliant inks instead of opacity: .6 on text-2/text-3 dropped small text to about 3.1:1. */
+.row[data-disabled] .rowTitle strong, .row[data-disabled] .rowSummary { color: var(--text-3); }
 .rowTitle { display: flex; align-items: center; gap: var(--space-1_5); max-width: 100%; min-width: 0; }
 .rowTitle strong { flex: 1 1 auto; min-width: 0; overflow: hidden; font-size: var(--fs-body); font-weight: var(--fw-semibold); text-overflow: ellipsis; white-space: nowrap; }
 .rowSummary { max-width: 100%; overflow: hidden; color: var(--text-2); font-size: var(--fs-caption); line-height: 1.5; text-overflow: ellipsis; white-space: nowrap; }

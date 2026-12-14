@@ -55,6 +55,9 @@
   /* Purified emerald-jade brand accent: identity, active context, focus, primary actions. */
   --accent: #177d58;
   --accent-hover: #126647;
+  /* Accent-colored text on an accent-tinted surface. The base accent is 5.1:1 on white but falls
+     below 4.5:1 on the 10–18% tints, so chips, pills and pressed toggles on a tint use this ink. */
+  --accent-ink: #126647;
   --accent-bright: #2ea074;
   --on-accent: #ffffff;
   --accent-soft: #eaf5f0;
@@ -254,6 +257,8 @@
 
   --accent: #3fb984;
   --accent-hover: #53c795;
+  /* The dark accent already clears 4.5:1 on every tint (6.3:1 on the darkest one). */
+  --accent-ink: #3fb984;
   --accent-bright: #8adbb6;
   --on-accent: #05160e;
   --accent-soft: #13261f;

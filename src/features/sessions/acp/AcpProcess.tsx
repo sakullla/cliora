@@ -236,6 +236,9 @@ export const AcpProcess = memo(function AcpProcess({
 
   return <section
     className={styles.process}
+    // Every turn has its own process block, so this is a labelled group rather than a region:
+    // several landmarks that all read "工作过程" are indistinguishable when navigating by landmark.
+    role="group"
     data-acp-process={segment.id}
     data-state={running ? 'running' : interrupted ? 'interrupted' : 'ended'}
     data-reason={segment.reason || undefined}

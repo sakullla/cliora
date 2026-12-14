@@ -71,7 +71,7 @@ details[open] > summary > .disclosure,
   opacity: .55;
 }
 
-.linkAction { align-self: flex-start; justify-content: flex-start; width: fit-content; max-width: 100%; padding: 0; border: 0; background: none; color: var(--accent); font-size: var(--fs-micro); font-weight: var(--fw-medium); text-align: left; cursor: pointer; text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--accent) 42%, transparent); text-underline-offset: 2px; }
+.linkAction { align-self: flex-start; justify-content: flex-start; width: fit-content; max-width: 100%; min-height: 24px; padding: 0; border: 0; background: none; color: var(--accent); font-size: var(--fs-micro); font-weight: var(--fw-medium); text-align: left; cursor: pointer; text-decoration: underline; text-decoration-color: color-mix(in srgb, var(--accent) 42%, transparent); text-underline-offset: 2px; }
 /* A raw-input disclosure reads as a quiet toggle, not a link in the middle of the row. */
 [data-acp-raw-input] > .linkAction {
   display: inline-flex; align-items: center; gap: var(--space-1);
@@ -85,7 +85,7 @@ details[open] > summary > .disclosure,
 .iconAction:disabled { cursor: not-allowed; opacity: .45; }
 .iconAction[data-copy-result='copied'] { color: var(--success); background: color-mix(in srgb, var(--success) 14%, transparent); }
 .iconAction[data-copy-result='failed'] { color: var(--danger); }
-.iconAction[aria-pressed='true'] { background: color-mix(in srgb, var(--accent) 13%, transparent); color: var(--accent); }
+.iconAction[aria-pressed='true'] { background: color-mix(in srgb, var(--accent) 13%, transparent); color: var(--accent-ink); }
 
 .action:focus-visible, .linkAction:focus-visible, .iconAction:focus-visible, .toolToggle:focus-visible,
 .toolGroupToggle:focus-visible, .diffToggle:focus-visible, .locationLink:focus-visible,
@@ -161,7 +161,7 @@ details[open] > summary > .disclosure,
   display: inline-grid; flex: none; place-items: center; width: 20px; height: 20px;
   border-radius: var(--radius-sm);
   background: color-mix(in srgb, var(--accent) 12%, var(--acp-surface-subtle));
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 .plan[data-finished] .planIcon {
   background: color-mix(in srgb, var(--acp-done) 14%, transparent);
@@ -262,7 +262,7 @@ details[open] > summary > .disclosure,
   white-space: nowrap; cursor: pointer;
   transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
 }
-.selectionAction:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 13%, var(--row-hover)); color: var(--accent); }
+.selectionAction:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 13%, var(--row-hover)); color: var(--accent-ink); }
 .selectionAction[data-copied] { color: var(--success); }
 .selectionSep { flex: none; width: 1px; height: 12px; background: var(--line); }
 .timeline {
@@ -430,7 +430,7 @@ details[open] > summary > .disclosure,
 }
 .emptyAction:hover:not(:disabled) .emptyActionIcon {
   background: color-mix(in srgb, var(--accent) 14%, transparent);
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 .emptyActionText { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; min-width: 0; }
 .emptyActionLabel { color: var(--text); font-size: var(--fs-caption); font-weight: var(--fw-medium); line-height: 1.25; white-space: nowrap; }
@@ -663,7 +663,7 @@ details[open] > summary > .disclosure,
 }
 .imageFileIcon {
   display: inline-grid; flex: none; place-items: center; width: 32px; height: 32px;
-  border-radius: var(--radius-sm); background: color-mix(in srgb, var(--accent) 10%, var(--acp-surface-subtle)); color: var(--accent);
+  border-radius: var(--radius-sm); background: color-mix(in srgb, var(--accent) 10%, var(--acp-surface-subtle)); color: var(--accent-ink);
 }
 .imageFileCopy { display: flex; flex: 1 1 auto; flex-direction: column; min-width: 0; }
 .imageFileName { overflow: hidden; color: var(--text); font-family: var(--font-mono); font-weight: var(--fw-medium); text-overflow: ellipsis; white-space: nowrap; }
@@ -788,7 +788,7 @@ details[open] > summary > .disclosure,
 }
 .structuredBadge[data-category='command'] {
   background: color-mix(in srgb, var(--accent) 12%, transparent);
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 .structuredBadge[data-category='skill'] {
   background: color-mix(in srgb, var(--warning) 12%, transparent);
@@ -887,7 +887,7 @@ details[open] > summary > .disclosure,
   cursor: pointer; transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease), border-color var(--fast) var(--ease);
 }
 .codeToggle:hover:not(:disabled) { background: var(--row-hover); color: var(--text); }
-.codeToggle[aria-pressed='true'] { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); background: color-mix(in srgb, var(--accent) 13%, transparent); color: var(--accent); }
+.codeToggle[aria-pressed='true'] { border-color: color-mix(in srgb, var(--accent) 45%, var(--line)); background: color-mix(in srgb, var(--accent) 13%, transparent); color: var(--accent-ink); }
 .codeFold {
   display: flex; flex: 1 1 auto; align-items: center; gap: var(--space-2); min-width: 0; min-height: 32px;
   margin: 0 0 0 calc(-1 * var(--space-1_5)); padding: 0 var(--space-1_5);
@@ -974,7 +974,7 @@ details[open] > summary > .disclosure,
 .processFilesLink > svg:last-child { flex: none; color: var(--text-3); opacity: .72; transition: transform var(--fast) var(--ease), color var(--fast) var(--ease); }
 .processFilesLink:hover:not(:disabled) {
   background: color-mix(in srgb, var(--accent) 11%, var(--acp-surface-subtle));
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 .processFilesLink:hover:not(:disabled) > svg:last-child { color: var(--accent); opacity: 1; }
 .processLine { flex: 1 1 auto; min-width: 0; line-height: var(--acp-line-height, 1.55); overflow-wrap: anywhere; }
@@ -1115,7 +1115,7 @@ details[open] > summary > .disclosure,
 .processJump[data-active] {
   border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
   background: color-mix(in srgb, var(--accent) 13%, var(--acp-canvas));
-  color: var(--accent);
+  color: var(--accent-ink);
   font-weight: var(--fw-semibold);
 }
 .processJump[data-active] > svg,
@@ -1262,7 +1262,7 @@ details[open] > summary > .disclosure,
   flex: 0 1 auto; min-width: 0; overflow: hidden;
   padding: 0 var(--space-1_5); border-radius: var(--radius-xs);
   background: color-mix(in srgb, var(--accent) 10%, transparent);
-  color: var(--accent); font-family: var(--font-mono); font-size: var(--fs-micro); font-variant-numeric: tabular-nums;
+  color: var(--accent-ink); font-family: var(--font-mono); font-size: var(--fs-micro); font-variant-numeric: tabular-nums;
   text-overflow: ellipsis; white-space: nowrap;
 }
 .stepPreview { flex: 1 1 auto; min-width: 0; overflow: hidden; color: var(--text-3); font-size: var(--fs-micro); text-overflow: ellipsis; white-space: nowrap; }
@@ -1484,7 +1484,7 @@ details[open] > summary > .disclosure,
   font: inherit; font-size: var(--fs-micro); font-weight: var(--fw-medium); cursor: pointer;
   transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
 }
-.cmdFoldToggle:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 10%, transparent); color: var(--accent); box-shadow: none; }
+.cmdFoldToggle:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 10%, transparent); color: var(--accent-ink); box-shadow: none; }
 .cmdFoldToggle:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .toolPre[data-folded] { max-height: calc(var(--acp-line-height, 1.55) * 6em); overflow: hidden; -webkit-mask-image: linear-gradient(to bottom, #000 65%, transparent); mask-image: linear-gradient(to bottom, #000 65%, transparent); }
 /* Raw input as fields: the key in a quiet label column, each value in its own mono block. */
@@ -1572,7 +1572,7 @@ details[open] > summary > .disclosure,
   display: inline-flex; flex: none; align-items: center; justify-content: center; gap: var(--space-1);
   min-height: 26px; padding: 0 var(--space-2_5);
   border: 1px solid color-mix(in srgb, var(--accent) 42%, var(--line)); border-radius: var(--radius-sm);
-  background: color-mix(in srgb, var(--accent) 12%, var(--acp-canvas)); color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 12%, var(--acp-canvas)); color: var(--accent-ink);
   font: inherit; font-size: var(--fs-micro); font-weight: var(--fw-semibold); white-space: nowrap; cursor: pointer;
   transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease);
 }
@@ -1637,7 +1637,7 @@ details[open] > summary > .disclosure,
 .diffViewModeBtn {
   appearance: none; box-shadow: none;
   display: inline-flex; align-items: center; justify-content: center;
-  min-height: 20px; padding: 0 var(--space-1_5);
+  min-height: 24px; padding: 0 var(--space-1_5);
   border: 0; border-radius: var(--radius-2xs); background: transparent;
   color: var(--text-3); font: inherit; font-size: var(--fs-micro); font-weight: var(--fw-medium);
   white-space: nowrap; cursor: pointer;
@@ -1700,7 +1700,7 @@ details[open] > summary > .disclosure,
   display: inline-flex; flex: none; align-items: center; gap: var(--space-0_5);
   padding: 0 var(--space-1_5); border-radius: var(--radius-pill);
   background: color-mix(in srgb, var(--accent) 14%, transparent);
-  color: var(--accent); font-size: var(--fs-micro);
+  color: var(--accent-ink); font-size: var(--fs-micro);
   font-weight: var(--fw-semibold); font-variant-numeric: tabular-nums; line-height: 1.6;
 }
 .diffLineNoCommentable { position: relative; }
@@ -1746,7 +1746,7 @@ details[open] > summary > .disclosure,
 .diffCommentCardActions { display: inline-flex; align-items: center; gap: var(--space-0_5); margin-left: auto; }
 .diffCommentActionBtn {
   appearance: none; box-shadow: none;
-  display: inline-grid; place-items: center; width: 22px; height: 22px; min-height: 0; padding: 0;
+  display: inline-grid; place-items: center; width: 24px; height: 24px; min-height: 0; padding: 0;
   border: 0; border-radius: var(--radius-xs); background: transparent; color: var(--text-3);
   cursor: pointer; transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
 }
@@ -1809,7 +1809,7 @@ details[open] > summary > .disclosure,
 .terminalStatus {
   display: inline-flex; flex: none; align-items: center; gap: var(--space-1);
   padding: 0 var(--space-2); border-radius: var(--radius-pill);
-  background: color-mix(in srgb, var(--accent) 13%, transparent); color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 13%, transparent); color: var(--accent-ink);
   font-family: var(--font-mono); font-weight: var(--fw-semibold); line-height: 1.55; font-variant-numeric: tabular-nums;
 }
 .terminal:not([data-running]) .terminalStatus { background: color-mix(in srgb, var(--success) 13%, transparent); color: var(--success); }
@@ -2237,7 +2237,7 @@ button.autoApproveRow:hover .autoApproveSubject,
 .dockReceiptAction {
   appearance: none; box-shadow: none;
   display: inline-flex; flex: none; align-items: center; margin-left: auto;
-  height: 22px; min-height: 0; padding: 0 var(--space-2);
+  height: 24px; min-height: 0; padding: 0 var(--space-2);
   border: 1px solid color-mix(in srgb, var(--acp-waiting) 34%, var(--line));
   border-radius: var(--radius-pill);
   background: color-mix(in srgb, var(--acp-waiting) 10%, var(--acp-surface));
@@ -2324,7 +2324,7 @@ button.autoApproveRow:hover .autoApproveSubject,
 .diffDrawerTwiglaneBtn {
   border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
   background: color-mix(in srgb, var(--accent) 10%, var(--acp-canvas));
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 .diffDrawerTwiglaneBtn:hover:not(:disabled) {
   border-color: var(--accent);
@@ -2669,13 +2669,13 @@ button.autoApproveRow:hover .autoApproveSubject,
 .diffHunkHeadCell { display: flex; align-items: center; gap: var(--space-2); min-width: 0; min-height: 26px; padding: 0 var(--space-1_5) 0 var(--space-3); }
 .diffHunkHeadLabel { min-width: 0; overflow: hidden; color: var(--text-3); font-size: var(--fs-micro); text-overflow: ellipsis; white-space: nowrap; }
 .diffHunkHeadStats { display: inline-flex; flex: none; gap: var(--space-1); font-family: var(--font-mono); font-size: var(--fs-micro); font-weight: var(--fw-semibold); font-variant-numeric: tabular-nums; }
-.diffHunkHeadToggle { display: inline-flex; flex: 0 1 auto; align-items: center; gap: var(--space-1); min-width: 0; min-height: 22px; padding: 0 var(--space-1); margin-left: calc(-1 * var(--space-1)); border: 0; border-radius: var(--radius-xs); background: transparent; color: var(--text-2); font-size: var(--fs-micro); font-weight: var(--fw-semibold); box-shadow: none; cursor: pointer; }
+.diffHunkHeadToggle { display: inline-flex; flex: 0 1 auto; align-items: center; gap: var(--space-1); min-width: 0; min-height: 24px; padding: 0 var(--space-1); margin-left: calc(-1 * var(--space-1)); border: 0; border-radius: var(--radius-xs); background: transparent; color: var(--text-2); font-size: var(--fs-micro); font-weight: var(--fw-semibold); box-shadow: none; cursor: pointer; }
 .diffHunkHeadToggle:hover { background: var(--row-hover); color: var(--text); box-shadow: none; }
 .diffHunkHeadToggle:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .diffHunkKeptGlyph { flex: none; color: var(--success); }
 .diffHunkGroup[data-folded] > .diffHunkHead { background: color-mix(in srgb, var(--success) 6%, var(--acp-code-bg)); }
 .diffHunkActionsCell { display: inline-flex; flex: none; gap: var(--space-1); margin-left: auto; font-family: var(--font-sans); }
-.diffHunkActionBtn { display: inline-flex; align-items: center; gap: var(--space-1); min-height: 20px; padding: 0 var(--space-1_5); border: 0; border-radius: var(--radius-xs); background: transparent; color: var(--text-2); font-size: var(--fs-micro); font-weight: var(--fw-semibold); line-height: 1; box-shadow: none; cursor: pointer; }
+.diffHunkActionBtn { display: inline-flex; align-items: center; gap: var(--space-1); min-height: 24px; padding: 0 var(--space-1_5); border: 0; border-radius: var(--radius-xs); background: transparent; color: var(--text-2); font-size: var(--fs-micro); font-weight: var(--fw-semibold); line-height: 1; box-shadow: none; cursor: pointer; }
 .diffHunkActionBtn:hover:not([aria-disabled='true']) { background: var(--row-hover); color: var(--text); }
 .diffHunkActionBtn[data-tone='danger']:hover:not([aria-disabled='true']) { background: var(--acp-diff-del-bg); color: var(--acp-diff-del-ink); }
 .diffHunkActionBtn[data-tone='keep']:hover:not([aria-disabled='true']) { background: var(--acp-diff-add-bg); color: var(--acp-diff-add-ink); }

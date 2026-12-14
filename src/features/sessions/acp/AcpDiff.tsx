@@ -1237,6 +1237,8 @@ export function AcpDiff({
     className={styles.diffCommentBadge}
     data-diff-file-comment-count={fileComments.length}
     title={t('sessions.acpDiffFileCommentCount', { count: fileComments.length })}
+    // A bare span cannot carry an aria-label; the icon-plus-count badge is one labelled image.
+    role="img"
     aria-label={t('sessions.acpDiffFileCommentCount', { count: fileComments.length })}
   >
     <Icon name="chat" size={10} />

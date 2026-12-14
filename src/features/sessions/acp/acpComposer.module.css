@@ -136,7 +136,7 @@
 .button[data-variant='secondary']:hover:not(:disabled) {
   border-color: color-mix(in srgb, var(--accent) 56%, var(--line-strong));
   background: color-mix(in srgb, var(--accent) 13%, var(--acp-surface));
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 .button[data-variant='stop'] {
   border-color: color-mix(in srgb, var(--danger) 46%, var(--line-strong));
@@ -175,7 +175,7 @@
 }
 .toolButton > svg { flex: none; }
 .toolButton:hover:not(:disabled) { border-color: var(--line); background: var(--row-hover); color: var(--text); box-shadow: none; }
-.toolButton[aria-expanded='true'] { border-color: color-mix(in srgb, var(--accent) 52%, var(--line)); background: color-mix(in srgb, var(--accent) 10%, var(--row-hover)); color: var(--accent); }
+.toolButton[aria-expanded='true'] { border-color: color-mix(in srgb, var(--accent) 52%, var(--line)); background: color-mix(in srgb, var(--accent) 10%, var(--row-hover)); color: var(--accent-ink); }
 .toolButton:active:not(:disabled) { transform: none; background: var(--surface-pressed); box-shadow: none; }
 .toolButton:disabled { cursor: not-allowed; opacity: .42; }
 
@@ -242,7 +242,7 @@
   transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease);
 }
 .iconButton:hover:not(:disabled) { border-color: var(--line-strong); background: var(--row-hover); color: var(--text); box-shadow: none; }
-.iconButton[aria-expanded='true'] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, var(--row-hover)); color: var(--accent); }
+.iconButton[aria-expanded='true'] { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, var(--row-hover)); color: var(--accent-ink); }
 
 .button:focus-visible, .iconButton:focus-visible, .toolButton:focus-visible, .contextMenuItem:focus-visible, .settingsTrigger:focus-visible,
 .settingsMoreButton:focus-visible, .settingTrigger:focus-visible, .pickerClose:focus-visible, .pickerFilterClear:focus-visible, .pickerOption:focus-visible, .customSegmentOption:focus-visible, .customChoiceCard:focus-visible,
@@ -364,7 +364,7 @@
 }
 .menuTab {
   appearance: none; box-shadow: none;
-  display: inline-flex; flex: none; align-items: center; height: 22px; min-height: 0; padding: 0 var(--space-2_5);
+  display: inline-flex; flex: none; align-items: center; height: 24px; min-height: 0; padding: 0 var(--space-2_5);
   border: 0; border-radius: var(--radius-sm);
   background: transparent; color: var(--text-2);
   font: inherit; font-size: var(--fs-micro); font-weight: var(--fw-medium); white-space: nowrap; cursor: pointer;
@@ -451,7 +451,7 @@
 .suggestionLabel { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .suggestionKey {
   flex: none; padding: 0 var(--space-1); border: 1px solid var(--line); border-radius: var(--radius-xs);
-  color: var(--text-3); font-family: var(--font-mono); font-size: 10px; line-height: 1.5;
+  color: var(--text-3); font-family: var(--font-mono); font-size: var(--fs-micro); line-height: 1.5;
 }
 
 /* `@` references the draft holds but no tray attachment covers: removable chips, so a
@@ -537,7 +537,7 @@
 .trayInsertRef:hover:not(:disabled) {
   border-color: color-mix(in srgb, var(--accent) 36%, var(--line));
   background: color-mix(in srgb, var(--accent) 10%, transparent);
-  color: var(--accent); box-shadow: none;
+  color: var(--accent-ink); box-shadow: none;
 }
 /* Compact horizontal media card: clean 16:10 thumbnail, index pill + size meta, and
    inline quote/remove actions with zero protruding controls. */
@@ -757,7 +757,7 @@
 .pickerGroupChip[data-selected] {
   border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
   background: color-mix(in srgb, var(--accent) 13%, transparent);
-  color: var(--accent); font-weight: var(--fw-semibold);
+  color: var(--accent-ink); font-weight: var(--fw-semibold);
 }
 .pickerFilterBox {
   display: flex; align-items: center; gap: var(--space-1_5); min-width: 0; min-height: 30px; padding: 0 var(--space-1_5) 0 var(--space-2_5);
@@ -861,7 +861,7 @@
 .settingsMenuBadge {
   flex: none; padding: 0 var(--space-1_5); border-radius: var(--radius-pill);
   background: color-mix(in srgb, var(--accent) 14%, transparent);
-  color: var(--accent); font-size: var(--fs-micro); font-weight: var(--fw-semibold); line-height: 1.45;
+  color: var(--accent-ink); font-size: var(--fs-micro); font-weight: var(--fw-semibold); line-height: 1.45;
 }
 .settingsMenuCount {
   flex: none; padding: 0 var(--space-1_5); border-radius: var(--radius-pill);
@@ -1111,7 +1111,7 @@
    host's or agent's original output reads in monospace. */
 .endedError { min-width: 0; padding-top: var(--space-2); border-top: 1px solid var(--line); color: var(--text-3); font-size: var(--fs-micro); }
 .endedErrorSummary {
-  display: inline-flex; align-items: center; gap: var(--space-1); min-height: 22px;
+  display: inline-flex; align-items: center; gap: var(--space-1); min-height: 24px;
   list-style: none; cursor: pointer; border-radius: var(--radius-xs); color: var(--text-2); font-weight: var(--fw-medium);
 }
 .endedErrorSummary::-webkit-details-marker { display: none; }
@@ -1180,7 +1180,7 @@
   padding: 0 var(--space-2); border-radius: var(--radius-pill);
   border: 1px solid color-mix(in srgb, var(--accent) 28%, transparent);
   background: color-mix(in srgb, var(--accent) 12%, var(--acp-canvas));
-  color: var(--accent); font-family: var(--font-mono); font-size: var(--fs-micro); font-weight: var(--fw-semibold);
+  color: var(--accent-ink); font-family: var(--font-mono); font-size: var(--fs-micro); font-weight: var(--fw-semibold);
   font-variant-numeric: tabular-nums; line-height: 1.5; white-space: nowrap;
 }
 .queuePendingPreview {
@@ -1206,7 +1206,7 @@
 .queueHead { display: flex; align-items: center; gap: var(--space-1_5); padding: 0 var(--space-1); }
 .queueClear {
   appearance: none; box-shadow: none;
-  display: inline-flex; flex: none; align-items: center; height: 20px; min-height: 0;
+  display: inline-flex; flex: none; align-items: center; height: 24px; min-height: 0;
   margin-left: auto; padding: 0 var(--space-1_5);
   border: 0; border-radius: var(--radius-xs);
   background: transparent; color: var(--text-3);
@@ -1218,7 +1218,7 @@
 .queueHint { margin: 0; color: var(--text-2); font-size: var(--fs-micro); font-weight: var(--fw-semibold); }
 .queueCount {
   display: inline-flex; align-items: center; justify-content: center; min-width: 20px; height: 18px; padding: 0 var(--space-1_5);
-  border-radius: var(--radius-pill); background: color-mix(in srgb, var(--accent) 14%, var(--row-hover)); color: var(--accent);
+  border-radius: var(--radius-pill); background: color-mix(in srgb, var(--accent) 14%, var(--row-hover)); color: var(--accent-ink);
   font-size: var(--fs-micro); font-weight: var(--fw-semibold); font-variant-numeric: tabular-nums; line-height: 1;
 }
 .queueActions .trayRemove:disabled { opacity: .28; cursor: not-allowed; }
@@ -1278,12 +1278,12 @@
 .queueItem:hover .queueOrdinal { color: var(--text); }
 .queueText { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
 .queueMeta { flex: none; padding: 1px var(--space-2); border-radius: var(--radius-pill); background: var(--acp-surface-subtle); color: var(--text-3); font-size: var(--fs-micro); line-height: 1.45; white-space: nowrap; }
-.queueItem[data-immediate] .queueMeta { background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); font-weight: var(--fw-semibold); }
+.queueItem[data-immediate] .queueMeta { background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent-ink); font-weight: var(--fw-semibold); }
 .queueActions { display: inline-flex; flex: none; align-items: center; gap: var(--space-0_5); opacity: .72; transition: opacity var(--fast) var(--ease); }
 .queueItem:hover .queueActions, .queueItem:focus-within .queueActions { opacity: 1; }
 @media (hover: none) { .queueActions { opacity: 1; } }
 .queueActions .trayRemove { width: var(--space-6); height: var(--space-6); color: var(--text-2); }
-.queueActions .trayRemove[data-tone='accent']:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent); }
+.queueActions .trayRemove[data-tone='accent']:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent-ink); }
 .queueActions .trayRemove[data-tone='danger']:hover:not(:disabled) { background: color-mix(in srgb, var(--danger) 16%, transparent); color: var(--danger); }
 .queueActions .trayRemove:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 /* A queued prompt edited in place: the row opens into a small editor of its own, in
@@ -1362,7 +1362,7 @@
 }
 .choiceCard[data-selected] .choiceIndex {
   border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
-  background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent-ink);
 }
 .choiceRadioMark {
   display: inline-grid; flex: none; place-items: center; width: 16px; height: 16px; margin-top: var(--space-0_5);
@@ -1414,7 +1414,7 @@
 .actionKindPill[data-kind='elicitation'] {
   border-color: color-mix(in srgb, var(--accent) 26%, transparent);
   background: color-mix(in srgb, var(--accent) 10%, transparent);
-  color: var(--accent);
+  color: var(--accent-ink);
 }
 .actionKindPill[data-kind='access'] {
   border-color: color-mix(in srgb, var(--info) 28%, transparent);
@@ -1454,7 +1454,7 @@
 }
 .askExpandButton {
   border-color: color-mix(in srgb, var(--accent) 44%, var(--line));
-  background: color-mix(in srgb, var(--accent) 10%, var(--acp-canvas)); color: var(--accent); font-weight: var(--fw-semibold);
+  background: color-mix(in srgb, var(--accent) 10%, var(--acp-canvas)); color: var(--accent-ink); font-weight: var(--fw-semibold);
 }
 .askExpandChevron { transform: rotate(180deg); }
 .askIconAction {
@@ -1473,7 +1473,7 @@
 .askTab {
   appearance: none; box-shadow: none;
   display: inline-flex; flex: 0 1 auto; align-items: center; gap: var(--space-1); max-width: 24ch; min-width: 0;
-  height: 22px; min-height: 0; padding: 0 var(--space-2);
+  height: 24px; min-height: 0; padding: 0 var(--space-2);
   border: 1px solid color-mix(in srgb, var(--line) 72%, transparent); border-radius: var(--radius-pill);
   background: transparent; color: var(--text-2); font: inherit; font-size: var(--fs-micro); cursor: pointer;
   transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease);

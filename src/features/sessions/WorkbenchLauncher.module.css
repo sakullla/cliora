@@ -108,7 +108,7 @@
   background: var(--surface);
   color: var(--text-3);
   font-family: var(--font-sans);
-  font-size: 10px;
+  font-size: var(--fs-micro);
   line-height: 16px;
   box-shadow: none;
 }
@@ -739,8 +739,7 @@
   color: var(--text-3);
   font-size: var(--fs-micro);
   font-weight: var(--fw-medium);
-  opacity: .72;
-  transition: color var(--fast) var(--ease), opacity var(--fast) var(--ease);
+  transition: color var(--fast) var(--ease);
 }
 
 .quickRow:hover:not(:disabled) .quickAction,
