@@ -112,8 +112,20 @@ pub async fn deliver_to_channel(
     let req = match channel.kind {
         NotifyChannelKind::Webhook => req.json(&notification.to_webhook_json()),
         NotifyChannelKind::Ntfy => {
+            use base64::Engine as _;
             let payload = notification.to_ntfy_payload();
-            req.header("X-Title", &payload.title)
+            // reqwest 0.13 / http 1.x strictly requires visible ASCII in header values;
+            // encode non-ASCII titles (e.g., `·` or CJK host names) using RFC 2047 UTF-8 Base64,
+            // which ntfy decodes natively.
+            let header_title = if payload.title.is_ascii() {
+                payload.title
+            } else {
+                format!(
+                    "=?UTF-8?B?{}?=",
+                    base64::engine::general_purpose::STANDARD.encode(payload.title.as_bytes())
+                )
+            };
+            req.header("X-Title", header_title)
                 .header("X-Priority", payload.priority.to_string())
                 .header("X-Tags", payload.tags.join(","))
                 .body(payload.message)

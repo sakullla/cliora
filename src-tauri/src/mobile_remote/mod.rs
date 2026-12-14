@@ -1717,6 +1717,9 @@ mod tests {
             use crate::adapters::{AcpCommand, LaunchMode};
             use std::io::{BufRead, BufReader, Write};
 
+            // Keep an active event subscriber so `publish_acp_event` populates the catch-up ring buffer.
+            let _event_sub = crate::mobile_remote::events::subscribe();
+
             let (c2s_r, c2s_w) = os_pipe::pipe_pair();
             let (s2c_r, mut s2c_w) = os_pipe::pipe_pair();
 
