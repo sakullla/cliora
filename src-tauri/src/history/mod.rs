@@ -958,6 +958,8 @@ pub struct HistoryDetail {
     /// Direct child sessions. Export omits this so child bodies stay out of the file.
     pub children: Vec<ChildSession>,
     pub resume_reason: Option<String>,
+    pub original_cwd_missing: bool,
+    pub effective_cwd: Option<String>,
     pub totals: report::UsageTotals,
 }
 
@@ -1591,7 +1593,7 @@ pub fn list(db: &Database, filter: &HistoryFilter) -> Result<Vec<HistorySession>
                OR model = ?7
                OR EXISTS (SELECT 1 FROM history_usage u WHERE u.session_id = s.id AND u.model = ?7))");
         if search.is_some() {
-            sql.push_str(" AND (title LIKE ?3 ESCAPE '\\' OR messages_json LIKE ?3 ESCAPE '\\')");
+            sql.push_str(" AND (title LIKE ?3 ESCAPE '\\' OR native_id LIKE ?3 ESCAPE '\\' OR messages_json LIKE ?3 ESCAPE '\\')");
         }
         if !tools.is_empty() {
             let placeholders = (0..tools.len()).map(|index| format!("?{}", index + 8)).collect::<Vec<_>>().join(",");
@@ -1609,6 +1611,109 @@ pub fn list(db: &Database, filter: &HistoryFilter) -> Result<Vec<HistorySession>
             .map_err(|error| error.to_string())?;
         rows.collect::<Result<Vec<_>, _>>().map_err(|error| error.to_string())
     })
+}
+
+pub(crate) fn is_original_cwd_missing(session_cwd: Option<&str>) -> bool {
+    session_cwd
+        .map(str::trim)
+        .filter(|cwd| !cwd.is_empty())
+        .is_some_and(|cwd| !Path::new(cwd).is_dir())
+}
+
+pub(crate) fn effective_resume_path(
+    session_cwd: Option<&str>,
+    linked_project_path: Option<&str>,
+) -> Option<String> {
+    if let Some(cwd) = session_cwd.map(str::trim).filter(|cwd| !cwd.is_empty()) {
+        if Path::new(cwd).is_dir() {
+            return Some(cwd.to_owned());
+        }
+    }
+    if let Some(linked) = linked_project_path
+        .map(str::trim)
+        .filter(|path| !path.is_empty())
+    {
+        if Path::new(linked).is_dir() {
+            return Some(linked.to_owned());
+        }
+    }
+    None
+}
+
+fn validate_recreatable_directory(path: &Path) -> Result<PathBuf, String> {
+    crate::safe_fs::check_syntax(path)?;
+    let mut normal_count = 0usize;
+    for component in path.components() {
+        match component {
+            std::path::Component::ParentDir => {
+                return Err("原目录路径包含非法上级目录遍历（..），已拒绝重建".into());
+            }
+            std::path::Component::Normal(_) => {
+                normal_count += 1;
+            }
+            _ => {}
+        }
+    }
+    if normal_count == 0 {
+        return Err("不能重建文件系统根目录".into());
+    }
+    let mut prefix = PathBuf::new();
+    for component in path.components() {
+        prefix.push(component.as_os_str());
+        if let Ok(meta) = fs::symlink_metadata(&prefix) {
+            let is_dir = if meta.file_type().is_symlink() {
+                if !crate::path_policy::is_platform_directory_alias(&prefix) {
+                    return Err("原目录路径包含符号链接，出于安全考虑已拒绝重建".into());
+                }
+                fs::metadata(&prefix).is_ok_and(|target| target.is_dir())
+            } else {
+                meta.is_dir()
+            };
+            if !is_dir {
+                if prefix == path {
+                    return Err("原目录路径已存在且不是目录，无法重建".into());
+                }
+                return Err("原目录的上级路径不是有效目录，无法重建".into());
+            }
+        }
+    }
+    let canonical = crate::safe_fs::canonical_target(path)?;
+    if crate::safe_fs::is_protected(&canonical, &crate::safe_fs::protected_roots()) {
+        return Err(crate::safe_fs::PROTECTED_MESSAGE.into());
+    }
+    Ok(canonical)
+}
+
+pub fn recreate_missing_directory(db: &Database, id: &str) -> Result<PathBuf, String> {
+    if id.starts_with("remote-native:") {
+        return Err("不支持在本地重建远程会话的原目录".into());
+    }
+    let cwd: Option<String> = db
+        .with_read_connection(|conn| {
+            conn.query_row(
+                "SELECT cwd FROM history_sessions WHERE id = ?1",
+                [id],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .optional()
+            .map_err(|error| error.to_string())
+        })?
+        .ok_or("会话已从本机索引移除")?;
+    let raw = cwd
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .ok_or("该会话没有记录原项目目录，无法重建")?;
+    let path = Path::new(raw);
+    let canonical = validate_recreatable_directory(path)?;
+    if !path.is_dir() {
+        fs::create_dir_all(&canonical)
+            .map_err(|error| format!("无法重建原目录（{}）：{error}", path.display()))?;
+    }
+    if !canonical.is_dir() {
+        return Err("重建原目录后路径仍不可访问".into());
+    }
+    Ok(canonical)
 }
 
 fn resume_reason(native_id: Option<&str>, path: Option<&str>, stale: bool) -> Option<String> {
@@ -1649,14 +1754,21 @@ pub fn detail(db: &Database, id: &str) -> Result<HistoryDetail, String> {
         .transpose()?
         .flatten()
         .flatten();
-    let resume_path = session.0.cwd.as_deref().or(linked_path.as_deref());
-    let reason = resume_reason(session.0.native_id.as_deref(), resume_path, session.0.stale);
+    let original_cwd_missing = is_original_cwd_missing(session.0.cwd.as_deref());
+    let effective_cwd = effective_resume_path(session.0.cwd.as_deref(), linked_path.as_deref());
+    let reason = resume_reason(
+        session.0.native_id.as_deref(),
+        effective_cwd.as_deref(),
+        session.0.stale,
+    );
     Ok(HistoryDetail {
         session: session.0,
         messages,
         usage,
         children,
         resume_reason: reason,
+        original_cwd_missing,
+        effective_cwd,
         totals: report::session_totals(db, id)?,
     })
 }
@@ -1796,10 +1908,11 @@ pub fn native_session_directory(db: &Database, tool: &str, native_id: &str) -> R
     let Some(id) = id else { return Ok(None); };
     let detail = detail(db, &id)?;
     if let Some(reason) = detail.resume_reason { return Err(reason); }
-    if let Some(cwd) = detail.session.cwd { return Ok(Some(PathBuf::from(cwd))); }
-    let project_id = detail.session.project_id.ok_or("原会话没有工作目录")?;
-    let project = crate::projects::get(db, &project_id)?;
-    project.path.map(PathBuf::from).map(Some).ok_or_else(|| "原会话没有工作目录".into())
+    detail
+        .effective_cwd
+        .map(PathBuf::from)
+        .map(Some)
+        .ok_or_else(|| "原会话没有工作目录".into())
 }
 
 pub fn resume_plan(
@@ -1809,21 +1922,44 @@ pub fn resume_plan(
     id: &str,
     mode: crate::adapters::LaunchMode,
 ) -> Result<crate::launch::LaunchPlan, String> {
+    resume_plan_with_directory(db, registry, home, id, mode, None)
+}
+
+pub fn resume_plan_with_directory(
+    db: &Database,
+    registry: &Registry,
+    home: &Path,
+    id: &str,
+    mode: crate::adapters::LaunchMode,
+    directory_override: Option<&str>,
+) -> Result<crate::launch::LaunchPlan, String> {
     // Rendering the resume button needs launch metadata only. The transcript
     // and its usage report have already been loaded by the session reader.
-    let (tool_id, native_id, project_id, cwd, stale, source_path) = db.with_read_connection(|conn| {
+    let (tool_id, native_id, project_id, session_cwd, project_path, stale, source_path) = db.with_read_connection(|conn| {
         conn.query_row(
-            "SELECT s.tool, s.native_id, s.project_id, COALESCE(s.cwd, p.path), s.stale, s.source_path
+            "SELECT s.tool, s.native_id, s.project_id, s.cwd, p.path, s.stale, s.source_path
              FROM history_sessions s LEFT JOIN projects p ON p.id = s.project_id WHERE s.id = ?1",
             [id], |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?,
                 row.get::<_, Option<String>>(2)?, row.get::<_, Option<String>>(3)?,
-                row.get::<_, bool>(4)?, row.get::<_, String>(5)?)),
+                row.get::<_, Option<String>>(4)?, row.get::<_, bool>(5)?, row.get::<_, String>(6)?)),
         ).optional().map_err(|error| error.to_string())
     })?.ok_or("会话已从本机索引移除")?;
-    if let Some(reason) = resume_reason(native_id.as_deref(), cwd.as_deref(), stale) {
-        return Err(reason);
-    }
-    let cwd = PathBuf::from(cwd.ok_or("原会话没有工作目录")?);
+    let override_dir = directory_override
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+    let cwd = if let Some(override_dir) = override_dir {
+        let checked = crate::projects::checked_directory(override_dir)?;
+        if let Some(reason) = resume_reason(native_id.as_deref(), checked.to_str(), stale) {
+            return Err(reason);
+        }
+        checked
+    } else {
+        let effective = effective_resume_path(session_cwd.as_deref(), project_path.as_deref());
+        if let Some(reason) = resume_reason(native_id.as_deref(), effective.as_deref(), stale) {
+            return Err(reason);
+        }
+        PathBuf::from(effective.ok_or("原会话没有工作目录")?)
+    };
     let mut context=None;
     for account in crate::accounts::list(db)?.into_iter().filter(|account|account.tool_id==tool_id) {
         for ctx in account.context.iter().chain(&account.retired_contexts) {
@@ -1862,7 +1998,25 @@ pub fn copy_resume_command(
     id: &str,
     mode: crate::adapters::LaunchMode,
 ) -> Result<String, String> {
-    crate::launch::native_command(&resume_plan(db, registry, home, id, mode)?)
+    copy_resume_command_with_directory(db, registry, home, id, mode, None)
+}
+
+pub fn copy_resume_command_with_directory(
+    db: &Database,
+    registry: &Registry,
+    home: &Path,
+    id: &str,
+    mode: crate::adapters::LaunchMode,
+    directory_override: Option<&str>,
+) -> Result<String, String> {
+    crate::launch::native_command(&resume_plan_with_directory(
+        db,
+        registry,
+        home,
+        id,
+        mode,
+        directory_override,
+    )?)
 }
 
 fn attribution_label(attribution: &UsageAttribution) -> String {
@@ -2054,5 +2208,230 @@ mod restore_identity_tests {
         let identity = restore_identities(&db, adapter, &sources).unwrap();
         assert_eq!(identity[0].native_id.as_deref(), Some(NATIVE));
         assert_eq!(identity[0].cwd.as_deref(), Some("/fixture/project"));
+    }
+}
+
+#[cfg(test)]
+mod missing_dir_tests {
+    use super::*;
+    use crate::adapters::{LaunchMode, Registry};
+
+    const STAMP: &str = "2026-10-01T08:00:00Z";
+    const NATIVE_ID: &str = "22222222-2222-4222-8222-222222222222";
+
+    fn setup_codex_env(home: &Path, session_cwd: &str) -> (Database, Registry, PathBuf, String) {
+        let db = Database::open(&home.join("history.db")).unwrap();
+        let registry = Registry::builtins().with_fixture_installation("codex", "0.165.0");
+
+        let sessions_dir = home.join(".codex").join("sessions");
+        fs::create_dir_all(&sessions_dir).unwrap();
+        let rollout = sessions_dir.join("rollout-missing-dir.jsonl");
+        let content = format!(
+            "{}\n{}\n",
+            serde_json::json!({
+                "timestamp": STAMP,
+                "type": "session_meta",
+                "payload": { "id": NATIVE_ID, "cwd": session_cwd, "cli_version": "0.165.0" }
+            }),
+            serde_json::json!({
+                "timestamp": STAMP,
+                "type": "response_item",
+                "payload": {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{ "type": "input_text", "text": "Continue from missing dir" }]
+                }
+            })
+        );
+        fs::write(&rollout, &content).unwrap();
+        refresh(&db, &registry, home).unwrap();
+        let rows = list(&db, &HistoryFilter::default()).unwrap();
+        assert_eq!(rows.len(), 1);
+        (db, registry, rollout, rows[0].id.clone())
+    }
+
+    #[test]
+    fn missing_original_cwd_falls_back_to_linked_project_and_override() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let missing = home.join("deleted-workspace");
+        let linked = home.join("linked-workspace");
+        let picked = home.join("picked-workspace");
+        fs::create_dir_all(&linked).unwrap();
+        fs::create_dir_all(&picked).unwrap();
+
+        let (db, registry, rollout, id) = setup_codex_env(home, &missing.display().to_string());
+        let before_rollout = fs::read(&rollout).unwrap();
+
+        // Missing original cwd without a linked project reports original_cwd_missing and blocks default resume.
+        let initial = detail(&db, &id).unwrap();
+        assert!(initial.original_cwd_missing);
+        assert_eq!(initial.effective_cwd, None);
+        assert!(initial.resume_reason.is_some());
+        assert!(resume_plan(&db, &registry, home, &id, LaunchMode::Normal).is_err());
+
+        // Explicit directory_override allows planning and copying resume command even while original cwd is missing.
+        let override_plan = resume_plan_with_directory(
+            &db,
+            &registry,
+            home,
+            &id,
+            LaunchMode::Normal,
+            Some(&picked.display().to_string()),
+        )
+        .unwrap();
+        assert_eq!(override_plan.directory, picked.canonicalize().unwrap());
+        let override_cmd = copy_resume_command_with_directory(
+            &db,
+            &registry,
+            home,
+            &id,
+            LaunchMode::Normal,
+            Some(&picked.display().to_string()),
+        )
+        .unwrap();
+        assert!(override_cmd.contains(NATIVE_ID));
+
+        // Invalid override directory fails with clear error.
+        assert!(resume_plan_with_directory(
+            &db,
+            &registry,
+            home,
+            &id,
+            LaunchMode::Normal,
+            Some(&home.join("does-not-exist").display().to_string()),
+        )
+        .is_err());
+
+        // launch::plan with session_id and explicit directory override succeeds even when original cwd is missing.
+        let direct_override = crate::launch::plan(
+            &db,
+            &registry,
+            home,
+            crate::launch::LaunchRequest {
+                tool_id: "codex".into(),
+                project_id: None,
+                session_id: Some(NATIVE_ID.into()),
+                directory: Some(picked.display().to_string()),
+                initial_prompt: None,
+                mode: LaunchMode::Normal,
+                resume_latest: false,
+                remote_intent: None,
+                agent: None,
+                session_options: None,
+                interaction: Some(crate::launch::InteractionMode::Terminal),
+            },
+        )
+        .unwrap();
+        assert_eq!(direct_override.directory, picked.canonicalize().unwrap());
+
+        // Linking a valid project unblocks resume instead of deadlocking on COALESCE(s.cwd, p.path).
+        let project = crate::projects::add(
+            &db,
+            &registry,
+            &linked.display().to_string(),
+            Some("Linked"),
+            None,
+        )
+        .unwrap();
+        set_project(&db, &id, Some(&project.id)).unwrap();
+        let linked_detail = detail(&db, &id).unwrap();
+        assert!(linked_detail.original_cwd_missing);
+        assert_eq!(
+            linked_detail.effective_cwd.as_deref(),
+            project.path.as_deref()
+        );
+        assert_eq!(linked_detail.resume_reason, None);
+
+        let resolved_dir = native_session_directory(&db, "codex", NATIVE_ID)
+            .unwrap()
+            .unwrap();
+        assert_eq!(resolved_dir.canonicalize().unwrap(), linked.canonicalize().unwrap());
+
+        let linked_plan = resume_plan(&db, &registry, home, &id, LaunchMode::Normal).unwrap();
+        assert_eq!(linked_plan.directory, linked.canonicalize().unwrap());
+
+        // Native CLI rollout on disk is untouched.
+        assert_eq!(fs::read(&rollout).unwrap(), before_rollout);
+    }
+
+    #[test]
+    fn recreate_missing_directory_creates_valid_dir_and_rejects_unsafe_paths() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let missing = home.join("recreate-me").join("nested");
+        let (db, registry, rollout, id) = setup_codex_env(home, &missing.display().to_string());
+        let before_rollout = fs::read(&rollout).unwrap();
+
+        assert!(!missing.exists());
+        let recreated = recreate_missing_directory(&db, &id).unwrap();
+        assert!(missing.is_dir());
+        assert_eq!(recreated, missing.canonicalize().unwrap());
+
+        let after = detail(&db, &id).unwrap();
+        assert!(!after.original_cwd_missing);
+        assert_eq!(after.effective_cwd.as_deref(), Some(missing.to_str().unwrap()));
+        assert_eq!(after.resume_reason, None);
+        let plan = resume_plan(&db, &registry, home, &id, LaunchMode::Normal).unwrap();
+        assert_eq!(plan.directory, missing.canonicalize().unwrap());
+        assert_eq!(fs::read(&rollout).unwrap(), before_rollout);
+
+        // Remote session IDs are refused locally.
+        assert!(recreate_missing_directory(&db, "remote-native:host:codex:abc").is_err());
+
+        // Relative path, parent traversal, root path, and existing file are all refused.
+        let unsafe_cases = [
+            "relative/path".to_owned(),
+            format!("{}/../escape", home.display()),
+            "/".to_owned(),
+        ];
+        for bad in unsafe_cases {
+            db.with_connection(|conn| {
+                conn.execute(
+                    "UPDATE history_sessions SET cwd = ?2 WHERE id = ?1",
+                    params![id, bad],
+                )
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+            })
+            .unwrap();
+            assert!(
+                recreate_missing_directory(&db, &id).is_err(),
+                "expected refusal for unsafe path: {bad}"
+            );
+        }
+
+        // Existing regular file at target path is refused.
+        let regular_file = home.join("not-a-directory");
+        fs::write(&regular_file, "file").unwrap();
+        db.with_connection(|conn| {
+            conn.execute(
+                "UPDATE history_sessions SET cwd = ?2 WHERE id = ?1",
+                params![id, regular_file.display().to_string()],
+            )
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+        })
+        .unwrap();
+        assert!(recreate_missing_directory(&db, &id).is_err());
+
+        #[cfg(unix)]
+        {
+            let real_dir = home.join("real-target");
+            fs::create_dir_all(&real_dir).unwrap();
+            let link_dir = home.join("symlink-parent");
+            std::os::unix::fs::symlink(&real_dir, &link_dir).unwrap();
+            let through_link = link_dir.join("child");
+            db.with_connection(|conn| {
+                conn.execute(
+                    "UPDATE history_sessions SET cwd = ?2 WHERE id = ?1",
+                    params![id, through_link.display().to_string()],
+                )
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+            })
+            .unwrap();
+            assert!(recreate_missing_directory(&db, &id).is_err());
+        }
     }
 }

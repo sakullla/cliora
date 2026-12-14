@@ -6,7 +6,7 @@ import { launchYoloSupport, type AdapterDescriptor } from '../../types/native';
 export type WorkbenchRetry =
   | { kind: 'launch'; request: LaunchRequest }
   // A remote history record retries against its own host.
-  | { kind: 'resume'; id: string; mode: LaunchMode; targetId?: string; interaction?: 'terminal' | 'acp' };
+  | { kind: 'resume'; id: string; mode: LaunchMode; targetId?: string; interaction?: 'terminal' | 'acp'; directoryOverride?: string };
 export type WorkbenchFailure = { detail: string; retry: WorkbenchRetry };
 export type RemoteWorkbenchIntent = { token: number; toolId?: string; targetId?: string; quickLaunch?: boolean; chooseDirectory?: boolean };
 
@@ -32,15 +32,16 @@ export function isAcpLaunch(result: LaunchResult): boolean {
 export function historyConversationRequest(
   descriptor: AdapterDescriptor | null | undefined,
   settings: { interaction?: 'terminal' | 'acp'; interactionError?: string | null } | null | undefined,
-  session: Pick<HistorySession, 'toolId' | 'nativeId' | 'cwd' | 'projectId'>,
+  session: Pick<HistorySession, 'toolId' | 'nativeId' | 'cwd' | 'projectId'> & { effectiveCwd?: string | null },
   mode: LaunchMode,
+  directoryOverride?: string | null,
 ): LaunchRequest | null {
   if (!descriptor || descriptor.launchForm === 'desktop') return null;
   if (settings?.interaction !== 'acp' || settings.interactionError) return null;
   const acp = descriptor.acp;
   if (!acp || acp.state === 'unsupported' || !acp.entry?.capabilities.resume) return null;
   const nativeId = session.nativeId?.trim();
-  const directory = session.cwd?.trim();
+  const directory = directoryOverride?.trim() || session.effectiveCwd?.trim() || session.cwd?.trim();
   if (!nativeId || !directory) return null;
   if (mode === 'yolo' && !launchYoloSupport(descriptor, 'acp').available) return null;
   return {

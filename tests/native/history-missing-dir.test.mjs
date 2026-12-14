@@ -1,0 +1,126 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import { transformWithOxc } from 'vite';
+
+const transpilePath = async rel => (await transformWithOxc(readFileSync(new URL(rel, import.meta.url), 'utf8'), rel)).code;
+const transpile = name => transpilePath(`../../src/lib/${name}.ts`);
+const moduleUrl = code => `data:text/javascript;base64,${Buffer.from(code).toString('base64')}`;
+
+async function loadNative() {
+  const [nativeCode, remoteOpsCode, remotePathCode, secretCommandsCode] = await Promise.all([
+    transpile('native'),
+    transpile('remoteOperations'),
+    transpilePath('../../src/features/remote/remotePath.ts'),
+    transpile('secretCommands'),
+  ]);
+  const code = nativeCode.replace(/^import .+;$/gm, line => {
+    if (line.includes('./remoteOperations')) return `const { RemoteOperations, remoteCacheDomain } = await import('${moduleUrl(remoteOpsCode)}');`;
+    if (line.includes('../features/remote/remotePath')) return `const { detectRemotePathStyle, isAbsoluteRemotePath, isAnchoredRemotePath, isWindowsAbsolutePath, isWindowsDriveLike, normalizeRemotePath, parseRemoteOs, sameRemotePath } = await import('${moduleUrl(remotePathCode)}');`;
+    if (line.includes('./secretCommands')) return `const { prepareLocalSecretPrompt } = await import('${moduleUrl(secretCommandsCode)}');`;
+    if (line.includes('@tauri-apps/api/core')) return 'const invoke = (...args) => globalThis.__historyMissingDirInvoke(...args); const isTauri = () => true;';
+    if (line.includes('./onboarding')) return 'const markOnboardingLaunched = () => {};';
+    if (line.includes('../i18n')) return "const i18n = { language: 'zh', t: key => key }; const bindLanguagePersist = () => {};";
+    if (line.includes('remote/writeReceipts')) return 'const getWriteReceipts = () => []; const getWriteFaults = () => []; const rememberWriteReceipt = () => {}; const unresolvedWrite = () => false; const rememberWriteFault = () => {}; const requestWriteRecovery = () => {};';
+    throw new Error(`Unexpected runtime dependency: ${line}`);
+  });
+  return import(moduleUrl(code));
+}
+
+async function loadWorkbenchLaunch() {
+  const [launchCode, nativeTypesCode] = await Promise.all([
+    transpilePath('../../src/features/sessions/workbenchLaunch.ts'),
+    transpilePath('../../src/types/native.ts'),
+  ]);
+  const code = launchCode.replace(/^import .+;$/gm, line => {
+    if (line.includes('../../types/native')) return `const { launchYoloSupport } = await import('${moduleUrl(nativeTypesCode)}');`;
+    if (line.includes('../../lib/native')) return 'const native = {}; const nativeAvailable = true;';
+    return '';
+  });
+  return import(moduleUrl(code));
+}
+
+test('historyConversationRequest prioritizes directoryOverride, then effectiveCwd, then session.cwd', async () => {
+  const { historyConversationRequest } = await loadWorkbenchLaunch();
+  const descriptor = {
+    id: 'codex',
+    launchForm: 'cli',
+    yoloAvailable: true,
+    acp: {
+      state: 'ready',
+      entry: {
+        capabilities: { resume: true },
+        yolo: { available: true, reason: '' },
+      },
+    },
+  };
+  const settings = { interaction: 'acp', interactionError: null };
+  const session = {
+    toolId: 'codex',
+    nativeId: 'thread-9988',
+    cwd: '/deleted/original',
+    effectiveCwd: '/linked/project',
+    projectId: 'proj-1',
+  };
+
+  const withOverride = historyConversationRequest(descriptor, settings, session, 'normal', '/picked/dir');
+  assert.equal(withOverride?.directory, '/picked/dir');
+  assert.equal(withOverride?.resumeNativeId, 'thread-9988');
+  assert.equal(withOverride?.interaction, 'acp');
+
+  const withEffective = historyConversationRequest(descriptor, settings, session, 'normal');
+  assert.equal(withEffective?.directory, '/linked/project');
+
+  const fallbackOriginal = historyConversationRequest(
+    descriptor,
+    settings,
+    { ...session, effectiveCwd: null },
+    'normal',
+  );
+  assert.equal(fallbackOriginal?.directory, '/deleted/original');
+
+  const noDir = historyConversationRequest(
+    descriptor,
+    settings,
+    { ...session, cwd: null, effectiveCwd: null },
+    'normal',
+  );
+  assert.equal(noDir, null);
+});
+
+test('native history commands forward optional directoryOverride and recreateMissingDir while keeping legacy payloads minimal', async () => {
+  const calls = [];
+  globalThis.__historyMissingDirInvoke = async (name, args) => {
+    calls.push({ name, args });
+    if (name === 'copy_history_resume_command') return 'codex resume thread-1';
+    if (name === 'resume_history_session') return { status: 'terminal_requested', mode: args.mode };
+    return null;
+  };
+  try {
+    const { native } = await loadNative();
+    await native.copyHistoryResumeCommand('hist-1', 'normal');
+    await native.copyHistoryResumeCommand('hist-1', 'normal', '/picked/dir');
+    await native.resumeHistorySession('hist-1', 'normal');
+    await native.resumeHistorySession('hist-1', 'normal', '/picked/dir');
+    await native.resumeHistorySession('hist-1', 'yolo', null, true);
+    await native.recreateHistoryDirectory('hist-1');
+
+    assert.deepEqual(calls, [
+      { name: 'copy_history_resume_command', args: { id: 'hist-1', mode: 'normal' } },
+      { name: 'copy_history_resume_command', args: { id: 'hist-1', mode: 'normal', directoryOverride: '/picked/dir' } },
+      { name: 'resume_history_session', args: { id: 'hist-1', mode: 'normal' } },
+      { name: 'resume_history_session', args: { id: 'hist-1', mode: 'normal', directoryOverride: '/picked/dir' } },
+      { name: 'resume_history_session', args: { id: 'hist-1', mode: 'yolo', recreateMissingDir: true } },
+      { name: 'set_history_project', args: { id: 'hist-1', projectId: null, recreateMissingDir: true } },
+    ]);
+  } finally {
+    delete globalThis.__historyMissingDirInvoke;
+  }
+});
+
+test('AcpHistoryDialog displays, copies, and filters sessions by nativeId', () => {
+  const src = readFileSync(new URL('../../src/features/sessions/acp/AcpHistoryDialog.tsx', import.meta.url), 'utf8');
+  assert.match(src, /nativeId\.includes\(trimmedFilter\)/);
+  assert.match(src, /data-acp-history-native-id=/);
+  assert.match(src, /data-acp-history-copy-id=/);
+});

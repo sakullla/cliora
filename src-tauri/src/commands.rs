@@ -1161,10 +1161,17 @@ pub async fn set_history_project(
     app: AppHandle,
     id: String,
     project_id: Option<String>,
+    recreate_missing_dir: Option<bool>,
 ) -> Result<(), ApiError> {
     blocking(move || {
         app.state::<AppState>().with_database(&app, |db| {
-            history::set_project(db, &id, project_id.as_deref()).map_err(native_error)
+            if recreate_missing_dir.unwrap_or(false) {
+                history::recreate_missing_directory(db, &id)
+                    .map(|_| ())
+                    .map_err(native_error)
+            } else {
+                history::set_project(db, &id, project_id.as_deref()).map_err(native_error)
+            }
         })
     })
     .await
@@ -1210,12 +1217,20 @@ pub async fn copy_history_resume_command(
     app: AppHandle,
     id: String,
     mode: adapters::LaunchMode,
+    directory_override: Option<String>,
 ) -> Result<String, ApiError> {
     blocking(move || {
         let home = home()?;
         app.state::<AppState>().with_database(&app, |db| {
-            history::copy_resume_command(db, &adapters::Registry::builtins(), &home, &id, mode)
-                .map_err(native_error)
+            history::copy_resume_command_with_directory(
+                db,
+                &adapters::Registry::builtins(),
+                &home,
+                &id,
+                mode,
+                directory_override.as_deref(),
+            )
+            .map_err(native_error)
         })
     })
     .await
@@ -1226,12 +1241,24 @@ pub async fn resume_history_session(
     app: AppHandle,
     id: String,
     mode: adapters::LaunchMode,
+    directory_override: Option<String>,
+    recreate_missing_dir: Option<bool>,
 ) -> Result<launch::LaunchResult, ApiError> {
     blocking(move || {
         let home = home()?;
         app.state::<AppState>().with_database(&app, |db| {
-            let plan = history::resume_plan(db, &adapters::Registry::builtins(), &home, &id, mode)
-                .map_err(native_error)?;
+            if recreate_missing_dir.unwrap_or(false) {
+                history::recreate_missing_directory(db, &id).map_err(native_error)?;
+            }
+            let plan = history::resume_plan_with_directory(
+                db,
+                &adapters::Registry::builtins(),
+                &home,
+                &id,
+                mode,
+                directory_override.as_deref(),
+            )
+            .map_err(native_error)?;
             launch::spawn(db, plan).map_err(native_error)
         })
     })

@@ -2075,7 +2075,7 @@ fn plan_with_stage_for(
     }
     if let Some(native_id)=&request.session_id {
         if let Some(id)=crate::history::unique_session_id(db,&request.tool_id,native_id).map_err(|message|LaunchPlanError::new(LaunchStage::Configuration,message))? {
-            return crate::history::resume_plan(db,registry,home,&id,request.mode).map_err(|message|LaunchPlanError::new(LaunchStage::Configuration,message));
+            return crate::history::resume_plan_with_directory(db,registry,home,&id,request.mode,request.directory.as_deref()).map_err(|message|LaunchPlanError::new(LaunchStage::Configuration,message));
         }
     }
     let original = request

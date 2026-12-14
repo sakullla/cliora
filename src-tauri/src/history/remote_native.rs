@@ -626,6 +626,7 @@ fn sessions_from_home_report(
         let message_count = parsed.messages.len();
         let usage_count = parsed.usage.len();
         let totals = totals_of(&parsed.usage);
+        let effective_cwd = parsed.cwd.clone();
         details.push(HistoryDetail {
             session: HistorySession {
                 id,
@@ -647,6 +648,8 @@ fn sessions_from_home_report(
             usage: present_usage(parsed.usage),
             children: present_children(parsed.children),
             resume_reason,
+            original_cwd_missing: false,
+            effective_cwd,
             totals,
         });
     }

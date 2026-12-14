@@ -547,14 +547,20 @@ export const native = {
   getUsageReport: (filter: HistoryFilter) => command<UsageReport>('get_usage_report', { filter }),
   listHistoryPrices: () => command<HistoryPrice[]>('list_history_prices'),
   saveHistoryPrice: (price: HistoryPrice) => command<HistoryPrice>('save_history_price', { price }),
-  copyHistoryResumeCommand: (id: string, mode: LaunchRequest['mode']) => command<string>('copy_history_resume_command', { id, mode }),
+  copyHistoryResumeCommand: (id: string, mode: LaunchRequest['mode'], directoryOverride?: string | null) =>
+    command<string>('copy_history_resume_command', directoryOverride ? { id, mode, directoryOverride } : { id, mode }),
   // Both launch commands record the first-run launch fact here, at their definition site,
   // so destructured aliases stay tracked as well; failures never mark the fact.
-  resumeHistorySession: async (id: string, mode: LaunchRequest['mode']) => {
-    const result = await command<LaunchResult>('resume_history_session', { id, mode });
+  resumeHistorySession: async (id: string, mode: LaunchRequest['mode'], directoryOverride?: string | null, recreateMissingDir?: boolean) => {
+    const payload: { id: string; mode: LaunchRequest['mode']; directoryOverride?: string; recreateMissingDir?: boolean } = { id, mode };
+    if (directoryOverride) payload.directoryOverride = directoryOverride;
+    if (recreateMissingDir) payload.recreateMissingDir = true;
+    const result = await command<LaunchResult>('resume_history_session', payload);
     markOnboardingLaunched();
     return result;
   },
+  recreateHistoryDirectory: (id: string) =>
+    command<void>('set_history_project', { id, projectId: null, recreateMissingDir: true }),
   exportHistorySession: (id: string, format: 'markdown' | 'json', destination: string) => command<string>('export_history_session', { id, format, destination }),
   listMcpDefinitions: () => command<McpDefinition[]>('list_mcp_definitions'),
   listMcpPlacements: () => command<McpPlacement[]>('list_mcp_placements'),

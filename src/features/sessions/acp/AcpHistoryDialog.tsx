@@ -80,16 +80,21 @@ export function AcpHistoryDialog({
   const [summaryOpen, setSummaryOpen] = useState(false);
   const [summaryDraft, setSummaryDraft] = useState('');
   const [summaryCopied, setSummaryCopied] = useState(false);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
   const filterRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLUListElement | null>(null);
   const generation = useRef(0);
   const copyTimer = useRef<number | undefined>(undefined);
+  const idCopyTimer = useRef<number | undefined>(undefined);
   const transport = snapshot.transport;
   const host = transport && transport.target !== 'local'
     ? transport.host ?? transport.name ?? t('sessions.acpHistoryHostLocal')
     : t('sessions.acpHistoryHostLocal');
 
-  useEffect(() => () => window.clearTimeout(copyTimer.current), []);
+  useEffect(() => () => {
+    window.clearTimeout(copyTimer.current);
+    window.clearTimeout(idCopyTimer.current);
+  }, []);
 
   async function load(from: string | null) {
     const id = generation.current;
@@ -134,6 +139,7 @@ export function AcpHistoryDialog({
     setSummaryOpen(false);
     setSummaryDraft('');
     setSummaryCopied(false);
+    setCopiedId(null);
     if (open && listable) void load(null);
     // A fresh list each time the dialog opens.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -225,7 +231,8 @@ export function AcpHistoryDialog({
     ? sessions.filter((item) => {
       const title = (item.title ?? '').toLowerCase();
       const cwd = (item.cwd ?? '').toLowerCase();
-      return title.includes(trimmedFilter) || cwd.includes(trimmedFilter);
+      const nativeId = (item.nativeId ?? '').toLowerCase();
+      return title.includes(trimmedFilter) || cwd.includes(trimmedFilter) || nativeId.includes(trimmedFilter);
     })
     : sessions;
 
@@ -451,6 +458,40 @@ export function AcpHistoryDialog({
                   {updated && <span className={styles.historyMetaItem}>
                     <Icon name="clock" size={11} aria-hidden="true" />
                     <span>{t('sessions.acpHistoryUpdated', { time: updated })}</span>
+                  </span>}
+                  {item.nativeId && <span className={`${styles.historyMetaItem} ${styles.historyPath}`} data-acp-history-native-id={item.nativeId} title={item.nativeId}>
+                    <span>ID: {item.nativeId}</span>
+                    <button
+                      type="button"
+                      data-acp-history-copy-id={item.nativeId}
+                      aria-label={isZh ? `复制原生会话 ID ${item.nativeId}` : `Copy native session ID ${item.nativeId}`}
+                      title={isZh ? '复制原生会话 ID' : 'Copy native session ID'}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '3px',
+                        padding: '0 4px',
+                        minHeight: '18px',
+                        border: 'none',
+                        borderRadius: '4px',
+                        background: 'transparent',
+                        color: copiedId === item.nativeId ? 'var(--accent)' : 'var(--text-3)',
+                        fontSize: 'inherit',
+                        cursor: 'pointer',
+                      }}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        void writeClipboard(item.nativeId).then((ok) => {
+                          if (!ok) return;
+                          setCopiedId(item.nativeId);
+                          window.clearTimeout(idCopyTimer.current);
+                          idCopyTimer.current = window.setTimeout(() => setCopiedId(null), 1600);
+                        });
+                      }}
+                    >
+                      <Icon name={copiedId === item.nativeId ? 'check' : 'copy'} size={11} aria-hidden="true" />
+                      <span>{copiedId === item.nativeId ? t('sessions.acpCopied') : (isZh ? '复制' : 'Copy')}</span>
+                    </button>
                   </span>}
                   {item.cwd && <span className={`${styles.historyMetaItem} ${styles.historyPath}`} title={displayPath(item.cwd)}>
                     <Icon name="folder" size={11} aria-hidden="true" />

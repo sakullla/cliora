@@ -4,7 +4,7 @@ import { NativeUsageSummary } from './NativeUsageSummary';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { writeClipboard } from '../../lib/clipboard';
 import { useTranslation } from 'react-i18next';
-import { save } from '@tauri-apps/plugin-dialog';
+import { open, save } from '@tauri-apps/plugin-dialog';
 import { native as localNative, nativeAvailable, onLaunchSettingsChange } from '../../lib/native';
 import type { AdapterDescriptor } from '../../types/native';
 import type { Project } from '../../types/launch';
@@ -211,6 +211,10 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
   const toasts = sharedToasts ?? localToasts;
   const [copyFlash, setCopyFlash] = useState(0);
   const [cwdCopied, setCwdCopied] = useState(0);
+  const [nativeIdCopied, setNativeIdCopied] = useState(0);
+  const [directoryOverride, setDirectoryOverride] = useState<{ sessionId: string; path: string } | null>(null);
+  const [recoveryAction, setRecoveryAction] = useState<'' | 'pick' | 'recreate'>('');
+  const [recoveryError, setRecoveryError] = useState<{ sessionId: string; text: string } | null>(null);
   useEffect(() => {
     if (!copyFlash) return;
     const timer = window.setTimeout(() => setCopyFlash(0), 1800);
@@ -221,6 +225,11 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
     const timer = window.setTimeout(() => setCwdCopied(0), 1800);
     return () => window.clearTimeout(timer);
   }, [cwdCopied]);
+  useEffect(() => {
+    if (!nativeIdCopied) return;
+    const timer = window.setTimeout(() => setNativeIdCopied(0), 1800);
+    return () => window.clearTimeout(timer);
+  }, [nativeIdCopied]);
   const copied = !!copyFlash;
   function showError(value: unknown) {
     toasts.showFailure(value, t('records.page.operationFailed'), recordNext());
@@ -281,7 +290,7 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
           if (current.favoriteOnly && !item.favorite) return false;
           if (current.projectId === '__unknown__' ? !!item.projectId : current.projectId && item.projectId !== current.projectId) return false;
           if (current.model === '__unknown__' ? !!item.model : current.model && item.model !== current.model) return false;
-          if (query && !`${item.title} ${item.cwd ?? ''} ${item.model ?? ''}`.toLowerCase().includes(query)) return false;
+          if (query && !`${item.title} ${item.nativeId ?? ''} ${item.cwd ?? ''} ${item.model ?? ''}`.toLowerCase().includes(query)) return false;
           if (current.fromMs !== null && current.fromMs !== undefined && (item.updatedAt ?? 0) < current.fromMs) return false;
           if (current.toMs !== null && current.toMs !== undefined && (item.updatedAt ?? 0) >= current.toMs) return false;
           return true;
@@ -470,12 +479,20 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
   const readerContext = useMemo(() => readerKey ? readingContexts.current.get(readerKey) : undefined, [readerKey]);
   const saveReading = useCallback((settings: ReadingSettings) => { if (readerKey) readingContexts.current.update(readerKey, settings); }, [readerKey]);
   const yolo = tools.find((item) => item.id === selected?.session.toolId)?.yoloAvailable ?? false;
+  const originalCwdMissing = remoteTargetId === 'local' && !!selected?.originalCwdMissing;
+  const activeDirectoryOverride = selected && directoryOverride?.sessionId === selected.session.id ? directoryOverride.path : null;
+  const effectiveRecoveryDir = activeDirectoryOverride ?? selected?.effectiveCwd ?? (!originalCwdMissing ? selected?.session.cwd : null) ?? null;
+  const canPlanResume = !!selected && (!selected.resumeReason || !!activeDirectoryOverride);
+  const canRecoverMissingDir = remoteTargetId === 'local' && !!selected && !!selected.session.nativeId && !selected.session.stale && (originalCwdMissing || (!!selected.resumeReason && !effectiveRecoveryDir));
+  const shownRecoveryError = selected && recoveryError?.sessionId === selected.session.id ? recoveryError.text : '';
   const resumeKey = selected ? JSON.stringify([selected.session.id, selected.session.updatedAt, selected.session.projectId,
-    selected.session.cwd, selected.resumeReason, mode, yolo]) : '';
+    selected.session.cwd, selected.effectiveCwd ?? null, selected.originalCwdMissing ?? false, activeDirectoryOverride, selected.resumeReason, mode, yolo]) : '';
   const readyCommand = resumeCommand?.key === resumeKey ? resumeCommand.text : '';
   // Desktop-form CLIs never open in the workbench, matching failedInWorkbench().
   const selectedDescriptor = selected ? tools.find((item) => item.id === selected.session.toolId) : undefined;
-  const conversationRequest = selected && remoteTargetId === 'local' && !selected.resumeReason ? historyConversationRequest(selectedDescriptor, interactionPreference, selected.session, mode) : null;
+  const conversationRequest = selected && remoteTargetId === 'local' && canPlanResume
+    ? historyConversationRequest(selectedDescriptor, interactionPreference, selected.session, mode, effectiveRecoveryDir)
+    : null;
   const remoteResumeAsConversation = selected && remoteTargetId !== 'local' && !selected.resumeReason
     ? canResumeRemoteAsConversation(selectedDescriptor, interactionPreference, selected.session, mode)
     : false;
@@ -496,12 +513,14 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
   useEffect(() => {
     setResumeCommand(null);
     setResumeError(null);
-    if (!selected || selected.resumeReason || !nativeAvailable || (mode === 'yolo' && !yolo)) {
+    if (!selected || !canPlanResume || !nativeAvailable || (mode === 'yolo' && !yolo)) {
       return;
     }
     let live = true;
     // A remote record resumes on its own host; the remote planner names what runs there.
-    const planned = remoteTargetId === 'local' ? native.copyHistoryResumeCommand(selected.session.id, mode) : native.copyRemoteHistoryResumeCommand(remoteTargetId, selected.session.id, mode);
+    const planned = remoteTargetId === 'local'
+      ? native.copyHistoryResumeCommand(selected.session.id, mode, activeDirectoryOverride)
+      : native.copyRemoteHistoryResumeCommand(remoteTargetId, selected.session.id, mode);
     void planned.then((text) => { if (live) { setResumeCommand({ key: resumeKey, text }); setResumeError(null); } })
       .catch((value) => { if (live) { setResumeCommand(null); setResumeError({ key: resumeKey, text: formatFailure(value, t('records.page.operationFailed'), recordNext()) }); } });
     return () => { live = false; };
@@ -615,6 +634,96 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
     } catch (value) { showError(value); }
   }
 
+  async function copyNativeId() {
+    const nativeId = selected?.session.nativeId?.trim();
+    if (!nativeId) return;
+    toasts.clear();
+    try {
+      if (!await writeClipboard(nativeId)) throw new Error('clipboard');
+      showNotice(t('records.page.nativeIdCopied'));
+      setNativeIdCopied((value) => value + 1);
+    } catch {
+      setNativeIdCopied(0);
+      showError(t('records.page.nativeIdCopyFailed'));
+    }
+  }
+
+  async function pickDirectoryAndResume() {
+    if (!selected || remoteTargetId !== 'local' || busy || recoveryAction) return;
+    let picked: string | string[] | null = null;
+    try {
+      picked = await open({ directory: true, multiple: false, title: t('records.page.pickRecoveryDirTitle') });
+    } catch (value) {
+      showError(value);
+      return;
+    }
+    if (typeof picked !== 'string' || !picked.trim()) return;
+    const chosen = picked.trim();
+    setDirectoryOverride({ sessionId: selected.session.id, path: chosen });
+    setRecoveryError(null);
+    setRecoveryAction('pick');
+    setBusy(true);
+    toasts.clear();
+    const request = historyConversationRequest(selectedDescriptor, interactionPreference, selected.session, mode, chosen);
+    try {
+      const result = request
+        ? await native.launchCli(request)
+        : await native.resumeHistorySession(selected.session.id, mode, chosen);
+      const opened = workbenchSessionId(result);
+      if (opened) {
+        onWorkbenchSession?.(opened);
+        return;
+      }
+      showNotice(t('records.page.resumeRequested'));
+    } catch (value) {
+      const detailText = formatFailure(value, t('records.page.operationFailed'), recordNext());
+      const keepIdText = selected.session.nativeId
+        ? ` ${t('records.page.recoveryFailedKeepId', { id: selected.session.nativeId })}`
+        : '';
+      setRecoveryError({ sessionId: selected.session.id, text: `${detailText}${keepIdText}` });
+      showError(value);
+    } finally {
+      setRecoveryAction('');
+      setBusy(false);
+    }
+  }
+
+  async function recreateOriginalDirectoryAndResume() {
+    if (!selected || remoteTargetId !== 'local' || !selected.session.cwd || busy || recoveryAction) return;
+    setRecoveryError(null);
+    setRecoveryAction('recreate');
+    setBusy(true);
+    toasts.clear();
+    try {
+      await native.recreateHistoryDirectory(selected.session.id);
+      setDirectoryOverride((current) => current?.sessionId === selected.session.id ? null : current);
+      const updated = await native.getHistorySession(selected.session.id);
+      setDetail((current) => current?.session.id === updated.session.id ? updated : current);
+      setScanVersion((value) => value + 1);
+      const targetDir = updated.effectiveCwd ?? updated.session.cwd ?? selected.session.cwd;
+      const request = historyConversationRequest(selectedDescriptor, interactionPreference, updated.session, mode, targetDir);
+      const result = request
+        ? await native.launchCli(request)
+        : await native.resumeHistorySession(updated.session.id, mode);
+      const opened = workbenchSessionId(result);
+      if (opened) {
+        onWorkbenchSession?.(opened);
+        return;
+      }
+      showNotice(t('records.page.recreateSuccess'));
+    } catch (value) {
+      const detailText = formatFailure(value, t('records.page.operationFailed'), recordNext());
+      const keepIdText = selected.session.nativeId
+        ? ` ${t('records.page.recoveryFailedKeepId', { id: selected.session.nativeId })}`
+        : '';
+      setRecoveryError({ sessionId: selected.session.id, text: `${detailText}${keepIdText}` });
+      showError(value);
+    } finally {
+      setRecoveryAction('');
+      setBusy(false);
+    }
+  }
+
   async function copy() {
     if (!readyCommand) return;
     toasts.clear();
@@ -632,7 +741,7 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
       // A remote record continues on its own host, in the directory it ran in.
       const result = request ? await native.launchCli(request)
         : remote ? await native.resumeRemoteHistorySession(remoteTargetId, selected.session.id, mode, remoteInteraction)
-        : await native.resumeHistorySession(selected.session.id, mode);
+        : await native.resumeHistorySession(selected.session.id, mode, activeDirectoryOverride);
       const opened = workbenchSessionId(result);
       if (opened) {
         // The workbench reports a local launch itself; a remote one says here when it had to add a project.
@@ -652,7 +761,7 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
         return;
       }
       if (await failedInWorkbench(desktop)) {
-        onWorkbenchFailure?.({ detail: formatFailure(value, t('records.page.operationFailed'), recordNext()), retry: { kind: 'resume', id: selected.session.id, mode, targetId: remote ? remoteTargetId : undefined, interaction: remote ? remoteInteraction : undefined } });
+        onWorkbenchFailure?.({ detail: formatFailure(value, t('records.page.operationFailed'), recordNext()), retry: { kind: 'resume', id: selected.session.id, mode, targetId: remote ? remoteTargetId : undefined, interaction: remote ? remoteInteraction : undefined, directoryOverride: activeDirectoryOverride ?? undefined } });
         return;
       }
       showError(value);
@@ -880,11 +989,66 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
         <div className={styles.detailMeta}>
           <span className={styles.toolTag}><ToolIcon toolId={selected.session.toolId} size={15} /><span>{toolName(selected.session.toolId)}</span></span>
           <span className={styles.modelBadge} title={selected.session.model ?? t('records.page.modelUnknown')}>{selected.session.model ?? t('records.page.modelUnknown')}</span>
-          {!openedChild && (selected.session.cwd ? <button type="button" className={styles.cwdChip} data-copied={cwdCopied > 0 || undefined} title={`${displayPath(selected.session.cwd)} · ${t('records.page.copyPath')}`} onClick={() => void writeClipboard(displayPath(selected.session.cwd!)).then((ok) => { if (ok) setCwdCopied((value) => value + 1); })}><Icon name={cwdCopied > 0 ? 'check' : 'folder'} size={13} /><span>{cwdCopied > 0 ? t('records.page.pathCopied') : (projects.find((item) => item.id === selected.session.projectId)?.name ?? selected.session.cwd.replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? t('records.page.cwdUnknown'))}</span></button> : <span><Icon name="folder" size={13} />{projects.find((item) => item.id === selected.session.projectId)?.name ?? t('records.page.cwdUnknown')}</span>)}
+          {!openedChild && selected.session.nativeId && <button
+            type="button"
+            className={styles.nativeIdChip}
+            data-native-id-copy=""
+            data-native-id={selected.session.nativeId}
+            data-copied={nativeIdCopied > 0 || undefined}
+            title={`${selected.session.nativeId} · ${t('records.page.copyNativeId')}`}
+            aria-label={`${t('records.page.copyNativeId')}: ${selected.session.nativeId}`}
+            onClick={() => void copyNativeId()}
+          >
+            <Icon name={nativeIdCopied > 0 ? 'check' : 'copy'} size={12} />
+            <span className={styles.nativeIdLabel}>{t('records.page.nativeIdLabel')}</span>
+            <code className={styles.nativeIdValue}>{nativeIdCopied > 0 ? t('records.page.nativeIdCopied') : selected.session.nativeId}</code>
+          </button>}
+          {!openedChild && (selected.session.cwd ? <button type="button" className={styles.cwdChip} data-copied={cwdCopied > 0 || undefined} data-missing={originalCwdMissing || undefined} title={`${displayPath(selected.session.cwd)} · ${t('records.page.copyPath')}`} onClick={() => void writeClipboard(displayPath(selected.session.cwd!)).then((ok) => { if (ok) setCwdCopied((value) => value + 1); })}><Icon name={cwdCopied > 0 ? 'check' : 'folder'} size={13} /><span>{cwdCopied > 0 ? t('records.page.pathCopied') : (projects.find((item) => item.id === selected.session.projectId)?.name ?? selected.session.cwd.replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? t('records.page.cwdUnknown'))}</span>{originalCwdMissing && <Badge tone="warning">{t('records.page.missingDirTag')}</Badge>}</button> : <span><Icon name="folder" size={13} />{projects.find((item) => item.id === selected.session.projectId)?.name ?? t('records.page.cwdUnknown')}</span>)}
           {!openedChild && <time title={day(selected.session.updatedAt)}>{t('records.page.updated', { time: compactDay(selected.session.updatedAt) })}</time>}
         </div>
         {!openedChild && !listError && activeFilters.length > 0 && <p className={styles.detailScope}><Icon name="sliders" size={14} /><span>{t('records.page.readerScope', { count: sessions.length, total: Math.max(unfilteredTotal, sessions.length) })}</span><button type="button" onClick={clearAllFilters}>{t('records.page.clearAll')}</button></p>}
         {!openedChild && (selected.session.partial || selected.session.stale) && <p className={styles.caveat}>{t('records.page.partialCaveat')}</p>}
+        {!openedChild && canRecoverMissingDir && <div className={styles.missingDirPanel} data-missing-dir-recovery="" role="region" aria-label={t('records.page.missingDirTag')}>
+          <p className={styles.missingDirMessage}>
+            {originalCwdMissing && (activeDirectoryOverride || selected.effectiveCwd)
+              ? t('records.page.usingRecoveryDir', { path: displayPath((activeDirectoryOverride ?? selected.effectiveCwd)!) })
+              : originalCwdMissing
+                ? t('records.page.originalDirMissing', { path: displayPath(selected.session.cwd ?? '') })
+                : t('records.page.noDirMissing')}
+          </p>
+          <div className={styles.missingDirActions}>
+            <Button
+              size="sm"
+              variant={readyCommand ? 'secondary' : 'primary'}
+              data-missing-dir-pick=""
+              disabled={busy || !!recoveryAction}
+              icon={<Icon name="folder" size={14} />}
+              onClick={() => void pickDirectoryAndResume()}
+            >
+              {recoveryAction === 'pick' ? t('records.page.pickingDir') : t('records.page.pickRecoveryDir')}
+            </Button>
+            {originalCwdMissing && selected.session.cwd && <Button
+              size="sm"
+              variant="secondary"
+              data-missing-dir-recreate=""
+              disabled={busy || !!recoveryAction}
+              icon={<Icon name="refresh" size={14} />}
+              onClick={() => void recreateOriginalDirectoryAndResume()}
+            >
+              {recoveryAction === 'recreate' ? t('records.page.recreatingDir') : t('records.page.recreateOriginalDir')}
+            </Button>}
+            {selected.session.nativeId && <Button
+              size="sm"
+              variant="ghost"
+              data-missing-dir-copy-id=""
+              icon={<Icon name={nativeIdCopied > 0 ? 'check' : 'copy'} size={14} />}
+              onClick={() => void copyNativeId()}
+            >
+              {nativeIdCopied > 0 ? t('records.page.nativeIdCopied') : t('records.page.copyNativeId')}
+            </Button>}
+          </div>
+          {shownRecoveryError && <p className={styles.missingDirError} role="alert" data-missing-dir-error="">{shownRecoveryError}</p>}
+        </div>}
         {openedChild ? <div className={styles.resume}><Button size="sm" onClick={() => setChildPath((path) => path.slice(0, -1))}>{t('records.association.back')}</Button></div> : <>{remoteTargetId !== 'local' && selected.session.cwd ? <p className={styles.fullPath}>{displayPath(selected.session.cwd)}</p> : null}<div className={styles.resume}>
           {readyCommand && <Button variant="primary" size="sm" data-resume-interaction={resumeAsConversation ? 'acp' : 'terminal'} icon={<Icon name={resumeAsConversation ? 'sparkle' : resumeInWorkbench ? 'terminal' : 'tool'} size={14} />} disabled={busy} onClick={() => void resume()}>{busy ? t(resumeAsConversation ? 'records.page.resumingConversation' : resumeInWorkbench ? 'records.page.resumingWorkbench' : 'records.page.resuming') : t(resumeAsConversation ? 'records.page.resumeConversation' : resumeInWorkbench ? 'records.page.resumeWorkbench' : 'records.page.resume')}{mode === 'yolo' && ' · YOLO'}</Button>}
           <details className={styles.moreActions} ref={actionsRef} key={selected.session.id}><summary>{t('records.page.options')}</summary><div className={styles.actionPanel}>
@@ -894,6 +1058,7 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
             {/* Export and project linking read the local index; a remote record only resumes. */}
             {remoteTargetId === 'local' && <div className={styles.actions}><Button size="sm" onClick={() => void exportSession('markdown')}>{t('records.page.exportMarkdown')}</Button><Button size="sm" onClick={() => void exportSession('json')}>{t('records.page.exportJson')}</Button></div>}
             {remoteTargetId === 'local' && <label className={styles.projectLink}>{t('records.page.linkProject')}<select aria-label={t('records.page.linkProjectAria')} value={selected.session.projectId ?? ''} onChange={(event) => void assignProject(event.target.value)}><option value="">{t('records.page.useOriginalDir')}</option>{projects.map((item) => <option key={item.id} value={item.id}>{item.name}{item.available ? '' : t('records.page.staleDirSuffix')}</option>)}</select></label>}
+            {selected.session.nativeId && <p className={styles.fullPath} data-native-id-full="">{t('records.page.nativeIdLabel')}: <code>{selected.session.nativeId}</code></p>}
             {selected.session.cwd && <p className={styles.fullPath}>{displayPath(selected.session.cwd)}</p>}
           </div></details>
           {!readyCommand && <p className={styles.resumeStatus}>{shownResumeError || t('records.page.checkingResume')}</p>}
