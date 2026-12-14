@@ -1756,4 +1756,11 @@ export default {
   acpOutlineStatusFailed: 'Failed',
   acpOutlineStatusCancelled: 'Stopped',
   kbAcpBookmarkJump: 'Jump between bookmarks',
+  // R1 / R7: single-session archive & tiered stage menu
+  archiveSession: 'Archive session',
+  unarchiveSession: 'Unarchive session',
+  archived: 'Archived',
+  archivedExpand: 'Show archived sessions',
+  archivedCollapse: 'Hide archived sessions',
+  menuMore: 'More',
 };

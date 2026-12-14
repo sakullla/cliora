@@ -460,9 +460,11 @@ test('right-clicking the terminal offers text actions only, and session actions 
   await expect(menu.getByRole('menuitem', { name: '结束此会话', exact: true })).toBeVisible();
   // Text-only actions stay on the terminal surface right-click menu.
   await expect(menu.getByRole('menuitem', { name: '复制输出', exact: true })).toHaveCount(0);
-  await expect(menu.getByRole('menuitem', { name: '在 Twiglane 中查看改动', exact: true })).toBeVisible();
-  await expect(menu.getByRole('menuitem', { name: '阅读与终端外观', exact: true })).toBeVisible();
-  await expect(menu.getByRole('menuitem', { name: '键盘快捷键', exact: true })).toBeVisible();
+  await menu.locator('[data-workbench-menu-more]').click();
+  const subMenu = page.locator('[data-workbench-menu="submenu"]');
+  await expect(subMenu.getByRole('menuitem', { name: '在 Twiglane 中查看改动', exact: true })).toBeVisible();
+  await expect(subMenu.getByRole('menuitem', { name: '阅读与终端外观', exact: true })).toBeVisible();
+  await expect(subMenu.getByRole('menuitem', { name: '键盘快捷键', exact: true })).toBeVisible();
 });
 
 test('the mouse wheel on the alternate screen never turns into arrow keys', async ({ page }) => {
@@ -4056,4 +4058,53 @@ test('WorkbenchLauncher surfaces blocking worktree alert inline and toggles resu
   await resumeSwitch.check();
   await page.keyboard.press('Escape');
   await expect(launcher.locator('[data-launcher-advanced] [data-advanced-count]')).toBeVisible();
+});
+
+test('R2/R8: project-bound and standalone sessions in the same directory merge, and Dock attention clears on view and window focus', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.assign(window, {
+      __projects: [{ id: 'p-work', name: 'WorkRepo', path: 'C:/work', available: true, preferredTool: 'codex', lastOpened: 1, modelOverrides: {}, selectedProfiles: {}, appliedProfiles: {} }],
+      __moreSessions: [
+        { id: 's2', toolId: 'claude_code', projectId: 'p-work', directory: 'C:\\work\\', mode: 'normal', running: true, exitCode: null, startedAt: Date.now() },
+      ],
+    });
+  });
+  await installWorkbenchMock(page);
+  await page.goto('/');
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
+
+  // R2: s1 (projectId: null, 'C:/work') and s2 (projectId: 'p-work', 'C:\\work\\') merge into 1 WorkRepo group.
+  const group = page.locator('[data-group="dir:c:/work"]');
+  await expect(group).toHaveCount(1);
+  await expect(group).toContainText('WorkRepo');
+  await expect(group.locator('[role="tab"]')).toHaveCount(2);
+
+  const latestAttentionCount = () => page.evaluate(() => {
+    const snaps = (window as unknown as { __attentionSnapshots?: Array<{ sessions?: Array<{ reason?: string | null }> }> }).__attentionSnapshots ?? [];
+    const last = snaps[snaps.length - 1];
+    return (last?.sessions ?? []).filter((entry) => entry.reason != null).length;
+  });
+
+  // R8: Background session bell raises Dock attention count to 1.
+  await page.evaluate(() => (window as unknown as { __output: (text: string, id?: string) => void }).__output('\x07', 's2'));
+  await expect.poll(latestAttentionCount).toBe(1);
+
+  // Switching to s2 clears the bell and drops Dock attention count back to 0.
+  await page.locator('[role="tab"][data-session-id="s2"]').click();
+  await expect.poll(latestAttentionCount).toBe(0);
+
+  // R8: If the selected session rings while window is unfocused, regaining focus clears it immediately.
+  await page.evaluate(() => {
+    const win = window as unknown as { __origHasFocus?: () => boolean; __output: (text: string, id?: string) => void };
+    win.__origHasFocus = document.hasFocus.bind(document);
+    Object.defineProperty(document, 'hasFocus', { configurable: true, value: () => false });
+    win.__output('\x07', 's2');
+  });
+  await expect.poll(latestAttentionCount).toBe(1);
+  await page.evaluate(() => {
+    const win = window as unknown as { __origHasFocus?: () => boolean };
+    if (win.__origHasFocus) Object.defineProperty(document, 'hasFocus', { configurable: true, value: win.__origHasFocus });
+    window.dispatchEvent(new Event('focus'));
+  });
+  await expect.poll(latestAttentionCount).toBe(0);
 });

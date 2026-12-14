@@ -34,6 +34,15 @@ export function attentionReasonFor(row: AttentionRow): AttentionReason | null {
   return null;
 }
 
+/** Number of sessions that should contribute to the desktop Dock badge. */
+export function attentionBadgeCount(snapshot: AttentionSnapshot): number {
+  let count = 0;
+  for (const session of snapshot.sessions) {
+    if (session.reason != null) count += 1;
+  }
+  return count;
+}
+
 /**
  * Runs and waiting sessions are sent; ended, idle and unknown rows are not.
  * `since` is stable while one attention event lasts, so the native dedup key

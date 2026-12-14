@@ -120,14 +120,67 @@ export function railPlace(projectName: string | undefined, directory: string | n
   return directory ? baseName(directory) : '';
 }
 
-/** Normalize a directory path into a stable grouping key across slash styles and Windows casing. */
-export function normalizeRailDirectoryKey(directory: string | null | undefined): string {
+function isMacDesktopHost(): boolean {
+  return typeof navigator !== 'undefined' && typeof navigator.platform === 'string' && /mac/i.test(navigator.platform);
+}
+
+function collapseDotSegments(segments: string[], rooted: boolean): string[] {
+  const stack: string[] = [];
+  for (const part of segments) {
+    if (!part || part === '.') continue;
+    if (part === '..') {
+      if (stack.length > 0 && stack[stack.length - 1] !== '..') stack.pop();
+      else if (!rooted) stack.push('..');
+      continue;
+    }
+    stack.push(part);
+  }
+  return stack;
+}
+
+/** Normalize a directory path into a stable grouping key across slash styles, `.`/`..`, and host casing. */
+export function normalizeRailDirectoryKey(
+  directory: string | null | undefined,
+  options?: { caseInsensitive?: boolean },
+): string {
   const raw = (directory ?? '').trim();
   if (!raw) return '';
-  const unwrapped = raw.startsWith('\\\\?\\UNC\\') ? `\\\\${raw.slice(8)}` : raw.startsWith('\\\\?\\') ? raw.slice(4) : raw;
-  const clean = unwrapped.replace(/\\/g, '/').replace(/\/+$/, '');
-  if (!clean) return '/';
-  return /^[a-zA-Z]:/.test(clean) ? clean.toLowerCase() : clean;
+  const unwrapped = raw.startsWith('\\\\?\\UNC\\')
+    ? `//${raw.slice(8)}`
+    : raw.startsWith('\\\\?\\')
+      ? raw.slice(4)
+      : raw;
+  const slashed = unwrapped.replace(/\\/g, '/');
+
+  let normalized: string;
+  let windowsLike = false;
+  if (slashed.startsWith('//')) {
+    windowsLike = true;
+    const parts = slashed.slice(2).split('/').filter((part) => part.length > 0);
+    if (parts.length <= 2) {
+      normalized = `//${parts.join('/')}`;
+    } else {
+      const head = parts.slice(0, 2);
+      const tail = collapseDotSegments(parts.slice(2), true);
+      normalized = `//${[...head, ...tail].join('/')}`;
+    }
+  } else if (/^[a-zA-Z]:/.test(slashed)) {
+    windowsLike = true;
+    const drive = slashed.slice(0, 2);
+    const rest = slashed.slice(2);
+    const tail = collapseDotSegments(rest.split('/'), true);
+    normalized = tail.length ? `${drive}/${tail.join('/')}` : drive;
+  } else if (slashed.startsWith('/')) {
+    const tail = collapseDotSegments(slashed.split('/'), true);
+    normalized = tail.length ? `/${tail.join('/')}` : '/';
+  } else {
+    const tail = collapseDotSegments(slashed.split('/'), false);
+    normalized = tail.join('/') || '.';
+  }
+
+  if (!normalized) return '/';
+  const caseInsensitive = options?.caseInsensitive ?? (windowsLike || isMacDesktopHost());
+  return caseInsensitive ? normalized.toLowerCase() : normalized;
 }
 
 export type LocalProjectDirectoryRef = {
@@ -139,30 +192,112 @@ export type LocalProjectDirectoryRef = {
 
 /**
  * Resolve the local project that actually matches `session.directory`.
- * A session switched to or launched in a sibling worktree (or a terminal that
- * changed directories) must not inherit a different checkout's project name.
+ * - A session bound to a worktree/project that moved to another checkout never keeps a mismatched project name.
+ * - A local session without `projectId` (or with a stale/custom `projectId`) falls back to matching a local project
+ *   at the same normalized directory so identical directories never split into separate rail groups (R2).
+ * - Remote sessions never match local projects.
  */
 export function projectForSessionDirectory<T extends LocalProjectDirectoryRef>(
   session: { projectId?: string | null; directory?: string | null },
   projects: readonly T[],
 ): T | undefined {
-  if (!session.projectId || session.projectId.startsWith('remote:')) return undefined;
-  const byId = projects.find((item) => item.id === session.projectId);
-  if (!byId) return undefined;
+  if (session.projectId?.startsWith('remote:')) return undefined;
   const dirKey = normalizeRailDirectoryKey(session.directory);
-  if (!dirKey || !byId.path || normalizeRailDirectoryKey(byId.path) === dirKey) return byId;
-  return projects.find((item) => !item.workspaceBacked && item.path && normalizeRailDirectoryKey(item.path) === dirKey);
+  const findByDirectory = (): T | undefined => {
+    if (!dirKey) return undefined;
+    return projects.find((item) => !item.workspaceBacked && item.path && normalizeRailDirectoryKey(item.path) === dirKey)
+      ?? projects.find((item) => item.path && normalizeRailDirectoryKey(item.path) === dirKey);
+  };
+  if (session.projectId) {
+    const byId = projects.find((item) => item.id === session.projectId);
+    if (byId) {
+      if (!dirKey || !byId.path || normalizeRailDirectoryKey(byId.path) === dirKey) return byId;
+      return findByDirectory();
+    }
+  }
+  return findByDirectory();
+}
+
+/** Stable archive identity for a remote persistent session so archive state survives SSH re-discovery. */
+export function archiveRemoteKey(session: { projectId?: string | null; remoteSessionId?: string | null }): string | null {
+  if (!session.projectId?.startsWith('remote:') || !session.remoteSessionId) return null;
+  return `remote:${session.remoteSessionId}`;
+}
+
+/** True when a session is archived by its current id or its stable remote session key. */
+export function isSessionArchived(
+  session: { id: string; projectId?: string | null; remoteSessionId?: string | null },
+  archivedIds: ReadonlySet<string>,
+): boolean {
+  if (archivedIds.has(session.id)) return true;
+  const remoteKey = archiveRemoteKey(session);
+  return remoteKey !== null && archivedIds.has(remoteKey);
+}
+
+/** Remap archived session ids across `workbench_restore` (`old_id -> new_id`). */
+export function remapArchivedIds(
+  current: ReadonlySet<string>,
+  restored: Readonly<Record<string, string>>,
+): Set<string> {
+  let changed = false;
+  const next = new Set(current);
+  for (const [oldId, newId] of Object.entries(restored)) {
+    if (!oldId || !newId || oldId === newId || !next.has(oldId)) continue;
+    next.delete(oldId);
+    next.add(newId);
+    changed = true;
+  }
+  return changed ? next : new Set(current);
+}
+
+/**
+ * Losslessly migrate legacy collapsed group keys (`project:<id>`, `remote:<id>`,
+ * un-normalized `dir:<path>`) to the unified normalized directory keys used by R2.
+ */
+export function migrateCollapsedProjectKeys(
+  stored: ReadonlySet<string>,
+  projects: readonly { id: string; path?: string | null }[],
+  remoteProjects: readonly { id: string; targetId: string; path?: string | null }[],
+): { keys: Set<string>; changed: boolean } {
+  let changed = false;
+  const next = new Set<string>();
+  for (const key of stored) {
+    let mapped = key;
+    if (key.startsWith('project:')) {
+      const id = key.slice('project:'.length);
+      const project = projects.find((item) => item.id === id);
+      const dirKey = project?.path ? normalizeRailDirectoryKey(project.path) : '';
+      if (dirKey) mapped = `dir:${dirKey}`;
+    } else if (key.startsWith('remote:')) {
+      const id = key.slice('remote:'.length);
+      const project = remoteProjects.find((item) => item.id === id);
+      const dirKey = project?.path ? normalizeRailDirectoryKey(project.path, { caseInsensitive: false }) : '';
+      if (project && dirKey) mapped = `remote-dir:${project.targetId}:${dirKey}`;
+    } else if (key.startsWith('dir:') && key !== 'dir:__other') {
+      const dirKey = normalizeRailDirectoryKey(key.slice('dir:'.length));
+      if (dirKey) mapped = `dir:${dirKey}`;
+    }
+    if (mapped !== key) changed = true;
+    next.add(mapped);
+  }
+  if (next.size !== stored.size) changed = true;
+  return { keys: next, changed };
 }
 
 /**
  * Label standalone directory groups by basename; when two distinct directories share the
  * same basename (e.g. `/work/a/app` and `/work/b/app`), include the immediate parent folder.
  */
-export function disambiguateDirectoryLabels(directories: string[]): Map<string, string> {
+export function disambiguateDirectoryLabels(
+  directories: string[],
+  options?: { caseInsensitive?: boolean },
+): Map<string, string> {
   const byKey = new Map<string, string>();
   for (const dir of directories) {
-    const key = normalizeRailDirectoryKey(dir);
-    if (key && !byKey.has(key)) byKey.set(key, dir.replace(/\\/g, '/').replace(/\/+$/, ''));
+    const key = normalizeRailDirectoryKey(dir, options);
+    if (!key || byKey.has(key)) continue;
+    const displayNorm = normalizeRailDirectoryKey(dir, { caseInsensitive: false });
+    byKey.set(key, displayNorm);
   }
   const baseCounts = new Map<string, number>();
   for (const clean of byKey.values()) {

@@ -387,6 +387,52 @@ export function acpPendingCount(snapshot: Pick<AcpSessionSnapshot, 'state' | 'pe
   return acpIsLive(snapshot) ? snapshot.pending.length : 0;
 }
 
+/** Open answerable requests that actually exist in the conversation timeline.
+ *  Orphaned `snapshot.pending` ids with no matching open card are ignored so they
+ *  never keep a session stuck in `needsYou` or pin a ghost Dock badge (R8). */
+export function acpLivePendingCount(snapshot: Pick<AcpSessionSnapshot, 'state' | 'pending' | 'timeline'>): number {
+  if (!acpIsLive(snapshot) || !snapshot.pending.length) return 0;
+  if (!Array.isArray(snapshot.timeline)) return snapshot.pending.length;
+  const pending = new Set(snapshot.pending);
+  let count = 0;
+  for (const item of snapshot.timeline) {
+    if (item.kind === 'tool' && item.permission?.requestId && pending.has(item.permission.requestId)) {
+      pending.delete(item.permission.requestId);
+      count += 1;
+    } else if (item.kind === 'access' && item.decision === 'pending' && item.requestId && pending.has(item.requestId)) {
+      pending.delete(item.requestId);
+      count += 1;
+    } else if (item.kind === 'elicitation' && item.decision === 'pending' && item.requestId && pending.has(item.requestId)) {
+      pending.delete(item.requestId);
+      count += 1;
+    }
+  }
+  return count;
+}
+
+/** Whether live pending requests in the timeline ask for an approval or an answer. */
+export function acpPendingAttentionKind(snapshot: Pick<AcpSessionSnapshot, 'state' | 'pending' | 'timeline'>): 'approval' | 'question' | null {
+  if (!acpIsLive(snapshot)) return null;
+  if (snapshot.pending.length > 0 && Array.isArray(snapshot.timeline)) {
+    const pending = new Set(snapshot.pending);
+    let hasApproval = false;
+    let hasQuestion = false;
+    for (const item of snapshot.timeline) {
+      if (item.kind === 'tool' && item.permission?.requestId && pending.has(item.permission.requestId)) {
+        if (item.permission.userQuestion) hasQuestion = true;
+        else hasApproval = true;
+      } else if (item.kind === 'access' && item.decision === 'pending' && item.requestId && pending.has(item.requestId)) {
+        hasApproval = true;
+      } else if (item.kind === 'elicitation' && item.decision === 'pending' && item.requestId && pending.has(item.requestId)) {
+        hasQuestion = true;
+      }
+    }
+    if (hasApproval) return 'approval';
+    if (hasQuestion) return 'question';
+  }
+  return snapshot.state === 'auth_required' ? 'question' : null;
+}
+
 /** The open out-of-directory approval cards, in timeline order. */
 export function acpOpenAccesses(snapshot: AcpSessionSnapshot) {
   return snapshot.timeline.filter((item): item is Extract<AcpTimelineItem, { kind: 'access' }> =>

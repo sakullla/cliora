@@ -259,11 +259,14 @@ test('non-running toolbar collapses, narrow/compact stage bar does not clip, uni
     expect(interruptLabelDisplay).toBe('none');
   }
 
-  // Flattened top-bar ⋯ menu directly exposes Appearance and Shortcuts without nested submenus.
+  // Tiered top-bar ⋯ menu exposes Appearance and Shortcuts inside the "More" submenu (R7).
   await bar.getByRole('button', { name: '更多终端操作', exact: true }).click();
-  const moreMenu = page.getByRole('menu', { name: '终端操作' });
-  await expect(moreMenu.getByRole('menuitem', { name: '阅读与终端外观' })).toBeVisible();
-  await expect(moreMenu.getByRole('menuitem', { name: '键盘快捷键' })).toBeVisible();
+  const moreMenu = page.locator('[data-workbench-menu="root"]');
+  await moreMenu.locator('[data-workbench-menu-more]').click();
+  const subMenu = page.locator('[data-workbench-menu="submenu"]');
+  await expect(subMenu.getByRole('menuitem', { name: '阅读与终端外观' })).toBeVisible();
+  await expect(subMenu.getByRole('menuitem', { name: '键盘快捷键' })).toBeVisible();
+  await page.keyboard.press('Escape');
   await page.keyboard.press('Escape');
 
   // Switching to an ended session hides .runningActions without shifting title/chip geometry.
@@ -311,7 +314,7 @@ test('YOLO shows once per pane in a split and once in the title bar otherwise', 
   await expect(titleYolo).toHaveCount(1);
 });
 
-test('a conversation with auto-approve on shows no title-bar badge; the composer switch and the More menu still toggle it', async ({ page }) => {
+test('a conversation with auto-approve on shows no title-bar badge; the composer switch owns toggling without duplicating it in the More menu (R7)', async ({ page }) => {
   await installAcpMock(page, {
     conversations: [snapshot({
       id: 'a1',
@@ -324,21 +327,27 @@ test('a conversation with auto-approve on shows no title-bar badge; the composer
   await openAcpWorkbench(page);
   const stage = page.getByRole('region', { name: '当前会话' });
   const bar = stage.locator('header').first();
-  await expect(page.locator('[data-acp-auto-approve-pill]')).toBeVisible();
+  const autoPill = page.locator('[data-acp-auto-approve-pill]');
+  await expect(autoPill).toBeVisible();
   await expect(bar.locator('[data-acp-auto-approve-badge]')).toHaveCount(0);
   await expect(bar.locator('[class*="identitySub"] [data-mode="yolo"]')).toHaveCount(0);
   await expect(bar).not.toContainText('自动批准');
 
-  // The More menu keeps a keyboard-reachable action in the access & workspace group.
+  // The More menu no longer duplicates Auto Approve (it lives solely in the composer bar).
   await bar.getByRole('button', { name: '更多终端操作', exact: true }).click();
   const menu = page.locator('[data-workbench-menu="root"]');
-  const toggle = menu.locator('[data-acp-menu-auto-approve]');
-  await expect(toggle).toHaveAttribute('aria-pressed', 'true');
-  await toggle.click();
+  await expect(menu.locator('[data-acp-menu-auto-approve]')).toHaveCount(0);
+  await menu.locator('[data-workbench-menu-more]').click();
+  await expect(page.locator('[data-workbench-menu="submenu"]').locator('[data-acp-menu-auto-approve]')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+
+  // The composer pill toggles Auto Approve cleanly.
+  await autoPill.click();
   await expect.poll(() => page.evaluate(() => (window as unknown as { __acpTest: { autoApproveChanges: unknown[] } }).__acpTest.autoApproveChanges)).toContainEqual(['a1', false]);
 });
 
-test('the More menu reads as four groups plus a final destructive group, with one icon per entry', async ({ page }) => {
+test('the More menu stays <= 8 level-1 entries across four groups with a More submenu and one icon per entry (R7)', async ({ page }) => {
   await installAcpMock(page, {
     conversations: [snapshot({
       id: 'a1',
@@ -363,10 +372,21 @@ test('the More menu reads as four groups plus a final destructive group, with on
     }
     return groups.filter((group) => group.length > 0);
   });
-  expect(layout.length).toBe(5);
-  const icons = layout.flat();
-  expect(new Set(icons).size).toBe(icons.length);
+  expect(layout.length).toBe(4);
+  const topIcons = layout.flat();
+  expect(topIcons.length).toBeLessThanOrEqual(8);
+  expect(new Set(topIcons).size).toBe(topIcons.length);
   // The destructive group closes the menu with the close action last.
   expect(layout.at(-1)?.at(-1)).toBe('close');
   await expect(menu.getByRole('menuitem').last()).toHaveAttribute('data-acp-menu-close', '');
+
+  // Opening the More submenu exposes secondary actions with unique icons as well.
+  await menu.locator('[data-workbench-menu-more]').click();
+  const submenu = page.locator('[data-workbench-menu="submenu"]');
+  await expect(submenu).toBeVisible();
+  const subIcons = await submenu.evaluate((root) =>
+    [...root.querySelectorAll('[role="menuitem"]')].map((child) => child.querySelector('svg[data-icon]')?.getAttribute('data-icon') ?? ''),
+  );
+  const allActionIcons = [...topIcons.filter((icon) => icon !== 'more'), ...subIcons];
+  expect(new Set(allActionIcons).size).toBe(allActionIcons.length);
 });

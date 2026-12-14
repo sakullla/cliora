@@ -128,7 +128,7 @@ function toolItem(id, title, outputText, turnId = 't1') {
   };
 }
 
-test('buildStageMoreMenu produces a flat divider-grouped menu with zero nested submenus and includes revoke-grants', () => {
+test('buildStageMoreMenu produces a tiered <=8 level-1 menu with a More submenu, includes revoke-grants, and removes duplicates (R7)', () => {
   let revoked = 0;
   const nodes = buildStageMoreMenu({
     isAcp: true,
@@ -147,16 +147,19 @@ test('buildStageMoreMenu produces a flat divider-grouped menu with zero nested s
     isRemote: false,
     worktreeCount: 3,
     pinned: true,
-    labels: STAGE_LABELS,
+    archived: false,
+    labels: { ...STAGE_LABELS, archiveLabel: '归档会话', moreSubmenuLabel: '更多' },
     callbacks: { onRevokeGrants: () => { revoked += 1; } },
   });
 
-  // Zero nested submenus: every action is directly clickable at level 1 separated by dividers.
-  assert.equal(nodes.filter((node) => node.kind === 'submenu').length, 0);
+  // Compact level 1 (<= 8 entries) with exactly one "More" submenu for secondary items.
+  const submenus = nodes.filter((node) => node.kind === 'submenu');
+  assert.equal(submenus.length, 1);
+  assert.equal(submenus[0].id, 'stage-more-submenu');
   assert.ok(nodes.some((node) => node.kind === 'divider'));
+  assert.ok(countTopLevelEntries(nodes) <= 8);
 
   const allActions = flattenMenuActions(nodes);
-  assert.equal(countTopLevelEntries(nodes), allActions.length);
   const byId = new Map(allActions.map((item) => [item.id, item]));
 
   assert.equal(byId.get('acp-history')?.dataAttrs?.['data-acp-menu-history'], '');
@@ -169,18 +172,18 @@ test('buildStageMoreMenu produces a flat divider-grouped menu with zero nested s
   byId.get('acp-revoke-grants')?.onSelect?.();
   assert.equal(revoked, 1);
 
-  assert.equal(byId.get('acp-delete-history')?.dataAttrs?.['data-acp-menu-delete-history'], '');
   assert.equal(byId.get('rename-session')?.dataAttrs?.['data-session-menu-rename'], '');
+  assert.equal(byId.get('archive-session')?.dataAttrs?.['data-session-menu-archive'], '');
   assert.equal(byId.get('appearance')?.dataAttrs?.['data-workbench-menu-appearance'], '');
   assert.equal(byId.get('shortcuts')?.dataAttrs?.['data-workbench-menu-shortcuts'], '');
-  assert.equal(byId.get('acp-end-turn')?.dataAttrs?.['data-acp-menu-end-turn'], '');
   assert.equal(byId.get('close-session')?.dataAttrs?.['data-acp-menu-close'], '');
   assert.equal(byId.get('close-session')?.danger, true);
   assert.equal(byId.get('pin-session')?.checked, true);
 
-  // Obsolete low-frequency actions must not appear.
-  assert.equal(byId.has('review-mark'), false);
-  assert.equal(byId.has('collapse-session'), false);
+  // Obsolete & duplicate actions (owned by composer/history dialog) must not appear.
+  for (const removed of ['review-mark', 'collapse-session', 'acp-auto-approve', 'acp-delete-history', 'acp-end-turn']) {
+    assert.equal(byId.has(removed), false, `${removed} must not appear in stage More menu`);
+  }
 });
 
 test('buildStageMoreMenu omits ACP-only & unavailable entries for terminal & remote sessions cleanly', () => {
@@ -200,15 +203,19 @@ test('buildStageMoreMenu omits ACP-only & unavailable entries for terminal & rem
     isRemote: false,
     worktreeCount: 0,
     pinned: false,
-    labels: STAGE_LABELS,
+    labels: { ...STAGE_LABELS, archiveLabel: '归档会话', moreSubmenuLabel: '更多' },
   });
 
-  assert.equal(terminalNodes.filter((node) => node.kind === 'submenu').length, 0);
+  assert.equal(terminalNodes.filter((node) => node.kind === 'submenu').length, 1);
+  assert.ok(countTopLevelEntries(terminalNodes) <= 8);
   const topIds = terminalNodes.filter((node) => node.kind !== 'divider').map((node) => node.id);
   assert.ok(topIds.includes('terminal-clone-or-restart'));
   assert.ok(topIds.includes('worktree-setup'));
-  assert.ok(!topIds.includes('acp-diagnostics'));
-  assert.ok(!topIds.includes('acp-revoke-grants'));
+  assert.ok(topIds.includes('archive-session'));
+  assert.ok(topIds.includes('stage-more-submenu'));
+  const terminalActionIds = new Set(flattenMenuActions(terminalNodes).map((a) => a.id));
+  assert.ok(!terminalActionIds.has('acp-diagnostics'));
+  assert.ok(!terminalActionIds.has('acp-revoke-grants'));
 
   const remoteAcpNodes = buildStageMoreMenu({
     isAcp: true,

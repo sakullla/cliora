@@ -153,15 +153,16 @@ function stageContext(overrides = {}) {
   };
 }
 
-test('the stage menu offers the detailed process as a checkable entry of the view group', () => {
+test('the stage menu offers the detailed process as a checkable entry inside the More submenu view group', () => {
   let toggled = 0;
   const nodes = buildStageMoreMenu(stageContext({ detailView: true, callbacks: { onToggleDetailView: () => { toggled += 1; } } }));
-  const ids = nodes.map((node) => node.id);
+  const moreSubmenu = nodes.find((node) => node.kind === 'submenu' && node.id === 'stage-more-submenu');
+  assert.ok(moreSubmenu, 'More submenu exists');
+  const ids = moreSubmenu.items.map((node) => node.id);
   const at = ids.indexOf('acp-detail-view');
-  assert.ok(at > ids.indexOf('stage-group-view'), 'after the view divider');
-  assert.ok(at < ids.indexOf('stage-group-danger'), 'before the destructive group');
+  assert.ok(at > ids.indexOf('stage-more-view-divider'), 'after the view divider inside More submenu');
   assert.ok(at < ids.indexOf('appearance') && at < ids.indexOf('shortcuts'));
-  const item = nodes[at];
+  const item = moreSubmenu.items[at];
   assert.equal(item.label, '显示详细过程');
   assert.equal(item.checked, true);
   assert.equal(item.ariaPressed, true);

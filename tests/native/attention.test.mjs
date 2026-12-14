@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { attentionReasonFor, buildAttentionSnapshot, completedTurns } from '../../src/lib/attention.ts';
+import { attentionBadgeCount, attentionReasonFor, buildAttentionSnapshot, completedTurns } from '../../src/lib/attention.ts';
+import { acpLivePendingCount, acpPendingAttentionKind } from '../../src/features/sessions/acpSession.ts';
 import { DEFAULT_NOTIFICATION_PREFERENCES, notificationPreferences } from '../../src/types/attention.ts';
 
 const row = (overrides = {}) => ({
@@ -96,4 +97,51 @@ test('notification defaults are on for waiting and failures, off for completion'
   assert.equal(DEFAULT_NOTIFICATION_PREFERENCES.completed, false);
   assert.deepEqual(notificationPreferences({ completed: true }), { ...DEFAULT_NOTIFICATION_PREFERENCES, completed: true });
   assert.deepEqual(notificationPreferences(undefined), DEFAULT_NOTIFICATION_PREFERENCES);
+});
+
+test('Dock badge count excludes normal completed unread turns and drops to zero once cleared', () => {
+  const mixed = buildAttentionSnapshot([
+    row({ id: 'done-unread', task: 'readyReview', unread: true }),
+    row({ id: 'idle-unread', task: 'unknown', unread: true }),
+    row({ id: 'read-err', task: 'error', unread: false, running: false }),
+    row({ id: 'needs-ans', task: 'needsYou', attentionKind: 'question' }),
+  ], {}, 100);
+  assert.equal(attentionBadgeCount(mixed.snapshot), 1);
+
+  const cleared = buildAttentionSnapshot([
+    row({ id: 'done-unread', task: 'readyReview', unread: true }),
+    row({ id: 'read-err', task: 'error', unread: false, running: false }),
+  ], mixed.since, 200);
+  assert.equal(attentionBadgeCount(cleared.snapshot), 0);
+});
+
+test('acpLivePendingCount and acpPendingAttentionKind ignore orphaned pending ids not present in timeline', () => {
+  const orphan = { state: 'ready', pending: ['ghost-req-1'], timeline: [] };
+  assert.equal(acpLivePendingCount(orphan), 0);
+  assert.equal(acpPendingAttentionKind(orphan), null);
+
+  const withQuestion = {
+    state: 'waiting_permission',
+    pending: ['ghost-req', 'el-1'],
+    timeline: [
+      { kind: 'elicitation', id: 'e1', decision: 'pending', requestId: 'el-1' },
+      { kind: 'elicitation', id: 'e2', decision: 'accepted', requestId: 'ghost-req' },
+    ],
+  };
+  assert.equal(acpLivePendingCount(withQuestion), 1);
+  assert.equal(acpPendingAttentionKind(withQuestion), 'question');
+
+  const withApproval = {
+    state: 'waiting_permission',
+    pending: ['perm-1'],
+    timeline: [
+      { kind: 'tool', id: 't1', permission: { requestId: 'perm-1', userQuestion: false } },
+    ],
+  };
+  assert.equal(acpLivePendingCount(withApproval), 1);
+  assert.equal(acpPendingAttentionKind(withApproval), 'approval');
+
+  const authWait = { state: 'auth_required', pending: [], timeline: [] };
+  assert.equal(acpLivePendingCount(authWait), 0);
+  assert.equal(acpPendingAttentionKind(authWait), 'question');
 });

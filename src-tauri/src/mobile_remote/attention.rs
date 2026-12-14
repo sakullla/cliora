@@ -72,6 +72,45 @@ pub struct BackendAttentionSnapshot {
     pub running_count: usize,
 }
 
+/// Whether a backend attention item represents a live blocking prompt that
+/// warrants a desktop Dock badge while the window is unfocused.
+/// Read/historical failures and normal completions are excluded; desktop-tracked
+/// unread failures are accounted for separately in `crate::attention`.
+pub(crate) fn is_desktop_blocking_item(item: &AttentionItem) -> bool {
+    matches!(
+        item.kind,
+        AttentionKind::SecretDesktopOnly | AttentionKind::Approval | AttentionKind::Answer
+    )
+}
+
+/// Pure projection from backend attention snapshot to unfocused desktop Dock
+/// badge state: `(blocking_count, blocking_session_ids, running_count)`.
+pub(crate) fn desktop_blocking_badge_state(
+    snap: &BackendAttentionSnapshot,
+) -> (usize, HashSet<String>, usize) {
+    let mut blocking_count = 0usize;
+    let mut session_ids = HashSet::new();
+    for item in &snap.items {
+        if is_desktop_blocking_item(item) {
+            blocking_count += 1;
+            if let Some(id) = &item.session_id {
+                session_ids.insert(id.clone());
+            }
+        }
+    }
+    (blocking_count, session_ids, snap.running_count)
+}
+
+/// Collect live blocking attention count/IDs and running count directly from
+/// backend registries for unfocused desktop Dock badge syncing.
+pub(crate) fn collect_desktop_blocking_badge_state() -> (usize, HashSet<String>, usize) {
+    let acp = crate::acp::list_attention_summaries();
+    let pty = crate::session_host::list();
+    let secrets = crate::secrets::approval::list_pending_readonly();
+    let snap = aggregate_attention_with_hosts(&acp, &pty, &secrets, None, unix_now_secs());
+    desktop_blocking_badge_state(&snap)
+}
+
 /// Collect live authoritative Attention directly from backend session registries.
 #[allow(dead_code)]
 pub fn collect_live_attention() -> BackendAttentionSnapshot {
@@ -466,5 +505,55 @@ mod tests {
             resolve_pty_remote_host(Some("remote:unknown-rp"), Some(&db_map));
         assert_eq!(fallback_tid.as_deref(), Some("unknown-rp"));
         assert_eq!(fallback_label, "ssh:unknown-rp");
+    }
+
+    #[test]
+    fn desktop_blocking_badge_state_counts_only_live_blocking_items() {
+        let mut disconnected_acp = sample_acp("s-disc", "closed", 0, 0, "exited");
+        disconnected_acp.last_turn_reason = "disconnected";
+        let acp = vec![
+            sample_acp("s-fail", "failed", 0, 0, "failed"),
+            disconnected_acp,
+            sample_acp("s-ans", "ready", 0, 1, ""),
+            sample_acp("s-auth", "auth_required", 0, 0, ""),
+            sample_acp("s-app", "waiting_permission", 2, 0, ""),
+            sample_acp("s-run", "running", 0, 0, ""),
+        ];
+        let pty = vec![
+            sample_pty("p-disc", false, Some(255), "disconnected"),
+            sample_pty("p-fail", false, Some(1), "connected"),
+            sample_pty("p-live", true, None, "connected"),
+        ];
+        let secrets = vec![ReadonlyPendingNotice {
+            aliases: vec!["openai-prod".to_owned()],
+            source: "Codex · Local".to_owned(),
+            expires_at: 2000,
+        }];
+
+        let snap = aggregate_attention(&acp, &pty, &secrets, 1000);
+        let (blocking_count, session_ids, running_count) = desktop_blocking_badge_state(&snap);
+
+        // Only secret prompt + approval + answer + auth_required count for desktop Dock badge.
+        assert_eq!(blocking_count, 4);
+        assert_eq!(running_count, 2);
+        assert!(session_ids.contains("s-app"));
+        assert!(session_ids.contains("s-ans"));
+        assert!(session_ids.contains("s-auth"));
+        assert!(!session_ids.contains("s-fail"));
+        assert!(!session_ids.contains("s-disc"));
+        assert!(!session_ids.contains("p-disc"));
+        assert!(!session_ids.contains("p-fail"));
+
+        // When only historical failures / disconnected sessions remain, desktop badge count is 0.
+        let failures_only = aggregate_attention(
+            &[sample_acp("s-fail-2", "failed", 0, 0, "failed")],
+            &[sample_pty("p-old-fail", false, Some(1), "connected")],
+            &[],
+            1000,
+        );
+        let (zero_blocking, zero_ids, zero_running) = desktop_blocking_badge_state(&failures_only);
+        assert_eq!(zero_blocking, 0);
+        assert!(zero_ids.is_empty());
+        assert_eq!(zero_running, 0);
     }
 }

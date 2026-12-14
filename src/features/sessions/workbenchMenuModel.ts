@@ -85,8 +85,8 @@ export type StageMoreMenuLabels = {
   acpDiagnosticsLabel: string;
   acpDiagnosticsBadge?: string;
   acpRevokeGrants?: string;
-  acpDeleteHistory: string;
-  acpDeleteHistoryHint: string;
+  acpDeleteHistory?: string;
+  acpDeleteHistoryHint?: string;
   taskChanges: string;
   reviewHint: string;
   openFolder: string;
@@ -94,6 +94,8 @@ export type StageMoreMenuLabels = {
   worktreeSetupOpen: string;
   renameSession: string;
   pinLabel: string;
+  archiveLabel?: string;
+  moreSubmenuLabel?: string;
   menuAppearance: string;
   menuShortcuts: string;
   /** The conversation's "show detailed process" switch (ADR-4). */
@@ -101,8 +103,8 @@ export type StageMoreMenuLabels = {
   acpDetailViewHint?: string;
   acpAutoApprove?: string;
   acpAutoApproveHint?: string;
-  acpEndTurn: string;
-  acpEndTurnHint: string;
+  acpEndTurn?: string;
+  acpEndTurnHint?: string;
   closeLabel: string;
   closeHint?: string;
 };
@@ -124,6 +126,7 @@ export type StageMoreMenuCallbacks = {
   onWorktreeSetup?: () => void;
   onRename?: () => void;
   onTogglePin?: () => void;
+  onToggleArchive?: () => void;
   onAppearance?: () => void;
   onShortcuts?: () => void;
   onToggleDetailView?: () => void;
@@ -140,8 +143,8 @@ export type StageMoreMenuContext = {
   acpIsLive: boolean;
   declaredList: boolean;
   declaredFork: boolean;
-  canDeleteHistory: boolean;
-  turnInFlight: boolean;
+  canDeleteHistory?: boolean;
+  turnInFlight?: boolean;
   diagnosticsCount: number;
   /** Number of active session grants that can be revoked from the menu. */
   grantsCount?: number;
@@ -153,6 +156,7 @@ export type StageMoreMenuContext = {
   isRemote: boolean;
   worktreeCount: number;
   pinned: boolean;
+  archived?: boolean;
   /** Whether the live conversation approves without asking; absent when unavailable. */
   autoApprove?: boolean;
   /** Whether the conversation shows its detailed process; absent outside a conversation
@@ -164,7 +168,7 @@ export type StageMoreMenuContext = {
 
 export type SessionRowMenuLabels = Omit<
   StageMoreMenuLabels,
-  'taskChanges' | 'reviewHint' | 'menuAppearance' | 'menuShortcuts' | 'acpAutoApprove' | 'acpAutoApproveHint' | 'acpDetailView' | 'acpDetailViewHint'
+  'taskChanges' | 'reviewHint' | 'menuAppearance' | 'menuShortcuts' | 'moreSubmenuLabel' | 'acpAutoApprove' | 'acpAutoApproveHint' | 'acpDetailView' | 'acpDetailViewHint'
 > & {
   openBeside?: string;
 };
@@ -248,24 +252,27 @@ export function flattenMenuActions(nodes: readonly WorkbenchMenuNode[]): Workben
 }
 
 /**
- * Ordered responsibility groups of the stage `···` ("More") menu (ADR-2). Each group is
- * separated by a hairline divider; destructive lifecycle actions always form the last group.
+ * Ordered responsibility groups of the stage `···` ("More") menu (R7, ADR-7).
+ * Level 1 stays compact (<= 8 interactive entries including the "More" submenu);
+ * destructive close always forms the last group.
  */
-export const STAGE_MENU_GROUPS = ['conversation', 'session', 'access', 'view', 'danger'] as const;
+export const STAGE_MENU_GROUPS = ['conversation', 'session', 'more', 'danger'] as const;
 export type StageMenuGroup = typeof STAGE_MENU_GROUPS[number];
 
 /**
- * Builds the flattened single-level grouped stage `···` ("More") menu (ADR-2).
- * Zero nested submenus: four responsibility groups (conversation / this session /
- * access & workspace / view) followed by the destructive group, separated by dividers.
- * Every icon is used at most once in the menu so it keeps one meaning.
+ * Builds the tiered stage `···` ("More") menu (R7, ADR-7):
+ * - Removes entries already owned by the composer/main UI (`acp-auto-approve`,
+ *   `acp-end-turn`) and duplicate callbacks (`acp-delete-history`).
+ * - Keeps <= 8 high-frequency core entries at level 1 and folds secondary /
+ *   maintenance entries into a single "More" submenu.
+ * - Every action icon is used at most once across the menu.
  */
 export function buildStageMoreMenu(ctx: StageMoreMenuContext): WorkbenchMenuNode[] {
   const { labels, callbacks } = ctx;
   const nodes: WorkbenchMenuNode[] = [];
   const group = (id: StageMenuGroup) => nodes.push({ kind: 'divider', id: `stage-group-${id}` });
 
-  // Group 1: Conversation — what to talk to next.
+  // Group 1: Conversation / session launch continuation.
   group('conversation');
   if (ctx.isAcp) {
     if (ctx.acpIsLive || ctx.declaredList) {
@@ -286,37 +293,6 @@ export function buildStageMoreMenu(ctx: StageMoreMenuContext): WorkbenchMenuNode
       disabled: ctx.busy,
       onSelect: callbacks?.onNewConversation,
     });
-    if (ctx.acpIsLive && ctx.declaredFork) {
-      nodes.push({
-        kind: 'action',
-        id: 'acp-fork',
-        label: labels.acpForkConversation,
-        icon: 'branch',
-        disabled: ctx.busy,
-        title: labels.acpForkConversationHint,
-        dataAttrs: { 'data-acp-menu-fork': '' },
-        onSelect: callbacks?.onFork,
-      });
-    } else {
-      nodes.push({
-        kind: 'action',
-        id: 'acp-summary',
-        label: labels.acpNewWithSummary,
-        icon: 'sparkle',
-        disabled: ctx.busy,
-        title: labels.acpNewWithSummaryHint,
-        dataAttrs: { 'data-acp-menu-summary': '' },
-        onSelect: callbacks?.onSummary,
-      });
-    }
-    nodes.push({
-      kind: 'action',
-      id: 'acp-fallback-terminal',
-      label: labels.acpFallbackTerminal,
-      icon: 'terminal',
-      disabled: ctx.busy,
-      onSelect: callbacks?.onFallbackTerminal,
-    });
   } else {
     nodes.push({
       kind: 'action',
@@ -329,7 +305,7 @@ export function buildStageMoreMenu(ctx: StageMoreMenuContext): WorkbenchMenuNode
     });
   }
 
-  // Group 2: This session — identity, record and diagnostics.
+  // Group 2: Core session & workspace actions.
   group('session');
   nodes.push({
     kind: 'action',
@@ -339,87 +315,13 @@ export function buildStageMoreMenu(ctx: StageMoreMenuContext): WorkbenchMenuNode
     dataAttrs: { 'data-session-menu-rename': '' },
     onSelect: callbacks?.onRename,
   });
-  nodes.push({
-    kind: 'action',
-    id: 'pin-session',
-    label: labels.pinLabel,
-    icon: 'pin',
-    ariaPressed: ctx.pinned,
-    checked: ctx.pinned,
-    onSelect: callbacks?.onTogglePin,
-  });
-  if (ctx.isAcp) {
+  if (ctx.hasDirectory && ctx.hasLocalProject) {
     nodes.push({
       kind: 'action',
-      id: 'acp-export',
-      label: labels.acpExportMarkdown,
-      icon: 'download',
-      dataAttrs: { 'data-acp-menu-export': '' },
-      onSelect: callbacks?.onExportMarkdown,
-    });
-    nodes.push({
-      kind: 'action',
-      id: 'acp-diagnostics',
-      label: labels.acpDiagnosticsLabel,
-      icon: 'info',
-      badge: ctx.diagnosticsCount > 0 ? (labels.acpDiagnosticsBadge ?? ctx.diagnosticsCount) : undefined,
-      badgeTone: ctx.diagnosticsCount > 0 ? 'warning' : undefined,
-      dataAttrs: { 'data-acp-menu-diagnostics': '' },
-      onSelect: callbacks?.onDiagnostics,
-    });
-  }
-
-  // Group 3: Access & workspace — what the agent may do and where it works.
-  group('access');
-  if (ctx.isAcp && ctx.autoApprove !== undefined && labels.acpAutoApprove) {
-    nodes.push({
-      kind: 'action',
-      id: 'acp-auto-approve',
-      label: labels.acpAutoApprove,
-      icon: 'shield',
-      ariaPressed: ctx.autoApprove,
-      checked: ctx.autoApprove,
-      ariaDescription: labels.acpAutoApproveHint,
-      dataAttrs: { 'data-acp-menu-auto-approve': '' },
-      onSelect: callbacks?.onToggleAutoApprove,
-    });
-  }
-  if (ctx.isAcp && ctx.acpIsLive && (ctx.grantsCount ?? 0) > 0 && labels.acpRevokeGrants) {
-    nodes.push({
-      kind: 'action',
-      id: 'acp-revoke-grants',
-      label: labels.acpRevokeGrants,
-      icon: 'shieldOff',
-      badge: ctx.grantsCount,
-      dataAttrs: { 'data-acp-menu-revoke-grants': '' },
-      onSelect: callbacks?.onRevokeGrants,
-    });
-  }
-  if (ctx.hasDirectory) {
-    nodes.push({
-      kind: 'action',
-      id: 'task-changes',
-      label: labels.taskChanges,
-      icon: 'gitCompare',
-      disabled: ctx.reviewBusy,
-      ariaDescription: labels.reviewHint,
-      onSelect: callbacks?.onTaskChanges,
-    });
-    if (ctx.hasLocalProject) {
-      nodes.push({
-        kind: 'action',
-        id: 'open-folder',
-        label: labels.openFolder,
-        icon: 'folderOpen',
-        onSelect: callbacks?.onOpenFolder,
-      });
-    }
-    nodes.push({
-      kind: 'action',
-      id: 'copy-path',
-      label: labels.copyPath,
-      icon: 'copy',
-      onSelect: callbacks?.onCopyPath,
+      id: 'open-folder',
+      label: labels.openFolder,
+      icon: 'folderOpen',
+      onSelect: callbacks?.onOpenFolder,
     });
   }
   if (!ctx.isRemote) {
@@ -432,12 +334,118 @@ export function buildStageMoreMenu(ctx: StageMoreMenuContext): WorkbenchMenuNode
       onSelect: callbacks?.onWorktreeSetup,
     });
   }
-
-  // Group 4: View — how this workbench reads.
-  group('view');
-  // A checkable view switch of the conversation (ADR-4), beside the other view entries.
-  if (ctx.isAcp && ctx.detailView !== undefined && labels.acpDetailView) {
+  if (labels.archiveLabel) {
     nodes.push({
+      kind: 'action',
+      id: 'archive-session',
+      label: labels.archiveLabel,
+      icon: 'archive',
+      ariaPressed: !!ctx.archived,
+      checked: !!ctx.archived,
+      dataAttrs: { 'data-session-menu-archive': '' },
+      onSelect: callbacks?.onToggleArchive,
+    });
+  }
+
+  // Group 3: Secondary / maintenance actions folded into a single "More" submenu.
+  const moreItems: WorkbenchMenuNode[] = [];
+  if (ctx.isAcp) {
+    if (ctx.acpIsLive && ctx.declaredFork) {
+      moreItems.push({
+        kind: 'action',
+        id: 'acp-fork',
+        label: labels.acpForkConversation,
+        icon: 'branch',
+        disabled: ctx.busy,
+        title: labels.acpForkConversationHint,
+        dataAttrs: { 'data-acp-menu-fork': '' },
+        onSelect: callbacks?.onFork,
+      });
+    } else {
+      moreItems.push({
+        kind: 'action',
+        id: 'acp-summary',
+        label: labels.acpNewWithSummary,
+        icon: 'sparkle',
+        disabled: ctx.busy,
+        title: labels.acpNewWithSummaryHint,
+        dataAttrs: { 'data-acp-menu-summary': '' },
+        onSelect: callbacks?.onSummary,
+      });
+    }
+    moreItems.push({
+      kind: 'action',
+      id: 'acp-fallback-terminal',
+      label: labels.acpFallbackTerminal,
+      icon: 'terminal',
+      disabled: ctx.busy,
+      onSelect: callbacks?.onFallbackTerminal,
+    });
+    moreItems.push({ kind: 'divider', id: 'stage-more-session-divider' });
+  }
+
+  moreItems.push({
+    kind: 'action',
+    id: 'pin-session',
+    label: labels.pinLabel,
+    icon: 'pin',
+    ariaPressed: ctx.pinned,
+    checked: ctx.pinned,
+    onSelect: callbacks?.onTogglePin,
+  });
+  if (ctx.hasDirectory) {
+    moreItems.push({
+      kind: 'action',
+      id: 'task-changes',
+      label: labels.taskChanges,
+      icon: 'gitCompare',
+      disabled: ctx.reviewBusy,
+      ariaDescription: labels.reviewHint,
+      onSelect: callbacks?.onTaskChanges,
+    });
+    moreItems.push({
+      kind: 'action',
+      id: 'copy-path',
+      label: labels.copyPath,
+      icon: 'copy',
+      onSelect: callbacks?.onCopyPath,
+    });
+  }
+  if (ctx.isAcp) {
+    moreItems.push({
+      kind: 'action',
+      id: 'acp-export',
+      label: labels.acpExportMarkdown,
+      icon: 'download',
+      dataAttrs: { 'data-acp-menu-export': '' },
+      onSelect: callbacks?.onExportMarkdown,
+    });
+    moreItems.push({
+      kind: 'action',
+      id: 'acp-diagnostics',
+      label: labels.acpDiagnosticsLabel,
+      icon: 'info',
+      badge: ctx.diagnosticsCount > 0 ? (labels.acpDiagnosticsBadge ?? ctx.diagnosticsCount) : undefined,
+      badgeTone: ctx.diagnosticsCount > 0 ? 'warning' : undefined,
+      dataAttrs: { 'data-acp-menu-diagnostics': '' },
+      onSelect: callbacks?.onDiagnostics,
+    });
+    if (ctx.acpIsLive && (ctx.grantsCount ?? 0) > 0 && labels.acpRevokeGrants) {
+      moreItems.push({
+        kind: 'action',
+        id: 'acp-revoke-grants',
+        label: labels.acpRevokeGrants,
+        icon: 'shieldOff',
+        badge: ctx.grantsCount,
+        dataAttrs: { 'data-acp-menu-revoke-grants': '' },
+        onSelect: callbacks?.onRevokeGrants,
+      });
+    }
+  }
+
+  moreItems.push({ kind: 'divider', id: 'stage-more-view-divider' });
+  if (ctx.isAcp && ctx.detailView !== undefined && labels.acpDetailView) {
+    moreItems.push({
       kind: 'action',
       id: 'acp-detail-view',
       label: labels.acpDetailView,
@@ -450,7 +458,7 @@ export function buildStageMoreMenu(ctx: StageMoreMenuContext): WorkbenchMenuNode
       onSelect: callbacks?.onToggleDetailView,
     });
   }
-  nodes.push({
+  moreItems.push({
     kind: 'action',
     id: 'appearance',
     label: labels.menuAppearance,
@@ -459,7 +467,7 @@ export function buildStageMoreMenu(ctx: StageMoreMenuContext): WorkbenchMenuNode
     dataAttrs: { 'data-workbench-menu-appearance': '' },
     onSelect: callbacks?.onAppearance,
   });
-  nodes.push({
+  moreItems.push({
     kind: 'action',
     id: 'shortcuts',
     label: labels.menuShortcuts,
@@ -469,31 +477,20 @@ export function buildStageMoreMenu(ctx: StageMoreMenuContext): WorkbenchMenuNode
     onSelect: callbacks?.onShortcuts,
   });
 
-  // Last group: destructive lifecycle actions.
+  group('more');
+  nodes.push({
+    kind: 'submenu',
+    id: 'stage-more-submenu',
+    label: labels.moreSubmenuLabel ?? '更多',
+    icon: 'more',
+    badge: ctx.isAcp && ctx.diagnosticsCount > 0 ? ctx.diagnosticsCount : undefined,
+    badgeTone: ctx.isAcp && ctx.diagnosticsCount > 0 ? 'warning' : undefined,
+    dataAttrs: { 'data-workbench-menu-more': '' },
+    items: moreItems,
+  });
+
+  // Last group: destructive lifecycle action.
   group('danger');
-  if (ctx.isAcp && ctx.canDeleteHistory) {
-    nodes.push({
-      kind: 'action',
-      id: 'acp-delete-history',
-      label: labels.acpDeleteHistory,
-      icon: 'trash',
-      ariaDescription: labels.acpDeleteHistoryHint,
-      dataAttrs: { 'data-acp-menu-delete-history': '' },
-      onSelect: callbacks?.onDeleteHistory,
-    });
-  }
-  if (ctx.isAcp && ctx.turnInFlight) {
-    nodes.push({
-      kind: 'action',
-      id: 'acp-end-turn',
-      label: labels.acpEndTurn,
-      icon: 'square',
-      disabled: ctx.busy,
-      ariaDescription: labels.acpEndTurnHint,
-      dataAttrs: { 'data-acp-menu-end-turn': '' },
-      onSelect: callbacks?.onEndTurn,
-    });
-  }
   nodes.push({
     kind: 'action',
     id: 'close-session',
@@ -510,7 +507,7 @@ export function buildStageMoreMenu(ctx: StageMoreMenuContext): WorkbenchMenuNode
 }
 
 /**
- * Builds the flattened single-level grouped session-rail context menu (R3/R4).
+ * Builds the flattened single-level grouped session-rail context menu (R1/R3/R4).
  */
 export function buildSessionRowMenu(ctx: SessionRowMenuContext): WorkbenchMenuNode[] {
   const { labels, callbacks } = ctx;
@@ -533,6 +530,19 @@ export function buildSessionRowMenu(ctx: SessionRowMenuContext): WorkbenchMenuNo
       onSelect: callbacks?.onRename,
     },
   ];
+
+  if (labels.archiveLabel) {
+    nodes.push({
+      kind: 'action',
+      id: 'archive-session',
+      label: labels.archiveLabel,
+      icon: 'archive',
+      ariaPressed: !!ctx.archived,
+      checked: !!ctx.archived,
+      dataAttrs: { 'data-session-menu-archive': '' },
+      onSelect: callbacks?.onToggleArchive,
+    });
+  }
 
   if (ctx.canOpenBeside && labels.openBeside) {
     nodes.push({
@@ -625,17 +635,6 @@ export function buildSessionRowMenu(ctx: SessionRowMenuContext): WorkbenchMenuNo
         onSelect: callbacks?.onRevokeGrants,
       });
     }
-    if (ctx.canDeleteHistory) {
-      nodes.push({
-        kind: 'action',
-        id: 'acp-delete-history',
-        label: labels.acpDeleteHistory,
-        icon: 'trash',
-        ariaDescription: labels.acpDeleteHistoryHint,
-        dataAttrs: { 'data-acp-menu-delete-history': '' },
-        onSelect: callbacks?.onDeleteHistory,
-      });
-    }
   } else {
     nodes.push({
       kind: 'action',
@@ -681,7 +680,7 @@ export function buildSessionRowMenu(ctx: SessionRowMenuContext): WorkbenchMenuNo
 
   nodes.push({ kind: 'divider', id: 'row-lifecycle-divider' });
 
-  if (ctx.isAcp && ctx.turnInFlight) {
+  if (ctx.isAcp && ctx.turnInFlight && labels.acpEndTurn) {
     nodes.push({
       kind: 'action',
       id: 'acp-end-turn',

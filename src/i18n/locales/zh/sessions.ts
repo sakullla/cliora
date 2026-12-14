@@ -1756,4 +1756,11 @@ export default {
   acpOutlineStatusFailed: '失败',
   acpOutlineStatusCancelled: '已停止',
   kbAcpBookmarkJump: '在书签间跳转',
+  // R1 / R7: 单会话归档与顶栏精简菜单
+  archiveSession: '归档会话',
+  unarchiveSession: '取消归档',
+  archived: '已归档',
+  archivedExpand: '展开已归档的会话',
+  archivedCollapse: '收起已归档的会话',
+  menuMore: '更多',
 };

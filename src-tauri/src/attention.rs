@@ -475,13 +475,46 @@ pub fn sync(app: &AppHandle, snapshot: AttentionSnapshot) {
     crate::tray::schedule_refresh(app);
 }
 
-/// Sync desktop tray badge counts from backend-authoritative Attention when the
-/// desktop main window is hidden in tray or unfocused (R3, ADR-4).
-pub(crate) fn sync_backend_badge(app: &AppHandle, attention_count: usize, running_count: usize) {
+/// Compute the unfocused desktop Dock badge count from live backend blocking
+/// items plus desktop-tracked unread failures (deduplicated by session ID).
+pub(crate) fn unfocused_badge_count(
+    blocking_count: usize,
+    blocking_session_ids: &HashSet<String>,
+    desktop_sessions: &[AttentionSession],
+) -> usize {
+    let unread_failures = desktop_sessions
+        .iter()
+        .filter(|session| {
+            session.reason == Some(AttentionReason::Failure)
+                && !blocking_session_ids.contains(&session.session_id)
+        })
+        .count();
+    blocking_count + unread_failures
+}
+
+/// Re-sync the desktop Dock badge and tray tooltip from desktop-authoritative
+/// `AttentionState` (for example, immediately when the main window gains focus).
+pub fn reconcile_badge(app: &AppHandle) {
+    let (attention, running) = tray_rows(app);
+    update_badge_with_counts(app, attention.len(), running.len());
+    crate::tray::schedule_refresh(app);
+}
+
+/// Sync desktop tray badge counts from backend-authoritative blocking attention
+/// when the desktop main window is hidden in tray or unfocused (R8).
+pub(crate) fn sync_backend_badge(app: &AppHandle, _attention_count: usize, _running_count: usize) {
     if focused(app) {
         return;
     }
-    update_badge_with_counts(app, attention_count, running_count);
+    let (blocking_count, blocking_session_ids, running_count) =
+        crate::mobile_remote::attention::collect_desktop_blocking_badge_state();
+    let desktop_sessions = app
+        .try_state::<AttentionState>()
+        .map(|state| state.sessions())
+        .unwrap_or_default();
+    let total_count =
+        unfocused_badge_count(blocking_count, &blocking_session_ids, &desktop_sessions);
+    update_badge_with_counts(app, total_count, running_count);
     crate::tray::schedule_refresh(app);
 }
 
@@ -628,9 +661,7 @@ pub fn apply_settings(app: &AppHandle) {
             }
         }
     }
-    let (attention, running) = tray_rows(app);
-    update_badge_with_counts(app, attention.len(), running.len());
-    crate::tray::schedule_refresh(app);
+    reconcile_badge(app);
 }
 
 fn register_shortcut(app: &AppHandle, accelerator: &str) -> Result<(), String> {
@@ -1052,5 +1083,26 @@ mod tests {
                 )
             });
         }
+    }
+
+    #[test]
+    fn unfocused_badge_count_merges_blocking_items_with_unread_desktop_failures_only() {
+        let blocking_ids = HashSet::from(["s-app".to_owned()]);
+        let desktop = vec![
+            session("s-app", Some(AttentionReason::Approval), 1),
+            session("s-app", Some(AttentionReason::Failure), 2),
+            session("s-err", Some(AttentionReason::Failure), 3),
+            session("s-run", None, 4),
+            session("s-stale-approval", Some(AttentionReason::Approval), 5),
+        ];
+        // Counts 2 live blocking items (e.g. s-app + 1 secret) + 1 non-overlapping unread failure (s-err).
+        // Stale desktop approvals/answers not in live backend blocking_count do not linger.
+        assert_eq!(unfocused_badge_count(2, &blocking_ids, &desktop), 3);
+
+        // Once all blocking items clear and no unread desktop failures exist, badge drops to 0.
+        assert_eq!(
+            unfocused_badge_count(0, &HashSet::new(), &[session("s-run", None, 4)]),
+            0
+        );
     }
 }

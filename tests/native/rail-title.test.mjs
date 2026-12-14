@@ -1,6 +1,21 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { disambiguateDirectoryLabels, isShellWindowTitle, normalizeRailDirectoryKey, placeParts, projectForSessionDirectory, railPlace, railTaskTitle, reorderSubsetInPlace, splitActivityGlyph, stripPlaceSuffix } from '../../src/features/sessions/railTitle.ts';
+import {
+  archiveRemoteKey,
+  disambiguateDirectoryLabels,
+  isSessionArchived,
+  isShellWindowTitle,
+  migrateCollapsedProjectKeys,
+  normalizeRailDirectoryKey,
+  placeParts,
+  projectForSessionDirectory,
+  railPlace,
+  railTaskTitle,
+  remapArchivedIds,
+  reorderSubsetInPlace,
+  splitActivityGlyph,
+  stripPlaceSuffix,
+} from '../../src/features/sessions/railTitle.ts';
 
 test('shell window titles and paths are not task titles', () => {
   for (const title of ['Windows PowerShell', '管理员: Windows PowerShell', 'pwsh', 'PowerShell 7.5', 'cmd.exe', '命令提示符', 'C:\\Program Files\\PowerShell\\7\\pwsh.exe', '~/project', '/usr/bin/bash']) {
@@ -84,27 +99,32 @@ test('a long lone folder name folds its head and keeps a readable end', () => {
   assert.deepEqual(placeParts(['averyveryverylongfoldername']).get('averyveryverylongfoldername'), { head: '', tail: 'averyveryverylongfoldername' });
 });
 
-test('normalizeRailDirectoryKey normalizes separators, trailing slashes and Windows drive casing', () => {
+test('normalizeRailDirectoryKey normalizes separators, dot segments, trailing slashes and casing', () => {
   assert.equal(normalizeRailDirectoryKey('C:\\Users\\Me\\Cliora\\'), 'c:/users/me/cliora');
   assert.equal(normalizeRailDirectoryKey('\\\\?\\C:\\Users\\Me\\Cliora\\'), 'c:/users/me/cliora');
-  assert.equal(normalizeRailDirectoryKey('c:/users/me/cliora///'), 'c:/users/me/cliora');
-  assert.equal(normalizeRailDirectoryKey('/srv/project/cliora/'), '/srv/project/cliora');
+  assert.equal(normalizeRailDirectoryKey('\\\\?\\UNC\\Server\\Share\\Repo\\'), '//server/share/repo');
+  assert.equal(normalizeRailDirectoryKey('c:/users/me/./other/../cliora///'), 'c:/users/me/cliora');
+  assert.equal(normalizeRailDirectoryKey('/srv/project//sub/../cliora/'), '/srv/project/cliora');
+  assert.equal(normalizeRailDirectoryKey('/Users/Me/Cliora/', { caseInsensitive: true }), '/users/me/cliora');
+  assert.equal(normalizeRailDirectoryKey('/Users/Me/Cliora/', { caseInsensitive: false }), '/Users/Me/Cliora');
   assert.equal(normalizeRailDirectoryKey('/'), '/');
   assert.equal(normalizeRailDirectoryKey('   '), '');
   assert.equal(normalizeRailDirectoryKey(null), '');
 });
 
-test('projectForSessionDirectory refuses a sibling worktree project name when session directory moved', () => {
+test('projectForSessionDirectory merges local sessions on the same normalized directory while refusing mismatched worktrees and remote sessions', () => {
   const projects = [
     { id: 'p-wt', name: 'e6-ms-tms-base-new-车辆分类管理', path: '/qsyn/e6-ms-tms-base-new-车辆分类管理' },
+    { id: 'p-main-ws', name: 'workspace-copy', path: '/qsyn/e6-ms-tms-base-new', workspaceBacked: true },
     { id: 'p-main', name: 'e6-ms-tms-base-new', path: '/qsyn/e6-ms-tms-base-new' },
+    { id: 'p-ws-only', name: 'ws-only', path: '/qsyn/ws-only', workspaceBacked: true },
   ];
   // Matching directory keeps the bound project.
   assert.equal(
     projectForSessionDirectory({ projectId: 'p-wt', directory: '/qsyn/e6-ms-tms-base-new-车辆分类管理' }, projects)?.name,
     'e6-ms-tms-base-new-车辆分类管理',
   );
-  // Switched to main checkout while carrying old worktree projectId -> resolves to main checkout project.
+  // Switched to main checkout while carrying old worktree projectId -> resolves to non-workspaceBacked main project.
   assert.equal(
     projectForSessionDirectory({ projectId: 'p-wt', directory: '/qsyn/e6-ms-tms-base-new' }, projects)?.name,
     'e6-ms-tms-base-new',
@@ -114,9 +134,44 @@ test('projectForSessionDirectory refuses a sibling worktree project name when se
     projectForSessionDirectory({ projectId: 'p-wt', directory: '/qsyn/e6-ms-tms-base-new-mes-fetch' }, projects),
     undefined,
   );
-  // Never hijacks a standalone directory session (projectId: null) or remote session.
-  assert.equal(projectForSessionDirectory({ projectId: null, directory: '/qsyn/e6-ms-tms-base-new' }, projects), undefined);
+  // Standalone local session (projectId: null) or custom projectId falls back by normalized directory (R2).
+  assert.equal(
+    projectForSessionDirectory({ projectId: null, directory: '/qsyn/e6-ms-tms-base-new/' }, projects)?.id,
+    'p-main',
+  );
+  assert.equal(
+    projectForSessionDirectory({ projectId: 'custom:/qsyn/ws-only', directory: '/qsyn/./ws-only/' }, projects)?.id,
+    'p-ws-only',
+  );
+  // Never hijacks a remote session with a local project.
   assert.equal(projectForSessionDirectory({ projectId: 'remote:p-main', directory: '/qsyn/e6-ms-tms-base-new' }, projects), undefined);
+});
+
+test('archive helpers remap restored ids, track stable remote session keys, and migrate collapsed project keys', () => {
+  const remoteSession = { id: 'local-temp-1', projectId: 'remote:rp1', remoteSessionId: 'rs-42' };
+  const localSession = { id: 'old-1', projectId: 'p1', remoteSessionId: null };
+  assert.equal(archiveRemoteKey(remoteSession), 'remote:rs-42');
+  assert.equal(archiveRemoteKey(localSession), null);
+
+  const archived = new Set(['old-1', 'remote:rs-42']);
+  assert.equal(isSessionArchived(localSession, archived), true);
+  assert.equal(isSessionArchived({ ...remoteSession, id: 'reconnected-99' }, archived), true);
+
+  const remapped = remapArchivedIds(archived, { 'old-1': 'new-1' });
+  assert.equal(remapped.has('old-1'), false);
+  assert.equal(remapped.has('new-1'), true);
+  assert.equal(remapped.has('remote:rs-42'), true);
+
+  const migrated = migrateCollapsedProjectKeys(
+    new Set(['project:p1', 'remote:rp1', 'dir:/work//demo/', 'endpoint']),
+    [{ id: 'p1', path: '/Users/dev/app/' }],
+    [{ id: 'rp1', targetId: 'ssh-prod', path: '/srv/API/' }],
+  );
+  assert.equal(migrated.changed, true);
+  assert.equal(migrated.keys.has(`dir:${normalizeRailDirectoryKey('/Users/dev/app/')}`), true);
+  assert.equal(migrated.keys.has('remote-dir:ssh-prod:/srv/API'), true);
+  assert.equal(migrated.keys.has(`dir:${normalizeRailDirectoryKey('/work/demo')}`), true);
+  assert.equal(migrated.keys.has('endpoint'), true);
 });
 
 test('disambiguateDirectoryLabels keeps unique basenames short and includes parent for collisions', () => {

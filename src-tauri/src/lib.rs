@@ -231,6 +231,10 @@ pub fn run() {
             if window.label() != "main" {
                 return;
             }
+            if let tauri::WindowEvent::Focused(true) = event {
+                attention::reconcile_badge(window.app_handle());
+                return;
+            }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
                 let status = window.app_handle().state::<tray::TrayState>().status();

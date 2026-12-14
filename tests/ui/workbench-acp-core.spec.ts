@@ -235,15 +235,20 @@ test('session rail groups, searches, pins, renames, switches sessions, and remov
   await railSearch.fill('');
   await expect(betaTab).toBeVisible();
 
-  // Flattened stage menu exposes History, Export Markdown, Diagnostics, Pin, Rename without nested submenus or legacy Review Mark / Collapse actions.
+  // Tiered stage menu (R7): <= 8 level-1 items, no duplicate Auto Approve / Delete History / End Turn, secondary items inside "More" submenu.
   await page.getByRole('region', { name: '当前会话' }).getByRole('button', { name: '更多终端操作', exact: true }).click();
   const rootMenu = page.locator('[data-workbench-menu="root"]');
   await expect(rootMenu).toBeVisible();
-  await expect(rootMenu.locator('[aria-haspopup="menu"]')).toHaveCount(0);
-  await expect(rootMenu.getByRole('menuitem', { name: /整理与视图|标记已审阅|折叠会话/ })).toHaveCount(0);
-  await expect(rootMenu.getByRole('menuitem', { name: /导出 Markdown/ })).toBeVisible();
-  await expect(rootMenu.getByRole('menuitem', { name: /诊断/ })).toBeVisible();
-  await rootMenu.getByRole('menuitem', { name: /导出 Markdown/ }).click();
+  const topLevelCount = await rootMenu.getByRole('menuitem').count();
+  expect(topLevelCount).toBeLessThanOrEqual(8);
+  await expect(rootMenu.locator('[aria-haspopup="menu"]')).toHaveCount(1);
+  await expect(rootMenu.getByRole('menuitem', { name: /自动批准|删除历史会话|结束本轮|整理与视图|标记已审阅|折叠会话/ })).toHaveCount(0);
+  await rootMenu.locator('[data-workbench-menu-more]').click();
+  const subMenu = page.locator('[data-workbench-menu="submenu"]');
+  await expect(subMenu).toBeVisible();
+  await expect(subMenu.getByRole('menuitem', { name: /导出 Markdown/ })).toBeVisible();
+  await expect(subMenu.getByRole('menuitem', { name: /诊断/ })).toBeVisible();
+  await subMenu.getByRole('menuitem', { name: /导出 Markdown/ }).click();
   await expect(page.getByRole('dialog')).toBeVisible();
   await page.keyboard.press('Escape');
 });
@@ -483,11 +488,13 @@ test('detailed process: Ctrl+O and the view menu switch open the work, a fold th
   });
   await expect(body).toHaveAttribute('data-acp-detail', '');
 
-  // The view group's checkable entry shows the state and switches it off; every fold
+  // The view group's checkable entry inside More submenu shows the state and switches it off; every fold
   // goes back to its default (the reader's choice is forgotten).
   await page.getByRole('region', { name: '当前会话' }).getByRole('button', { name: '更多终端操作', exact: true }).click();
   const root = page.locator('[data-workbench-menu="root"]');
-  const detailItem = root.getByRole('menuitem', { name: /显示详细过程/ });
+  await root.locator('[data-workbench-menu-more]').click();
+  const sub = page.locator('[data-workbench-menu="submenu"]');
+  const detailItem = sub.getByRole('menuitem', { name: /显示详细过程/ });
   await expect(detailItem).toHaveAttribute('aria-pressed', 'true');
   await expect(detailItem.locator('kbd')).toHaveText('Ctrl+O');
   await detailItem.click();
@@ -499,7 +506,9 @@ test('detailed process: Ctrl+O and the view menu switch open the work, a fold th
   await page.keyboard.press('Control+o');
   await expect(readStep).toHaveAttribute('data-open', 'true');
   await page.getByRole('region', { name: '当前会话' }).getByRole('button', { name: '更多终端操作', exact: true }).click();
-  await expect(root.getByRole('menuitem', { name: /显示详细过程/ })).toHaveAttribute('aria-pressed', 'true');
+  await root.locator('[data-workbench-menu-more]').click();
+  await expect(page.locator('[data-workbench-menu="submenu"]').getByRole('menuitem', { name: /显示详细过程/ })).toHaveAttribute('aria-pressed', 'true');
+  await page.keyboard.press('Escape');
   await page.keyboard.press('Escape');
 
   // The shortcut table lists the chord.
@@ -568,4 +577,103 @@ test('a batch approval counts its waiting cards in the work process instead of "
   await expect(log.locator('[data-acp-process]').first()).toContainText('工作过程 · 3 步');
   // A card waiting for its answer has no running timer.
   await expect(log.locator('[data-acp-step-time]')).toHaveCount(0);
+});
+
+test('R1/R2/R7: archiving persists across reload, same-directory sessions merge, and More submenu navigates by keyboard', async ({ page }) => {
+  const convA = snapshot({
+    id: 'a1',
+    toolId: 'codex',
+    directory: '/work/repo-alpha/',
+    info: { title: '主目录会话一', updatedAt: null, usage: null },
+    timeline: [agentMessage('m1', 'Alpha 1')],
+  });
+  const convB = snapshot({
+    id: 'a2',
+    toolId: 'claude_code',
+    directory: '/work/repo-alpha',
+    info: { title: '归档目标会话', updatedAt: null, usage: null },
+    timeline: [agentMessage('m2', 'Alpha 2')],
+  });
+  const convC = snapshot({
+    id: 'a3',
+    toolId: 'codex',
+    directory: '/work/team-a/demo',
+    info: { title: '同名目录 A', updatedAt: null, usage: null },
+    timeline: [agentMessage('m3', 'Team A')],
+  });
+  const convD = snapshot({
+    id: 'a4',
+    toolId: 'claude_code',
+    directory: '/work/team-b/demo',
+    info: { title: '同名目录 B', updatedAt: null, usage: null },
+    timeline: [agentMessage('m4', 'Team B')],
+  });
+
+  await installAcpMock(page, { conversations: [convA, convB, convC, convD] });
+  await openWorkbench(page);
+
+  // R2: convA ('/work/repo-alpha/') and convB ('/work/repo-alpha') merge into a single group with count 2.
+  const alphaGroup = page.locator('[data-group="dir:/work/repo-alpha"]');
+  await expect(alphaGroup).toHaveCount(1);
+  await expect(alphaGroup.locator('[role="tab"]')).toHaveCount(2);
+  // R2: distinct parent folders with same basename remain two disambiguated groups.
+  await expect(page.locator('[data-group="dir:/work/team-a/demo"]')).toContainText('team-a/demo');
+  await expect(page.locator('[data-group="dir:/work/team-b/demo"]')).toContainText('team-b/demo');
+
+  // R1: Archive a2 via its rail row menu without killing it, and collapse team-a/demo group.
+  const tabA2 = page.locator('[role="tab"][data-session-id="a2"]');
+  await tabA2.click({ button: 'right' });
+  const rowMenu = page.locator('[data-workbench-menu="root"]');
+  await expect(rowMenu.locator('[data-session-menu-archive]')).toBeVisible();
+  await rowMenu.locator('[data-session-menu-archive]').click();
+
+  // Archived section is collapsed by default at the bottom; a2 leaves active alpha group.
+  await expect(alphaGroup.locator('[role="tab"]')).toHaveCount(1);
+  const archivedGroup = page.locator('[data-group="archived"]');
+  await expect(archivedGroup).toBeVisible();
+  await expect(archivedGroup.locator('[data-group-toggle="archived"]')).toHaveAttribute('aria-expanded', 'false');
+  await expect(archivedGroup.locator('[role="tab"][data-session-id="a2"]')).toHaveCount(0);
+
+  // Collapse team-a/demo directory group.
+  const teamAToggle = page.locator('[data-group="dir:/work/team-a/demo"] button[aria-expanded]');
+  await teamAToggle.click();
+  await expect(teamAToggle).toHaveAttribute('aria-expanded', 'false');
+
+  // Reload to simulate app restart: archive & group collapse persist.
+  await openWorkbench(page);
+  await expect(page.locator('[data-group="archived"] [data-group-toggle="archived"]')).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.locator('[data-group="archived"] [role="tab"][data-session-id="a2"]')).toHaveCount(0);
+  await expect(page.locator('[data-group="dir:/work/team-a/demo"] button[aria-expanded]')).toHaveAttribute('aria-expanded', 'false');
+
+  // Searching in the rail auto-expands archived matches so they are immediately reachable.
+  const railSearch = page.locator('aside input[type="search"]').first();
+  await railSearch.fill('归档目标');
+  await expect(page.locator('[data-group="archived"] [role="tab"][data-session-id="a2"]')).toBeVisible();
+  await railSearch.fill('');
+  await expect(page.locator('[data-group="archived"] [role="tab"][data-session-id="a2"]')).toHaveCount(0);
+
+  // Expand Archived group and unarchive a2 -> returns to repo-alpha group.
+  await page.locator('[data-group="archived"] [data-group-toggle="archived"]').click();
+  const archivedTabA2 = page.locator('[data-group="archived"] [role="tab"][data-session-id="a2"]');
+  await expect(archivedTabA2).toBeVisible();
+  await archivedTabA2.click({ button: 'right' });
+  await page.locator('[data-workbench-menu="root"] [data-session-menu-archive]').click();
+  await expect(page.locator('[data-group="archived"]')).toHaveCount(0);
+  await expect(page.locator('[data-group="dir:/work/repo-alpha"] [role="tab"]')).toHaveCount(2);
+
+  // R7: Keyboard navigation opens More submenu and closes cleanly with Escape.
+  await page.getByRole('region', { name: '当前会话' }).getByRole('button', { name: '更多终端操作', exact: true }).click();
+  const stageRoot = page.locator('[data-workbench-menu="root"]');
+  await expect(stageRoot).toBeVisible();
+  const moreTrigger = stageRoot.locator('[data-workbench-menu-more]');
+  await moreTrigger.focus();
+  await page.keyboard.press('Enter');
+  const stageSub = page.locator('[data-workbench-menu="submenu"]');
+  await expect(stageSub).toBeVisible();
+  await page.keyboard.press('ArrowDown');
+  await page.keyboard.press('Escape');
+  await expect(stageSub).toHaveCount(0);
+  await expect(stageRoot).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(stageRoot).toHaveCount(0);
 });

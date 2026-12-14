@@ -31,14 +31,18 @@ export const activeTerminalTheme = (page: Page) => page.locator('[data-pane-sess
 export async function openAppearanceDialog(page: Page, kind: 'terminal' | 'acp' = 'terminal') {
   const stage = page.getByRole('region', { name: '当前会话' });
   await stage.getByRole('button', { name: '更多终端操作', exact: true }).click();
-  await page.locator('[data-workbench-menu="root"]').getByRole('menuitem', { name: '阅读与终端外观', exact: true }).click();
+  const root = page.locator('[data-workbench-menu="root"]');
+  await root.locator('[data-workbench-menu-more]').click();
+  await page.locator('[data-workbench-menu="submenu"]').getByRole('menuitem', { name: '阅读与终端外观', exact: true }).click();
   return page.getByRole('dialog', { name: kind === 'acp' ? '会话显示' : '终端显示' });
 }
 
 export async function openShortcutsDialog(page: Page) {
   const stage = page.getByRole('region', { name: '当前会话' });
   await stage.getByRole('button', { name: '更多终端操作', exact: true }).click();
-  await page.locator('[data-workbench-menu="root"]').getByRole('menuitem', { name: '键盘快捷键', exact: true }).click();
+  const root = page.locator('[data-workbench-menu="root"]');
+  await root.locator('[data-workbench-menu-more]').click();
+  await page.locator('[data-workbench-menu="submenu"]').getByRole('menuitem', { name: '键盘快捷键', exact: true }).click();
   return page.getByRole('dialog', { name: '键盘快捷键' });
 }
 
@@ -210,6 +214,11 @@ async function installWorkbenchMock(page: Page, holdStartup = false) {
             const result = settle(directory);
             emit('succeeded', { worktreePath: directory, sessionId: result.sessionId });
             return result;
+          }
+          if (command === 'sync_attention_snapshot') {
+            const harness = window as unknown as { __attentionSnapshots?: unknown[] };
+            harness.__attentionSnapshots = [...(harness.__attentionSnapshots ?? []), args.snapshot ?? null];
+            return null;
           }
           if (command === 'list_projects') {
             const harness = window as unknown as { __projects?: unknown[]; __projectReads?: number };

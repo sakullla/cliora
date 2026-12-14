@@ -5,6 +5,7 @@ import {
   STAGE_MENU_GROUPS,
   buildSessionRowMenu,
   buildStageMoreMenu,
+  countTopLevelEntries,
   flattenMenuActions,
 } from '../../src/features/sessions/workbenchMenuModel.ts';
 
@@ -22,8 +23,6 @@ const LABELS = {
   acpExportMarkdown: '导出 Markdown',
   acpDiagnosticsLabel: '诊断信息',
   acpRevokeGrants: '撤销所有会话权限',
-  acpDeleteHistory: '删除历史会话…',
-  acpDeleteHistoryHint: '删除历史提示',
   taskChanges: '在 Twiglane 中查看改动',
   reviewHint: '改动提示',
   openFolder: '打开所在文件夹',
@@ -31,10 +30,12 @@ const LABELS = {
   worktreeSetupOpen: '管理工作树…',
   renameSession: '重命名会话',
   pinLabel: '置顶会话',
+  archiveLabel: '归档会话',
+  moreSubmenuLabel: '更多',
   menuAppearance: '阅读与终端外观',
   menuShortcuts: '键盘快捷键',
-  acpAutoApprove: '自动批准',
-  acpAutoApproveHint: '自动批准提示',
+  acpDetailView: '显示详细过程',
+  acpDetailViewHint: '详细过程提示',
   acpEndTurn: '结束本轮',
   acpEndTurnHint: '结束本轮提示',
   closeLabel: '关闭会话',
@@ -59,11 +60,12 @@ const FULL_ACP = {
   isRemote: false,
   worktreeCount: 2,
   pinned: false,
-  autoApprove: true,
+  archived: false,
+  detailView: false,
   labels: LABELS,
 };
 
-/** Splits a flat menu at its dividers into ordered lists of entry ids. */
+/** Splits a menu level at its dividers into ordered lists of entry ids. */
 function groupsOf(nodes) {
   const groups = [[]];
   for (const node of nodes) {
@@ -82,26 +84,43 @@ function assertUniqueIcons(nodes, label) {
   }
 }
 
-test('the stage More menu has four responsibility groups and ends with the destructive group', () => {
-  assert.deepEqual([...STAGE_MENU_GROUPS], ['conversation', 'session', 'access', 'view', 'danger']);
+test('the stage More menu stays <= 8 level-1 entries, folds secondary items into More submenu, and removes duplicates (R7)', () => {
+  assert.deepEqual([...STAGE_MENU_GROUPS], ['conversation', 'session', 'more', 'danger']);
   const nodes = buildStageMoreMenu(FULL_ACP);
-  assert.equal(nodes.filter((node) => node.kind === 'submenu').length, 0);
+  assert.ok(countTopLevelEntries(nodes) <= 8, `expected <= 8 top-level entries, got ${countTopLevelEntries(nodes)}`);
+  const submenus = nodes.filter((node) => node.kind === 'submenu');
+  assert.equal(submenus.length, 1);
+  assert.equal(submenus[0].id, 'stage-more-submenu');
+  assert.equal(submenus[0].label, '更多');
+
   assert.deepEqual(groupsOf(nodes), [
-    ['acp-history', 'acp-new-conversation', 'acp-fork', 'acp-fallback-terminal'],
-    ['rename-session', 'pin-session', 'acp-export', 'acp-diagnostics'],
-    ['acp-auto-approve', 'acp-revoke-grants', 'task-changes', 'open-folder', 'copy-path', 'worktree-setup'],
-    ['appearance', 'shortcuts'],
-    ['acp-delete-history', 'acp-end-turn', 'close-session'],
+    ['acp-history', 'acp-new-conversation'],
+    ['rename-session', 'open-folder', 'worktree-setup', 'archive-session'],
+    ['stage-more-submenu'],
+    ['close-session'],
   ]);
   const dividers = nodes.filter((node) => node.kind === 'divider').map((node) => node.id);
-  assert.deepEqual(dividers, ['stage-group-session', 'stage-group-access', 'stage-group-view', 'stage-group-danger']);
-  // Only the last entry is styled as danger, and it is the last item of the menu.
+  assert.deepEqual(dividers, ['stage-group-session', 'stage-group-more', 'stage-group-danger']);
+
+  assert.deepEqual(groupsOf(submenus[0].items), [
+    ['acp-fork', 'acp-fallback-terminal'],
+    ['pin-session', 'task-changes', 'copy-path', 'acp-export', 'acp-diagnostics', 'acp-revoke-grants'],
+    ['acp-detail-view', 'appearance', 'shortcuts'],
+  ]);
+
+  // Duplicate entries owned by the composer or history dialog are removed.
   const actions = flattenMenuActions(nodes);
+  const actionIds = new Set(actions.map((action) => action.id));
+  for (const removed of ['acp-auto-approve', 'acp-delete-history', 'acp-end-turn']) {
+    assert.equal(actionIds.has(removed), false, `${removed} should be removed from stage menu`);
+  }
+
+  // Only the last entry is styled as danger, and it is the last item of the menu.
   assert.deepEqual(actions.filter((action) => action.danger).map((action) => action.id), ['close-session']);
   assert.equal(actions[actions.length - 1].id, 'close-session');
 });
 
-test('the stage More menu gives each entry its own icon with the meaning ADR-2 names', () => {
+test('the stage More menu gives each entry its own unique icon across level 1 and More submenu', () => {
   const nodes = buildStageMoreMenu(FULL_ACP);
   assertUniqueIcons(nodes, 'live ACP');
   const icon = new Map(flattenMenuActions(nodes).map((action) => [action.id, action.icon]));
@@ -109,7 +128,7 @@ test('the stage More menu gives each entry its own icon with the meaning ADR-2 n
   assert.equal(icon.get('copy-path'), 'copy');
   assert.equal(icon.get('task-changes'), 'gitCompare');
   assert.equal(icon.get('acp-revoke-grants'), 'shieldOff');
-  assert.equal(icon.get('acp-auto-approve'), 'shield');
+  assert.equal(icon.get('archive-session'), 'archive');
   assert.equal(icon.get('acp-fork'), 'branch');
 
   const summary = buildStageMoreMenu({ ...FULL_ACP, declaredFork: false });
@@ -119,7 +138,7 @@ test('the stage More menu gives each entry its own icon with the meaning ADR-2 n
   assert.notEqual(summaryIcons.get('acp-summary'), summaryIcons.get('task-changes'));
 });
 
-test('terminal, remote and idle variants keep the group order and unique icons', () => {
+test('terminal and remote variants stay <= 8 level-1 entries with clean More submenu and unique icons', () => {
   const terminal = buildStageMoreMenu({
     ...FULL_ACP,
     isAcp: false,
@@ -129,15 +148,20 @@ test('terminal, remote and idle variants keep the group order and unique icons',
     canDeleteHistory: false,
     turnInFlight: false,
     grantsCount: 0,
-    autoApprove: undefined,
+    detailView: undefined,
   });
+  assert.ok(countTopLevelEntries(terminal) <= 8);
   assertUniqueIcons(terminal, 'terminal');
   assert.deepEqual(groupsOf(terminal), [
     ['terminal-clone-or-restart'],
-    ['rename-session', 'pin-session'],
-    ['task-changes', 'open-folder', 'copy-path', 'worktree-setup'],
-    ['appearance', 'shortcuts'],
+    ['rename-session', 'open-folder', 'worktree-setup', 'archive-session'],
+    ['stage-more-submenu'],
     ['close-session'],
+  ]);
+  const termMore = terminal.find((node) => node.kind === 'submenu');
+  assert.deepEqual(groupsOf(termMore.items), [
+    ['pin-session', 'task-changes', 'copy-path'],
+    ['appearance', 'shortcuts'],
   ]);
 
   const remote = buildStageMoreMenu({
@@ -148,36 +172,39 @@ test('terminal, remote and idle variants keep the group order and unique icons',
     grantsCount: 0,
     hasLocalProject: false,
     isRemote: true,
-    autoApprove: false,
+    archived: true,
   });
+  assert.ok(countTopLevelEntries(remote) <= 8);
   assertUniqueIcons(remote, 'remote ACP');
   assert.deepEqual(groupsOf(remote), [
-    ['acp-history', 'acp-new-conversation', 'acp-summary', 'acp-fallback-terminal'],
-    ['rename-session', 'pin-session', 'acp-export', 'acp-diagnostics'],
-    ['acp-auto-approve', 'task-changes', 'copy-path'],
-    ['appearance', 'shortcuts'],
+    ['acp-history', 'acp-new-conversation'],
+    ['rename-session', 'archive-session'],
+    ['stage-more-submenu'],
     ['close-session'],
   ]);
-  const autoApprove = flattenMenuActions(remote).find((action) => action.id === 'acp-auto-approve');
-  assert.equal(autoApprove.checked, false);
-  assert.equal(autoApprove.ariaPressed, false);
+  const archive = flattenMenuActions(remote).find((action) => action.id === 'archive-session');
+  assert.equal(archive.checked, true);
+  assert.equal(archive.ariaPressed, true);
 });
 
-test('the session rail menu uses the same icon meanings and never repeats one', () => {
+test('the session rail menu includes archive, drops duplicate delete-history, and keeps unique icons', () => {
   const rowLabels = { ...LABELS, openBeside: '与 Codex 并排显示' };
   for (const declaredFork of [true, false]) {
     const nodes = buildSessionRowMenu({ ...FULL_ACP, declaredFork, canOpenBeside: true, labels: rowLabels });
     assertUniqueIcons(nodes, `row fork=${declaredFork}`);
-    const icon = new Map(flattenMenuActions(nodes).map((action) => [action.id, action.icon]));
+    const actions = flattenMenuActions(nodes);
+    const icon = new Map(actions.map((action) => [action.id, action.icon]));
+    assert.equal(icon.get('archive-session'), 'archive');
     assert.equal(icon.get('open-folder'), 'folderOpen');
     assert.equal(icon.get('copy-path'), 'copy');
     assert.equal(icon.get('acp-revoke-grants'), 'shieldOff');
+    assert.equal(icon.has('acp-delete-history'), false);
   }
 });
 
-test('the new menu icons exist in the shared icon set', () => {
+test('the menu icons exist in the shared icon set', () => {
   const iconSrc = readFileSync(new URL('../../src/components/Icon.tsx', import.meta.url), 'utf8');
-  for (const name of ['folderOpen', 'shieldOff', 'gitCompare']) {
+  for (const name of ['archive', 'folderOpen', 'shieldOff', 'gitCompare', 'more']) {
     assert.match(iconSrc, new RegExp(`'${name}'`), `IconName lacks ${name}`);
     assert.match(iconSrc, new RegExp(`\\n  ${name}: '`), `icon path for ${name} is missing`);
   }
