@@ -52,7 +52,7 @@ import uploadStyles from './sessionUploads.module.css';
 import { AcpConversation, type AcpConversationBridge, type AcpConversationHandle, type AcpFindMatch, type AcpInspectorSummary } from './AcpConversation';
 import type { AcpPresetStore, AcpServerDraft } from './acpPresetModel';
 import { WorkbenchLauncher, type LauncherQuickProject, type QuickProjectDirectory } from './WorkbenchLauncher';
-import { acpIsLive, acpLivePendingCount, acpPendingAttentionKind, acpRow, acpTurnActive } from './acpSession';
+import { acpIsLive, acpRow, acpTurnActive } from './acpSession';
 import { createAcpStore, type AcpSummary } from './acpStore';
 import { releaseAcpMedia, retainAcpMedia } from './acp/acpMediaCache';
 import {
@@ -811,6 +811,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     setSelectedId(id);
   }
   const [loading, setLoading] = useState(nativeAvailable);
+  const [sessionListSucceeded, setSessionListSucceeded] = useState(false);
+  const [acpListReady, setAcpListReady] = useState(false);
   const [listError, setListError] = useState('');
   const [actionError, setActionError] = useState('');
   const [notice, setNotice] = useState('');
@@ -1419,6 +1421,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       void acp.list().then((listed) => {
         if (!alive || !Array.isArray(listed)) return;
         for (const snapshot of listed) registerConversation(snapshot);
+        setAcpListReady(true);
       }).catch(() => { /* A missing list read leaves the event stream as the only source. */ });
     };
     const onVisible = () => {
@@ -1459,6 +1462,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     void acp.list().then((listed) => {
       if (!alive || !Array.isArray(listed)) return;
       for (const snapshot of listed) registerConversation(snapshot);
+      setAcpListReady(true);
     }).catch(() => {});
     return () => { alive = false; };
   }, [active]);
@@ -2147,10 +2151,10 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     });
   }, []);
 
-  // Prune stale local archive ids once initial listing and local restore have settled,
-  // preventing ghost archive entries after external cleanup while never wiping restoring ids (R1).
+  // Prune stale local archive ids only once PTY listing, ACP listing, and local restore have all
+  // succeeded and settled, preventing startup races or list failures from wiping valid archives (R1).
   useEffect(() => {
-    if (loading || !restoreListReady || restoring || restoreRows.length > 0) return;
+    if (loading || !sessionListSucceeded || !acpListReady || !restoreListReady || restoring || restoreRows.length > 0) return;
     const liveIds = new Set<string>([
       ...sessions.map((item) => item.id),
       ...conversationRows.map((item) => item.id),
@@ -2170,7 +2174,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       writeStoredArchivedSessions(next);
       return next;
     });
-  }, [loading, restoreListReady, restoring, restoreRows.length, sessions, conversationRows]);
+  }, [loading, sessionListSucceeded, acpListReady, restoreListReady, restoring, restoreRows.length, sessions, conversationRows]);
 
   const bridge = useRef<TerminalBridge>(null as unknown as TerminalBridge);
   bridge.current = {
@@ -2543,15 +2547,18 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     if (!active || !nativeAvailable) return;
     let alive = true;
     setLoading(true);
+    setSessionListSucceeded(false);
     // Attach the terminal as soon as its in-memory session is available. Project
     // directory checks and host/settings discovery can finish after CLI output.
     const listedSessions = native.listWorkbenchSessions();
     void listedSessions.then((listed) => {
       if (!alive) return;
-      const next = Array.isArray(listed) ? listed : [];
+      if (!Array.isArray(listed)) return;
+      const next = listed;
       const now = Date.now();
       for (const item of next) if (!firstSeenAt.current.has(item.id)) firstSeenAt.current.set(item.id, item.startedAt ?? now);
       applyListedSessions(next);
+      setSessionListSucceeded(true);
       setListError('');
       const takeFocus = !!focusSessionId && appliedFocusToken.current !== focusToken && next.some((item) => item.id === focusSessionId);
       if (takeFocus) appliedFocusToken.current = focusToken;
@@ -3008,10 +3015,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     const conversation = conversationOf(session.id);
     if (conversation) {
       if (conversation.state === 'failed') return 'error';
-      const snapshot = acpStore.get(session.id)?.snapshot;
-      const livePending = snapshot ? acpLivePendingCount(snapshot) : conversation.pendingCount;
-      // Only real open cards ask for this person; orphaned pending ids must not leave a bell tone (R8).
-      if (livePending > 0) return 'bell';
+      // Only real open cards ask for this person; orphaned pending ids are filtered in acpSummary (R8).
+      if (conversation.pendingCount > 0) return 'bell';
       if (conversation.state === 'auth_required') return 'warning';
       if (conversation.state === 'running' || conversation.state === 'starting' || conversation.state === 'stopping') return 'live';
       return acpIsLive(conversation) ? 'idle' : 'ended';
@@ -3039,15 +3044,11 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     // only thing that asks for a person, and only a running turn is work.
     const conversation = conversationOf(session.id);
     if (conversation) {
-      const snapshot = acpStore.get(session.id)?.snapshot;
-      const attention = snapshot
-        ? acpPendingAttentionKind(snapshot)
-        : (conversation.pendingCount > 0 ? 'approval' : conversation.state === 'auth_required' ? 'question' : null);
       return {
         running: acpIsLive(conversation),
         exitCode: conversation.state === 'failed' ? 1 : null,
         remoteUnconfirmed: false,
-        attention,
+        attention: conversation.attentionKind,
         bell: false,
         outputActive: conversation.state === 'running',
         resting: conversation.state === 'ready',
@@ -3262,7 +3263,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   }
 
   async function clearEndedSessions() {
-    const all = scopedSessions.filter(sessionConfirmedEnded);
+    const all = scopedSessions.filter((session) => sessionConfirmedEnded(session) && !isSessionArchived(session, archivedIds));
     const ended = all.filter((session) => !conversationOf(session.id));
     const endedConversations = all.filter((session) => !!conversationOf(session.id));
     if (!all.length || busy) return;

@@ -1,5 +1,5 @@
 import type { AcpEvent, AcpSessionSnapshot } from '../../types/acp';
-import { acpPendingCount, applyAcpEvents, type AcpConversation } from './acpSession.ts';
+import { acpLivePendingCount, acpPendingAttentionKind, applyAcpEvents, type AcpConversation } from './acpSession.ts';
 import { acpRunPhase, type AcpRunPhase } from './acp/acpView.ts';
 import { migrateAcpImagesOnTimelineChange, releaseAcpImages } from './acp/acpImageCache.ts';
 import { clearAcpRenderCache } from './acp/acpRenderCache.ts';
@@ -7,8 +7,10 @@ import { clearAcpRenderCache } from './acp/acpRenderCache.ts';
 /** What the workbench frame (rail, titles, tones, menus) reads of a conversation.
  *  It changes only when one of these fields does, never on a streamed chunk. */
 export type AcpSummary = Pick<AcpSessionSnapshot, 'id' | 'toolId' | 'projectId' | 'directory' | 'mode' | 'state' | 'hasSshOwner' | 'endReason'> & {
-  /** Requests still waiting for this person; 0 once the conversation has ended. */
+  /** Open answerable requests still waiting in the timeline; 0 once closed or orphaned (R8). */
   pendingCount: number;
+  /** Whether live waiting requests ask for an approval or an answer (or login); null when none (R8). */
+  attentionKind: 'approval' | 'question' | null;
   /** The title the agent reported, if any. */
   title: string | null;
   /** The one phase every surface words the same way (R21), computed from the full
@@ -105,7 +107,8 @@ export function acpSummary(snapshot: AcpSessionSnapshot): AcpSummary {
     state: snapshot.state,
     hasSshOwner: snapshot.hasSshOwner,
     endReason: snapshot.endReason,
-    pendingCount: acpPendingCount(snapshot),
+    pendingCount: acpLivePendingCount(snapshot),
+    attentionKind: acpPendingAttentionKind(snapshot),
     title: snapshot.info?.title ?? null,
     phase: { phase: phase.phase, labelKey: phase.labelKey, action: phase.action },
     autoApprove: !!snapshot.autoApprove,
@@ -117,7 +120,7 @@ function sameSummary(a: AcpSummary | undefined, b: AcpSummary): boolean {
   if (!a) return false;
   return a.id === b.id && a.toolId === b.toolId && a.projectId === b.projectId && a.directory === b.directory
     && a.mode === b.mode && a.state === b.state && a.hasSshOwner === b.hasSshOwner && a.endReason === b.endReason
-    && a.pendingCount === b.pendingCount && a.title === b.title
+    && a.pendingCount === b.pendingCount && a.attentionKind === b.attentionKind && a.title === b.title
     && a.phase.phase === b.phase.phase && a.phase.labelKey === b.phase.labelKey && a.phase.action === b.phase.action
     && a.autoApprove === b.autoApprove && a.autoApproveToggle === b.autoApproveToggle;
 }

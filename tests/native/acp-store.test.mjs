@@ -98,14 +98,33 @@ test('only the subscribers of an updated session are notified', () => {
   assert.equal(one.count, 1);
   // A state or title change reaches the summary subscribers.
   store.push({ sessionId: 'a2', seq: 2, kind: 'info', info: { title: '修复登录', updatedAt: null, usage: null } });
-  store.push({ sessionId: 'a2', seq: 3, kind: 'pending', pending: ['r1'] });
+  store.push({
+    sessionId: 'a2',
+    seq: 3,
+    kind: 'tool',
+    call: {
+      id: 'tool:c1',
+      callId: 'c1',
+      title: 'Run tests',
+      toolKind: 'execute',
+      status: 'pending',
+      content: [],
+      locations: [],
+      rawInput: null,
+      capabilities: [],
+      turnId: 'turn-1',
+      subagent: null,
+      permission: { requestId: 'r1', turnId: 'turn-1', options: [] },
+    },
+  });
+  store.push({ sessionId: 'a2', seq: 4, kind: 'pending', pending: ['r1'] });
   frames.frame();
   assert.equal(two.count, 1);
   assert.equal(one.count, 1);
   assert.equal(summaries, 1);
   assert.notEqual(store.summaries(), before);
   assert.deepEqual(store.summaries().get('a2'), {
-    id: 'a2', toolId: 'codex', projectId: null, directory: 'C:/work', mode: 'normal', state: 'ready', pendingCount: 1, title: '修复登录',
+    id: 'a2', toolId: 'codex', projectId: null, directory: 'C:/work', mode: 'normal', state: 'ready', pendingCount: 1, attentionKind: 'approval', title: '修复登录',
     hasSshOwner: undefined, endReason: '',
     // The summary carries the one phase every surface words the same way (R21).
     phase: { phase: 'idle', labelKey: 'sessions.stateIdle', action: 'send' },
@@ -113,6 +132,54 @@ test('only the subscribers of an updated session are notified', () => {
     autoApprove: false, autoApproveToggle: false,
   });
   assert.equal(store.summaries().get('a1'), before.get('a1'), '其他会话的摘要对象沿用');
+});
+
+test('acpSummary filters orphaned pending ids and notifies subscribers when timeline pending cards open, change kind, or settle (R8)', () => {
+  const frames = manualFrames();
+  const store = createAcpStore({ schedule: frames.schedule });
+  store.register(snapshot('a1', { state: 'ready', pending: ['ghost-1'], timeline: [] }));
+  assert.equal(store.summaries().get('a1')?.pendingCount, 0);
+  assert.equal(store.summaries().get('a1')?.attentionKind, null);
+
+  let summaryNotifications = 0;
+  store.subscribeSummaries(() => { summaryNotifications += 1; });
+
+  // Adding an unrelated orphan pending id while ready keeps summary unchanged (no ghost badge).
+  store.push({ sessionId: 'a1', seq: 2, kind: 'pending', pending: ['ghost-1', 'ghost-2'] });
+  frames.frame();
+  assert.equal(summaryNotifications, 0);
+  assert.equal(store.summaries().get('a1')?.pendingCount, 0);
+  assert.equal(store.summaries().get('a1')?.attentionKind, null);
+
+  // When a real pending elicitation arrives matching a pending id, summary updates immediately.
+  const elicitation = {
+    kind: 'elicitation',
+    id: 'el-1',
+    mode: 'form',
+    message: '请选择方案',
+    requestedSchema: { type: 'object', properties: {} },
+    toolCallId: null,
+    elicitationId: null,
+    url: null,
+    site: null,
+    detail: null,
+    decision: 'pending',
+    requestId: 'ghost-2',
+    turnId: 'turn-1',
+    subagent: null,
+  };
+  store.push({ sessionId: 'a1', seq: 3, kind: 'item', item: elicitation });
+  frames.frame();
+  assert.equal(summaryNotifications, 1);
+  assert.equal(store.summaries().get('a1')?.pendingCount, 1);
+  assert.equal(store.summaries().get('a1')?.attentionKind, 'question');
+
+  // Settling the card in the timeline clears pendingCount & attentionKind even if snapshot.pending still holds a stale id.
+  store.push({ sessionId: 'a1', seq: 4, kind: 'item', item: { ...elicitation, decision: 'accepted', requestId: null } });
+  frames.frame();
+  assert.equal(summaryNotifications, 2);
+  assert.equal(store.summaries().get('a1')?.pendingCount, 0);
+  assert.equal(store.summaries().get('a1')?.attentionKind, null);
 });
 
 test('a register applies the earlier buffered events first and keeps a newer conversation', () => {
