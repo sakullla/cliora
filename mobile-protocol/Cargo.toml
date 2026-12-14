@@ -1,6 +1,6 @@
 [package]
 name = "mobile-protocol"
-version = "0.4.262"
+version = "0.4.263"
 description = "Shared E2EE protocol, cryptography, relay framing, and typed RPC contracts for Cliora mobile remote control"
 edition = "2021"
 rust-version = "1.100"
