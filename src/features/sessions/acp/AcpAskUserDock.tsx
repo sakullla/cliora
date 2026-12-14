@@ -6,7 +6,21 @@ import { acpCardAnswerable } from '../acpSession';
 import { AcpAccessCard, type AccessAnswer } from './AcpAccessCard';
 import { AcpElicitationForm, type ElicitationAction } from './AcpElicitationForm';
 import { AcpPermissionCard, digitAnswers, digitShortcuts } from './AcpPermissionCard';
-import { initialFormValues, normalizeElicitationCopy, type FormValue } from './composerModel';
+import { askUserCopy, formatBatchAskSummary } from './askUserCopy';
+import {
+  askRequestIdOf,
+  buildAskUserSteps,
+  computeAskUserProgress,
+  countSubmittableRequests,
+  partitionActionDockItems,
+  resolveActiveStepKey,
+  runBatchAskUserSubmit,
+  shouldAutoAdvanceOnSingleSelect,
+  validateAskUserSteps,
+  type AskUserStep,
+  type BatchAskUserResult,
+} from './askUserModel';
+import { fieldChoices, initialFormValues, normalizeElicitationCopy, type FormErrors, type FormValue } from './composerModel';
 import { collectBatchablePermissions, runBatchApproval, type BatchApprovalResult } from './acpBatchApproval';
 import { accessTitleKey, displayPath, isAskUserItem, pendingRequest, previewText, visibleControls } from './acpView';
 import acpStyles from './acp.module.css';
@@ -19,7 +33,7 @@ export type AcpActionKind = 'permission' | 'access' | 'question' | 'elicitation'
 export type AcpActionDockProps = {
   snapshot: AcpSessionSnapshot;
   toolName: string;
-  /** Whether this conversation pane is currently visible/active (scopes window 1/2/3 shortcuts). */
+  /** Whether this conversation pane is currently visible/active (scopes window 1–9 shortcuts). */
   active?: boolean;
   /** Currently in-flight requestId for tool permissions or access approvals. */
   busyKey?: string;
@@ -76,7 +90,7 @@ export function pendingActionDockItems(
 }
 
 function requestIdOf(item: AcpActionDockItem): string {
-  return pendingRequest(item) ?? item.id;
+  return askRequestIdOf(item);
 }
 
 function actionKindOf(item: AcpActionDockItem): AcpActionKind {
@@ -153,19 +167,6 @@ function summarizeDockItem(
   return summary;
 }
 
-function findPrecedingAgentText(timeline: readonly AcpTimelineItem[], targetItemId: string, subagent: string | null): string | null {
-  const index = timeline.findIndex((entry) => entry.id === targetItemId);
-  if (index <= 0) return null;
-  for (let i = index - 1; i >= 0; i -= 1) {
-    const entry = timeline[i];
-    if (entry.kind !== 'message') continue;
-    if ((entry.subagent ?? null) !== (subagent ?? null)) continue;
-    if (entry.role === 'user') return null;
-    if (entry.role === 'agent' && entry.text.trim()) return entry.text;
-  }
-  return null;
-}
-
 function subagentDisplayName(timeline: readonly AcpTimelineItem[], subagentId: string | null): string | null {
   if (!subagentId) return null;
   for (const item of timeline) {
@@ -188,14 +189,14 @@ function isEditableOrOverlayTarget(target: EventTarget | null): boolean {
 
 /**
  * Unified non-blocking bottom Action Dock above AcpComposer:
- * - Aggregates pending tool permissions, directory/host access approvals, and AskUser /
- *   Elicitation forms into one focused decision surface so approvals never scatter across
- *   long timelines or block the composer / Stop button.
- * - Multi-item tab & pager switching with per-requestId draft isolation.
- * - `1/2/3` quick approval for one-off options when focus is outside text inputs; a
- *   lasting option ("allow always" / "allow session") has a digit that only focuses it.
- * - `Esc` minimizes the dock and NEVER denies/cancels a pending request.
- * - One-click "View context" scrolls the timeline to the corresponding step/anchor.
+ * - AskUser single-question & batch Q&A (multi-field forms + concurrent pending questions)
+ *   rendered in an adaptive large card (`max-height: min(62vh, 560px)`) with a top
+ *   step-number progress bar, strict top-down reading hierarchy, draft preservation across
+ *   minimize/step jumps, smooth single-choice advance, and unified serial batch submission (R9).
+ * - Tool permissions & out-of-workspace access approvals stay cleanly separated when mixed
+ *   with AskUser, preserving batch one-time approval (`acpBatchApproval.ts`), always-allow
+ *   rule menu, and `1/2/3` approval shortcuts.
+ * - `Esc` minimizes the dock and NEVER drops drafts or denies/cancels any pending request.
  */
 export function AcpActionDock({
   snapshot,
@@ -214,7 +215,9 @@ export function AcpActionDock({
   focusNonce = 0,
   onExpandedChange,
 }: AcpActionDockProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const uiCopy = askUserCopy(i18n.resolvedLanguage ?? i18n.language);
+
   const liveItems = useMemo(
     () => pendingActionDockItems(snapshot, {
       includeApprovals: dockApprovals,
@@ -222,11 +225,22 @@ export function AcpActionDock({
     }),
     [snapshot, dockApprovals, onAnswerAccess],
   );
+  const { askItems, approvalItems } = useMemo(() => partitionActionDockItems(liveItems), [liveItems]);
+  const askSteps = useMemo(() => buildAskUserSteps(askItems, snapshot.timeline), [askItems, snapshot.timeline]);
+
   const liveIds = useMemo(() => liveItems.map(requestIdOf), [liveItems]);
   const liveIdKey = liveIds.join('\u0000');
+  const askStepKeys = useMemo(() => askSteps.map((step) => step.stepKey).join('\u0000'), [askSteps]);
+  const approvalIds = useMemo(() => approvalItems.map(requestIdOf), [approvalItems]);
+  const approvalIdKey = approvalIds.join('\u0000');
 
-  const [activeRequestId, setActiveRequestId] = useState<string | null>(() => liveIds[0] ?? null);
+  const [activeSection, setActiveSection] = useState<'ask' | 'approvals'>(() => (
+    liveItems[0] && isAskUserItem(liveItems[0]) ? 'ask' : 'approvals'
+  ));
+  const [activeStepKey, setActiveStepKey] = useState<string | null>(() => askSteps[0]?.stepKey ?? null);
+  const [activeApprovalId, setActiveApprovalId] = useState<string | null>(() => approvalIds[0] ?? null);
   const [minimized, setMinimized] = useState(false);
+
   const isExpanded = liveItems.length > 0 && !minimized;
   const onExpandedChangeRef = useRef(onExpandedChange);
   onExpandedChangeRef.current = onExpandedChange;
@@ -236,8 +250,18 @@ export function AcpActionDock({
   useEffect(() => () => {
     onExpandedChangeRef.current?.(false);
   }, []);
+
   const [drafts, setDrafts] = useState<Record<string, Record<string, FormValue>>>({});
+  const [questionDrafts, setQuestionDrafts] = useState<Record<string, string>>({});
+  const [touchedFields, setTouchedFields] = useState<Record<string, Set<string>>>({});
+  const [errorsByRequest, setErrorsByRequest] = useState<Record<string, FormErrors>>({});
+  const [missingQuestionIds, setMissingQuestionIds] = useState<Set<string>>(() => new Set());
+  const [missingBannerCount, setMissingBannerCount] = useState(0);
   const [expiredNotice, setExpiredNotice] = useState('');
+  const [askSubmitError, setAskSubmitError] = useState('');
+  const [askBatchRunning, setAskBatchRunning] = useState(false);
+  const [askBatchResult, setAskBatchResult] = useState<{ summary: string; result: BatchAskUserResult } | null>(null);
+  const [urlBusy, setUrlBusy] = useState('');
   const [batchRunning, setBatchRunning] = useState(false);
   const [batchResult, setBatchResult] = useState<{ summary: string; result: BatchApprovalResult } | null>(null);
 
@@ -248,17 +272,22 @@ export function AcpActionDock({
     mountedRef.current = true;
     return () => { mountedRef.current = false; };
   }, []);
+
   const batchRunningRef = useRef(false);
+  const askBatchRunningRef = useRef(false);
   const prevLiveIdsRef = useRef<string[]>(liveIds);
+  const prevAskIndexRef = useRef(0);
   const submittedRef = useRef(new Set<string>());
   const dockRef = useRef<HTMLElement | null>(null);
+  const pendingStepFocusRef = useRef(false);
   // One id prefix per dock, so two split panes never claim the same tab/panel pair.
   const dockId = useId();
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
+  const stepRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
-  const batchPlan = useMemo(() => collectBatchablePermissions(liveItems), [liveItems]);
+  const batchPlan = useMemo(() => collectBatchablePermissions(approvalItems), [approvalItems]);
 
-  // Sync active request, clean expired drafts, and detect asynchronous withdrawals/expirations.
+  // Sync active items, prune drafts only for requests that left liveIds, and detect async expiry.
   useEffect(() => {
     const prevIds = prevLiveIdsRef.current;
     prevLiveIdsRef.current = liveIds;
@@ -285,7 +314,49 @@ export function AcpActionDock({
         }
         return changed ? next : current;
       });
-      if (anyAsyncExpired && !batchRunningRef.current) {
+      setQuestionDrafts((current) => {
+        let changed = false;
+        const next = { ...current };
+        for (const id of removed) {
+          if (Object.hasOwn(next, id)) {
+            delete next[id];
+            changed = true;
+          }
+        }
+        return changed ? next : current;
+      });
+      setTouchedFields((current) => {
+        let changed = false;
+        const next = { ...current };
+        for (const id of removed) {
+          if (Object.hasOwn(next, id)) {
+            delete next[id];
+            changed = true;
+          }
+        }
+        return changed ? next : current;
+      });
+      setErrorsByRequest((current) => {
+        let changed = false;
+        const next = { ...current };
+        for (const id of removed) {
+          if (Object.hasOwn(next, id)) {
+            delete next[id];
+            changed = true;
+          }
+        }
+        return changed ? next : current;
+      });
+      setMissingQuestionIds((current) => {
+        if (!current.size) return current;
+        let changed = false;
+        const next = new Set(current);
+        for (const id of removed) {
+          if (next.delete(id)) changed = true;
+        }
+        return changed ? next : current;
+      });
+      if (anyAsyncExpired && !batchRunningRef.current && !askBatchRunningRef.current) {
         setExpiredNotice(t('sessions.acpAskDockExpired'));
       }
     }
@@ -294,15 +365,41 @@ export function AcpActionDock({
       // Fresh wave of pending actions opens expanded so the user sees it right away.
       setMinimized(false);
       setExpiredNotice('');
+      setAskSubmitError('');
+      setMissingBannerCount(0);
       setBatchResult(null);
+      setAskBatchResult(null);
+      setActiveSection(isAskUserItem(liveItems[0]) ? 'ask' : 'approvals');
     }
-
-    setActiveRequestId((current) => {
-      if (current && liveSet.has(current)) return current;
-      return liveIds[0] ?? null;
-    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [liveIdKey]);
+
+  // Keep activeStepKey valid when steps arrive or expire.
+  useEffect(() => {
+    setActiveStepKey((current) => resolveActiveStepKey(askSteps, current, prevAskIndexRef.current));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [askStepKeys]);
+
+  // Preserve keyboard focus inside the AskUser card when step transitions unmount the previous step's controls.
+  useEffect(() => {
+    if (!pendingStepFocusRef.current || minimized) return;
+    pendingStepFocusRef.current = false;
+    const dock = dockRef.current;
+    if (!dock) return;
+    const target = dock.querySelector<HTMLElement>(
+      '[data-acp-ask-body] [role="radio"][tabindex="0"]:not(:disabled), [data-acp-ask-body] [data-choice-value]:not(:disabled), [data-acp-ask-body] input:not(:disabled), [data-acp-ask-body] textarea:not(:disabled), [data-acp-ask-body] button:not(:disabled)',
+    );
+    target?.focus({ preventScroll: true });
+  }, [activeStepKey, minimized]);
+
+  // Keep activeApprovalId valid when approvals arrive or expire.
+  useEffect(() => {
+    setActiveApprovalId((current) => {
+      if (current && approvalIds.includes(current)) return current;
+      return approvalIds[0] ?? null;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [approvalIdKey]);
 
   // Auto-dismiss standalone expiry toast after a short pause when no live items remain.
   useEffect(() => {
@@ -313,51 +410,164 @@ export function AcpActionDock({
 
   // Auto-dismiss standalone batch completion summary when no live items remain.
   useEffect(() => {
-    if (!batchResult || liveIds.length > 0) return undefined;
-    const timer = window.setTimeout(() => setBatchResult(null), 8000);
+    if ((!batchResult && !askBatchResult) || liveIds.length > 0) return undefined;
+    const timer = window.setTimeout(() => {
+      setBatchResult(null);
+      setAskBatchResult(null);
+    }, 8000);
     return () => window.clearTimeout(timer);
-  }, [batchResult, liveIds.length]);
+  }, [batchResult, askBatchResult, liveIds.length]);
 
-  // External focus trigger: expands and focuses the requested live item.
+  // External focus trigger: expands and focuses the requested live item or AskUser step.
   useEffect(() => {
     if (!focusNonce || !focusRequestId) return;
-    if (liveIds.includes(focusRequestId)) {
-      setActiveRequestId(focusRequestId);
+    const matchingStep = askSteps.find((step) => step.requestId === focusRequestId);
+    if (matchingStep) {
+      setActiveSection('ask');
+      setActiveStepKey(matchingStep.stepKey);
+      setMinimized(false);
+      setExpiredNotice('');
+      return;
+    }
+    if (approvalIds.includes(focusRequestId)) {
+      setActiveSection('approvals');
+      setActiveApprovalId(focusRequestId);
       setMinimized(false);
       setExpiredNotice('');
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusRequestId, focusNonce]);
 
-  const activeIndex = liveItems.length
-    ? Math.max(0, liveItems.findIndex((item) => requestIdOf(item) === activeRequestId))
+  const hasAsk = askSteps.length > 0;
+  const hasApprovals = approvalItems.length > 0;
+  const hasMixedSections = hasAsk && hasApprovals;
+  const effectiveSection: 'ask' | 'approvals' = hasAsk && (activeSection === 'ask' || !hasApprovals)
+    ? 'ask'
+    : 'approvals';
+
+  const activeAskIndex = askSteps.length
+    ? Math.max(0, askSteps.findIndex((step) => step.stepKey === activeStepKey))
     : 0;
-  const activeItem = liveItems[activeIndex] ?? liveItems[0] ?? null;
+  prevAskIndexRef.current = activeAskIndex;
+  const activeAskStep: AskUserStep | null = askSteps[activeAskIndex] ?? askSteps[0] ?? null;
+
+  const activeApprovalIndex = approvalItems.length
+    ? Math.max(0, approvalItems.findIndex((item) => requestIdOf(item) === activeApprovalId))
+    : 0;
+  const activeApprovalItem = approvalItems[activeApprovalIndex] ?? approvalItems[0] ?? null;
+
+  const activeItem: AcpActionDockItem | null = effectiveSection === 'ask'
+    ? (activeAskStep?.item ?? null)
+    : activeApprovalItem;
   const activeId = activeItem ? requestIdOf(activeItem) : '';
   const activeKind = activeItem ? actionKindOf(activeItem) : null;
   const activeAnswerable = activeId ? acpCardAnswerable(snapshot, activeId) : false;
 
-  const shortcutCtxRef = useRef({
-    activeItem,
-    activeId,
-    activeKind,
-    activeAnswerable,
-    busyKey,
-    onAnswerPermission,
-    onAnswerAccess,
-  });
-  shortcutCtxRef.current = {
-    activeItem,
-    activeId,
-    activeKind,
-    activeAnswerable,
-    busyKey,
-    onAnswerPermission,
-    onAnswerAccess,
-  };
+  const askProgress = useMemo(
+    () => computeAskUserProgress(
+      askSteps,
+      activeAskStep?.stepKey ?? null,
+      drafts,
+      questionDrafts,
+      errorsByRequest,
+      missingQuestionIds,
+      touchedFields,
+    ),
+    [askSteps, activeAskStep?.stepKey, drafts, questionDrafts, errorsByRequest, missingQuestionIds, touchedFields],
+  );
+
+  const submittableRequestCount = useMemo(() => countSubmittableRequests(askSteps), [askSteps]);
+  const distinctAskRequestCount = useMemo(
+    () => new Set(askSteps.map((step) => step.requestId)).size,
+    [askSteps],
+  );
+  const isMultiAskStep = askSteps.length > 1;
+  const isLastAskStep = askSteps.length <= 1 || activeAskIndex >= askSteps.length - 1;
+
+  function clearFieldError(requestId: string, fieldName: string) {
+    setErrorsByRequest((current) => {
+      const reqErr = current[requestId];
+      if (!reqErr || !reqErr[fieldName]) return current;
+      const cleaned = { ...reqErr };
+      delete cleaned[fieldName];
+      const next = { ...current };
+      if (Object.keys(cleaned).length === 0) delete next[requestId];
+      else next[requestId] = cleaned;
+      return next;
+    });
+    setMissingBannerCount(0);
+    setAskSubmitError('');
+  }
+
+  function markFieldTouched(requestId: string, fieldName: string) {
+    setTouchedFields((current) => {
+      const existing = current[requestId];
+      if (existing?.has(fieldName)) return current;
+      const nextSet = new Set(existing);
+      nextSet.add(fieldName);
+      return { ...current, [requestId]: nextSet };
+    });
+  }
+
+  function jumpToStepIndex(nextIndex: number, options?: { focusBody?: boolean }) {
+    if (!askSteps.length) return;
+    const clamped = Math.max(0, Math.min(askSteps.length - 1, nextIndex));
+    if (options?.focusBody) {
+      pendingStepFocusRef.current = true;
+    }
+    setActiveStepKey(askSteps[clamped].stepKey);
+    setExpiredNotice('');
+    setAskSubmitError('');
+  }
+
+  function advanceAskStep() {
+    if (activeAskIndex < askSteps.length - 1) {
+      jumpToStepIndex(activeAskIndex + 1, { focusBody: true });
+    }
+  }
+
+  function handleFormSingleChoiceSelect(
+    step: Extract<AskUserStep, { kind: 'form-field' }>,
+    stepIndex: number,
+    fieldName: string,
+    choiceValue: string,
+  ) {
+    const schema = step.item.requestedSchema ?? { properties: {} };
+    setDrafts((current) => {
+      const prevValues = current[step.requestId] ?? initialFormValues(schema);
+      return {
+        ...current,
+        [step.requestId]: { ...prevValues, [fieldName]: choiceValue },
+      };
+    });
+    markFieldTouched(step.requestId, fieldName);
+    clearFieldError(step.requestId, fieldName);
+    if (shouldAutoAdvanceOnSingleSelect(step, stepIndex, askSteps.length)) {
+      jumpToStepIndex(stepIndex + 1, { focusBody: true });
+    }
+  }
+
+  function handleBatchQuestionSelect(
+    step: Extract<AskUserStep, { kind: 'question' }>,
+    stepIndex: number,
+    optionId: string,
+  ) {
+    setQuestionDrafts((current) => ({ ...current, [step.requestId]: optionId }));
+    setMissingQuestionIds((current) => {
+      if (!current.has(step.requestId)) return current;
+      const next = new Set(current);
+      next.delete(step.requestId);
+      return next;
+    });
+    setMissingBannerCount(0);
+    setAskSubmitError('');
+    if (shouldAutoAdvanceOnSingleSelect(step, stepIndex, askSteps.length)) {
+      jumpToStepIndex(stepIndex + 1, { focusBody: true });
+    }
+  }
 
   function trackAnswerPermission(requestId: string, optionId: string | null) {
-    if (batchRunningRef.current) return;
+    if (batchRunningRef.current || askBatchRunningRef.current) return;
     submittedRef.current.add(requestId);
     setExpiredNotice('');
     setBatchResult(null);
@@ -440,8 +650,183 @@ export function AcpActionDock({
     }
   }
 
-  // Scoped 1/2/3 quick-approval listener when focus is outside inputs/dialogs while
-  // this pane's Action Dock is expanded. Never binds lasting options ("always"/"session").
+  async function handleRespondElicitation(
+    requestId: string,
+    action: ElicitationAction,
+    content: Record<string, unknown> | null,
+  ) {
+    submittedRef.current.add(requestId);
+    setExpiredNotice('');
+    setAskSubmitError('');
+    try {
+      await onRespondElicitation(requestId, action, content);
+    } catch (error) {
+      submittedRef.current.delete(requestId);
+      throw error;
+    }
+  }
+
+  async function handleRespondUrl(requestId: string, action: ElicitationAction) {
+    if (!onRespondUrlElicitation || urlBusy) return;
+    submittedRef.current.add(requestId);
+    setExpiredNotice('');
+    setAskSubmitError('');
+    setUrlBusy(action);
+    try {
+      await onRespondUrlElicitation(requestId, action);
+    } catch (error) {
+      submittedRef.current.delete(requestId);
+      if (mountedRef.current) {
+        setAskSubmitError(String((error as { message?: string })?.message ?? error));
+      }
+    } finally {
+      if (mountedRef.current) setUrlBusy('');
+    }
+  }
+
+  async function handleReopenUrl(elicitationId: string) {
+    if (!onOpenUrlElicitation || urlBusy) return;
+    setAskSubmitError('');
+    setUrlBusy('open');
+    try {
+      await onOpenUrlElicitation(elicitationId);
+    } catch (error) {
+      if (mountedRef.current) {
+        setAskSubmitError(String((error as { message?: string })?.message ?? error));
+      }
+    } finally {
+      if (mountedRef.current) setUrlBusy('');
+    }
+  }
+
+  async function handleSubmitAskSteps(override?: { requestId: string; values: Record<string, FormValue> }) {
+    if (askBatchRunningRef.current || batchRunningRef.current) return;
+    const effectiveDrafts = override
+      ? { ...drafts, [override.requestId]: override.values }
+      : drafts;
+    const validation = validateAskUserSteps(askSteps, effectiveDrafts, questionDrafts);
+
+    setErrorsByRequest(validation.errorsByRequest);
+    setMissingQuestionIds(new Set(validation.missingQuestionIds));
+    setMissingBannerCount(validation.missingStepCount);
+    setAskSubmitError('');
+    setExpiredNotice('');
+
+    if (!validation.valid) {
+      if (validation.firstMissingStepKey) {
+        pendingStepFocusRef.current = true;
+        setActiveStepKey(validation.firstMissingStepKey);
+      }
+      return;
+    }
+
+    askBatchRunningRef.current = true;
+    setAskBatchRunning(true);
+    setAskBatchResult(null);
+    try {
+      const result = await runBatchAskUserSubmit(validation.plan, {
+        isStillPending: (requestId) => snapshotRef.current.pending.includes(requestId),
+        isCancelled: () => !mountedRef.current,
+        onBeforeSubmit: (requestId) => { submittedRef.current.add(requestId); },
+        onSubmitFailed: (requestId) => { submittedRef.current.delete(requestId); },
+        respondElicitation: (requestId, action, content) => onRespondElicitation(requestId, action, content),
+        answerQuestion: (requestId, optionId) => onAnswerPermission(requestId, optionId),
+      });
+      if (!mountedRef.current) return;
+
+      const hasIssues = result.expired > 0 || result.failed > 0;
+      if (validation.plan.length > 1 || hasIssues) {
+        const summary = formatBatchAskSummary(uiCopy, result);
+        if (hasIssues) {
+          setAskBatchResult({ summary, result });
+        } else if (validation.plan.length > 1) {
+          setAskBatchResult({ summary, result });
+        }
+      }
+      if (result.failed === 1 && validation.plan.length === 1 && result.failedErrors[0]) {
+        setAskSubmitError(result.failedErrors[0]);
+      }
+      if (result.failedIds.length > 0) {
+        const firstFailedStep = askSteps.find((step) => step.requestId === result.failedIds[0]);
+        if (firstFailedStep) setActiveStepKey(firstFailedStep.stepKey);
+      }
+    } finally {
+      askBatchRunningRef.current = false;
+      if (mountedRef.current) {
+        setAskBatchRunning(false);
+      }
+    }
+  }
+
+  async function handleSkipActiveAskStep() {
+    if (!activeAskStep || askBatchRunningRef.current || batchRunningRef.current) return;
+    if (activeAskStep.kind === 'url') {
+      await handleRespondUrl(activeAskStep.requestId, 'decline');
+      return;
+    }
+    if (activeAskStep.kind === 'question') {
+      trackAnswerPermission(activeAskStep.requestId, null);
+      return;
+    }
+    askBatchRunningRef.current = true;
+    setAskBatchRunning(true);
+    setAskSubmitError('');
+    try {
+      await handleRespondElicitation(activeAskStep.requestId, 'cancel', null);
+    } catch (error) {
+      if (mountedRef.current) {
+        setAskSubmitError(String((error as { message?: string })?.message ?? error));
+      }
+    } finally {
+      askBatchRunningRef.current = false;
+      if (mountedRef.current) setAskBatchRunning(false);
+    }
+  }
+
+  const shortcutCtxRef = useRef({
+    effectiveSection,
+    activeItem,
+    activeId,
+    activeKind,
+    activeAnswerable,
+    activeAskStep,
+    activeAskIndex,
+    askStepsLength: askSteps.length,
+    isMultiAskStep,
+    busyKey,
+    drafts,
+    onAnswerPermission,
+    onAnswerAccess,
+    handleFormSingleChoiceSelect,
+    handleBatchQuestionSelect,
+    markFieldTouched,
+    clearFieldError,
+  });
+  shortcutCtxRef.current = {
+    effectiveSection,
+    activeItem,
+    activeId,
+    activeKind,
+    activeAnswerable,
+    activeAskStep,
+    activeAskIndex,
+    askStepsLength: askSteps.length,
+    isMultiAskStep,
+    busyKey,
+    drafts,
+    onAnswerPermission,
+    onAnswerAccess,
+    handleFormSingleChoiceSelect,
+    handleBatchQuestionSelect,
+    markFieldTouched,
+    clearFieldError,
+  };
+
+  // Scoped 1–9 keyboard shortcuts when focus is outside inputs/dialogs while
+  // this pane's Action Dock is expanded:
+  // - Ordinary permissions: immediate for one-off choices; focus-only for lasting choices.
+  // - Access cards: 1 once, 2 deny.
+  // - AskUser elicitation single-choice & multi-choice, and userQuestion single/batch.
   useEffect(() => {
     if (!active || minimized || !liveItems.length) return undefined;
     const onWindowKeyDown = (event: KeyboardEvent) => {
@@ -456,42 +841,96 @@ export function AcpActionDock({
       const pane = dock.closest<HTMLElement>('[data-pane-session]');
       if (pane && !pane.hasAttribute('data-focused') && (!target || !dock.contains(target))) return;
 
-      const { activeItem: item, activeId: reqId, activeKind: kind, activeAnswerable: canAnswer, busyKey: busy } = shortcutCtxRef.current;
-      if (batchRunningRef.current || !item || !reqId || !canAnswer || (busy && busy === reqId)) return;
+      const ctx = shortcutCtxRef.current;
+      if (batchRunningRef.current || askBatchRunningRef.current) return;
+      if (!ctx.activeItem || !ctx.activeId || !ctx.activeAnswerable) return;
+      if (ctx.busyKey && ctx.busyKey === ctx.activeId) return;
 
       const digit = Number(event.key);
-      if (kind === 'permission' && item.kind === 'tool' && item.permission && !item.permission.userQuestion) {
-        const digits = digitShortcuts(item.permission.options);
-        const index = digits.indexOf(digit);
-        if (index < 0) return;
-        event.preventDefault();
-        // A lasting choice ("always") is only reached by its digit; Enter confirms it.
-        if (!digitAnswers(item.permission.options[index])) {
-          dock.querySelector<HTMLButtonElement>(`[data-card="permission"] [data-shortcut="${digit}"]`)?.focus();
+
+      if (ctx.effectiveSection === 'approvals') {
+        if (ctx.activeKind === 'permission' && ctx.activeItem.kind === 'tool' && ctx.activeItem.permission && !ctx.activeItem.permission.userQuestion) {
+          const digits = digitShortcuts(ctx.activeItem.permission.options);
+          const index = digits.indexOf(digit);
+          if (index < 0) return;
+          event.preventDefault();
+          // A lasting choice ("always") is only reached by its digit; Enter confirms it.
+          if (!digitAnswers(ctx.activeItem.permission.options[index])) {
+            dock.querySelector<HTMLButtonElement>(`[data-card="permission"] [data-shortcut="${digit}"]`)?.focus();
+            return;
+          }
+          trackAnswerPermission(ctx.activeItem.permission.requestId, ctx.activeItem.permission.options[index].optionId);
           return;
         }
-        trackAnswerPermission(item.permission.requestId, item.permission.options[index].optionId);
-        return;
-      }
-      if (kind === 'question' && item.kind === 'tool' && item.permission?.userQuestion) {
-        // A question's digit selects its option and hands over the keyboard; Enter answers,
-        // exactly as the hint on the card promises. It never answers by itself.
-        const index = digit - 1;
-        if (index < 0 || index >= item.permission.options.length) return;
-        const option = dock.querySelectorAll<HTMLButtonElement>('[data-choice-mode="question"] [data-choice-value]')[index];
-        if (!option) return;
-        event.preventDefault();
-        option.focus();
-        return;
-      }
-      if (kind === 'access' && item.kind === 'access' && item.requestId && shortcutCtxRef.current.onAnswerAccess) {
-        if (digit === 1) {
-          event.preventDefault();
-          trackAnswerAccess(item.requestId, 'once');
-        } else if (digit === 2) {
-          event.preventDefault();
-          trackAnswerAccess(item.requestId, 'deny');
+        if (ctx.activeKind === 'access' && ctx.activeItem.kind === 'access' && ctx.activeItem.requestId && ctx.onAnswerAccess) {
+          if (digit === 1) {
+            event.preventDefault();
+            trackAnswerAccess(ctx.activeItem.requestId, 'once');
+          } else if (digit === 2) {
+            event.preventDefault();
+            trackAnswerAccess(ctx.activeItem.requestId, 'deny');
+          }
         }
+        return;
+      }
+
+      // AskUser section shortcuts (1–9)
+      const step = ctx.activeAskStep;
+      if (!step) return;
+      if (step.kind === 'form-field' && step.primaryField) {
+        if (step.primaryField.inputKind === 'single') {
+          const choices = fieldChoices(step.primaryField.field);
+          const index = digit - 1;
+          if (index < 0 || index >= choices.length) return;
+          event.preventDefault();
+          ctx.handleFormSingleChoiceSelect(step, ctx.activeAskIndex, step.primaryField.name, choices[index].value);
+          if (!shouldAutoAdvanceOnSingleSelect(step, ctx.activeAskIndex, ctx.askStepsLength)) {
+            const radios = dock.querySelectorAll<HTMLButtonElement>('[data-choice-mode="single"] [role="radio"]');
+            radios[index]?.focus();
+          }
+          return;
+        }
+        if (step.primaryField.inputKind === 'multi') {
+          const choices = fieldChoices(step.primaryField.field.items ?? {});
+          const index = digit - 1;
+          if (index < 0 || index >= choices.length) return;
+          event.preventDefault();
+          const fieldName = step.primaryField.name;
+          const choiceValue = choices[index].value;
+          const schema = step.item.requestedSchema ?? { properties: {} };
+          setDrafts((current) => {
+            const prevValues = current[step.requestId] ?? initialFormValues(schema);
+            const list = Array.isArray(prevValues[fieldName]) ? (prevValues[fieldName] as string[]) : [];
+            const nextList = list.includes(choiceValue)
+              ? list.filter((entry) => entry !== choiceValue)
+              : [...list, choiceValue];
+            return {
+              ...current,
+              [step.requestId]: { ...prevValues, [fieldName]: nextList },
+            };
+          });
+          ctx.markFieldTouched(step.requestId, fieldName);
+          ctx.clearFieldError(step.requestId, fieldName);
+          return;
+        }
+      }
+
+      if (step.kind === 'question') {
+        const options = step.item.permission.options;
+        const index = digit - 1;
+        if (index < 0 || index >= options.length) return;
+        event.preventDefault();
+        if (ctx.isMultiAskStep) {
+          ctx.handleBatchQuestionSelect(step, ctx.activeAskIndex, options[index].optionId);
+          if (!shouldAutoAdvanceOnSingleSelect(step, ctx.activeAskIndex, ctx.askStepsLength)) {
+            const optionBtn = dock.querySelectorAll<HTMLButtonElement>('[data-choice-mode="question"] [data-choice-value]')[index];
+            optionBtn?.focus();
+          }
+          return;
+        }
+        // Single userQuestion: digit selects & focuses the option; Enter submits it.
+        const optionBtn = dock.querySelectorAll<HTMLButtonElement>('[data-choice-mode="question"] [data-choice-value]')[index];
+        optionBtn?.focus();
       }
     };
     window.addEventListener('keydown', onWindowKeyDown);
@@ -499,6 +938,30 @@ export function AcpActionDock({
   }, [active, minimized, liveItems.length]);
 
   if (!liveItems.length || !activeItem) {
+    if (askBatchResult) {
+      const hasIssues = askBatchResult.result.expired > 0 || askBatchResult.result.failed > 0;
+      return <div
+        className={acpStyles.batchResultBanner}
+        role="status"
+        data-acp-ask-batch-result=""
+        data-has-issues={hasIssues ? 'true' : undefined}
+        data-batch-succeeded={askBatchResult.result.succeeded}
+        data-batch-expired={askBatchResult.result.expired}
+        data-batch-failed={askBatchResult.result.failed}
+      >
+        <Icon name={hasIssues ? 'alert' : 'check'} size={12} />
+        <span>{askBatchResult.summary}</span>
+        <button
+          type="button"
+          className={styles.trayRemove}
+          aria-label={t('sessions.acpNoticeDismiss')}
+          title={t('sessions.acpNoticeDismiss')}
+          onClick={() => setAskBatchResult(null)}
+        >
+          <Icon name="close" size={10} />
+        </button>
+      </div>;
+    }
     if (batchResult) {
       const hasIssues = batchResult.result.expired > 0 || batchResult.result.failed > 0;
       return <div
@@ -539,46 +1002,60 @@ export function AcpActionDock({
     </div>;
   }
 
-  const hasApprovals = liveItems.some((item) => {
-    const kind = actionKindOf(item);
-    return kind === 'permission' || kind === 'access';
-  });
-  const dockLabel = hasApprovals
+  const dockLabel = hasApprovals && effectiveSection === 'approvals'
     ? t('sessions.acpActionDockLabel', { defaultValue: '待处理行动' })
     : t('sessions.acpAskDockLabel');
-  const dockCountLabel = hasApprovals
-    ? t('sessions.acpActionDockCount', { count: liveItems.length, defaultValue: '待处理（{{count}}）' })
-    : t('sessions.acpAskDockCount', { count: liveItems.length });
+  const dockCountLabel = effectiveSection === 'ask'
+    ? (isMultiAskStep
+      ? t('sessions.acpAskDockCount', { count: askSteps.length })
+      : t('sessions.acpAskDockLabel'))
+    : (hasApprovals
+      ? t('sessions.acpActionDockCount', { count: approvalItems.length, defaultValue: '待处理（{{count}}）' })
+      : t('sessions.acpAskDockCount', { count: liveItems.length }));
 
   const kindMeta = actionKindMeta(activeItem, t);
-  const activeSummary = summarizeDockItem(activeItem, snapshot.directory, t, dockLabel);
+  const activeSummary = effectiveSection === 'ask' && activeAskStep?.title
+    ? previewText(activeAskStep.title) || summarizeDockItem(activeItem, snapshot.directory, t, dockLabel)
+    : summarizeDockItem(activeItem, snapshot.directory, t, dockLabel);
   const subagentName = subagentDisplayName(snapshot.timeline, activeItem.subagent);
   const sourceLabel = subagentName
     ? t('sessions.acpAskDockFromSubagent', { name: subagentName })
     : t('sessions.acpAskDockFromMain');
 
-  function selectByOffset(delta: number) {
-    if (liveItems.length < 2) return;
-    const next = (activeIndex + delta + liveItems.length) % liveItems.length;
-    setActiveRequestId(requestIdOf(liveItems[next]));
+  function selectApprovalByOffset(delta: number) {
+    if (approvalItems.length < 2) return;
+    const next = (activeApprovalIndex + delta + approvalItems.length) % approvalItems.length;
+    setActiveApprovalId(requestIdOf(approvalItems[next]));
     setExpiredNotice('');
   }
 
-  // The request strip is a real tablist: arrows move between requests and the panel
-  // below belongs to the selected tab, so a screen reader can reach what it controls.
-  function handleTabsKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
+  function handleApprovalTabsKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
     if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
-    if (liveItems.length < 2) return;
+    if (approvalItems.length < 2) return;
     let next = -1;
-    if (event.key === 'ArrowRight' || event.key === 'ArrowDown') next = (activeIndex + 1) % liveItems.length;
-    else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') next = (activeIndex - 1 + liveItems.length) % liveItems.length;
+    if (event.key === 'ArrowRight' || event.key === 'ArrowDown') next = (activeApprovalIndex + 1) % approvalItems.length;
+    else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') next = (activeApprovalIndex - 1 + approvalItems.length) % approvalItems.length;
     else if (event.key === 'Home') next = 0;
-    else if (event.key === 'End') next = liveItems.length - 1;
+    else if (event.key === 'End') next = approvalItems.length - 1;
     if (next < 0) return;
     event.preventDefault();
-    setActiveRequestId(requestIdOf(liveItems[next]));
+    setActiveApprovalId(requestIdOf(approvalItems[next]));
     setExpiredNotice('');
     tabRefs.current[next]?.focus();
+  }
+
+  function handleStepBarKeyDown(event: ReactKeyboardEvent<HTMLDivElement>) {
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+    if (askSteps.length < 2) return;
+    let next = -1;
+    if (event.key === 'ArrowRight' || event.key === 'ArrowDown') next = (activeAskIndex + 1) % askSteps.length;
+    else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') next = (activeAskIndex - 1 + askSteps.length) % askSteps.length;
+    else if (event.key === 'Home') next = 0;
+    else if (event.key === 'End') next = askSteps.length - 1;
+    if (next < 0) return;
+    event.preventDefault();
+    jumpToStepIndex(next);
+    stepRefs.current[next]?.focus();
   }
 
   function handleDockKeyDown(event: ReactKeyboardEvent<HTMLElement>) {
@@ -587,38 +1064,32 @@ export function AcpActionDock({
       event.preventDefault();
       event.stopPropagation();
       setMinimized(true);
+      return;
     }
-  }
-
-  async function handleRespondElicitation(requestId: string, action: ElicitationAction, content: Record<string, unknown> | null) {
-    submittedRef.current.add(requestId);
-    setExpiredNotice('');
-    try {
-      await onRespondElicitation(requestId, action, content);
-    } catch (error) {
-      submittedRef.current.delete(requestId);
-      throw error;
-    }
-  }
-
-  async function handleRespondUrl(requestId: string, action: ElicitationAction) {
-    if (!onRespondUrlElicitation) return;
-    submittedRef.current.add(requestId);
-    setExpiredNotice('');
-    try {
-      await onRespondUrlElicitation(requestId, action);
-    } catch (error) {
-      submittedRef.current.delete(requestId);
-      throw error;
+    if (
+      effectiveSection === 'ask'
+      && event.key === 'Enter'
+      && (event.ctrlKey || event.metaKey)
+      && activeAskStep
+      && activeAskStep.kind !== 'url'
+    ) {
+      event.preventDefault();
+      void handleSubmitAskSteps();
     }
   }
 
   if (minimized) {
+    const minBadgeText = effectiveSection === 'ask' && isMultiAskStep
+      ? uiCopy.minimizedProgress(askProgress.answered, askProgress.total)
+      : (hasApprovals && effectiveSection === 'approvals'
+        ? t('sessions.acpActionDockCount', { count: liveItems.length, defaultValue: '待处理（{{count}}）' })
+        : dockCountLabel);
     return <section
       ref={dockRef}
       className={styles.askDockMinimized}
       data-acp-ask-dock="minimized"
       data-acp-action-dock="minimized"
+      data-ask-surface={effectiveSection === 'ask' ? 'ask' : 'approval'}
       data-action-kind={activeKind ?? undefined}
       data-ask-count={liveItems.length}
       data-active-request-id={activeId}
@@ -626,7 +1097,7 @@ export function AcpActionDock({
     >
       <span className={styles.askMinBadge}>
         <Icon name={kindMeta.icon} size={12} />
-        <span>{dockCountLabel}</span>
+        <span>{minBadgeText}</span>
       </span>
       <span className={styles.actionKindPill} data-kind={activeKind ?? undefined}>{kindMeta.label}</span>
       <span className={styles.askMinSummary} title={activeSummary}>{visibleControls(activeSummary)}</span>
@@ -649,30 +1120,45 @@ export function AcpActionDock({
           onClick={() => setMinimized(false)}
         >
           <Icon name="chevronDown" size={11} className={styles.askExpandChevron} />
-          <span>{hasApprovals ? t('sessions.acpActionDockExpand', { defaultValue: '展开处理' }) : t('sessions.acpAskDockExpand')}</span>
+          <span>{hasApprovals && effectiveSection === 'approvals' ? t('sessions.acpActionDockExpand', { defaultValue: '展开处理' }) : t('sessions.acpAskDockExpand')}</span>
         </button>
       </div>
     </section>;
   }
 
-  const precedingAgentText = activeItem.kind === 'elicitation'
-    ? findPrecedingAgentText(snapshot.timeline, activeItem.id, activeItem.subagent)
-    : null;
-  const activeDraft = activeItem.kind === 'elicitation' && activeItem.mode !== 'url'
-    ? (drafts[activeId] ?? initialFormValues(activeItem.requestedSchema ?? { properties: {} }))
+  const activeFormId = `${dockId}-ask-form`;
+  const activeFormDraft = activeAskStep?.kind === 'form-field'
+    ? (drafts[activeAskStep.requestId] ?? initialFormValues(activeAskStep.item.requestedSchema ?? { properties: {} }))
     : undefined;
+  const askBusy = askBatchRunning || batchRunning || Boolean(urlBusy) || (Boolean(busyKey) && busyKey === activeId);
+  const askShortcutHint = activeAskStep?.kind === 'question'
+    ? (isMultiAskStep ? uiCopy.shortcutQuestionBatch : uiCopy.shortcutQuestionSingle)
+    : isMultiAskStep
+      ? uiCopy.shortcutMultiStep
+      : activeAskStep?.kind === 'form-field' && activeAskStep.primaryField && (activeAskStep.primaryField.inputKind === 'single' || activeAskStep.primaryField.inputKind === 'multi')
+        ? uiCopy.shortcutSingleChoice
+        : uiCopy.shortcutSingleForm;
+
+  const submitButtonLabel = askBatchRunning
+    ? uiCopy.submitting
+    : (submittableRequestCount > 1 ? uiCopy.submitAll(submittableRequestCount) : uiCopy.submitSingle);
+  const skipButtonLabel = distinctAskRequestCount > 1 ? uiCopy.skipCurrent : uiCopy.skipCancel;
 
   return <section
     ref={dockRef}
     className={styles.askDock}
     data-acp-ask-dock="expanded"
     data-acp-action-dock="expanded"
+    data-ask-surface={effectiveSection === 'ask' ? 'ask' : 'approval'}
     data-action-kind={activeKind ?? undefined}
     data-ask-count={liveItems.length}
+    data-ask-step-count={effectiveSection === 'ask' ? askSteps.length : undefined}
+    data-ask-step-index={effectiveSection === 'ask' ? activeAskIndex : undefined}
     data-active-request-id={activeId}
     aria-label={dockLabel}
     onKeyDown={handleDockKeyDown}
   >
+    {/* Fixed Header */}
     <div className={styles.askDockHead}>
       <div className={styles.askDockHeadLeft}>
         <span className={styles.askDockBadge}>
@@ -680,25 +1166,49 @@ export function AcpActionDock({
           <Icon name={kindMeta.icon} size={12} />
           <span>{dockCountLabel}</span>
         </span>
-        {hasApprovals && <span className={styles.actionKindPill} data-kind={activeKind ?? undefined}>{kindMeta.label}</span>}
+        {effectiveSection === 'approvals' && hasApprovals && (
+          <span className={styles.actionKindPill} data-kind={activeKind ?? undefined}>{kindMeta.label}</span>
+        )}
+        {hasMixedSections && <div className={styles.askSectionSwitch} role="group" aria-label={uiCopy.sectionSwitcherLabel} data-acp-dock-sections="">
+          <button
+            type="button"
+            className={styles.askSectionBtn}
+            data-dock-section="ask"
+            aria-pressed={effectiveSection === 'ask'}
+            onClick={() => { setActiveSection('ask'); setExpiredNotice(''); }}
+          >
+            <span>{uiCopy.sectionAsk}</span>
+            <span className={styles.askSectionCount}>{askSteps.length}</span>
+          </button>
+          <button
+            type="button"
+            className={styles.askSectionBtn}
+            data-dock-section="approvals"
+            aria-pressed={effectiveSection === 'approvals'}
+            onClick={() => { setActiveSection('approvals'); setExpiredNotice(''); }}
+          >
+            <span>{uiCopy.sectionApprovals}</span>
+            <span className={styles.askSectionCount}>{approvalItems.length}</span>
+          </button>
+        </div>}
         {subagentName && <span className={styles.askSourceTag} data-ask-source="subagent" title={sourceLabel}>
           {visibleControls(sourceLabel)}
         </span>}
       </div>
       <div className={styles.askDockHeadRight}>
-        {liveItems.length > 1 && <div className={styles.askPager} role="group" aria-label={dockLabel}>
+        {effectiveSection === 'approvals' && approvalItems.length > 1 && <div className={styles.askPager} role="group" aria-label={dockLabel}>
           <button
             type="button"
             className={styles.askIconAction}
             data-acp-ask-prev=""
             aria-label={t('sessions.acpAskDockPrev')}
             title={t('sessions.acpAskDockPrev')}
-            onClick={() => selectByOffset(-1)}
+            onClick={() => selectApprovalByOffset(-1)}
           >
             <Icon name="chevronLeft" size={12} />
           </button>
           <span className={styles.askPagerIndex} data-acp-ask-index="">
-            {t('sessions.acpAskDockIndex', { current: activeIndex + 1, total: liveItems.length })}
+            {t('sessions.acpAskDockIndex', { current: activeApprovalIndex + 1, total: approvalItems.length })}
           </span>
           <button
             type="button"
@@ -706,7 +1216,7 @@ export function AcpActionDock({
             data-acp-ask-next=""
             aria-label={t('sessions.acpAskDockNext')}
             title={t('sessions.acpAskDockNext')}
-            onClick={() => selectByOffset(1)}
+            onClick={() => selectApprovalByOffset(1)}
           >
             <Icon name="chevronRight" size={12} />
           </button>
@@ -734,7 +1244,63 @@ export function AcpActionDock({
       </div>
     </div>
 
-    {(batchPlan.hasBatchActions || batchRunning) && <div
+    {/* AskUser Multi-Step Numbered Progress Bar (Fixed) */}
+    {effectiveSection === 'ask' && isMultiAskStep && <div
+      className={styles.askStepBar}
+      data-acp-ask-progress-bar=""
+      role="tablist"
+      aria-label={uiCopy.progressBarLabel}
+      onKeyDown={handleStepBarKeyDown}
+    >
+      <span
+        className={styles.askStepProgressText}
+        data-acp-ask-progress=""
+        data-answered={askProgress.answered}
+        data-total={askProgress.total}
+      >
+        {uiCopy.progressCount(askProgress.answered, askProgress.total)}
+      </span>
+      <div className={styles.askStepChips}>
+        {askSteps.map((step, index) => {
+          const status = askProgress.steps[index];
+          const statusText = status.missing
+            ? uiCopy.statusMissing
+            : status.answered
+              ? uiCopy.statusAnswered
+              : status.current
+                ? uiCopy.statusCurrent
+                : uiCopy.statusUnanswered;
+          const label = previewText(step.title || uiCopy.emptyStepFallbackTitle);
+          return <button
+            key={step.stepKey}
+            ref={(node) => { stepRefs.current[index] = node; }}
+            id={`${dockId}-step-${index}`}
+            type="button"
+            role="tab"
+            aria-selected={status.current}
+            aria-current={status.current ? 'step' : undefined}
+            aria-controls={`${dockId}-ask-panel`}
+            aria-label={uiCopy.stepAria(index, askSteps.length, label, statusText)}
+            tabIndex={status.current ? 0 : -1}
+            className={styles.askStepChip}
+            data-ask-step={index}
+            data-step-key={step.stepKey}
+            data-step-request-id={step.requestId}
+            data-step-state={status.state}
+            data-current={status.current ? 'true' : undefined}
+            title={`${index + 1}. ${label} (${statusText})`}
+            onClick={() => jumpToStepIndex(index)}
+          >
+            <span className={styles.askStepNum}>{index + 1}</span>
+            {status.state === 'answered' && <Icon name="check" size={10} className={styles.askStepMark} />}
+            {status.state === 'missing' && <span className={styles.askStepAlert} aria-hidden="true">!</span>}
+          </button>;
+        })}
+      </div>
+    </div>}
+
+    {/* Ordinary Tool Permission Batch Approval Bar */}
+    {effectiveSection === 'approvals' && (batchPlan.hasBatchActions || batchRunning) && <div
       className={acpStyles.batchBar}
       role="group"
       aria-label={t('sessions.acpBatchApprovalLabel')}
@@ -774,15 +1340,14 @@ export function AcpActionDock({
       </div>
     </div>}
 
-    {liveItems.length > 1 && <div className={styles.askTabs} role="tablist" aria-label={dockLabel} onKeyDown={handleTabsKeyDown}>
-      {liveItems.map((item, index) => {
+    {/* Approval Item Tabs (when > 1 approval items) */}
+    {effectiveSection === 'approvals' && approvalItems.length > 1 && <div className={styles.askTabs} role="tablist" aria-label={dockLabel} onKeyDown={handleApprovalTabsKeyDown}>
+      {approvalItems.map((item, index) => {
         const id = requestIdOf(item);
         const selected = id === activeId;
         const itemKind = actionKindOf(item);
         const itemMeta = actionKindMeta(item, t);
         const tabSummary = summarizeDockItem(item, snapshot.directory, t, `${index + 1}`);
-        const draft = drafts[id];
-        const dirty = !!draft && Object.values(draft).some((val) => (Array.isArray(val) ? val.length > 0 : typeof val === 'string' ? val.trim().length > 0 : val === true));
         return <button
           key={id}
           ref={(node) => { tabRefs.current[index] = node; }}
@@ -795,18 +1360,56 @@ export function AcpActionDock({
           className={styles.askTab}
           data-ask-tab={id}
           data-action-kind={itemKind}
-          data-dirty={dirty || undefined}
           title={tabSummary}
-          onClick={() => { setActiveRequestId(id); setExpiredNotice(''); }}
+          onClick={() => { setActiveApprovalId(id); setExpiredNotice(''); }}
         >
           <span className={styles.askTabNum}>{index + 1}</span>
           <Icon name={itemMeta.icon} size={11} className={styles.askTabIcon} />
-          {/* The selected request's text is the card below; its tab keeps only the
-              number and kind in sight so the command is not read twice (D6). */}
           <span className={styles.askTabLabel} data-selected={selected || undefined}>{visibleControls(tabSummary)}</span>
-          {dirty && <span className={styles.askTabDot} aria-hidden="true" />}
         </button>;
       })}
+    </div>}
+
+    {/* Inline Status / Validation / Batch Result Banners */}
+    {effectiveSection === 'ask' && missingBannerCount > 0 && <div className={styles.askMissingBanner} role="alert" data-acp-ask-missing="">
+      <Icon name="alert" size={12} />
+      <span>{uiCopy.missingRequiredBanner(missingBannerCount)}</span>
+    </div>}
+
+    {effectiveSection === 'ask' && askSubmitError && <div className={styles.askMissingBanner} role="alert" data-acp-ask-error="">
+      <Icon name="alert" size={12} />
+      <span>{askSubmitError}</span>
+      <button
+        type="button"
+        className={styles.trayRemove}
+        aria-label={t('sessions.acpNoticeDismiss')}
+        title={t('sessions.acpNoticeDismiss')}
+        onClick={() => setAskSubmitError('')}
+      >
+        <Icon name="close" size={10} />
+      </button>
+    </div>}
+
+    {askBatchResult && <div
+      className={acpStyles.batchResultInline}
+      role="status"
+      data-acp-ask-batch-result=""
+      data-has-issues={askBatchResult.result.expired > 0 || askBatchResult.result.failed > 0 ? 'true' : undefined}
+      data-batch-succeeded={askBatchResult.result.succeeded}
+      data-batch-expired={askBatchResult.result.expired}
+      data-batch-failed={askBatchResult.result.failed}
+    >
+      <Icon name={askBatchResult.result.expired > 0 || askBatchResult.result.failed > 0 ? 'alert' : 'check'} size={12} />
+      <span>{askBatchResult.summary}</span>
+      <button
+        type="button"
+        className={styles.trayRemove}
+        aria-label={t('sessions.acpNoticeDismiss')}
+        title={t('sessions.acpNoticeDismiss')}
+        onClick={() => setAskBatchResult(null)}
+      >
+        <Icon name="close" size={10} />
+      </button>
     </div>}
 
     {batchResult && <div
@@ -845,50 +1448,231 @@ export function AcpActionDock({
       </button>
     </div>}
 
+    {/* Adaptive Scrollable Body */}
     <div
       className={styles.askDockBody}
       data-acp-ask-body=""
-      role={liveItems.length > 1 ? 'tabpanel' : undefined}
-      id={liveItems.length > 1 ? `${dockId}-panel` : undefined}
-      aria-labelledby={liveItems.length > 1 ? `${dockId}-tab-${activeIndex}` : undefined}
+      data-ask-surface={effectiveSection === 'ask' ? 'ask' : 'approval'}
+      role={effectiveSection === 'ask'
+        ? (isMultiAskStep ? 'tabpanel' : undefined)
+        : (approvalItems.length > 1 ? 'tabpanel' : undefined)}
+      id={effectiveSection === 'ask'
+        ? (isMultiAskStep ? `${dockId}-ask-panel` : undefined)
+        : (approvalItems.length > 1 ? `${dockId}-panel` : undefined)}
+      aria-labelledby={effectiveSection === 'ask'
+        ? (isMultiAskStep ? `${dockId}-step-${activeAskIndex}` : undefined)
+        : (approvalItems.length > 1 ? `${dockId}-tab-${activeApprovalIndex}` : undefined)}
     >
-      {activeItem.kind === 'elicitation' ? <AcpElicitationForm
-        key={activeId}
-        item={activeItem}
-        toolName={toolName}
-        answerable={activeAnswerable}
-        docked
-        precedingAgentText={precedingAgentText}
-        draftValues={activeDraft}
-        onDraftChange={(next) => setDrafts((current) => ({ ...current, [activeId]: next }))}
-        onRespond={handleRespondElicitation}
-        onRespondUrl={onRespondUrlElicitation ? handleRespondUrl : undefined}
-        onOpenUrl={onOpenUrlElicitation}
-      /> : activeItem.kind === 'access' ? <AcpAccessCard
-        key={activeId}
-        access={activeItem}
-        toolName={toolName}
-        answerable={activeAnswerable}
-        busy={batchRunning || busyKey === activeId}
-        directory={snapshot.directory}
-        docked
-        onAnswer={trackAnswerAccess}
-      /> : activeItem.permission ? <AcpPermissionCard
-        key={activeId}
-        title={activeItem.title || activeItem.callId}
-        itemId={activeItem.id}
-        request={activeItem.permission}
-        toolKind={activeItem.toolKind}
-        locations={activeItem.locations}
-        rawInput={activeItem.rawInput}
-        content={activeItem.content}
-        directory={snapshot.directory}
-        busy={batchRunning || busyKey === activeId}
-        docked
-        onAnswer={trackAnswerPermission}
-        onAllowAlways={onAllowAlways ? trackAllowAlways : undefined}
-      /> : null}
+      {effectiveSection === 'ask' && activeAskStep ? (
+        activeAskStep.kind === 'form-field' ? <AcpElicitationForm
+          key={activeAskStep.stepKey}
+          item={activeAskStep.item}
+          toolName={toolName}
+          answerable={activeAnswerable}
+          docked
+          hideFooter
+          formId={activeFormId}
+          step={activeAskStep}
+          isMultiStep={isMultiAskStep}
+          isLastStep={isLastAskStep}
+          externalBusy={askBusy}
+          draftValues={activeFormDraft}
+          externalErrors={errorsByRequest[activeAskStep.requestId] ?? {}}
+          onDraftChange={(next) => setDrafts((current) => ({ ...current, [activeAskStep.requestId]: next }))}
+          onClearFieldError={(fieldName) => clearFieldError(activeAskStep.requestId, fieldName)}
+          onFieldTouched={(fieldName) => markFieldTouched(activeAskStep.requestId, fieldName)}
+          onSingleChoiceSelect={(fieldName, choiceValue) => {
+            handleFormSingleChoiceSelect(activeAskStep, activeAskIndex, fieldName, choiceValue);
+          }}
+          onAdvanceStep={advanceAskStep}
+          onSubmitRequest={(overrideValues) => handleSubmitAskSteps(
+            overrideValues ? { requestId: activeAskStep.requestId, values: overrideValues } : undefined,
+          )}
+          onRespond={handleRespondElicitation}
+          onRespondUrl={onRespondUrlElicitation ? handleRespondUrl : undefined}
+          onOpenUrl={onOpenUrlElicitation}
+        /> : activeAskStep.kind === 'url' ? <AcpElicitationForm
+          key={activeAskStep.stepKey}
+          item={activeAskStep.item}
+          toolName={toolName}
+          answerable={activeAnswerable}
+          docked
+          hideFooter
+          externalBusy={askBusy}
+          onRespond={handleRespondElicitation}
+          onRespondUrl={onRespondUrlElicitation ? handleRespondUrl : undefined}
+          onOpenUrl={onOpenUrlElicitation}
+        /> : <AcpPermissionCard
+          key={activeAskStep.stepKey}
+          title={activeAskStep.item.title || activeAskStep.item.callId}
+          itemId={activeAskStep.itemId}
+          request={activeAskStep.item.permission}
+          toolKind={activeAskStep.item.toolKind}
+          locations={activeAskStep.item.locations}
+          rawInput={activeAskStep.item.rawInput}
+          content={activeAskStep.item.content}
+          directory={snapshot.directory}
+          busy={askBusy}
+          docked
+          hideFooter
+          isLastStep={isLastAskStep}
+          selectedOptionId={isMultiAskStep ? (questionDrafts[activeAskStep.requestId] ?? null) : undefined}
+          onSelectOption={isMultiAskStep
+            ? (optionId) => handleBatchQuestionSelect(activeAskStep, activeAskIndex, optionId)
+            : undefined}
+          onSubmitSelected={isMultiAskStep ? () => void handleSubmitAskSteps() : undefined}
+          validationError={missingQuestionIds.has(activeAskStep.requestId) ? uiCopy.questionRequiredError : null}
+          onAnswer={trackAnswerPermission}
+        />
+      ) : activeApprovalItem ? (
+        activeApprovalItem.kind === 'access' ? <AcpAccessCard
+          key={activeId}
+          access={activeApprovalItem}
+          toolName={toolName}
+          answerable={activeAnswerable}
+          busy={batchRunning || busyKey === activeId}
+          directory={snapshot.directory}
+          docked
+          onAnswer={trackAnswerAccess}
+        /> : activeApprovalItem.kind === 'tool' && activeApprovalItem.permission ? <AcpPermissionCard
+          key={activeId}
+          title={activeApprovalItem.title || activeApprovalItem.callId}
+          itemId={activeApprovalItem.id}
+          request={activeApprovalItem.permission}
+          toolKind={activeApprovalItem.toolKind}
+          locations={activeApprovalItem.locations}
+          rawInput={activeApprovalItem.rawInput}
+          content={activeApprovalItem.content}
+          directory={snapshot.directory}
+          busy={batchRunning || busyKey === activeId}
+          docked
+          onAnswer={trackAnswerPermission}
+          onAllowAlways={onAllowAlways ? trackAllowAlways : undefined}
+        /> : null
+      ) : null}
     </div>
+
+    {/* Fixed Bottom Action Bar for AskUser Surface (outside scrollable body) */}
+    {effectiveSection === 'ask' && activeAskStep && <div className={styles.askDockFooter} data-acp-ask-footer="">
+      <div className={styles.askActions}>
+        {isMultiAskStep && <button
+          type="button"
+          className={styles.button}
+          data-acp-ask-prev=""
+          disabled={askBusy || activeAskIndex === 0}
+          onClick={() => jumpToStepIndex(activeAskIndex - 1)}
+        >
+          {uiCopy.prevStep}
+        </button>}
+
+        {activeAskStep.kind === 'url' ? <>
+          {activeAskStep.item.decision === 'pending' && activeAnswerable && activeAskStep.item.requestId && <>
+            <button
+              type="button"
+              className={styles.button}
+              data-variant="primary"
+              data-acp-url-accept=""
+              disabled={askBusy}
+              onClick={() => void handleRespondUrl(activeAskStep.requestId, 'accept')}
+            >
+              {uiCopy.urlAccept}
+            </button>
+            <button
+              type="button"
+              className={styles.button}
+              data-variant="quiet"
+              data-acp-url-decline=""
+              disabled={askBusy}
+              onClick={() => void handleRespondUrl(activeAskStep.requestId, 'decline')}
+            >
+              {uiCopy.urlDecline}
+            </button>
+          </>}
+          {activeAskStep.item.decision === 'open_failed' && onOpenUrlElicitation && activeAskStep.item.elicitationId && (
+            <button
+              type="button"
+              className={styles.button}
+              disabled={askBusy}
+              onClick={() => void handleReopenUrl(activeAskStep.item.elicitationId!)}
+            >
+              {t('sessions.acpUrlReopen')}
+            </button>
+          )}
+          {isMultiAskStep && !isLastAskStep && <button
+            type="button"
+            className={styles.button}
+            data-acp-ask-next=""
+            disabled={askBusy}
+            onClick={() => jumpToStepIndex(activeAskIndex + 1)}
+          >
+            {uiCopy.nextStep}
+          </button>}
+          {isMultiAskStep && submittableRequestCount > 0 && isLastAskStep && <button
+            type="button"
+            className={styles.button}
+            data-variant="primary"
+            data-acp-ask-submit=""
+            disabled={askBusy}
+            onClick={() => void handleSubmitAskSteps()}
+          >
+            {submitButtonLabel}
+          </button>}
+        </> : isMultiAskStep && !isLastAskStep ? <>
+          <button
+            type="button"
+            className={styles.button}
+            data-variant="primary"
+            data-acp-ask-next=""
+            disabled={askBusy}
+            onClick={() => jumpToStepIndex(activeAskIndex + 1)}
+          >
+            {uiCopy.nextStep}
+          </button>
+          {askProgress.allAnswered && submittableRequestCount > 0 && <button
+            type="button"
+            className={styles.button}
+            data-acp-ask-submit=""
+            disabled={askBusy || !activeAnswerable}
+            onClick={() => void handleSubmitAskSteps()}
+          >
+            {submitButtonLabel}
+          </button>}
+          <button
+            type="button"
+            className={styles.button}
+            data-variant="quiet"
+            data-acp-ask-skip=""
+            disabled={askBusy || !activeAnswerable}
+            onClick={() => void handleSkipActiveAskStep()}
+          >
+            {skipButtonLabel}
+          </button>
+        </> : <>
+          {(activeAskStep.kind === 'form-field' || isMultiAskStep) && <button
+            type={activeAskStep.kind === 'form-field' ? 'submit' : 'button'}
+            form={activeAskStep.kind === 'form-field' ? activeFormId : undefined}
+            className={styles.button}
+            data-variant="primary"
+            data-acp-ask-submit=""
+            disabled={askBusy || !activeAnswerable}
+            onClick={activeAskStep.kind === 'form-field' ? undefined : () => void handleSubmitAskSteps()}
+          >
+            {submitButtonLabel}
+          </button>}
+          <button
+            type="button"
+            className={styles.button}
+            data-variant="quiet"
+            data-acp-ask-skip=""
+            disabled={askBusy || !activeAnswerable}
+            onClick={() => void handleSkipActiveAskStep()}
+          >
+            {skipButtonLabel}
+          </button>
+        </>}
+      </div>
+      <span className={styles.askShortcutHint}>{askShortcutHint}</span>
+    </div>}
   </section>;
 }
 

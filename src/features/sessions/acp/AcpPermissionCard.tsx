@@ -4,6 +4,7 @@ import { Icon } from '../../../components/Icon';
 import { buildNumberedDiffRows } from '../../../lib/textDiff';
 import type { AcpPermissionRequest, AcpRuleCandidate, AcpToolContent, AcpToolKind, AcpToolLocation } from '../../../types/acp';
 import { ruleScopeText } from './AcpAutoApproval';
+import { askUserCopy } from './askUserCopy';
 import { displayPath, visibleControls } from './acpView';
 import cardStyles from './acp.module.css';
 import styles from './acpComposer.module.css';
@@ -323,6 +324,12 @@ export function AcpPermissionCard({
   directory,
   onAnswer,
   onAllowAlways,
+  selectedOptionId,
+  onSelectOption,
+  onSubmitSelected,
+  isLastStep = true,
+  hideFooter = false,
+  validationError = null,
 }: {
   title: string;
   request: AcpPermissionRequest;
@@ -338,8 +345,16 @@ export function AcpPermissionCard({
   onAnswer: (requestId: string, optionId: string | null) => void | Promise<void>;
   /** Saves the request's "always allow" rule and allows it once (ADR-9). */
   onAllowAlways?: (requestId: string) => void | Promise<void>;
+  /** Controlled draft optionId when a userQuestion participates in batch Q&A (R9). */
+  selectedOptionId?: string | null;
+  onSelectOption?: (optionId: string) => void;
+  onSubmitSelected?: () => void;
+  isLastStep?: boolean;
+  hideFooter?: boolean;
+  validationError?: string | null;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const uiCopy = askUserCopy(i18n.resolvedLanguage ?? i18n.language);
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const permActionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [selectedIndex, setSelectedIndex] = useState<number | null>(null);
@@ -385,6 +400,16 @@ export function AcpPermissionCard({
       optionRefs.current[next]?.focus();
       return;
     }
+    if (
+      event.key === 'Enter'
+      && onSelectOption
+      && isLastStep
+      && selectedOptionId === request.options[index]?.optionId
+      && onSubmitSelected
+    ) {
+      event.preventDefault();
+      onSubmitSelected();
+    }
   }
 
   function handleQuestionSectionKeyDown(event: ReactKeyboardEvent<HTMLElement>) {
@@ -398,6 +423,9 @@ export function AcpPermissionCard({
         event.preventDefault();
         setSelectedIndex(idx);
         optionRefs.current[idx]?.focus();
+        if (onSelectOption) {
+          onSelectOption(request.options[idx].optionId);
+        }
       }
     }
   }
@@ -405,12 +433,14 @@ export function AcpPermissionCard({
   if (request.userQuestion) {
     const cleanTitle = title.trim();
     const cleanSubject = request.subject?.trim() ?? '';
-    const distinctTitleAndSubject = docked && !!cleanTitle && !!cleanSubject && cleanTitle.toLowerCase() !== cleanSubject.toLowerCase();
-    const fallbackPrompt = docked && !cleanSubject && !!cleanTitle ? cleanTitle : '';
+    const hasDistinctSubject = Boolean(cleanTitle && cleanSubject && cleanTitle.toLowerCase() !== cleanSubject.toLowerCase());
+    const headingText = cleanTitle || cleanSubject;
+    const leadText = hasDistinctSubject ? cleanSubject : '';
+    const controlled = Boolean(onSelectOption);
     return <section
       className={docked ? styles.askDockedForm : cardStyles.card}
       role="group"
-      aria-label={title}
+      aria-label={headingText || title}
       data-item-id={itemId}
       data-request-id={request.requestId}
       data-card="question"
@@ -420,46 +450,57 @@ export function AcpPermissionCard({
       {!docked && <div className={cardStyles.cardHead}>
         <strong className={cardStyles.cardTitle}><Icon name="user" size={13} />{t('sessions.taskNeedsAnswer')}</strong>
       </div>}
-      {distinctTitleAndSubject && <p className={styles.askPromptTitle} data-permission-title="">{visibleControls(cleanTitle)}</p>}
-      {cleanSubject && <p className={styles.askPromptMessage} data-permission-subject="">{visibleControls(cleanSubject)}</p>}
-      {fallbackPrompt && <p className={styles.askPromptMessage} data-permission-prompt="">{visibleControls(fallbackPrompt)}</p>}
-      {request.description && <p className={styles.fieldHint} data-permission-description="">{visibleControls(request.description)}</p>}
-      <div className={styles.choiceList} data-choice-mode="question">
-        {request.options.map((option, index) => <button
-          key={option.optionId}
-          ref={(node) => { optionRefs.current[index] = node; }}
-          type="button"
-          className={styles.choiceCard}
-          data-variant="secondary"
-          data-option-kind={option.kind}
-          data-choice-value={option.optionId}
-          data-selected={selectedIndex === index || undefined}
-          aria-keyshortcuts={index < 9 ? String(index + 1) : undefined}
-          disabled={busy}
-          onFocus={() => setSelectedIndex(index)}
-          onClick={() => onAnswer(request.requestId, option.optionId)}
-          onKeyDown={(event) => handleQuestionKeyDown(event, index)}
-        >
-          {index < 9 && <span className={styles.choiceIndex} aria-hidden="true">{index + 1}</span>}
-          <span className={styles.choiceCopy}>
-            <span className={styles.choiceTitle}>{visibleControls(option.name)}</span>
-          </span>
-        </button>)}
+      <div className={styles.askFieldHeader}>
+        {headingText && <p className={styles.askStepTitle} data-ask-step-title="" data-permission-title="">{visibleControls(headingText)}</p>}
+        {leadText && <p className={styles.askStepLead} data-ask-step-context="" data-permission-subject="">{visibleControls(leadText)}</p>}
+        {request.description && <p className={styles.askStepDescription} data-ask-step-description="" data-permission-description="">{visibleControls(request.description)}</p>}
       </div>
-      <div className={styles.askFooter}>
+      <div className={styles.choiceList} data-choice-mode="question">
+        {request.options.map((option, index) => {
+          const isSelected = controlled ? selectedOptionId === option.optionId : selectedIndex === index;
+          return <button
+            key={option.optionId}
+            ref={(node) => { optionRefs.current[index] = node; }}
+            type="button"
+            className={styles.choiceCard}
+            data-variant="secondary"
+            data-option-kind={option.kind}
+            data-choice-value={option.optionId}
+            data-selected={isSelected || undefined}
+            aria-pressed={controlled ? isSelected : undefined}
+            aria-keyshortcuts={index < 9 ? String(index + 1) : undefined}
+            disabled={busy}
+            onFocus={() => setSelectedIndex(index)}
+            onClick={() => {
+              if (onSelectOption) onSelectOption(option.optionId);
+              else void onAnswer(request.requestId, option.optionId);
+            }}
+            onKeyDown={(event) => handleQuestionKeyDown(event, index)}
+          >
+            {index < 9 && <span className={styles.choiceIndex} aria-hidden="true">{index + 1}</span>}
+            {controlled && <span className={styles.choiceRadioMark} aria-hidden="true">{isSelected && <Icon name="check" size={10} />}</span>}
+            <span className={styles.choiceCopy}>
+              <span className={styles.choiceTitle}>{visibleControls(option.name)}</span>
+            </span>
+          </button>;
+        })}
+      </div>
+      {validationError && <p className={styles.fieldError} role="alert">{validationError}</p>}
+      {!hideFooter && <div className={styles.askFooter}>
         <div className={styles.askActions}>
           <button
             type="button"
             className={styles.button}
             data-variant="quiet"
+            data-acp-ask-skip=""
             disabled={busy}
             onClick={() => onAnswer(request.requestId, null)}
           >
-            {t('common.dialog.cancel')}
+            {uiCopy.skipCancel}
           </button>
         </div>
-        {request.options.length > 0 && <span className={styles.askShortcutHint}>{t('sessions.acpAskShortcutHint')}</span>}
-      </div>
+        {request.options.length > 0 && <span className={styles.askShortcutHint}>{uiCopy.shortcutQuestionSingle}</span>}
+      </div>}
     </section>;
   }
 

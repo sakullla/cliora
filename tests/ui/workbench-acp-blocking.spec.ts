@@ -423,3 +423,359 @@ test('an ended conversation says its end once: one bar with the unfinished turn,
   await ended.locator('[data-acp-ended-diagnostics]').click();
   await expect(page.locator('[data-acp-diagnostics-dialog]')).toContainText('agent exited with code 1');
 });
+
+test('single AskUser card uses adaptive large layout, places title and full description above options, and supports 1-9 selection', async ({ page }) => {
+  await installAcpMock(page, {
+    conversations: [
+      snapshot({
+        id: 'a1',
+        state: 'waiting_permission',
+        pending: ['el-single'],
+        timeline: [
+          agentMessage('m0', '先梳理了现有存储层和重启恢复链路。'),
+          {
+            kind: 'elicitation',
+            id: 'elicitation:el-single',
+            requestId: 'el-single',
+            mode: 'form',
+            message: '请确认归档状态的持久化策略',
+            toolCallId: null,
+            elicitationId: null,
+            url: null,
+            site: null,
+            detail: null,
+            decision: 'pending',
+            requestedSchema: {
+              type: 'object',
+              required: ['strategy'],
+              properties: {
+                strategy: {
+                  type: 'string',
+                  title: '选择跨重启归档持久化方案',
+                  description: '第一段说明：应用重启后本地会话 ID 会重新分配。\n第二段说明：所选方案将决定归档集合如何随恢复映射保持一致。',
+                  oneOf: [
+                    { const: 'remap', title: '前端持久 + restore 重映射', description: '零迁移成本，跟随 workbench_restore 自动更新 ID' },
+                    { const: 'sqlite', title: '后端 SQLite 独立表', description: '需要新增表结构与前后端同步接口' },
+                  ],
+                },
+                note: { type: 'string', title: '补充说明' },
+              },
+            },
+            turnId: 'turn-1',
+            subagent: null,
+          },
+        ],
+      }),
+    ],
+  });
+  await openWorkbench(page);
+
+  const dock = page.locator('[data-acp-ask-dock="expanded"][data-ask-surface="ask"]');
+  await expect(dock).toBeVisible();
+  // Single question has no redundant step progress bar and no confusing duplicate Decline button.
+  await expect(dock.locator('[data-acp-ask-progress-bar]')).toHaveCount(0);
+  await expect(dock.getByRole('button', { name: '拒绝回答' })).toHaveCount(0);
+  await expect(dock.locator('[data-acp-ask-skip]')).toHaveCount(1);
+
+  // Strict top-down visual order: title -> full description -> options -> optional note, zero clipping.
+  const layout = await dock.evaluate((el) => {
+    const dockRect = el.getBoundingClientRect();
+    const titleRect = el.querySelector('[data-ask-step-title]')!.getBoundingClientRect();
+    const descRect = el.querySelector('[data-ask-step-description]')!.getBoundingClientRect();
+    const choiceRect = el.querySelector('[data-choice-mode="single"]')!.getBoundingClientRect();
+    const noteRect = el.querySelector('[data-note-field]')!.getBoundingClientRect();
+    return {
+      dockTop: dockRect.top,
+      titleTop: titleRect.top,
+      titleBottom: titleRect.bottom,
+      descTop: descRect.top,
+      descBottom: descRect.bottom,
+      choiceTop: choiceRect.top,
+      choiceBottom: choiceRect.bottom,
+      noteTop: noteRect.top,
+      overflowX: el.scrollWidth > el.clientWidth + 1,
+    };
+  });
+  expect(layout.titleTop).toBeGreaterThanOrEqual(layout.dockTop);
+  expect(layout.descTop).toBeGreaterThanOrEqual(layout.titleBottom - 1);
+  expect(layout.choiceTop).toBeGreaterThanOrEqual(layout.descBottom - 1);
+  expect(layout.noteTop).toBeGreaterThanOrEqual(layout.choiceBottom - 1);
+  expect(layout.overflowX).toBe(false);
+
+  // Window-level 1-9 shortcut selects option 2 without immediately submitting.
+  await dock.locator('[data-acp-ask-context]').focus();
+  await page.keyboard.press('2');
+  await expect(dock.locator('[role="radio"][data-choice-value="sqlite"]')).toHaveAttribute('aria-checked', 'true');
+  expect(await page.evaluate(() => (window as any).__acpTest.elicitationAnswers)).toEqual([]);
+
+  await dock.getByLabel('补充说明').fill('需要兼容远端会话');
+  await dock.locator('[data-acp-ask-submit]').click();
+  await expect.poll(() => page.evaluate(() => (window as any).__acpTest.elicitationAnswers)).toEqual([
+    ['a1', 'el-single', 'accept', { strategy: 'sqlite', note: '需要兼容远端会话' }],
+  ]);
+});
+
+test('multi-field AskUser wizard tracks step progress, blocks mid-form Enter submit, keeps drafts across Escape, and jumps to missing required step', async ({ page }) => {
+  await installAcpMock(page, {
+    conversations: [
+      snapshot({
+        id: 'a1',
+        state: 'waiting_permission',
+        pending: ['el-multi'],
+        timeline: [
+          {
+            kind: 'elicitation',
+            id: 'elicitation:el-multi',
+            requestId: 'el-multi',
+            mode: 'form',
+            message: '请逐项确认发布配置',
+            toolCallId: null,
+            elicitationId: null,
+            url: null,
+            site: null,
+            detail: null,
+            decision: 'pending',
+            requestedSchema: {
+              type: 'object',
+              required: ['storage', 'region', 'branch'],
+              properties: {
+                storage: {
+                  type: 'string',
+                  title: '存储后端',
+                  description: '选择用于保存工作台状态的引擎',
+                  oneOf: [
+                    { const: 'sqlite', title: 'SQLite 本地库' },
+                    { const: 'json', title: 'JSON 配置文件' },
+                  ],
+                },
+                storage_note: { type: 'string', title: '存储备注' },
+                region: {
+                  type: 'string',
+                  title: '发布区域',
+                  enum: ['cn-east', 'us-west'],
+                },
+                branch: {
+                  type: 'string',
+                  title: '目标分支',
+                },
+              },
+            },
+            turnId: 'turn-1',
+            subagent: null,
+          },
+        ],
+      }),
+    ],
+  });
+  await openWorkbench(page);
+
+  const dock = page.locator('[data-acp-ask-dock="expanded"][data-ask-surface="ask"]');
+  await expect(dock).toBeVisible();
+  const progress = dock.locator('[data-acp-ask-progress]');
+  await expect(progress).toHaveText('已答 0 / 3');
+  await expect(dock.locator('[data-ask-step]')).toHaveCount(3);
+
+  // Step 1: window key "1" selects single choice and auto-advances to Step 2.
+  await dock.locator('[data-acp-ask-context]').focus();
+  await page.keyboard.press('1');
+  await expect(progress).toHaveText('已答 1 / 3');
+  await expect(dock.locator('[data-ask-step="0"]')).toHaveAttribute('data-step-state', 'answered');
+  await expect(dock.locator('[data-ask-step="1"]')).toHaveAttribute('data-current', 'true');
+
+  // Jump back to Step 1 via progress chip, add optional note, and press Enter on radio: advances without submitting mid-form!
+  await dock.locator('[data-ask-step="0"]').click();
+  await expect(dock.locator('[role="radio"][data-choice-value="sqlite"]')).toHaveAttribute('aria-checked', 'true');
+  await dock.getByLabel('存储备注').fill('启用 WAL');
+  await dock.locator('[role="radio"][data-choice-value="sqlite"]').focus();
+  await page.keyboard.press('Enter');
+  await expect(dock.locator('[data-ask-step="1"]')).toHaveAttribute('data-current', 'true');
+  expect(await page.evaluate(() => (window as any).__acpTest.elicitationAnswers)).toEqual([]);
+
+  // Minimize via Escape and re-expand: step index and all drafts survive intact.
+  await page.keyboard.press('Escape');
+  await expect(page.locator('[data-acp-ask-dock="minimized"]')).toContainText('已答 1/3');
+  await page.locator('[data-acp-ask-expand]').click();
+  await expect(dock.locator('[data-ask-step="1"]')).toHaveAttribute('data-current', 'true');
+
+  // Jump to Step 3 skipping required Step 2, fill branch, attempt submit -> locates Step 2 as missing!
+  await dock.locator('[data-ask-step="2"]').click();
+  await dock.getByRole('textbox', { name: '目标分支' }).fill('release/v2');
+  await dock.locator('[data-acp-ask-submit]').click();
+  await expect(dock.locator('[data-acp-ask-missing]')).toBeVisible();
+  await expect(dock.locator('[data-ask-step="1"]')).toHaveAttribute('data-step-state', 'missing');
+  await expect(dock.locator('[data-ask-step="1"]')).toHaveAttribute('data-current', 'true');
+  expect(await page.evaluate(() => (window as any).__acpTest.elicitationAnswers)).toEqual([]);
+
+  // Answer Step 2 -> auto-advances to Step 3 -> submit once with all answers.
+  await dock.locator('[role="radio"][data-choice-value="us-west"]').click();
+  await expect(dock.locator('[data-ask-step="2"]')).toHaveAttribute('data-current', 'true');
+  await expect(progress).toHaveText('已答 3 / 3');
+  await dock.locator('[data-acp-ask-submit]').click();
+
+  await expect.poll(() => page.evaluate(() => (window as any).__acpTest.elicitationAnswers)).toEqual([
+    ['a1', 'el-multi', 'accept', { storage: 'sqlite', storage_note: '启用 WAL', region: 'us-west', branch: 'release/v2' }],
+  ]);
+});
+
+test('concurrent AskUser requests unify in step wizard alongside ordinary permissions without losing drafts', async ({ page }) => {
+  const perm = toolItem('call-perm-mix', {
+    title: '执行检查',
+    toolKind: 'execute',
+    status: 'pending',
+    permission: {
+      requestId: 'perm-mix-1',
+      subject: 'npm run lint',
+      options: [
+        { optionId: 'allow-once', name: '允许一次', kind: 'allow_once' },
+        { optionId: 'reject-once', name: '拒绝', kind: 'reject_once' },
+      ],
+      outcome: null,
+    },
+  });
+  const elic = {
+    kind: 'elicitation' as const,
+    id: 'elicitation:el-mix-1',
+    requestId: 'el-mix-1',
+    mode: 'form' as const,
+    message: '选择打包目标',
+    toolCallId: null,
+    elicitationId: null,
+    url: null,
+    site: null,
+    detail: null,
+    decision: 'pending' as const,
+    requestedSchema: {
+      type: 'object' as const,
+      required: ['target'],
+      properties: {
+        target: { type: 'string' as const, title: '构建目标', enum: ['desktop', 'web'] },
+      },
+    },
+    turnId: 'turn-1',
+    subagent: null,
+  };
+  const question = toolItem('call-q-mix', {
+    title: '是否开启源码映射',
+    toolKind: 'other',
+    status: 'pending',
+    permission: {
+      userQuestion: true,
+      requestId: 'q-mix-1',
+      description: '开启后便于排查线上堆栈',
+      options: [
+        { optionId: 'map-yes', name: '开启 SourceMap', kind: 'allow_once' },
+        { optionId: 'map-no', name: '关闭 SourceMap', kind: 'allow_once' },
+      ],
+      outcome: null,
+    },
+  });
+
+  await installAcpMock(page, {
+    conversations: [
+      snapshot({
+        id: 'a1',
+        state: 'waiting_permission',
+        pending: ['el-mix-1', 'q-mix-1', 'perm-mix-1'],
+        timeline: [elic, question, perm],
+      }),
+    ],
+  });
+  await openWorkbench(page);
+
+  const dock = page.locator('[data-acp-ask-dock="expanded"]');
+  await expect(dock).toBeVisible();
+  await expect(dock.locator('[data-dock-section="ask"]')).toHaveAttribute('aria-pressed', 'true');
+  await expect(dock.locator('[data-acp-ask-progress]')).toHaveText('已答 0 / 2');
+
+  // Answer Step 1 (elicitation) -> auto-advances to Step 2 (userQuestion).
+  await dock.locator('[role="radio"][data-choice-value="desktop"]').click();
+  await expect(dock.locator('[data-ask-step="1"]')).toHaveAttribute('data-current', 'true');
+  await expect(dock.locator('[data-acp-ask-progress]')).toHaveText('已答 1 / 2');
+
+  // Switch to Approvals section, approve permission, then return to Ask section: Step 1 draft is intact!
+  await dock.locator('[data-dock-section="approvals"]').click();
+  await expect(dock.locator('[data-card="permission"]')).toBeVisible();
+  await dock.locator('[data-card="permission"]').getByRole('button', { name: /允许一次/ }).click();
+  await expect.poll(() => page.evaluate(() => (window as any).__acpTest.answers)).toEqual([['a1', 'perm-mix-1', 'allow-once']]);
+
+  await dock.locator('[data-dock-section="ask"]').click();
+  await expect(dock.locator('[data-acp-ask-progress]')).toHaveText('已答 1 / 2');
+  await expect(dock.locator('[data-ask-step="1"]')).toHaveAttribute('data-current', 'true');
+
+  // Use window key "2" to pick option 2 on userQuestion step, then submit all answers serially!
+  await dock.locator('[data-acp-ask-context]').focus();
+  await page.keyboard.press('2');
+  await expect(dock.locator('[data-acp-ask-progress]')).toHaveText('已答 2 / 2');
+  await dock.locator('[data-acp-ask-submit]').click();
+
+  await expect.poll(() => page.evaluate(() => (window as any).__acpTest.elicitationAnswers)).toEqual([
+    ['a1', 'el-mix-1', 'accept', { target: 'desktop' }],
+  ]);
+  await expect.poll(() => page.evaluate(() => (window as any).__acpTest.answers)).toEqual([
+    ['a1', 'perm-mix-1', 'allow-once'],
+    ['a1', 'q-mix-1', 'map-no'],
+  ]);
+});
+
+test('concurrent batch AskUser submit reports partial failures and preserves remaining drafts', async ({ page }) => {
+  const q1 = toolItem('call-q-ok', {
+    title: '选择日志级别',
+    toolKind: 'other',
+    status: 'pending',
+    permission: {
+      userQuestion: true,
+      requestId: 'q-ok',
+      options: [
+        { optionId: 'info', name: 'Info', kind: 'allow_once' },
+        { optionId: 'debug', name: 'Debug', kind: 'allow_once' },
+      ],
+      outcome: null,
+    },
+  });
+  const q2 = toolItem('call-q-fail', {
+    title: '选择上报通道',
+    toolKind: 'other',
+    status: 'pending',
+    permission: {
+      userQuestion: true,
+      requestId: 'q-fail',
+      options: [
+        { optionId: 'stdout', name: 'Stdout', kind: 'allow_once' },
+        { optionId: 'file', name: 'File', kind: 'allow_once' },
+      ],
+      outcome: null,
+    },
+  });
+
+  await installAcpMock(page, {
+    conversations: [
+      snapshot({
+        id: 'a1',
+        state: 'waiting_permission',
+        pending: ['q-ok', 'q-fail'],
+        timeline: [q1, q2],
+      }),
+    ],
+  });
+  await openWorkbench(page);
+  await page.evaluate(() => {
+    (window as any).__acpTest.failPermissionRequests['q-fail'] = '提问连接超时';
+  });
+
+  const dock = page.locator('[data-acp-ask-dock="expanded"][data-ask-surface="ask"]');
+  await expect(dock).toBeVisible();
+  await dock.locator('[data-choice-value="debug"]').click();
+  await dock.locator('[data-choice-value="file"]').click();
+  await expect(dock.locator('[data-acp-ask-progress]')).toHaveText('已答 2 / 2');
+
+  await dock.locator('[data-acp-ask-submit]').click();
+
+  const banner = dock.locator('[data-acp-ask-batch-result][data-has-issues="true"]');
+  await expect(banner).toBeVisible();
+  await expect(banner).toHaveAttribute('data-batch-succeeded', '1');
+  await expect(banner).toHaveAttribute('data-batch-failed', '1');
+  await expect(banner).toContainText('草稿已保留');
+  // Failed question stays focused with its previously selected draft preserved.
+  await expect(dock.locator('[data-ask-step="1"]')).toHaveAttribute('data-current', 'true');
+  await expect(dock.locator('[data-choice-value="file"]')).toHaveAttribute('data-selected', 'true');
+});

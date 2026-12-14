@@ -2283,3 +2283,36 @@ test('R6/T6: AcpDiffDrawer standalone resizer exposes keyboard ARIA contract and
   assert.match(wbTsx, /useEffect\(\(\) => \{ setQuickError\(null\); \}, \[activeTargetId\]\);/);
   assert.match(wbTsx, /const storedAcp = settings \? \(!settings\.interactionError && settings\.interaction === 'acp'\) : savedInteraction === 'acp';/);
 });
+
+test('R9/T4: AskUser redesign enforces adaptive 62vh/560px card, top-down field hierarchy, unified step bar, and clean shortcuts', async () => {
+  const { readFileSync } = await import('node:fs');
+  const read = (rel) => readFileSync(new URL(`../../${rel}`, import.meta.url), 'utf8');
+
+  const convCss = read('src/features/sessions/AcpConversation.module.css');
+  const composerCss = read('src/features/sessions/acp/acpComposer.module.css');
+  const formTsx = read('src/features/sessions/acp/AcpElicitationForm.tsx');
+  const dockTsx = read('src/features/sessions/acp/AcpAskUserDock.tsx');
+  const acpTypes = read('src/types/acp.ts');
+
+  // 1. Adaptive large card height for AskUser surface without breaking timeline min-height.
+  assert.match(convCss, /\[data-ask-surface='ask'\]\s*\{[^}]*max-height:\s*min\(62vh,\s*560px\);/);
+  assert.match(composerCss, /\.askDock\[data-ask-surface='ask'\]\s*\{[^}]*max-height:\s*min\(62vh,\s*560px\);/);
+
+  // 2. Option choice description is properly typed in AcpElicitationField.
+  assert.match(acpTypes, /oneOf\?: Array<\{ const: string; title\?: string; description\?: string \}>;/);
+  assert.match(acpTypes, /anyOf\?: Array<\{ const: string; title\?: string; description\?: string \}>;/);
+
+  // 3. Top-down order in AcpElicitationForm: description renders strictly before choiceList, and duplicate Decline+Cancel is gone.
+  const singleChoiceBlock = formTsx.slice(formTsx.indexOf('if (choices.length)'), formTsx.indexOf('const useTextarea ='));
+  assert.ok(singleChoiceBlock.indexOf('{descNode}') > 0 && singleChoiceBlock.indexOf('{descNode}') < singleChoiceBlock.indexOf('data-choice-mode="single"'));
+  const multiChoiceBlock = formTsx.slice(formTsx.indexOf("if (field.type === 'array')"), formTsx.indexOf('const choices = fieldChoices(field);'));
+  assert.ok(multiChoiceBlock.indexOf('{descNode}') > 0 && multiChoiceBlock.indexOf('{descNode}') < multiChoiceBlock.indexOf('data-choice-mode="multi"'));
+  assert.doesNotMatch(formTsx, /sessions\.acpFormDecline/);
+  assert.doesNotMatch(formTsx, /sessions\.acpUrlDecline/);
+
+  // 4. Unified step progress bar, fixed footer outside scroll body, and 1-9 shortcut coverage for elicitation & userQuestion.
+  assert.match(dockTsx, /data-acp-ask-progress-bar=""/);
+  assert.match(dockTsx, /data-acp-ask-footer=""/);
+  assert.match(dockTsx, /step\.kind === 'form-field' && step\.primaryField/);
+  assert.match(dockTsx, /step\.kind === 'question'/);
+});

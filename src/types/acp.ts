@@ -71,15 +71,20 @@ export type AcpElicitationField = {
   default?: unknown;
   /** string: plain choices; titled choices use oneOf/anyOf with const. */
   enum?: string[];
-  oneOf?: Array<{ const: string; title?: string }>;
-  anyOf?: Array<{ const: string; title?: string }>;
+  oneOf?: Array<{ const: string; title?: string; description?: string }>;
+  anyOf?: Array<{ const: string; title?: string; description?: string }>;
   format?: string;
   minLength?: number;
   maxLength?: number;
   minimum?: number;
   maximum?: number;
   /** array (multi-select): the allowed items. */
-  items?: { type?: 'string'; enum?: string[]; oneOf?: Array<{ const: string; title?: string }>; anyOf?: Array<{ const: string; title?: string }> };
+  items?: {
+    type?: 'string';
+    enum?: string[];
+    oneOf?: Array<{ const: string; title?: string; description?: string }>;
+    anyOf?: Array<{ const: string; title?: string; description?: string }>;
+  };
   minItems?: number;
   maxItems?: number;
 };

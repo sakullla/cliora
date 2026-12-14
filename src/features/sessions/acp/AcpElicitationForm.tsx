@@ -2,6 +2,8 @@ import { useId, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } fro
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import type { AcpElicitation, AcpElicitationField } from '../../../types/acp';
+import { askUserCopy } from './askUserCopy';
+import type { AskUserFormStep, AskUserStepField } from './askUserModel';
 import {
   fieldChoices, initialFormValues, normalizeElicitationCopy, normalizeElicitationField, validateForm,
   type FormErrors, type FormValue,
@@ -18,16 +20,27 @@ export type ElicitationAction = 'accept' | 'decline' | 'cancel';
  * browser refused stays visible with its reason and can be opened again, which is
  * kept apart from "open, waiting for the agent to report completion".
  */
-function UrlElicitationCard({ item, toolName, answerable, docked = false, precedingAgentText, onRespond, onOpen }: {
+function UrlElicitationCard({
+  item,
+  toolName,
+  answerable,
+  docked = false,
+  hideFooter = false,
+  precedingAgentText,
+  onRespond,
+  onOpen,
+}: {
   item: AcpElicitation;
   toolName: string;
   answerable: boolean;
   docked?: boolean;
+  hideFooter?: boolean;
   precedingAgentText?: string | null;
   onRespond?: (requestId: string, action: ElicitationAction) => Promise<void>;
   onOpen?: (elicitationId: string) => Promise<void>;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const uiCopy = askUserCopy(i18n.resolvedLanguage ?? i18n.language);
   const [busy, setBusy] = useState('');
   const [failure, setFailure] = useState('');
   const pending = item.decision === 'pending' && answerable && !!item.requestId;
@@ -71,7 +84,7 @@ function UrlElicitationCard({ item, toolName, answerable, docked = false, preced
       <Icon name="info" size={12} />
       <span>{t('sessions.acpAskDockBackgroundNote')}</span>
     </p>}
-    {copy.message && !copy.redundantMessage && <p className={cardStyles.plainText}>{visibleControls(copy.message)}</p>}
+    {copy.message && !copy.redundantMessage && <p className={styles.askStepTitle} data-ask-step-title="">{visibleControls(copy.message)}</p>}
     <dl className={cardStyles.accessFacts}>
       <dt>{t('sessions.acpUrlSite')}</dt><dd><span data-url-site="">{item.site ?? t('sessions.acpUrlSiteUnknown')}</span></dd>
       <dt>{t('sessions.acpUrlAddress')}</dt><dd><code data-url-address="">{visibleControls(item.url ?? '')}</code></dd>
@@ -84,15 +97,14 @@ function UrlElicitationCard({ item, toolName, answerable, docked = false, preced
     </p>}
     {item.detail && <p className={styles.error} role="alert">{visibleControls(item.detail)}</p>}
     {failure && <p className={styles.error} role="alert">{failure}</p>}
-    <div className={styles.askActions}>
+    {!hideFooter && <div className={styles.askActions}>
       {pending && <>
-        <button type="button" className={styles.button} data-variant="primary" disabled={!!busy} onClick={() => void respond('accept')}>{t('sessions.acpUrlAccept')}</button>
-        <button type="button" className={styles.button} disabled={!!busy} onClick={() => void respond('decline')}>{t('sessions.acpUrlDecline')}</button>
-        <button type="button" className={styles.button} data-variant="quiet" disabled={!!busy} onClick={() => void respond('cancel')}>{t('sessions.acpFormCancel')}</button>
+        <button type="button" className={styles.button} data-variant="primary" data-acp-url-accept="" disabled={!!busy} onClick={() => void respond('accept')}>{uiCopy.urlAccept}</button>
+        <button type="button" className={styles.button} data-variant="quiet" data-acp-url-decline="" disabled={!!busy} onClick={() => void respond('decline')}>{uiCopy.urlDecline}</button>
       </>}
       {item.decision === 'open_failed' && onOpen && item.elicitationId &&
         <button type="button" className={styles.button} disabled={!!busy} onClick={() => void reopen()}>{t('sessions.acpUrlReopen')}</button>}
-    </div>
+    </div>}
   </section>;
 }
 
@@ -107,11 +119,10 @@ function inputType(field: AcpElicitationField): string {
 }
 
 /**
- * A structured question the agent asked, as a form. Single- and multi-choice fields
- * render as keyboard-friendly clickable option cards (never native `<select>`), with
- * full choice descriptions and localized bridge boilerplate copy (R7). Draft values
- * can be owned externally by `AcpAskUserDock` (keyed per requestId) so concurrent
- * questions and background streaming never wipe user input.
+ * A structured question the agent asked, as a form. Strictly orders every field top-down:
+ * Title → Full question description/context → Options/input → Optional supplementary note →
+ * Concise action bar (R9). When docked inside `AcpAskUserDock`, renders a single focused
+ * `AskUserFormStep` with external draft & step-navigation control.
  */
 export function AcpElicitationForm({
   item,
@@ -124,6 +135,18 @@ export function AcpElicitationForm({
   onDraftChange,
   precedingAgentText,
   docked = false,
+  formId: externalFormId,
+  step,
+  externalErrors,
+  onClearFieldError,
+  onFieldTouched,
+  onSingleChoiceSelect,
+  onAdvanceStep,
+  onSubmitRequest,
+  isMultiStep = false,
+  isLastStep = true,
+  hideFooter = false,
+  externalBusy = false,
 }: {
   item: AcpElicitation;
   toolName: string;
@@ -140,19 +163,41 @@ export function AcpElicitationForm({
   precedingAgentText?: string | null;
   /** Compact presentation when rendered inside AcpAskUserDock. */
   docked?: boolean;
+  /** Optional form element id so an external fixed dock footer can submit the form. */
+  formId?: string;
+  /** Focused single logical step (primary field + paired note) when docked in the AskUser wizard. */
+  step?: AskUserFormStep;
+  /** Controlled field validation errors from the wizard host. */
+  externalErrors?: FormErrors;
+  onClearFieldError?: (fieldName: string) => void;
+  onFieldTouched?: (fieldName: string) => void;
+  /** Invoked when a single-choice radio option is deliberately chosen (click or 1–9). */
+  onSingleChoiceSelect?: (fieldName: string, value: string, nextValues: Record<string, FormValue>) => void;
+  /** Advances to the next step on Enter in a multi-step wizard without submitting mid-form. */
+  onAdvanceStep?: () => void;
+  /** Invoked when submitting from the final step or via Ctrl/Cmd+Enter. */
+  onSubmitRequest?: (overrideValues?: Record<string, FormValue>) => void | Promise<void>;
+  isMultiStep?: boolean;
+  isLastStep?: boolean;
+  /** Suppresses the internal footer when AcpAskUserDock renders a fixed bottom bar. */
+  hideFooter?: boolean;
+  externalBusy?: boolean;
 }) {
-  const { t } = useTranslation();
-  const formId = useId();
+  const { t, i18n } = useTranslation();
+  const uiCopy = askUserCopy(i18n.resolvedLanguage ?? i18n.language);
+  const generatedId = useId();
+  const formId = externalFormId ?? generatedId;
   const schema = item.requestedSchema ?? { properties: {} };
   const [localValues, setLocalValues] = useState<Record<string, FormValue>>(() => initialFormValues(schema));
-  const [errors, setErrors] = useState<FormErrors>({});
+  const [localErrors, setLocalErrors] = useState<FormErrors>({});
   const [busy, setBusy] = useState('');
   const [failure, setFailure] = useState('');
   const radioRefs = useRef(new Map<string, Array<HTMLButtonElement | null>>());
   const values = draftValues ?? localValues;
+  const errors = externalErrors ?? localErrors;
   const required = new Set(schema.required ?? []);
   const fields = Object.entries(schema.properties ?? {});
-  const disabled = !answerable || !!busy || !item.requestId;
+  const disabled = !answerable || !!busy || externalBusy || !item.requestId;
 
   function commitValues(next: Record<string, FormValue>) {
     if (onDraftChange) onDraftChange(next);
@@ -162,22 +207,31 @@ export function AcpElicitationForm({
   function update(name: string, value: FormValue): Record<string, FormValue> {
     const next = { ...values, [name]: value };
     commitValues(next);
+    onFieldTouched?.(name);
     if (errors[name]) {
-      setErrors((current) => {
-        const cleaned = { ...current };
-        delete cleaned[name];
-        return cleaned;
-      });
+      if (onClearFieldError) {
+        onClearFieldError(name);
+      } else {
+        setLocalErrors((current) => {
+          const cleaned = { ...current };
+          delete cleaned[name];
+          return cleaned;
+        });
+      }
     }
     return next;
   }
 
   async function respond(action: ElicitationAction, overrideValues?: Record<string, FormValue>) {
     if (disabled || !item.requestId) return;
+    if (action === 'accept' && onSubmitRequest) {
+      await onSubmitRequest(overrideValues);
+      return;
+    }
     let content: Record<string, unknown> | null = null;
     if (action === 'accept') {
       const checked = validateForm(schema, overrideValues ?? values);
-      setErrors(checked.errors);
+      setLocalErrors(checked.errors);
       if (!checked.content) return;
       content = checked.content;
     }
@@ -195,6 +249,7 @@ export function AcpElicitationForm({
       toolName={toolName}
       answerable={answerable}
       docked={docked}
+      hideFooter={hideFooter}
       precedingAgentText={precedingAgentText}
       onRespond={onRespondUrl}
       onOpen={onOpenUrl}
@@ -203,11 +258,18 @@ export function AcpElicitationForm({
 
   const copy = normalizeElicitationCopy(item.message, schema, precedingAgentText);
   const errorCount = Object.keys(errors).length;
-  const hasChoiceField = fields.some(([, field]) =>
-    field.type === 'array' ? fieldChoices(field.items ?? {}).length > 0 : fieldChoices(field).length > 0);
+  const hasChoiceField = step
+    ? Boolean(step.primaryField && (step.primaryField.inputKind === 'single' || step.primaryField.inputKind === 'multi'))
+    : fields.some(([, field]) =>
+      field.type === 'array' ? fieldChoices(field.items ?? {}).length > 0 : fieldChoices(field).length > 0);
 
   function focusRadio(name: string, index: number) {
     radioRefs.current.get(name)?.[index]?.focus();
+  }
+
+  function handleRadioChoose(name: string, choiceValue: string) {
+    const nextValues = update(name, choiceValue);
+    onSingleChoiceSelect?.(name, choiceValue, nextValues);
   }
 
   function handleRadioKeyDown(
@@ -248,8 +310,8 @@ export function AcpElicitationForm({
       const target = Number(event.key) - 1;
       if (target >= 0 && target < choices.length) {
         event.preventDefault();
-        update(name, choices[target].value);
         focusRadio(name, target);
+        handleRadioChoose(name, choices[target].value);
       }
       return;
     }
@@ -261,28 +323,76 @@ export function AcpElicitationForm({
     if (event.key === 'Enter') {
       event.preventDefault();
       const nextValues = update(name, choices[index].value);
-      void respond('accept', nextValues);
+      if (isMultiStep && !isLastStep) {
+        onAdvanceStep?.();
+      } else {
+        void respond('accept', nextValues);
+      }
     }
   }
 
-  function fieldView(name: string, field: AcpElicitationField) {
+  function renderField(
+    name: string,
+    field: AcpElicitationField,
+    options?: {
+      headingOverride?: string;
+      contextLead?: string | null;
+      asNote?: boolean;
+      stepField?: AskUserStepField;
+    },
+  ) {
     const id = `${formId}-${name}`;
-    const fieldCopy = normalizeElicitationField(name, field);
-    const labelText = fieldCopy.labelKey ? t(fieldCopy.labelKey) : fieldCopy.label;
+    const fieldCopy = options?.stepField
+      ? {
+        labelKey: options.stepField.labelKey,
+        label: options.stepField.label,
+        description: options.stepField.description,
+        isNoteField: options.stepField.isNoteField,
+      }
+      : normalizeElicitationField(name, field);
+    const labelText = options?.headingOverride ?? (fieldCopy.labelKey ? t(fieldCopy.labelKey) : fieldCopy.label);
     const error = errors[name];
-    const describedBy = [fieldCopy.description ? `${id}-hint` : '', error ? `${id}-error` : ''].filter(Boolean).join(' ') || undefined;
+    const hasDesc = Boolean(fieldCopy.description);
+    const hasLead = Boolean(options?.contextLead);
+    const describedBy = [
+      hasLead ? `${id}-lead` : '',
+      hasDesc ? `${id}-hint` : '',
+      error ? `${id}-error` : '',
+    ].filter(Boolean).join(' ') || undefined;
     const value = values[name];
-    const head = <span className={styles.fieldHead}>{visibleControls(labelText)}{required.has(name) && <span className={styles.fieldRequired} aria-hidden="true">*</span>}</span>;
-    const hint = fieldCopy.description ? <span id={`${id}-hint`} className={styles.fieldHint}>{visibleControls(fieldCopy.description)}</span> : null;
-    const message = error ? <span id={`${id}-error`} className={styles.fieldError}>{error.values ? t(error.key, error.values) : t(error.key)}</span> : null;
+    const isRequired = required.has(name);
+    const isPrimaryStep = Boolean(step && !options?.asNote);
+    const titleClass = isPrimaryStep ? styles.askStepTitle : styles.fieldHead;
+    const head = <span className={titleClass} data-ask-step-title={isPrimaryStep ? '' : undefined}>
+      {visibleControls(labelText)}
+      {isRequired && <span className={styles.fieldRequired} aria-hidden="true">*</span>}
+    </span>;
+    const leadNode = hasLead && options?.contextLead
+      ? <p id={`${id}-lead`} className={styles.askStepLead} data-ask-step-context="">{visibleControls(options.contextLead)}</p>
+      : null;
+    const descNode = hasDesc && fieldCopy.description
+      ? <p id={`${id}-hint`} className={isPrimaryStep ? styles.askStepDescription : styles.fieldDescription} data-ask-step-description="">{visibleControls(fieldCopy.description)}</p>
+      : null;
+    const message = error
+      ? <span id={`${id}-error`} className={styles.fieldError} role="alert">{error.values ? t(error.key, error.values) : t(error.key)}</span>
+      : null;
 
     if (field.type === 'boolean') {
       return <div key={name} className={styles.field} data-field={name}>
+        {leadNode}
+        {descNode}
         <label className={styles.fieldInline}>
-          <input type="checkbox" role="switch" checked={value === true} disabled={disabled} aria-describedby={describedBy} onChange={(event) => update(name, event.currentTarget.checked)} />
+          <input
+            type="checkbox"
+            role="switch"
+            checked={value === true}
+            disabled={disabled}
+            aria-describedby={describedBy}
+            onChange={(event) => update(name, event.currentTarget.checked)}
+          />
           {head}
         </label>
-        {hint}{message}
+        {message}
       </div>;
     }
 
@@ -290,11 +400,17 @@ export function AcpElicitationForm({
       const choices = fieldChoices(field.items ?? {});
       const list = Array.isArray(value) ? value : [];
       return <fieldset key={name} className={styles.field} data-field={name} aria-invalid={!!error || undefined} aria-describedby={describedBy}>
-        <legend>{head}</legend>
+        <legend className={styles.askFieldLegend}>
+          {head}
+          <span className={styles.askMultiBadge}>{uiCopy.multiChoiceHint}</span>
+        </legend>
+        {leadNode}
+        {descNode}
         <div className={styles.choiceList} data-choice-mode="multi">
-          {choices.map((choice) => {
+          {choices.map((choice, index) => {
             const checked = list.includes(choice.value);
-            return <label key={choice.value} className={styles.choiceCard} data-selected={checked || undefined} data-disabled={disabled || undefined}>
+            return <label key={choice.value} className={styles.choiceCard} data-selected={checked || undefined} data-disabled={disabled || undefined} data-choice-value={choice.value}>
+              {index < 9 && <span className={styles.choiceIndex} aria-hidden="true">{index + 1}</span>}
               <input
                 type="checkbox"
                 className={styles.choiceCheckbox}
@@ -309,7 +425,7 @@ export function AcpElicitationForm({
             </label>;
           })}
         </div>
-        {hint}{message}
+        {message}
       </fieldset>;
     }
 
@@ -319,12 +435,16 @@ export function AcpElicitationForm({
       const selectedIndex = choices.findIndex((choice) => choice.value === selectedValue);
       const tabIndexTarget = selectedIndex >= 0 ? selectedIndex : 0;
       return <div key={name} className={styles.field} data-field={name}>
-        <span id={`${id}-label`} className={styles.fieldLabel}>{head}</span>
+        <div className={styles.askFieldHeader}>
+          <span id={`${id}-label`} className={styles.fieldLabel}>{head}</span>
+          {leadNode}
+          {descNode}
+        </div>
         <div
           id={id}
           role="radiogroup"
           aria-labelledby={`${id}-label`}
-          aria-required={required.has(name) || undefined}
+          aria-required={isRequired || undefined}
           aria-invalid={!!error || undefined}
           aria-describedby={describedBy}
           className={styles.choiceList}
@@ -347,7 +467,7 @@ export function AcpElicitationForm({
               data-choice-value={choice.value}
               data-selected={selected || undefined}
               disabled={disabled}
-              onClick={() => update(name, choice.value)}
+              onClick={() => handleRadioChoose(name, choice.value)}
               onKeyDown={(event) => handleRadioKeyDown(event, name, choices, index)}
             >
               {index < 9 && <span className={styles.choiceIndex} aria-hidden="true">{index + 1}</span>}
@@ -359,13 +479,32 @@ export function AcpElicitationForm({
             </button>;
           })}
         </div>
-        {hint}{message}
+        {message}
       </div>;
     }
 
-    return <div key={name} className={styles.field} data-field={name} data-note-field={fieldCopy.isNoteField || undefined}>
-      <label htmlFor={id}>{head}</label>
-      <input
+    const useTextarea = Boolean(options?.asNote || fieldCopy.isNoteField) && field.type === 'string' && !field.format;
+    return <div
+      key={name}
+      className={options?.asNote ? `${styles.field} ${styles.askNoteBlock}` : styles.field}
+      data-field={name}
+      data-note-field={(options?.asNote || fieldCopy.isNoteField) || undefined}
+    >
+      <label htmlFor={id} className={options?.asNote ? styles.askNoteLabel : styles.fieldLabel}>{head}</label>
+      {leadNode}
+      {descNode}
+      {useTextarea ? <textarea
+        id={id}
+        rows={2}
+        className={styles.askNoteTextarea}
+        placeholder={t('sessions.acpAskAdditionalPlaceholder')}
+        value={typeof value === 'string' ? value : ''}
+        disabled={disabled}
+        aria-required={isRequired || undefined}
+        aria-invalid={!!error || undefined}
+        aria-describedby={describedBy}
+        onChange={(event) => update(name, event.currentTarget.value)}
+      /> : <input
         id={id}
         className={styles.fieldInput}
         type={inputType(field)}
@@ -374,52 +513,105 @@ export function AcpElicitationForm({
         placeholder={fieldCopy.isNoteField ? t('sessions.acpAskAdditionalPlaceholder') : undefined}
         value={typeof value === 'string' ? value : ''}
         disabled={disabled}
-        aria-required={required.has(name) || undefined}
+        aria-required={isRequired || undefined}
         aria-invalid={!!error || undefined}
         aria-describedby={describedBy}
         onChange={(event) => update(name, event.currentTarget.value)}
-      />
-      {hint}{message}
+      />}
+      {message}
     </div>;
   }
 
+  function handleFormKeyDown(event: ReactKeyboardEvent<HTMLFormElement>) {
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+    if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+      event.preventDefault();
+      void respond('accept');
+      return;
+    }
+    if (
+      event.key === 'Enter'
+      && !event.shiftKey
+      && !event.ctrlKey
+      && !event.metaKey
+      && !event.altKey
+      && isMultiStep
+      && !isLastStep
+    ) {
+      const target = event.target as HTMLElement | null;
+      if (target && target.tagName !== 'TEXTAREA' && target.tagName !== 'BUTTON') {
+        event.preventDefault();
+        onAdvanceStep?.();
+      }
+    }
+  }
+
   return <form
+    id={formId}
     className={docked ? `${styles.askDockedForm} ${styles.form}` : `${cardStyles.card} ${styles.form}`}
     data-item-id={item.id}
     data-card="elicitation"
     data-decision={item.decision}
     data-request-id={item.requestId ?? undefined}
     aria-label={t('sessions.acpElicitationTitle', { tool: toolName })}
-    aria-busy={!!busy || undefined}
+    aria-busy={(!!busy || externalBusy) || undefined}
     noValidate
-    onKeyDown={(event) => {
-      if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
-      if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
-        event.preventDefault();
+    onKeyDown={handleFormKeyDown}
+    onSubmit={(event) => {
+      event.preventDefault();
+      if (isMultiStep && !isLastStep) {
+        onAdvanceStep?.();
+      } else {
         void respond('accept');
       }
     }}
-    onSubmit={(event) => { event.preventDefault(); void respond('accept'); }}
   >
     {!docked && <div className={cardStyles.cardHead}>
       <strong className={cardStyles.cardTitle}><Icon name="info" size={13} />{t('sessions.acpElicitationTitle', { tool: toolName })}</strong>
       <span className={cardStyles.cardTag}>{t('sessions.acpCardElicitation')}</span>
     </div>}
-    {copy.continuesInBackground && <p className={styles.askBackgroundNote} data-ask-background-note="">
+    {(step ? step.continuesInBackground : copy.continuesInBackground) && <p className={styles.askBackgroundNote} data-ask-background-note="">
       <Icon name="info" size={12} />
       <span>{t('sessions.acpAskDockBackgroundNote')}</span>
     </p>}
-    {copy.message && !copy.redundantMessage && <p className={styles.askPromptMessage}>{visibleControls(copy.message)}</p>}
-    {fields.map(([name, field]) => fieldView(name, field))}
-    {errorCount > 0 && <p className={styles.error} role="alert">{t('sessions.acpFormInvalid', { count: errorCount })}</p>}
+
+    {step ? <>
+      {step.primaryField
+        ? renderField(step.primaryField.name, step.primaryField.field, {
+          headingOverride: step.title,
+          contextLead: step.promptMessage,
+          stepField: step.primaryField,
+        })
+        : <div className={styles.askFieldHeader}>
+          <span className={styles.askStepTitle} data-ask-step-title="">
+            {visibleControls(step.title || uiCopy.emptyStepFallbackTitle)}
+          </span>
+          {step.promptMessage && step.promptMessage !== step.title && <p className={styles.askStepLead} data-ask-step-context="">
+            {visibleControls(step.promptMessage)}
+          </p>}
+        </div>}
+      {step.noteField && renderField(step.noteField.name, step.noteField.field, {
+        asNote: true,
+        stepField: step.noteField,
+      })}
+    </> : <>
+      {copy.message && !copy.redundantMessage && <p className={styles.askPromptMessage}>{visibleControls(copy.message)}</p>}
+      {fields.map(([name, field]) => renderField(name, field))}
+    </>}
+
+    {!externalErrors && errorCount > 0 && <p className={styles.error} role="alert">{t('sessions.acpFormInvalid', { count: errorCount })}</p>}
     {failure && <p className={styles.error} role="alert">{failure}</p>}
-    <div className={styles.askFooter}>
+
+    {!hideFooter && <div className={styles.askFooter}>
       <div className={styles.askActions}>
-        <button type="submit" className={styles.button} data-variant="primary" disabled={disabled}>{busy === 'accept' ? t('sessions.acpSending') : t('sessions.acpFormSubmit')}</button>
-        <button type="button" className={styles.button} disabled={disabled} onClick={() => void respond('decline')}>{t('sessions.acpFormDecline')}</button>
-        <button type="button" className={styles.button} data-variant="quiet" disabled={disabled} onClick={() => void respond('cancel')}>{t('sessions.acpFormCancel')}</button>
+        <button type="submit" className={styles.button} data-variant="primary" data-acp-ask-submit="" disabled={disabled}>
+          {busy === 'accept' ? t('sessions.acpSending') : uiCopy.submitSingle}
+        </button>
+        <button type="button" className={styles.button} data-variant="quiet" data-acp-ask-skip="" disabled={disabled} onClick={() => void respond('cancel')}>
+          {uiCopy.skipCancel}
+        </button>
       </div>
-      {hasChoiceField && <span className={styles.askShortcutHint}>{t('sessions.acpAskShortcutHint')}</span>}
-    </div>
+      {hasChoiceField && <span className={styles.askShortcutHint}>{uiCopy.shortcutSingleChoice}</span>}
+    </div>}
   </form>;
 }

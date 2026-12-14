@@ -1322,27 +1322,50 @@
 .unsentMeta { display: flex; flex: none; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: var(--space-1); min-width: 0; }
 .unsentMeta .button { min-height: 22px; padding: 0 var(--space-1_5); font-size: var(--fs-micro); }
 
-/* Elicitation form fields & AskUser option cards (R7). */
+/* Elicitation form fields & AskUser option cards (R9). */
 .form { gap: var(--space-3); }
 .form fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
 .form legend { padding: 0; }
-.field { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; color: var(--text); font-size: var(--fs-caption); }
+.field { display: flex; flex-direction: column; gap: var(--space-1_5); min-width: 0; color: var(--text); font-size: var(--fs-caption); }
 .fieldLabel { display: block; }
-.fieldHead { display: inline-flex; gap: var(--space-0_5); font-weight: var(--fw-semibold); overflow-wrap: anywhere; }
+.fieldHead { display: inline-flex; gap: var(--space-0_5); font-weight: var(--fw-semibold); line-height: 1.45; overflow-wrap: anywhere; }
 .fieldRequired { color: var(--danger); }
-.fieldHint { color: var(--text-3); font-size: var(--fs-micro); overflow-wrap: anywhere; }
-.fieldError { color: var(--danger); font-size: var(--fs-micro); overflow-wrap: anywhere; }
+.fieldHint { color: var(--text-3); font-size: var(--fs-micro); line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.fieldDescription { margin: 0; color: var(--text-2); font-size: var(--fs-caption); line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
+.fieldError { color: var(--danger); font-size: var(--fs-micro); line-height: 1.45; overflow-wrap: anywhere; }
 .fieldInline { display: inline-flex; align-items: center; gap: var(--space-2); min-width: 0; cursor: pointer; }
 .fieldInline input { flex: none; margin: 0; accent-color: var(--accent); }
 .fieldChoices { display: flex; flex-wrap: wrap; gap: var(--space-1_5) var(--space-3_5); margin-top: var(--space-0_5); }
-.choiceList { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
+.askFieldHeader { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
+.askFieldLegend { display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1_5); width: 100%; min-width: 0; margin-bottom: var(--space-0_5); }
+.askMultiBadge {
+  display: inline-flex; flex: none; align-items: center;
+  padding: 1px var(--space-1_5); border-radius: var(--radius-pill);
+  border: 1px solid color-mix(in srgb, var(--accent) 26%, transparent);
+  background: color-mix(in srgb, var(--accent) 9%, transparent);
+  color: var(--accent-ink); font-size: 11px; font-weight: var(--fw-medium); line-height: 1.4;
+}
+.askStepTitle {
+  display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-0_5);
+  margin: 0; color: var(--text); font-size: calc(var(--fs-body) * 1.05); font-weight: var(--fw-semibold);
+  line-height: 1.45; letter-spacing: -0.01em; overflow-wrap: anywhere;
+}
+.askStepLead {
+  margin: 0; color: var(--text-2); font-size: var(--fs-caption); line-height: 1.55;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.askStepDescription {
+  margin: 0; color: var(--text-2); font-size: var(--fs-caption); line-height: 1.55;
+  white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.choiceList { display: flex; flex-direction: column; gap: var(--space-1_5); min-width: 0; }
 .choiceCard {
   appearance: none; box-shadow: none;
   display: flex; align-items: flex-start; gap: var(--space-2); width: 100%; min-width: 0;
-  padding: var(--space-1_5) var(--space-2_5);
-  border: 1px solid color-mix(in srgb, var(--line) 76%, transparent); border-radius: var(--radius);
-  background: color-mix(in srgb, var(--acp-canvas) 78%, transparent); color: var(--text);
-  text-align: left; font: inherit; font-size: var(--fs-caption); line-height: 1.4; cursor: pointer;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid color-mix(in srgb, var(--line) 82%, transparent); border-radius: var(--radius);
+  background: color-mix(in srgb, var(--acp-canvas) 82%, transparent); color: var(--text);
+  text-align: left; font: inherit; font-size: var(--fs-caption); line-height: 1.45; cursor: pointer;
   transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease);
 }
 .choiceCard:hover:not(:disabled):not([data-disabled]) {
@@ -1355,7 +1378,7 @@
 }
 .choiceCard:disabled, .choiceCard[data-disabled] { opacity: .55; cursor: not-allowed; }
 .choiceIndex {
-  display: inline-grid; flex: none; place-items: center; width: 18px; height: 18px; margin-top: 1px;
+  display: inline-grid; flex: none; place-items: center; width: 20px; height: 20px; margin-top: 1px;
   border: 1px solid var(--line); border-radius: var(--radius-xs);
   background: var(--acp-surface-subtle); color: var(--text-3);
   font-family: var(--font-mono); font-size: var(--fs-micro); line-height: 1;
@@ -1365,24 +1388,28 @@
   background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent-ink);
 }
 .choiceRadioMark {
-  display: inline-grid; flex: none; place-items: center; width: 16px; height: 16px; margin-top: var(--space-0_5);
+  display: inline-grid; flex: none; place-items: center; width: 16px; height: 16px; margin-top: 3px;
   border: 1px solid var(--line-strong); border-radius: 50%; background: var(--acp-canvas); color: var(--on-accent);
 }
 .choiceCard[data-selected] .choiceRadioMark { border-color: var(--accent); background: var(--accent); }
-.choiceCheckbox { flex: none; margin: var(--space-0_5) 0 0; accent-color: var(--accent); }
+.choiceCheckbox { flex: none; margin: 3px 0 0; accent-color: var(--accent); }
 .choiceCopy { display: flex; flex: 1 1 auto; flex-direction: column; gap: var(--space-0_5); min-width: 0; }
-.choiceTitle { color: var(--text); font-weight: var(--fw-medium); overflow-wrap: anywhere; }
-.choiceDesc { color: var(--text-3); font-size: var(--fs-micro); line-height: 1.4; overflow-wrap: anywhere; }
+.choiceTitle { color: var(--text); font-weight: var(--fw-semibold); line-height: 1.4; overflow-wrap: anywhere; }
+.choiceDesc { color: var(--text-2); font-size: var(--fs-micro); line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
 
-/* Bottom-docked unified Action Dock above the composer (R4: lightweight, non-blocking). */
+/* Bottom-docked unified Action Dock above the composer (R9: adaptive AskUser large card & approvals). */
 .askDock {
   position: relative; z-index: 4; display: flex; flex: none; flex-direction: column;
-  width: 100%; max-width: var(--acp-column, 860px); max-height: min(40%, 340px); margin-inline: auto; min-width: 0;
+  width: 100%; max-width: var(--acp-column, 860px); max-height: min(44vh, 380px); margin-inline: auto; min-width: 0;
   border: 1px solid var(--acp-waiting-line);
   border-radius: var(--radius-lg);
   background: var(--acp-surface); color: var(--text);
   box-shadow: var(--shadow-sm);
   overflow: hidden;
+}
+.askDock[data-ask-surface='ask'] {
+  max-height: min(62vh, 560px);
+  border-color: color-mix(in srgb, var(--accent) 36%, var(--line));
 }
 .askDockHead {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
@@ -1494,18 +1521,141 @@
    for assistive technology only. */
 .askTabLabel[data-selected] { position: absolute; width: 1px; height: 1px; margin: 0; padding: 0; overflow: hidden; clip-path: inset(50%); border: 0; }
 .askTabDot { flex: none; width: 5px; height: 5px; border-radius: 50%; background: var(--accent); }
+/* Mixed AskUser vs Approval switcher pills inside the dock header. */
+.askSectionSwitch {
+  display: inline-flex; flex: none; align-items: center; gap: 2px;
+  padding: 2px; border: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
+  border-radius: var(--radius-pill); background: color-mix(in srgb, var(--acp-canvas) 74%, transparent);
+}
+.askSectionBtn {
+  appearance: none; box-shadow: none;
+  display: inline-flex; flex: none; align-items: center; gap: var(--space-1);
+  height: 20px; min-height: 0; padding: 0 var(--space-2);
+  border: 0; border-radius: var(--radius-pill);
+  background: transparent; color: var(--text-2);
+  font: inherit; font-size: 11px; font-weight: var(--fw-medium); white-space: nowrap; cursor: pointer;
+  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+.askSectionBtn:hover:not(:disabled) { color: var(--text); background: var(--row-hover); box-shadow: none; }
+.askSectionBtn[aria-pressed='true'] {
+  background: color-mix(in srgb, var(--accent) 14%, var(--acp-surface));
+  color: var(--accent-ink); font-weight: var(--fw-semibold);
+}
+.askSectionCount {
+  font-family: var(--font-mono); font-size: 10px; font-variant-numeric: tabular-nums; opacity: .82;
+}
+/* Top numbered step progress bar for multi-question AskUser (R9). */
+.askStepBar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1_5) var(--space-2);
+  padding: var(--space-1_5) var(--space-3_5);
+  border-bottom: 1px solid color-mix(in srgb, var(--line) 60%, transparent);
+  background: color-mix(in srgb, var(--acp-surface-subtle) 50%, var(--acp-surface));
+  min-width: 0;
+}
+.askStepProgressText {
+  flex: none; color: var(--text-2); font-size: var(--fs-micro); font-weight: var(--fw-semibold);
+  font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.askStepChips {
+  display: flex; flex: 1 1 auto; flex-wrap: wrap; align-items: center; gap: var(--space-1); min-width: 0;
+}
+.askStepChip {
+  appearance: none; box-shadow: none;
+  display: inline-flex; flex: none; align-items: center; justify-content: center; gap: 3px;
+  min-width: 28px; height: 24px; min-height: 0; padding: 0 var(--space-1_5);
+  border: 1px solid color-mix(in srgb, var(--line) 82%, transparent); border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--acp-canvas) 76%, transparent); color: var(--text-2);
+  font: inherit; font-family: var(--font-mono); font-size: 11px; font-weight: var(--fw-medium);
+  font-variant-numeric: tabular-nums; cursor: pointer;
+  transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease), box-shadow var(--fast) var(--ease);
+}
+.askStepChip:hover:not(:disabled) {
+  border-color: var(--line-strong); background: var(--row-hover); color: var(--text); box-shadow: none;
+}
+.askStepChip[data-step-state='answered'] {
+  border-color: color-mix(in srgb, var(--accent) 36%, var(--line));
+  background: color-mix(in srgb, var(--accent) 8%, var(--acp-canvas));
+  color: var(--accent-ink);
+}
+.askStepChip[data-step-state='missing'] {
+  border-color: color-mix(in srgb, var(--danger) 58%, var(--line));
+  background: color-mix(in srgb, var(--danger) 10%, var(--acp-canvas));
+  color: var(--danger);
+}
+.askStepChip[data-current='true'] {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--on-accent); font-weight: var(--fw-semibold);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--accent) 22%, transparent);
+}
+.askStepChip[data-current='true'][data-step-state='missing'] {
+  border-color: var(--danger);
+  background: var(--danger);
+  color: var(--on-accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--danger) 24%, transparent);
+}
+.askStepNum { line-height: 1; }
+.askStepMark { flex: none; }
+.askStepAlert { flex: none; font-weight: var(--fw-bold); line-height: 1; }
+.askMissingBanner {
+  display: flex; align-items: center; gap: var(--space-1_5); margin: var(--space-2) var(--space-3_5) 0;
+  padding: var(--space-1_5) var(--space-2_5);
+  border: 1px solid color-mix(in srgb, var(--danger) 36%, var(--line)); border-radius: var(--radius);
+  background: color-mix(in srgb, var(--danger) 8%, var(--acp-surface-subtle));
+  color: var(--danger); font-size: var(--fs-micro); line-height: 1.45;
+}
+.askMissingBanner > svg { flex: none; }
+.askMissingBanner > span { flex: 1 1 auto; min-width: 0; }
 .askDockBody {
-  max-height: min(40vh, 300px); overflow-y: auto; overscroll-behavior: contain; padding: var(--space-2) var(--space-3);
+  flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: var(--space-2_5) var(--space-3);
   scrollbar-width: thin; scrollbar-color: var(--acp-thumb) transparent;
 }
-/* A long form scrolls inside the dock; its answer buttons stay in reach at the bottom
-   instead of scrolling away under the input. */
+.askDockBody[data-ask-surface='ask'] {
+  padding: var(--space-3) var(--space-3_5);
+}
+/* Approval forms still keep their internal sticky footer inside the scroll body. */
 .askDockBody .askFooter {
-  position: sticky; bottom: calc(-1 * var(--space-2)); z-index: 1;
-  margin: 0 calc(-1 * var(--space-3)) calc(-1 * var(--space-2));
+  position: sticky; bottom: calc(-1 * var(--space-2_5)); z-index: 1;
+  margin: 0 calc(-1 * var(--space-3)) calc(-1 * var(--space-2_5));
   padding: var(--space-1_5) var(--space-3);
   border-top: 1px solid color-mix(in srgb, var(--line) 64%, transparent);
   background: var(--acp-surface);
+}
+/* AskUser large card places its fixed action bar outside the scrollable body so options never clip behind it. */
+.askDockFooter {
+  display: flex; flex: none; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: var(--space-1_5) var(--space-2);
+  padding: var(--space-2) var(--space-3_5);
+  border-top: 1px solid color-mix(in srgb, var(--line) 64%, transparent);
+  background: color-mix(in srgb, var(--acp-surface-subtle) 30%, var(--acp-surface));
+  min-width: 0;
+}
+.askNoteBlock {
+  margin-top: var(--space-1);
+  padding-top: var(--space-2);
+  border-top: 1px dashed color-mix(in srgb, var(--line) 72%, transparent);
+}
+.askNoteLabel {
+  display: block; color: var(--text-2); font-size: var(--fs-micro); font-weight: var(--fw-medium);
+}
+.askNoteTextarea,
+.askNoteTextarea:focus {
+  display: block; width: 100%; min-width: 0; min-height: 52px; max-height: 132px;
+  margin: 0; padding: var(--space-2) var(--space-2_5);
+  border: 1px solid var(--line-strong); border-radius: var(--radius);
+  background: color-mix(in srgb, var(--acp-canvas) 84%, var(--acp-surface-subtle)); color: var(--text);
+  font: inherit; font-size: var(--fs-caption); line-height: 1.45; box-shadow: none;
+  resize: vertical;
+  transition: border-color var(--fast) var(--ease), background-color var(--fast) var(--ease), box-shadow var(--fast) var(--ease);
+}
+.askNoteTextarea:focus {
+  outline: none;
+  border-color: color-mix(in srgb, var(--accent) 72%, var(--line-strong));
+  background: var(--acp-canvas);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 14%, transparent);
+}
+.askNoteTextarea[aria-invalid='true'] {
+  border-color: color-mix(in srgb, var(--danger) 70%, var(--line-strong));
 }
 .askDockMinimized {
   position: relative; z-index: 4; display: flex; flex: none; align-items: center; gap: var(--space-2);
@@ -1778,6 +1928,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .composerCard, .button, .toolButton, .contextMenuItem, .contextMenuIcon, .iconButton, .settingsTrigger, .settingsMoreButton, .settingPill, .settingTrigger, .settingsInline .setting[data-type='boolean'], .pickerClose, .pickerFilterBox, .pickerFilterClear, .pickerOption, .menuOption, .menuTab, .historyFilterBox, .historyRow, .trayPreviewButton, .trayInsertRef, .trayRemove, .contextRingBtn, .contextRingAction, .telemetryBarFill, .queueItem, .queueActions, .fieldInput, .choiceCard, .askHeadAction, .askExpandButton, .askIconAction, .askTab, .customSwitchRow, .customSegmentOption, .customChoiceCard, .endedErrorChevron, .suggestionChip, .customSwitchRow input[type='checkbox'][role='switch'].settingSwitch, .customSwitchRow input[type='checkbox'][role='switch'].settingSwitch::after, .setting input[type='checkbox'][role='switch'].settingSwitch, .setting input[type='checkbox'][role='switch'].settingSwitch::after, .form input[type='checkbox'][role='switch'], .form input[type='checkbox'][role='switch']::after { transition: none; }
+  .composerCard, .button, .toolButton, .contextMenuItem, .contextMenuIcon, .iconButton, .settingsTrigger, .settingsMoreButton, .settingPill, .settingTrigger, .settingsInline .setting[data-type='boolean'], .pickerClose, .pickerFilterBox, .pickerFilterClear, .pickerOption, .menuOption, .menuTab, .historyFilterBox, .historyRow, .trayPreviewButton, .trayInsertRef, .trayRemove, .contextRingBtn, .contextRingAction, .telemetryBarFill, .queueItem, .queueActions, .fieldInput, .askNoteTextarea, .choiceCard, .askHeadAction, .askExpandButton, .askIconAction, .askTab, .askSectionBtn, .askStepChip, .customSwitchRow, .customSegmentOption, .customChoiceCard, .endedErrorChevron, .suggestionChip, .customSwitchRow input[type='checkbox'][role='switch'].settingSwitch, .customSwitchRow input[type='checkbox'][role='switch'].settingSwitch::after, .setting input[type='checkbox'][role='switch'].settingSwitch, .setting input[type='checkbox'][role='switch'].settingSwitch::after, .form input[type='checkbox'][role='switch'], .form input[type='checkbox'][role='switch']::after { transition: none; }
   .trayReading::after, .trayItem[data-arrived], .actionDockPulse, .buttonSpinner, .queuePendingSpinner, .queuePendingBar::after { animation: none; }
 }

@@ -1224,8 +1224,8 @@ export function fieldChoices(field: AcpElicitationField | NonNullable<AcpElicita
     title: choice.title || String(choice.const),
     description: typeof choice.description === 'string' && choice.description.trim() ? choice.description.trim() : null,
   }));
-  if (Array.isArray(field.oneOf) && field.oneOf.length) return mapOptions(field.oneOf as readonly ChoiceOption[]);
-  if (Array.isArray(field.anyOf) && field.anyOf.length) return mapOptions(field.anyOf as readonly ChoiceOption[]);
+  if (Array.isArray(field.oneOf) && field.oneOf.length) return mapOptions(field.oneOf);
+  if (Array.isArray(field.anyOf) && field.anyOf.length) return mapOptions(field.anyOf);
   if (Array.isArray(field.enum)) return field.enum.map((value) => ({ value: String(value), title: String(value), description: null }));
   return [];
 }

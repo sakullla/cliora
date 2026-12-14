@@ -36,12 +36,15 @@
 /* Keep the conversation timeline readable on 720px viewports whenever expandable docks
    (AskUser, action cards, or queued prompts) stack inside the bottom dock. */
 .acpMain:has(> [data-acp-bottom-dock] > [data-acp-ask-dock='expanded']) > [data-acp-timeline-frame] {
-  min-height: min(140px, 25%);
+  min-height: min(120px, 22%);
 }
 .bottomDock > [data-acp-ask-dock='expanded'] {
   flex: 0 1 auto;
   min-height: 0;
-  max-height: min(40vh, 340px);
+  max-height: min(44vh, 380px);
+}
+.bottomDock > [data-acp-ask-dock='expanded'][data-ask-surface='ask'] {
+  max-height: min(62vh, 560px);
 }
 .bottomDock > [data-acp-ask-dock='expanded'] > :not([data-acp-ask-body]) {
   flex: none;
