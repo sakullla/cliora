@@ -1839,6 +1839,66 @@ impl Timeline {
         item
     }
 
+    /// Whether any compaction in `subagent` scope (`None` for the root session)
+    /// is currently still in `"running"` status.
+    pub fn has_running_compaction(&self, subagent: Option<&str>) -> bool {
+        self.items.iter().any(|item| {
+            matches!(
+                item,
+                AcpTimelineItem::Compaction(compaction)
+                    if compaction.status == "running" && compaction.subagent.as_deref() == subagent
+            )
+        })
+    }
+
+    /// Settle all `"running"` compaction items in the given `subagent` scope to
+    /// `target_status`, returning the updated items so callers can emit deltas.
+    pub fn settle_running_compactions(
+        &mut self,
+        subagent: Option<&str>,
+        target_status: &'static str,
+    ) -> Vec<AcpCompaction> {
+        let normalized = match target_status {
+            "completed" | "done" => "completed",
+            "failed" | "error" => "failed",
+            "cancelled" | "canceled" => "cancelled",
+            "unknown" => "unknown",
+            _ => "completed",
+        };
+        let mut updated = Vec::new();
+        for item in &mut self.items {
+            if let AcpTimelineItem::Compaction(compaction) = item {
+                if compaction.status == "running" && compaction.subagent.as_deref() == subagent {
+                    compaction.status = normalized;
+                    updated.push(compaction.clone());
+                }
+            }
+        }
+        updated
+    }
+
+    /// Settle every `"running"` compaction item across both root and child
+    /// scopes (used when the entire conversation exits or fails).
+    pub fn settle_all_running_compactions(&mut self, target_status: &'static str) -> Vec<AcpCompaction> {
+        let normalized = match target_status {
+            "completed" | "done" => "completed",
+            "failed" | "error" => "failed",
+            "cancelled" | "canceled" => "cancelled",
+            "unknown" => "unknown",
+            _ => "completed",
+        };
+        let mut updated = Vec::new();
+        for item in &mut self.items {
+            if let AcpTimelineItem::Compaction(compaction) = item {
+                if compaction.status == "running" {
+                    compaction.status = normalized;
+                    updated.push(compaction.clone());
+                }
+            }
+        }
+        updated
+    }
+
     /// Register or patch a child session. The first announcement fixes its
     /// owner; a later update patches only the fields it names, and never moves
     /// the child or makes it its own parent.
@@ -2420,5 +2480,39 @@ mod tests {
         assert_eq!(agents.len(), 1);
         assert_eq!(agents[0].id, "srv-msg-1");
         assert_eq!(agents[0].text, "前半段，以及完整后半段");
+    }
+
+    #[test]
+    fn settle_running_compactions_respects_scope_and_preserves_terminal_states() {
+        let mut timeline = Timeline::default();
+        timeline.upsert_compaction(None, "turn-1", "c-root-run", Some("running"), None, Some(1200));
+        timeline.upsert_compaction(None, "turn-1", "c-root-fail", Some("failed"), Some("boom"), None);
+        timeline.upsert_compaction(Some("child-1"), "turn-1", "c-child-run", Some("running"), None, Some(400));
+
+        assert!(timeline.has_running_compaction(None));
+        assert!(timeline.has_running_compaction(Some("child-1")));
+
+        let root_settled = timeline.settle_running_compactions(None, "completed");
+        assert_eq!(root_settled.len(), 1);
+        assert_eq!(root_settled[0].compaction_id, "c-root-run");
+        assert_eq!(root_settled[0].status, "completed");
+        assert_eq!(root_settled[0].progress, Some(1200));
+        assert!(!timeline.has_running_compaction(None));
+        // Already-failed root item and child running item must stay untouched.
+        assert!(timeline.has_running_compaction(Some("child-1")));
+        assert!(timeline.items().iter().any(|item| matches!(
+            item,
+            AcpTimelineItem::Compaction(c) if c.compaction_id == "c-root-fail" && c.status == "failed"
+        )));
+
+        // Re-running on root is a no-op.
+        assert!(timeline.settle_running_compactions(None, "cancelled").is_empty());
+
+        // Settle-all finishes remaining child compactions.
+        let all_settled = timeline.settle_all_running_compactions("cancelled");
+        assert_eq!(all_settled.len(), 1);
+        assert_eq!(all_settled[0].compaction_id, "c-child-run");
+        assert_eq!(all_settled[0].status, "cancelled");
+        assert!(!timeline.has_running_compaction(Some("child-1")));
     }
 }

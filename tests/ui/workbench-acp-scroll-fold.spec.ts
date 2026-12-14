@@ -1,0 +1,421 @@
+import { expect, test } from './sharedPage';
+import { agentMessage, installAcpMock, openWorkbench, snapshot, toolItem } from './acpMock';
+
+test('R4a: clicking immediate send and queued send-now keep viewport pinned at bottom and preserve composer focus', async ({ page }) => {
+  const longTimeline = Array.from({ length: 22 }, (_, idx) => ([
+    { kind: 'message' as const, id: `u-${idx}`, role: 'user' as const, text: `历史提问 ${idx + 1}`, truncated: false, turnId: `turn-${idx}`, subagent: null },
+    agentMessage(`a-${idx}`, `历史回复 ${idx + 1}：` + '这是一段用于填充对话高度的正文内容。'.repeat(6), { turnId: `turn-${idx}` }),
+  ])).flat();
+
+  // Append an active running turn with open process steps at the bottom.
+  const activeTimeline = [
+    ...longTimeline,
+    { kind: 'message' as const, id: 'u-live', role: 'user' as const, text: '正在执行中的轮次', truncated: false, turnId: 'turn-live', subagent: null },
+    toolItem('call-live-1', { title: '分析代码结构', toolKind: 'read', status: 'in_progress', turnId: 'turn-live' }),
+    agentMessage('a-live', '正在处理当前任务，已分析多个核心文件。'.repeat(4), { turnId: 'turn-live' }),
+  ];
+
+  await installAcpMock(page, {
+    conversations: [snapshot({ id: 'a1', state: 'running', timeline: activeTimeline })],
+  });
+  await openWorkbench(page);
+
+  const body = page.locator('[data-acp-body="a1"]');
+  const log = body.getByRole('log');
+  await expect(body).toBeVisible();
+  await expect(body.getByText('正在处理当前任务')).toBeVisible();
+
+  const initialMetrics = await log.evaluate((el) => ({
+    top: el.scrollTop,
+    maxTop: Math.max(0, el.scrollHeight - el.clientHeight),
+  }));
+  expect(initialMetrics.maxTop).toBeGreaterThan(400);
+  expect(initialMetrics.maxTop - initialMetrics.top).toBeLessThanOrEqual(40);
+
+  // Type a new prompt and click "立即发送" (send-now) while the turn is running.
+  const textarea = body.locator('[data-acp-input-wrap] textarea');
+  await textarea.fill('立即打断并处理新任务 IMMEDIATE_SEND_MARKER');
+  const sendNow = body.locator('[data-acp-send-now]');
+  await expect(sendNow).toBeVisible();
+  await sendNow.click();
+
+  // Focus must return to composer textarea rather than jumping to body/top when the button unmounts.
+  await expect(textarea).toBeFocused();
+  await expect(textarea).toHaveValue('');
+
+  // Simulate backend cancel -> process fold -> new provisional prompt -> ACP v2 Rekey.
+  await page.evaluate(() => {
+    const conv = (window as any).__acpTest.conversations.find((item: any) => item.id === 'a1');
+    const cancelled = [
+      ...conv.timeline,
+      { kind: 'turn', id: 'turn-live-end', turnId: 'turn-live', reason: 'cancelled' },
+      { kind: 'message', id: 'turn-next-user', role: 'user', text: '立即打断并处理新任务 IMMEDIATE_SEND_MARKER', truncated: false, turnId: 'turn-next', subagent: null },
+    ];
+    (window as any).__acpSessionState('a1', { state: 'running', timeline: cancelled, queue: { items: [], paused: false, lastError: null }, seq: 2 });
+  });
+  await page.evaluate(() => {
+    const conv = (window as any).__acpTest.conversations.find((item: any) => item.id === 'a1');
+    const rekeyed = conv.timeline.map((item: any) => (
+      item.id === 'turn-next-user' ? { ...item, id: 'srv-msg-next', protocolBound: true } : item
+    ));
+    rekeyed.push({
+      kind: 'message',
+      id: 'a-next',
+      role: 'agent',
+      text: '已收到立即发送的消息并继续处理。',
+      truncated: false,
+      turnId: 'turn-next',
+      subagent: null,
+    });
+    (window as any).__acpSessionState('a1', { state: 'running', timeline: rekeyed, seq: 3 });
+  });
+
+  await expect(body.getByText('IMMEDIATE_SEND_MARKER')).toBeVisible();
+  await expect(body.getByText('已收到立即发送的消息并继续处理。')).toBeVisible();
+
+  // Viewport must remain at the bottom and never jump back to top (scrollTop === 0).
+  await expect.poll(async () => log.evaluate((el) => ({
+    top: el.scrollTop,
+    distance: Math.max(0, el.scrollHeight - el.clientHeight - el.scrollTop),
+  }))).toEqual(expect.objectContaining({
+    top: expect.any(Number),
+  }));
+  const afterSendNow = await log.evaluate((el) => ({
+    top: el.scrollTop,
+    distance: Math.max(0, el.scrollHeight - el.clientHeight - el.scrollTop),
+  }));
+  expect(afterSendNow.top).toBeGreaterThan(200);
+  expect(afterSendNow.distance).toBeLessThanOrEqual(32);
+  await expect(page.locator('[data-acp-jump-latest]')).toHaveCount(0);
+
+  // Also test queued sendNow while scrolled up: clicking [data-acp-queue-now] must jump to latest and lock bottom.
+  await page.evaluate(() => {
+    (window as any).__acpSessionState('a1', {
+      state: 'running',
+      queue: {
+        items: [{ id: 'q-1', text: '排队中的立即发送任务 QUEUED_NOW_MARKER', attachments: [], labels: [], immediate: false }],
+        paused: false,
+        lastError: null,
+      },
+      seq: 4,
+    });
+  });
+  await log.evaluate((el) => {
+    el.scrollTop = 40;
+    el.dispatchEvent(new Event('scroll'));
+  });
+  await expect(page.locator('[data-acp-jump-latest]')).toBeVisible();
+  const queueNowBtn = body.locator('[data-acp-queue-now]').first();
+  await expect(queueNowBtn).toBeVisible();
+  await queueNowBtn.click();
+  await expect(page.locator('[data-acp-jump-latest]')).toHaveCount(0);
+  const afterQueuedNow = await log.evaluate((el) => ({
+    top: el.scrollTop,
+    distance: Math.max(0, el.scrollHeight - el.clientHeight - el.scrollTop),
+  }));
+  expect(afterQueuedNow.top).toBeGreaterThan(200);
+  expect(afterQueuedNow.distance).toBeLessThanOrEqual(32);
+});
+
+test('R4b: high-frequency streaming keeps bottom lock after jump-to-latest or manual scroll without overriding upward reading', async ({ page }) => {
+  const longTimeline = Array.from({ length: 20 }, (_, idx) => ([
+    { kind: 'message' as const, id: `u-${idx}`, role: 'user' as const, text: `轮次 ${idx + 1}`, truncated: false, turnId: `turn-${idx}`, subagent: null },
+    agentMessage(`a-${idx}`, `第 ${idx + 1} 轮正文：` + '高频流式跟底回归验证段落。'.repeat(6), { turnId: `turn-${idx}` }),
+  ])).flat();
+  longTimeline.push(agentMessage('a-stream', '流式输出起始段。\n', { turnId: 'turn-stream' }));
+
+  await installAcpMock(page, {
+    conversations: [snapshot({ id: 'a1', state: 'running', timeline: longTimeline })],
+  });
+  await openWorkbench(page);
+
+  const body = page.locator('[data-acp-body="a1"]');
+  const log = body.getByRole('log');
+  await expect(body.getByText('流式输出起始段')).toBeVisible();
+
+  // Scroll up deliberately so follow disengages.
+  const box = (await log.boundingBox())!;
+  await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  await page.mouse.wheel(0, -1400);
+  await log.evaluate((el) => {
+    el.scrollTop = 120;
+    el.dispatchEvent(new Event('scroll'));
+  });
+  const jumpBtn = page.locator('[data-acp-jump-latest]');
+  await expect(jumpBtn).toBeVisible();
+
+  // Start high-frequency streaming updates (~30ms cadence) while scrolled up.
+  await page.evaluate(() => {
+    let seq = 10;
+    let chunk = 0;
+    (window as any).__streamStop = false;
+    const timer = window.setInterval(() => {
+      if ((window as any).__streamStop || chunk >= 40) {
+        window.clearInterval(timer);
+        return;
+      }
+      chunk += 1;
+      seq += 1;
+      const conv = (window as any).__acpTest.conversations.find((item: any) => item.id === 'a1');
+      if (!conv) return;
+      const nextTimeline = conv.timeline.map((item: any) => (
+        item.id === 'a-stream'
+          ? { ...item, text: `${item.text}\n- 高频流式片段 #${chunk}：` + '持续增长的长文本行用于验证跟底稳定性。'.repeat(2) }
+          : item
+      ));
+      (window as any).__acpSessionState('a1', { timeline: nextTimeline, seq });
+    }, 30);
+    (window as any).__streamTimer = timer;
+  });
+
+  // While scrolled up, streaming must NOT pull the reader back to the bottom.
+  await expect.poll(async () => page.evaluate(() => {
+    const conv = (window as any).__acpTest.conversations.find((item: any) => item.id === 'a1');
+    return conv?.timeline.find((item: any) => item.id === 'a-stream')?.text.includes('片段 #6') ?? false;
+  })).toBe(true);
+  const topWhileReadingHistory = await log.evaluate((el) => el.scrollTop);
+  expect(topWhileReadingHistory).toBeLessThan(300);
+  await expect(jumpBtn).toBeVisible();
+
+  // Click "回到最新" right in the middle of rapid streaming: must lock to bottom and stay pinned!
+  await jumpBtn.click();
+  await expect(jumpBtn).toBeHidden();
+
+  await expect.poll(async () => page.evaluate(() => {
+    const conv = (window as any).__acpTest.conversations.find((item: any) => item.id === 'a1');
+    return conv?.timeline.find((item: any) => item.id === 'a-stream')?.text.includes('片段 #18') ?? false;
+  })).toBe(true);
+
+  await expect.poll(async () => log.evaluate((el) => Math.max(0, el.scrollHeight - el.clientHeight - el.scrollTop))).toBeLessThanOrEqual(32);
+  await expect(jumpBtn).toBeHidden();
+
+  // Scroll up again, then manually scroll back to the bottom during ongoing rapid streaming.
+  await page.mouse.wheel(0, -1200);
+  await log.evaluate((el) => {
+    el.scrollTop = Math.max(0, el.scrollHeight - el.clientHeight - 600);
+    el.dispatchEvent(new Event('scroll'));
+  });
+  await expect(jumpBtn).toBeVisible();
+
+  // Manually scroll down to bottom with wheel + scroll event while stream is still growing.
+  await page.mouse.wheel(0, 1200);
+  await log.evaluate((el) => {
+    el.scrollTop = el.scrollHeight - el.clientHeight;
+    el.dispatchEvent(new Event('scroll'));
+  });
+  await expect(jumpBtn).toBeHidden();
+
+  await expect.poll(async () => page.evaluate(() => {
+    const conv = (window as any).__acpTest.conversations.find((item: any) => item.id === 'a1');
+    return conv?.timeline.find((item: any) => item.id === 'a-stream')?.text.includes('片段 #30') ?? false;
+  })).toBe(true);
+  await expect.poll(async () => log.evaluate((el) => Math.max(0, el.scrollHeight - el.clientHeight - el.scrollTop))).toBeLessThanOrEqual(32);
+
+  await page.evaluate(() => {
+    (window as any).__streamStop = true;
+    window.clearInterval((window as any).__streamTimer);
+  });
+});
+
+test('R5: running compaction lifts to Layer-2 dynamic status without body placeholder and settles cleanly', async ({ page }) => {
+  await installAcpMock(page, {
+    conversations: [snapshot({
+      id: 'a1',
+      state: 'running',
+      timeline: [
+        { kind: 'message', id: 'u1', role: 'user', text: '继续重构', truncated: false, turnId: 'turn-1', subagent: null },
+        {
+          kind: 'compaction',
+          id: 'compact:c1',
+          compactionId: 'c1',
+          status: 'running',
+          summary: '',
+          truncated: false,
+          progress: 1200,
+          turnId: 'turn-1',
+          subagent: null,
+        },
+      ],
+    })],
+  });
+  await openWorkbench(page);
+
+  const body = page.locator('[data-acp-body="a1"]');
+  const statusPill = body.locator('[data-acp-compacting="true"]');
+  await expect(statusPill).toBeVisible();
+  await expect(statusPill).toContainText('正在压缩较早的上下文');
+  await expect(statusPill.locator('[data-acp-compaction-progress="1200"]')).toContainText('1,200');
+  // Body stream must NOT show a static running compaction placeholder.
+  await expect(body.locator('[role="log"] [data-code="compaction_running"]')).toHaveCount(0);
+
+  // Transition compaction to completed with a summary: Layer-2 status clears and compact divider renders in timeline.
+  await page.evaluate(() => {
+    const conv = (window as any).__acpTest.conversations.find((item: any) => item.id === 'a1');
+    const nextTimeline = [
+      ...conv.timeline.map((item: any) => (
+        item.kind === 'compaction'
+          ? { ...item, status: 'completed', summary: '已汇总前 12 轮架构讨论要点。' }
+          : item
+      )),
+      { kind: 'message', id: 'm1', role: 'agent', text: '上下文压缩完成，继续处理后续步骤。', truncated: false, turnId: 'turn-1', subagent: null },
+    ];
+    (window as any).__acpSessionState('a1', { state: 'ready', timeline: nextTimeline, seq: 2 });
+  });
+
+  await expect(statusPill).toHaveCount(0);
+  const completedMark = body.locator('[role="log"] [data-code="compaction_completed"]');
+  await expect(completedMark).toBeVisible();
+  await expect(completedMark).toContainText('较早的上下文已压缩');
+  // Summary expands on demand when clicking the compact completed divider.
+  await completedMark.locator('summary').click();
+  await expect(completedMark).toContainText('已汇总前 12 轮架构讨论要点');
+});
+
+test('R6: expanded process, standalone thought, and step thought fold via >=14px left rail with selection guard and scroll anchor', async ({ page }) => {
+  const preamble = Array.from({ length: 8 }, (_, idx) => ([
+    { kind: 'message' as const, id: `pre-u-${idx}`, role: 'user' as const, text: `前置提问 ${idx + 1}`, truncated: false, turnId: `pre-${idx}`, subagent: null },
+    agentMessage(`pre-a-${idx}`, `前置回答 ${idx + 1}：` + '前置背景内容用于确保长工作过程顶部可滚出视口。'.repeat(5), { turnId: `pre-${idx}` }),
+  ])).flat();
+
+  // Tall running process (auto-expanded, 8 steps within PROCESS_RECENT) containing a thought step and 7 tool steps.
+  const processSteps = [
+    {
+      kind: 'message' as const,
+      id: 'step-th-1',
+      role: 'thought' as const,
+      text: '过程内思考内容：核对滚动锚定、热区尺寸与正文拖选防误触。'.repeat(4),
+      truncated: false,
+      turnId: 'turn-tall',
+      subagent: null,
+    },
+    ...Array.from({ length: 7 }, (_, idx) => toolItem(`call-tall-${idx}`, {
+      title: `检查模块 ${idx + 1}`,
+      toolKind: 'read',
+      status: idx === 6 ? 'in_progress' : 'completed',
+      turnId: 'turn-tall',
+      content: [{ type: 'text', text: `模块 ${idx + 1} 的工具输出：SELECTABLE_PROCESS_TEXT_${idx + 1}\n` + '详细日志输出行。\n'.repeat(4) }],
+    })),
+  ];
+
+  const trailing = Array.from({ length: 6 }, (_, idx) => ([
+    { kind: 'message' as const, id: `post-u-${idx}`, role: 'user' as const, text: `后续提问 ${idx + 1}`, truncated: false, turnId: `post-${idx}`, subagent: null },
+    agentMessage(`post-a-${idx}`, `后续回答 ${idx + 1}：` + '后续对话内容确保长工作过程折叠后标题可锚定在视口顶部附近。'.repeat(5), { turnId: `post-${idx}` }),
+  ])).flat();
+
+  // Standalone thought + tall interrupted process (auto-expanded) + trailing turns.
+  const timeline = [
+    ...preamble,
+    {
+      kind: 'message' as const,
+      id: 'standalone-thought',
+      role: 'thought' as const,
+      text: '独立思考内容：这是在正文流中的独立思考区块，用于验证左侧竖线折叠。'.repeat(6),
+      truncated: false,
+      turnId: 'turn-standalone',
+      subagent: null,
+    },
+    agentMessage('standalone-answer', '独立思考后的正文回答。', { turnId: 'turn-standalone' }),
+    { kind: 'message' as const, id: 'u-tall', role: 'user' as const, text: '展开长工作过程测试', truncated: false, turnId: 'turn-tall', subagent: null },
+    ...processSteps,
+    { kind: 'turn' as const, id: 'turn-tall-end', turnId: 'turn-tall', reason: 'cancelled' as const },
+    ...trailing,
+  ];
+
+  await installAcpMock(page, {
+    conversations: [snapshot({ id: 'a1', state: 'running', timeline })],
+  });
+  await openWorkbench(page);
+
+  const body = page.locator('[data-acp-body="a1"]');
+  await expect(body).toBeVisible();
+
+  // 1) Standalone thought: open it, check >=14px left rail, click rail to collapse, click summary to re-open.
+  const standaloneThought = body.locator('[data-item-id="standalone-thought"]');
+  await standaloneThought.scrollIntoViewIfNeeded();
+  await standaloneThought.locator('summary').click();
+  const thoughtRail = standaloneThought.locator('[data-acp-fold-rail="thought"]');
+  await expect(thoughtRail).toBeVisible();
+  const thoughtRailBox = (await thoughtRail.boundingBox())!;
+  expect(thoughtRailBox.width).toBeGreaterThanOrEqual(14);
+  await thoughtRail.click();
+  await expect(thoughtRail).toHaveCount(0);
+  await expect(standaloneThought).not.toHaveAttribute('open', '');
+
+  // 2) Expanded process & process-internal thought:
+  const process = body.locator('[data-acp-process]').last();
+  await process.scrollIntoViewIfNeeded();
+  const processRail = process.locator('[data-acp-fold-rail="process"]');
+  await expect(processRail).toBeVisible();
+  const processRailBox = (await processRail.boundingBox())!;
+  expect(processRailBox.width).toBeGreaterThanOrEqual(14);
+
+  // Open process-internal thought step and verify its >=14px left rail folds it cleanly.
+  const stepThought = process.locator('[data-item-id="step-th-1"]');
+  await stepThought.scrollIntoViewIfNeeded();
+  await stepThought.locator('button[aria-expanded]').first().click();
+  const stepThoughtRail = stepThought.locator('[data-acp-fold-rail="step-thought"]');
+  await expect(stepThoughtRail).toBeVisible();
+  const stepThoughtRailBox = (await stepThoughtRail.boundingBox())!;
+  expect(stepThoughtRailBox.width).toBeGreaterThanOrEqual(14);
+  await stepThoughtRail.click();
+  await expect(stepThoughtRail).toHaveCount(0);
+
+  // 3) Expand one tool step inside process and verify dragging to select text in body does NOT collapse process.
+  const toolStep = process.locator('[data-item-id="tool:call-tall-0"]');
+  await toolStep.locator('button[aria-expanded]').first().click();
+  await expect(toolStep).toContainText('SELECTABLE_PROCESS_TEXT_1');
+  const toolText = toolStep.getByText('SELECTABLE_PROCESS_TEXT_1').first();
+  const textBox = (await toolText.boundingBox())!;
+  await page.mouse.move(textBox.x + 4, textBox.y + textBox.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(textBox.x + Math.min(textBox.width - 4, 140), textBox.y + textBox.height / 2);
+  await page.mouse.up();
+  const selectedText = await page.evaluate(() => window.getSelection()?.toString() ?? '');
+  expect(selectedText.length).toBeGreaterThan(0);
+  await expect(processRail).toBeVisible();
+
+  // Clear selection, expand a few more steps so process is tall, and scroll past the process header
+  // so the user is partway down the expanded process while its header is above the viewport top.
+  await page.evaluate(() => window.getSelection()?.removeAllRanges());
+  for (const idx of [1, 2, 3, 4]) {
+    await process.locator(`[data-item-id="tool:call-tall-${idx}"] button[aria-expanded]`).first().click();
+  }
+  await process.evaluate((sec) => {
+    const scroller = sec.closest('[role="log"]')!;
+    const head = sec.querySelector('button[aria-expanded]')!;
+    const headOffset = head.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+    scroller.scrollTop += headOffset + 260;
+    scroller.dispatchEvent(new Event('scroll'));
+  });
+  const headAboveViewport = await process.evaluate((sec) => {
+    const scroller = sec.closest('[role="log"]')!;
+    const head = sec.querySelector('button[aria-expanded]')!;
+    return head.getBoundingClientRect().top < scroller.getBoundingClientRect().top;
+  });
+  expect(headAboveViewport).toBe(true);
+
+  // Click the visible portion of the left collapse rail: process folds and header anchors back into view!
+  const railVisiblePoint = await processRail.evaluate((btn) => {
+    const scroller = btn.closest('[role="log"]')!;
+    const sRect = scroller.getBoundingClientRect();
+    const rRect = btn.getBoundingClientRect();
+    const clickY = Math.max(rRect.top + 8, Math.min(rRect.bottom - 8, sRect.top + sRect.height / 2));
+    return { x: rRect.left + rRect.width / 2, y: clickY };
+  });
+  await page.mouse.click(railVisiblePoint.x, railVisiblePoint.y);
+  await expect(processRail).toHaveCount(0);
+  await expect(process.locator('button[aria-expanded="false"]').first()).toBeVisible();
+
+  // Collapsed process header must be anchored visibly near the top of the viewport (never lost above or jumped to 0).
+  const headAfterFold = await process.evaluate((sec) => {
+    const scroller = sec.closest('[role="log"]')!;
+    const head = sec.querySelector('button[aria-expanded]')!;
+    return {
+      offset: head.getBoundingClientRect().top - scroller.getBoundingClientRect().top,
+      scrollTop: scroller.scrollTop,
+    };
+  });
+  expect(headAfterFold.scrollTop).toBeGreaterThan(0);
+  expect(headAfterFold.offset).toBeGreaterThanOrEqual(0);
+  expect(headAfterFold.offset).toBeLessThanOrEqual(80);
+});

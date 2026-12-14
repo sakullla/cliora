@@ -14,13 +14,13 @@ import { AcpInboundImages, AcpUserImages } from './AcpImagePreview';
 import { AcpDetailContext } from './acpDetailContext';
 import { AcpSessionContext, AcpToolContext, imageFileName } from './acpImageCache';
 import { mediaFailure, readAcpMedia, useAcpMedia } from './acpMediaCache';
-import { useRevealOnce, useViewMemory } from './acpRenderCache';
+import { TimelineFollowContext, useRevealOnce, useViewMemory } from './acpRenderCache';
 import { splitMatchRuns } from './acpSearch';
 import { acpCanForkAt } from './acpSummary';
 import { toggleBookmark, useMessageBookmarked } from './bookmarksModel';
 import { AcpRewindContext, rewindableMessage } from './rewindModel';
 import { AcpSessionIdChip } from './AcpToolBody';
-import { classifyAcpMessage, inlineRuns, parseSessionMessageMeta, previewText, visibleControls, visibleMessageText, type SessionMetaKind } from './acpView';
+import { classifyAcpMessage, computeFoldAnchorScrollTop, hasNonEmptySelectionIn, inlineRuns, parseSessionMessageMeta, previewText, visibleControls, visibleMessageText, type SessionMetaKind } from './acpView';
 import styles from './acp.module.css';
 
 // Memoized: a reply re-renders its Markdown only when its text, the find query or the
@@ -364,11 +364,33 @@ export const AcpMessage = memo(function AcpMessage({
   const structuredBodyId = useId();
   const messageRef = useRef<HTMLDivElement | null>(null);
   const thoughtSummaryRef = useRef<HTMLElement | null>(null);
+  const thoughtBodyRef = useRef<HTMLDivElement | null>(null);
+  const pendingThoughtAnchor = useRef(false);
   const structuredHeadRef = useRef<HTMLButtonElement | null>(null);
   // A thought folds unless the detailed process is shown (ADR-4) or the reader chose.
   const detail = useContext(AcpDetailContext);
+  const suspendFollow = useContext(TimelineFollowContext);
   const [thoughtChoice, setThoughtOpen] = useViewMemory<boolean | null>(`thought:${message.id}`, null);
   const thoughtOpen = thoughtChoice ?? detail;
+
+  useLayoutEffect(() => {
+    if (thoughtOpen || !pendingThoughtAnchor.current) return;
+    pendingThoughtAnchor.current = false;
+    const head = thoughtSummaryRef.current;
+    const scroller = head?.closest<HTMLElement>('[role="log"]');
+    if (!head || !scroller) return;
+    const nextTop = computeFoldAnchorScrollTop({
+      headTop: head.getBoundingClientRect().top,
+      scrollerTop: scroller.getBoundingClientRect().top,
+      scrollTop: scroller.scrollTop,
+      scrollHeight: scroller.scrollHeight,
+      clientHeight: scroller.clientHeight,
+    });
+    if (nextTop != null) {
+      scroller.scrollTop = nextTop;
+      scroller.dispatchEvent(new Event('scroll'));
+    }
+  }, [thoughtOpen]);
   const [structuredOpen, setStructuredOpen] = useViewMemory(`msg-fold:${message.id}`, false);
   const [userOpen, setUserOpen] = useViewMemory(`user-fold:${message.id}`, false);
   const [openError, setOpenError] = useState('');
@@ -547,6 +569,19 @@ export const AcpMessage = memo(function AcpMessage({
 
   if (role === 'thought') {
     const preview = previewText(message.text);
+    const collapseThoughtFromRail = () => {
+      if (hasNonEmptySelectionIn(thoughtBodyRef.current)) return;
+      const head = thoughtSummaryRef.current;
+      const scroller = head?.closest<HTMLElement>('[role="log"]');
+      if (head && scroller) {
+        const headOffset = head.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+        if (headOffset < 16) {
+          suspendFollow();
+          pendingThoughtAnchor.current = true;
+        }
+      }
+      setThoughtOpen(false);
+    };
     return <details
       ref={contextRef}
       data-acp-ctx="message"
@@ -562,7 +597,13 @@ export const AcpMessage = memo(function AcpMessage({
         if (event.currentTarget.open !== thoughtOpen) setThoughtOpen(event.currentTarget.open);
       }}
     >
-      <summary ref={thoughtSummaryRef} className={styles.thoughtSummary}>
+      <summary
+        ref={thoughtSummaryRef}
+        className={styles.thoughtSummary}
+        onClick={(event) => {
+          if (hasNonEmptySelectionIn(event.currentTarget)) event.preventDefault();
+        }}
+      >
         <Icon name="chevronRight" size={12} className={styles.disclosure} />
         <Icon name="sparkle" size={12} />
         <span className={styles.thoughtLabel}>{roleLabel}</span>
@@ -574,7 +615,15 @@ export const AcpMessage = memo(function AcpMessage({
           {renderRuns(preview, searchQuery, searchCase)}
         </span>}
       </summary>
-      {thoughtOpen && <div className={styles.thoughtBodyWrap}>
+      {thoughtOpen && <div ref={thoughtBodyRef} className={styles.thoughtBodyWrap}>
+        <button
+          type="button"
+          className={`${styles.collapseRail} ${styles.thoughtCollapseRail}`}
+          data-acp-fold-rail="thought"
+          aria-label={t('sessions.acpCollapseSection', { label: t('sessions.acpRoleThought') })}
+          title={t('sessions.acpCollapseRail')}
+          onClick={collapseThoughtFromRail}
+        />
         <p className={styles.thoughtBody}>{renderInline(message.text, searchQuery, searchCase)}{truncated}</p>
         {message.text && <AcpCopyButton text={message.text} label={t('sessions.acpCopyThought')} className={styles.thoughtCopy} />}
       </div>}

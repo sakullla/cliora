@@ -1,8 +1,9 @@
 import { useRef } from 'react';
 import { useTranslation } from 'react-i18next';
+import { Icon } from '../../../components/Icon';
 import type { AcpSessionSnapshot } from '../../../types/acp';
 import { acpIsLive } from '../acpSession';
-import { useAcpSecond } from './AcpDuration';
+import { AcpDuration, useAcpSecond } from './AcpDuration';
 import { activityCommandTitle, acpRunPhase, visibleControls, waitedSpan } from './acpView';
 import type { ProcessActivity } from './timelineModel';
 import styles from './acp.module.css';
@@ -53,7 +54,35 @@ export function AcpRunStatus({ snapshot, toolName, activity = null, active = tru
   }
   prevWaitRef.current = waitOnAgent;
 
-  useAcpSecond(waitOnAgent && active);
+  const compaction = phase.compaction ?? null;
+  const compacting = Boolean(
+    compaction
+    && acpIsLive(snapshot)
+    && snapshot.state !== 'starting'
+    && snapshot.state !== 'auth_required'
+    && phase.phase !== 'waiting_permission'
+    && phase.phase !== 'waiting_answer',
+  );
+  useAcpSecond(waitOnAgent && active && !compacting);
+  if (compacting && compaction) {
+    return <p
+      className={`${styles.runStatus} ${styles.runStatusCompacting}`}
+      data-acp-status={phase.phase}
+      data-acp-compacting="true"
+      data-compaction-id={compaction.compactionId}
+      role="status"
+    >
+      <span className={styles.runStatusPulse} aria-hidden="true" />
+      <Icon name="refresh" size={12} className={styles.runStatusSpin} />
+      <span className={styles.runStatusLabel}>{t('sessions.acpCompactionRunning')}</span>
+      {compaction.progress != null && compaction.progress > 0 && (
+        <span className={styles.runStatusProgress} data-acp-compaction-progress={compaction.progress}>
+          {compaction.progress.toLocaleString()}
+        </span>
+      )}
+      <AcpDuration sessionId={snapshot.id} id={`compact:${compaction.id}`} running={active} kind="step" />
+    </p>;
+  }
   // Starting is said by the stage bar, the empty card and the input's placeholder: a line
   // here would only repeat "正在连接" (R1).
   if (snapshot.state === 'ready' || snapshot.state === 'starting' || snapshot.state === 'auth_required' || !acpIsLive(snapshot)) return null;

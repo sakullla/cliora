@@ -214,6 +214,8 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   busy: boolean;
   canSend: boolean;
   onSend: (text: string, attachments: AcpAttachment[]) => Promise<void>;
+  /** Called before an immediate send ("立即发送" / queued sendNow) interrupts the turn so the timeline stays pinned to bottom (R4). */
+  onImmediateSend?: () => void;
   onStop: () => void;
   /** Force-stop a stuck turn after the stopping grace period expires (ADR-12). */
   onForceStop?: () => void;
@@ -251,6 +253,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   busy,
   canSend,
   onSend,
+  onImmediateSend,
   onStop,
   onForceStop,
   onListFiles,
@@ -1583,6 +1586,14 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     const fileItems = items.filter((item) => item.type === 'image' || item.type === 'file');
     const fileCount = items.length - imageItems.length;
     const totalBytes = imageItems.reduce((sum, item) => sum + (item.size > 0 ? item.size : 0), 0);
+    if (immediate) {
+      onImmediateSend?.();
+    }
+    if (fromDraft && primaryRef.current?.contains(document.activeElement)) {
+      // Move focus back to the textarea before disabling/unmounting the action button,
+      // preventing macOS WKWebView from jumping the conversation scroll to top (R4).
+      inputRef.current?.focus({ preventScroll: true });
+    }
     enqueuingRef.current = true;
     setError('');
     setBlocked(null);
@@ -1618,6 +1629,9 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
       ? t('sessions.acpSendAnnounceNow')
       : t('sessions.acpSendAnnounceQueued', { count: queueOf(snapshotRef.current).items.length + 1 }));
     if (fromDraft) {
+      if (primaryRef.current?.contains(document.activeElement)) {
+        inputRef.current?.focus({ preventScroll: true });
+      }
       if (draftRef.current === sentDraft) {
         draftRef.current = '';
         draftDirtyRef.current = false;
@@ -1631,7 +1645,10 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
       historyIndex.current = null;
       historyTextRef.current = null;
     }
-    if (immediate && live) onStop();
+    if (immediate && live) {
+      onImmediateSend?.();
+      onStop();
+    }
   }
 
   /** The person stops the turn. The host pauses the queue on that stop, unless its head
@@ -1691,7 +1708,12 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
 
   /** "Send now" on a queued prompt: it goes first, and a running or stopping turn is stopped (resending cancel). */
   function sendQueuedNow(entry: QueuedPrompt) {
+    onImmediateSend?.();
+    if (rootRef.current?.contains(document.activeElement) && document.activeElement !== inputRef.current) {
+      inputRef.current?.focus({ preventScroll: true });
+    }
     void changeAcpQueue(sessionId, { op: 'sendNow', id: entry.id }).then(() => {
+      onImmediateSend?.();
       if (turnBusy && live) onStop();
     }).catch((value) => setError(errorText(value)));
   }

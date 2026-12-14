@@ -9,7 +9,7 @@ import { AcpDuration } from './AcpDuration';
 import { AcpStep } from './AcpStep';
 import { AcpDetailContext } from './acpDetailContext';
 import { TimelineFollowContext, useViewMemory, type AcpTimelineRowState } from './acpRenderCache';
-import { toolKindView } from './acpView';
+import { computeFoldAnchorScrollTop, hasNonEmptySelectionIn, toolKindView } from './acpView';
 import { extractChangedFiles, summarizeChangedFiles, type ChangedFileEntry } from './changedFilesModel';
 import { processItemKind, type TimelineSegment } from './timelineModel';
 import styles from './acp.module.css';
@@ -92,6 +92,8 @@ export const AcpProcess = memo(function AcpProcess({
   /** The step that was on screen when the reader opened the earlier ones, and where it
    *  stood: those steps keep their place instead of being pushed down (R18). */
   const pendingEarlier = useRef<{ id: string; top: number } | null>(null);
+  /** Anchor back to the collapsed process summary when folding via the left rail after scrolling past it (R6). */
+  const pendingCollapseAnchor = useRef(false);
 
   const { items, summary, ended, interrupted } = segment;
   const open = choice ?? (detail || !ended || interrupted);
@@ -175,6 +177,20 @@ export const AcpProcess = memo(function AcpProcess({
     setChoice(!open);
   }
 
+  function collapseFromRail() {
+    if (hasNonEmptySelectionIn(bodyRef.current)) return;
+    const head = toggleRef.current;
+    const scroller = head?.closest<HTMLElement>('[role="log"]');
+    if (head && scroller) {
+      const headOffset = head.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+      if (headOffset < 16) {
+        suspendFollow();
+        pendingCollapseAnchor.current = true;
+      }
+    }
+    setChoice(false);
+  }
+
   /** "N earlier steps" (R18): the folded steps insert above the ones on screen, so the
    *  row grows where the reader is looking. Opening them must not push what they were
    *  reading down: the position of the first step that stays is kept, measured on the
@@ -207,6 +223,25 @@ export const AcpProcess = memo(function AcpProcess({
     if (!node || !scroller) return;
     scroller.scrollTop += node.getBoundingClientRect().top - pending.top;
   }, [start]);
+
+  useLayoutEffect(() => {
+    if (open || !pendingCollapseAnchor.current) return;
+    pendingCollapseAnchor.current = false;
+    const head = toggleRef.current;
+    const scroller = head?.closest<HTMLElement>('[role="log"]');
+    if (!head || !scroller) return;
+    const nextTop = computeFoldAnchorScrollTop({
+      headTop: head.getBoundingClientRect().top,
+      scrollerTop: scroller.getBoundingClientRect().top,
+      scrollTop: scroller.scrollTop,
+      scrollHeight: scroller.scrollHeight,
+      clientHeight: scroller.clientHeight,
+    });
+    if (nextTop != null) {
+      scroller.scrollTop = nextTop;
+      scroller.dispatchEvent(new Event('scroll'));
+    }
+  }, [open]);
 
   function step(item: (typeof items)[number]) {
     return <AcpStep
@@ -290,6 +325,14 @@ export const AcpProcess = memo(function AcpProcess({
     </div>
 
     {open && <div id={bodyId} ref={bodyRef} className={styles.processBody}>
+      <button
+        type="button"
+        className={styles.collapseRail}
+        data-acp-fold-rail="process"
+        aria-label={t('sessions.acpCollapseSection', { label: t('sessions.acpProcessTitle') })}
+        title={t('sessions.acpCollapseRail')}
+        onClick={collapseFromRail}
+      />
       {showKindFilters && <div className={styles.processJumps} data-acp-process-jumps="">
         {summary.kinds.map(({ kind, count }) => {
           const pressed = effectiveFilter === kind;

@@ -1,5 +1,5 @@
 import type { IconName } from '../../../components/Icon';
-import type { AcpAccess, AcpAccessDecision, AcpAccessKind, AcpMessage, AcpPlanEntry, AcpSessionSnapshot, AcpSubagent, AcpTimelineItem, AcpToolCall, AcpToolKind } from '../../../types/acp';
+import type { AcpAccess, AcpAccessDecision, AcpAccessKind, AcpCompaction, AcpMessage, AcpPlanEntry, AcpSessionSnapshot, AcpSubagent, AcpTimelineItem, AcpToolCall, AcpToolKind } from '../../../types/acp';
 
 /** The ten tool kinds the protocol names, each with its own glyph and word. A
  *  kind this view does not know reads as 'other', the generic glyph. */
@@ -820,7 +820,23 @@ export type AcpRunPhase = {
   waitingFor: 'agent' | 'approval' | 'answer' | null;
   /** The pending requests only ask for information (a form or userQuestion), not for an authorization. */
   asksQuestion: boolean;
+  /** Present only while a main-session context compaction is actively running (R5). */
+  compaction?: AcpCompaction;
 };
+
+/** Returns the newest actively running main-session compaction item, if any (R5). */
+export function activeCompaction(
+  snapshot: Pick<AcpSessionSnapshot, 'state' | 'timeline'>,
+): AcpCompaction | null {
+  if (snapshot.state === 'closed' || snapshot.state === 'failed') return null;
+  for (let index = snapshot.timeline.length - 1; index >= 0; index -= 1) {
+    const item = snapshot.timeline[index];
+    if (item.kind === 'compaction' && item.status === 'running' && !item.subagent) {
+      return item;
+    }
+  }
+  return null;
+}
 
 /**
  * One phase for a snapshot, so no two surfaces can word the same moment differently.
@@ -842,11 +858,16 @@ export function acpRunPhase(snapshot: Pick<AcpSessionSnapshot, 'state' | 'pendin
   if (state === 'starting') {
     return { phase: 'idle', labelKey: 'sessions.acpStateStarting', action: 'stop', waitingFor: null, asksQuestion: false };
   }
+  const compaction = activeCompaction(snapshot);
   if (state === 'stopping') {
-    return { phase: 'output', labelKey: 'sessions.acpStateStopping', action: 'stop', waitingFor: 'agent', asksQuestion: false };
+    return compaction
+      ? { phase: 'output', labelKey: 'sessions.acpStateStopping', action: 'stop', waitingFor: 'agent', asksQuestion: false, compaction }
+      : { phase: 'output', labelKey: 'sessions.acpStateStopping', action: 'stop', waitingFor: 'agent', asksQuestion: false };
   }
   if (state === 'ready') {
-    return { phase: 'idle', labelKey: 'sessions.stateIdle', action: 'send', waitingFor: null, asksQuestion: false };
+    return compaction
+      ? { phase: 'idle', labelKey: 'sessions.acpCompactionRunning', action: 'send', waitingFor: null, asksQuestion: false, compaction }
+      : { phase: 'idle', labelKey: 'sessions.stateIdle', action: 'send', waitingFor: null, asksQuestion: false };
   }
   const pending = new Set(snapshot.pending);
   const requests = pending.size ? snapshot.timeline.flatMap((item) => {
@@ -856,21 +877,158 @@ export function acpRunPhase(snapshot: Pick<AcpSessionSnapshot, 'state' | 'pendin
   const asksQuestion = requests.length > 0 && requests.every((entry) => isAskUserItem(entry.item));
   if (state === 'waiting_permission') {
     if (!requests.length) {
-      return { phase: 'waiting_permission', labelKey: 'sessions.acpStateWaiting', action: 'stop', waitingFor: 'approval', asksQuestion: false };
+      return compaction
+        ? { phase: 'waiting_permission', labelKey: 'sessions.acpStateWaiting', action: 'stop', waitingFor: 'approval', asksQuestion: false, compaction }
+        : { phase: 'waiting_permission', labelKey: 'sessions.acpStateWaiting', action: 'stop', waitingFor: 'approval', asksQuestion: false };
     }
     // Only a form or userQuestion permission is a question; any other permission authorizes an action.
     const question = asksQuestion;
-    return {
-      phase: question ? 'waiting_answer' : 'waiting_permission',
-      labelKey: question ? 'sessions.taskNeedsAnswer' : 'sessions.taskNeedsApproval',
-      action: 'stop', waitingFor: question ? 'answer' : 'approval', asksQuestion: question,
-    };
+    return compaction
+      ? {
+        phase: question ? 'waiting_answer' : 'waiting_permission',
+        labelKey: question ? 'sessions.taskNeedsAnswer' : 'sessions.taskNeedsApproval',
+        action: 'stop', waitingFor: question ? 'answer' : 'approval', asksQuestion: question, compaction,
+      }
+      : {
+        phase: question ? 'waiting_answer' : 'waiting_permission',
+        labelKey: question ? 'sessions.taskNeedsAnswer' : 'sessions.taskNeedsApproval',
+        action: 'stop', waitingFor: question ? 'answer' : 'approval', asksQuestion: question,
+      };
   }
-  return {
-    phase: asksQuestion ? 'waiting_answer' : 'output',
-    labelKey: asksQuestion ? 'sessions.taskNeedsAnswer' : 'sessions.stateStreaming',
-    action: 'stop', waitingFor: asksQuestion ? 'answer' : 'agent', asksQuestion,
-  };
+  const labelKey = asksQuestion
+    ? 'sessions.taskNeedsAnswer'
+    : compaction
+      ? 'sessions.acpCompactionRunning'
+      : 'sessions.stateStreaming';
+  return compaction
+    ? {
+      phase: asksQuestion ? 'waiting_answer' : 'output',
+      labelKey,
+      action: 'stop', waitingFor: asksQuestion ? 'answer' : 'agent', asksQuestion, compaction,
+    }
+    : {
+      phase: asksQuestion ? 'waiting_answer' : 'output',
+      labelKey,
+      action: 'stop', waitingFor: asksQuestion ? 'answer' : 'agent', asksQuestion,
+    };
+}
+
+export type ScrollFollowInput = {
+  following: boolean;
+  followHold: boolean;
+  scrollTop: number;
+  scrollHeight: number;
+  clientHeight: number;
+  prevTop: number;
+  prevHeight: number;
+  prevClientHeight: number;
+  userUp: boolean;
+  userDown: boolean;
+  scrollbarDrag: boolean;
+  slack?: number;
+};
+
+export type ScrollFollowDecision = {
+  /** Whether auto-follow should be active after this scroll event. */
+  atBottom: boolean;
+  /** Whether the scroller should snap synchronously to the newest bottom. */
+  snapToBottom: boolean;
+  /** Whether followHold should be cleared (reader actively scrolled back to bottom). */
+  clearFollowHold: boolean;
+};
+
+/**
+ * Pure scroll-follow state transition used by AcpTimeline (R4):
+ * - Keeps locked to bottom when streaming/layout growth increases scrollHeight while following.
+ * - Never pulls back when the reader scrolls upward (userUp / scrollbar drag up / large upward jump).
+ * - Reliably re-locks when the reader scrolls down to the bottom even if streaming grows
+ *   scrollHeight by more than `slack` in the very same frame.
+ */
+export function evaluateScrollFollowTransition(input: ScrollFollowInput): ScrollFollowDecision {
+  const slack = input.slack ?? 24;
+  const maxTop = Math.max(0, input.scrollHeight - input.clientHeight);
+  const clampedTop = Math.max(0, Math.min(input.scrollTop, maxTop));
+  const distance = maxTop - clampedTop;
+  const heightGrowth = Math.max(0, input.scrollHeight - input.prevHeight);
+  const shrink = Math.max(0, input.prevHeight - input.scrollHeight);
+  const clientGrow = Math.max(0, input.clientHeight - input.prevClientHeight);
+  const layoutDelta = Math.abs(input.scrollHeight - input.prevHeight)
+    + Math.abs(input.clientHeight - input.prevClientHeight);
+  const movedDown = clampedTop > input.prevTop + 1;
+  const movedUpBeyondShrink = clampedTop < input.prevTop - shrink - clientGrow - 2;
+  const nearBottomAfterLayout = layoutDelta > 1 && clampedTop >= maxTop - layoutDelta - slack;
+
+  if (maxTop <= slack) {
+    return { atBottom: true, snapToBottom: false, clearFollowHold: true };
+  }
+
+  if (input.following) {
+    const draggingUp = input.scrollbarDrag && clampedTop < input.prevTop - shrink - 1;
+    if (input.userUp || draggingUp) {
+      return { atBottom: false, snapToBottom: false, clearFollowHold: false };
+    }
+    if (input.scrollbarDrag) {
+      return { atBottom: distance <= slack, snapToBottom: false, clearFollowHold: false };
+    }
+    if (distance <= slack) {
+      return { atBottom: true, snapToBottom: heightGrowth > 0 && distance > 1, clearFollowHold: true };
+    }
+    if (!movedUpBeyondShrink || nearBottomAfterLayout) {
+      return { atBottom: true, snapToBottom: true, clearFollowHold: true };
+    }
+    return { atBottom: false, snapToBottom: false, clearFollowHold: false };
+  }
+
+  // Not currently following.
+  if (input.userUp) {
+    return { atBottom: false, snapToBottom: false, clearFollowHold: false };
+  }
+  const activeDown = input.userDown || movedDown;
+  if (distance <= slack) {
+    if (!input.followHold || activeDown) {
+      return { atBottom: true, snapToBottom: heightGrowth > 0 && distance > 1, clearFollowHold: true };
+    }
+    return { atBottom: false, snapToBottom: false, clearFollowHold: false };
+  }
+  const prevMaxTop = Math.max(0, input.prevHeight - input.clientHeight);
+  const reachedPrevBottom = prevMaxTop - clampedTop <= slack;
+  if (activeDown && heightGrowth > 0 && reachedPrevBottom && distance <= slack + heightGrowth) {
+    return { atBottom: true, snapToBottom: true, clearFollowHold: true };
+  }
+  return { atBottom: false, snapToBottom: false, clearFollowHold: false };
+}
+
+/**
+ * Returns true when the browser currently holds a non-empty text selection inside `container`
+ * (or anywhere when `container` is omitted), used to avoid accidental collapses on text selection (R6).
+ */
+export function hasNonEmptySelectionIn(container?: HTMLElement | null): boolean {
+  if (typeof window === 'undefined' || typeof window.getSelection !== 'function') return false;
+  const sel = window.getSelection();
+  if (!sel || sel.isCollapsed || !sel.toString().trim()) return false;
+  if (!container || sel.rangeCount === 0) return true;
+  const ancestor = sel.getRangeAt(0).commonAncestorContainer;
+  return container.contains(ancestor);
+}
+
+/**
+ * Computes the clamped scrollTop needed to bring a collapsed section's header back into view
+ * (leaving `margin` px of breathing room from the top of the scroll container) when the header
+ * had scrolled out above the viewport before collapse (R6).
+ */
+export function computeFoldAnchorScrollTop(params: {
+  headTop: number;
+  scrollerTop: number;
+  scrollTop: number;
+  scrollHeight: number;
+  clientHeight: number;
+  margin?: number;
+}): number | null {
+  const margin = params.margin ?? 16;
+  const delta = params.headTop - params.scrollerTop - margin;
+  const maxTop = Math.max(0, params.scrollHeight - params.clientHeight);
+  const nextTop = Math.max(0, Math.min(maxTop, params.scrollTop + delta));
+  return Math.abs(nextTop - params.scrollTop) > 1 ? nextTop : null;
 }
 
 /**

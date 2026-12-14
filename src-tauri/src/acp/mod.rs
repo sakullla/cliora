@@ -1016,6 +1016,9 @@ pub(crate) struct Session {
     /// Maps a local provisional message id to its early-echo rekeyed id until `finish_insertion`
     /// runs, so a rapid next turn replacing `prompt_echo` never strands an earlier turn's id.
     prompt_echo_aliases: Mutex<HashMap<String, String>>,
+    /// Context token usage observed when a root compaction enters `"running"`,
+    /// used to auto-settle stuck compactions when a later `usage_update` drops significantly.
+    compaction_baseline_used: Mutex<Option<u64>>,
     timeout: Duration,
     /// The local secret-broker approval scope. Keeping this guard alive is what
     /// makes a secret reference usable for exactly this session.
@@ -1213,6 +1216,7 @@ impl Session {
             queue: Mutex::new(queue::QueueState::default()),
             prompt_echo: Mutex::new(None),
             prompt_echo_aliases: Mutex::new(HashMap::new()),
+            compaction_baseline_used: Mutex::new(None),
             timeout: spec.timeout,
             secret_session: Mutex::new(secret_session),
             yolo: AtomicBool::new(spec.mode == LaunchMode::Yolo),
@@ -2298,12 +2302,34 @@ impl Session {
                     self.diagnostic("用量更新缺少字段，已忽略");
                     return;
                 };
-                let info = {
+                let (info, prev_used) = {
                     let mut info = guard(&self.info);
-                    info.usage = Some(usage);
-                    info.clone()
+                    let prev_used = info.usage.as_ref().map(|prev| prev.used);
+                    info.usage = Some(usage.clone());
+                    (info.clone(), prev_used)
                 };
                 self.emit_update(AcpUpdate::Info { info });
+                if guard(&self.timeline).has_running_compaction(None) {
+                    let should_settle = {
+                        let mut baseline = guard(&self.compaction_baseline_used);
+                        let reference = baseline.or(prev_used);
+                        if let Some(base) = reference {
+                            if base > 0 && usage.used.saturating_mul(100) <= base.saturating_mul(80) {
+                                *baseline = None;
+                                true
+                            } else {
+                                *baseline = Some(base.max(usage.used));
+                                false
+                            }
+                        } else {
+                            *baseline = Some(usage.used);
+                            false
+                        }
+                    };
+                    if should_settle {
+                        self.settle_running_compactions(None, "completed");
+                    }
+                }
             }
             "background_update" | "background_tasks_update" => {
                 self.apply_background(&update);
@@ -2566,6 +2592,9 @@ impl Session {
             text.push_str(&kinds.join("、"));
         }
         let turn_id = self.current_turn_id();
+        if role == "agent" && !self.replaying.load(Ordering::SeqCst) {
+            self.settle_running_compactions(subagent, "completed");
+        }
         let (outcome, refreshed_subagent, bound_message) = {
             let mut timeline = guard(&self.timeline);
             // History replayed by session/load arrives without turns. A replayed
@@ -2651,6 +2680,9 @@ impl Session {
             _ => None,
         };
         let turn_id = self.current_turn_id();
+        if role == "agent" && !self.replaying.load(Ordering::SeqCst) {
+            self.settle_running_compactions(subagent, "completed");
+        }
         let (item, refreshed, adopted) = {
             let mut timeline = guard(&self.timeline);
             let adopted = timeline.adopt_auto_message(role, message_id, subagent, text.as_deref());
@@ -3261,10 +3293,36 @@ impl Session {
                 };
                 let progress = update.get("progress").and_then(Value::as_u64);
                 let item = guard(&self.timeline).upsert_compaction(subagent, &turn_id, compaction_id, status, summary, progress);
+                if subagent.is_none() {
+                    if item.status == "running" {
+                        let current_used = guard(&self.info).usage.as_ref().map(|usage| usage.used);
+                        let mut baseline = guard(&self.compaction_baseline_used);
+                        if baseline.is_none() {
+                            *baseline = current_used;
+                        }
+                    } else if !guard(&self.timeline).has_running_compaction(None) {
+                        *guard(&self.compaction_baseline_used) = None;
+                    }
+                }
                 self.emit_update(AcpUpdate::Item { item: AcpTimelineItem::Compaction(item) });
             }
         }
         self.trim_timeline();
+    }
+
+    /// Auto-settle any still-running compaction entries in `subagent` scope and
+    /// emit item deltas so the UI never stays stuck on a stale running indicator.
+    fn settle_running_compactions(&self, subagent: Option<&str>, status: &'static str) {
+        let settled = guard(&self.timeline).settle_running_compactions(subagent, status);
+        if settled.is_empty() {
+            return;
+        }
+        if subagent.is_none() {
+            *guard(&self.compaction_baseline_used) = None;
+        }
+        for item in settled {
+            self.emit_update(AcpUpdate::Item { item: AcpTimelineItem::Compaction(item) });
+        }
     }
 
     /// A notice the agent itself announced. It keeps `source: "agent"` so the
@@ -3986,6 +4044,11 @@ impl Session {
         if withdrew {
             self.emit_pending();
         }
+        let compaction_status = match reason {
+            "cancelled" => "cancelled",
+            "failed" | "disconnected" => "failed",
+            _ => "completed",
+        };
         let item = AcpTimelineItem::Turn(AcpTurnEnd {
             id: format!("{turn_id}-end"),
             turn_id: turn_id.to_owned(),
@@ -3993,7 +4056,18 @@ impl Session {
         });
         {
             let _order = self.order();
-            guard(&self.timeline).upsert(item.clone());
+            let settled_compactions = {
+                let mut timeline = guard(&self.timeline);
+                let settled = timeline.settle_running_compactions(None, compaction_status);
+                timeline.upsert(item.clone());
+                settled
+            };
+            if !settled_compactions.is_empty() {
+                *guard(&self.compaction_baseline_used) = None;
+                for compaction in settled_compactions {
+                    self.emit_update(AcpUpdate::Item { item: AcpTimelineItem::Compaction(compaction) });
+                }
+            }
             self.emit_update(AcpUpdate::Item { item });
         }
         self.settle_status();
@@ -4379,12 +4453,19 @@ impl Session {
         self.withdraw_accesses(|_| true);
         self.close_terminals();
         let dropped: Vec<PendingPermission> = std::mem::take(&mut *guard(&self.permissions));
+        let compaction_exit_status = if *guard(&self.state) == "failed" || end_reason == "failed" {
+            "failed"
+        } else {
+            "cancelled"
+        };
         {
             let mut timeline = guard(&self.timeline);
             for pending in &dropped {
                 timeline.finish_permission(&pending.item_id, None);
             }
+            timeline.settle_all_running_compactions(compaction_exit_status);
         }
+        *guard(&self.compaction_baseline_used) = None;
         let waiting: Vec<u64> = guard(&self.requests).keys().copied().collect();
         for id in waiting {
             self.resolve_response(id, Err(RpcError::local("agent 已退出")));
@@ -4426,6 +4507,8 @@ impl Session {
         // A failure is the host's own end: it stays one even when the process
         // that failed is wound down afterwards.
         *guard(&self.end_reason) = "failed";
+        guard(&self.timeline).settle_all_running_compactions("failed");
+        *guard(&self.compaction_baseline_used) = None;
         self.diagnostic(message);
         self.notice("error", "", message.to_owned());
         self.publish();
@@ -7062,6 +7145,179 @@ mod refinement_tests {
         let png = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4];
         let encoded = base64::engine::general_purpose::STANDARD.encode(&png);
         (png, AcpAttachment::Image { mime_type: "image/png".into(), data_base64: encoded })
+    }
+
+    #[test]
+    fn running_compaction_auto_settles_on_turn_end_agent_chunk_usage_drop_and_exit() {
+        // 1) Turn end (end_turn -> completed; cancelled -> cancelled).
+        {
+            let directory = temp_dir();
+            let (io, mut agent) = pair();
+            let worker = std::thread::spawn(move || {
+                v2_open(&mut agent, "v2-compact-turn");
+                let prompt1 = agent.next_line();
+                update(
+                    &agent,
+                    "v2-compact-turn",
+                    json!({ "sessionUpdate": "compaction_update", "compactionId": "c-end", "status": "running", "progress": 800 }),
+                );
+                update(&agent, "v2-compact-turn", json!({ "sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn" }));
+                reply(&agent, &prompt1, json!({ "messageId": "u-1" }));
+
+                let prompt2 = agent.next_line();
+                update(
+                    &agent,
+                    "v2-compact-turn",
+                    json!({ "sessionUpdate": "compaction_update", "compactionId": "c-cancel", "status": "running" }),
+                );
+                update(&agent, "v2-compact-turn", json!({ "sessionUpdate": "state_update", "state": "idle", "stopReason": "cancelled" }));
+                reply(&agent, &prompt2, json!({ "messageId": "u-2" }));
+                agent.stay_connected();
+            });
+            let snap = open(v2_spec(directory.path()), io).unwrap();
+            prompt_with(&snap.id, "第一轮", &[], None).unwrap();
+            wait_until_idle(&snap.id, Duration::from_secs(8)).unwrap();
+            let current = snapshot_of(&snap.id);
+            let c_end = current
+                .timeline
+                .iter()
+                .find_map(|item| match item {
+                    AcpTimelineItem::Compaction(c) if c.compaction_id == "c-end" => Some(c),
+                    _ => None,
+                })
+                .expect("c-end 存在");
+            assert_eq!(c_end.status, "completed");
+
+            prompt_with(&snap.id, "第二轮", &[], None).unwrap();
+            wait_until_idle(&snap.id, Duration::from_secs(8)).unwrap();
+            let current = snapshot_of(&snap.id);
+            let c_cancel = current
+                .timeline
+                .iter()
+                .find_map(|item| match item {
+                    AcpTimelineItem::Compaction(c) if c.compaction_id == "c-cancel" => Some(c),
+                    _ => None,
+                })
+                .expect("c-cancel 存在");
+            assert_eq!(c_cancel.status, "cancelled");
+            close(&snap.id).unwrap();
+            worker.join().unwrap();
+        }
+
+        // 2) Subsequent agent_message_chunk settles running compaction immediately (before turn end).
+        {
+            let directory = temp_dir();
+            let (io, mut agent) = pair();
+            let worker = std::thread::spawn(move || {
+                v2_open(&mut agent, "v2-compact-chunk");
+                let prompt = agent.next_line();
+                reply(&agent, &prompt, json!({ "messageId": "u-1" }));
+                update(
+                    &agent,
+                    "v2-compact-chunk",
+                    json!({ "sessionUpdate": "compaction_update", "compactionId": "c-chunk", "status": "running", "progress": 600 }),
+                );
+                update(
+                    &agent,
+                    "v2-compact-chunk",
+                    json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "继续回复正文" } }),
+                );
+                agent.stay_connected();
+            });
+            let snap = open(v2_spec(directory.path()), io).unwrap();
+            prompt_with(&snap.id, "压缩后继续答", &[], None).unwrap();
+            wait_for(
+                || {
+                    let current = snapshot_of(&snap.id);
+                    current.timeline.iter().find_map(|item| match item {
+                        AcpTimelineItem::Compaction(c) if c.compaction_id == "c-chunk" && c.status == "completed" => Some(()),
+                        _ => None,
+                    })
+                },
+                "后续 agent_message_chunk 自动收口 running 压缩项",
+            );
+            close(&snap.id).unwrap();
+            worker.join().unwrap();
+        }
+
+        // 3) Context usage_update drop >= 20% settles running compaction; minor drop keeps it running.
+        {
+            let directory = temp_dir();
+            let (io, mut agent) = pair();
+            let worker = std::thread::spawn(move || {
+                v2_open(&mut agent, "v2-compact-usage");
+                update(&agent, "v2-compact-usage", json!({ "sessionUpdate": "usage_update", "used": 100000, "size": 200000 }));
+                let prompt = agent.next_line();
+                reply(&agent, &prompt, json!({ "messageId": "u-1" }));
+                update(
+                    &agent,
+                    "v2-compact-usage",
+                    json!({ "sessionUpdate": "compaction_update", "compactionId": "c-usage", "status": "running" }),
+                );
+                // 10% drop should NOT settle yet.
+                update(&agent, "v2-compact-usage", json!({ "sessionUpdate": "usage_update", "used": 90000, "size": 200000 }));
+                std::thread::sleep(Duration::from_millis(60));
+                // 35% drop from 100k baseline MUST settle.
+                update(&agent, "v2-compact-usage", json!({ "sessionUpdate": "usage_update", "used": 65000, "size": 200000 }));
+                agent.stay_connected();
+            });
+            let snap = open(v2_spec(directory.path()), io).unwrap();
+            wait_for(
+                || snapshot_of(&snap.id).info.usage.as_ref().filter(|u| u.used == 100_000).map(|_| ()),
+                "初始用量到达",
+            );
+            prompt_with(&snap.id, "观察用量回落", &[], None).unwrap();
+            wait_for(
+                || {
+                    let current = snapshot_of(&snap.id);
+                    current.timeline.iter().find_map(|item| match item {
+                        AcpTimelineItem::Compaction(c) if c.compaction_id == "c-usage" && c.status == "completed" => Some(()),
+                        _ => None,
+                    })
+                },
+                "用量显著回落后自动收口 running 压缩项",
+            );
+            close(&snap.id).unwrap();
+            worker.join().unwrap();
+        }
+
+        // 4) Session exit while compaction is still running settles it cleanly.
+        {
+            let directory = temp_dir();
+            let (io, mut agent) = pair();
+            let worker = std::thread::spawn(move || {
+                v2_open(&mut agent, "v2-compact-exit");
+                let prompt = agent.next_line();
+                reply(&agent, &prompt, json!({ "messageId": "u-1" }));
+                update(
+                    &agent,
+                    "v2-compact-exit",
+                    json!({ "sessionUpdate": "compaction_update", "compactionId": "c-exit", "status": "running" }),
+                );
+                // Drop agent stream immediately to simulate abrupt process exit.
+                std::thread::sleep(Duration::from_millis(40));
+            });
+            let snap = open(v2_spec(directory.path()), io).unwrap();
+            prompt_with(&snap.id, "中途退出", &[], None).unwrap();
+            wait_for(
+                || {
+                    let current = snapshot_of(&snap.id);
+                    (current.state == "closed").then_some(())
+                },
+                "会话退出",
+            );
+            let current = snapshot_of(&snap.id);
+            let c_exit = current
+                .timeline
+                .iter()
+                .find_map(|item| match item {
+                    AcpTimelineItem::Compaction(c) if c.compaction_id == "c-exit" => Some(c),
+                    _ => None,
+                })
+                .expect("c-exit 存在");
+            assert_eq!(c_exit.status, "cancelled");
+            worker.join().unwrap();
+        }
     }
 
     #[test]

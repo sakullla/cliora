@@ -617,6 +617,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     ? inspectorDockedWidth
     : 0;
   const runPhase = acpRunPhase(snapshot);
+  const compacting = Boolean(runPhase.compaction && live && !login);
   // Hide the duplicate waiting status pill whenever an approval/question decision surface
   // (expanded or minimized Action Dock, or inline pending cards / AcpPendingBar) is already shown (R5).
   const hasVisiblePendingSurface = dockItems.length > 0 || waitingApprovals.length > 0;
@@ -624,9 +625,11 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     && (runPhase.waitingFor === 'approval' || runPhase.waitingFor === 'answer');
   // While prompts wait in the queue tray, the tray sits on the input and the running step
   // already reads 执行中 in the timeline: the line above the tray would say it a second
-  // time (D12).
-  const hideRunStatus = hideDuplicateWaitingStatus
-    || (live && !login && runPhase.waitingFor === 'agent' && queueOf(snapshot).items.length > 0);
+  // time (D12). Active context compaction always surfaces in Layer-2 status (R5).
+  const hideRunStatus = !compacting && (
+    hideDuplicateWaitingStatus
+    || (live && !login && runPhase.waitingFor === 'agent' && queueOf(snapshot).items.length > 0)
+  );
 
   const setInspectorPreference = useCallback((next: boolean) => {
     if (inspectorOpen !== undefined) {
@@ -1632,7 +1635,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   const summaryFromNotice = useCallback(() => openSummaryNewForTurn(null), [openSummaryNewForTurn]);
 
   const showStatusBar = Boolean(
-    (!hideRunStatus && live && snapshot.state !== 'ready' && snapshot.state !== 'starting' && snapshot.state !== 'auth_required')
+    (!hideRunStatus && live && (compacting || (snapshot.state !== 'ready' && snapshot.state !== 'starting' && snapshot.state !== 'auth_required')))
     || (!dockedApprovals && waitingApprovals.length > 0 && offscreenApprovals.length > 0)
     || error
     || resumeKey,
@@ -1839,6 +1842,9 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
               onSend={async (text, attachments) => {
                 timelineRef.current?.jumpToLatest();
                 await onSend(text, attachments);
+              }}
+              onImmediateSend={() => {
+                timelineRef.current?.jumpToLatest();
               }}
               onStop={() => void run('stop', onStop)}
               onForceStop={() => void run('forceStop', onForceStop)}

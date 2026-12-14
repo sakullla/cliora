@@ -1,4 +1,4 @@
-import { memo, useCallback, useContext, useEffect, useId, useRef, useState } from 'react';
+import { memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon, type IconName } from '../../../components/Icon';
 import type { AcpToolCall } from '../../../types/acp';
@@ -12,8 +12,8 @@ import { stepRunning } from './acpStepMemory';
 import { AcpToolBody, renderRuns, toolOutputText, toolSummaryOf } from './AcpToolBody';
 import { useAcpContextTarget } from './acpContextTarget';
 import { isAutoApprovalCode, stepSummaryShown, type ProcessItem } from './timelineModel';
-import { toolBodyPropsEqual, useViewMemory, type AcpTimelineRowState } from './acpRenderCache';
-import { acpInputStreaming, inlineRuns, parseCommandOutput, previewText, stripOuterCodeFence, toolKindOf, toolKindView, toolStatusKey } from './acpView';
+import { TimelineFollowContext, toolBodyPropsEqual, useViewMemory, type AcpTimelineRowState } from './acpRenderCache';
+import { acpInputStreaming, computeFoldAnchorScrollTop, hasNonEmptySelectionIn, inlineRuns, parseCommandOutput, previewText, stripOuterCodeFence, toolKindOf, toolKindView, toolStatusKey } from './acpView';
 import styles from './acp.module.css';
 
 /** The open body redraws only when what it shows changes, not on every snapshot. */
@@ -183,11 +183,33 @@ export const AcpStep = memo(function AcpStep({
   const { t } = useTranslation();
   const bodyId = useId();
   const toggleRef = useRef<HTMLButtonElement | null>(null);
+  const thoughtBodyRef = useRef<HTMLDivElement | null>(null);
+  const pendingThoughtAnchor = useRef(false);
   const [override, setOverride] = useViewMemory<boolean | null>(`step:${item.id}`, null);
   // The detailed process (ADR-4) opens thoughts, long interim text and tool steps.
   const detail = useContext(AcpDetailContext);
+  const suspendFollow = useContext(TimelineFollowContext);
   const [stopping, setStopping] = useState(false);
   const [stopError, setStopError] = useState('');
+  const thoughtStepOpen = item.kind === 'message' && item.role === 'thought' ? (override ?? detail) : false;
+  useLayoutEffect(() => {
+    if (thoughtStepOpen || !pendingThoughtAnchor.current) return;
+    pendingThoughtAnchor.current = false;
+    const head = toggleRef.current;
+    const scroller = head?.closest<HTMLElement>('[role="log"]');
+    if (!head || !scroller) return;
+    const nextTop = computeFoldAnchorScrollTop({
+      headTop: head.getBoundingClientRect().top,
+      scrollerTop: scroller.getBoundingClientRect().top,
+      scrollTop: scroller.scrollTop,
+      scrollHeight: scroller.scrollHeight,
+      clientHeight: scroller.clientHeight,
+    });
+    if (nextTop != null) {
+      scroller.scrollTop = nextTop;
+      scroller.dispatchEvent(new Event('scroll'));
+    }
+  }, [thoughtStepOpen]);
   // Starts unforced, so a step that mounts already targeted opens too, and repeated locateNonce re-opens.
   const forceKey = forceOpen ? `open:${locateNonce}` : '';
   const [prevForceKey, setPrevForceKey] = useState('');
@@ -276,6 +298,19 @@ export const AcpStep = memo(function AcpStep({
   if (item.kind === 'message') {
     const open = override ?? detail;
     const preview = previewText(item.text);
+    const collapseThoughtFromRail = () => {
+      if (hasNonEmptySelectionIn(thoughtBodyRef.current)) return;
+      const head = toggleRef.current;
+      const scroller = head?.closest<HTMLElement>('[role="log"]');
+      if (head && scroller) {
+        const headOffset = head.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+        if (headOffset < 16) {
+          suspendFollow();
+          pendingThoughtAnchor.current = true;
+        }
+      }
+      setOverride(false);
+    };
     return <div
       ref={contextRef}
       data-acp-ctx="message"
@@ -296,7 +331,15 @@ export const AcpStep = memo(function AcpStep({
         {latest && streaming && <span className={styles.stepPulse} aria-hidden="true" />}
         <span className={styles.stepPreview}>{open ? t('sessions.acpRoleThought') : preview ? renderRuns(preview, searchQuery, searchCase) : ' '}</span>
       </button>
-      {open && <div id={bodyId} className={styles.stepBodyRail}>
+      {open && <div id={bodyId} ref={thoughtBodyRef} className={styles.stepBodyRail}>
+        <button
+          type="button"
+          className={`${styles.collapseRail} ${styles.stepCollapseRail}`}
+          data-acp-fold-rail="step-thought"
+          aria-label={t('sessions.acpCollapseSection', { label: t('sessions.acpRoleThought') })}
+          title={t('sessions.acpCollapseRail')}
+          onClick={collapseThoughtFromRail}
+        />
         <div className={styles.stepThoughtWrap}>
           <p className={styles.stepThought}>
             {renderInline(item.text, searchQuery, searchCase)}
