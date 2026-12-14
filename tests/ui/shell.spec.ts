@@ -1043,7 +1043,7 @@ test('workbench separates two sessions, marks a self-exit, and returns to manage
   await expect(codex.locator('strong')).toHaveText('✨ 远端修复');
   await codex.click({ button: 'right' });
   const rowMenu = page.getByRole('menu', { name: 'Codex 会话操作' });
-  await expect(rowMenu.getByRole('menuitem')).toHaveText(['置顶', '重命名会话', '再开一个', '复制工作目录路径', '打开所在文件夹', '结束此会话']);
+  await expect(rowMenu.getByRole('menuitem')).toHaveText(['置顶', '重命名会话', '归档会话', '再开一个', '复制工作目录路径', '打开所在文件夹', '结束此会话']);
   await page.keyboard.press('Escape');
   await expect(rowMenu).toHaveCount(0);
   await expect(codex).toBeFocused();

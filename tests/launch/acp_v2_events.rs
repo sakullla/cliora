@@ -1446,6 +1446,10 @@ fn audio_is_sent_only_when_the_agent_declared_it() {
     let snapshot = open(v2_spec(directory.path()), io).unwrap();
     prompt_with(&snapshot.id, "听一下", &[recording], None).unwrap();
     wait_until_idle(&snapshot.id, Duration::from_secs(8)).unwrap();
+    wait_for(
+        || (snapshot_of(&snapshot.id).foreground.insertion.state == "confirmed").then_some(()),
+        "音频消息完成插入确认并重绑定媒体 ID",
+    );
     let current = snapshot_of(&snapshot.id);
     let audio = current.media.iter().find(|record| record.kind == "audio").expect("音频有媒体记录");
     assert_eq!(audio.source, "user");

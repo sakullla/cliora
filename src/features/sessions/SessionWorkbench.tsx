@@ -2045,8 +2045,11 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     for (const session of sessions) {
       map.set(session.id, sessionPromptContext(session));
     }
+    for (const session of conversationRows) {
+      map.set(session.id, sessionPromptContext(session));
+    }
     return map;
-  }, [sessions, sessionPromptContext]);
+  }, [sessions, conversationRows, sessionPromptContext]);
   /** The project binding a launch derived from a local session carries over (a new conversation
    *  in its directory, a restart or copy, a native session continued in a new pane), so the new
    *  session keeps the project its prompts, label and records belong to. */
