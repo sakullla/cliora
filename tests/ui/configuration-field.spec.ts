@@ -1,8 +1,12 @@
 import { type Page } from '@playwright/test';
 import { expect, test } from './sharedPage';
 import { readFileSync } from 'node:fs';
-import ts from 'typescript';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import type * as TypeScript from 'typescript';
 import { setupConfigurationWorkspace } from './configuration-workspace-fixture';
+
+const ts = createRequire(path.resolve('package.json'))('typescript') as typeof TypeScript;
 
 test('Qoder settings edit and restore native values without a provider or credential chain', async ({ page }) => {
   await setupConfigurationWorkspace(page, 'qoder_cn');

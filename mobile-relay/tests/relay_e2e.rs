@@ -1506,8 +1506,13 @@ async fn slow_consumer_disconnect_aborts_writer_and_reclaims_connection_slot() {
     .encode()
     .expect("encode chunk");
 
+    let stop_flood = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let stop_flood_worker = std::sync::Arc::clone(&stop_flood);
     let flood_task = tokio::spawn(async move {
         for _ in 0..128 {
+            if stop_flood_worker.load(std::sync::atomic::Ordering::Relaxed) {
+                break;
+            }
             if host_sink
                 .send(Message::Binary(encoded_chunk.clone().into()))
                 .await
@@ -1515,14 +1520,51 @@ async fn slow_consumer_disconnect_aborts_writer_and_reclaims_connection_slot() {
             {
                 break;
             }
+            // Pace bursts slightly so `host_rx` can receive `ClientDisconnected` and stop
+            // before >3 in-flight frames trigger `ClientNotFound` replies into host's 3-slot queue.
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
         host_sink
     });
 
     let mut saw_disconnected = false;
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let mut flood_task = std::pin::pin!(flood_task);
+    let mut host_sink_opt = None;
     while tokio::time::Instant::now() < deadline {
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if saw_disconnected {
+            // Keep draining trailing `ClientNotFound` replies for frames already in flight
+            // while `flood_task` exits, so `host_ws` itself never fills its 3-slot outbound queue.
+            if host_sink_opt.is_none() {
+                tokio::select! {
+                    res = &mut flood_task => {
+                        host_sink_opt = Some(res.expect("flood task did not panic"));
+                    }
+                    msg = tokio::time::timeout(remaining, host_rx.next()) => {
+                        match msg {
+                            Ok(Some(Ok(Message::Binary(bytes)))) => match RelayFrame::decode(&bytes).unwrap() {
+                                RelayFrame::Error { code: RelayErrorCode::ClientNotFound, .. } => continue,
+                                other => panic!("unexpected frame on host after disconnect: {other:?}"),
+                            },
+                            Ok(Some(Ok(Message::Ping(_) | Message::Pong(_)))) => continue,
+                            other => panic!("unexpected host stream result after disconnect: {other:?}"),
+                        }
+                    }
+                }
+                continue;
+            }
+            // Drain any remaining already-queued `ClientNotFound` replies briefly before proceeding.
+            match tokio::time::timeout(Duration::from_millis(50), host_rx.next()).await {
+                Ok(Some(Ok(Message::Binary(bytes)))) => match RelayFrame::decode(&bytes).unwrap() {
+                    RelayFrame::Error { code: RelayErrorCode::ClientNotFound, .. } => continue,
+                    other => panic!("unexpected trailing frame on host: {other:?}"),
+                },
+                Ok(Some(Ok(Message::Ping(_) | Message::Pong(_)))) => continue,
+                Err(_) => break,
+                other => panic!("unexpected host stream result while draining: {other:?}"),
+            }
+        }
         match tokio::time::timeout(remaining, host_rx.next()).await {
             Ok(Some(Ok(Message::Binary(bytes)))) => match RelayFrame::decode(&bytes).unwrap() {
                 RelayFrame::ClientDisconnected {
@@ -1531,7 +1573,7 @@ async fn slow_consumer_disconnect_aborts_writer_and_reclaims_connection_slot() {
                     assert_eq!(conn_id, "stalled");
                     assert_eq!(reason, "slow_consumer_or_write_error");
                     saw_disconnected = true;
-                    break;
+                    stop_flood.store(true, std::sync::atomic::Ordering::Relaxed);
                 }
                 RelayFrame::Error {
                     code: RelayErrorCode::ClientNotFound,
@@ -1544,8 +1586,13 @@ async fn slow_consumer_disconnect_aborts_writer_and_reclaims_connection_slot() {
         }
     }
     assert!(saw_disconnected, "stalled client must be evicted promptly");
-    flood_task.abort();
-    let _ = flood_task.await;
+    let _host_sink = match host_sink_opt {
+        Some(sink) => sink,
+        None => tokio::time::timeout(Duration::from_secs(3), flood_task)
+            .await
+            .expect("flood task exits promptly after stop signal")
+            .expect("flood task did not panic"),
+    };
 
     // Connection slot is reclaimed cleanly (down to 1) so a healthy replacement client can connect
     // immediately under `max_connections = 2`.

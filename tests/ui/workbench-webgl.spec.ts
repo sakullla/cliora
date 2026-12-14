@@ -1,7 +1,10 @@
 import { expect, test, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import path from 'node:path';
-import ts from 'typescript';
+import type * as TypeScript from 'typescript';
+
+const ts = createRequire(path.resolve('package.json'))('typescript') as typeof TypeScript;
 
 // Exercise the installed renderer and the application's lifecycle helper directly.
 // The normal application intentionally uses DOM rendering under webdriver.

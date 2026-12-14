@@ -1,6 +1,10 @@
 import { expect, test } from './sharedPage';
 import { readFileSync } from 'node:fs';
-import ts from 'typescript';
+import { createRequire } from 'node:module';
+import path from 'node:path';
+import type * as TypeScript from 'typescript';
+
+const ts = createRequire(path.resolve('package.json'))('typescript') as typeof TypeScript;
 
 // Exercise the production lifecycle with browser AbortSignal/timers. This is
 // synthetic transport evidence; actual SSH acceptance is recorded separately.
