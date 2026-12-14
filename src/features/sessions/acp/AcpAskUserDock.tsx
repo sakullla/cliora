@@ -445,6 +445,16 @@ export function AcpActionDock({
     ? 'ask'
     : 'approvals';
 
+  // Keep activeSection synchronized whenever only one section remains so newly arriving
+  // requests in the other section never hijack focus or misroute 1–9 shortcuts.
+  useEffect(() => {
+    if (hasAsk && !hasApprovals && activeSection !== 'ask') {
+      setActiveSection('ask');
+    } else if (!hasAsk && hasApprovals && activeSection !== 'approvals') {
+      setActiveSection('approvals');
+    }
+  }, [hasAsk, hasApprovals, activeSection]);
+
   const activeAskIndex = askSteps.length
     ? Math.max(0, askSteps.findIndex((step) => step.stepKey === activeStepKey))
     : 0;
@@ -483,6 +493,10 @@ export function AcpActionDock({
   );
   const isMultiAskStep = askSteps.length > 1;
   const isLastAskStep = askSteps.length <= 1 || activeAskIndex >= askSteps.length - 1;
+  const isControlledQuestion = Boolean(
+    activeAskStep?.kind === 'question'
+    && (isMultiAskStep || Boolean(questionDrafts[activeAskStep.requestId])),
+  );
 
   function clearFieldError(requestId: string, fieldName: string) {
     setErrorsByRequest((current) => {
@@ -734,14 +748,9 @@ export function AcpActionDock({
       });
       if (!mountedRef.current) return;
 
-      const hasIssues = result.expired > 0 || result.failed > 0;
-      if (validation.plan.length > 1 || hasIssues) {
+      if (validation.plan.length > 1 || result.expired > 0) {
         const summary = formatBatchAskSummary(uiCopy, result);
-        if (hasIssues) {
-          setAskBatchResult({ summary, result });
-        } else if (validation.plan.length > 1) {
-          setAskBatchResult({ summary, result });
-        }
+        setAskBatchResult({ summary, result });
       }
       if (result.failed === 1 && validation.plan.length === 1 && result.failedErrors[0]) {
         setAskSubmitError(result.failedErrors[0]);
@@ -793,6 +802,7 @@ export function AcpActionDock({
     activeAskIndex,
     askStepsLength: askSteps.length,
     isMultiAskStep,
+    isControlledQuestion,
     busyKey,
     drafts,
     onAnswerPermission,
@@ -812,6 +822,7 @@ export function AcpActionDock({
     activeAskIndex,
     askStepsLength: askSteps.length,
     isMultiAskStep,
+    isControlledQuestion,
     busyKey,
     drafts,
     onAnswerPermission,
@@ -920,7 +931,7 @@ export function AcpActionDock({
         const index = digit - 1;
         if (index < 0 || index >= options.length) return;
         event.preventDefault();
-        if (ctx.isMultiAskStep) {
+        if (ctx.isControlledQuestion) {
           ctx.handleBatchQuestionSelect(step, ctx.activeAskIndex, options[index].optionId);
           if (!shouldAutoAdvanceOnSingleSelect(step, ctx.activeAskIndex, ctx.askStepsLength)) {
             const optionBtn = dock.querySelectorAll<HTMLButtonElement>('[data-choice-mode="question"] [data-choice-value]')[index];
@@ -1516,11 +1527,11 @@ export function AcpActionDock({
           docked
           hideFooter
           isLastStep={isLastAskStep}
-          selectedOptionId={isMultiAskStep ? (questionDrafts[activeAskStep.requestId] ?? null) : undefined}
-          onSelectOption={isMultiAskStep
+          selectedOptionId={isControlledQuestion ? (questionDrafts[activeAskStep.requestId] ?? null) : undefined}
+          onSelectOption={isControlledQuestion
             ? (optionId) => handleBatchQuestionSelect(activeAskStep, activeAskIndex, optionId)
             : undefined}
-          onSubmitSelected={isMultiAskStep ? () => void handleSubmitAskSteps() : undefined}
+          onSubmitSelected={isControlledQuestion ? () => void handleSubmitAskSteps() : undefined}
           validationError={missingQuestionIds.has(activeAskStep.requestId) ? uiCopy.questionRequiredError : null}
           onAnswer={trackAnswerPermission}
         />
@@ -1648,7 +1659,7 @@ export function AcpActionDock({
             {skipButtonLabel}
           </button>
         </> : <>
-          {(activeAskStep.kind === 'form-field' || isMultiAskStep) && <button
+          {(activeAskStep.kind === 'form-field' || isMultiAskStep || isControlledQuestion) && <button
             type={activeAskStep.kind === 'form-field' ? 'submit' : 'button'}
             form={activeAskStep.kind === 'form-field' ? activeFormId : undefined}
             className={styles.button}

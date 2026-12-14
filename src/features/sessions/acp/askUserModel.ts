@@ -321,8 +321,9 @@ export function buildElicitationSteps(
   }
 
   return paired.map(({ primary, note }) => {
-    const useMessageAsTitle = paired.length === 1 && !primary.field.title?.trim() && Boolean(rawMessage);
-    const title = useMessageAsTitle && rawMessage ? rawMessage : primary.label;
+    const fallbackMessage = copy.message || null;
+    const useMessageAsTitle = paired.length === 1 && !primary.field.title?.trim() && Boolean(fallbackMessage);
+    const title = useMessageAsTitle && fallbackMessage ? fallbackMessage : primary.label;
     const normTitle = normalizeCompare(title);
     const normDesc = normalizeCompare(primary.description);
     const normMsg = normalizeCompare(rawMessage);

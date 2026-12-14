@@ -1388,11 +1388,12 @@
   background: color-mix(in srgb, var(--accent) 16%, transparent); color: var(--accent-ink);
 }
 .choiceRadioMark {
-  display: inline-grid; flex: none; place-items: center; width: 16px; height: 16px; margin-top: 3px;
+  display: inline-grid; flex: none; place-items: center; width: 16px; height: 16px; margin-top: var(--space-0_75);
   border: 1px solid var(--line-strong); border-radius: 50%; background: var(--acp-canvas); color: var(--on-accent);
 }
 .choiceCard[data-selected] .choiceRadioMark { border-color: var(--accent); background: var(--accent); }
-.choiceCheckbox { flex: none; margin: 3px 0 0; accent-color: var(--accent); }
+.choiceCheckbox { flex: none; margin: var(--space-0_75) 0 0; accent-color: var(--accent); }
+.fieldSwitchState { color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-medium); }
 .choiceCopy { display: flex; flex: 1 1 auto; flex-direction: column; gap: var(--space-0_5); min-width: 0; }
 .choiceTitle { color: var(--text); font-weight: var(--fw-semibold); line-height: 1.4; overflow-wrap: anywhere; }
 .choiceDesc { color: var(--text-2); font-size: var(--fs-micro); line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -1523,8 +1524,8 @@
 .askTabDot { flex: none; width: 5px; height: 5px; border-radius: 50%; background: var(--accent); }
 /* Mixed AskUser vs Approval switcher pills inside the dock header. */
 .askSectionSwitch {
-  display: inline-flex; flex: none; align-items: center; gap: 2px;
-  padding: 2px; border: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
+  display: inline-flex; flex: none; align-items: center; gap: var(--space-0_5);
+  padding: var(--space-0_5); border: 1px solid color-mix(in srgb, var(--line) 80%, transparent);
   border-radius: var(--radius-pill); background: color-mix(in srgb, var(--acp-canvas) 74%, transparent);
 }
 .askSectionBtn {
@@ -1561,7 +1562,7 @@
 }
 .askStepChip {
   appearance: none; box-shadow: none;
-  display: inline-flex; flex: none; align-items: center; justify-content: center; gap: 3px;
+  display: inline-flex; flex: none; align-items: center; justify-content: center; gap: var(--space-0_75);
   min-width: 28px; height: 24px; min-height: 0; padding: 0 var(--space-1_5);
   border: 1px solid color-mix(in srgb, var(--line) 82%, transparent); border-radius: var(--radius-pill);
   background: color-mix(in srgb, var(--acp-canvas) 76%, transparent); color: var(--text-2);

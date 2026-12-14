@@ -775,7 +775,135 @@ test('concurrent batch AskUser submit reports partial failures and preserves rem
   await expect(banner).toHaveAttribute('data-batch-succeeded', '1');
   await expect(banner).toHaveAttribute('data-batch-failed', '1');
   await expect(banner).toContainText('草稿已保留');
-  // Failed question stays focused with its previously selected draft preserved.
-  await expect(dock.locator('[data-ask-step="1"]')).toHaveAttribute('data-current', 'true');
+
+  // Simulate backend settling the succeeded q-ok request from snapshot.pending, leaving ONLY 1 failed userQuestion (q-fail).
+  await page.evaluate(() => {
+    (window as any).__acpSessionState('a1', { pending: ['q-fail'], seq: 2 });
+    delete (window as any).__acpTest.failPermissionRequests['q-fail'];
+  });
+
+  // Even with only 1 remaining question, its saved draft stays selected and the submit button remains available for retry!
+  await expect(dock.locator('[data-acp-ask-progress-bar]')).toHaveCount(0);
   await expect(dock.locator('[data-choice-value="file"]')).toHaveAttribute('data-selected', 'true');
+  await expect(dock.locator('[data-acp-ask-submit]')).toBeVisible();
+
+  await dock.locator('[data-acp-ask-submit]').click();
+  await expect.poll(() => page.evaluate(() => (window as any).__acpTest.answers)).toEqual([
+    ['a1', 'q-ok', 'debug'],
+    ['a1', 'q-fail', 'file'],
+    ['a1', 'q-fail', 'file'],
+  ]);
+});
+
+test('resolving an earlier approval syncs activeSection to AskUser so newly arriving permissions never hijack 1-9 shortcuts, and boolean fields keep top-down order', async ({ page }) => {
+  const initialPerm = toolItem('call-perm-first', {
+    title: '读取状态',
+    toolKind: 'execute',
+    status: 'pending',
+    permission: {
+      requestId: 'perm-first',
+      subject: 'git status',
+      options: [
+        { optionId: 'allow-once', name: '允许一次', kind: 'allow_once' },
+        { optionId: 'reject-once', name: '拒绝', kind: 'reject_once' },
+      ],
+      outcome: null,
+    },
+  });
+  const askForm = {
+    kind: 'elicitation' as const,
+    id: 'elicitation:el-after-perm',
+    requestId: 'el-after-perm',
+    mode: 'form' as const,
+    message: '请确认发布开关与策略',
+    toolCallId: null,
+    elicitationId: null,
+    url: null,
+    site: null,
+    detail: null,
+    decision: 'pending' as const,
+    requestedSchema: {
+      type: 'object' as const,
+      required: ['mode'],
+      properties: {
+        enable_canary: {
+          type: 'boolean' as const,
+          title: '启用灰度发布',
+          description: '开启后先向 10% 流量验证新版本，观察无异常再全量推进。',
+        },
+        mode: {
+          type: 'string' as const,
+          title: '回滚策略',
+          enum: ['auto', 'manual'],
+        },
+      },
+    },
+    turnId: 'turn-1',
+    subagent: null,
+  };
+
+  await installAcpMock(page, {
+    conversations: [
+      snapshot({
+        id: 'a1',
+        state: 'waiting_permission',
+        pending: ['perm-first', 'el-after-perm'],
+        timeline: [initialPerm, askForm],
+      }),
+    ],
+  });
+  await openWorkbench(page);
+
+  const dock = page.locator('[data-acp-ask-dock="expanded"]');
+  await expect(dock).toBeVisible();
+  // First pending item is approval, so dock opens on approvals.
+  await expect(dock.locator('[data-dock-section="approvals"]')).toHaveAttribute('aria-pressed', 'true');
+
+  // Approve perm-first and remove it from pending -> dock transitions to AskUser section.
+  await dock.locator('[data-card="permission"]').getByRole('button', { name: /允许一次/ }).click();
+  await page.evaluate(() => {
+    (window as any).__acpSessionState('a1', { pending: ['el-after-perm'], seq: 2 });
+  });
+  await expect(dock).toHaveAttribute('data-ask-surface', 'ask');
+
+  // Verify boolean field renders strictly top-down: title -> description -> switch control.
+  const boolOrder = await dock.evaluate((el) => {
+    const titleRect = el.querySelector('[data-ask-step-title]')!.getBoundingClientRect();
+    const descRect = el.querySelector('[data-ask-step-description]')!.getBoundingClientRect();
+    const switchRect = el.querySelector('[role="switch"]')!.getBoundingClientRect();
+    return {
+      titleBottom: titleRect.bottom,
+      descTop: descRect.top,
+      descBottom: descRect.bottom,
+      switchTop: switchRect.top,
+    };
+  });
+  expect(boolOrder.descTop).toBeGreaterThanOrEqual(boolOrder.titleBottom - 1);
+  expect(boolOrder.switchTop).toBeGreaterThanOrEqual(boolOrder.descBottom - 1);
+
+  // Move to Step 2 (single choice) and then have a NEW permission arrive asynchronously.
+  await dock.locator('[data-acp-ask-next]').click();
+  await expect(dock.locator('[data-ask-step="1"]')).toHaveAttribute('data-current', 'true');
+
+  await page.evaluate(() => {
+    (window as any).__acpAskPermission('a1', {
+      callId: 'call-perm-late',
+      title: '危险命令',
+      toolKind: 'execute',
+      command: 'rm -rf tmp-cache',
+      requestId: 'perm-late',
+      options: [
+        { optionId: 'allow-once', name: '允许一次', kind: 'allow_once' },
+        { optionId: 'reject-once', name: '拒绝', kind: 'reject_once' },
+      ],
+    });
+  });
+
+  // Dock MUST stay on AskUser (not snap to approvals), and pressing "1" selects AskUser option 1, NEVER approving perm-late!
+  await expect(dock).toHaveAttribute('data-ask-surface', 'ask');
+  await expect(dock.locator('[data-dock-section="ask"]')).toHaveAttribute('aria-pressed', 'true');
+  await dock.locator('[data-acp-ask-context]').focus();
+  await page.keyboard.press('1');
+  await expect(dock.locator('[role="radio"][data-choice-value="auto"]')).toHaveAttribute('aria-checked', 'true');
+  expect(await page.evaluate(() => (window as any).__acpTest.answers)).toEqual([['a1', 'perm-first', 'allow-once']]);
 });

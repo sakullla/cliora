@@ -198,6 +198,15 @@ test('buildElicitationSteps pairs primary choice fields with supplementary note 
   assert.equal(emptySteps.length, 1);
   assert.equal(emptySteps[0].primaryField, null);
   assert.equal(emptySteps[0].title, '确认继续？');
+
+  // Single untitled field whose prompt message matches preceding agent text still uses copy.message as step title (not raw key).
+  const untitledRedundant = formItem('e-untitled', 'req-untitled', {
+    target_env: { type: 'string', enum: ['staging', 'prod'] },
+  }, { message: '请选择目标部署环境' });
+  const untitledSteps = buildElicitationSteps(untitledRedundant, '我已检查完配置。\n请选择目标部署环境');
+  assert.equal(untitledSteps.length, 1);
+  assert.equal(untitledSteps[0].title, '请选择目标部署环境');
+  assert.equal(untitledSteps[0].promptMessage, null);
 });
 
 test('buildAskUserSteps flattens concurrent elicitations, URL prompts, and userQuestions in timeline order', () => {

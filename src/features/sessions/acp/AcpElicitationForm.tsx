@@ -379,18 +379,23 @@ export function AcpElicitationForm({
 
     if (field.type === 'boolean') {
       return <div key={name} className={styles.field} data-field={name}>
-        {leadNode}
-        {descNode}
+        <div className={styles.askFieldHeader}>
+          <label htmlFor={id} id={`${id}-label`} className={styles.fieldLabel}>{head}</label>
+          {leadNode}
+          {descNode}
+        </div>
         <label className={styles.fieldInline}>
           <input
+            id={id}
             type="checkbox"
             role="switch"
             checked={value === true}
             disabled={disabled}
+            aria-labelledby={`${id}-label`}
             aria-describedby={describedBy}
             onChange={(event) => update(name, event.currentTarget.checked)}
           />
-          {head}
+          <span className={styles.fieldSwitchState}>{t(value === true ? 'sessions.acpSettingOn' : 'sessions.acpSettingOff')}</span>
         </label>
         {message}
       </div>;
