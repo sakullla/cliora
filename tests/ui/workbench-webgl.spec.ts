@@ -1,10 +1,12 @@
 import { expect, test, type Page } from '@playwright/test';
 import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
 import path from 'node:path';
-import type * as TypeScript from 'typescript';
+import { transformWithOxc } from 'vite';
 
-const ts = createRequire(path.resolve('package.json'))('typescript') as typeof TypeScript;
+const webglHelperJs = transformWithOxc(
+  readFileSync('src/features/sessions/terminalWebgl.ts', 'utf8'),
+  'src/features/sessions/terminalWebgl.ts',
+).then(result => result.code);
 
 // Exercise the installed renderer and the application's lifecycle helper directly.
 // The normal application intentionally uses DOM rendering under webdriver.
@@ -16,10 +18,11 @@ async function installRenderer(page: Page) {
   for (const file of ['@xterm/xterm/lib/xterm.js', '@xterm/addon-webgl/lib/addon-webgl.js']) {
     await page.addScriptTag({ path: path.resolve('node_modules', file) });
   }
-  const helper = ts.transpileModule(readFileSync('src/features/sessions/terminalWebgl.ts', 'utf8'), {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-  }).outputText;
-  await page.addScriptTag({ content: `{ const exports = {}; ${helper}; window.TerminalWebglLifecycle = exports.TerminalWebglLifecycle; }` });
+  const helper = await webglHelperJs;
+  await page.evaluate(async (code) => {
+    const mod = await import(`data:text/javascript;charset=utf-8,${encodeURIComponent(code)}`);
+    (window as any).TerminalWebglLifecycle = mod.TerminalWebglLifecycle;
+  }, helper);
   await page.evaluate(() => {
     const w = window as any;
     const set = window.setInterval.bind(window);

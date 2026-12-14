@@ -3862,7 +3862,14 @@ impl Session {
                         (turn.cancel_requested, turn.ended_while_sending.take(), false)
                     }
                 }
-                _ => (false, None, true),
+                _ => {
+                    // Distinguish a deliberate force-stop (already settled) from an
+                    // unexpected agent disconnect during send (where `exited()` cleared
+                    // `self.turn` before we spawned the waiter thread, so we must still
+                    // settle insertion state and record the disconnected turn end).
+                    let forced = guard(&self.force_stopped_turns).contains(&turn_id);
+                    (false, None, forced)
+                }
             }
         };
         if force_stopping {

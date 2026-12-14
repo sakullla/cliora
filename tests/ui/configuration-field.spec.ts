@@ -1,12 +1,21 @@
 import { type Page } from '@playwright/test';
 import { expect, test } from './sharedPage';
 import { readFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
-import path from 'node:path';
-import type * as TypeScript from 'typescript';
+import { rolldown } from 'rolldown';
 import { setupConfigurationWorkspace } from './configuration-workspace-fixture';
 
-const ts = createRequire(path.resolve('package.json'))('typescript') as typeof TypeScript;
+async function compileCjs(input: string): Promise<string> {
+  const bundle = await rolldown({
+    input,
+    external: (id) => id !== input && !id.endsWith(input),
+  });
+  try {
+    const { output } = await bundle.generate({ format: 'cjs', exports: 'named' });
+    return output[0].code;
+  } finally {
+    await bundle.close();
+  }
+}
 
 test('Qoder settings edit and restore native values without a provider or credential chain', async ({ page }) => {
   await setupConfigurationWorkspace(page, 'qoder_cn');
@@ -65,14 +74,8 @@ test('Qoder quick new profile stays on its settings view without a model prompt'
   await expect(dialog.getByLabel('推理强度', { exact: true })).toHaveValue('future-effort');
 });
 
-const component = ts.transpileModule(readFileSync('src/components/configuration/ConfigurationField.tsx', 'utf8'), {
-  compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 },
-}).outputText;
 // The component resolves copy through react-i18next; the fixture serves the
 // real zh resources so assertions keep covering the shipped strings.
-const zhCommon = ts.transpileModule(readFileSync('src/i18n/locales/zh/common.ts', 'utf8'), {
-  compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-}).outputText;
 const reactI18next = `
   const zh = require('zh-common').default;
   const lookup = (key) => key.split('.').slice(1).reduce((node, part) => node && node[part], zh);
@@ -82,18 +85,28 @@ const reactI18next = `
     return text.replace(/{{(\\w+)}}/g, (match, name) => (options && options[name] != null ? String(options[name]) : match));
   } }) };
 `;
-const sources = {
-  react: readFileSync('node_modules/react/cjs/react.development.js', 'utf8'),
-  'react-dom': readFileSync('node_modules/react-dom/cjs/react-dom.development.js', 'utf8'),
-  'react-dom/client': readFileSync('node_modules/react-dom/cjs/react-dom-client.development.js', 'utf8'),
-  scheduler: readFileSync('node_modules/scheduler/cjs/scheduler.development.js', 'utf8'),
-  'react/jsx-runtime': readFileSync('node_modules/react/cjs/react-jsx-runtime.development.js', 'utf8'),
-  'zh-common': zhCommon,
-  'react-i18next': reactI18next,
-  field: component,
-};
+let cachedSources: Promise<Record<string, string>> | null = null;
+function loadSources(): Promise<Record<string, string>> {
+  if (!cachedSources) {
+    cachedSources = Promise.all([
+      compileCjs('src/components/configuration/ConfigurationField.tsx'),
+      compileCjs('src/i18n/locales/zh/common.ts'),
+    ]).then(([component, zhCommon]) => ({
+      react: readFileSync('node_modules/react/cjs/react.development.js', 'utf8'),
+      'react-dom': readFileSync('node_modules/react-dom/cjs/react-dom.development.js', 'utf8'),
+      'react-dom/client': readFileSync('node_modules/react-dom/cjs/react-dom-client.development.js', 'utf8'),
+      scheduler: readFileSync('node_modules/scheduler/cjs/scheduler.development.js', 'utf8'),
+      'react/jsx-runtime': readFileSync('node_modules/react/cjs/react-jsx-runtime.development.js', 'utf8'),
+      'zh-common': zhCommon,
+      'react-i18next': reactI18next,
+      field: component,
+    }));
+  }
+  return cachedSources;
+}
 
 async function mount(page: Page, lateFailure: boolean | 'enum' | 'enum-no-reset' | 'number' | 'number-late-projection' | 'info' | 'restore' | 'required') {
+  const sources = await loadSources();
   await page.setContent('<div id="field-fixture"></div>');
   await page.evaluate(({ sources, lateFailure }) => {
     const cache: Record<string, { exports: unknown }> = {};
