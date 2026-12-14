@@ -1959,6 +1959,43 @@ pub fn plan_envelope(
     plan_envelope_with_progress(db, registry, home, envelope, &mut |_| {})
 }
 
+/// For a local history resume carrying an explicit working directory, ignore a
+/// linked local project when that project no longer exists, its directory is
+/// missing, or its directory differs from the explicit resume directory.
+pub(crate) fn resolve_launch_project(
+    db: &Database,
+    project_id: Option<&str>,
+    explicit_directory: Option<&str>,
+    is_history_resume: bool,
+) -> Result<Option<crate::projects::Project>, String> {
+    let Some(id) = project_id.filter(|id| !id.starts_with("remote:")) else {
+        return Ok(None);
+    };
+    let explicit_dir = explicit_directory
+        .map(str::trim)
+        .filter(|dir| !dir.is_empty());
+    let project = match projects::get(db, id) {
+        Ok(project) => project,
+        Err(_) if is_history_resume && explicit_dir.is_some() => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    if let Some(explicit_dir) = explicit_dir.filter(|_| is_history_resume) {
+        let matches_explicit = project
+            .path
+            .as_deref()
+            .and_then(|project_path| projects::checked_directory(project_path).ok())
+            .zip(projects::checked_directory(explicit_dir).ok())
+            .is_some_and(|(project_dir, target_dir)| {
+                std::fs::canonicalize(&project_dir).unwrap_or(project_dir)
+                    == std::fs::canonicalize(&target_dir).unwrap_or(target_dir)
+            });
+        if !matches_explicit {
+            return Ok(None);
+        }
+    }
+    Ok(Some(project))
+}
+
 /// Same plan as `plan_envelope`, but an explicit worktree creation reports its
 /// real stages while it runs. A plain or remote launch never calls `progress`.
 pub fn plan_envelope_with_progress(
@@ -1981,6 +2018,24 @@ pub fn plan_envelope_with_progress(
         initial_settings,
     };
     let resume = conversation_resume(&mut envelope)?;
+    let is_history_resume = resume.is_some() || envelope.request.session_id.is_some();
+    if is_history_resume
+        && envelope
+            .request
+            .project_id
+            .as_deref()
+            .is_some_and(|id| !id.starts_with("remote:"))
+        && resolve_launch_project(
+            db,
+            envelope.request.project_id.as_deref(),
+            envelope.request.directory.as_deref(),
+            true,
+        )
+        .map_err(|message| LaunchPlanError::new(LaunchStage::ProjectDirectory, message))?
+        .is_none()
+    {
+        envelope.request.project_id = None;
+    }
     let login = if envelope.acp_terminal_login {
         let request = &envelope.request;
         if request.interaction != Some(InteractionMode::Terminal) || request.mode != LaunchMode::Normal
@@ -4811,5 +4866,95 @@ b".into()),
         terminal.request.interaction = Some(InteractionMode::Terminal);
         let error = plan_envelope(&db, &registry, temp.path(), terminal).unwrap_err();
         assert!(error.message.contains("提示词过长"), "{}", error.message);
+    }
+
+    #[test]
+    fn history_resume_with_explicit_directory_ignores_stale_or_mismatched_project() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = Database::open(&temp.path().join("app.db")).unwrap();
+        let opencode_bin = temp.path().join(".opencode").join("bin");
+        std::fs::create_dir_all(&opencode_bin).unwrap();
+        std::fs::write(
+            opencode_bin.join(if cfg!(windows) { "opencode.exe" } else { "opencode" }),
+            "#!/bin/sh\n",
+        )
+        .unwrap();
+        let registry = Registry::builtins().with_fixture_installation("open_code", "1.18.33");
+
+        let stale_dir = temp.path().join("stale-project");
+        let replacement_dir = temp.path().join("replacement-dir");
+        std::fs::create_dir(&stale_dir).unwrap();
+        std::fs::create_dir(&replacement_dir).unwrap();
+        let project = crate::projects::add(
+            &db,
+            &registry,
+            stale_dir.to_str().unwrap(),
+            Some("stale"),
+            Some("open_code"),
+        )
+        .unwrap();
+        // Set a model override on the linked project and delete its directory to cover both failure modes.
+        let _ = crate::projects::set_model_override(
+            &db,
+            &registry,
+            &project.id,
+            "open_code",
+            Some("custom-model"),
+        );
+        std::fs::remove_dir_all(&stale_dir).unwrap();
+
+        // Missing linked project directory + explicit replacement directory succeeds for ACP history resume.
+        assert!(resolve_launch_project(
+            &db,
+            Some(&project.id),
+            Some(replacement_dir.to_str().unwrap()),
+            true,
+        )
+        .unwrap()
+        .is_none());
+
+        let mut req = envelope();
+        req.request.tool_id = "open_code".into();
+        req.request.project_id = Some(project.id.clone());
+        req.request.directory = Some(replacement_dir.display().to_string());
+        req.request.interaction = Some(InteractionMode::Acp);
+        req.resume_native_id = Some("hist-native-1".into());
+        req.worktree_intent = WorktreeIntent::Given;
+        let plan = plan_envelope(&db, &registry, temp.path(), req).unwrap();
+        assert_eq!(plan.interaction, InteractionMode::Acp);
+        assert_eq!(
+            std::fs::canonicalize(&plan.directory).unwrap(),
+            std::fs::canonicalize(&replacement_dir).unwrap()
+        );
+        assert_eq!(plan.resume_native_id.as_deref(), Some("hist-native-1"));
+
+        // Recreated directory matching the linked project still resolves the project, while a different existing dir ignores it.
+        std::fs::create_dir(&stale_dir).unwrap();
+        assert!(resolve_launch_project(
+            &db,
+            Some(&project.id),
+            Some(stale_dir.to_str().unwrap()),
+            true,
+        )
+        .unwrap()
+        .is_some());
+        assert!(resolve_launch_project(
+            &db,
+            Some(&project.id),
+            Some(replacement_dir.to_str().unwrap()),
+            true,
+        )
+        .unwrap()
+        .is_none());
+
+        // Normal non-resume launches still return the project (and keep project validation intact).
+        assert!(resolve_launch_project(
+            &db,
+            Some(&project.id),
+            Some(replacement_dir.to_str().unwrap()),
+            false,
+        )
+        .unwrap()
+        .is_some());
     }
 }

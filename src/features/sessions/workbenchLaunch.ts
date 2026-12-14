@@ -41,12 +41,14 @@ export function historyConversationRequest(
   const acp = descriptor.acp;
   if (!acp || acp.state === 'unsupported' || !acp.entry?.capabilities.resume) return null;
   const nativeId = session.nativeId?.trim();
-  const directory = directoryOverride?.trim() || session.effectiveCwd?.trim() || session.cwd?.trim();
+  const explicitOverride = directoryOverride?.trim() || null;
+  const directory = explicitOverride || session.effectiveCwd?.trim() || session.cwd?.trim();
   if (!nativeId || !directory) return null;
   if (mode === 'yolo' && !launchYoloSupport(descriptor, 'acp').available) return null;
   return {
     toolId: session.toolId,
-    projectId: session.projectId,
+    // An explicit recovery directory replaces the original/linked project path, so drop any stale project binding.
+    projectId: explicitOverride ? null : session.projectId,
     sessionId: null,
     mode,
     directory,

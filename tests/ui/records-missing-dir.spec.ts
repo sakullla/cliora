@@ -435,3 +435,86 @@ test('inline recovery error remains visible if resume fails after recreating the
   await expect.poll(() => page.evaluate(() => (window as any).__recreateFailProbe.clipboard)).toEqual(['native-keep-error-99']);
   expect(pageErrors).toEqual([]);
 });
+
+test('ACP missing-directory recovery strips stale projectId when choosing a replacement directory', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  await page.addInitScript(() => {
+    const launchRequests: Array<Record<string, unknown>> = [];
+    const session = {
+      id: 'acp-stale-proj-1',
+      toolId: 'codex',
+      nativeId: 'thread-acp-stale-42',
+      title: 'ACP session with deleted project dir',
+      cwd: '/tmp/deleted-project-dir',
+      model: 'gpt-5',
+      projectId: 'proj-deleted-1',
+      startedAt: 1790668800000,
+      updatedAt: 1790668805000,
+      favorite: false,
+      partial: false,
+      stale: false,
+      messageCount: 1,
+      usageCount: 0,
+    };
+    Object.assign(window, {
+      isTauri: true,
+      __acpRecoveryProbe: { launchRequests },
+      __TAURI_INTERNALS__: {
+        invoke: async (command: string, args: Record<string, any> = {}) => {
+          if (command === 'get_bootstrap') return { preferences: { schema_version: 1, managed_tools: ['codex'], theme: 'system' }, tools: [{ id: 'codex', name: 'Codex' }] };
+          if (command === 'list_cli_adapters') {
+            return {
+              registered: [{
+                id: 'codex',
+                name: 'Codex',
+                launchForm: 'cli',
+                yoloAvailable: true,
+                history: { state: 'available', reason: '' },
+                acp: { state: 'ready', entry: { capabilities: { resume: true }, yolo: { available: true, reason: '' } } },
+              }],
+              managedIds: ['codex'],
+              preservedUnknown: [],
+            };
+          }
+          if (command === 'get_launch_settings') return { selected: 'workbench', cliMode: 'normal', interaction: 'acp' };
+          if (command === 'list_projects') return [{ id: 'proj-deleted-1', name: 'Deleted Project', path: '/tmp/deleted-project-dir' }];
+          if (command === 'list_history_prices') return [];
+          if (command === 'list_history_scans') return [{ toolId: 'codex', scannedAt: Date.now(), sourceCount: 1, failedCount: 0, incomplete: false, detail: '' }];
+          if (command === 'list_history_sessions') return [{ ...session }];
+          if (command === 'get_history_session') {
+            return {
+              session: { ...session },
+              messages: [{ id: 'm1', role: 'user', text: 'Resume ACP after project deleted', timestamp: 1790668802000 }],
+              usage: [],
+              resumeReason: '原项目目录不存在，请先关联有效目录',
+              originalCwdMissing: true,
+              effectiveCwd: null,
+            };
+          }
+          if (command === 'plugin:dialog|open') return '/tmp/replacement-acp-dir';
+          if (command === 'copy_history_resume_command') return `codex resume ${session.nativeId}`;
+          if (command === 'launch_cli') {
+            launchRequests.push(args.request ?? args);
+            return { status: 'acp_started', sessionId: 'acp-sess-1', interaction: 'acp', mode: 'normal' };
+          }
+          if (command === 'plugin:event|listen' || command === 'plugin:event|unlisten') return 1;
+          return null;
+        },
+      },
+    });
+  });
+
+  await page.goto('/');
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '记录' }).click();
+
+  await page.locator('[data-missing-dir-pick]').click();
+  await expect.poll(() => page.evaluate(() => (window as any).__acpRecoveryProbe.launchRequests.length)).toBe(1);
+  const sent = await page.evaluate(() => (window as any).__acpRecoveryProbe.launchRequests[0]);
+  expect(sent.directory).toBe('/tmp/replacement-acp-dir');
+  expect(sent.projectId).toBeNull();
+  expect(sent.interaction).toBe('acp');
+  expect(sent.resumeNativeId).toBe('thread-acp-stale-42');
+  expect(pageErrors).toEqual([]);
+});

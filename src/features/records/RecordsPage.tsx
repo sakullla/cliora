@@ -491,7 +491,13 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
   // Desktop-form CLIs never open in the workbench, matching failedInWorkbench().
   const selectedDescriptor = selected ? tools.find((item) => item.id === selected.session.toolId) : undefined;
   const conversationRequest = selected && remoteTargetId === 'local' && canPlanResume
-    ? historyConversationRequest(selectedDescriptor, interactionPreference, selected.session, mode, effectiveRecoveryDir)
+    ? historyConversationRequest(
+        selectedDescriptor,
+        interactionPreference,
+        { ...selected.session, effectiveCwd: selected.effectiveCwd },
+        mode,
+        activeDirectoryOverride,
+      )
     : null;
   const remoteResumeAsConversation = selected && remoteTargetId !== 'local' && !selected.resumeReason
     ? canResumeRemoteAsConversation(selectedDescriptor, interactionPreference, selected.session, mode)
@@ -664,7 +670,13 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
     setRecoveryAction('pick');
     setBusy(true);
     toasts.clear();
-    const request = historyConversationRequest(selectedDescriptor, interactionPreference, selected.session, mode, chosen);
+    const request = historyConversationRequest(
+      selectedDescriptor,
+      interactionPreference,
+      { ...selected.session, effectiveCwd: selected.effectiveCwd },
+      mode,
+      chosen,
+    );
     try {
       const result = request
         ? await native.launchCli(request)
@@ -700,8 +712,13 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
       const updated = await native.getHistorySession(selected.session.id);
       setDetail((current) => current?.session.id === updated.session.id ? updated : current);
       setScanVersion((value) => value + 1);
-      const targetDir = updated.effectiveCwd ?? updated.session.cwd ?? selected.session.cwd;
-      const request = historyConversationRequest(selectedDescriptor, interactionPreference, updated.session, mode, targetDir);
+      const request = historyConversationRequest(
+        selectedDescriptor,
+        interactionPreference,
+        { ...updated.session, effectiveCwd: updated.effectiveCwd },
+        mode,
+        null,
+      );
       const result = request
         ? await native.launchCli(request)
         : await native.resumeHistorySession(updated.session.id, mode);

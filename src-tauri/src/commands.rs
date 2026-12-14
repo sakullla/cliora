@@ -5939,12 +5939,12 @@ fn launch_now_reported(
 ) -> Result<(launch::LaunchResult, String), Box<LaunchFailure>> {
     use launch::LaunchStage;
     let home = home().map_err(|error| LaunchFailure::new(LaunchStage::ProjectDirectory, error))?;
-    let request = envelope.request;
+    let mut request = envelope.request;
     let worktree_intent = envelope.worktree_intent;
     let task_text = envelope.task_text;
     let worktree_options = envelope.worktree;
     let resume_native_id = envelope.resume_native_id;
-    let project_id = request.project_id.clone();
+    let is_history_resume = resume_native_id.is_some() || request.session_id.is_some();
     let attach_acp = request.interaction == Some(launch::InteractionMode::Acp) && matches!(request.remote_intent, Some(launch::RemoteLaunchIntent::Reattach{..}));
     let launch_tool_id = request.tool_id.clone();
     let launch_mode = request.mode;
@@ -5952,15 +5952,30 @@ fn launch_now_reported(
     // launch::remote_launch_plan. Do not send their `remote:<id>` key through
     // the local project lookup, otherwise a valid remote project is reported
     // as “项目不存在” before the remote launch planner runs.
-    let project = project_id
-        .as_deref()
-        .filter(|id| !id.starts_with("remote:"))
-        .map(|id| {
-            app.state::<AppState>()
-                .with_database(app, |db| projects::get(db, id).map_err(native_error))
-                .map_err(|error| LaunchFailure::new(LaunchStage::ProjectDirectory, error))
+    // For history resumes with an explicit directory override (or recreated
+    // original cwd), ignore a stale/mismatched local project so a deleted
+    // project directory does not block recovery or apply wrong project rules.
+    let project = app
+        .state::<AppState>()
+        .with_database(app, |db| {
+            launch::resolve_launch_project(
+                db,
+                request.project_id.as_deref(),
+                request.directory.as_deref(),
+                is_history_resume,
+            )
+            .map_err(native_error)
         })
-        .transpose()?;
+        .map_err(|error| LaunchFailure::new(LaunchStage::ProjectDirectory, error))?;
+    if project.is_none()
+        && request
+            .project_id
+            .as_deref()
+            .is_some_and(|id| !id.starts_with("remote:"))
+    {
+        request.project_id = None;
+    }
+    let project_id = request.project_id.clone();
     if let Some(project) = &project {
         let path = project.path.as_deref().ok_or_else(|| {
             LaunchFailure::new(

@@ -65,11 +65,13 @@ test('historyConversationRequest prioritizes directoryOverride, then effectiveCw
 
   const withOverride = historyConversationRequest(descriptor, settings, session, 'normal', '/picked/dir');
   assert.equal(withOverride?.directory, '/picked/dir');
+  assert.equal(withOverride?.projectId, null);
   assert.equal(withOverride?.resumeNativeId, 'thread-9988');
   assert.equal(withOverride?.interaction, 'acp');
 
   const withEffective = historyConversationRequest(descriptor, settings, session, 'normal');
   assert.equal(withEffective?.directory, '/linked/project');
+  assert.equal(withEffective?.projectId, 'proj-1');
 
   const fallbackOriginal = historyConversationRequest(
     descriptor,
@@ -78,6 +80,7 @@ test('historyConversationRequest prioritizes directoryOverride, then effectiveCw
     'normal',
   );
   assert.equal(fallbackOriginal?.directory, '/deleted/original');
+  assert.equal(fallbackOriginal?.projectId, 'proj-1');
 
   const noDir = historyConversationRequest(
     descriptor,
