@@ -272,3 +272,166 @@ test('linked valid project uses effectiveCwd for ACP conversation resume when or
   ]);
   expect(pageErrors).toEqual([]);
 });
+
+test('workbench retry preserves picked directoryOverride after a failed terminal resume', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  await page.addInitScript(() => {
+    const resumeCalls: Array<Record<string, unknown>> = [];
+    const session = {
+      id: 'retry-override-1',
+      toolId: 'codex',
+      nativeId: 'native-retry-override-1',
+      title: 'Workbench retry override session',
+      cwd: '/tmp/deleted-retry-workspace',
+      model: 'gpt-5',
+      projectId: null,
+      startedAt: 1790668800000,
+      updatedAt: 1790668805000,
+      favorite: false,
+      partial: false,
+      stale: false,
+      messageCount: 1,
+      usageCount: 0,
+    };
+    Object.assign(window, {
+      isTauri: true,
+      __retryOverrideProbe: { resumeCalls },
+      __TAURI_INTERNALS__: {
+        invoke: async (command: string, args: Record<string, any> = {}) => {
+          if (command === 'get_bootstrap') return { preferences: { schema_version: 1, managed_tools: ['codex'], theme: 'system' }, tools: [{ id: 'codex', name: 'Codex' }] };
+          if (command === 'list_cli_adapters') return { registered: [{ id: 'codex', name: 'Codex', launchForm: 'cli', yoloAvailable: true, history: { state: 'available', reason: '' } }], managedIds: ['codex'], preservedUnknown: [] };
+          if (command === 'get_launch_settings') return { selected: 'workbench', cliMode: 'normal', interaction: 'terminal' };
+          if (command === 'list_projects' || command === 'list_history_prices' || command === 'list_workbench_sessions' || command === 'list_acp_sessions') return [];
+          if (command === 'list_history_scans') return [{ toolId: 'codex', scannedAt: Date.now(), sourceCount: 1, failedCount: 0, incomplete: false, detail: '' }];
+          if (command === 'list_history_sessions') return [{ ...session }];
+          if (command === 'get_history_session') {
+            return {
+              session: { ...session },
+              messages: [{ id: 'm1', role: 'user', text: 'Retry with override dir', timestamp: 1790668802000 }],
+              usage: [],
+              resumeReason: '原项目目录不存在，请先关联有效目录',
+              originalCwdMissing: true,
+              effectiveCwd: null,
+            };
+          }
+          if (command === 'plugin:dialog|open') return '/tmp/retry-override-dir';
+          if (command === 'copy_history_resume_command') {
+            if (!args.directoryOverride) throw new Error('原项目目录不存在，请先关联有效目录');
+            return `codex resume ${session.nativeId}`;
+          }
+          if (command === 'resume_history_session') {
+            resumeCalls.push(args);
+            if (resumeCalls.length <= 2) throw new Error('工作台恢复暂时失败');
+            return { status: 'terminal_requested', mode: args.mode };
+          }
+          if (command === 'plugin:event|listen' || command === 'plugin:event|unlisten') return 1;
+          return null;
+        },
+      },
+    });
+  });
+
+  await page.goto('/');
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '记录' }).click();
+
+  // Step 1: pick override directory (sets activeDirectoryOverride and populates readyCommand).
+  await page.locator('[data-missing-dir-pick]').click();
+  await expect(page.locator('[data-missing-dir-error]')).toBeVisible();
+
+  // Step 2: trigger primary workbench resume button -> fails in workbench and opens workbench failure banner.
+  const primaryResume = page.locator('[data-resume-interaction="terminal"]');
+  await expect(primaryResume).toBeVisible();
+  await primaryResume.click();
+
+  // Step 3: click Retry in SessionWorkbench banner -> must preserve directoryOverride!
+  const retryButton = page.getByRole('alert').getByRole('button', { name: '重试', exact: true });
+  await expect(retryButton).toBeVisible();
+  await retryButton.click();
+
+  await expect.poll(() => page.evaluate(() => (window as any).__retryOverrideProbe.resumeCalls)).toEqual([
+    { id: 'retry-override-1', mode: 'normal', directoryOverride: '/tmp/retry-override-dir' },
+    { id: 'retry-override-1', mode: 'normal', directoryOverride: '/tmp/retry-override-dir' },
+    { id: 'retry-override-1', mode: 'normal', directoryOverride: '/tmp/retry-override-dir' },
+  ]);
+  expect(pageErrors).toEqual([]);
+});
+
+test('inline recovery error remains visible if resume fails after recreating the original directory', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  await page.addInitScript(() => {
+    let recreated = false;
+    const clipboard: string[] = [];
+    const session = {
+      id: 'recreate-then-fail-1',
+      toolId: 'codex',
+      nativeId: 'native-keep-error-99',
+      title: 'Recreate ok then resume fails',
+      cwd: '/tmp/recreate-then-fail',
+      model: 'gpt-5',
+      projectId: null,
+      startedAt: 1790668800000,
+      updatedAt: 1790668805000,
+      favorite: false,
+      partial: false,
+      stale: false,
+      messageCount: 1,
+      usageCount: 0,
+    };
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: async (value: string) => { clipboard.push(value); } },
+    });
+    Object.assign(window, {
+      isTauri: true,
+      __recreateFailProbe: { clipboard },
+      __TAURI_INTERNALS__: {
+        invoke: async (command: string, args: Record<string, any> = {}) => {
+          if (command === 'get_bootstrap') return { preferences: { schema_version: 1, managed_tools: ['codex'], theme: 'system' }, tools: [{ id: 'codex', name: 'Codex' }] };
+          if (command === 'list_cli_adapters') return { registered: [{ id: 'codex', name: 'Codex', launchForm: 'cli', yoloAvailable: true, history: { state: 'available', reason: '' } }], managedIds: ['codex'], preservedUnknown: [] };
+          if (command === 'get_launch_settings') return { selected: 'external', cliMode: 'normal', interaction: 'terminal' };
+          if (command === 'list_projects' || command === 'list_history_prices') return [];
+          if (command === 'list_history_scans') return [{ toolId: 'codex', scannedAt: Date.now(), sourceCount: 1, failedCount: 0, incomplete: false, detail: '' }];
+          if (command === 'list_history_sessions') return [{ ...session }];
+          if (command === 'get_history_session') {
+            return {
+              session: { ...session },
+              messages: [{ id: 'm1', role: 'user', text: 'Recreate then fail resume', timestamp: 1790668802000 }],
+              usage: [],
+              resumeReason: recreated ? null : '原项目目录不存在，请先关联有效目录',
+              originalCwdMissing: !recreated,
+              effectiveCwd: recreated ? session.cwd : null,
+            };
+          }
+          if (command === 'set_history_project' && args.recreateMissingDir) {
+            recreated = true;
+            return null;
+          }
+          if (command === 'copy_history_resume_command') return `codex resume ${session.nativeId}`;
+          if (command === 'resume_history_session') throw new Error('终端启动失败：找不到 CLI 二进制');
+          if (command === 'plugin:event|listen' || command === 'plugin:event|unlisten') return 1;
+          return null;
+        },
+      },
+    });
+  });
+
+  await page.goto('/');
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '记录' }).click();
+
+  await page.locator('[data-missing-dir-recreate]').click();
+  // Missing-dir panel unmounts because originalCwdMissing is now false,
+  // yet inline recovery error stays visible with the exact reason and native session ID.
+  await expect(page.locator('[data-missing-dir-recovery]')).toBeHidden();
+  await expect(page.locator('[data-missing-dir-error]')).toBeVisible();
+  await expect(page.locator('[data-missing-dir-error]')).toContainText('终端启动失败：找不到 CLI 二进制');
+  await expect(page.locator('[data-missing-dir-error]')).toContainText('native-keep-error-99');
+
+  // Native session ID copy button in header remains visible and copyable.
+  await page.locator('[data-native-id-copy]').click();
+  await expect.poll(() => page.evaluate(() => (window as any).__recreateFailProbe.clipboard)).toEqual(['native-keep-error-99']);
+  expect(pageErrors).toEqual([]);
+});

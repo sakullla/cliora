@@ -1661,7 +1661,14 @@ fn validate_recreatable_directory(path: &Path) -> Result<PathBuf, String> {
     for component in path.components() {
         prefix.push(component.as_os_str());
         if let Ok(meta) = fs::symlink_metadata(&prefix) {
-            let is_dir = if meta.file_type().is_symlink() {
+            #[cfg(windows)]
+            let reparse = {
+                use std::os::windows::fs::MetadataExt;
+                meta.file_attributes() & 0x400 != 0
+            };
+            #[cfg(not(windows))]
+            let reparse = false;
+            let is_dir = if meta.file_type().is_symlink() || reparse {
                 if !crate::path_policy::is_platform_directory_alias(&prefix) {
                     return Err("原目录路径包含符号链接，出于安全考虑已拒绝重建".into());
                 }

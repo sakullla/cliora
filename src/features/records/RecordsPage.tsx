@@ -733,6 +733,7 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
 
   async function resume(interaction: 'preferred' | 'terminal' = 'preferred') {
     if (!selected || !readyCommand) return;
+    setRecoveryError(null);
     setBusy(true); toasts.clear();
     const request = interaction === 'preferred' ? conversationRequest : null;
     const remote = !request && remoteTargetId !== 'local';
@@ -1047,8 +1048,8 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
               {nativeIdCopied > 0 ? t('records.page.nativeIdCopied') : t('records.page.copyNativeId')}
             </Button>}
           </div>
-          {shownRecoveryError && <p className={styles.missingDirError} role="alert" data-missing-dir-error="">{shownRecoveryError}</p>}
         </div>}
+        {!openedChild && shownRecoveryError && <p className={styles.missingDirError} role="alert" data-missing-dir-error="">{shownRecoveryError}</p>}
         {openedChild ? <div className={styles.resume}><Button size="sm" onClick={() => setChildPath((path) => path.slice(0, -1))}>{t('records.association.back')}</Button></div> : <>{remoteTargetId !== 'local' && selected.session.cwd ? <p className={styles.fullPath}>{displayPath(selected.session.cwd)}</p> : null}<div className={styles.resume}>
           {readyCommand && <Button variant="primary" size="sm" data-resume-interaction={resumeAsConversation ? 'acp' : 'terminal'} icon={<Icon name={resumeAsConversation ? 'sparkle' : resumeInWorkbench ? 'terminal' : 'tool'} size={14} />} disabled={busy} onClick={() => void resume()}>{busy ? t(resumeAsConversation ? 'records.page.resumingConversation' : resumeInWorkbench ? 'records.page.resumingWorkbench' : 'records.page.resuming') : t(resumeAsConversation ? 'records.page.resumeConversation' : resumeInWorkbench ? 'records.page.resumeWorkbench' : 'records.page.resume')}{mode === 'yolo' && ' · YOLO'}</Button>}
           <details className={styles.moreActions} ref={actionsRef} key={selected.session.id}><summary>{t('records.page.options')}</summary><div className={styles.actionPanel}>

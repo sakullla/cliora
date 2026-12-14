@@ -124,3 +124,11 @@ test('AcpHistoryDialog displays, copies, and filters sessions by nativeId', () =
   assert.match(src, /data-acp-history-native-id=/);
   assert.match(src, /data-acp-history-copy-id=/);
 });
+
+test('SessionWorkbench retry forwards failure.retry.directoryOverride for local history resume', () => {
+  const src = readFileSync(new URL('../../src/features/sessions/SessionWorkbench.tsx', import.meta.url), 'utf8');
+  assert.match(
+    src,
+    /native\.resumeHistorySession\(\s*failure\.retry\.id\s*,\s*failure\.retry\.mode\s*,\s*failure\.retry\.directoryOverride\s*\)/,
+  );
+});
