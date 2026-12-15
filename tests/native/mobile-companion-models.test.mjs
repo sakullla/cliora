@@ -801,6 +801,27 @@ test('Theme preference resolution, readable connection error classification, sem
     classifyPairingError({ code: 'pairing_replayed', message: 'Ticket already used' }),
     'pairing_replayed',
   );
+  assert.equal(
+    classifyPairingError({
+      code: 'short_code_unsupported_origin',
+      message: 'Short-code redemption is only supported on the desktop-served Web companion origin',
+    }),
+    'short_code_unsupported_origin',
+  );
+  assert.equal(
+    classifyPairingError({
+      code: 'rate_limited',
+      message: 'Too many short-code attempts; please wait and retry',
+    }),
+    'rate_limited',
+  );
+  assert.equal(
+    classifyPairingError({
+      code: 'short_code_failed',
+      message: 'Short-code redemption failed (HTTP 500)',
+    }),
+    'short_code_failed',
+  );
 
   // 3. Semantic quota progress bar tones
   assert.equal(classifyQuotaProgressTone(38), 'ok');

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useMobileI18n } from '../i18n/mobileI18n';
 import {
   cancelNativeQrScan,
+  canRedeemSameOriginShortCode,
   isWebCompanionRuntime,
   mobileApi,
   normalizeCommandError,
@@ -53,6 +54,7 @@ export function PairingSheet({
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
+  const shortCodeAllowed = canRedeemSameOriginShortCode();
   const classified = useMemo(() => classifyPairingInput(uri), [uri]);
 
   useEffect(() => {
@@ -125,13 +127,15 @@ export function PairingSheet({
           break;
         case 'denied':
           setCameraDenied(true);
-          setScanNotice(t('pair.scanDenied'));
+          setScanNotice(shortCodeAllowed ? t('pair.scanDenied') : t('pair.scanDeniedNative'));
           break;
         case 'unsupported':
           setScanNotice(
             isWebCompanionRuntime() || capabilities?.platform === 'web'
               ? t('pair.scanUnsupportedWeb')
-              : t('pair.scanUnsupported'),
+              : shortCodeAllowed
+                ? t('pair.scanUnsupported')
+                : t('pair.scanUnsupportedNative'),
           );
           break;
       }
@@ -167,6 +171,10 @@ export function PairingSheet({
 
   const handlePair = async () => {
     if (classified.kind === 'empty') return;
+    if (classified.kind === 'short_code' && !shortCodeAllowed) {
+      setError(t('pair.error.short_code_unsupported_origin'));
+      return;
+    }
     setSubmitting(true);
     setError(null);
     try {
@@ -192,7 +200,12 @@ export function PairingSheet({
         } catch (err) {
           const norm = normalizeCommandError(err);
           const errCode = classifyPairingError(norm);
-          if (errCode === 'pairing_expired' || errCode === 'pairing_replayed') {
+          if (
+            errCode === 'pairing_expired' ||
+            errCode === 'pairing_replayed' ||
+            errCode === 'short_code_unsupported_origin' ||
+            errCode === 'rate_limited'
+          ) {
             setError(t(`pair.error.${errCode}`));
           } else {
             setError(t('pair.error.short_code_failed'));
@@ -296,22 +309,35 @@ export function PairingSheet({
           )}
 
           <label className="field">
-            <span className="field__label">{t('pair.uriLabel')}</span>
+            <span className="field__label">
+              {shortCodeAllowed ? t('pair.uriLabel') : t('pair.uriLabelNative')}
+            </span>
             <textarea
               className="field__textarea"
               rows={3}
               value={uri}
               onChange={(e) => setUri(e.target.value)}
-              placeholder={t('pair.uriPlaceholder')}
+              placeholder={
+                shortCodeAllowed ? t('pair.uriPlaceholder') : t('pair.uriPlaceholderNative')
+              }
               data-testid="pair-uri-input"
             />
           </label>
 
-          {classified.kind === 'short_code' && (
-            <div className="notice-box notice-box--accent" data-testid="pair-short-code-hint">
-              {t('pair.shortCodeDetected', { code: classified.normalized })}
-            </div>
-          )}
+          {classified.kind === 'short_code' &&
+            (shortCodeAllowed ? (
+              <div className="notice-box notice-box--accent" data-testid="pair-short-code-hint">
+                {t('pair.shortCodeDetected', { code: classified.normalized })}
+              </div>
+            ) : (
+              <div
+                className="notice-box notice-box--warning"
+                role="alert"
+                data-testid="pair-short-code-unsupported"
+              >
+                {t('pair.shortCodeUnsupportedHint')}
+              </div>
+            ))}
 
           {classified.kind === 'web_url' && !preview && !error && (
             <div className="notice-box notice-box--info">{t('pair.webUrlDetected')}</div>
@@ -358,12 +384,16 @@ export function PairingSheet({
             type="button"
             className="btn btn--primary"
             onClick={() => void handlePair()}
-            disabled={submitting || classified.kind === 'empty'}
+            disabled={
+              submitting ||
+              classified.kind === 'empty' ||
+              (classified.kind === 'short_code' && !shortCodeAllowed)
+            }
             data-testid="pair-submit-btn"
           >
             {submitting
               ? t('pair.pairing')
-              : classified.kind === 'short_code'
+              : classified.kind === 'short_code' && shortCodeAllowed
                 ? t('pair.submitShortCode')
                 : t('pair.submit')}
           </button>

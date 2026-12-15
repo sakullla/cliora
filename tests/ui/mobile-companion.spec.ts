@@ -89,6 +89,22 @@ type HarnessOptions = {
   deferOverviewForHostId?: string;
   scanQrResult?: { status: 'scanned'; value: string } | { status: 'cancelled' } | { status: 'denied'; reason?: string } | { status: 'unsupported'; reason?: string };
   openCameraSettingsResult?: boolean;
+  canRedeemSameOriginShortCode?: boolean;
+  redeemShortCodeOutcome?:
+    | {
+        ok: true;
+        result: {
+          uri: string;
+          ticketId: string;
+          expiresAt: number;
+          targetSessionId?: string | null;
+          targetSessionKind?: 'acp' | 'pty' | null;
+        };
+      }
+    | {
+        ok: false;
+        error: { code: string; message: string; retryable?: boolean };
+      };
 };
 
 async function installMobileCompanionBridge(page: Page, options: HarnessOptions = {}) {
@@ -99,6 +115,7 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
     const localNotifActionListeners = new Set<(route: any) => void>();
     const rpcLog: Array<{ method: string; params?: any }> = [];
     const invokedCommands: Array<{ cmd: string; args: any }> = [];
+    const redeemedShortCodes: string[] = [];
     let openCameraSettingsCalls = 0;
 
     const emit = (event: any) => {
@@ -1137,6 +1154,7 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
     win.__MOBILE_TEST_CONTROL__ = {
       rpcLog,
       invokedCommands,
+      redeemedShortCodes,
       getOpenCameraSettingsCalls: () => openCameraSettingsCalls,
       emit,
       emitLocalNotification,
@@ -1201,6 +1219,21 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
         openCameraSettingsCalls += 1;
         return opts.openCameraSettingsResult ?? true;
       },
+      ...(opts.canRedeemSameOriginShortCode !== undefined
+        ? { canRedeemSameOriginShortCode: opts.canRedeemSameOriginShortCode }
+        : {}),
+      ...(opts.redeemShortCodeOutcome
+        ? {
+            redeemShortCode: async (shortCode: string) => {
+              redeemedShortCodes.push(shortCode);
+              const outcome = opts.redeemShortCodeOutcome!;
+              if (outcome.ok) {
+                return outcome.result;
+              }
+              throw outcome.error;
+            },
+          }
+        : {}),
       subscribe: (handler: (event: any) => void) => {
         listeners.add(handler);
         return () => listeners.delete(handler);
@@ -2204,7 +2237,7 @@ test('PairingSheet handles native QR camera permission denied fallback, scanned 
   const pageErrors: string[] = [];
   page.on('pageerror', (err) => pageErrors.push(err.message));
 
-  // 1. Camera permission denied shows settings button + fallback without crashing
+  // 1. Camera permission denied shows settings button + native fallback (no 8-char short code suggestion) without crashing
   await installMobileCompanionBridge(page, {
     paired: false,
     scanQrResult: { status: 'denied', reason: 'camera_permission_denied' },
@@ -2214,15 +2247,18 @@ test('PairingSheet handles native QR camera permission denied fallback, scanned 
   await page.getByTestId('pair-scan-qr-btn').click();
   await expect(page.getByTestId('pair-camera-denied')).toBeVisible();
   await expect(page.getByTestId('pair-camera-denied')).toContainText('相机权限已被拒绝');
+  await expect(page.getByTestId('pair-camera-denied')).not.toContainText('短码');
   await page.getByTestId('pair-open-settings-btn').click();
   const settingsCalls = await page.evaluate(() =>
     (window as any).__MOBILE_TEST_CONTROL__.getOpenCameraSettingsCalls(),
   );
   expect(settingsCalls).toBe(1);
 
-  // Short code input is detected and normalized cleanly
+  // In native runtime, entering an 8-char short code warns it is desktop-Web-only and disables submit
   await page.getByTestId('pair-uri-input').fill('ab12cd34');
-  await expect(page.getByTestId('pair-short-code-hint')).toContainText('AB12-CD34');
+  await expect(page.getByTestId('pair-short-code-unsupported')).toBeVisible();
+  await expect(page.getByTestId('pair-short-code-hint')).toHaveCount(0);
+  await expect(page.getByTestId('pair-submit-btn')).toBeDisabled();
   await assertNoHorizontalOverflow(page, 'pairing-denied-and-shortcode');
 
   // 2. Scanned Web `#pair=...&session=acp-main&kind=acp` URL previews host & pairs straight into session
@@ -2412,5 +2448,141 @@ test('Regression: language toggle never re-runs bootstrap, failed #pair preserve
   await expect(page.getByTestId('connection-banner')).not.toContainText('Unable to reach desktop host');
   await assertNoHorizontalOverflow(page, 'banner-unreachable-localized');
 
+  expect(pageErrors).toEqual([]);
+});
+
+test('Short-code pairing contract: desktop Web submit, unsupported-origin/rate-limited errors, and Native Companion App guard', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  // (a) Desktop-served Web/PWA short-code submit: redeems short code and pairs straight into targetSessionId
+  await installMobileCompanionBridge(page, {
+    paired: false,
+    canRedeemSameOriginShortCode: true,
+    redeemShortCodeOutcome: {
+      ok: true,
+      result: {
+        uri: 'cliora-pair://v1/valid-studio-ticket',
+        ticketId: 'tkt-short-1',
+        expiresAt: 1765600200,
+        targetSessionId: 'acp-main',
+        targetSessionKind: 'acp',
+      },
+    },
+  });
+  await page.goto(baseUrl);
+  await page.getByTestId('empty-pair-btn').click();
+  await expect(page.getByTestId('pair-uri-input')).toHaveAttribute('placeholder', /ABCD-1234/);
+  await page.getByTestId('pair-uri-input').fill('ABCD-1234');
+  await expect(page.getByTestId('pair-short-code-hint')).toBeVisible();
+  await expect(page.getByTestId('pair-short-code-hint')).toContainText('ABCD-1234');
+  await expect(page.getByTestId('pair-submit-btn')).toBeEnabled();
+  await page.getByTestId('pair-submit-btn').click();
+
+  await expect(page.getByTestId('acp-session-view')).toBeVisible();
+  await expect(page.getByTestId('header-host-switcher')).toContainText('Studio-Linux');
+  const redeemedCalls = await page.evaluate(() => ({
+    redeemed: (window as any).__MOBILE_TEST_CONTROL__.redeemedShortCodes,
+    paired: (window as any).__MOBILE_TEST_CONTROL__.invokedCommands.filter(
+      (entry: any) => entry.cmd === 'mobile_pair_host',
+    ),
+  }));
+  expect(redeemedCalls.redeemed).toEqual(['ABCD-1234']);
+  expect(redeemedCalls.paired).toHaveLength(1);
+  expect(redeemedCalls.paired[0].args?.uri).toBe('cliora-pair://v1/valid-studio-ticket');
+  await assertNoHorizontalOverflow(page, 'short-code-desktop-web-paired');
+
+  // (b1) Relay / non-desktop Web origin short-code submit: displays unsupported-origin guidance (never "expired" / "已过期")
+  await installMobileCompanionBridge(page, {
+    paired: false,
+    canRedeemSameOriginShortCode: true,
+    redeemShortCodeOutcome: {
+      ok: false,
+      error: {
+        code: 'short_code_unsupported_origin',
+        message: 'not supported',
+        retryable: false,
+      },
+    },
+  });
+  await page.goto(baseUrl);
+  await page.getByTestId('empty-pair-btn').click();
+  await page.getByTestId('pair-uri-input').fill('ABCD-1234');
+  await page.getByTestId('pair-submit-btn').click();
+
+  const unsupportedErr = page.getByTestId('pair-error');
+  await expect(unsupportedErr).toBeVisible();
+  await expect(unsupportedErr).toContainText('桌面端 Cliora Web');
+  await expect(unsupportedErr).toContainText('cliora-pair://');
+  await expect(unsupportedErr).not.toContainText('已过期');
+  await expect(unsupportedErr).not.toContainText(/expired/i);
+  await assertNoHorizontalOverflow(page, 'short-code-unsupported-origin-error');
+
+  // (b2) Rate-limited short-code submit displays localized rate-limit guidance
+  await installMobileCompanionBridge(page, {
+    paired: false,
+    canRedeemSameOriginShortCode: true,
+    redeemShortCodeOutcome: {
+      ok: false,
+      error: {
+        code: 'rate_limited',
+        message: 'Too many short-code attempts',
+        retryable: true,
+      },
+    },
+  });
+  await page.goto(baseUrl);
+  await page.getByTestId('empty-pair-btn').click();
+  await page.getByTestId('pair-uri-input').fill('ABCD-1234');
+  await page.getByTestId('pair-submit-btn').click();
+
+  const rateLimitErr = page.getByTestId('pair-error');
+  await expect(rateLimitErr).toBeVisible();
+  await expect(rateLimitErr).toContainText('次数过多');
+  await expect(rateLimitErr).not.toContainText('已过期');
+  await assertNoHorizontalOverflow(page, 'short-code-rate-limited-error');
+
+  // (c) Native Companion App guard: no short-code suggestions, warning banner, disabled submit, and zero /api/pair-code fetches
+  const pairCodeRequests: string[] = [];
+  const onRequest = (req: { url: () => string }) => {
+    if (req.url().includes('/api/pair-code')) {
+      pairCodeRequests.push(req.url());
+    }
+  };
+  page.on('request', onRequest);
+
+  await installMobileCompanionBridge(page, {
+    paired: false,
+    canRedeemSameOriginShortCode: false,
+    scanQrResult: { status: 'denied', reason: 'camera_permission_denied' },
+  });
+  await page.goto(baseUrl);
+  await page.getByTestId('empty-pair-btn').click();
+
+  // Trigger camera denied -> must NOT suggest 8-char short codes
+  await page.getByTestId('pair-scan-qr-btn').click();
+  await expect(page.getByTestId('pair-camera-denied')).toBeVisible();
+  await expect(page.getByTestId('pair-camera-denied')).toContainText('cliora-pair://');
+  await expect(page.getByTestId('pair-camera-denied')).not.toContainText('短码');
+  await expect(page.getByTestId('pair-camera-denied')).not.toContainText(/short code/i);
+
+  // Placeholder must NOT advertise 8-char short codes
+  const nativePlaceholder = (await page.getByTestId('pair-uri-input').getAttribute('placeholder')) ?? '';
+  expect(nativePlaceholder).toContain('cliora-pair://');
+  expect(nativePlaceholder).not.toContain('ABCD-1234');
+  expect(nativePlaceholder).not.toContain('短码');
+  expect(nativePlaceholder.toLowerCase()).not.toContain('short code');
+
+  // Typing 8-char short code renders warning notice, disables submit, and makes zero /api/pair-code requests
+  await page.getByTestId('pair-uri-input').fill('ABCD-1234');
+  await expect(page.getByTestId('pair-short-code-unsupported')).toBeVisible();
+  await expect(page.getByTestId('pair-short-code-unsupported')).toContainText('cliora-pair://');
+  await expect(page.getByTestId('pair-short-code-hint')).toHaveCount(0);
+  await expect(page.getByTestId('pair-submit-btn')).toBeDisabled();
+  await page.waitForTimeout(150);
+  expect(pairCodeRequests).toEqual([]);
+  await assertNoHorizontalOverflow(page, 'short-code-native-app-guard');
+
+  page.off('request', onRequest);
   expect(pageErrors).toEqual([]);
 });

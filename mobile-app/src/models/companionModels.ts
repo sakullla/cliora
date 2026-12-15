@@ -1116,6 +1116,9 @@ export type PairingErrorCode =
   | 'pairing_expired'
   | 'pairing_replayed'
   | 'pairing_invalid'
+  | 'short_code_unsupported_origin'
+  | 'rate_limited'
+  | 'short_code_failed'
   | 'mixed_content'
   | 'host_offline'
   | 'unreachable_lan_only'
@@ -1137,6 +1140,19 @@ export function classifyPairingError(
   const msg = (err.message ?? '').trim().toLowerCase();
   const lanOnly = Boolean(options?.lanOnly);
 
+  if (code === 'short_code_unsupported_origin') {
+    return 'short_code_unsupported_origin';
+  }
+  if (
+    code === 'rate_limited' ||
+    msg.includes('too many short-code attempts') ||
+    msg.includes('rate limit')
+  ) {
+    return 'rate_limited';
+  }
+  if (code === 'short_code_failed') {
+    return 'short_code_failed';
+  }
   if (code === 'pairing_expired' || msg.includes('ticket expired') || msg.includes('pairing expired')) {
     return 'pairing_expired';
   }
