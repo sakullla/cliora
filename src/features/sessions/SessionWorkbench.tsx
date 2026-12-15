@@ -3434,31 +3434,54 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     setBranchDraft('');
     if (targetOverride && targetOverride !== activeTargetId) setActiveTargetId(targetOverride);
     let nextToolId = effectiveLaunchToolId;
+    let nextWorkspaceValue = inheritedValue;
     if (prefill?.projectId) {
       const project = projects.find((item) => item.id === prefill.projectId);
       const repoOption = project?.workspaceBacked ? businessRepositoryOptions.find((option) => !option.worktree && option.selection.projectId === prefill.projectId) : undefined;
       if (repoOption) {
+        nextWorkspaceValue = repoOption.value;
         setWorkspaceValue(repoOption.value);
         setBusinessSelection(repoOption.selection);
-        setDialogPlace('direct');
-        dialogPlaceTouched.current = true;
+        if (!prefill.place) {
+          setDialogPlace('direct');
+          dialogPlaceTouched.current = true;
+        }
       } else {
-        setWorkspaceValue('project:' + prefill.projectId);
+        nextWorkspaceValue = 'project:' + prefill.projectId;
+        setBusinessSelection(null);
+        setWorkspaceValue(nextWorkspaceValue);
       }
       if (project?.preferredTool && terminalTools.some((item) => item.id === project.preferredTool)) nextToolId = project.preferredTool;
     } else if (prefill?.remoteProjectId) {
       const project = remoteProjects.find((item) => item.id === prefill.remoteProjectId);
-      setWorkspaceValue('remote:' + prefill.remoteProjectId);
+      nextWorkspaceValue = 'remote:' + prefill.remoteProjectId;
+      setBusinessSelection(null);
+      setWorkspaceValue(nextWorkspaceValue);
       if (project?.preferredTool && terminalTools.some((item) => item.id === project.preferredTool)) nextToolId = project.preferredTool;
     } else if (prefill?.directory) {
-      setCustomFolderPath(prefill.directory);
-      setWorkspaceValue('custom:' + prefill.directory);
+      const repoOption = dialogTarget === 'local'
+        ? businessRepositoryOptions.find((option) => sameDirectory(option.selection.directory, prefill.directory!))
+        : undefined;
+      if (repoOption) {
+        nextWorkspaceValue = repoOption.value;
+        setWorkspaceValue(repoOption.value);
+        setBusinessSelection(repoOption.selection);
+        if (!prefill.place) {
+          setDialogPlace('direct');
+          dialogPlaceTouched.current = true;
+        }
+      } else {
+        nextWorkspaceValue = 'custom:' + prefill.directory;
+        setBusinessSelection(null);
+        setCustomFolderPath(prefill.directory);
+        setWorkspaceValue(nextWorkspaceValue);
+      }
     }
     if (prefill?.toolId && terminalTools.some((item) => item.id === prefill.toolId)) nextToolId = prefill.toolId;
     if (prefill) setLaunchToolId(nextToolId);
     // Each opening starts from the saved default mode, not the previous dialog's choice.
     launchModeTouched.current = false;
-    applyPreferredMode(launchSettings, prefill ? (prefill.projectId || prefill.remoteProjectId ? 'project' : 'cli') : dialogModeTarget(inheritedValue), nextToolId);
+    applyPreferredMode(launchSettings, dialogModeTarget(nextWorkspaceValue), nextToolId);
     setAdvancedOpen(false);
     // Every opening starts from the tool's declared default protocol (until the
     // user changes it in this dialog) and an empty session environment.
@@ -3582,9 +3605,17 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       // Cancelling the dialog resolves null and needs no feedback.
       if (typeof picked === 'string' && picked.trim()) {
         const clean = picked.trim();
-        setBusinessSelection(null);
-        setCustomFolderPath(clean);
-        setWorkspaceValue(`custom:${clean}`);
+        const repoOption = businessRepositoryOptions.find((option) => sameDirectory(option.selection.directory, clean));
+        if (repoOption) {
+          setBusinessSelection(repoOption.selection);
+          setWorkspaceValue(repoOption.value);
+          setDialogPlace('direct');
+          dialogPlaceTouched.current = true;
+        } else {
+          setBusinessSelection(null);
+          setCustomFolderPath(clean);
+          setWorkspaceValue(`custom:${clean}`);
+        }
         setDialogError('');
       }
     } catch (value) {
@@ -3788,8 +3819,17 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       const baseOptions: { base?: WorktreeBase; branch?: string } = confirmed
         ? { ...(preview ? { base: baseOf(preview) } : {}), ...(explicitBranch ? { branch: explicitBranch } : {}) }
         : {};
+      const effectiveBusinessSelection = !remoteLaunch && businessSelection && (
+        directory
+          ? sameDirectory(businessSelection.directory, directory)
+          : projectId
+            ? businessSelection.projectId === projectId
+            : false
+      )
+        ? businessSelection
+        : null;
       const request: LaunchRequest = {
-        ...(businessSelection && !remoteLaunch ? { workspaceId: businessSelection.workspaceId, repositoryId: businessSelection.repositoryId } : {}),
+        ...(effectiveBusinessSelection ? { workspaceId: effectiveBusinessSelection.workspaceId, repositoryId: effectiveBusinessSelection.repositoryId } : {}),
         toolId: effectiveLaunchToolId,
         projectId,
         sessionId: null,

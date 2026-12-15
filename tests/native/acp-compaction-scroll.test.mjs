@@ -175,6 +175,41 @@ test('R4: evaluateScrollFollowTransition stays pinned during rapid streaming gro
     scrollbarDrag: false,
   });
   assert.deepEqual(heldAtBottom, { atBottom: false, snapToBottom: false, clearFollowHold: false });
+
+  // While an explicit jump-to-latest is still converging (pinning=true), a queued/stale scroll event
+  // reporting an older scrollTop must not disengage follow; it snaps back to bottom.
+  const staleScrollDuringPin = evaluateScrollFollowTransition({
+    following: true,
+    followHold: false,
+    scrollTop: 500,
+    scrollHeight: 2400,
+    clientHeight: 500,
+    prevTop: 1900,
+    prevHeight: 2400,
+    prevClientHeight: 500,
+    userUp: false,
+    userDown: true,
+    scrollbarDrag: false,
+    pinning: true,
+  });
+  assert.deepEqual(staleScrollDuringPin, { atBottom: true, snapToBottom: true, clearFollowHold: true });
+
+  // Genuine user upward scroll still immediately breaks out even while pinning is active.
+  const userUpDuringPin = evaluateScrollFollowTransition({
+    following: true,
+    followHold: false,
+    scrollTop: 1400,
+    scrollHeight: 2400,
+    clientHeight: 500,
+    prevTop: 1900,
+    prevHeight: 2400,
+    prevClientHeight: 500,
+    userUp: true,
+    userDown: false,
+    scrollbarDrag: false,
+    pinning: true,
+  });
+  assert.deepEqual(userUpDuringPin, { atBottom: false, snapToBottom: false, clearFollowHold: false });
 });
 
 test('R6: computeFoldAnchorScrollTop aligns collapsed header with 16px margin and clamps cleanly', () => {

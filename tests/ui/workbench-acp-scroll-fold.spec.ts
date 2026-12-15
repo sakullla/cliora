@@ -374,6 +374,19 @@ test('R6: expanded process, standalone thought, and step thought fold via >=14px
   await expect(stepThoughtRail).toHaveCount(0);
   await expect(stepThoughtToggle).toBeFocused();
 
+  // Open an in-progress tool step inside the process and verify its >=14px left rail folds it on click.
+  const runningToolStep = process.locator('[data-item-id="tool:call-tall-6"]');
+  const runningToolToggle = runningToolStep.locator('button[aria-expanded]').first();
+  await runningToolStep.scrollIntoViewIfNeeded();
+  await runningToolToggle.click();
+  const runningToolRail = runningToolStep.locator('[data-acp-fold-rail="step-tool"]');
+  await expect(runningToolRail).toBeVisible();
+  const runningToolRailBox = (await runningToolRail.boundingBox())!;
+  expect(runningToolRailBox.width).toBeGreaterThanOrEqual(14);
+  await runningToolRail.click();
+  await expect(runningToolRail).toHaveCount(0);
+  await expect(runningToolToggle).toHaveAttribute('aria-expanded', 'false');
+
   // 3) Expand tool steps so process is tall, scroll past the process header, drag-select body text
   //    (verifying dragging does NOT accidentally collapse), and while text remains highlighted/selected
   //    click the left rail directly WITHOUT clearing selection — it must fold immediately and anchor header!

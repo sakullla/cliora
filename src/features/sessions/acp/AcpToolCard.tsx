@@ -1,4 +1,4 @@
-import { memo, useContext, useId, useRef, useState } from 'react';
+import { memo, useCallback, useContext, useId, useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import type { AcpToolCall } from '../../../types/acp';
@@ -10,8 +10,8 @@ import { AcpDetailContext } from './acpDetailContext';
 import { stepRunning } from './acpStepMemory';
 import { AcpToolBody, renderRuns, toolOutputText, toolSummaryOf } from './AcpToolBody';
 import { useAcpContextTarget } from './acpContextTarget';
-import { toolBodyPropsEqual, useViewMemory, type AcpTimelineRowState } from './acpRenderCache';
-import { acpInputStreaming, toolKindOf, toolKindView, toolStatusIcon, toolStatusKey } from './acpView';
+import { TimelineFollowContext, toolBodyPropsEqual, useViewMemory, type AcpTimelineRowState } from './acpRenderCache';
+import { acpInputStreaming, computeFoldAnchorScrollTop, toolKindOf, toolKindView, toolStatusIcon, toolStatusKey } from './acpView';
 import styles from './acp.module.css';
 
 /** The longest title a hover tooltip repeats. */
@@ -67,8 +67,11 @@ export const AcpToolCard = memo(function AcpToolCard({
   const { t } = useTranslation();
   const bodyId = useId();
   const headRef = useRef<HTMLDivElement | null>(null);
+  const toggleRef = useRef<HTMLButtonElement | null>(null);
+  const pendingFoldAnchor = useRef(false);
   const [override, setOverride] = useViewMemory<boolean | null>(`card:${call.id}`, null);
   const detail = useContext(AcpDetailContext);
+  const suspendFollow = useContext(TimelineFollowContext);
   const [stopping, setStopping] = useState(false);
   const [stopError, setStopError] = useState('');
   // Starts unforced, so a card that mounts already targeted opens too, and repeated locateNonce re-opens.
@@ -89,6 +92,39 @@ export const AcpToolCard = memo(function AcpToolCard({
   const defaultOpen = !receiptDocked && (answerable || call.status === 'in_progress' || call.status === 'pending');
   // The detailed process (ADR-4) opens every other card.
   const open = override ?? (defaultOpen || (detail && !receiptDocked));
+  useLayoutEffect(() => {
+    if (open || !pendingFoldAnchor.current) return;
+    pendingFoldAnchor.current = false;
+    const head = toggleRef.current ?? headRef.current;
+    const scroller = head?.closest<HTMLElement>('[role="log"]');
+    if (!head || !scroller) return;
+    const nextTop = computeFoldAnchorScrollTop({
+      headTop: head.getBoundingClientRect().top,
+      scrollerTop: scroller.getBoundingClientRect().top,
+      scrollTop: scroller.scrollTop,
+      scrollHeight: scroller.scrollHeight,
+      clientHeight: scroller.clientHeight,
+    });
+    if (nextTop != null) {
+      scroller.scrollTop = nextTop;
+      scroller.dispatchEvent(new Event('scroll'));
+    }
+  }, [open]);
+  const collapseFromRail = useCallback((event: MouseEvent<HTMLButtonElement>) => {
+    const head = toggleRef.current ?? headRef.current;
+    const scroller = head?.closest<HTMLElement>('[role="log"]');
+    if (head && scroller) {
+      const headOffset = head.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+      if (headOffset < 16) {
+        suspendFollow();
+        pendingFoldAnchor.current = true;
+      }
+    }
+    if (event.detail === 0 || document.activeElement === event.currentTarget) {
+      toggleRef.current?.focus({ preventScroll: true });
+    }
+    setOverride(false);
+  }, [suspendFollow, setOverride]);
   // Waiting for the user's answer is not running: no timer, no spinner (D5).
   const waitingApproval = answerable && stepRunning(call.status);
   const title = call.title || call.callId;
@@ -136,7 +172,7 @@ export const AcpToolCard = memo(function AcpToolCard({
     data-located={located || undefined}
   >
     <div ref={headRef} className={styles.toolHead}>
-      <button type="button" className={styles.toolToggle} aria-expanded={open} aria-controls={bodyId} onClick={() => setOverride(!open)}>
+      <button ref={toggleRef} type="button" className={styles.toolToggle} aria-expanded={open} aria-controls={bodyId} onClick={() => setOverride(!open)}>
         <Icon name="chevronRight" size={12} className={styles.disclosure} />
         <span className={styles.toolKind} title={t(view.key)}><Icon name={view.icon} size={13} /><span className={styles.srOnly}>{t(view.key)}</span></span>
         <strong ref={titleRef} className={styles.toolTitle} data-mono={kind === 'execute' || undefined} title={titleHint}>{renderRuns(title, searchQuery, searchCase)}</strong>
@@ -161,6 +197,14 @@ export const AcpToolCard = memo(function AcpToolCard({
             </span>}
     </div>
     {open && <div className={styles.toolBodyRail}>
+      <button
+        type="button"
+        className={`${styles.collapseRail} ${styles.toolCollapseRail}`}
+        data-acp-fold-rail="tool-card"
+        aria-label={t('sessions.acpCollapseSection', { label: title })}
+        title={t('sessions.acpCollapseRail')}
+        onClick={collapseFromRail}
+      />
       <ToolBody
         id={bodyId}
         call={call}

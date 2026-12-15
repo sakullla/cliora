@@ -1,7 +1,10 @@
 //! Terminal path activation. No filesystem work is performed for output or hover.
-use std::path::{Path, PathBuf};
-#[cfg(windows)]
-use std::path::Component;
+use std::collections::VecDeque;
+use std::path::{Component, Path, PathBuf};
+
+const MAX_FALLBACK_ENTRIES: usize = 20_000;
+const MAX_FALLBACK_CANDIDATES: usize = 4;
+const SKIPPED_SEARCH_DIRS: &[&str] = &[".git", "node_modules", "target", "dist"];
 
 fn without_location(value: &str) -> &str {
     let number = |part: &str| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit());
@@ -75,10 +78,120 @@ fn expand(value: &str, directory: &Path, home: &Path) -> Result<PathBuf, String>
     Ok(if path.is_absolute() { path } else { directory.join(path) })
 }
 
-/// Resolve against the host's current session cwd, not a browser-supplied base.
-/// Try the literal filename first so POSIX filenames ending in ':12' still work.
-pub(crate) fn resolve(directory: Option<&Path>, home: &Path, value: &str) -> Result<PathBuf, String> {
-    let directory = directory.ok_or("远程终端路径不能作为本机文件打开")?;
+/// Whether `value` is a plain relative path (`foo.sql` or `sub/foo.sql`) eligible for
+/// bounded in-workspace lookup when direct `directory.join(value)` does not exist.
+/// Absolute paths, `file://`, `~/`, `./`, `../`, and drive-prefixed paths stay exact.
+fn plain_relative_components(value: &str) -> Option<Vec<String>> {
+    if value.is_empty()
+        || value.starts_with(['/', '\\', '~', '.'])
+        || value.contains("://")
+        || value.as_bytes().get(1) == Some(&b':')
+    {
+        return None;
+    }
+    let normalized = value.replace('\\', "/");
+    let path = Path::new(&normalized);
+    let mut parts = Vec::new();
+    for component in path.components() {
+        match component {
+            Component::Normal(part) => parts.push(part.to_string_lossy().into_owned()),
+            _ => return None,
+        }
+    }
+    (!parts.is_empty()).then_some(parts)
+}
+
+fn path_ends_with_components(path: &Path, wanted: &[String], ignore_case: bool) -> bool {
+    let actual: Vec<String> = path
+        .components()
+        .filter_map(|component| match component {
+            Component::Normal(part) => Some(part.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect();
+    if actual.len() < wanted.len() {
+        return false;
+    }
+    let tail = &actual[actual.len() - wanted.len()..];
+    tail.iter().zip(wanted.iter()).all(|(a, b)| {
+        if ignore_case {
+            a.eq_ignore_ascii_case(b)
+        } else {
+            a == b
+        }
+    })
+}
+
+fn validate_regular_or_dir(path: PathBuf) -> Result<PathBuf, String> {
+    let metadata = path.metadata().map_err(|_| format!("无法读取文件路径：{}", path.display()))?;
+    if !metadata.is_file() && !metadata.is_dir() {
+        return Err(format!("仅支持普通文件和文件夹：{}", path.display()));
+    }
+    Ok(path)
+}
+
+/// Bounded breadth-first search inside `root` for entries matching `wanted` as a trailing
+/// component suffix. Never follows symlinks or junctions and skips heavy build/VCS folders.
+fn find_in_directory(root: &Path, wanted: &[String]) -> Vec<PathBuf> {
+    let mut exact = Vec::new();
+    let mut fold_case = Vec::new();
+    let mut visited = 0usize;
+    let mut queue: VecDeque<PathBuf> = VecDeque::from([PathBuf::new()]);
+    let want_last = match wanted.last() {
+        Some(last) => last,
+        None => return Vec::new(),
+    };
+    while let Some(relative) = queue.pop_front() {
+        let Ok(entries) = std::fs::read_dir(root.join(&relative)) else { continue };
+        let mut children: Vec<_> = entries.flatten().collect();
+        children.sort_by_key(|entry| entry.file_name());
+        for entry in children {
+            visited += 1;
+            if visited > MAX_FALLBACK_ENTRIES {
+                return if !exact.is_empty() { exact } else { fold_case };
+            }
+            let Ok(kind) = entry.file_type() else { continue };
+            if kind.is_symlink() {
+                continue;
+            }
+            let name = entry.file_name();
+            let Some(name_str) = name.to_str() else { continue };
+            let rel_path = relative.join(name_str);
+            if kind.is_dir() {
+                if !SKIPPED_SEARCH_DIRS.contains(&name_str) {
+                    queue.push_back(rel_path);
+                }
+                continue;
+            }
+            if !kind.is_file() {
+                continue;
+            }
+            if name_str == want_last && path_ends_with_components(&rel_path, wanted, false) {
+                exact.push(root.join(&rel_path));
+                if exact.len() >= MAX_FALLBACK_CANDIDATES {
+                    return exact;
+                }
+            } else if cfg!(any(windows, target_os = "macos"))
+                && exact.is_empty()
+                && name_str.eq_ignore_ascii_case(want_last)
+                && path_ends_with_components(&rel_path, wanted, true)
+                && fold_case.len() < MAX_FALLBACK_CANDIDATES
+            {
+                fold_case.push(root.join(&rel_path));
+            }
+        }
+    }
+    if !exact.is_empty() { exact } else { fold_case }
+}
+
+fn resolve_with_hints(
+    directory: &Path,
+    home: &Path,
+    value: &str,
+    additional_directories: &[PathBuf],
+    referenced_paths: &[String],
+    allow_outside: bool,
+) -> Result<PathBuf, String> {
     if value.is_empty() || value.len() > 8192 || value.chars().any(char::is_control) {
         return Err("文件路径格式无效".into());
     }
@@ -90,17 +203,102 @@ pub(crate) fn resolve(directory: Option<&Path>, home: &Path, value: &str) -> Res
             Err(error) => { last_error = error; continue; }
         };
         match path.canonicalize() {
-            Ok(path) => {
-                let metadata = path.metadata().map_err(|_| format!("无法读取文件路径：{}", path.display()))?;
-                if !metadata.is_file() && !metadata.is_dir() { return Err(format!("仅支持普通文件和文件夹：{}", path.display())); }
-                return Ok(path);
-            }
+            Ok(path) => return validate_regular_or_dir(path),
             // Report the actual resolved target so users can tell "not on this machine" from a form-parsing issue.
             Err(error) => last_error = format!("文件或文件夹不存在，或无法访问：{}（系统错误：{error}）", path.display()),
         }
         if location == value { break; }
     }
+
+    // Bare filenames or partial relative paths (e.g. `foo.sql` when the real file sits at
+    // `sql/foo.sql` or in a session-referenced location) fall back to session hints and a
+    // bounded walk inside the session directory.
+    let canonical_root = if !allow_outside {
+        crate::safe_fs::canonical_root(directory).ok()
+    } else {
+        None
+    };
+    let within_boundary = |path: &Path| -> bool {
+        match &canonical_root {
+            Some(root) => crate::safe_fs::is_protected(path, std::slice::from_ref(root)),
+            None => true,
+        }
+    };
+
+    for candidate in [value, location] {
+        if let Some(wanted) = plain_relative_components(candidate) {
+            // 1. Prefer paths already referenced by tool calls in this session (most recent first).
+            for ignore_case in if cfg!(any(windows, target_os = "macos")) { &[false, true][..] } else { &[false][..] } {
+                for raw in referenced_paths {
+                    let raw_clean = without_location(raw.trim());
+                    let Ok(expanded) = expand(raw_clean, directory, home) else { continue };
+                    if !path_ends_with_components(&expanded, &wanted, *ignore_case) {
+                        continue;
+                    }
+                    if let Ok(canonical) = expanded.canonicalize() {
+                        if within_boundary(&canonical) {
+                            if let Ok(valid) = validate_regular_or_dir(canonical) {
+                                return Ok(valid);
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 2. Direct hit inside configured additional directories (when allowed).
+            if allow_outside {
+                for extra in additional_directories {
+                    if let Ok(expanded) = expand(candidate, extra, home) {
+                        if let Ok(canonical) = expanded.canonicalize() {
+                            if let Ok(valid) = validate_regular_or_dir(canonical) {
+                                return Ok(valid);
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3. Bounded search inside the session directory, then additional directories.
+            let mut search_roots: Vec<&Path> = vec![directory];
+            if allow_outside {
+                search_roots.extend(additional_directories.iter().map(PathBuf::as_path));
+            }
+            for root in search_roots {
+                let matches = find_in_directory(root, &wanted);
+                if matches.len() == 1 {
+                    if let Ok(canonical) = matches[0].canonicalize() {
+                        if within_boundary(&canonical) {
+                            return validate_regular_or_dir(canonical);
+                        }
+                    }
+                } else if matches.len() > 1 {
+                    let preview: Vec<String> = matches
+                        .iter()
+                        .take(3)
+                        .map(|item| {
+                            item.strip_prefix(root)
+                                .unwrap_or(item)
+                                .to_string_lossy()
+                                .replace('\\', "/")
+                        })
+                        .collect();
+                    return Err(format!(
+                        "在工作目录中找到多个同名文件（{}），请使用更完整的路径打开",
+                        preview.join("、")
+                    ));
+                }
+            }
+        }
+        if location == value { break; }
+    }
     Err(last_error)
+}
+
+/// Resolve against the host's current session cwd, not a browser-supplied base.
+/// Try the literal filename first so POSIX filenames ending in ':12' still work.
+pub(crate) fn resolve(directory: Option<&Path>, home: &Path, value: &str) -> Result<PathBuf, String> {
+    let directory = directory.ok_or("远程终端路径不能作为本机文件打开")?;
+    resolve_with_hints(directory, home, value, &[], &[], true)
 }
 
 fn reveal_only(path: &Path) -> bool {
@@ -132,9 +330,16 @@ pub(crate) fn resolve_for_session(session_id: &str, home: &Path, value: &str) ->
 pub(crate) fn resolve_for_session_with(session_id: &str, home: &Path, value: &str, allow_outside: bool) -> Result<PathBuf, String> {
     match crate::session_host::local_directory(session_id) {
         Ok(directory) => resolve(directory.as_deref(), home, value),
-        Err(error) => match crate::acp::local_directory(session_id) {
-            Ok(Some(directory)) if allow_outside => resolve(Some(&directory), home, value),
-            Ok(Some(directory)) => resolve_inside(&directory, home, value),
+        Err(error) => match crate::acp::local_path_context(session_id) {
+            Ok(Some(context)) if allow_outside => resolve_with_hints(
+                &context.directory,
+                home,
+                value,
+                &context.additional_directories,
+                &context.referenced_paths,
+                true,
+            ),
+            Ok(Some(context)) => resolve_inside_with_hints(&context.directory, home, value, &context.referenced_paths),
             Ok(None) => Err("远程 ACP 路径不能在本机打开".into()),
             _ => Err(error),
         },
@@ -145,8 +350,18 @@ pub(crate) fn resolve_for_session_with(session_id: &str, home: &Path, value: &st
 /// under the canonical directory (component-wise; without case on Windows). A
 /// symbolic link or junction inside the directory that points elsewhere is
 /// refused, as is `..` or an absolute path outside it.
+#[cfg(test)]
 fn resolve_inside(directory: &Path, home: &Path, value: &str) -> Result<PathBuf, String> {
-    let path = resolve(Some(directory), home, value)?;
+    resolve_inside_with_hints(directory, home, value, &[])
+}
+
+fn resolve_inside_with_hints(
+    directory: &Path,
+    home: &Path,
+    value: &str,
+    referenced_paths: &[String],
+) -> Result<PathBuf, String> {
+    let path = resolve_with_hints(directory, home, value, &[], referenced_paths, false)?;
     let root = crate::safe_fs::canonical_root(directory)?;
     if crate::safe_fs::is_protected(&path, &[root]) {
         Ok(path)
@@ -316,5 +531,71 @@ mod tests {
         std::fs::write(&exact, "test").unwrap();
         std::fs::write(temp.path().join("file.txt"), "other").unwrap();
         assert_eq!(resolve(Some(temp.path()), temp.path(), "file.txt:12").unwrap(), exact.canonicalize().unwrap());
+    }
+
+    #[test]
+    fn bare_and_partial_relative_filenames_resolve_in_subdirectories_and_session_hints() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("workspace");
+        let extra = temp.path().join("sibling-repo");
+        std::fs::create_dir_all(root.join("docs/sql")).unwrap();
+        std::fs::create_dir_all(root.join("a/sub")).unwrap();
+        std::fs::create_dir_all(root.join("b/sub")).unwrap();
+        std::fs::create_dir_all(extra.join("migrations")).unwrap();
+
+        let sql = root.join("docs/sql/UPS油车加油明细-菜单与接口登记.sql");
+        std::fs::write(&sql, "select 1;").unwrap();
+        let dup_a = root.join("a/sub/dup.sql");
+        let dup_b = root.join("b/sub/dup.sql");
+        std::fs::write(&dup_a, "a").unwrap();
+        std::fs::write(&dup_b, "b").unwrap();
+        let extra_sql = extra.join("migrations/UPS油车加油明细-表格列配置.sql");
+        std::fs::write(&extra_sql, "select 2;").unwrap();
+
+        let expected_sql = sql.canonicalize().unwrap();
+        assert_eq!(
+            resolve(Some(&root), temp.path(), "UPS油车加油明细-菜单与接口登记.sql").unwrap(),
+            expected_sql
+        );
+        assert_eq!(
+            resolve(Some(&root), temp.path(), "sql/UPS油车加油明细-菜单与接口登记.sql:12").unwrap(),
+            expected_sql
+        );
+
+        // Multiple matches without session hints report ambiguity instead of ENOENT.
+        let ambiguous = resolve(Some(&root), temp.path(), "dup.sql").unwrap_err();
+        assert!(ambiguous.contains("多个同名文件"), "{ambiguous}");
+
+        // Session-referenced path disambiguates duplicates and resolves sibling repo when allowed.
+        let hinted = resolve_with_hints(
+            &root,
+            temp.path(),
+            "dup.sql",
+            &[],
+            &["b/sub/dup.sql".to_owned()],
+            true,
+        )
+        .unwrap();
+        assert_eq!(hinted, dup_b.canonicalize().unwrap());
+
+        let sibling = resolve_with_hints(
+            &root,
+            temp.path(),
+            "UPS油车加油明细-表格列配置.sql",
+            std::slice::from_ref(&extra),
+            &[],
+            true,
+        )
+        .unwrap();
+        assert_eq!(sibling, extra_sql.canonicalize().unwrap());
+
+        // Without allow_outside, referenced paths outside root are still refused.
+        assert!(resolve_inside_with_hints(
+            &root,
+            temp.path(),
+            "UPS油车加油明细-表格列配置.sql",
+            &[extra_sql.display().to_string()],
+        )
+        .is_err());
     }
 }

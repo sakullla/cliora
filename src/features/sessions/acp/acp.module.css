@@ -1285,10 +1285,14 @@ details[open] > summary > .disclosure,
 }
 .step[data-step-status='in_progress'] {
   background: color-mix(in srgb, var(--accent) 6%, transparent);
+}
+.step[data-step-status='in_progress']:not([data-open]) {
   box-shadow: inset 2px 0 0 color-mix(in srgb, var(--accent) 72%, transparent);
 }
 .step[data-step-status='failed'] {
   background: color-mix(in srgb, var(--danger) 5%, transparent);
+}
+.step[data-step-status='failed']:not([data-open]) {
   box-shadow: inset 2px 0 0 color-mix(in srgb, var(--danger) 72%, transparent);
 }
 .step:has(> .stepToggle:hover:not(:disabled)) { background: var(--row-hover); }
@@ -1342,11 +1346,15 @@ details[open] > summary > .disclosure,
   padding: var(--space-1) var(--space-1) var(--space-2) calc(var(--space-5) + var(--space-1));
 }
 .stepCollapseRail {
-  left: var(--space-1);
+  left: var(--space-0_5);
   --collapse-rail-color: color-mix(in srgb, var(--line-strong) 78%, transparent);
 }
-.step[data-streaming] .stepCollapseRail {
-  --collapse-rail-color: color-mix(in srgb, var(--accent) 68%, transparent);
+.step[data-streaming] .stepCollapseRail,
+.step[data-step-status='in_progress'] .stepCollapseRail {
+  --collapse-rail-color: color-mix(in srgb, var(--accent) 72%, transparent);
+}
+.step[data-step-status='failed'] .stepCollapseRail {
+  --collapse-rail-color: color-mix(in srgb, var(--danger) 72%, transparent);
 }
 .stepBodyRail > .toolBody { padding: 0; }
 .step > .toolBody { flex: 1 0 100%; padding: var(--space-1) var(--space-2_5) var(--space-2_5) calc(var(--space-6) + var(--space-2)); }
@@ -1462,6 +1470,16 @@ details[open] > summary > .disclosure,
 .toolBodyRail {
   position: relative; min-width: 0;
   padding: var(--space-1) 0 var(--space-1) var(--space-5);
+}
+.toolCollapseRail {
+  left: var(--space-0_5);
+  --collapse-rail-color: color-mix(in srgb, var(--line-strong) 78%, transparent);
+}
+.tool[data-status='in_progress'] .toolCollapseRail {
+  --collapse-rail-color: color-mix(in srgb, var(--accent) 72%, transparent);
+}
+.tool[data-status='failed'] .toolCollapseRail {
+  --collapse-rail-color: color-mix(in srgb, var(--danger) 72%, transparent);
 }
 .toolBodyRail > .toolBody { padding: 0; }
 .toolBody { display: flex; flex-direction: column; gap: var(--space-2); min-width: 0; padding: var(--space-0_5) 0 var(--space-1) calc(var(--space-6) + var(--space-1_5)); }
@@ -2654,7 +2672,7 @@ button.autoApproveRow:hover .autoApproveSubject,
   .toolBody { padding-left: 0; }
   .step > .toolBody, .stepThought, .stepNoteRow, .startupBody { padding-left: var(--space-1); }
   .stepBodyRail, .toolBodyRail { padding-left: var(--space-3_5); }
-  .stepCollapseRail { left: -3px; }
+  .stepCollapseRail, .toolCollapseRail { left: -3px; }
   .subagentBody { margin-left: var(--space-1); padding-left: var(--space-3_5); }
   .userBubble { max-width: 100%; }
   .diffLineNo { width: 3ch; padding: 0 var(--space-0_5); }

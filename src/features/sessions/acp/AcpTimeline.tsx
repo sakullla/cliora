@@ -70,6 +70,8 @@ const REVEAL_FRAMES = 90;
 let revealScopes = 0;
 /** How many frames a jump to the latest output re-checks virtualized row heights after jumping. */
 const CONVERGE_FRAMES = 24;
+/** How long an explicit jump-to-latest guards against stale/layout scroll events while converging. */
+const JUMP_PIN_MS = 400;
 /** Frames a detail-view switch keeps the reading position while rows re-measure (ADR-4). */
 const DETAIL_SETTLE_FRAMES = 40;
 /** Frames a detail-view switch keeps the reading position while rows re-measure (ADR-5). */
@@ -1126,6 +1128,8 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
   const followHoldRef = useRef(false);
   /** Short non-blocking convergence RAF loop after jumpToLatest while virtual rows measure. */
   const pinFrameRef = useRef(0);
+  /** Grace deadline for an explicit jumpToLatest so queued/layout scroll events cannot disengage it. */
+  const jumpPinUntilRef = useRef(-Infinity);
   /** Single RAF lock for programmatic bottom writes (R3). */
   const followRafRef = useRef(0);
   /** The scroll position & dimensions left behind by the last scroll event or follow write. */
@@ -1463,6 +1467,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
   const scrollToBottomNow = useCallback((node: HTMLDivElement) => {
     node.scrollTo({ top: node.scrollHeight, behavior: 'instant' });
     const maxTop = Math.max(0, node.scrollHeight - node.clientHeight);
+    if (node.scrollTop < maxTop - 1) node.scrollTop = node.scrollHeight;
     const actualTop = Math.max(0, Math.min(node.scrollTop, maxTop));
     lastTopRef.current = actualTop;
     lastHeightRef.current = node.scrollHeight;
@@ -2155,6 +2160,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
     }
     if (pinFrameRef.current) window.cancelAnimationFrame(pinFrameRef.current);
     pinFrameRef.current = 0;
+    jumpPinUntilRef.current = -Infinity;
     if (followRafRef.current) {
       window.cancelAnimationFrame(followRafRef.current);
       followRafRef.current = 0;
@@ -2164,6 +2170,9 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
   const jumpToLatest = useCallback(() => {
     const node = logRef.current;
     if (!node) return;
+    const wasFollowing = followRef.current;
+    const startMaxTop = Math.max(0, node.scrollHeight - node.clientHeight);
+    const needsConvergence = !wasFollowing || startMaxTop - node.scrollTop > FOLLOW_SLACK;
     readerTookOver();
     pinnedActiveTurnRef.current = null;
     stopPin();
@@ -2173,7 +2182,11 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
     }
     scrollbarDragRef.current = false;
     upIntentRef.current = -Infinity;
-    downIntentRef.current = performance.now();
+    const now = performance.now();
+    downIntentRef.current = now;
+    if (needsConvergence) {
+      jumpPinUntilRef.current = now + JUMP_PIN_MS;
+    }
     setFocusedKey(null);
     if (innerRef.current?.contains(document.activeElement) && document.activeElement instanceof HTMLElement) {
       document.activeElement.blur();
@@ -2183,7 +2196,9 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
     setAnchor(null);
     scrollToBottomNow(node);
     rememberPosition(node, true);
-    convergeBottom();
+    if (needsConvergence) {
+      convergeBottom();
+    }
     scheduleActiveTurnReport();
   }, [readerTookOver, rememberPosition, scrollToBottomNow, scheduleActiveTurnReport]);
 
@@ -2254,6 +2269,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
       lastHeight = target.scrollHeight;
       frames += 1;
       if (stable >= 3 || frames >= CONVERGE_FRAMES) {
+        jumpPinUntilRef.current = -Infinity;
         rememberPosition(target, true);
         return;
       }
@@ -2432,7 +2448,11 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
     data-acp-jump-latest=""
     data-has-unread={(unread > 0 || unreadChars > 0) || undefined}
     data-unread-chars={unreadChars > 0 ? unreadChars : undefined}
-    onMouseDown={(event) => event.preventDefault()}
+    onMouseDown={(event) => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      if (!followRef.current) jumpToLatest();
+    }}
     // Jump on press: streaming output keeps resizing the label (count, size, "streaming"),
     // and a target that moves before release would swallow the click.
     onPointerDown={(event) => {
@@ -2440,7 +2460,11 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
       event.preventDefault();
       jumpToLatest();
     }}
-    onClick={(event) => { if (event.detail === 0 || (event.nativeEvent as PointerEvent).pointerType === 'touch') jumpToLatest(); }}
+    onClick={(event) => {
+      if (!followRef.current || event.detail === 0 || (event.nativeEvent as PointerEvent).pointerType === 'touch') {
+        jumpToLatest();
+      }
+    }}
   >
     <Icon name="arrowDown" size={13} />
     <span>{t('sessions.acpJumpLatest')}</span>
@@ -2604,6 +2628,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
           userUp,
           userDown,
           scrollbarDrag: scrollbarDragRef.current,
+          pinning: pinFrameRef.current !== 0 || now < jumpPinUntilRef.current,
           slack: FOLLOW_SLACK,
         });
         if (decision.clearFollowHold) {

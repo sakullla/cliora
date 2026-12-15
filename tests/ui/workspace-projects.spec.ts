@@ -181,6 +181,40 @@ test('new workbench sessions carry the chosen business project without creating 
   expect(launched.request.worktreeIntent).toBe('given');
 });
 
+test('creating a new session from a sidebar directory group syncs businessSelection instead of keeping a stale repository', async ({ page }) => {
+  await install(page);
+  // Seed two active sessions so the sidebar renders distinct directory groups with "+" buttons.
+  await page.evaluate(() => {
+    const fixture = (window as any).__workspaceFixture;
+    fixture.sessions = [
+      { id: 'sess-repo-0', toolId: 'codex', projectId: null, directory: '/work/commerce/team-0/api', mode: 'normal', running: true, exitCode: null },
+      { id: 'sess-repo-1', toolId: 'codex', projectId: null, directory: '/work/commerce/team-1/api', mode: 'normal', running: true, exitCode: null },
+    ];
+  });
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
+  const launcher = page.locator('[data-workbench-launcher]');
+
+  // First open the launcher and pick repo-0 so the launcher remembers repo-0 as its inherited workspace target.
+  await page.getByRole('button', { name: '新建会话', exact: true }).click();
+  await expect(launcher).toBeVisible();
+  await chooseRepository(page, 'team-0/api', /^api 电商平台/);
+  await page.keyboard.press('Escape');
+  await expect(launcher).toBeHidden();
+
+  // Now click "+" directly on repo-1's sidebar directory group and launch:
+  // workspaceId/repositoryId must match repo-1 (not stale repo-0).
+  const groupNewBtn = page.locator('[data-group-new*="/work/commerce/team-1/api"]').first();
+  await expect(groupNewBtn).toBeVisible();
+  await groupNewBtn.click();
+  await expect(launcher).toBeVisible();
+  await launcher.locator('[data-launcher-submit]').click();
+  await expect.poll(() => page.evaluate(() => (window as any).__workspaceFixture.launches.length)).toBe(1);
+  const launched = await page.evaluate(() => (window as any).__workspaceFixture.launches[0]);
+  expect(launched.workspaceId).toBe('workspace-commerce');
+  expect(launched.repositoryId).toBe('repo-1');
+  expect(launched.request.directory).toBe('/work/commerce/team-1/api');
+});
+
 const LINK_FILE = '%2Fwork%2Fshared.dev-workspace.json';
 const LINK_MEMBER = 'shared-api';
 const VALID_LINK = `cliora://workspace?v=2&file=${LINK_FILE}&repository=${LINK_MEMBER}`;

@@ -5149,10 +5149,64 @@ pub(crate) fn remote_review_sessions() -> Vec<RemoteReviewSession> {
         .collect()
 }
 
+/// Local path resolution hints from a live ACP session: its working directory,
+/// configured additional directories, and file paths touched by its tool calls
+/// (most recent first).
+pub(crate) struct LocalPathContext {
+    pub(crate) directory: PathBuf,
+    pub(crate) additional_directories: Vec<PathBuf>,
+    pub(crate) referenced_paths: Vec<String>,
+}
+
 /// Route repository operations by live host identity without cloning a transcript.
 pub(crate) fn local_directory(id: &str) -> Result<Option<PathBuf>, String> {
     let session = lookup(id)?;
     Ok((session.target() == services::TargetKind::Local).then(|| session.directory.clone()))
+}
+
+pub(crate) fn local_path_context(id: &str) -> Result<Option<LocalPathContext>, String> {
+    let session = lookup(id)?;
+    if session.target() != services::TargetKind::Local {
+        return Ok(None);
+    }
+    let directory = session.directory.clone();
+    let additional_directories = session
+        .environment
+        .additional_directories
+        .iter()
+        .map(PathBuf::from)
+        .collect();
+    let mut referenced_paths = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    {
+        let timeline = guard(&session.timeline);
+        for item in timeline.items().iter().rev() {
+            if let timeline::AcpTimelineItem::Tool(call) = item {
+                for loc in call.locations.iter().rev() {
+                    if !loc.path.is_empty() && seen.insert(loc.path.clone()) {
+                        referenced_paths.push(loc.path.clone());
+                    }
+                }
+                for content in call.content.iter().rev() {
+                    if let timeline::AcpToolContent::Diff { path, old_path, .. } = content {
+                        if !path.is_empty() && seen.insert(path.clone()) {
+                            referenced_paths.push(path.clone());
+                        }
+                        if let Some(old) = old_path {
+                            if !old.is_empty() && seen.insert(old.clone()) {
+                                referenced_paths.push(old.clone());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(Some(LocalPathContext {
+        directory,
+        additional_directories,
+        referenced_paths,
+    }))
 }
 
 pub(crate) fn running_local_directories() -> Vec<(String, PathBuf)> {

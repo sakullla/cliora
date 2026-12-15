@@ -925,6 +925,8 @@ export type ScrollFollowInput = {
   userUp: boolean;
   userDown: boolean;
   scrollbarDrag: boolean;
+  /** True while an explicit jump-to-latest is still converging (R4). */
+  pinning?: boolean;
   slack?: number;
 };
 
@@ -969,6 +971,9 @@ export function evaluateScrollFollowTransition(input: ScrollFollowInput): Scroll
     }
     if (input.scrollbarDrag) {
       return { atBottom: distance <= slack, snapToBottom: false, clearFollowHold: false };
+    }
+    if (input.pinning) {
+      return { atBottom: true, snapToBottom: distance > 1, clearFollowHold: true };
     }
     if (distance <= slack) {
       return { atBottom: true, snapToBottom: heightGrowth > 0 && distance > 1, clearFollowHold: true };

@@ -183,17 +183,21 @@ export const AcpStep = memo(function AcpStep({
   const { t } = useTranslation();
   const bodyId = useId();
   const toggleRef = useRef<HTMLButtonElement | null>(null);
-  const pendingThoughtAnchor = useRef(false);
+  const pendingFoldAnchor = useRef(false);
   const [override, setOverride] = useViewMemory<boolean | null>(`step:${item.id}`, null);
   // The detailed process (ADR-4) opens thoughts, long interim text and tool steps.
   const detail = useContext(AcpDetailContext);
   const suspendFollow = useContext(TimelineFollowContext);
   const [stopping, setStopping] = useState(false);
   const [stopError, setStopError] = useState('');
-  const thoughtStepOpen = item.kind === 'message' && item.role === 'thought' ? (override ?? detail) : false;
+  const stepOpen = item.kind === 'message' && item.role === 'thought'
+    ? (override ?? detail)
+    : item.kind === 'tool'
+      ? (override ?? ((!!item.permission && acpCardAnswerable(snapshot, item.permission.requestId)) || detail))
+      : false;
   useLayoutEffect(() => {
-    if (thoughtStepOpen || !pendingThoughtAnchor.current) return;
-    pendingThoughtAnchor.current = false;
+    if (stepOpen || !pendingFoldAnchor.current) return;
+    pendingFoldAnchor.current = false;
     const head = toggleRef.current;
     const scroller = head?.closest<HTMLElement>('[role="log"]');
     if (!head || !scroller) return;
@@ -208,7 +212,22 @@ export const AcpStep = memo(function AcpStep({
       scroller.scrollTop = nextTop;
       scroller.dispatchEvent(new Event('scroll'));
     }
-  }, [thoughtStepOpen]);
+  }, [stepOpen]);
+  const collapseFromRail = useCallback((event: MouseEvent<HTMLButtonElement>) => {
+    const head = toggleRef.current;
+    const scroller = head?.closest<HTMLElement>('[role="log"]');
+    if (head && scroller) {
+      const headOffset = head.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
+      if (headOffset < 16) {
+        suspendFollow();
+        pendingFoldAnchor.current = true;
+      }
+    }
+    if (event.detail === 0 || document.activeElement === event.currentTarget) {
+      head?.focus({ preventScroll: true });
+    }
+    setOverride(false);
+  }, [suspendFollow, setOverride]);
   // Starts unforced, so a step that mounts already targeted opens too, and repeated locateNonce re-opens.
   const forceKey = forceOpen ? `open:${locateNonce}` : '';
   const [prevForceKey, setPrevForceKey] = useState('');
@@ -297,21 +316,6 @@ export const AcpStep = memo(function AcpStep({
   if (item.kind === 'message') {
     const open = override ?? detail;
     const preview = previewText(item.text);
-    const collapseThoughtFromRail = (event: MouseEvent<HTMLButtonElement>) => {
-      const head = toggleRef.current;
-      const scroller = head?.closest<HTMLElement>('[role="log"]');
-      if (head && scroller) {
-        const headOffset = head.getBoundingClientRect().top - scroller.getBoundingClientRect().top;
-        if (headOffset < 16) {
-          suspendFollow();
-          pendingThoughtAnchor.current = true;
-        }
-      }
-      if (event.detail === 0 || document.activeElement === event.currentTarget) {
-        head?.focus({ preventScroll: true });
-      }
-      setOverride(false);
-    };
     return <div
       ref={contextRef}
       data-acp-ctx="message"
@@ -339,7 +343,7 @@ export const AcpStep = memo(function AcpStep({
           data-acp-fold-rail="step-thought"
           aria-label={t('sessions.acpCollapseSection', { label: t('sessions.acpRoleThought') })}
           title={t('sessions.acpCollapseRail')}
-          onClick={collapseThoughtFromRail}
+          onClick={collapseFromRail}
         />
         <div className={styles.stepThoughtWrap}>
           <p className={styles.stepThought}>
@@ -412,6 +416,14 @@ export const AcpStep = memo(function AcpStep({
           </span>}
     {!waitingApproval && <AcpDuration sessionId={snapshot.id} id={call.id} running={!ended && stepRunning(call.status)} kind="step" />}
     {open && <div className={styles.stepBodyRail}>
+      <button
+        type="button"
+        className={`${styles.collapseRail} ${styles.stepCollapseRail}`}
+        data-acp-fold-rail="step-tool"
+        aria-label={t('sessions.acpCollapseSection', { label: title })}
+        title={t('sessions.acpCollapseRail')}
+        onClick={collapseFromRail}
+      />
       <ToolBody
         id={bodyId}
         call={call}
