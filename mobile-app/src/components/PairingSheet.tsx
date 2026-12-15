@@ -9,7 +9,11 @@ import {
   redeemPairingShortCode,
   triggerNativeQrScan,
 } from '../lib/mobileClient';
-import { classifyPairingInput } from '../models/companionModels';
+import {
+  classifyPairingError,
+  classifyPairingInput,
+  isLanOnlyEndpoints,
+} from '../models/companionModels';
 import type {
   ActiveSessionRoute,
   NativeCapabilities,
@@ -187,10 +191,9 @@ export function PairingSheet({
           }
         } catch (err) {
           const norm = normalizeCommandError(err);
-          if (norm.code === 'pairing_expired') {
-            setError(t('pair.error.pairing_expired'));
-          } else if (norm.code === 'pairing_replayed') {
-            setError(t('pair.error.pairing_replayed'));
+          const errCode = classifyPairingError(norm);
+          if (errCode === 'pairing_expired' || errCode === 'pairing_replayed') {
+            setError(t(`pair.error.${errCode}`));
           } else {
             setError(t('pair.error.short_code_failed'));
           }
@@ -204,15 +207,10 @@ export function PairingSheet({
       onPaired(outcome, targetRoute);
     } catch (err) {
       const norm = normalizeCommandError(err);
-      if (norm.code === 'pairing_expired') {
-        setError(t('pair.error.pairing_expired'));
-      } else if (norm.code === 'pairing_replayed') {
-        setError(t('pair.error.pairing_replayed'));
-      } else if (norm.code === 'pairing_invalid') {
-        setError(t('pair.error.pairing_invalid'));
-      } else {
-        setError(norm.message);
-      }
+      const errCode = classifyPairingError(norm, {
+        lanOnly: isLanOnlyEndpoints(preview?.endpoints),
+      });
+      setError(t(`pair.error.${errCode}`));
     } finally {
       setSubmitting(false);
     }

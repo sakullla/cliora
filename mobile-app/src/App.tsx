@@ -13,7 +13,9 @@ import {
 } from './lib/mobileClient';
 import {
   buildPinnedAttentionList,
+  classifyPairingError,
   deriveCapabilities,
+  isLanOnlyEndpoints,
   resolveEffectiveConnectionState,
   resolveNotificationNavigationTarget,
   shouldAutoConnectOnBootstrap,
@@ -135,6 +137,10 @@ function CompanionAppInner() {
   acpSessionsRef.current = acpSessions;
   const connectionStatusRef = useRef<ConnectionStatus>(DEFAULT_CONNECTION_STATUS);
   connectionStatusRef.current = connectionStatus;
+  const tRef = useRef(t);
+  tRef.current = t;
+  const identityRef = useRef<DeviceIdentitySummary | null>(null);
+  identityRef.current = identity;
 
   const showToast = useCallback((message: string) => {
     setToast(message);
@@ -290,7 +296,7 @@ function CompanionAppInner() {
   );
 
   const handleHashPairingLaunch = useCallback(
-    async (launch: WebHashPairingLaunch, fallbackDeviceName?: string | null) => {
+    async (launch: WebHashPairingLaunch, fallbackDeviceName?: string | null): Promise<boolean> => {
       setAutoPairingFromHash(true);
       try {
         const outcome = await mobileApi.pairHost(launch.uri, fallbackDeviceName ?? null);
@@ -301,7 +307,7 @@ function CompanionAppInner() {
         setActiveHostId(outcome.host.hostId);
         activeHostIdRef.current = outcome.host.hostId;
         const status = await mobileApi.selectHost(outcome.host.hostId, true);
-        if (activeHostIdRef.current !== outcome.host.hostId) return;
+        if (activeHostIdRef.current !== outcome.host.hostId) return true;
         setConnectionStatus(status);
         connectionStatusRef.current = status;
         setTab('workbench');
@@ -317,25 +323,29 @@ function CompanionAppInner() {
             );
           }
         }
+        return true;
       } catch (err) {
         const norm = normalizeCommandError(err);
-        const msg =
-          norm.code === 'pairing_expired'
-            ? t('pair.error.pairing_expired')
-            : norm.code === 'pairing_replayed'
-              ? t('pair.error.pairing_replayed')
-              : norm.code === 'pairing_invalid'
-                ? t('pair.error.pairing_invalid')
-                : norm.message;
+        let lanOnly = false;
+        if (norm.code === 'reconnecting' || norm.code === 'host_offline') {
+          const inspected = await mobileApi.inspectPairingUri(launch.uri).catch(() => null);
+          lanOnly = isLanOnlyEndpoints(inspected?.endpoints);
+        }
+        const errCode = classifyPairingError(norm, { lanOnly });
+        const msg = tRef.current(`pair.error.${errCode}`);
         setPairSheetInitialUri(launch.uri);
         setPairSheetInitialError(msg);
         setPairSheetOpen(true);
+        return false;
       } finally {
         setAutoPairingFromHash(false);
       }
     },
-    [clearHostScopedState, loadWorkbench, openTargetSessionRoute, t],
+    [clearHostScopedState, loadWorkbench, openTargetSessionRoute],
   );
+
+  const handleHashPairingLaunchRef = useRef(handleHashPairingLaunch);
+  handleHashPairingLaunchRef.current = handleHashPairingLaunch;
 
   useEffect(() => {
     let cancelled = false;
@@ -350,16 +360,19 @@ function CompanionAppInner() {
         ]);
         if (cancelled) return;
         setIdentity(ident);
+        identityRef.current = ident;
         setHosts(hostList.hosts);
         hostsRef.current = hostList.hosts;
         setNativeCaps(caps);
 
-        // Consume `#pair=...&session=...&kind=...` immediately on launch (R2, ADR-2)
+        // Consume `#pair=...&session=...&kind=...` immediately on launch (R2, ADR-2).
+        // If hash pairing fails (e.g. expired/replayed/unreachable), fall through to restore
+        // any existing paired workspace so closing PairingSheet never strands the user empty.
         const pendingHash = consumePendingHashPairing();
         if (pendingHash) {
           setBootstrapping(false);
-          await handleHashPairingLaunch(pendingHash, ident.deviceName);
-          return;
+          const paired = await handleHashPairingLaunchRef.current(pendingHash, ident.deviceName);
+          if (paired || cancelled) return;
         }
 
         const initialHostId = hostList.activeHostId ?? null;
@@ -418,19 +431,19 @@ function CompanionAppInner() {
     return () => {
       cancelled = true;
     };
-  }, [handleHashPairingLaunch, loadWorkbench]);
+  }, [loadWorkbench]);
 
   // Listen for runtime `#pair=...` hash launches (e.g. second QR scan in open PWA tab)
   useEffect(() => {
     const onHashChange = () => {
       const pending = consumePendingHashPairing();
       if (pending) {
-        void handleHashPairingLaunch(pending, identity?.deviceName ?? null);
+        void handleHashPairingLaunchRef.current(pending, identityRef.current?.deviceName ?? null);
       }
     };
     window.addEventListener('hashchange', onHashChange);
     return () => window.removeEventListener('hashchange', onHashChange);
-  }, [handleHashPairingLaunch, identity?.deviceName]);
+  }, []);
 
   // Close floating host popover on Escape
   useEffect(() => {
@@ -1193,6 +1206,7 @@ function CompanionAppInner() {
         <ConnectionBanner
           effectiveState={effectiveConnectionState}
           status={connectionStatus}
+          hostEndpoints={activeHost.endpoints}
           endedInfo={activeSessionEnded}
           onRetry={() => void handleConnect()}
           onSwitchHost={() => {

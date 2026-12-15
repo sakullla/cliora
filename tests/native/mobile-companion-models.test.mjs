@@ -10,6 +10,7 @@ import {
   buildRemoteHostLookup,
   checkControlAction,
   classifyConnectionReason,
+  classifyPairingError,
   classifyPairingInput,
   classifyQuotaItem,
   classifyQuotaProgressTone,
@@ -27,6 +28,7 @@ import {
   formatRemainingCountdown,
   getPtyWidthMode,
   hunkToRemoteHunkRange,
+  isLanOnlyEndpoints,
   isPersistentPermissionOptionKind,
   LIGHT_THEME_COLOR,
   nextThemePreference,
@@ -718,6 +720,55 @@ test('Theme preference resolution, readable connection error classification, sem
   assert.deepEqual(classifyConnectionReason('pty_exited_unknown'), { code: 'pty_exited', exitCode: null });
   assert.deepEqual(classifyConnectionReason('closed'), { code: 'session_closed', exitCode: null });
   assert.deepEqual(classifyConnectionReason('failed'), { code: 'session_failed', exitCode: null });
+  assert.deepEqual(
+    classifyConnectionReason('Unable to reach desktop host on any configured route', { lanOnly: true }),
+    { code: 'unreachable_lan_only', exitCode: null },
+  );
+  assert.deepEqual(
+    classifyConnectionReason('Unable to reach desktop host on any configured route', { lanOnly: false }),
+    { code: 'unreachable_routes', exitCode: null },
+  );
+  assert.deepEqual(
+    classifyConnectionReason('Unable to reach desktop host on any advertised route', {
+      routeAttempts: [{ kind: 'lan', outcome: 'skipped', detail: 'Mixed content blocked insecure WebSocket on HTTPS page' }],
+    }),
+    { code: 'mixed_content', exitCode: null },
+  );
+
+  // 2b. LAN-only endpoint detection & pairing error classification
+  assert.equal(isLanOnlyEndpoints([{ kind: 'lan' }]), true);
+  assert.equal(isLanOnlyEndpoints([{ kind: 'lan' }, { kind: 'relay' }]), false);
+  assert.equal(isLanOnlyEndpoints([]), false);
+  assert.equal(
+    classifyPairingError(
+      { code: 'reconnecting', message: 'Unable to reach desktop host on any advertised route' },
+      { lanOnly: true },
+    ),
+    'unreachable_lan_only',
+  );
+  assert.equal(
+    classifyPairingError(
+      { code: 'reconnecting', message: 'Unable to reach desktop host on any advertised route' },
+      { lanOnly: false },
+    ),
+    'unreachable',
+  );
+  assert.equal(
+    classifyPairingError({ code: 'host_offline', message: 'desktop host is not connected to the relay room' }),
+    'host_offline',
+  );
+  assert.equal(
+    classifyPairingError({ code: 'mixed_content', message: 'Blocked insecure WebSocket' }),
+    'mixed_content',
+  );
+  assert.equal(
+    classifyPairingError({ code: 'pairing_expired', message: 'Ticket expired' }),
+    'pairing_expired',
+  );
+  assert.equal(
+    classifyPairingError({ code: 'pairing_replayed', message: 'Ticket already used' }),
+    'pairing_replayed',
+  );
 
   // 3. Semantic quota progress bar tones
   assert.equal(classifyQuotaProgressTone(38), 'ok');

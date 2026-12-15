@@ -2,12 +2,19 @@ import { useMobileI18n } from '../i18n/mobileI18n';
 import {
   classifyConnectionReason,
   describeConnectionBanner,
+  isLanOnlyEndpoints,
 } from '../models/companionModels';
-import type { ConnectionState, ConnectionStatus, SessionEndedInfo } from '../types/companion';
+import type {
+  ConnectionState,
+  ConnectionStatus,
+  EndpointCandidate,
+  SessionEndedInfo,
+} from '../types/companion';
 
 type ConnectionBannerProps = {
   effectiveState: ConnectionState;
   status: ConnectionStatus;
+  hostEndpoints?: EndpointCandidate[] | null;
   endedInfo?: SessionEndedInfo | null;
   onRetry: () => void;
   onSwitchHost: () => void;
@@ -17,6 +24,7 @@ type ConnectionBannerProps = {
 export function ConnectionBanner({
   effectiveState,
   status,
+  hostEndpoints,
   endedInfo,
   onRetry,
   onSwitchHost,
@@ -26,6 +34,11 @@ export function ConnectionBanner({
   const model = describeConnectionBanner(effectiveState, status.reason);
   if (!model.visible) return null;
 
+  const lanOnly =
+    hostEndpoints && hostEndpoints.length > 0
+      ? isLanOnlyEndpoints(hostEndpoints)
+      : isLanOnlyEndpoints(status.routeAttempts);
+
   let title = '';
   let detail = '';
 
@@ -34,9 +47,16 @@ export function ConnectionBanner({
     detail = t('conn.revoked.detail');
   } else if (model.state === 'reconnecting') {
     title = t('conn.reconnecting.title');
-    const classified = classifyConnectionReason(status.reason);
+    const classified = classifyConnectionReason(status.reason, {
+      lanOnly,
+      routeAttempts: status.routeAttempts,
+    });
     const baseDetail = t('conn.reconnecting.detail', { count: Math.max(1, status.attemptCount) });
-    if (classified.code === 'timeout') {
+    if (classified.code === 'unreachable_lan_only') {
+      detail = `${baseDetail} ${t('conn.reason.unreachable_lan_only')}`;
+    } else if (classified.code === 'unreachable_routes') {
+      detail = `${baseDetail} ${t('conn.reason.unreachable_routes')}`;
+    } else if (classified.code === 'timeout') {
       detail = `${baseDetail} ${t('conn.reason.timeout')}`;
     } else if (classified.code === 'relay_unreachable') {
       detail = `${baseDetail} ${t('conn.reason.relay_unreachable')}`;
@@ -47,13 +67,22 @@ export function ConnectionBanner({
     }
   } else if (model.state === 'host_offline') {
     title = t('conn.host_offline.title');
-    const classified = classifyConnectionReason(status.reason);
+    const classified = classifyConnectionReason(status.reason, {
+      lanOnly,
+      routeAttempts: status.routeAttempts,
+    });
     switch (classified.code) {
       case 'desktop_sleeping':
         detail = t('conn.reason.desktop_sleeping');
         break;
       case 'host_shutting_down':
         detail = t('conn.reason.host_shutting_down');
+        break;
+      case 'unreachable_lan_only':
+        detail = t('conn.reason.unreachable_lan_only');
+        break;
+      case 'unreachable_routes':
+        detail = t('conn.reason.unreachable_routes');
         break;
       case 'network_lost':
         detail = t('conn.reason.network_lost');
@@ -74,7 +103,7 @@ export function ConnectionBanner({
         detail = t('conn.reason.disconnected');
         break;
       default:
-        detail = t('conn.host_offline.detail');
+        detail = lanOnly ? t('conn.reason.unreachable_lan_only') : t('conn.host_offline.detail');
         break;
     }
   } else {

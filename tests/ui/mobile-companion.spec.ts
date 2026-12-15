@@ -1252,6 +1252,19 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
             if (!String(args.uri).startsWith('cliora-pair://v1/')) {
               throw { code: 'pairing_invalid', message: 'Invalid URI', retryable: false };
             }
+            if (String(args.uri).includes('lan-unreachable')) {
+              return {
+                ticketId: 'tkt-lan-only',
+                hostId: hostA.hostId,
+                hostName: 'LAN-Only-Desktop',
+                hostFingerprint: hostA.hostFingerprint,
+                endpoints: [{ kind: 'lan', url: 'ws://192.168.1.99:37219/ws', priority: 0 }],
+                relayRoomId: null,
+                hasRelayToken: false,
+                issuedAt: 1765599900,
+                expiresAt: 1765600200,
+              };
+            }
             return {
               ticketId: 'tkt-1',
               hostId: hostA.hostId,
@@ -1266,6 +1279,13 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
           case 'mobile_pair_host':
             if (String(args.uri).includes('expired')) {
               throw { code: 'pairing_expired', message: 'Ticket expired', retryable: false };
+            }
+            if (String(args.uri).includes('lan-unreachable') || String(args.uri).includes('unreachable')) {
+              throw {
+                code: 'reconnecting',
+                message: 'Unable to reach desktop host on any advertised route',
+                retryable: true,
+              };
             }
             if (!hosts.some((h) => h.hostId === hostA.hostId)) {
               hosts.push(hostA, hostB);
@@ -2316,6 +2336,81 @@ test('ACP Markdown code blocks, image thumbnails, collapsible approval dock, PTY
   await page.evaluate(() => (window as any).__MOBILE_TEST_CONTROL__.setConnectionState('host_offline', 'desktop_sleeping'));
   await expect(page.getByTestId('connection-banner')).toContainText('休眠');
   await expect(page.getByTestId('connection-banner')).not.toContainText('desktop_sleeping');
+
+  expect(pageErrors).toEqual([]);
+});
+
+test('Regression: language toggle never re-runs bootstrap, failed #pair preserves existing paired workspace, and unreachable LAN/route errors show localized Wi-Fi/Tailscale guidance', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  // 1. Toggling UI language must NOT re-execute cold-start bootstrap RPCs
+  await installMobileCompanionBridge(page, { paired: true });
+  await page.goto(baseUrl);
+  await expect(page.getByTestId('workbench-view')).toBeVisible();
+
+  const countIdentityCalls = () =>
+    page.evaluate(
+      () =>
+        (window as any).__MOBILE_TEST_CONTROL__.invokedCommands.filter(
+          (entry: any) => entry.cmd === 'mobile_get_device_identity',
+        ).length,
+    );
+  const beforeLangToggle = await countIdentityCalls();
+  expect(beforeLangToggle).toBe(1);
+
+  await page.getByTestId('header-lang-toggle').click();
+  await expect(page.getByTestId('nav-workbench')).toContainText('Workbench');
+  await page.waitForTimeout(80);
+  expect(await countIdentityCalls()).toBe(1);
+
+  await page.getByTestId('header-lang-toggle').click();
+  await expect(page.getByTestId('nav-workbench')).toContainText('工作台');
+  await page.waitForTimeout(80);
+  expect(await countIdentityCalls()).toBe(1);
+
+  // 2. Expired `#pair=` URL when already paired opens PairingSheet with error, and closing it preserves existing paired workspace (NOT `no-host-empty`)
+  await installMobileCompanionBridge(page, { paired: true });
+  await page.goto(`${baseUrl}/#pair=expired-ticket`);
+  await expect(page.getByTestId('pairing-sheet')).toBeVisible();
+  await expect(page.getByTestId('pair-error')).toContainText('已过期');
+  await page.getByTestId('pairing-sheet').getByRole('button', { name: '关闭' }).click();
+  await expect(page.getByTestId('pairing-sheet')).toHaveCount(0);
+  await expect(page.getByTestId('no-host-empty')).toHaveCount(0);
+  await expect(page.getByTestId('workbench-view')).toBeVisible();
+  await expect(page.getByTestId('header-host-switcher')).toContainText('Studio-Linux');
+  await assertNoHorizontalOverflow(page, 'expired-hash-restores-existing-host');
+
+  // 3. Unreachable LAN-only pairing error & ConnectionBanner unreachable route error show localized Wi-Fi / Tailscale guidance (never raw English transport string)
+  await installMobileCompanionBridge(page, { paired: false });
+  await page.goto(`${baseUrl}/#pair=lan-unreachable-ticket`);
+  await expect(page.getByTestId('pairing-sheet')).toBeVisible();
+  await expect(page.getByTestId('pair-error')).toContainText('同一 Wi-Fi');
+  await expect(page.getByTestId('pair-error')).toContainText('Tailscale');
+  await expect(page.getByTestId('pair-error')).not.toContainText('Unable to reach desktop host');
+
+  // Also test manual PairingSheet submission with LAN-only unreachable host
+  await page.getByTestId('pair-uri-input').fill('cliora-pair://v1/lan-unreachable-manual');
+  await expect(page.getByTestId('pair-ticket-preview')).toContainText('LAN-Only-Desktop');
+  await page.getByTestId('pair-submit-btn').click();
+  await expect(page.getByTestId('pair-error')).toContainText('同一 Wi-Fi');
+  await expect(page.getByTestId('pair-error')).toContainText('Tailscale');
+  await expect(page.getByTestId('pair-error')).not.toContainText('Unable to reach desktop host');
+  await assertNoHorizontalOverflow(page, 'pairing-lan-unreachable-localized');
+
+  // ConnectionBanner with unreachable route reason shows localized Wi-Fi/Tailscale guidance
+  await installMobileCompanionBridge(page, { paired: true });
+  await page.goto(baseUrl);
+  await page.evaluate(() =>
+    (window as any).__MOBILE_TEST_CONTROL__.setConnectionState(
+      'reconnecting',
+      'Unable to reach desktop host on any configured route',
+    ),
+  );
+  await expect(page.getByTestId('connection-banner')).toContainText('Wi-Fi');
+  await expect(page.getByTestId('connection-banner')).toContainText('Tailscale');
+  await expect(page.getByTestId('connection-banner')).not.toContainText('Unable to reach desktop host');
+  await assertNoHorizontalOverflow(page, 'banner-unreachable-localized');
 
   expect(pageErrors).toEqual([]);
 });

@@ -965,6 +965,8 @@ export type ConnectionReasonCode =
   | 'desktop_sleeping'
   | 'host_shutting_down'
   | 'host_offline'
+  | 'unreachable_lan_only'
+  | 'unreachable_routes'
   | 'network_lost'
   | 'timeout'
   | 'handshake_failed'
@@ -981,15 +983,58 @@ export type ClassifiedConnectionReason = {
   exitCode: string | null;
 };
 
+export type RouteAttemptLike = {
+  kind?: string | null;
+  outcome?: string | null;
+  detail?: string | null;
+};
+
+/** Returns true when endpoints are non-empty and only advertise local LAN routes. */
+export function isLanOnlyEndpoints(
+  endpoints: ReadonlyArray<{ kind?: string | null }> | null | undefined,
+): boolean {
+  if (!endpoints || endpoints.length === 0) return false;
+  return endpoints.every((ep) => ep?.kind === 'lan');
+}
+
+function hasMixedContentRouteFailure(
+  routeAttempts: ReadonlyArray<RouteAttemptLike> | null | undefined,
+): boolean {
+  if (!routeAttempts || routeAttempts.length === 0) return false;
+  return routeAttempts.some((attempt) => {
+    const detail = (attempt?.detail ?? '').toLowerCase();
+    return (
+      detail.includes('mixed_content') ||
+      detail.includes('mixed content') ||
+      detail.includes('insecure websocket') ||
+      detail.includes('https page')
+    );
+  });
+}
+
 /**
  * Classifies raw internal backend/transport reason codes into structured i18n keys
  * so ConnectionBanner never leaks raw English identifiers to the user.
  */
 export function classifyConnectionReason(
   reason: string | null | undefined,
+  context?: {
+    lanOnly?: boolean;
+    routeAttempts?: ReadonlyArray<RouteAttemptLike> | null;
+  },
 ): ClassifiedConnectionReason {
   const raw = (reason ?? '').trim();
-  if (!raw) return { code: 'unknown', exitCode: null };
+  const lanOnly =
+    context?.lanOnly ??
+    (context?.routeAttempts && context.routeAttempts.length > 0
+      ? isLanOnlyEndpoints(context.routeAttempts)
+      : false);
+  const mixedFromAttempts = hasMixedContentRouteFailure(context?.routeAttempts);
+
+  if (!raw) {
+    if (mixedFromAttempts) return { code: 'mixed_content', exitCode: null };
+    return { code: 'unknown', exitCode: null };
+  }
   const lower = raw.toLowerCase();
 
   if (lower.includes('revoked')) {
@@ -1001,26 +1046,42 @@ export function classifyConnectionReason(
   if (lower.includes('shutting_down') || lower.includes('shutdown') || lower.includes('stopped')) {
     return { code: 'host_shutting_down', exitCode: null };
   }
-  if (lower.includes('mixed_content') || lower.includes('insecure websocket')) {
+  if (
+    lower.includes('mixed_content') ||
+    lower.includes('mixed content') ||
+    lower.includes('insecure websocket') ||
+    mixedFromAttempts
+  ) {
     return { code: 'mixed_content', exitCode: null };
+  }
+  if (
+    lower.includes('unable to reach') ||
+    lower.includes('any advertised route') ||
+    lower.includes('any configured route') ||
+    lower.includes('no endpoint candidates') ||
+    lower.includes('no configured endpoints') ||
+    lower.includes('econnrefused') ||
+    lower.includes('failed to connect')
+  ) {
+    return { code: lanOnly ? 'unreachable_lan_only' : 'unreachable_routes', exitCode: null };
   }
   if (lower.includes('relay')) {
     return { code: 'relay_unreachable', exitCode: null };
   }
-  if (lower.includes('handshake') || lower.includes('signature') || lower.includes('auth')) {
+  if (lower.includes('handshake') || lower.includes('signature') || lower.includes('unauthenticated')) {
     return { code: 'handshake_failed', exitCode: null };
   }
   if (lower.includes('timeout') || lower.includes('timed out')) {
     return { code: 'timeout', exitCode: null };
   }
   if (lower.includes('wifi') || lower.includes('network') || lower.includes('socket') || lower.includes('reconnect')) {
-    return { code: 'network_lost', exitCode: null };
+    return { code: lanOnly ? 'unreachable_lan_only' : 'network_lost', exitCode: null };
   }
   if (lower === 'disconnected' || lower === 'user_disconnected' || lower === 'manual_disconnect') {
     return { code: 'disconnected', exitCode: null };
   }
   if (lower === 'host_offline' || lower === 'no_paired_host' || lower.includes('offline') || lower.includes('unreachable')) {
-    return { code: 'host_offline', exitCode: null };
+    return { code: lanOnly ? 'unreachable_lan_only' : 'host_offline', exitCode: null };
   }
   const ptyMatch = /^pty_exited(?:_(-?\d+|unknown))?$/i.exec(raw);
   if (ptyMatch) {
@@ -1034,6 +1095,72 @@ export function classifyConnectionReason(
     return { code: 'session_failed', exitCode: null };
   }
   return { code: 'unknown', exitCode: null };
+}
+
+export type PairingErrorCode =
+  | 'pairing_expired'
+  | 'pairing_replayed'
+  | 'pairing_invalid'
+  | 'mixed_content'
+  | 'host_offline'
+  | 'unreachable_lan_only'
+  | 'unreachable'
+  | 'handshake_failed'
+  | 'timeout'
+  | 'unknown';
+
+/**
+ * Maps any pairing error (`CommandError` from WebCompanionEngine or Tauri Rust)
+ * into a localized i18n error code so PairingSheet & `#pair=` auto-pairing never
+ * leak raw English transport strings and always provide Wi-Fi / Tailscale guidance.
+ */
+export function classifyPairingError(
+  err: { code?: string | null; message?: string | null },
+  options?: { lanOnly?: boolean },
+): PairingErrorCode {
+  const code = (err.code ?? '').trim().toLowerCase();
+  const msg = (err.message ?? '').trim().toLowerCase();
+  const lanOnly = Boolean(options?.lanOnly);
+
+  if (code === 'pairing_expired' || msg.includes('ticket expired') || msg.includes('pairing expired')) {
+    return 'pairing_expired';
+  }
+  if (code === 'pairing_replayed' || msg.includes('already used') || msg.includes('replayed')) {
+    return 'pairing_replayed';
+  }
+  if (code === 'pairing_invalid') {
+    return 'pairing_invalid';
+  }
+  if (
+    code === 'mixed_content' ||
+    msg.includes('mixed_content') ||
+    msg.includes('mixed content') ||
+    msg.includes('insecure websocket')
+  ) {
+    return 'mixed_content';
+  }
+  if (code === 'host_offline' || msg.includes('not connected to the relay') || msg.includes('host_offline')) {
+    return lanOnly ? 'unreachable_lan_only' : 'host_offline';
+  }
+  if (
+    code === 'reconnecting' ||
+    msg.includes('unable to reach') ||
+    msg.includes('any advertised route') ||
+    msg.includes('any configured route') ||
+    msg.includes('no endpoint candidates') ||
+    msg.includes('unreachable') ||
+    msg.includes('econnrefused') ||
+    msg.includes('failed to connect')
+  ) {
+    return lanOnly ? 'unreachable_lan_only' : 'unreachable';
+  }
+  if (msg.includes('timeout') || msg.includes('timed out')) {
+    return 'timeout';
+  }
+  if (code === 'unauthenticated' || msg.includes('handshake') || msg.includes('signature')) {
+    return 'handshake_failed';
+  }
+  return 'unknown';
 }
 
 export type QuotaProgressTone = 'ok' | 'warning' | 'danger';
