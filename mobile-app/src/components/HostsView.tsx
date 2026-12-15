@@ -1,11 +1,14 @@
 import { useEffect, useState } from 'react';
 import { useMobileI18n } from '../i18n/mobileI18n';
+import { normalizeRouteOutcome } from '../models/companionModels';
 import type {
   ConnectionStatus,
   DeviceIdentitySummary,
   HostProfileSummary,
 } from '../types/companion';
 import { IconLock } from './Icons';
+import { MobileSheet } from './MobileSheet';
+import { useMobileTheme } from './MobileThemeProvider';
 
 type HostsViewProps = {
   identity: DeviceIdentitySummary | null;
@@ -33,9 +36,11 @@ export function HostsView({
   onUpdateDeviceName,
 }: HostsViewProps) {
   const { t, locale, setLocale, formatTimestamp } = useMobileI18n();
+  const { themePreference, setThemePreference } = useMobileTheme();
   const [deviceNameDraft, setDeviceNameDraft] = useState(identity?.deviceName ?? '');
   const [savingName, setSavingName] = useState(false);
   const [confirmRemoveHost, setConfirmRemoveHost] = useState<HostProfileSummary | null>(null);
+  const [expandedDiag, setExpandedDiag] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
     setDeviceNameDraft(identity?.deviceName ?? '');
@@ -50,6 +55,10 @@ export function HostsView({
     } finally {
       setSavingName(false);
     }
+  };
+
+  const toggleDiag = (hostId: string) => {
+    setExpandedDiag((prev) => ({ ...prev, [hostId]: !prev[hostId] }));
   };
 
   return (
@@ -74,6 +83,14 @@ export function HostsView({
             {hosts.map((host) => {
               const isActive = host.hostId === activeHostId;
               const isConnected = isActive && connectionStatus.state === 'connected';
+              const diagOpen = Boolean(expandedDiag[host.hostId]);
+              const activeTransportLabel =
+                isActive && isConnected && connectionStatus.activeTransport
+                  ? t(`transport.${connectionStatus.activeTransport}` as Parameters<typeof t>[0])
+                  : host.lastTransport
+                    ? t(`transport.${host.lastTransport}` as Parameters<typeof t>[0])
+                    : t('transport.offline');
+
               return (
                 <div
                   key={host.hostId}
@@ -92,46 +109,75 @@ export function HostsView({
                     </span>
                   </div>
 
-                  <div className="meta-text mono-wrap">{host.hostFingerprint}</div>
                   <div className="meta-text">
-                    {host.lastTransport
-                      ? t(`transport.${host.lastTransport}` as Parameters<typeof t>[0])
-                      : t('transport.offline')}{' '}
-                    · {formatTimestamp(host.lastConnectedAt ?? host.pairedAt)}
+                    {activeTransportLabel} ·{' '}
+                    {formatTimestamp(host.lastConnectedAt ?? host.pairedAt)}
                   </div>
 
-                  {host.endpoints.length > 0 && (
-                    <div className="route-list">
-                      <div className="card__label">{t('hosts.routesTitle')}</div>
-                      {host.endpoints.map((ep, idx) => (
-                        <div key={`${ep.kind}-${idx}`} className="route-row">
-                          <span className="pill pill--neutral">{ep.kind.toUpperCase()}</span>
-                          <span className="meta-text mono-wrap">{ep.url}</span>
-                        </div>
-                      ))}
-                    </div>
-                  )}
+                  {/* Collapsible Connection Details & Diagnostics (R5, ADR-5) */}
+                  <div className="host-diag">
+                    <button
+                      type="button"
+                      className="host-diag__toggle"
+                      aria-expanded={diagOpen}
+                      onClick={() => toggleDiag(host.hostId)}
+                      data-testid={`host-diag-toggle-${host.hostId}`}
+                    >
+                      <span>{t('hosts.diagnosticsTitle')}</span>
+                      <span>{diagOpen ? '▾' : '▸'}</span>
+                    </button>
 
-                  {isActive && connectionStatus.routeAttempts.length > 0 && (
-                    <div className="route-list">
-                      {connectionStatus.routeAttempts.map((attempt, idx) => (
-                        <div key={idx} className="route-row">
-                          <span
-                            className={`pill ${
-                              attempt.outcome === 'connected'
-                                ? 'pill--ok'
-                                : attempt.outcome === 'host_offline'
-                                  ? 'pill--danger'
-                                  : 'pill--warning'
-                            }`}
-                          >
-                            {attempt.kind.toUpperCase()} · {attempt.outcome}
-                          </span>
-                          {attempt.detail && <span className="meta-text">{attempt.detail}</span>}
+                    {diagOpen && (
+                      <div
+                        className="host-diag__body"
+                        data-testid={`host-diag-body-${host.hostId}`}
+                      >
+                        <div className="kv-line mono-wrap">
+                          {t('hosts.fingerprint')}: {host.hostFingerprint}
                         </div>
-                      ))}
-                    </div>
-                  )}
+
+                        {host.endpoints.length > 0 && (
+                          <div className="route-list">
+                            <div className="card__label">{t('hosts.routesTitle')}</div>
+                            {host.endpoints.map((ep, idx) => (
+                              <div key={`${ep.kind}-${idx}`} className="route-row">
+                                <span className="pill pill--neutral">{ep.kind.toUpperCase()}</span>
+                                <span className="meta-text mono-wrap">{ep.url}</span>
+                              </div>
+                            ))}
+                          </div>
+                        )}
+
+                        {isActive && connectionStatus.routeAttempts.length > 0 && (
+                          <div className="route-list">
+                            <div className="card__label">{t('hosts.attemptsTitle')}</div>
+                            {connectionStatus.routeAttempts.map((attempt, idx) => {
+                              const outcomeKey = normalizeRouteOutcome(attempt.outcome);
+                              return (
+                                <div key={idx} className="route-row">
+                                  <span
+                                    className={`pill ${
+                                      outcomeKey === 'connected'
+                                        ? 'pill--ok'
+                                        : outcomeKey === 'host_offline'
+                                          ? 'pill--danger'
+                                          : 'pill--warning'
+                                    }`}
+                                  >
+                                    {attempt.kind.toUpperCase()} ·{' '}
+                                    {t(`hosts.routeOutcome.${outcomeKey}`)}
+                                  </span>
+                                  {attempt.detail && (
+                                    <span className="meta-text">{attempt.detail}</span>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
 
                   <div className="action-row">
                     {!isActive ? (
@@ -177,7 +223,7 @@ export function HostsView({
         )}
       </section>
 
-      {/* Device Identity & Language */}
+      {/* Device Identity, Theme & Language */}
       <section className="section">
         <div className="card">
           <div className="card__label">{t('hosts.deviceTitle')}</div>
@@ -199,7 +245,7 @@ export function HostsView({
                   type="button"
                   className="btn btn--sm btn--secondary"
                   disabled={savingName || !deviceNameDraft.trim()}
-                  onClick={handleSaveName}
+                  onClick={() => void handleSaveName()}
                   data-testid="hosts-device-name-save"
                 >
                   {t('common.save')}
@@ -208,7 +254,37 @@ export function HostsView({
             </>
           )}
 
-          <div className="kv-split" style={{ marginTop: 12 }}>
+          <div className="kv-split" style={{ marginTop: 8 }}>
+            <span>{t('common.theme')}</span>
+            <div className="segmented segmented--inline" data-testid="theme-selector">
+              <button
+                type="button"
+                className={`segmented__btn ${themePreference === 'system' ? 'is-active' : ''}`}
+                onClick={() => setThemePreference('system')}
+                data-testid="theme-system-btn"
+              >
+                {t('theme.system')}
+              </button>
+              <button
+                type="button"
+                className={`segmented__btn ${themePreference === 'light' ? 'is-active' : ''}`}
+                onClick={() => setThemePreference('light')}
+                data-testid="theme-light-btn"
+              >
+                {t('theme.light')}
+              </button>
+              <button
+                type="button"
+                className={`segmented__btn ${themePreference === 'dark' ? 'is-active' : ''}`}
+                onClick={() => setThemePreference('dark')}
+                data-testid="theme-dark-btn"
+              >
+                {t('theme.dark')}
+              </button>
+            </div>
+          </div>
+
+          <div className="kv-split">
             <span>{t('common.language')}</span>
             <div className="segmented segmented--inline">
               <button
@@ -238,44 +314,49 @@ export function HostsView({
           <div className="card__label card__label--icon">
             <IconLock size={13} /> {t('hosts.securityTitle')}
           </div>
-          <p className="meta-text">{t('hosts.securityBody')}</p>
+          <p className="meta-text" style={{ margin: 0 }}>
+            {t('hosts.securityBody')}
+          </p>
         </div>
       </section>
 
-      {confirmRemoveHost && (
-        <div className="sheet-backdrop" role="alertdialog" aria-modal="true">
-          <div className="sheet">
-            <div className="sheet__header">
-              <h3 className="sheet__title">{t('hosts.removeBtn')}</h3>
-            </div>
-            <div className="sheet__body">
-              <p className="body-text">
-                {t('hosts.removeConfirm', { name: confirmRemoveHost.hostName })}
-              </p>
-            </div>
-            <div className="sheet__footer">
-              <button
-                type="button"
-                className="btn btn--ghost"
-                onClick={() => setConfirmRemoveHost(null)}
-              >
-                {t('common.cancel')}
-              </button>
-              <button
-                type="button"
-                className="btn btn--danger"
-                onClick={() => {
-                  const id = confirmRemoveHost.hostId;
-                  setConfirmRemoveHost(null);
-                  onRemoveHost(id);
-                }}
-              >
-                {t('common.confirm')}
-              </button>
-            </div>
-          </div>
+      <MobileSheet
+        open={Boolean(confirmRemoveHost)}
+        onClose={() => setConfirmRemoveHost(null)}
+        role="alertdialog"
+      >
+        <div className="sheet__header">
+          <h3 className="sheet__title">{t('hosts.removeBtn')}</h3>
         </div>
-      )}
+        <div className="sheet__body">
+          <p className="body-text">
+            {confirmRemoveHost
+              ? t('hosts.removeConfirm', { name: confirmRemoveHost.hostName })
+              : ''}
+          </p>
+        </div>
+        <div className="sheet__footer">
+          <button
+            type="button"
+            className="btn btn--ghost"
+            onClick={() => setConfirmRemoveHost(null)}
+          >
+            {t('common.cancel')}
+          </button>
+          <button
+            type="button"
+            className="btn btn--danger"
+            onClick={() => {
+              if (!confirmRemoveHost) return;
+              const id = confirmRemoveHost.hostId;
+              setConfirmRemoveHost(null);
+              onRemoveHost(id);
+            }}
+          >
+            {t('common.confirm')}
+          </button>
+        </div>
+      </MobileSheet>
     </div>
   );
 }

@@ -21,7 +21,8 @@ import type {
 } from '../types/companion';
 import { AcpDiffRewindPanel } from './AcpDiffRewindPanel';
 import { AcpQueuePanel } from './AcpQueuePanel';
-import { IconCamera, IconClip, IconImage, IconLock, IconMic } from './Icons';
+import { IconArrowDown, IconCamera, IconClip, IconLock, IconMic } from './Icons';
+import { MarkdownContent } from './MarkdownContent';
 
 type AcpSubTab = 'chat' | 'diff' | 'queue';
 
@@ -77,9 +78,13 @@ export function AcpSessionView({
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [formValues, setFormValues] = useState<Record<string, Record<string, unknown>>>({});
   const [nowSecs, setNowSecs] = useState<number>(() => Math.floor(Date.now() / 1000));
+  const [dockCollapsed, setDockCollapsed] = useState(false);
+  const [showScrollToBottom, setShowScrollToBottom] = useState(false);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const nearBottomRef = useRef(true);
 
   useEffect(() => {
     const id = window.setInterval(() => setNowSecs(Math.floor(Date.now() / 1000)), 1000);
@@ -95,6 +100,36 @@ export function AcpSessionView({
       }
     };
   }, []);
+
+  const scrollToBottom = (behavior: ScrollBehavior = 'smooth') => {
+    const el = scrollRef.current;
+    if (!el) return;
+    el.scrollTo({ top: el.scrollHeight, behavior });
+    nearBottomRef.current = true;
+    setShowScrollToBottom(false);
+  };
+
+  const handleTimelineScroll = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    const isNear = distanceFromBottom < 88;
+    nearBottomRef.current = isNear;
+    setShowScrollToBottom(!isNear && el.scrollHeight > el.clientHeight + 120);
+  };
+
+  useEffect(() => {
+    if (subTab !== 'chat') {
+      setShowScrollToBottom(false);
+      return;
+    }
+    const el = scrollRef.current;
+    if (!el) return;
+    if (nearBottomRef.current) {
+      el.scrollTop = el.scrollHeight;
+      setShowScrollToBottom(false);
+    }
+  }, [subTab, snapshot.timeline.length, snapshot.seq]);
 
   const sessionLive = acpIsLive(snapshot);
   const turnActive = acpTurnActive(snapshot);
@@ -519,7 +554,12 @@ export function AcpSessionView({
       </div>
 
       {/* Main Scrollable Area */}
-      <div className="session-scroll">
+      <div className="session-scroll-wrap">
+        <div
+          ref={scrollRef}
+          className="session-scroll"
+          onScroll={subTab === 'chat' ? handleTimelineScroll : undefined}
+        >
         {capabilities.isReadOnly && (
           <div className="notice-box notice-box--info" data-testid="acp-readonly-notice">
             {t('wb.readonlyHint')}
@@ -614,7 +654,11 @@ export function AcpSessionView({
                       <span>{t(`acp.role.${item.role}`)}</span>
                       {item.truncated && <span className="pill pill--warning">{t('acp.truncated')}</span>}
                     </div>
-                    <div className="msg-bubble__text">{visibleText}</div>
+                    {isThought ? (
+                      <div className="msg-bubble__text">{visibleText}</div>
+                    ) : (
+                      <MarkdownContent text={visibleText} onToast={onToast} />
+                    )}
                     {item.attachments && item.attachments.length > 0 && (
                       <div className="attach-chip-row">
                         {item.attachments.map((att, idx) => (
@@ -659,13 +703,40 @@ export function AcpSessionView({
             })}
           </div>
         )}
+        </div>
+
+        {subTab === 'chat' && showScrollToBottom && (
+          <button
+            type="button"
+            className="scroll-bottom-fab"
+            onClick={() => scrollToBottom('smooth')}
+            data-testid="acp-scroll-bottom-btn"
+          >
+            <IconArrowDown size={14} />
+            <span>{t('acp.scrollToBottom')}</span>
+          </button>
+        )}
       </div>
 
       {/* Authoritative Sticky Layer-1 Action Dock (R4, R10) */}
       {subTab === 'chat' && dockItemCount > 0 && (
-        <div className="sticky-dock" data-testid="acp-action-dock">
+        <div
+          className={`sticky-dock ${dockCollapsed ? 'sticky-dock--collapsed' : ''}`}
+          data-testid="acp-action-dock"
+        >
           <div className="sticky-dock__header">
-            <span>{t('acp.dockTitle', { count: dockItemCount })}</span>
+            <div className="sticky-dock__header-left">
+              <span>{t('acp.dockTitle', { count: dockItemCount })}</span>
+              <button
+                type="button"
+                className="sticky-dock__toggle"
+                onClick={() => setDockCollapsed((c) => !c)}
+                aria-expanded={!dockCollapsed}
+                data-testid="acp-dock-collapse-btn"
+              >
+                {dockCollapsed ? t('common.expand') : t('common.collapse')}
+              </button>
+            </div>
             {batchPlan.hasBatchActions && capabilities.canApproveStandard && (
               <div className="sticky-dock__batch">
                 {batchPlan.canBatchAllow && (
@@ -694,7 +765,7 @@ export function AcpSessionView({
             )}
           </div>
 
-          <div className="sticky-dock__cards">
+          {!dockCollapsed && <div className="sticky-dock__cards">
             {/* Prompt Secrets Red-Line Readonly Cards (NO approve buttons!) */}
             {relevantSecretNotices.map((notice, idx) => (
               <div
@@ -976,7 +1047,7 @@ export function AcpSessionView({
               }
               return null;
             })}
-          </div>
+          </div>}
         </div>
       )}
 
@@ -995,19 +1066,26 @@ export function AcpSessionView({
           )}
 
           {draftImages.length > 0 && (
-            <div className="attach-chip-row" data-testid="draft-attachments">
+            <div className="attach-thumb-row" data-testid="draft-attachments">
               {draftImages.map((img) => (
-                <span key={img.id} className="pill pill--accent">
-                  <IconImage size={12} /> {img.name}
+                <div key={img.id} className="attach-thumb">
+                  <img
+                    className="attach-thumb__img"
+                    src={`data:${img.mimeType};base64,${img.dataBase64}`}
+                    alt={img.name}
+                  />
+                  <span className="attach-thumb__name">{img.name}</span>
                   <button
                     type="button"
-                    className="pill__remove"
-                    onClick={() => setDraftImages((prev) => prev.filter((item) => item.id !== img.id))}
+                    className="attach-thumb__remove"
+                    onClick={() =>
+                      setDraftImages((prev) => prev.filter((item) => item.id !== img.id))
+                    }
                     aria-label={t('common.delete')}
                   >
                     ×
                   </button>
-                </span>
+                </div>
               ))}
             </div>
           )}

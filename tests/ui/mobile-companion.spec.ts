@@ -87,6 +87,8 @@ type HarnessOptions = {
   imageCapability?: boolean;
   deferConnectForHostId?: string;
   deferOverviewForHostId?: string;
+  scanQrResult?: { status: 'scanned'; value: string } | { status: 'cancelled' } | { status: 'denied'; reason?: string } | { status: 'unsupported'; reason?: string };
+  openCameraSettingsResult?: boolean;
 };
 
 async function installMobileCompanionBridge(page: Page, options: HarnessOptions = {}) {
@@ -97,6 +99,7 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
     const localNotifActionListeners = new Set<(route: any) => void>();
     const rpcLog: Array<{ method: string; params?: any }> = [];
     const invokedCommands: Array<{ cmd: string; args: any }> = [];
+    let openCameraSettingsCalls = 0;
 
     const emit = (event: any) => {
       for (const fn of listeners) fn(event);
@@ -517,6 +520,22 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
                   remaining: 62,
                   total: 100,
                   sourcePercent: 38,
+                  unlimited: false,
+                  expiresAt: null,
+                  neverExpires: true,
+                  window: null,
+                  missingReason: null,
+                },
+                {
+                  id: 'm2',
+                  label: 'Weekly Burst Limit',
+                  subject: 'plan',
+                  subjectId: null,
+                  unit: { kind: 'requests' },
+                  used: 92,
+                  remaining: 8,
+                  total: 100,
+                  sourcePercent: 92,
                   unlimited: false,
                   expiresAt: null,
                   neverExpires: true,
@@ -1118,6 +1137,7 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
     win.__MOBILE_TEST_CONTROL__ = {
       rpcLog,
       invokedCommands,
+      getOpenCameraSettingsCalls: () => openCameraSettingsCalls,
       emit,
       emitLocalNotification,
       emitLocalNotificationAction,
@@ -1176,6 +1196,11 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
     };
 
     win.__CLIORA_MOBILE_BRIDGE__ = {
+      scanQr: opts.scanQrResult ? async () => opts.scanQrResult! : undefined,
+      openCameraSettings: async () => {
+        openCameraSettingsCalls += 1;
+        return opts.openCameraSettingsResult ?? true;
+      },
       subscribe: (handler: (event: any) => void) => {
         listeners.add(handler);
         return () => listeners.delete(handler);
@@ -2085,6 +2110,212 @@ test('Switching hosts while bootstrap connect or overview fetch is in flight pre
   await expect(page.getByTestId('overview-usage-panel')).toContainText('88.0k');
   await expect(page.getByTestId('overview-usage-panel')).not.toContainText('205.0k');
   await assertNoHorizontalOverflow(page, 'host-switch-inflight-overview-isolated');
+
+  expect(pageErrors).toEqual([]);
+});
+
+test('Light/Dark theme switching syncs data-theme, theme-color, xterm canvas, semantic quota bars, localized history roles & collapsible host diagnostics with zero overflow at 390x844', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+  await installMobileCompanionBridge(page, { paired: true });
+
+  await page.goto(baseUrl);
+  await expect(page.getByTestId('workbench-view')).toBeVisible();
+
+  // Switch to Hosts tab and verify diagnostics are collapsed by default, then expand
+  await page.getByTestId('nav-hosts').click();
+  await expect(page.getByTestId('host-diag-body-host-studio')).toHaveCount(0);
+  await page.getByTestId('host-diag-toggle-host-studio').click();
+  await expect(page.getByTestId('host-diag-body-host-studio')).toBeVisible();
+  await expect(page.getByTestId('host-diag-body-host-studio')).toContainText('A1B2-C3D4-E5F6-0001');
+  await expect(page.getByTestId('host-diag-body-host-studio')).toContainText('已连接');
+  await assertNoHorizontalOverflow(page, 'hosts-diagnostics-light');
+
+  // Switch theme to Dark via Hosts 3-mode selector and verify html[data-theme] + meta[name=theme-color]
+  await page.getByTestId('theme-dark-btn').click();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
+  await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute('content', '#14161a');
+  await assertNoHorizontalOverflow(page, 'hosts-dark');
+
+  // Overview in Dark mode: semantic quota bar tones (ok & danger) + localized history roles
+  await page.getByTestId('nav-overview').click();
+  await expect(page.locator('[data-testid="quota-card-q-claude"] .progress-fill[data-tone="ok"]')).toHaveCount(1);
+  await expect(page.locator('[data-testid="quota-card-q-claude"] .progress-fill[data-tone="danger"]')).toHaveCount(1);
+  await assertNoHorizontalOverflow(page, 'overview-quota-dark');
+
+  await page.getByTestId('overview-tab-history').click();
+  await page.getByTestId('history-row-hist-1').click();
+  await expect(page.getByTestId('history-detail-modal')).toContainText('你');
+  await expect(page.getByTestId('history-detail-modal')).toContainText('Agent');
+  await expect(page.getByTestId('history-detail-modal')).not.toContainText('assistant');
+  await assertNoHorizontalOverflow(page, 'overview-history-detail-dark');
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('history-detail-modal')).toHaveCount(0);
+
+  // Workbench & ACP Chat/Diff/Queue in Dark mode
+  await page.getByTestId('nav-workbench').click();
+  await assertNoHorizontalOverflow(page, 'workbench-dark');
+  await page.getByTestId('acp-session-card-acp-main').click();
+  await assertNoHorizontalOverflow(page, 'acp-chat-dark');
+  await page.getByTestId('acp-subtab-diff').click();
+  await assertNoHorizontalOverflow(page, 'acp-diff-dark');
+  await page.getByTestId('acp-subtab-queue').click();
+  await assertNoHorizontalOverflow(page, 'acp-queue-dark');
+
+  // PTY terminal syncs canvas theme between Dark and Light via top-bar theme toggle
+  await page.getByTestId('session-back-btn').click();
+  await page.getByTestId('pty-session-card-pty-main').click();
+  await expect(page.getByTestId('pty-terminal-stage')).toBeVisible();
+  const darkStageBg = await page.getByTestId('pty-terminal-stage').evaluate((el) => getComputedStyle(el).backgroundColor);
+  await assertNoHorizontalOverflow(page, 'pty-dark');
+
+  // Header theme cycle: dark -> light
+  await page.getByTestId('header-theme-toggle').click();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+  await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute('content', '#f6f7f9');
+  const lightStageBg = await page.getByTestId('pty-terminal-stage').evaluate((el) => getComputedStyle(el).backgroundColor);
+  expect(lightStageBg).not.toBe(darkStageBg);
+  await assertNoHorizontalOverflow(page, 'pty-light');
+
+  expect(pageErrors).toEqual([]);
+});
+
+test('PairingSheet handles native QR camera permission denied fallback, scanned #pair URL deep-link, short code detection, and floating host popover without layout shift', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  // 1. Camera permission denied shows settings button + fallback without crashing
+  await installMobileCompanionBridge(page, {
+    paired: false,
+    scanQrResult: { status: 'denied', reason: 'camera_permission_denied' },
+  });
+  await page.goto(baseUrl);
+  await page.getByTestId('empty-pair-btn').click();
+  await page.getByTestId('pair-scan-qr-btn').click();
+  await expect(page.getByTestId('pair-camera-denied')).toBeVisible();
+  await expect(page.getByTestId('pair-camera-denied')).toContainText('相机权限已被拒绝');
+  await page.getByTestId('pair-open-settings-btn').click();
+  const settingsCalls = await page.evaluate(() =>
+    (window as any).__MOBILE_TEST_CONTROL__.getOpenCameraSettingsCalls(),
+  );
+  expect(settingsCalls).toBe(1);
+
+  // Short code input is detected and normalized cleanly
+  await page.getByTestId('pair-uri-input').fill('ab12cd34');
+  await expect(page.getByTestId('pair-short-code-hint')).toContainText('AB12-CD34');
+  await assertNoHorizontalOverflow(page, 'pairing-denied-and-shortcode');
+
+  // 2. Scanned Web `#pair=...&session=acp-main&kind=acp` URL previews host & pairs straight into session
+  await installMobileCompanionBridge(page, {
+    paired: false,
+    scanQrResult: {
+      status: 'scanned',
+      value: 'http://192.168.1.20:37219/#pair=valid-studio-ticket&session=acp-main&kind=acp',
+    },
+  });
+  await page.goto(baseUrl);
+  await page.getByTestId('empty-pair-btn').click();
+  await page.getByTestId('pair-scan-qr-btn').click();
+  await expect(page.getByTestId('pair-ticket-preview')).toContainText('Studio-Linux');
+  await page.getByTestId('pair-submit-btn').click();
+  await expect(page.getByTestId('acp-session-view')).toBeVisible();
+  await assertNoHorizontalOverflow(page, 'paired-via-scanned-web-url-deeplink');
+
+  // Floating host popover does not shift `.app-main` top position
+  await page.getByTestId('session-back-btn').click();
+  const mainTopBefore = await page.locator('.app-main').evaluate((el) => el.getBoundingClientRect().top);
+  await page.getByTestId('header-host-switcher').click();
+  await expect(page.getByTestId('host-switcher-popover')).toBeVisible();
+  const mainTopAfter = await page.locator('.app-main').evaluate((el) => el.getBoundingClientRect().top);
+  expect(mainTopAfter).toBe(mainTopBefore);
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('host-switcher-popover')).toHaveCount(0);
+
+  expect(pageErrors).toEqual([]);
+});
+
+test('Web #pair URL hash auto-pairs into target session, immediately scrubs location.hash, and surfaces expired hash errors', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  // 1. Valid `#pair=...&session=acp-main&kind=acp` auto-pairs and opens ACP session while scrubbing URL hash
+  await installMobileCompanionBridge(page, { paired: false });
+  await page.goto(`${baseUrl}/#pair=valid-studio-ticket&session=acp-main&kind=acp`);
+
+  await expect(page.getByTestId('acp-session-view')).toBeVisible();
+  await expect(page.getByTestId('header-host-switcher')).toContainText('Studio-Linux');
+  const scrubbedHash = await page.evaluate(() => window.location.hash);
+  expect(scrubbedHash).toBe('');
+  await assertNoHorizontalOverflow(page, 'hash-auto-pair-acp');
+
+  // 2. Expired `#pair=...` scrubs hash and opens PairingSheet with localized expiry error
+  await installMobileCompanionBridge(page, { paired: false });
+  await page.goto(`${baseUrl}/#pair=expired-ticket`);
+  await expect(page.getByTestId('pairing-sheet')).toBeVisible();
+  await expect(page.getByTestId('pair-error')).toContainText('已过期');
+  const scrubbedExpiredHash = await page.evaluate(() => window.location.hash);
+  expect(scrubbedExpiredHash).toBe('');
+
+  expect(pageErrors).toEqual([]);
+});
+
+test('ACP Markdown code blocks, image thumbnails, collapsible approval dock, PTY clipboard failure reporting & localized connection errors', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+  await installMobileCompanionBridge(page, { paired: true });
+
+  await page.goto(baseUrl);
+  // Add an ACP session with Markdown + fenced code block
+  await page.evaluate(() => {
+    (window as any).__MOBILE_TEST_CONTROL__.addExtraAcpSession(
+      'acp-md',
+      'Markdown Demo',
+      '## Check Result\nVerified **E2EE** with `ChaCha20-Poly1305`.\n\n```rust\nfn ok() -> bool { true }\n```',
+    );
+  });
+
+  // Trigger refresh and open Markdown session
+  await page.getByTestId('workbench-refresh-btn').click();
+  await page.getByTestId('acp-session-card-acp-md').click();
+  await expect(page.getByTestId('md-code-block')).toBeVisible();
+  await expect(page.getByTestId('md-code-block')).toContainText('fn ok() -> bool { true }');
+  await assertNoHorizontalOverflow(page, 'acp-markdown-code-block');
+
+  // Draft image attachment renders a visual thumbnail `<img>`
+  await page.getByTestId('acp-photo-input').setInputFiles({
+    name: 'thumb.png',
+    mimeType: 'image/png',
+    buffer: Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+  });
+  await expect(page.locator('[data-testid="draft-attachments"] img')).toHaveCount(1);
+
+  // Collapsible approval dock in main ACP session
+  await page.getByTestId('session-back-btn').click();
+  await page.getByTestId('acp-session-card-acp-main').click();
+  await expect(page.getByTestId('dock-perm-req-perm-1')).toBeVisible();
+  await page.getByTestId('acp-dock-collapse-btn').click();
+  await expect(page.getByTestId('dock-perm-req-perm-1')).toHaveCount(0);
+  await page.getByTestId('acp-dock-collapse-btn').click();
+  await expect(page.getByTestId('dock-perm-req-perm-1')).toBeVisible();
+
+  // PTY clipboard failure reports error toast instead of fake "已复制"
+  await page.getByTestId('session-back-btn').click();
+  await page.getByTestId('pty-session-card-pty-main').click();
+  await page.evaluate(() => {
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: {
+        writeText: () => Promise.reject(new Error('Clipboard denied')),
+      },
+    });
+  });
+  await page.getByTestId('pty-copy-btn').click();
+  await expect(page.getByTestId('mobile-toast')).toContainText('复制失败');
+
+  // Readable localized connection error banner never leaks raw English reason tokens
+  await page.evaluate(() => (window as any).__MOBILE_TEST_CONTROL__.setConnectionState('host_offline', 'desktop_sleeping'));
+  await expect(page.getByTestId('connection-banner')).toContainText('休眠');
+  await expect(page.getByTestId('connection-banner')).not.toContainText('desktop_sleeping');
 
   expect(pageErrors).toEqual([]);
 });

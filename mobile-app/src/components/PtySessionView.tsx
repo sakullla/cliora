@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Terminal } from '@xterm/xterm';
 import '@xterm/xterm/css/xterm.css';
+import { contrastFloor, terminalTheme } from '@cliora/features/sessions/terminalTheme';
 import { useMobileI18n } from '../i18n/mobileI18n';
 import { normalizeCommandError, remoteRpc } from '../lib/mobileClient';
 import {
@@ -20,6 +21,8 @@ import type {
   PtyReplayPayload,
   WorkbenchSession,
 } from '../types/companion';
+import { copyTextToClipboard } from './clipboard';
+import { useMobileTheme } from './MobileThemeProvider';
 
 type PtyLiveChunk = { seq: number; offset: number; dataBase64: string };
 
@@ -64,13 +67,18 @@ export function PtySessionView({
   onToast,
 }: PtySessionViewProps) {
   const { t } = useMobileI18n();
+  const { resolvedTheme } = useMobileTheme();
   const [fontSize, setFontSize] = useState(12);
   const [truncated, setTruncated] = useState(false);
   const [ctrlArmed, setCtrlArmed] = useState(false);
+  const [pressedKey, setPressedKey] = useState<string | null>(null);
   const [commandInput, setCommandInput] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [switchingWidth, setSwitchingWidth] = useState(false);
   const [plainTranscript, setPlainTranscript] = useState('');
+
+  const resolvedThemeRef = useRef(resolvedTheme);
+  resolvedThemeRef.current = resolvedTheme;
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const termHostRef = useRef<HTMLDivElement | null>(null);
@@ -176,15 +184,12 @@ export function PtySessionView({
       cols: activeCols,
       rows: activeRows,
       fontSize,
-      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+      fontFamily: '"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
       convertEol: true,
       disableStdin: true,
       scrollback: 2000,
-      theme: {
-        background: '#11161d',
-        foreground: '#e6edf3',
-        cursor: '#58a6ff',
-      },
+      theme: terminalTheme(resolvedThemeRef.current),
+      minimumContrastRatio: contrastFloor(resolvedThemeRef.current),
     });
     term.open(hostEl);
     termRef.current = term;
@@ -200,6 +205,14 @@ export function PtySessionView({
       termRef.current = null;
     };
   }, [session.id]);
+
+  // Sync xterm theme with Light/Dark Graphite & Jade Studio theme
+  useEffect(() => {
+    const term = termRef.current;
+    if (!term) return;
+    term.options.theme = terminalTheme(resolvedTheme);
+    term.options.minimumContrastRatio = contrastFloor(resolvedTheme);
+  }, [resolvedTheme]);
 
   // Update xterm font size and dimensions without touching desktop PTY unless mobile owns width
   useEffect(() => {
@@ -287,6 +300,10 @@ export function PtySessionView({
   );
 
   const handleAccessoryPress = async (key: PtyAccessoryKey) => {
+    setPressedKey(key);
+    window.setTimeout(() => {
+      setPressedKey((cur) => (cur === key ? null : cur));
+    }, 150);
     const seq = buildPtyAccessorySequence(key, ctrlArmed);
     if (ctrlArmed) setCtrlArmed(false);
     await sendRawSequence(seq);
@@ -352,12 +369,12 @@ export function PtySessionView({
   };
 
   const handleCopy = async () => {
-    try {
-      await navigator.clipboard?.writeText(plainTranscript);
-      onToast(t('common.copied'));
-    } catch {
-      onToast(t('common.copied'));
+    if (!plainTranscript) {
+      onToast(t('pty.copyEmpty'));
+      return;
     }
+    const ok = await copyTextToClipboard(plainTranscript);
+    onToast(ok ? t('common.copied') : t('common.copyFailed'));
   };
 
   const ownerBadgeText =
@@ -427,10 +444,10 @@ export function PtySessionView({
           >
             {ownerBadgeText}
           </span>
-          <div className="pty-width-bar__btns">
+          <div className="pty-width-capsule">
             <button
               type="button"
-              className={`btn btn--xs ${widthState.mode === 'desktop' ? 'btn--primary' : 'btn--ghost'}`}
+              className={`pty-width-capsule__btn ${widthState.mode === 'desktop' ? 'is-active' : ''}`}
               disabled={switchingWidth || !capabilities.canTakePtyWidth || widthState.mode === 'desktop'}
               onClick={() => handleSetWidthMode(false)}
               data-testid="pty-width-desktop-btn"
@@ -439,7 +456,7 @@ export function PtySessionView({
             </button>
             <button
               type="button"
-              className={`btn btn--xs ${widthState.mode === 'mobile' ? 'btn--primary' : 'btn--ghost'}`}
+              className={`pty-width-capsule__btn ${widthState.mode === 'mobile' ? 'is-active' : ''}`}
               disabled={switchingWidth || !capabilities.canTakePtyWidth || widthState.ownedByThisDevice}
               onClick={() => handleSetWidthMode(true)}
               data-testid="pty-width-mobile-btn"
@@ -507,7 +524,7 @@ export function PtySessionView({
             <button
               key={item.id}
               type="button"
-              className="key-pill"
+              className={`key-pill ${pressedKey === item.id ? 'is-pressed' : ''}`}
               disabled={!capabilities.canWritePty}
               onClick={() => handleAccessoryPress(item.id)}
               data-testid={`pty-key-${item.id}`}

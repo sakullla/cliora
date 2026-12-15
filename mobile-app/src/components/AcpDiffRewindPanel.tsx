@@ -8,7 +8,12 @@ import {
 } from '@cliora/features/sessions/acp/diffHunksModel';
 import { useMobileI18n } from '../i18n/mobileI18n';
 import { normalizeCommandError, remoteRpc } from '../lib/mobileClient';
-import { hunkToRemoteHunkRange, type CapabilitySet } from '../models/companionModels';
+import {
+  computeDiffLineNumberDigits,
+  hunkToRemoteHunkRange,
+  type CapabilitySet,
+} from '../models/companionModels';
+import { MobileSheet } from './MobileSheet';
 import type {
   AcpCheckpointList,
   AcpRevertPreview,
@@ -146,6 +151,11 @@ export function AcpDiffRewindPanel({
       }
     }
     return map;
+  }, [diffModel]);
+
+  const diffLineNumberWidth = useMemo(() => {
+    const digits = diffModel ? computeDiffLineNumberDigits(diffModel.rows) : 2;
+    return `${Math.max(3, digits + 1)}ch`;
   }, [diffModel]);
 
   const handlePreviewTurn = async (turnId: string) => {
@@ -339,6 +349,7 @@ export function AcpDiffRewindPanel({
                   <div
                     className={`diff-lines ${wrapLines ? 'diff-lines--wrap' : 'diff-lines--scroll'}`}
                     data-wrap={wrapLines ? 'true' : 'false'}
+                    style={{ '--diff-ln-width': diffLineNumberWidth } as React.CSSProperties}
                   >
                     {diffModel.rows.map((row, idx) => {
                       const hunk = hunkStartMap.get(idx);
@@ -442,9 +453,15 @@ export function AcpDiffRewindPanel({
       </section>
 
       {/* Explicit Confirmation Modal for Turn / Hunk Rewind and Undo */}
-      {confirmState && (
-        <div className="sheet-backdrop" role="alertdialog" aria-modal="true" data-testid="rewind-confirm-dialog">
-          <div className="sheet">
+      <MobileSheet
+        open={Boolean(confirmState)}
+        onClose={() => setConfirmState(null)}
+        dismissible={!executing}
+        role="alertdialog"
+        testId="rewind-confirm-dialog"
+      >
+        {confirmState && (
+          <>
             <div className="sheet__header">
               <h3 className="sheet__title">
                 {confirmState.kind === 'undo'
@@ -520,9 +537,9 @@ export function AcpDiffRewindPanel({
                   : t('diff.confirmExecute')}
               </button>
             </div>
-          </div>
-        </div>
-      )}
+          </>
+        )}
+      </MobileSheet>
     </div>
   );
 }

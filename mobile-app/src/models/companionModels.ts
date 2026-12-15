@@ -925,3 +925,405 @@ export function resolveSessionRemoteHost(
 
   return { isRemote: false, targetId: null, hostLabel: 'local' };
 }
+
+// ---------------------------------------------------------------------------
+// 8. Theme preference, readable error classification, Markdown, Pairing & Diff UI models
+// ---------------------------------------------------------------------------
+
+export type MobileThemePreference = 'system' | 'light' | 'dark';
+export type ResolvedMobileTheme = 'light' | 'dark';
+
+export const LIGHT_THEME_COLOR = '#f6f7f9';
+export const DARK_THEME_COLOR = '#14161a';
+
+export function parseThemePreference(raw: string | null | undefined): MobileThemePreference {
+  if (raw === 'light' || raw === 'dark' || raw === 'system') return raw;
+  return 'system';
+}
+
+export function resolveMobileTheme(
+  pref: MobileThemePreference,
+  prefersDark: boolean,
+): ResolvedMobileTheme {
+  if (pref === 'light') return 'light';
+  if (pref === 'dark') return 'dark';
+  return prefersDark ? 'dark' : 'light';
+}
+
+export function themeColorForMode(resolved: ResolvedMobileTheme): string {
+  return resolved === 'dark' ? DARK_THEME_COLOR : LIGHT_THEME_COLOR;
+}
+
+export function nextThemePreference(current: MobileThemePreference): MobileThemePreference {
+  if (current === 'system') return 'dark';
+  if (current === 'dark') return 'light';
+  return 'system';
+}
+
+export type ConnectionReasonCode =
+  | 'revoked'
+  | 'desktop_sleeping'
+  | 'host_shutting_down'
+  | 'host_offline'
+  | 'network_lost'
+  | 'timeout'
+  | 'handshake_failed'
+  | 'relay_unreachable'
+  | 'mixed_content'
+  | 'disconnected'
+  | 'pty_exited'
+  | 'session_closed'
+  | 'session_failed'
+  | 'unknown';
+
+export type ClassifiedConnectionReason = {
+  code: ConnectionReasonCode;
+  exitCode: string | null;
+};
+
+/**
+ * Classifies raw internal backend/transport reason codes into structured i18n keys
+ * so ConnectionBanner never leaks raw English identifiers to the user.
+ */
+export function classifyConnectionReason(
+  reason: string | null | undefined,
+): ClassifiedConnectionReason {
+  const raw = (reason ?? '').trim();
+  if (!raw) return { code: 'unknown', exitCode: null };
+  const lower = raw.toLowerCase();
+
+  if (lower.includes('revoked')) {
+    return { code: 'revoked', exitCode: null };
+  }
+  if (lower.includes('sleep') || lower.includes('suspend')) {
+    return { code: 'desktop_sleeping', exitCode: null };
+  }
+  if (lower.includes('shutting_down') || lower.includes('shutdown') || lower.includes('stopped')) {
+    return { code: 'host_shutting_down', exitCode: null };
+  }
+  if (lower.includes('mixed_content') || lower.includes('insecure websocket')) {
+    return { code: 'mixed_content', exitCode: null };
+  }
+  if (lower.includes('relay')) {
+    return { code: 'relay_unreachable', exitCode: null };
+  }
+  if (lower.includes('handshake') || lower.includes('signature') || lower.includes('auth')) {
+    return { code: 'handshake_failed', exitCode: null };
+  }
+  if (lower.includes('timeout') || lower.includes('timed out')) {
+    return { code: 'timeout', exitCode: null };
+  }
+  if (lower.includes('wifi') || lower.includes('network') || lower.includes('socket') || lower.includes('reconnect')) {
+    return { code: 'network_lost', exitCode: null };
+  }
+  if (lower === 'disconnected' || lower === 'user_disconnected' || lower === 'manual_disconnect') {
+    return { code: 'disconnected', exitCode: null };
+  }
+  if (lower === 'host_offline' || lower === 'no_paired_host' || lower.includes('offline') || lower.includes('unreachable')) {
+    return { code: 'host_offline', exitCode: null };
+  }
+  const ptyMatch = /^pty_exited(?:_(-?\d+|unknown))?$/i.exec(raw);
+  if (ptyMatch) {
+    const codeVal = ptyMatch[1] && ptyMatch[1].toLowerCase() !== 'unknown' ? ptyMatch[1] : null;
+    return { code: 'pty_exited', exitCode: codeVal };
+  }
+  if (lower === 'closed' || lower === 'exited' || lower === 'completed') {
+    return { code: 'session_closed', exitCode: null };
+  }
+  if (lower === 'failed' || lower.includes('error')) {
+    return { code: 'session_failed', exitCode: null };
+  }
+  return { code: 'unknown', exitCode: null };
+}
+
+export type QuotaProgressTone = 'ok' | 'warning' | 'danger';
+
+/** Maps usage percentage (0..100) to semantic progress bar tone. */
+export function classifyQuotaProgressTone(usedPercent: number | null | undefined): QuotaProgressTone {
+  if (usedPercent == null || !Number.isFinite(usedPercent)) return 'ok';
+  if (usedPercent >= 90) return 'danger';
+  if (usedPercent >= 75) return 'warning';
+  return 'ok';
+}
+
+export type PairingInputKind = 'empty' | 'uri' | 'web_url' | 'short_code' | 'unknown';
+
+export type ClassifiedPairingInput = {
+  kind: PairingInputKind;
+  normalized: string;
+  targetSessionId: string | null;
+  targetSessionKind: 'acp' | 'pty' | null;
+};
+
+const SHORT_CODE_RE = /^[A-Za-z0-9]{4}[-\s]?[A-Za-z0-9]{4}$/;
+
+/**
+ * Classifies and normalizes any pairing input pasted or scanned into PairingSheet:
+ * - `cliora-pair://v1/<payload>`
+ * - Web `#pair=<payload>[&session=<id>&kind=acp|pty]` URLs (normalized to `cliora-pair://v1/...`)
+ * - 8-character single-use short codes (`ABCD-1234` / `ABCD1234`)
+ */
+export function classifyPairingInput(input: string): ClassifiedPairingInput {
+  const trimmed = input.trim();
+  if (!trimmed) {
+    return { kind: 'empty', normalized: '', targetSessionId: null, targetSessionKind: null };
+  }
+  if (trimmed.startsWith('cliora-pair://v1/')) {
+    return { kind: 'uri', normalized: trimmed, targetSessionId: null, targetSessionKind: null };
+  }
+
+  const hashIdx = trimmed.indexOf('#');
+  const fragment =
+    hashIdx >= 0
+      ? trimmed.slice(hashIdx + 1)
+      : trimmed.startsWith('pair=')
+        ? trimmed
+        : '';
+
+  if (fragment) {
+    let payload: string | null = null;
+    let targetSessionId: string | null = null;
+    let targetSessionKind: 'acp' | 'pty' | null = null;
+    for (const part of fragment.split('&')) {
+      const eq = part.indexOf('=');
+      if (eq < 0) continue;
+      const k = part.slice(0, eq).trim();
+      const v = part.slice(eq + 1).trim();
+      if (!v) continue;
+      if (k === 'pair') {
+        payload = v;
+      } else if (k === 'session') {
+        try {
+          targetSessionId = decodeURIComponent(v).trim() || null;
+        } catch {
+          targetSessionId = v;
+        }
+      } else if (k === 'kind') {
+        const lk = v.toLowerCase();
+        if (lk === 'acp' || lk === 'pty') targetSessionKind = lk;
+      }
+    }
+    if (payload) {
+      return {
+        kind: 'web_url',
+        normalized: `cliora-pair://v1/${payload}`,
+        targetSessionId,
+        targetSessionKind,
+      };
+    }
+  }
+
+  if (SHORT_CODE_RE.test(trimmed)) {
+    const compact = trimmed.replace(/[-\s]/g, '').toUpperCase();
+    return {
+      kind: 'short_code',
+      normalized: `${compact.slice(0, 4)}-${compact.slice(4)}`,
+      targetSessionId: null,
+      targetSessionKind: null,
+    };
+  }
+
+  return { kind: 'unknown', normalized: trimmed, targetSessionId: null, targetSessionKind: null };
+}
+
+/**
+ * Computes minimum character width for diff line-number gutters so 4-digit and 5-digit
+ * line numbers never truncate on narrow mobile screens.
+ */
+export function computeDiffLineNumberDigits(rows: readonly NumberedDiffRow[]): number {
+  let maxLine = 0;
+  for (const row of rows) {
+    if (row.kind === 'skip') {
+      if (row.oldEnd > maxLine) maxLine = row.oldEnd;
+      if (row.newEnd > maxLine) maxLine = row.newEnd;
+    } else {
+      if (row.oldLine != null && row.oldLine > maxLine) maxLine = row.oldLine;
+      if (row.newLine != null && row.newLine > maxLine) maxLine = row.newLine;
+    }
+  }
+  return Math.max(2, String(maxLine).length);
+}
+
+/** Formats a directory path concisely for mobile session cards (last 2 segments). */
+export function formatCompactPath(pathStr: string | null | undefined): string {
+  const raw = (pathStr ?? '').trim();
+  if (!raw) return '';
+  const parts = raw.replace(/\\/g, '/').split('/').filter(Boolean);
+  if (parts.length <= 2) return raw;
+  return `…/${parts.slice(-2).join('/')}`;
+}
+
+export type LocalizedHistoryRoleKey = 'user' | 'assistant' | 'system' | 'tool';
+
+export function normalizeHistoryRole(role: string | null | undefined): LocalizedHistoryRoleKey {
+  const lower = (role ?? '').trim().toLowerCase();
+  if (lower === 'user' || lower === 'human') return 'user';
+  if (lower === 'system') return 'system';
+  if (lower === 'tool') return 'tool';
+  return 'assistant';
+}
+
+export type LocalizedRouteOutcomeKey = 'connected' | 'host_offline' | 'failed' | 'skipped';
+
+export function normalizeRouteOutcome(outcome: string | null | undefined): LocalizedRouteOutcomeKey {
+  const lower = (outcome ?? '').trim().toLowerCase();
+  if (lower === 'connected') return 'connected';
+  if (lower === 'host_offline') return 'host_offline';
+  if (lower === 'skipped') return 'skipped';
+  return 'failed';
+}
+
+// ---------------------------------------------------------------------------
+// 9. Safe lightweight Markdown parser for mobile ACP messages (no HTML injection)
+// ---------------------------------------------------------------------------
+
+export type MarkdownBlock =
+  | { type: 'code'; language: string; code: string }
+  | { type: 'heading'; level: 1 | 2 | 3; text: string }
+  | { type: 'blockquote'; text: string }
+  | { type: 'list'; ordered: boolean; items: string[] }
+  | { type: 'paragraph'; text: string };
+
+export type MarkdownInlineToken =
+  | { type: 'text'; text: string }
+  | { type: 'code'; text: string }
+  | { type: 'bold'; text: string }
+  | { type: 'italic'; text: string }
+  | { type: 'link'; label: string; href: string };
+
+export function parseLightweightMarkdown(input: string): MarkdownBlock[] {
+  const text = input.replace(/\r\n/g, '\n');
+  const lines = text.split('\n');
+  const blocks: MarkdownBlock[] = [];
+  let i = 0;
+
+  while (i < lines.length) {
+    const line = lines[i];
+
+    // Fenced code block ```lang
+    const fenceMatch = /^```([A-Za-z0-9_+#.-]*)\s*$/.exec(line);
+    if (fenceMatch) {
+      const language = fenceMatch[1] || '';
+      const codeLines: string[] = [];
+      i += 1;
+      while (i < lines.length && !/^```\s*$/.test(lines[i])) {
+        codeLines.push(lines[i]);
+        i += 1;
+      }
+      if (i < lines.length && /^```\s*$/.test(lines[i])) {
+        i += 1;
+      }
+      blocks.push({ type: 'code', language, code: codeLines.join('\n') });
+      continue;
+    }
+
+    if (!line.trim()) {
+      i += 1;
+      continue;
+    }
+
+    // Heading #, ##, ###
+    const headingMatch = /^(#{1,3})\s+(.+)$/.exec(line);
+    if (headingMatch) {
+      blocks.push({
+        type: 'heading',
+        level: headingMatch[1].length as 1 | 2 | 3,
+        text: headingMatch[2].trim(),
+      });
+      i += 1;
+      continue;
+    }
+
+    // Blockquote
+    if (/^>\s?/.test(line)) {
+      const quoteLines: string[] = [];
+      while (i < lines.length && /^>\s?/.test(lines[i])) {
+        quoteLines.push(lines[i].replace(/^>\s?/, ''));
+        i += 1;
+      }
+      blocks.push({ type: 'blockquote', text: quoteLines.join('\n') });
+      continue;
+    }
+
+    // Unordered list
+    if (/^\s*[-*+]\s+/.test(line)) {
+      const items: string[] = [];
+      while (i < lines.length && /^\s*[-*+]\s+/.test(lines[i])) {
+        items.push(lines[i].replace(/^\s*[-*+]\s+/, ''));
+        i += 1;
+      }
+      blocks.push({ type: 'list', ordered: false, items });
+      continue;
+    }
+
+    // Ordered list
+    if (/^\s*\d+\.\s+/.test(line)) {
+      const items: string[] = [];
+      while (i < lines.length && /^\s*\d+\.\s+/.test(lines[i])) {
+        items.push(lines[i].replace(/^\s*\d+\.\s+/, ''));
+        i += 1;
+      }
+      blocks.push({ type: 'list', ordered: true, items });
+      continue;
+    }
+
+    // Paragraph (coalesce contiguous plain lines)
+    const paraLines: string[] = [];
+    while (
+      i < lines.length &&
+      lines[i].trim() &&
+      !/^```/.test(lines[i]) &&
+      !/^(#{1,3})\s+/.test(lines[i]) &&
+      !/^>\s?/.test(lines[i]) &&
+      !/^\s*[-*+]\s+/.test(lines[i]) &&
+      !/^\s*\d+\.\s+/.test(lines[i])
+    ) {
+      paraLines.push(lines[i]);
+      i += 1;
+    }
+    if (paraLines.length > 0) {
+      blocks.push({ type: 'paragraph', text: paraLines.join('\n') });
+    }
+  }
+
+  return blocks;
+}
+
+const INLINE_TOKEN_RE = /(`[^`\n]+`)|(\*\*[^*\n]+?\*\*)|(\[[^\]\n]+\]\(https?:\/\/[^\s)]+\))|(\*[^*\n]+?\*)/g;
+
+/** Safely tokenizes inline markdown (`code`, **bold**, *italic*, https links) without HTML injection. */
+export function parseInlineMarkdown(input: string): MarkdownInlineToken[] {
+  const tokens: MarkdownInlineToken[] = [];
+  let lastIndex = 0;
+
+  INLINE_TOKEN_RE.lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = INLINE_TOKEN_RE.exec(input)) !== null) {
+    if (match.index > lastIndex) {
+      tokens.push({ type: 'text', text: input.slice(lastIndex, match.index) });
+    }
+    const full = match[0];
+    if (match[1]) {
+      tokens.push({ type: 'code', text: full.slice(1, -1) });
+    } else if (match[2]) {
+      tokens.push({ type: 'bold', text: full.slice(2, -2) });
+    } else if (match[3]) {
+      const sep = full.indexOf('](');
+      const label = full.slice(1, sep);
+      const href = full.slice(sep + 2, -1);
+      if (href.startsWith('http://') || href.startsWith('https://')) {
+        tokens.push({ type: 'link', label, href });
+      } else {
+        tokens.push({ type: 'text', text: full });
+      }
+    } else if (match[4]) {
+      tokens.push({ type: 'italic', text: full.slice(1, -1) });
+    }
+    lastIndex = match.index + full.length;
+  }
+
+  if (lastIndex < input.length) {
+    tokens.push({ type: 'text', text: input.slice(lastIndex) });
+  }
+  return tokens;
+}

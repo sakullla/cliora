@@ -11,6 +11,7 @@ import type {
   RemoteLaunchRequest,
 } from '../types/companion';
 import { IconLock } from './Icons';
+import { MobileSheet } from './MobileSheet';
 
 type QuickLaunchSheetProps = {
   open: boolean;
@@ -239,14 +240,23 @@ export function QuickLaunchSheet({
   };
 
   return (
-    <div className="sheet-backdrop" role="dialog" aria-modal="true" data-testid="quick-launch-sheet">
-      <div className="sheet">
-        <div className="sheet__header">
-          <h2 className="sheet__title">{t('launch.title')}</h2>
-          <button type="button" className="btn btn--ghost btn--sm" onClick={onClose}>
-            {t('common.close')}
-          </button>
-        </div>
+    <MobileSheet
+      open={open}
+      onClose={onClose}
+      dismissible={!submitting}
+      testId="quick-launch-sheet"
+    >
+      <div className="sheet__header">
+        <h2 className="sheet__title">{t('launch.title')}</h2>
+        <button
+          type="button"
+          className="btn btn--ghost btn--sm"
+          onClick={onClose}
+          disabled={submitting}
+        >
+          {t('common.close')}
+        </button>
+      </div>
 
         <div className="sheet__body">
           {!capabilities.canLaunchNormal && (
@@ -472,7 +482,6 @@ export function QuickLaunchSheet({
             {submitting ? t('launch.starting') : t('launch.submit')}
           </button>
         </div>
-      </div>
-    </div>
+    </MobileSheet>
   );
 }

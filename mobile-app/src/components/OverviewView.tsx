@@ -3,10 +3,13 @@ import { useMobileI18n } from '../i18n/mobileI18n';
 import { mobileApi, normalizeCommandError, remoteRpc } from '../lib/mobileClient';
 import {
   classifyQuotaItem,
+  classifyQuotaProgressTone,
   evaluateOfflineCacheFreshness,
   filterHistoryItems,
+  normalizeHistoryRole,
   type CapabilitySet,
 } from '../models/companionModels';
+import { MobileSheet } from './MobileSheet';
 import type {
   HistoryDetail,
   HistorySession,
@@ -353,9 +356,13 @@ export function OverviewView({
                                         })}
                                 </span>
                               </div>
-                              {pct != null && (
+                               {pct != null && (
                                 <div className="progress-track">
-                                  <div className="progress-fill" style={{ width: `${pct}%` }} />
+                                  <div
+                                    className={`progress-fill progress-fill--${classifyQuotaProgressTone(pct)}`}
+                                    data-tone={classifyQuotaProgressTone(pct)}
+                                    style={{ width: `${pct}%` }}
+                                  />
                                 </div>
                               )}
                             </div>
@@ -514,69 +521,68 @@ export function OverviewView({
       )}
 
       {/* Read-only History Detail Reader Modal */}
-      {(historyDetail || detailLoading) && (
-        <div
-          className="sheet-backdrop"
-          role="dialog"
-          aria-modal="true"
-          data-testid="history-detail-modal"
-        >
-          <div className="sheet sheet--tall">
-            <div className="sheet__header">
-              <h3 className="sheet__title">
-                {historyDetail?.session.title || t('overview.historyDetailTitle')}
-              </h3>
-              <button
-                type="button"
-                className="btn btn--sm btn--ghost"
-                onClick={() => setHistoryDetail(null)}
-              >
-                {t('common.close')}
-              </button>
-            </div>
-            <div className="sheet__body">
-              {detailLoading ? (
-                <div className="muted-center">{t('common.loading')}</div>
-              ) : historyDetail ? (
-                <div className="timeline-stack">
-                  <div className="meta-text mono-wrap">
-                    {historyDetail.session.toolId} · {historyDetail.session.cwd || '—'} ·{' '}
-                    {formatTokens(historyDetail.totals?.total)} tokens
-                  </div>
-                  {historyDetail.messages.map((msg) => (
-                    <div
-                      key={msg.id}
-                      className={`msg-bubble msg-bubble--${msg.role === 'user' ? 'user' : 'agent'}`}
-                    >
-                      <div className="msg-bubble__meta">
-                        <span>{msg.role}</span>
-                        <span>{formatTimestamp(msg.timestamp)}</span>
-                      </div>
-                      <div className="msg-bubble__text">{msg.text}</div>
-                    </div>
-                  ))}
-                </div>
-              ) : null}
-            </div>
-            {historyDetail && capabilities.canLaunchNormal && historyDetail.session.nativeId && (
-              <div className="sheet__footer">
-                <button
-                  type="button"
-                  className="btn btn--primary btn--block"
-                  onClick={() => {
-                    const session = historyDetail.session;
-                    setHistoryDetail(null);
-                    onResumeHistory(session);
-                  }}
-                  data-testid="history-detail-resume-btn"
-                >
-                  {t('overview.historyResume')}
-                </button>
-              </div>
-            )}
-          </div>
+      <MobileSheet
+        open={Boolean(historyDetail || detailLoading)}
+        onClose={() => setHistoryDetail(null)}
+        tall
+        testId="history-detail-modal"
+      >
+        <div className="sheet__header">
+          <h3 className="sheet__title">
+            {historyDetail?.session.title || t('overview.historyDetailTitle')}
+          </h3>
+          <button
+            type="button"
+            className="btn btn--sm btn--ghost"
+            onClick={() => setHistoryDetail(null)}
+          >
+            {t('common.close')}
+          </button>
         </div>
-      )}
+        <div className="sheet__body">
+          {detailLoading ? (
+            <div className="muted-center">{t('common.loading')}</div>
+          ) : historyDetail ? (
+            <div className="timeline-stack">
+              <div className="meta-text mono-wrap">
+                {historyDetail.session.toolId} · {historyDetail.session.cwd || '—'} ·{' '}
+                {formatTokens(historyDetail.totals?.total)} tokens
+              </div>
+              {historyDetail.messages.map((msg) => {
+                const roleKey = normalizeHistoryRole(msg.role);
+                return (
+                  <div
+                    key={msg.id}
+                    className={`msg-bubble msg-bubble--${roleKey === 'user' ? 'user' : 'agent'}`}
+                  >
+                    <div className="msg-bubble__meta">
+                      <span>{t(`overview.role.${roleKey}`)}</span>
+                      <span>{formatTimestamp(msg.timestamp)}</span>
+                    </div>
+                    <div className="msg-bubble__text">{msg.text}</div>
+                  </div>
+                );
+              })}
+            </div>
+          ) : null}
+        </div>
+        {historyDetail && capabilities.canLaunchNormal && historyDetail.session.nativeId && (
+          <div className="sheet__footer">
+            <button
+              type="button"
+              className="btn btn--primary btn--block"
+              onClick={() => {
+                const session = historyDetail.session;
+                setHistoryDetail(null);
+                onResumeHistory(session);
+              }}
+              data-testid="history-detail-resume-btn"
+            >
+              {t('overview.historyResume')}
+            </button>
+          </div>
+        )}
+      </MobileSheet>
     </div>
   );
 }

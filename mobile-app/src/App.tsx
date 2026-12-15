@@ -2,12 +2,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { applyAcpEvent, acpIsLive } from '@cliora/features/sessions/acpSession';
 import { MobileI18nProvider, useMobileI18n } from './i18n/mobileI18n';
 import {
+  consumePendingHashPairing,
   mobileApi,
   normalizeCommandError,
   remoteRpc,
   subscribeCompanionEvents,
   subscribeLocalNotificationActions,
   subscribeLocalNotifications,
+  type WebHashPairingLaunch,
 } from './lib/mobileClient';
 import {
   buildPinnedAttentionList,
@@ -50,7 +52,15 @@ import { OverviewView } from './components/OverviewView';
 import { HostsView } from './components/HostsView';
 import { PairingSheet } from './components/PairingSheet';
 import { QuickLaunchSheet } from './components/QuickLaunchSheet';
-import { IconBolt, IconChart, IconDesktop } from './components/Icons';
+import {
+  IconAutoTheme,
+  IconBolt,
+  IconChart,
+  IconDesktop,
+  IconMoon,
+  IconSun,
+} from './components/Icons';
+import { MobileThemeProvider, useMobileTheme } from './components/MobileThemeProvider';
 
 const DEFAULT_CONNECTION_STATUS: ConnectionStatus = {
   hostId: null,
@@ -69,8 +79,14 @@ const DEFAULT_CONNECTION_STATUS: ConnectionStatus = {
 
 function CompanionAppInner() {
   const { t, toggleLocale } = useMobileI18n();
+  const { themePreference, cycleTheme } = useMobileTheme();
   const [tab, setTab] = useState<AppTab>('workbench');
   const [activeSession, setActiveSession] = useState<ActiveSessionRoute | null>(null);
+  const [bootstrapping, setBootstrapping] = useState(true);
+  const [workbenchRefreshing, setWorkbenchRefreshing] = useState(false);
+  const [autoPairingFromHash, setAutoPairingFromHash] = useState(false);
+  const [pairSheetInitialUri, setPairSheetInitialUri] = useState<string | null>(null);
+  const [pairSheetInitialError, setPairSheetInitialError] = useState<string | null>(null);
 
   const [identity, setIdentity] = useState<DeviceIdentitySummary | null>(null);
   const [nativeCaps, setNativeCaps] = useState<NativeCapabilities | null>(null);
@@ -243,65 +259,158 @@ function CompanionAppInner() {
     [showToast],
   );
 
+  const openTargetSessionRoute = useCallback(
+    async (
+      route: ActiveSessionRoute | null | undefined,
+      snapshot?: WorkbenchSnapshotPayload | null,
+    ) => {
+      if (!route?.sessionId) return;
+      const targetId = route.sessionId;
+      const ptyList = snapshot?.pty_sessions ?? Object.values(ptySessionsRef.current);
+      const acpList = snapshot?.acp_sessions ?? Object.values(acpSessionsRef.current);
+
+      if (route.kind === 'pty' || ptyList.some((p) => p.id === targetId)) {
+        if (ptyList.some((p) => p.id === targetId)) {
+          setActiveSession({ kind: 'pty', sessionId: targetId });
+        }
+        return;
+      }
+
+      if (acpList.some((a) => a.id === targetId)) {
+        setActiveSession({ kind: 'acp', sessionId: targetId });
+        return;
+      }
+
+      const snap = await refreshAcpSnapshot(targetId);
+      if (snap && snap.id === targetId) {
+        setActiveSession({ kind: 'acp', sessionId: targetId });
+      }
+    },
+    [refreshAcpSnapshot],
+  );
+
+  const handleHashPairingLaunch = useCallback(
+    async (launch: WebHashPairingLaunch, fallbackDeviceName?: string | null) => {
+      setAutoPairingFromHash(true);
+      try {
+        const outcome = await mobileApi.pairHost(launch.uri, fallbackDeviceName ?? null);
+        const list = await mobileApi.listHosts();
+        setHosts(list.hosts);
+        hostsRef.current = list.hosts;
+        clearHostScopedState();
+        setActiveHostId(outcome.host.hostId);
+        activeHostIdRef.current = outcome.host.hostId;
+        const status = await mobileApi.selectHost(outcome.host.hostId, true);
+        if (activeHostIdRef.current !== outcome.host.hostId) return;
+        setConnectionStatus(status);
+        connectionStatusRef.current = status;
+        setTab('workbench');
+        if (status.state === 'connected') {
+          const snap = await loadWorkbench();
+          if (launch.targetSessionId && activeHostIdRef.current === outcome.host.hostId) {
+            await openTargetSessionRoute(
+              {
+                kind: launch.targetSessionKind ?? 'acp',
+                sessionId: launch.targetSessionId,
+              },
+              snap,
+            );
+          }
+        }
+      } catch (err) {
+        const norm = normalizeCommandError(err);
+        const msg =
+          norm.code === 'pairing_expired'
+            ? t('pair.error.pairing_expired')
+            : norm.code === 'pairing_replayed'
+              ? t('pair.error.pairing_replayed')
+              : norm.code === 'pairing_invalid'
+                ? t('pair.error.pairing_invalid')
+                : norm.message;
+        setPairSheetInitialUri(launch.uri);
+        setPairSheetInitialError(msg);
+        setPairSheetOpen(true);
+      } finally {
+        setAutoPairingFromHash(false);
+      }
+    },
+    [clearHostScopedState, loadWorkbench, openTargetSessionRoute, t],
+  );
+
   useEffect(() => {
     let cancelled = false;
 
     const runBootstrap = async () => {
-      const [ident, hostList, conn, caps] = await Promise.all([
-        mobileApi.getDeviceIdentity(),
-        mobileApi.listHosts(),
-        mobileApi.getConnectionStatus(),
-        mobileApi.nativeCapabilities(),
-      ]);
-      if (cancelled) return;
-      setIdentity(ident);
-      setHosts(hostList.hosts);
-      hostsRef.current = hostList.hosts;
-      const initialHostId = hostList.activeHostId ?? null;
-      setActiveHostId(initialHostId);
-      activeHostIdRef.current = initialHostId;
-      setNativeCaps(caps);
+      try {
+        const [ident, hostList, conn, caps] = await Promise.all([
+          mobileApi.getDeviceIdentity(),
+          mobileApi.listHosts(),
+          mobileApi.getConnectionStatus(),
+          mobileApi.nativeCapabilities(),
+        ]);
+        if (cancelled) return;
+        setIdentity(ident);
+        setHosts(hostList.hosts);
+        hostsRef.current = hostList.hosts;
+        setNativeCaps(caps);
 
-      let effectiveConn = conn;
-      if (shouldAutoConnectOnBootstrap(initialHostId, conn)) {
-        const connectingStatus: ConnectionStatus = {
-          ...conn,
-          state: 'reconnecting',
-          attemptCount: Math.max(1, conn.attemptCount),
-        };
-        setConnectionStatus(connectingStatus);
-        connectionStatusRef.current = connectingStatus;
-        try {
-          effectiveConn = await mobileApi.connect(initialHostId);
-        } catch {
-          effectiveConn = await mobileApi.getConnectionStatus().catch(() => conn);
+        // Consume `#pair=...&session=...&kind=...` immediately on launch (R2, ADR-2)
+        const pendingHash = consumePendingHashPairing();
+        if (pendingHash) {
+          setBootstrapping(false);
+          await handleHashPairingLaunch(pendingHash, ident.deviceName);
+          return;
+        }
+
+        const initialHostId = hostList.activeHostId ?? null;
+        setActiveHostId(initialHostId);
+        activeHostIdRef.current = initialHostId;
+
+        let effectiveConn = conn;
+        if (shouldAutoConnectOnBootstrap(initialHostId, conn)) {
+          const connectingStatus: ConnectionStatus = {
+            ...conn,
+            state: 'reconnecting',
+            attemptCount: Math.max(1, conn.attemptCount),
+          };
+          setConnectionStatus(connectingStatus);
+          connectionStatusRef.current = connectingStatus;
+          try {
+            effectiveConn = await mobileApi.connect(initialHostId);
+          } catch {
+            effectiveConn = await mobileApi.getConnectionStatus().catch(() => conn);
+          }
+          if (cancelled || activeHostIdRef.current !== initialHostId) return;
         }
         if (cancelled || activeHostIdRef.current !== initialHostId) return;
-      }
-      if (cancelled || activeHostIdRef.current !== initialHostId) return;
-      setConnectionStatus(effectiveConn);
-      connectionStatusRef.current = effectiveConn;
+        setConnectionStatus(effectiveConn);
+        connectionStatusRef.current = effectiveConn;
 
-      if (initialHostId && effectiveConn.state === 'connected') {
-        await loadWorkbench();
-        if (cancelled || activeHostIdRef.current !== initialHostId) return;
-        mobileApi
-          .getOverview(initialHostId, false)
-          .then((res) => {
-            if (!cancelled && activeHostIdRef.current === initialHostId) {
-              setOverview(res);
-            }
-          })
-          .catch(() => {});
-      } else if (initialHostId) {
-        mobileApi
-          .getOverview(initialHostId, true)
-          .then((res) => {
-            if (!cancelled && activeHostIdRef.current === initialHostId) {
-              setOverview(res);
-            }
-          })
-          .catch(() => {});
+        if (initialHostId && effectiveConn.state === 'connected') {
+          await loadWorkbench();
+          if (cancelled || activeHostIdRef.current !== initialHostId) return;
+          mobileApi
+            .getOverview(initialHostId, false)
+            .then((res) => {
+              if (!cancelled && activeHostIdRef.current === initialHostId) {
+                setOverview(res);
+              }
+            })
+            .catch(() => {});
+        } else if (initialHostId) {
+          mobileApi
+            .getOverview(initialHostId, true)
+            .then((res) => {
+              if (!cancelled && activeHostIdRef.current === initialHostId) {
+                setOverview(res);
+              }
+            })
+            .catch(() => {});
+        }
+      } finally {
+        if (!cancelled) {
+          setBootstrapping(false);
+        }
       }
     };
 
@@ -309,7 +418,29 @@ function CompanionAppInner() {
     return () => {
       cancelled = true;
     };
-  }, [loadWorkbench]);
+  }, [handleHashPairingLaunch, loadWorkbench]);
+
+  // Listen for runtime `#pair=...` hash launches (e.g. second QR scan in open PWA tab)
+  useEffect(() => {
+    const onHashChange = () => {
+      const pending = consumePendingHashPairing();
+      if (pending) {
+        void handleHashPairingLaunch(pending, identity?.deviceName ?? null);
+      }
+    };
+    window.addEventListener('hashchange', onHashChange);
+    return () => window.removeEventListener('hashchange', onHashChange);
+  }, [handleHashPairingLaunch, identity?.deviceName]);
+
+  // Close floating host popover on Escape
+  useEffect(() => {
+    if (!hostMenuOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setHostMenuOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [hostMenuOpen]);
 
   // Foreground resume hook for mobile OS wake-ups (R2)
   useEffect(() => {
@@ -776,13 +907,34 @@ function CompanionAppInner() {
     };
   }, [showInAppNotification]);
 
-  const handlePaired = async (outcome: PairOutcome) => {
+  const handlePaired = async (
+    outcome: PairOutcome,
+    targetRoute?: ActiveSessionRoute | null,
+  ) => {
     setPairSheetOpen(false);
+    setPairSheetInitialUri(null);
+    setPairSheetInitialError(null);
     const list = await mobileApi.listHosts();
     setHosts(list.hosts);
-    await handleSelectHost(outcome.host.hostId);
+    hostsRef.current = list.hosts;
+    const { status, snapshot } = await handleSelectHost(outcome.host.hostId);
     setTab('workbench');
+    if (status?.state === 'connected' && targetRoute) {
+      await openTargetSessionRoute(targetRoute, snapshot);
+    }
   };
+
+  const handleManualWorkbenchRefresh = useCallback(async () => {
+    setWorkbenchRefreshing(true);
+    try {
+      const snap = await loadWorkbench();
+      if (!snap) {
+        showToast(t('common.refreshFailed'));
+      }
+    } finally {
+      setWorkbenchRefreshing(false);
+    }
+  }, [loadWorkbench, showToast, t]);
 
   const handleConnect = async () => {
     const requestedHostId = activeHostIdRef.current;
@@ -913,6 +1065,22 @@ function CompanionAppInner() {
         <div className="top-bar__actions">
           <button
             type="button"
+            className="icon-btn icon-btn--compact"
+            onClick={cycleTheme}
+            aria-label={`${t('common.theme')}: ${t(`theme.${themePreference}`)}`}
+            title={`${t('common.theme')}: ${t(`theme.${themePreference}`)}`}
+            data-testid="header-theme-toggle"
+          >
+            {themePreference === 'dark' ? (
+              <IconMoon size={15} />
+            ) : themePreference === 'light' ? (
+              <IconSun size={15} />
+            ) : (
+              <IconAutoTheme size={15} />
+            )}
+          </button>
+          <button
+            type="button"
             className="btn btn--xs btn--ghost"
             onClick={toggleLocale}
             data-testid="header-lang-toggle"
@@ -922,34 +1090,53 @@ function CompanionAppInner() {
         </div>
       </header>
 
-      {/* Multi-Desktop Host Quick Switcher Popover */}
+      {/* Floating Multi-Desktop Host Quick Switcher Popover (never shifts layout) */}
       {hostMenuOpen && (
-        <div className="host-popover" data-testid="host-switcher-popover">
-          {hosts.map((host) => (
+        <div
+          className="host-popover-backdrop"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setHostMenuOpen(false);
+          }}
+        >
+          <div className="host-popover" data-testid="host-switcher-popover">
+            {hosts.map((host) => (
+              <button
+                key={host.hostId}
+                type="button"
+                className={`host-popover__item ${host.hostId === activeHostId ? 'is-active' : ''}`}
+                onClick={() => void handleSelectHost(host.hostId)}
+                data-testid={`quick-switch-host-${host.hostId}`}
+              >
+                <span>{host.hostName}</span>
+                <span className="pill pill--neutral">
+                  {host.permission === 'control' ? t('perm.control') : t('perm.readonly')}
+                </span>
+              </button>
+            ))}
             <button
-              key={host.hostId}
               type="button"
-              className={`host-popover__item ${host.hostId === activeHostId ? 'is-active' : ''}`}
-              onClick={() => void handleSelectHost(host.hostId)}
-              data-testid={`quick-switch-host-${host.hostId}`}
+              className="host-popover__item host-popover__item--pair"
+              onClick={() => {
+                setHostMenuOpen(false);
+                setPairSheetInitialUri(null);
+                setPairSheetInitialError(null);
+                setPairSheetOpen(true);
+              }}
+              data-testid="popover-pair-btn"
             >
-              <span>{host.hostName}</span>
-              <span className="pill pill--neutral">
-                {host.permission === 'control' ? t('perm.control') : t('perm.readonly')}
-              </span>
+              + {t('hosts.pairNew')}
             </button>
-          ))}
-          <button
-            type="button"
-            className="host-popover__item host-popover__item--pair"
-            onClick={() => {
-              setHostMenuOpen(false);
-              setPairSheetOpen(true);
-            }}
-            data-testid="popover-pair-btn"
-          >
-            + {t('hosts.pairNew')}
-          </button>
+          </div>
+        </div>
+      )}
+
+      {autoPairingFromHash && (
+        <div
+          className="auto-pair-banner"
+          role="status"
+          data-testid="hash-auto-pairing-banner"
+        >
+          {t('wb.autoPairing')}
         </div>
       )}
 
@@ -1055,6 +1242,8 @@ function CompanionAppInner() {
           <WorkbenchView
             activeHost={activeHost}
             capabilities={capabilities}
+            loading={bootstrapping}
+            refreshing={workbenchRefreshing}
             attention={attention}
             secretNotices={secretNotices}
             acpSessions={Object.values(acpSessions)}
@@ -1069,8 +1258,12 @@ function CompanionAppInner() {
               setResumeTarget(null);
               setLaunchSheetOpen(true);
             }}
-            onOpenPair={() => setPairSheetOpen(true)}
-            onRefresh={() => void loadWorkbench()}
+            onOpenPair={() => {
+              setPairSheetInitialUri(null);
+              setPairSheetInitialError(null);
+              setPairSheetOpen(true);
+            }}
+            onRefresh={() => void handleManualWorkbenchRefresh()}
           />
         ) : tab === 'overview' ? (
           <OverviewView
@@ -1158,8 +1351,14 @@ function CompanionAppInner() {
         open={pairSheetOpen}
         defaultDeviceName={identity?.deviceName ?? 'Cliora Mobile'}
         capabilities={nativeCaps}
-        onClose={() => setPairSheetOpen(false)}
-        onPaired={(outcome) => void handlePaired(outcome)}
+        initialUri={pairSheetInitialUri}
+        initialError={pairSheetInitialError}
+        onClose={() => {
+          setPairSheetOpen(false);
+          setPairSheetInitialUri(null);
+          setPairSheetInitialError(null);
+        }}
+        onPaired={(outcome, targetRoute) => void handlePaired(outcome, targetRoute)}
       />
 
       <QuickLaunchSheet
@@ -1185,9 +1384,11 @@ function CompanionAppInner() {
 
 export function App() {
   return (
-    <MobileI18nProvider>
-      <CompanionAppInner />
-    </MobileI18nProvider>
+    <MobileThemeProvider>
+      <MobileI18nProvider>
+        <CompanionAppInner />
+      </MobileI18nProvider>
+    </MobileThemeProvider>
   );
 }
 

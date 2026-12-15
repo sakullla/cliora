@@ -522,3 +522,7 @@ export type LocalNotificationRoute = {
   sessionKind?: NotificationSessionKind | null;
   kind: string;
 };
+
+export type MobileThemePreference = 'system' | 'light' | 'dark';
+
+export type ResolvedMobileTheme = 'light' | 'dark';

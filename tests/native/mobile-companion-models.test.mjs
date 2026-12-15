@@ -9,8 +9,13 @@ import {
   buildPtyAccessorySequence,
   buildRemoteHostLookup,
   checkControlAction,
+  classifyConnectionReason,
+  classifyPairingInput,
   classifyQuotaItem,
+  classifyQuotaProgressTone,
+  computeDiffLineNumberDigits,
   computeMobilePtyDimensions,
+  DARK_THEME_COLOR,
   decodeBase64Bytes,
   decodeUtf8Base64,
   deriveCapabilities,
@@ -18,17 +23,27 @@ import {
   encodeUtf8Base64,
   evaluateOfflineCacheFreshness,
   filterHistoryItems,
+  formatCompactPath,
   formatRemainingCountdown,
   getPtyWidthMode,
   hunkToRemoteHunkRange,
   isPersistentPermissionOptionKind,
+  LIGHT_THEME_COLOR,
+  nextThemePreference,
+  normalizeHistoryRole,
+  normalizeRouteOutcome,
+  parseInlineMarkdown,
+  parseLightweightMarkdown,
+  parseThemePreference,
   ptyBytesPastEnd,
   resolveEffectiveConnectionState,
+  resolveMobileTheme,
   resolveNotificationNavigationTarget,
   resolveSessionRemoteHost,
   shouldAutoConnectOnBootstrap,
   shouldSendPtyResize,
   sortAttentionItems,
+  themeColorForMode,
   transitionConnectionStatus,
   validateImageAttachment,
 } from '../../mobile-app/src/models/companionModels.ts';
@@ -670,5 +685,146 @@ test('Cold-boot auto-connect policy, persistent option lock, notification routin
   assert.deepEqual(
     resolveSessionRemoteHost({ id: 'pty-local', projectId: 'proj-cliora' }, lookup),
     { isRemote: false, targetId: null, hostLabel: 'local' },
+  );
+});
+
+test('Theme preference resolution, readable connection error classification, semantic quota tones, pairing normalization & adaptive diff gutter', () => {
+  // 1. Theme resolution & theme-color sync
+  assert.equal(parseThemePreference('dark'), 'dark');
+  assert.equal(parseThemePreference('light'), 'light');
+  assert.equal(parseThemePreference('system'), 'system');
+  assert.equal(parseThemePreference('bogus'), 'system');
+  assert.equal(resolveMobileTheme('system', true), 'dark');
+  assert.equal(resolveMobileTheme('system', false), 'light');
+  assert.equal(resolveMobileTheme('light', true), 'light');
+  assert.equal(resolveMobileTheme('dark', false), 'dark');
+  assert.equal(themeColorForMode('light'), LIGHT_THEME_COLOR);
+  assert.equal(themeColorForMode('dark'), DARK_THEME_COLOR);
+  assert.equal(nextThemePreference('system'), 'dark');
+  assert.equal(nextThemePreference('dark'), 'light');
+  assert.equal(nextThemePreference('light'), 'system');
+
+  // 2. Readable connection error classification
+  assert.deepEqual(classifyConnectionReason('device_revoked'), { code: 'revoked', exitCode: null });
+  assert.deepEqual(classifyConnectionReason('desktop_sleeping'), { code: 'desktop_sleeping', exitCode: null });
+  assert.deepEqual(classifyConnectionReason('host_shutting_down'), { code: 'host_shutting_down', exitCode: null });
+  assert.deepEqual(classifyConnectionReason('wifi_lost'), { code: 'network_lost', exitCode: null });
+  assert.deepEqual(classifyConnectionReason('mixed_content_blocked'), { code: 'mixed_content', exitCode: null });
+  assert.deepEqual(classifyConnectionReason('relay_disconnected'), { code: 'relay_unreachable', exitCode: null });
+  assert.deepEqual(classifyConnectionReason('handshake_failed'), { code: 'handshake_failed', exitCode: null });
+  assert.deepEqual(classifyConnectionReason('request timed out'), { code: 'timeout', exitCode: null });
+  assert.deepEqual(classifyConnectionReason('disconnected'), { code: 'disconnected', exitCode: null });
+  assert.deepEqual(classifyConnectionReason('pty_exited_137'), { code: 'pty_exited', exitCode: '137' });
+  assert.deepEqual(classifyConnectionReason('pty_exited_unknown'), { code: 'pty_exited', exitCode: null });
+  assert.deepEqual(classifyConnectionReason('closed'), { code: 'session_closed', exitCode: null });
+  assert.deepEqual(classifyConnectionReason('failed'), { code: 'session_failed', exitCode: null });
+
+  // 3. Semantic quota progress bar tones
+  assert.equal(classifyQuotaProgressTone(38), 'ok');
+  assert.equal(classifyQuotaProgressTone(74), 'ok');
+  assert.equal(classifyQuotaProgressTone(75), 'warning');
+  assert.equal(classifyQuotaProgressTone(89), 'warning');
+  assert.equal(classifyQuotaProgressTone(90), 'danger');
+  assert.equal(classifyQuotaProgressTone(100), 'danger');
+
+  // 4. Pairing input classification (URI, Web #pair URL with deep link, 8-char short code)
+  assert.deepEqual(classifyPairingInput(''), {
+    kind: 'empty',
+    normalized: '',
+    targetSessionId: null,
+    targetSessionKind: null,
+  });
+  assert.deepEqual(classifyPairingInput('cliora-pair://v1/abc123'), {
+    kind: 'uri',
+    normalized: 'cliora-pair://v1/abc123',
+    targetSessionId: null,
+    targetSessionKind: null,
+  });
+  assert.deepEqual(
+    classifyPairingInput('https://100.88.1.5:37219/#pair=xyz789&session=acp-main&kind=acp'),
+    {
+      kind: 'web_url',
+      normalized: 'cliora-pair://v1/xyz789',
+      targetSessionId: 'acp-main',
+      targetSessionKind: 'acp',
+    },
+  );
+  assert.deepEqual(classifyPairingInput('ab12cd34'), {
+    kind: 'short_code',
+    normalized: 'AB12-CD34',
+    targetSessionId: null,
+    targetSessionKind: null,
+  });
+  assert.deepEqual(classifyPairingInput('QW98-ER76'), {
+    kind: 'short_code',
+    normalized: 'QW98-ER76',
+    targetSessionId: null,
+    targetSessionKind: null,
+  });
+
+  // 5. Diff line-number gutter digit sizing
+  assert.equal(
+    computeDiffLineNumberDigits([
+      { kind: 'equal', oldLine: 1, newLine: 1, text: 'a' },
+      { kind: 'insert', oldLine: null, newLine: 42, text: 'b' },
+    ]),
+    2,
+  );
+  assert.equal(
+    computeDiffLineNumberDigits([
+      { kind: 'skip', count: 1200, oldStart: 1, oldEnd: 1200, newStart: 1, newEnd: 1200 },
+      { kind: 'insert', oldLine: null, newLine: 1201, text: 'line' },
+    ]),
+    4,
+  );
+
+  // 6. Compact path, history role, route outcome normalization
+  assert.equal(formatCompactPath('/srv/project/cliora'), '…/project/cliora');
+  assert.equal(formatCompactPath('/cliora'), '/cliora');
+  assert.equal(normalizeHistoryRole('user'), 'user');
+  assert.equal(normalizeHistoryRole('assistant'), 'assistant');
+  assert.equal(normalizeHistoryRole('system'), 'system');
+  assert.equal(normalizeRouteOutcome('connected'), 'connected');
+  assert.equal(normalizeRouteOutcome('host_offline'), 'host_offline');
+  assert.equal(normalizeRouteOutcome('skipped'), 'skipped');
+  assert.equal(normalizeRouteOutcome('timeout'), 'failed');
+});
+
+test('Safe lightweight Markdown parser extracts code blocks, lists, quotes, inline tokens and rejects unsafe javascript: links', () => {
+  const sample = [
+    '## Summary',
+    'Updated `authz.rs` with **strict** *checks* and [docs](https://cliora.dev) plus [bad](javascript:alert(1)).',
+    '',
+    '- First item',
+    '- Second item',
+    '',
+    '> Red line stays desktop-only',
+    '',
+    '```rust',
+    'fn allow_secret() -> bool { false }',
+    '```',
+  ].join('\n');
+
+  const blocks = parseLightweightMarkdown(sample);
+  assert.equal(blocks.length, 5);
+  assert.deepEqual(blocks[0], { type: 'heading', level: 2, text: 'Summary' });
+  assert.equal(blocks[1].type, 'paragraph');
+  assert.deepEqual(blocks[2], { type: 'list', ordered: false, items: ['First item', 'Second item'] });
+  assert.deepEqual(blocks[3], { type: 'blockquote', text: 'Red line stays desktop-only' });
+  assert.deepEqual(blocks[4], {
+    type: 'code',
+    language: 'rust',
+    code: 'fn allow_secret() -> bool { false }',
+  });
+
+  const inline = parseInlineMarkdown(blocks[1].type === 'paragraph' ? blocks[1].text : '');
+  assert.ok(inline.some((tok) => tok.type === 'code' && tok.text === 'authz.rs'));
+  assert.ok(inline.some((tok) => tok.type === 'bold' && tok.text === 'strict'));
+  assert.ok(inline.some((tok) => tok.type === 'italic' && tok.text === 'checks'));
+  assert.ok(inline.some((tok) => tok.type === 'link' && tok.href === 'https://cliora.dev'));
+  // javascript: link is NOT parsed as a link token
+  assert.equal(
+    inline.some((tok) => tok.type === 'link' && tok.href.startsWith('javascript:')),
+    false,
   );
 });

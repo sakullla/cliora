@@ -1,5 +1,8 @@
 import { useMobileI18n } from '../i18n/mobileI18n';
-import { describeConnectionBanner } from '../models/companionModels';
+import {
+  classifyConnectionReason,
+  describeConnectionBanner,
+} from '../models/companionModels';
 import type { ConnectionState, ConnectionStatus, SessionEndedInfo } from '../types/companion';
 
 type ConnectionBannerProps = {
@@ -25,22 +28,73 @@ export function ConnectionBanner({
 
   let title = '';
   let detail = '';
+
   if (model.revoked) {
     title = t('conn.revoked.title');
     detail = t('conn.revoked.detail');
   } else if (model.state === 'reconnecting') {
     title = t('conn.reconnecting.title');
-    detail = t('conn.reconnecting.detail', { count: Math.max(1, status.attemptCount) });
+    const classified = classifyConnectionReason(status.reason);
+    const baseDetail = t('conn.reconnecting.detail', { count: Math.max(1, status.attemptCount) });
+    if (classified.code === 'timeout') {
+      detail = `${baseDetail} ${t('conn.reason.timeout')}`;
+    } else if (classified.code === 'relay_unreachable') {
+      detail = `${baseDetail} ${t('conn.reason.relay_unreachable')}`;
+    } else if (classified.code === 'mixed_content') {
+      detail = `${baseDetail} ${t('conn.reason.mixed_content')}`;
+    } else {
+      detail = baseDetail;
+    }
   } else if (model.state === 'host_offline') {
     title = t('conn.host_offline.title');
-    detail = status.reason && status.reason !== 'host_offline' && status.reason !== 'no_paired_host'
-      ? `${t('conn.host_offline.detail')} (${status.reason})`
-      : t('conn.host_offline.detail');
+    const classified = classifyConnectionReason(status.reason);
+    switch (classified.code) {
+      case 'desktop_sleeping':
+        detail = t('conn.reason.desktop_sleeping');
+        break;
+      case 'host_shutting_down':
+        detail = t('conn.reason.host_shutting_down');
+        break;
+      case 'network_lost':
+        detail = t('conn.reason.network_lost');
+        break;
+      case 'timeout':
+        detail = t('conn.reason.timeout');
+        break;
+      case 'handshake_failed':
+        detail = t('conn.reason.handshake_failed');
+        break;
+      case 'relay_unreachable':
+        detail = t('conn.reason.relay_unreachable');
+        break;
+      case 'mixed_content':
+        detail = t('conn.reason.mixed_content');
+        break;
+      case 'disconnected':
+        detail = t('conn.reason.disconnected');
+        break;
+      default:
+        detail = t('conn.host_offline.detail');
+        break;
+    }
   } else {
     title = t('conn.session_ended.title');
-    detail = endedInfo?.reason
-      ? `${t('conn.session_ended.detail')} (${endedInfo.reason})`
-      : t('conn.session_ended.detail');
+    const classified = classifyConnectionReason(endedInfo?.reason);
+    if (classified.code === 'pty_exited') {
+      const code =
+        endedInfo?.exitCode != null
+          ? String(endedInfo.exitCode)
+          : classified.exitCode;
+      detail = code
+        ? t('conn.reason.pty_exited', { code })
+        : t('conn.reason.pty_exited_unknown');
+    } else if (classified.code === 'session_closed') {
+      detail = t('conn.reason.session_closed');
+    } else if (classified.code === 'session_failed') {
+      detail = t('conn.reason.session_failed');
+    } else {
+      detail = t('conn.session_ended.detail');
+    }
   }
 
   return (

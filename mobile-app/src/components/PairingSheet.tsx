@@ -1,21 +1,41 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useMobileI18n } from '../i18n/mobileI18n';
-import { mobileApi, normalizeCommandError, triggerNativeQrScan } from '../lib/mobileClient';
-import type { NativeCapabilities, PairingTicketPreview, PairOutcome } from '../types/companion';
-import { IconCamera } from './Icons';
+import {
+  cancelNativeQrScan,
+  isWebCompanionRuntime,
+  mobileApi,
+  normalizeCommandError,
+  openNativeCameraSettings,
+  redeemPairingShortCode,
+  triggerNativeQrScan,
+} from '../lib/mobileClient';
+import { classifyPairingInput } from '../models/companionModels';
+import type {
+  ActiveSessionRoute,
+  NativeCapabilities,
+  PairingTicketPreview,
+  PairOutcome,
+} from '../types/companion';
+import { readTextFromClipboard } from './clipboard';
+import { IconCamera, IconClipboard } from './Icons';
+import { MobileSheet } from './MobileSheet';
 
 type PairingSheetProps = {
   open: boolean;
   defaultDeviceName: string;
   capabilities: NativeCapabilities | null;
+  initialUri?: string | null;
+  initialError?: string | null;
   onClose: () => void;
-  onPaired: (outcome: PairOutcome) => void;
+  onPaired: (outcome: PairOutcome, targetRoute?: ActiveSessionRoute | null) => void;
 };
 
 export function PairingSheet({
   open,
   defaultDeviceName,
   capabilities,
+  initialUri,
+  initialError,
   onClose,
   onPaired,
 }: PairingSheetProps) {
@@ -24,32 +44,49 @@ export function PairingSheet({
   const [deviceName, setDeviceName] = useState(defaultDeviceName);
   const [preview, setPreview] = useState<PairingTicketPreview | null>(null);
   const [scanNotice, setScanNotice] = useState<string | null>(null);
+  const [cameraDenied, setCameraDenied] = useState(false);
+  const [scanning, setScanning] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+
+  const classified = useMemo(() => classifyPairingInput(uri), [uri]);
 
   useEffect(() => {
     if (open) {
       setDeviceName(defaultDeviceName);
-      setError(null);
+      setUri(initialUri ?? '');
+      setPreview(null);
+      setError(initialError ?? null);
       setScanNotice(null);
+      setCameraDenied(false);
     }
-  }, [open, defaultDeviceName]);
+  }, [open, defaultDeviceName, initialUri, initialError]);
 
   useEffect(() => {
     if (!open) return;
-    const trimmed = uri.trim();
-    if (!trimmed) {
+    const preserveInitialError = Boolean(initialError && initialUri && uri === initialUri);
+    if (classified.kind === 'empty') {
       setPreview(null);
-      setError(null);
+      if (!preserveInitialError) setError(null);
       return;
     }
+    if (classified.kind === 'short_code') {
+      setPreview(null);
+      if (!preserveInitialError) setError(null);
+      return;
+    }
+
+    const uriToInspect = classified.normalized;
+
     let cancelled = false;
     const timer = window.setTimeout(async () => {
       try {
-        const info = await mobileApi.inspectPairingUri(trimmed);
+        const info = await mobileApi.inspectPairingUri(uriToInspect);
         if (!cancelled) {
           setPreview(info);
-          setError(null);
+          if (!preserveInitialError) {
+            setError(null);
+          }
         }
       } catch (err) {
         if (!cancelled) {
@@ -67,35 +104,104 @@ export function PairingSheet({
       cancelled = true;
       window.clearTimeout(timer);
     };
-  }, [open, uri, t]);
-
-  if (!open) return null;
+  }, [open, classified.kind, classified.normalized, uri, initialUri, initialError, t]);
 
   const handleScanQr = async () => {
     setScanNotice(null);
+    setCameraDenied(false);
     setError(null);
-    const scanned = await triggerNativeQrScan();
-    if (scanned) {
-      setUri(scanned);
-      return;
-    }
-    if (!capabilities?.cameraQrScanner) {
-      setScanNotice(t('pair.scanUnsupported'));
-    } else {
-      setScanNotice(t('pair.scanUnsupported'));
+    setScanning(true);
+    try {
+      const result = await triggerNativeQrScan();
+      switch (result.status) {
+        case 'scanned':
+          setUri(result.value);
+          break;
+        case 'cancelled':
+          break;
+        case 'denied':
+          setCameraDenied(true);
+          setScanNotice(t('pair.scanDenied'));
+          break;
+        case 'unsupported':
+          setScanNotice(
+            isWebCompanionRuntime() || capabilities?.platform === 'web'
+              ? t('pair.scanUnsupportedWeb')
+              : t('pair.scanUnsupported'),
+          );
+          break;
+      }
+    } finally {
+      setScanning(false);
     }
   };
 
+  const handleCancelScan = async () => {
+    await cancelNativeQrScan();
+    setScanning(false);
+  };
+
+  const handleOpenSettings = async () => {
+    await openNativeCameraSettings();
+  };
+
+  const handlePaste = async () => {
+    setScanNotice(null);
+    const res = await readTextFromClipboard();
+    if (!res.ok) {
+      setScanNotice(t('common.pasteFailed'));
+      return;
+    }
+    const text = res.text.trim();
+    if (!text) {
+      setScanNotice(t('common.pasteEmpty'));
+      return;
+    }
+    setUri(text);
+    setError(null);
+  };
+
   const handlePair = async () => {
-    const trimmed = uri.trim();
-    if (!trimmed) return;
+    if (classified.kind === 'empty') return;
     setSubmitting(true);
     setError(null);
     try {
-      const outcome = await mobileApi.pairHost(trimmed, deviceName.trim() || null);
+      let targetUri = classified.normalized;
+      let targetRoute: ActiveSessionRoute | null =
+        classified.targetSessionId
+          ? {
+              kind: classified.targetSessionKind ?? 'acp',
+              sessionId: classified.targetSessionId,
+            }
+          : null;
+
+      if (classified.kind === 'short_code') {
+        try {
+          const redeemed = await redeemPairingShortCode(classified.normalized);
+          targetUri = redeemed.uri;
+          if (redeemed.targetSessionId) {
+            targetRoute = {
+              kind: redeemed.targetSessionKind ?? 'acp',
+              sessionId: redeemed.targetSessionId,
+            };
+          }
+        } catch (err) {
+          const norm = normalizeCommandError(err);
+          if (norm.code === 'pairing_expired') {
+            setError(t('pair.error.pairing_expired'));
+          } else if (norm.code === 'pairing_replayed') {
+            setError(t('pair.error.pairing_replayed'));
+          } else {
+            setError(t('pair.error.short_code_failed'));
+          }
+          return;
+        }
+      }
+
+      const outcome = await mobileApi.pairHost(targetUri, deviceName.trim() || null);
       setUri('');
       setPreview(null);
-      onPaired(outcome);
+      onPaired(outcome, targetRoute);
     } catch (err) {
       const norm = normalizeCommandError(err);
       if (norm.code === 'pairing_expired') {
@@ -113,26 +219,83 @@ export function PairingSheet({
   };
 
   return (
-    <div className="sheet-backdrop" role="dialog" aria-modal="true" data-testid="pairing-sheet">
-      <div className="sheet">
+    <>
+      {scanning && (
+        <div className="qr-scan-overlay" data-testid="qr-scan-cancel-overlay">
+          <div className="qr-scan-overlay__hint">{t('pair.scanningTitle')}</div>
+          <div className="qr-scan-overlay__frame" />
+          <button
+            type="button"
+            className="btn btn--secondary qr-scan-overlay__cancel"
+            onClick={() => void handleCancelScan()}
+            data-testid="qr-scan-cancel-btn"
+          >
+            {t('pair.cancelScan')}
+          </button>
+        </div>
+      )}
+
+      <MobileSheet
+        open={open}
+        onClose={onClose}
+        dismissible={!submitting && !scanning}
+        testId="pairing-sheet"
+      >
         <div className="sheet__header">
           <h2 className="sheet__title">{t('pair.title')}</h2>
-          <button type="button" className="btn btn--ghost btn--sm" onClick={onClose}>
+          <button
+            type="button"
+            className="btn btn--ghost btn--sm"
+            onClick={onClose}
+            disabled={submitting}
+          >
             {t('common.close')}
           </button>
         </div>
 
         <div className="sheet__body">
-          <button
-            type="button"
-            className="btn btn--secondary btn--block"
-            onClick={handleScanQr}
-            data-testid="pair-scan-qr-btn"
-          >
-            <IconCamera size={16} /> {t('pair.scanQr')}
-          </button>
+          <div className="action-row" style={{ marginTop: 0 }}>
+            <button
+              type="button"
+              className="btn btn--secondary"
+              style={{ flex: 1 }}
+              onClick={() => void handleScanQr()}
+              disabled={submitting || scanning}
+              data-testid="pair-scan-qr-btn"
+            >
+              <IconCamera size={16} /> {t('pair.scanQr')}
+            </button>
+            <button
+              type="button"
+              className="btn btn--ghost"
+              onClick={() => void handlePaste()}
+              disabled={submitting || scanning}
+              data-testid="pair-paste-btn"
+            >
+              <IconClipboard size={15} /> {t('common.paste')}
+            </button>
+          </div>
 
-          {scanNotice && <div className="notice-box notice-box--info">{scanNotice}</div>}
+          {scanNotice && (
+            <div
+              className={`notice-box ${cameraDenied ? 'notice-box--warning' : 'notice-box--info'}`}
+              data-testid={cameraDenied ? 'pair-camera-denied' : 'pair-scan-notice'}
+            >
+              <div>{scanNotice}</div>
+              {cameraDenied && (
+                <div className="action-row">
+                  <button
+                    type="button"
+                    className="btn btn--xs btn--secondary"
+                    onClick={() => void handleOpenSettings()}
+                    data-testid="pair-open-settings-btn"
+                  >
+                    {t('pair.openSettings')}
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
 
           <label className="field">
             <span className="field__label">{t('pair.uriLabel')}</span>
@@ -145,6 +308,16 @@ export function PairingSheet({
               data-testid="pair-uri-input"
             />
           </label>
+
+          {classified.kind === 'short_code' && (
+            <div className="notice-box notice-box--accent" data-testid="pair-short-code-hint">
+              {t('pair.shortCodeDetected', { code: classified.normalized })}
+            </div>
+          )}
+
+          {classified.kind === 'web_url' && !preview && !error && (
+            <div className="notice-box notice-box--info">{t('pair.webUrlDetected')}</div>
+          )}
 
           <label className="field">
             <span className="field__label">{t('pair.deviceNameLabel')}</span>
@@ -186,14 +359,18 @@ export function PairingSheet({
           <button
             type="button"
             className="btn btn--primary"
-            onClick={handlePair}
-            disabled={submitting || !uri.trim()}
+            onClick={() => void handlePair()}
+            disabled={submitting || classified.kind === 'empty'}
             data-testid="pair-submit-btn"
           >
-            {submitting ? t('pair.pairing') : t('pair.submit')}
+            {submitting
+              ? t('pair.pairing')
+              : classified.kind === 'short_code'
+                ? t('pair.submitShortCode')
+                : t('pair.submit')}
           </button>
         </div>
-      </div>
-    </div>
+      </MobileSheet>
+    </>
   );
 }
