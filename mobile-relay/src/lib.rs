@@ -1,7 +1,9 @@
 //! Standalone stateless self-hosted E2EE WebSocket relay (`cliora-mobile-relay`).
 //!
 //! Architecture & security properties (R2, ADR-3):
-//! - Serves `GET /healthz` (non-sensitive JSON status/counters) and `GET /ws` (binary `RelayFrame`s).
+//! - Serves `GET /healthz` (non-sensitive JSON status/counters), `GET /ws` (binary `RelayFrame`s),
+//!   and optional read-only static Web/PWA companion assets when `--web-dir` /
+//!   `CLIORA_RELAY_WEB_DIR` is configured.
 //! - Authenticates every host and mobile client via constant-time HMAC-SHA256 room tokens
 //!   (`mobile_protocol::verify_relay_register_mac`) with timestamp skew & nonce replay checks.
 //! - Routes opaque ciphertext bytes between 1 desktop host and N mobile clients per room with
@@ -12,6 +14,7 @@
 pub mod config;
 pub mod hub;
 pub mod server;
+pub(crate) mod web;
 
 pub use config::{
     derive_room_token_b64, parse_cli_args, read_secret_file, CliCommand, RelayAuth, RelayConfig,

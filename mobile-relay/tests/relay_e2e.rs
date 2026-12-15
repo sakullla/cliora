@@ -189,7 +189,14 @@ async fn healthz_and_http_routing() {
     .await;
     assert!(post_resp.starts_with("HTTP/1.1 405 Method Not Allowed\r\n"));
 
-    // Unknown path returns 404.
+    // Unknown path (including `/` when `--web-dir` is not configured) returns 404.
+    let root_not_found = raw_http_request(
+        addr,
+        "GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert!(root_not_found.starts_with("HTTP/1.1 404 Not Found\r\n"));
+
     let not_found = raw_http_request(
         addr,
         "GET /does-not-exist HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
@@ -1670,4 +1677,392 @@ async fn host_joining_multiple_waiting_clients_receives_all_client_connected_not
     }
 
     handle.shutdown().await;
+}
+
+struct TempDirGuard(std::path::PathBuf);
+
+impl TempDirGuard {
+    fn new(prefix: &str) -> Self {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "cliora-relay-{prefix}-{}-{nanos}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).expect("create temp test dir");
+        Self(dir)
+    }
+
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+#[tokio::test]
+async fn static_web_hosting_traversal_rejection_and_ws_healthz_regression() {
+    let sandbox = TempDirGuard::new("static-web");
+    let outside_secret = sandbox.path().join("outside-secret.txt");
+    std::fs::write(&outside_secret, "TOP-SECRET-OUTSIDE-WEB-ROOT").expect("write outside secret");
+
+    let web_dir = sandbox.path().join("dist");
+    std::fs::create_dir_all(web_dir.join("assets")).expect("create assets dir");
+    std::fs::create_dir_all(web_dir.join("icons")).expect("create icons dir");
+
+    let index_html = "<!doctype html><html><body>Cliora Mobile Web Companion</body></html>";
+    let manifest_json = r#"{"name":"Cliora Mobile","display":"standalone"}"#;
+    let app_js = "export const version = 'cliora-remote-v1';";
+    let app_css = "body { background: #14171a; }";
+    let logo_svg = "<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>";
+
+    std::fs::write(web_dir.join("index.html"), index_html).expect("write index.html");
+    std::fs::write(web_dir.join("manifest.webmanifest"), manifest_json).expect("write manifest");
+    std::fs::write(web_dir.join("assets/app-deadbeef.js"), app_js).expect("write app js");
+    std::fs::write(web_dir.join("assets/style-123456.css"), app_css).expect("write app css");
+    std::fs::write(web_dir.join("icons/logo.svg"), logo_svg).expect("write logo svg");
+
+    // Decoy files matching reserved endpoints must NEVER shadow `/healthz` or `/ws`.
+    std::fs::write(web_dir.join("healthz"), "DECOY-HEALTHZ").expect("write decoy healthz");
+    std::fs::write(web_dir.join("ws"), "DECOY-WS").expect("write decoy ws");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        symlink(&outside_secret, web_dir.join("escape-link")).expect("symlink escape-link");
+        symlink(&outside_secret, web_dir.join("escape.txt")).expect("symlink escape.txt");
+        symlink(
+            sandbox.path().join("does-not-exist-outside"),
+            web_dir.join("dangling-escape"),
+        )
+        .expect("symlink dangling-escape");
+    }
+
+    let token = b"static-web-relay-token";
+    let config = RelayConfig::with_static_token(loopback_addr(), token.to_vec()).web_dir(&web_dir);
+    let handle = RelayServer::bind(config).await.expect("bind relay with web_dir");
+    let addr = handle.local_addr();
+
+    // 1. Root `/` and `/index.html` return HTML with `no-store` and security headers.
+    for target in ["/", "/index.html"] {
+        let resp = raw_http_request(
+            addr,
+            &format!("GET {target} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"),
+        )
+        .await;
+        assert!(resp.starts_with("HTTP/1.1 200 OK\r\n"), "target={target} resp={resp}");
+        assert!(resp.contains("Content-Type: text/html; charset=utf-8\r\n"));
+        assert!(resp.contains("Cache-Control: no-store\r\n"));
+        assert!(resp.contains("X-Content-Type-Options: nosniff\r\n"));
+        assert!(resp.contains("Referrer-Policy: no-referrer\r\n"));
+        let (_, body) = resp.split_once("\r\n\r\n").expect("split");
+        assert_eq!(body, index_html);
+    }
+
+    // 2. HEAD returns 200 with accurate Content-Length and empty body.
+    let head_resp = raw_http_request(
+        addr,
+        "HEAD /index.html HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert!(head_resp.starts_with("HTTP/1.1 200 OK\r\n"));
+    assert!(head_resp.contains(&format!("Content-Length: {}\r\n", index_html.len())));
+    let (_, head_body) = head_resp.split_once("\r\n\r\n").expect("split");
+    assert!(head_body.is_empty());
+
+    // 3. PWA manifest, hashed Vite assets, and icons return exact MIME & caching headers.
+    let manifest_resp = raw_http_request(
+        addr,
+        "GET /manifest.webmanifest HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert!(manifest_resp.starts_with("HTTP/1.1 200 OK\r\n"));
+    assert!(manifest_resp.contains("Content-Type: application/manifest+json; charset=utf-8\r\n"));
+    assert!(manifest_resp.contains("Cache-Control: no-cache\r\n"));
+    assert!(manifest_resp.contains("X-Content-Type-Options: nosniff\r\n"));
+    assert_eq!(manifest_resp.split_once("\r\n\r\n").unwrap().1, manifest_json);
+
+    let js_resp = raw_http_request(
+        addr,
+        "GET /assets/app-deadbeef.js HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert!(js_resp.starts_with("HTTP/1.1 200 OK\r\n"));
+    assert!(js_resp.contains("Content-Type: text/javascript; charset=utf-8\r\n"));
+    assert!(js_resp.contains("Cache-Control: public, max-age=31536000, immutable\r\n"));
+    assert_eq!(js_resp.split_once("\r\n\r\n").unwrap().1, app_js);
+
+    let css_resp = raw_http_request(
+        addr,
+        "GET /assets/style-123456.css HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert!(css_resp.starts_with("HTTP/1.1 200 OK\r\n"));
+    assert!(css_resp.contains("Content-Type: text/css; charset=utf-8\r\n"));
+    assert!(css_resp.contains("Cache-Control: public, max-age=31536000, immutable\r\n"));
+    assert_eq!(css_resp.split_once("\r\n\r\n").unwrap().1, app_css);
+
+    let svg_resp = raw_http_request(
+        addr,
+        "GET /icons/logo.svg HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert!(svg_resp.starts_with("HTTP/1.1 200 OK\r\n"));
+    assert!(svg_resp.contains("Content-Type: image/svg+xml\r\n"));
+    assert!(svg_resp.contains("Cache-Control: public, max-age=3600\r\n"));
+    assert_eq!(svg_resp.split_once("\r\n\r\n").unwrap().1, logo_svg);
+
+    // 4. Clean SPA routes fall back to `index.html`; missing asset files return 404.
+    for spa_route in ["/sessions/abc-123", "/hosts?view=relay", "/overview/"] {
+        let resp = raw_http_request(
+            addr,
+            &format!("GET {spa_route} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"),
+        )
+        .await;
+        assert!(resp.starts_with("HTTP/1.1 200 OK\r\n"), "route={spa_route} resp={resp}");
+        assert!(resp.contains("Content-Type: text/html; charset=utf-8\r\n"));
+        assert!(resp.contains("Cache-Control: no-store\r\n"));
+        assert_eq!(resp.split_once("\r\n\r\n").unwrap().1, index_html);
+    }
+
+    for missing_asset in ["/assets/missing.js", "/assets/nope", "/favicon.ico"] {
+        let resp = raw_http_request(
+            addr,
+            &format!(
+                "GET {missing_asset} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(
+            resp.starts_with("HTTP/1.1 404 Not Found\r\n"),
+            "missing_asset={missing_asset} resp={resp}"
+        );
+    }
+
+    // 5. Non-GET/HEAD methods are rejected with 405.
+    let post_resp = raw_http_request(
+        addr,
+        "POST / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert!(post_resp.starts_with("HTTP/1.1 405 Method Not Allowed\r\n"));
+    assert!(post_resp.contains("Allow: GET, HEAD\r\n"));
+
+    // 6. Path traversal, malformed escapes, NUL bytes, backslashes, and symlink escapes ALL return 404
+    //    and NEVER fall back to `index.html` or leak outside files.
+    let traversal_targets = [
+        "/../outside-secret.txt",
+        "/../outside-secret",
+        "/%2e%2e/outside-secret.txt",
+        "/%2e%2e%2foutside-secret.txt",
+        "/assets/../../outside-secret.txt",
+        "/..%5coutside-secret.txt",
+        "/..\\outside-secret.txt",
+        "/index.html%00.png",
+        "/%ZZ",
+        "/%2",
+        "/.",
+        "/..",
+    ];
+    for target in traversal_targets {
+        let resp = raw_http_request(
+            addr,
+            &format!("GET {target} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"),
+        )
+        .await;
+        assert!(
+            resp.starts_with("HTTP/1.1 404 Not Found\r\n"),
+            "traversal target={target} must return 404, got: {resp}"
+        );
+        assert!(!resp.contains("TOP-SECRET-OUTSIDE-WEB-ROOT"));
+        assert!(!resp.contains("Cliora Mobile Web Companion"));
+    }
+
+    #[cfg(unix)]
+    for symlink_target in ["/escape-link", "/escape.txt", "/dangling-escape"] {
+        let resp = raw_http_request(
+            addr,
+            &format!(
+                "GET {symlink_target} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"
+            ),
+        )
+        .await;
+        assert!(
+            resp.starts_with("HTTP/1.1 404 Not Found\r\n"),
+            "symlink target={symlink_target} must return 404, got: {resp}"
+        );
+        assert!(!resp.contains("TOP-SECRET-OUTSIDE-WEB-ROOT"));
+        assert!(!resp.contains("Cliora Mobile Web Companion"));
+    }
+
+    // 7. `/healthz` and binary `/ws` remain completely unaffected and take precedence over decoy files.
+    let health_resp = raw_http_request(
+        addr,
+        "GET /healthz HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert!(health_resp.starts_with("HTTP/1.1 200 OK\r\n"));
+    let (_, health_body) = health_resp.split_once("\r\n\r\n").expect("split");
+    assert!(!health_body.contains("DECOY-HEALTHZ"));
+    let health: HealthzPayload = serde_json::from_str(health_body).expect("parse healthz json");
+    assert_eq!(health.status, "ok");
+    assert_eq!(health.active_connections, 0);
+
+    let (mut host_ws, host_reg) = register_peer(
+        &handle,
+        token,
+        "web-coexist-room",
+        RelayRole::Host,
+        Some("host-web"),
+        "n-web-host",
+    )
+    .await;
+    assert!(matches!(host_reg, RelayFrame::Registered(ref r) if r.host_online));
+
+    let (mut client_ws, client_reg) = register_peer(
+        &handle,
+        token,
+        "web-coexist-room",
+        RelayRole::Client,
+        Some("client-web"),
+        "n-web-client",
+    )
+    .await;
+    assert!(matches!(client_reg, RelayFrame::Registered(ref r) if r.host_online));
+    assert_eq!(
+        recv_frame(&mut host_ws).await,
+        RelayFrame::ClientConnected {
+            room_id: "web-coexist-room".to_owned(),
+            conn_id: "client-web".to_owned(),
+        }
+    );
+
+    let opaque_ciphertext = vec![0x01, 0x00, 0xDE, 0xAD, 0xBE, 0xEF];
+    send_frame(
+        &mut client_ws,
+        &RelayFrame::Forward {
+            conn_id: "client-web".to_owned(),
+            payload: opaque_ciphertext.clone(),
+        },
+    )
+    .await;
+    assert_eq!(
+        recv_frame(&mut host_ws).await,
+        RelayFrame::Forward {
+            conn_id: "client-web".to_owned(),
+            payload: opaque_ciphertext,
+        }
+    );
+
+    drop(client_ws);
+    drop(host_ws);
+    handle.shutdown().await;
+}
+
+#[test]
+fn cli_web_dir_flag_env_and_validation() {
+    let sandbox = TempDirGuard::new("cli-web-dir");
+    let env_dir = sandbox.path().join("from-env");
+    let cli_dir = sandbox.path().join("from-cli");
+    let regular_file = sandbox.path().join("not-a-dir.txt");
+    std::fs::create_dir_all(&env_dir).expect("create env_dir");
+    std::fs::create_dir_all(&cli_dir).expect("create cli_dir");
+    std::fs::write(&regular_file, "file").expect("write file");
+
+    // Unset by default.
+    let default_cmd = parse_cli_args(&["--token".to_owned(), "tok".to_owned()], |_| None)
+        .expect("parse default");
+    assert!(matches!(
+        default_cmd,
+        CliCommand::Serve(cfg) if cfg.web_dir.is_none()
+    ));
+
+    // Empty env var is treated as unset (allows disabling container defaults with CLIORA_RELAY_WEB_DIR="").
+    let empty_env_cmd = parse_cli_args(&["--token".to_owned(), "tok".to_owned()], |key| match key {
+        "CLIORA_RELAY_WEB_DIR" => Some(String::new()),
+        _ => None,
+    })
+    .expect("parse empty CLIORA_RELAY_WEB_DIR");
+    assert!(matches!(
+        empty_env_cmd,
+        CliCommand::Serve(cfg) if cfg.web_dir.is_none()
+    ));
+
+    // CLIORA_RELAY_WEB_DIR configures web_dir.
+    let env_dir_str = env_dir.to_string_lossy().into_owned();
+    let from_env_cmd = parse_cli_args(&["--token".to_owned(), "tok".to_owned()], |key| match key {
+        "CLIORA_RELAY_WEB_DIR" => Some(env_dir_str.clone()),
+        _ => None,
+    })
+    .expect("parse CLIORA_RELAY_WEB_DIR");
+    assert!(matches!(
+        from_env_cmd,
+        CliCommand::Serve(cfg) if cfg.web_dir.as_deref() == Some(env_dir.as_path())
+    ));
+
+    // CLI `--web-dir` overrides `CLIORA_RELAY_WEB_DIR`.
+    let cli_dir_str = cli_dir.to_string_lossy().into_owned();
+    let override_cmd = parse_cli_args(
+        &[
+            "--token".to_owned(),
+            "tok".to_owned(),
+            "--web-dir".to_owned(),
+            cli_dir_str,
+        ],
+        |key| match key {
+            "CLIORA_RELAY_WEB_DIR" => Some(env_dir_str.clone()),
+            _ => None,
+        },
+    )
+    .expect("parse --web-dir override");
+    assert!(matches!(
+        override_cmd,
+        CliCommand::Serve(cfg) if cfg.web_dir.as_deref() == Some(cli_dir.as_path())
+    ));
+
+    // Missing directory, file path, and empty CLI flag fail closed.
+    let missing_path = sandbox.path().join("missing-dir").to_string_lossy().into_owned();
+    assert!(parse_cli_args(
+        &[
+            "--token".to_owned(),
+            "tok".to_owned(),
+            "--web-dir".to_owned(),
+            missing_path,
+        ],
+        |_| None,
+    )
+    .is_err());
+
+    let file_path = regular_file.to_string_lossy().into_owned();
+    assert!(parse_cli_args(
+        &[
+            "--token".to_owned(),
+            "tok".to_owned(),
+            "--web-dir".to_owned(),
+            file_path,
+        ],
+        |_| None,
+    )
+    .is_err());
+
+    assert!(parse_cli_args(
+        &[
+            "--token".to_owned(),
+            "tok".to_owned(),
+            "--web-dir".to_owned(),
+            String::new(),
+        ],
+        |_| None,
+    )
+    .is_err());
+
+    // Help text documents both `--web-dir` and `CLIORA_RELAY_WEB_DIR`.
+    assert!(cliora_mobile_relay::CLI_USAGE.contains("--web-dir"));
+    assert!(cliora_mobile_relay::CLI_USAGE.contains("CLIORA_RELAY_WEB_DIR"));
 }

@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::fmt;
 use std::net::SocketAddr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use base64::engine::general_purpose::STANDARD as B64;
@@ -195,6 +195,8 @@ pub struct RelayConfig {
     pub auth_clock_skew_secs: u64,
     /// Bounded outbound frame queue capacity per connection.
     pub outbound_queue_capacity: usize,
+    /// Optional directory containing static Web/PWA companion assets to serve over HTTP.
+    pub web_dir: Option<PathBuf>,
 }
 
 impl RelayConfig {
@@ -234,6 +236,7 @@ impl RelayConfig {
             heartbeat_timeout: Duration::from_secs(DEFAULT_RELAY_TIMEOUT_SECS),
             auth_clock_skew_secs: DEFAULT_RELAY_AUTH_SKEW_SECS,
             outbound_queue_capacity: DEFAULT_OUTBOUND_QUEUE_CAPACITY,
+            web_dir: None,
         }
     }
 
@@ -286,6 +289,12 @@ impl RelayConfig {
         self
     }
 
+    /// Configure an optional directory of static Web/PWA companion assets to serve over HTTP.
+    pub fn web_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.web_dir = Some(dir.into());
+        self
+    }
+
     /// Validate all bounds and authentication invariants before binding.
     pub fn validate(&self) -> Result<(), RelayError> {
         self.auth.validate()?;
@@ -330,6 +339,9 @@ impl RelayConfig {
                 "outbound_queue_capacity ({}) must be greater than max_clients_per_room ({})",
                 self.outbound_queue_capacity, self.max_clients_per_room
             )));
+        }
+        if let Some(ref web_dir) = self.web_dir {
+            crate::web::validate_web_dir(web_dir)?;
         }
         Ok(())
     }
@@ -446,6 +458,7 @@ where
         "CLIORA_RELAY_OUTBOUND_QUEUE",
         DEFAULT_OUTBOUND_QUEUE_CAPACITY,
     )?;
+    let mut web_dir = get_non_empty_env(&get_env, "CLIORA_RELAY_WEB_DIR").map(PathBuf::from);
 
     let mut idx = 0usize;
     while idx < args.len() {
@@ -497,6 +510,9 @@ where
             }
             "--outbound-queue" => {
                 outbound_queue_capacity = parse_usize_flag(args, &mut idx, "--outbound-queue")?;
+            }
+            "--web-dir" => {
+                web_dir = Some(PathBuf::from(next_arg(args, &mut idx, "--web-dir")?));
             }
             unknown => {
                 return Err(RelayError::InvalidConfig(format!(
@@ -550,7 +566,7 @@ where
         ));
     };
 
-    let config = RelayConfig::new(bind_addr, auth)
+    let mut config = RelayConfig::new(bind_addr, auth)
         .max_frame_bytes(max_frame_bytes)
         .max_connections(max_connections)
         .max_rooms(max_rooms)
@@ -562,6 +578,10 @@ where
         )
         .auth_clock_skew_secs(clock_skew_secs)
         .outbound_queue_capacity(outbound_queue_capacity);
+
+    if let Some(dir) = web_dir {
+        config = config.web_dir(dir);
+    }
 
     config.validate()?;
     Ok(CliCommand::Serve(config))
@@ -700,10 +720,13 @@ OPTIONS:
   --auth-timeout-secs <SECS>    Upgrade + registration timeout in seconds (default: 10)
   --clock-skew-secs <SECS>      Allowed Register timestamp skew in seconds (default: 300)
   --outbound-queue <N>          Per-connection bounded outbound frame queue (default: 256)
+  --web-dir <DIR>               Optional directory of static Web/PWA companion assets to serve
+                                (env: CLIORA_RELAY_WEB_DIR)
   -V, --version                 Print version and protocol identifier
   -h, --help                    Print this help message
 
 ENDPOINTS:
   GET /healthz                  Health probe returning JSON stats (no room/client PII)
   GET /ws                       WebSocket endpoint for cliora-remote-v1 relay frames
+  GET /*                        Optional static Web/PWA companion assets (when --web-dir is set)
 ";

@@ -14,7 +14,7 @@ Desktop instances maintain an **outbound-only** WebSocket connection to `cliora-
 
 ## Build from Source
 
-Requires Rust `>= 1.90` (matching the rest of the Cliora repository):
+Requires Rust `>= 1.100` (matching the rest of the Cliora repository):
 
 ```bash
 cargo build --release --manifest-path mobile-relay/Cargo.toml
@@ -69,6 +69,7 @@ Both `openssl rand -base64 32` (Option A) and `cliora-mobile-relay derive-token`
 |---|---|---|
 | `/healthz` | `GET`, `HEAD` | Returns `200 OK` JSON with `status`, `protocol`, `uptime_secs`, `active_rooms`, `active_connections`, `max_connections`, and `max_frame_bytes`. Contains **no** room IDs, client IDs, or secrets. |
 | `/ws` | `GET` (WebSocket Upgrade) | Binary `cliora-remote-v1` `RelayFrame` endpoint for desktop hosts (`role: "host"`) and mobile clients (`role: "client"`). |
+| `/*` *(optional)* | `GET`, `HEAD` | Serves read-only static Web/PWA companion files (with SPA fallback to `index.html`) when `--web-dir` / `CLIORA_RELAY_WEB_DIR` is configured. Unconfigured relays return `404 Not Found`; `/healthz` and `/ws` always take precedence. |
 
 ## CLI Flags & Environment Variables
 
@@ -90,8 +91,27 @@ CLI flags override environment variables.
 | `--auth-timeout-secs <N>` | `CLIORA_RELAY_AUTH_TIMEOUT_SECS` | `10` | HTTP upgrade + `Register` timeout |
 | `--clock-skew-secs <N>` | `CLIORA_RELAY_CLOCK_SKEW_SECS` | `300` | Allowed `Register.timestamp` clock skew |
 | `--outbound-queue <N>` | `CLIORA_RELAY_OUTBOUND_QUEUE` | `256` | Bounded outbound frame queue depth per peer |
+| `--web-dir <DIR>` | `CLIORA_RELAY_WEB_DIR` | *(disabled)* | Optional directory of static Web/PWA companion assets (`mobile-app/dist`) to serve on `GET /*` |
 
-The relay **fails closed** on startup if neither a secret nor a token is configured, or if both are configured simultaneously.
+The relay **fails closed** on startup if neither a secret nor a token is configured, or if both are configured simultaneously. If `--web-dir` / `CLIORA_RELAY_WEB_DIR` is set to a non-existent or non-directory path, startup also fails closed.
+
+## Optional Same-Origin Web/PWA Companion Hosting
+
+When `--web-dir` (or `CLIORA_RELAY_WEB_DIR`) points to a built `mobile-app/dist` directory, `cliora-mobile-relay` serves the Cliora Web/PWA companion directly from the same origin as `/ws`:
+
+```bash
+npm --prefix mobile-app run build
+export CLIORA_RELAY_TOKEN="$(openssl rand -base64 32)"
+cliora-mobile-relay \
+  --bind 127.0.0.1:8787 \
+  --web-dir ./mobile-app/dist
+```
+
+This enables zero-install mobile browser pairing via `https://<your-relay-domain>/#pair=...`:
+
+- **Zero plaintext & secret isolation**: Pairing tickets are carried in the URL fragment (`#pair=...`), which browsers never transmit in HTTP requests or proxy logs. All E2EE cryptography runs in the mobile browser and `/ws` continues forwarding strictly opaque ciphertext frames.
+- **Strict static security**: Requests containing `..`, `.`, percent-encoded traversal, backslashes, control/NUL bytes, or symlinks escaping `--web-dir` are rejected with `404 Not Found` (never falling back to `index.html`). All static responses include `X-Content-Type-Options: nosniff` and `Referrer-Policy: no-referrer`; `index.html` is served with `Cache-Control: no-store` while `/assets/*` uses immutable long-lived caching.
+- **Reserved endpoints protected**: `/healthz` and `/ws` are always routed first and can never be shadowed by static files.
 
 ## Self-Hosting Deployment Guides
 
@@ -165,6 +185,12 @@ server {
         proxy_send_timeout 120s;
         proxy_buffering off;
     }
+
+    # Optional: include when `--web-dir` / `CLIORA_RELAY_WEB_DIR` is enabled for Web/PWA hosting.
+    location / {
+        proxy_pass http://127.0.0.1:8787;
+        proxy_set_header Host $host;
+    }
 }
 ```
 
@@ -193,8 +219,10 @@ Pin a specific release tag or listen address with environment variables:
 CLIORA_RELAY_IMAGE_TAG=0.4.260 CLIORA_RELAY_LISTEN=127.0.0.1:8787 docker compose up -d
 ```
 
-To build locally from source instead of pulling from GHCR (run from the repository root so `mobile-protocol/` is in the build context):
+To build locally from source instead of pulling from GHCR (run from the repository root so `mobile-protocol/`, `src/`, and `mobile-app/` are in the build context — this image bundles `mobile-app/dist` at `/usr/share/cliora-mobile-web` and enables `CLIORA_RELAY_WEB_DIR` by default):
 
 ```bash
 docker build -f mobile-relay/Dockerfile -t cliora-mobile-relay:latest .
 ```
+
+To disable bundled static Web/PWA hosting when running the locally built image, pass `-e CLIORA_RELAY_WEB_DIR=""`. When using the prebuilt GHCR release image, you can optionally mount a built `mobile-app/dist` directory read-only and set `CLIORA_RELAY_WEB_DIR` (see the commented example in [`mobile-relay/docker-compose.yml`](./docker-compose.yml)).

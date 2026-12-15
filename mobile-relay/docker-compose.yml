@@ -7,6 +7,10 @@ services:
     environment:
       CLIORA_RELAY_BIND: "0.0.0.0:8787"
       CLIORA_RELAY_TOKEN_FILE: "/run/secrets/relay_token"
+      # Optional: serve built mobile-app/dist over HTTPS on the same origin (`https://<domain>/#pair=...`).
+      # CLIORA_RELAY_WEB_DIR: "/usr/share/cliora-mobile-web"
+    # volumes:
+    #   - ../mobile-app/dist:/usr/share/cliora-mobile-web:ro
     secrets:
       - relay_token
     read_only: true

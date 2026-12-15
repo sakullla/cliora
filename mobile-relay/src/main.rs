@@ -55,6 +55,7 @@ fn main() -> ExitCode {
             };
 
             runtime.block_on(async move {
+                let web_dir_enabled = config.web_dir.is_some();
                 let handle = match RelayServer::bind(config).await {
                     Ok(h) => h,
                     Err(err) => {
@@ -63,11 +64,19 @@ fn main() -> ExitCode {
                     }
                 };
 
-                eprintln!(
-                    "cliora-mobile-relay {} ({PROTOCOL_NAME}) listening on {} (/ws, /healthz)",
-                    env!("CARGO_PKG_VERSION"),
-                    handle.local_addr()
-                );
+                if web_dir_enabled {
+                    eprintln!(
+                        "cliora-mobile-relay {} ({PROTOCOL_NAME}) listening on {} (/ws, /healthz, /* static web)",
+                        env!("CARGO_PKG_VERSION"),
+                        handle.local_addr()
+                    );
+                } else {
+                    eprintln!(
+                        "cliora-mobile-relay {} ({PROTOCOL_NAME}) listening on {} (/ws, /healthz)",
+                        env!("CARGO_PKG_VERSION"),
+                        handle.local_addr()
+                    );
+                }
 
                 wait_for_shutdown_signal().await;
                 eprintln!("cliora-mobile-relay: shutting down");

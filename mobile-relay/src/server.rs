@@ -1,6 +1,7 @@
 //! Async TCP/HTTP/WebSocket server for `cliora-mobile-relay`.
 //!
-//! Serves `GET /healthz` (plain HTTP JSON health probe) and `GET /ws` (WebSocket upgrade)
+//! Serves `GET /healthz` (plain HTTP JSON health probe), `GET /ws` (WebSocket upgrade),
+//! and optional read-only static Web/PWA companion assets (`--web-dir` / `CLIORA_RELAY_WEB_DIR`)
 //! on a single TCP listener with bounded header parsing, bounded 8 MiB frames, and
 //! deterministic heartbeat timeout + disconnect signaling.
 
@@ -30,6 +31,7 @@ use crate::hub::{
     encode_frame_unchecked, unix_timestamp_secs, ConnectionPermit, OutboundItem, PeerRegistration,
     RelayHub, RelayStats,
 };
+use crate::web::{StaticAssetResult, StaticWebDir};
 
 /// Maximum HTTP request header size accepted before rejecting with `431`.
 const MAX_HTTP_HEADER_BYTES: usize = 8 * 1024;
@@ -73,6 +75,11 @@ impl RelayServer {
     /// the assigned address via [`RelayHandle::local_addr`] or [`RelayHandle::ws_url`].
     pub async fn bind(config: RelayConfig) -> Result<RelayHandle, RelayError> {
         config.validate()?;
+        let static_web = config
+            .web_dir
+            .as_deref()
+            .map(StaticWebDir::open)
+            .transpose()?;
         let listener = TcpListener::bind(config.bind_addr).await?;
         let local_addr = listener.local_addr()?;
         let hub = Arc::new(RelayHub::new(config));
@@ -80,7 +87,7 @@ impl RelayServer {
 
         let loop_hub = Arc::clone(&hub);
         let task = tokio::spawn(async move {
-            accept_loop(listener, loop_hub, shutdown_rx).await;
+            accept_loop(listener, loop_hub, static_web, shutdown_rx).await;
         });
 
         Ok(RelayHandle {
@@ -142,6 +149,7 @@ impl Drop for RelayHandle {
 async fn accept_loop(
     listener: TcpListener,
     hub: Arc<RelayHub>,
+    static_web: Option<StaticWebDir>,
     mut shutdown_rx: watch::Receiver<bool>,
 ) {
     loop {
@@ -156,9 +164,10 @@ async fn accept_loop(
                     Ok((stream, _peer_addr)) => {
                         let _ = stream.set_nodelay(true);
                         let conn_hub = Arc::clone(&hub);
+                        let conn_web = static_web.clone();
                         let conn_shutdown = shutdown_rx.clone();
                         tokio::spawn(async move {
-                            handle_tcp_connection(stream, conn_hub, conn_shutdown).await;
+                            handle_tcp_connection(stream, conn_hub, conn_web, conn_shutdown).await;
                         });
                     }
                     Err(err) => {
@@ -227,8 +236,29 @@ async fn write_http_response(
     body: &[u8],
     send_body: bool,
 ) {
+    write_http_response_with_cache(
+        stream,
+        status_line,
+        content_type,
+        "no-store",
+        extra_headers,
+        body,
+        send_body,
+    )
+    .await;
+}
+
+async fn write_http_response_with_cache(
+    stream: &mut TcpStream,
+    status_line: &str,
+    content_type: Option<&str>,
+    cache_control: &str,
+    extra_headers: &str,
+    body: &[u8],
+    send_body: bool,
+) {
     let mut response = format!(
-        "HTTP/1.1 {status_line}\r\nCache-Control: no-store\r\nConnection: close\r\n"
+        "HTTP/1.1 {status_line}\r\nCache-Control: {cache_control}\r\nConnection: close\r\n"
     );
     if let Some(ct) = content_type {
         response.push_str(&format!("Content-Type: {ct}\r\n"));
@@ -305,6 +335,7 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for PrefixedStream<S> {
 async fn handle_tcp_connection(
     mut stream: TcpStream,
     hub: Arc<RelayHub>,
+    static_web: Option<StaticWebDir>,
     shutdown_rx: watch::Receiver<bool>,
 ) {
     let auth_timeout = hub.config().auth_timeout;
@@ -412,15 +443,70 @@ async fn handle_tcp_connection(
             handle_ws_connection(ws_stream, hub, permit, shutdown_rx).await;
         }
         _ => {
-            write_http_response(
-                &mut stream,
-                "404 Not Found",
-                Some("application/json"),
-                "",
-                br#"{"error":"not_found"}"#,
-                true,
-            )
-            .await;
+            if let Some(ref web_dir) = static_web {
+                if method != "GET" && method != "HEAD" {
+                    write_http_response(
+                        &mut stream,
+                        "405 Method Not Allowed",
+                        Some("application/json"),
+                        "Allow: GET, HEAD\r\n",
+                        br#"{"error":"method_not_allowed"}"#,
+                        true,
+                    )
+                    .await;
+                    return;
+                }
+                match web_dir.resolve_and_read(path).await {
+                    StaticAssetResult::Found {
+                        content_type,
+                        cache_control,
+                        body,
+                    } => {
+                        write_http_response_with_cache(
+                            &mut stream,
+                            "200 OK",
+                            Some(content_type),
+                            cache_control,
+                            "X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n",
+                            &body,
+                            method == "GET",
+                        )
+                        .await;
+                    }
+                    StaticAssetResult::TooLarge => {
+                        write_http_response(
+                            &mut stream,
+                            "413 Payload Too Large",
+                            Some("application/json"),
+                            "X-Content-Type-Options: nosniff\r\n",
+                            br#"{"error":"asset_too_large"}"#,
+                            method == "GET",
+                        )
+                        .await;
+                    }
+                    StaticAssetResult::NotFound => {
+                        write_http_response(
+                            &mut stream,
+                            "404 Not Found",
+                            Some("application/json"),
+                            "X-Content-Type-Options: nosniff\r\n",
+                            br#"{"error":"not_found"}"#,
+                            method == "GET",
+                        )
+                        .await;
+                    }
+                }
+            } else {
+                write_http_response(
+                    &mut stream,
+                    "404 Not Found",
+                    Some("application/json"),
+                    "",
+                    br#"{"error":"not_found"}"#,
+                    true,
+                )
+                .await;
+            }
         }
     }
 }
