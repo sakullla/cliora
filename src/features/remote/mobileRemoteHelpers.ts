@@ -1,4 +1,5 @@
 import type {
+  IssuedPairingTicket,
   MobileRemoteDiagnosticCheck,
   MobileRemoteDiagnosticStatus,
   MobileRemoteStatus,
@@ -207,6 +208,55 @@ export function buildNotifyPreset(
         events: [...CONFIGURABLE_NOTIFY_EVENTS],
       };
   }
+}
+
+function parseHttpOrigin(rawUrl: string): string | null {
+  try {
+    const normalized = rawUrl.trim().replace(/^ws:/i, 'http:').replace(/^wss:/i, 'https:');
+    const parsed = new URL(normalized);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return null;
+    }
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Returns `true` when `ticket.webUrl` targets a desktop-served HTTP(S) origin where
+ * `POST /api/pair-code` is available (LAN, Tailscale, or direct tunnel), and `false`
+ * when `webUrl` is missing, invalid, or points solely to a `relay` endpoint origin.
+ */
+export function isDirectDesktopWebUrl(ticket: IssuedPairingTicket | null): boolean {
+  if (!ticket?.webUrl) return false;
+  let webOrigin: string;
+  try {
+    const parsed = new URL(ticket.webUrl);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      return false;
+    }
+    webOrigin = parsed.origin;
+  } catch {
+    return false;
+  }
+
+  let matchesRelayOrigin = false;
+  let matchesDirectOrigin = false;
+  for (const ep of ticket.endpoints ?? []) {
+    const epOrigin = parseHttpOrigin(ep.url);
+    if (!epOrigin || epOrigin !== webOrigin) continue;
+    if (ep.kind === 'relay') {
+      matchesRelayOrigin = true;
+    } else {
+      matchesDirectOrigin = true;
+    }
+  }
+
+  if (matchesRelayOrigin && !matchesDirectOrigin) {
+    return false;
+  }
+  return true;
 }
 
 export async function copyTextSafe(text: string): Promise<boolean> {

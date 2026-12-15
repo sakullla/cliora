@@ -5,7 +5,7 @@ import { StatusBanner } from '../../components/StatusBanner';
 import { Badge, Button, Segmented } from '../../components/ui';
 import { native } from '../../lib/native';
 import type { DevicePlatform, IssuedPairingTicket, TransportKind } from '../../types/mobileRemote';
-import { CLIORA_RELEASES_URL, copyTextSafe, formatCountdown } from './mobileRemoteHelpers';
+import { CLIORA_RELEASES_URL, copyTextSafe, formatCountdown, isDirectDesktopWebUrl } from './mobileRemoteHelpers';
 import styles from './MobilePairingPanel.module.css';
 
 export type PairingTrack = 'web' | 'app';
@@ -76,6 +76,7 @@ export function MobilePairingPanel({
   const remainingSecs = ticket ? ticket.expiresAt - nowSecs : 0;
   const expired = Boolean(ticket && remainingSecs <= 0);
   const hasWebUrl = Boolean(ticket?.webUrl);
+  const showShortCode = track === 'web' && isDirectDesktopWebUrl(ticket) && Boolean(ticket?.shortCode);
   const activeQrSvg = track === 'web'
     ? (ticket?.webQrSvg || ticket?.qrSvg || '')
     : (ticket?.qrSvg || '');
@@ -177,7 +178,7 @@ export function MobilePairingPanel({
                   data-mobile-pair-qr=""
                 />
               </div>
-              {ticket.shortCode && (
+              {showShortCode && ticket.shortCode && (
                 <div className={styles.shortCodePill} title={t('settings.mobileRemote.pairShortCodeHint')}>
                   <span>{t('settings.mobileRemote.pairShortCodeLabel')}</span>
                   <code data-mobile-pair-short-code="">{ticket.shortCode}</code>

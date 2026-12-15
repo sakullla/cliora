@@ -26,6 +26,9 @@ type MobileMockOptions = {
   quickTunnelAvailable?: boolean;
   deferQuickTunnelStart?: boolean;
   webBundleEmbedded?: boolean;
+  relayUrl?: string;
+  ticketWebUrlBase?: string;
+  ticketEndpointsOverride?: Array<{ kind: 'lan' | 'tailscale' | 'tunnel' | 'relay'; url: string; priority: number }>;
   diagnoseChecks?: Array<Record<string, unknown>>;
   ptySessions?: Array<Record<string, unknown>>;
   initialPtyGrids?: Array<{
@@ -71,7 +74,7 @@ async function installMobileRemoteHarness(page: Page, options: MobileMockOptions
       hostId: 'host-0123456789abcdef',
       hostPubkeyB64: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
       tunnelUrl: '',
-      relayUrl: '',
+      relayUrl: opts.relayUrl ?? '',
       relayRoomId: '',
       hasRelayToken: false,
       notifyAlwaysExternal: false,
@@ -322,9 +325,12 @@ async function installMobileRemoteHarness(page: Page, options: MobileMockOptions
         const sessionSuffix = targetSessionId
           ? `&session=${encodeURIComponent(targetSessionId)}${targetSessionKind ? `&kind=${encodeURIComponent(targetSessionKind)}` : ''}`
           : '';
-        const baseHttp = quickTunnel.state === 'running' && quickTunnel.publicUrl
-          ? quickTunnel.publicUrl
-          : `http://192.168.1.42:${config.bindPort}`;
+        const baseHttp = opts.ticketWebUrlBase ?? (
+          quickTunnel.state === 'running' && quickTunnel.publicUrl
+            ? quickTunnel.publicUrl
+            : `http://192.168.1.42:${config.bindPort}`
+        );
+        const ticketEndpoints = opts.ticketEndpointsOverride ?? status.endpoints;
         return {
           ticketId: `ticket-${ticketSeq}`,
           uri: `cliora-pair://v1/MOCK_TICKET_${ticketSeq}_SECURE`,
@@ -337,7 +343,7 @@ async function installMobileRemoteHarness(page: Page, options: MobileMockOptions
           hostId: config.hostId,
           hostName: config.hostName,
           hostFingerprint: status.hostFingerprint,
-          endpoints: status.endpoints,
+          endpoints: ticketEndpoints,
           issuedAt: now,
           expiresAt: now + 300,
           ttlSeconds: 300,
@@ -838,9 +844,11 @@ test('workbench stageTail and session row menu "Continue on phone" pass targetSe
   await expect(dialog.locator('[data-mobile-handoff-target="a1"]')).toContainText('AI 对话');
   await expect(dialog.locator('[data-mobile-pair-web-url]')).toContainText('session=a1&kind=acp');
 
-  // Switch to Companion App track inside handoff dialog and verify install guidance + URI code.
+  // Switch to Companion App track inside handoff dialog and verify install guidance + URI code (without 8-char short code).
+  await expect(dialog.locator('[data-mobile-pair-short-code]')).toHaveText('ABCD-1001');
   await dialog.getByRole('radio', { name: '伴侣 App 配对' }).click();
   await expect(dialog.locator('[data-mobile-pair-uri]')).toHaveText('cliora-pair://v1/MOCK_TICKET_1_SECURE');
+  await expect(dialog.locator('[data-mobile-pair-short-code]')).toHaveCount(0);
   await expect(dialog.locator('[data-companion-install-guide]')).toContainText('GitHub Releases');
 
   await page.keyboard.press('Escape');
@@ -1051,15 +1059,21 @@ test('dual-track QR pairing sub-view supports Web/PWA & Companion App, real-time
   await expect(pairView).toContainText('A1B2-C3D4-E5F6-0718');
   await expect(pairView).toContainText('ws://192.168.1.42:37219/ws');
 
-  // Switch to Companion App tab -> displays `cliora-pair://` URI & install guide.
+  // Switch to Companion App tab -> displays `cliora-pair://` URI & install guide, and hides the 8-char Web short code.
   await pairView.getByRole('radio', { name: '伴侣 App 配对' }).click();
   const uriCode = pairView.locator('[data-mobile-pair-uri]');
   await expect(uriCode).toHaveText('cliora-pair://v1/MOCK_TICKET_1_SECURE');
+  await expect(pairView.locator('[data-mobile-pair-short-code]')).toHaveCount(0);
   await expect(pairView.locator('[data-companion-install-guide]')).toBeVisible();
 
-  // Regenerating issues a brand new single-use ticket.
+  // Regenerating issues a brand new single-use ticket; short code stays hidden on Companion App tab
+  // and reappears with the new code when switching back to the direct desktop Web/PWA tab.
   await pairView.getByRole('button', { name: '重新生成' }).click();
   await expect(uriCode).toHaveText('cliora-pair://v1/MOCK_TICKET_2_SECURE');
+  await expect(pairView.locator('[data-mobile-pair-short-code]')).toHaveCount(0);
+
+  await pairView.getByRole('radio', { name: '相机扫码即用（Web / PWA）' }).click();
+  await expect(pairView.locator('[data-mobile-pair-web-url]')).toHaveText('http://192.168.1.42:37219/#pair=MOCK_WEB_2');
   await expect(pairView.locator('[data-mobile-pair-short-code]')).toHaveText('ABCD-1002');
 
   // Real-time `device_paired` event shows live success feedback in the pairing sub-view.
@@ -1080,6 +1094,47 @@ test('dual-track QR pairing sub-view supports Web/PWA & Companion App, real-time
   await expect(modal).toBeVisible();
   await expect(modal.locator('[data-mobile-remote-settings]')).toBeVisible();
   await expect(modal.locator('[data-paired-device="dev-web-chrome"]')).toContainText('Web 浏览器');
+  expect(pageErrors).toEqual([]);
+});
+
+test('pairing panel hides 8-char short code when webUrl points to a relay-only origin', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  await installAcpMock(page);
+  await installMobileRemoteHarness(page, {
+    enabled: true,
+    relayUrl: 'wss://relay.example.com/ws',
+    ticketWebUrlBase: 'https://relay.example.com',
+    ticketEndpointsOverride: [
+      { kind: 'lan', url: 'ws://192.168.1.42:37219/ws', priority: 10 },
+      { kind: 'relay', url: 'wss://relay.example.com/ws', priority: 40 },
+    ],
+  });
+  await page.goto('/');
+
+  // 1. Check in Settings pairing sub-view: Web/PWA tab hides short code for relay-only webUrl origin.
+  const modal = await openMobileRemoteSettings(page);
+  await modal.getByRole('button', { name: '配对新设备' }).click();
+  const pairView = modal.locator('[data-mobile-pair-view]');
+  await expect(pairView).toBeVisible();
+  await expect(pairView.locator('[data-mobile-pair-qr]')).toBeVisible();
+  await expect(pairView.locator('[data-mobile-pair-web-url]')).toHaveText('https://relay.example.com/#pair=MOCK_WEB_1');
+  await expect(pairView.locator('[data-mobile-pair-short-code]')).toHaveCount(0);
+
+  // Switching to Companion App tab still shows full `cliora-pair://` URI without short code.
+  await pairView.getByRole('radio', { name: '伴侣 App 配对' }).click();
+  await expect(pairView.locator('[data-mobile-pair-uri]')).toHaveText('cliora-pair://v1/MOCK_TICKET_1_SECURE');
+  await expect(pairView.locator('[data-mobile-pair-short-code]')).toHaveCount(0);
+
+  // 2. Check in sidebar handoff dialog as well.
+  await page.keyboard.press('Escape');
+  await page.keyboard.press('Escape');
+  await page.locator('[data-mobile-remote-capsule]').click();
+  const dialog = page.locator('[data-mobile-handoff-dialog]');
+  await expect(dialog).toBeVisible();
+  await expect(dialog.locator('[data-mobile-pair-web-url]')).toHaveText('https://relay.example.com/#pair=MOCK_WEB_2');
+  await expect(dialog.locator('[data-mobile-pair-short-code]')).toHaveCount(0);
   expect(pageErrors).toEqual([]);
 });
 
