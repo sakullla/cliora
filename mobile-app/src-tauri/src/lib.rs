@@ -41,9 +41,13 @@ fn resolve_store_dir(app: &tauri::App) -> PathBuf {
 /// Tauri 2 Mobile & Desktop preview entry point.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_notification::init())
-        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_opener::init());
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    let builder = builder.plugin(tauri_plugin_barcode_scanner::init());
+
+    builder
         .setup(|app| {
             let data_dir = resolve_store_dir(app);
             let store = Arc::new(

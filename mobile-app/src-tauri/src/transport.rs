@@ -266,9 +266,9 @@ pub fn prioritize_endpoints(endpoints: &[EndpointCandidate]) -> Vec<EndpointCand
     out
 }
 
-/// Validate a QR / text pairing URI (`cliora-pair://v1/...`) and return safe preview metadata.
+/// Validate a QR / text pairing URI (`cliora-pair://v1/...` or Web `#pair=...`) and return safe preview metadata.
 pub fn inspect_pairing_uri(uri: &str, now: u64) -> Result<PairingTicketPreview, ProtocolError> {
-    let ticket = PairingTicket::decode_uri(uri, now)?;
+    let ticket = PairingTicket::decode_any(uri, now)?;
     let host_pub = ticket.host_public_identity()?;
     Ok(PairingTicketPreview {
         ticket_id: ticket.ticket_id,
@@ -296,7 +296,7 @@ pub async fn pair_with_uri(
     now: u64,
     config: &TransportConfig,
 ) -> Result<(StoredHostProfile, TransportKind, Vec<RouteAttemptSummary>), TransportError> {
-    let ticket = PairingTicket::decode_uri(uri, now).map_err(|err| match err {
+    let ticket = PairingTicket::decode_any(uri, now).map_err(|err| match err {
         ProtocolError::PairingTicketExpired { .. } => {
             TransportError::PairingExpired(err.to_string())
         }
@@ -1164,5 +1164,36 @@ mod tests {
                 TransportKind::Relay,
             ]
         );
+    }
+
+    #[test]
+    fn inspect_pairing_uri_accepts_both_native_uri_and_web_hash_url() {
+        let host_kp = IdentityKeyPair::generate().expect("host identity");
+        let now = 1_700_000_000;
+        let ticket = PairingTicket::issue(
+            &host_kp,
+            "Studio Desktop",
+            vec![EndpointCandidate::new(
+                TransportKind::Lan,
+                "ws://192.168.1.50:37219/ws",
+            )],
+            None,
+            None,
+            now,
+            300,
+        )
+        .expect("issue ticket");
+
+        let native_uri = ticket.encode_uri().expect("encode uri");
+        let payload = ticket.encode_base64url().expect("encode base64url");
+        let web_url = format!(
+            "https://studio.trycloudflare.com/#pair={payload}&session=acp-123&kind=acp"
+        );
+
+        let native_preview = inspect_pairing_uri(&native_uri, now + 10).expect("inspect native");
+        let web_preview = inspect_pairing_uri(&web_url, now + 10).expect("inspect web");
+        assert_eq!(native_preview, web_preview);
+        assert_eq!(web_preview.host_name, "Studio Desktop");
+        assert_eq!(web_preview.ticket_id, ticket.ticket_id);
     }
 }

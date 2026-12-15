@@ -49,20 +49,43 @@ import type {
   UsageReport,
   WorkbenchSnapshotPayload,
 } from '../types/companion';
+import {
+  consumeWindowHashPairing,
+  extractWebPairFragment,
+  parseWebHashLaunchParams,
+  redeemPairingShortCode as redeemShortCodeApi,
+  type ShortCodeRedeemResult,
+  WebCompanionEngine,
+  type WebHashPairingLaunch,
+} from './webEngine/index.ts';
 
 export const COMPANION_EVENT_NAME = 'cliora-mobile:event';
 export const CONNECTION_STATUS_EVENT_NAME = 'cliora-mobile:connection-status';
 export const LOCAL_NOTIFICATION_EVENT_NAME = 'cliora-mobile:local-notification';
 export const LOCAL_NOTIFICATION_ACTION_EVENT_NAME = 'cliora-mobile:local-notification-action';
 
-export type { LocalNotificationPayload, LocalNotificationRoute, NotificationSessionKind };
+export type {
+  LocalNotificationPayload,
+  LocalNotificationRoute,
+  NotificationSessionKind,
+  ShortCodeRedeemResult,
+  WebHashPairingLaunch,
+};
+
+/** Structured result returned by `triggerNativeQrScan()` (R3, ADR-3). */
+export type NativeQrScanResult =
+  | { status: 'scanned'; value: string }
+  | { status: 'cancelled' }
+  | { status: 'denied'; reason?: string }
+  | { status: 'unsupported'; reason?: string };
 
 export interface MobileCompanionBridge {
   invoke: <T = unknown>(cmd: string, args?: Record<string, unknown>) => Promise<T>;
   subscribe?: (handler: (event: CompanionEvent) => void) => () => void;
   subscribeLocalNotifications?: (handler: (payload: LocalNotificationPayload) => void) => () => void;
   subscribeLocalNotificationActions?: (handler: (route: LocalNotificationRoute) => void) => () => void;
-  scanQr?: () => Promise<string | null>;
+  scanQr?: () => Promise<NativeQrScanResult | string | null>;
+  openCameraSettings?: () => Promise<boolean>;
 }
 
 declare global {
@@ -105,6 +128,65 @@ function hasTauriRuntime(): boolean {
   return typeof window.__TAURI_INTERNALS__?.invoke === 'function';
 }
 
+export function isWebCompanionRuntime(): boolean {
+  return !getInjectedBridge() && !hasTauriRuntime();
+}
+
+let webEngineSingleton: WebCompanionEngine | null = null;
+
+/** Lazily create and return the browser-native `cliora-remote-v1` E2EE engine singleton. */
+export function getWebCompanionEngine(): WebCompanionEngine {
+  if (!webEngineSingleton) {
+    webEngineSingleton = new WebCompanionEngine();
+  }
+  return webEngineSingleton;
+}
+
+/** Consume any pending `#pair=...&session=...&kind=...` launch parameter and immediately clear the hash. */
+export function consumePendingHashPairing(): WebHashPairingLaunch | null {
+  if (isWebCompanionRuntime()) {
+    const engine = getWebCompanionEngine();
+    return engine.consumePendingHashPairing() ?? engine.captureWindowHashPairing();
+  }
+  return consumeWindowHashPairing();
+}
+
+/** Peek any captured `#pair=...` launch parameter without clearing it from engine memory. */
+export function peekPendingHashPairing(): WebHashPairingLaunch | null {
+  if (isWebCompanionRuntime()) {
+    return getWebCompanionEngine().peekPendingHashPairing();
+  }
+  if (typeof window !== 'undefined' && window.location?.hash) {
+    return parseWebHashLaunchParams(window.location.hash);
+  }
+  return null;
+}
+
+/** Parse either a `cliora-pair://v1/...` URI or a Web `#pair=...` URL into normalized launch info. */
+export { extractWebPairFragment, parseWebHashLaunchParams };
+
+/** Redeem an 8-character single-use pairing short code against a desktop HTTP origin (`POST /api/pair-code`). */
+export async function redeemPairingShortCode(
+  shortCode: string,
+  baseHttpUrl?: string,
+): Promise<ShortCodeRedeemResult> {
+  const origin =
+    baseHttpUrl ??
+    (typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '');
+  if (!origin) {
+    throw {
+      code: 'pairing_invalid',
+      message: 'Desktop HTTP origin is required to redeem a short code',
+      retryable: false,
+    } satisfies CommandError;
+  }
+  try {
+    return await redeemShortCodeApi(origin, shortCode);
+  } catch (err) {
+    throw normalizeCommandError(err);
+  }
+}
+
 async function callNative<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
   const bridge = getInjectedBridge();
   if (bridge) {
@@ -121,59 +203,10 @@ async function callNative<T>(cmd: string, args?: Record<string, unknown>): Promi
       throw normalizeCommandError(err);
     }
   }
-  return browserPreviewFallback<T>(cmd, args);
-}
-
-/** Graceful browser-only preview fallback when opened outside Tauri without an injected bridge. */
-async function browserPreviewFallback<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
-  switch (cmd) {
-    case 'mobile_get_device_identity':
-      return {
-        deviceId: 'preview-device-001',
-        devicePubkeyB64: 'PREVIEW_PUBKEY',
-        fingerprint: 'PREV-IEW0-0001-DEMO',
-        deviceName: 'Mobile Web Preview',
-        platform: 'desktop',
-      } as T;
-    case 'mobile_list_hosts':
-      return { activeHostId: null, hosts: [] } as T;
-    case 'mobile_get_connection_status':
-      return {
-        hostId: null,
-        hostName: null,
-        state: 'host_offline',
-        activeTransport: null,
-        activeEndpoint: null,
-        permission: null,
-        allowPersistentRules: false,
-        sessionBindingId: null,
-        reason: 'no_paired_host',
-        attemptCount: 0,
-        lastConnectedAt: null,
-        routeAttempts: [],
-      } as T;
-    case 'mobile_native_capabilities':
-      return {
-        platform: 'desktop',
-        nativeNotifications: false,
-        cameraQrScanner: false,
-        photoPicker: true,
-        voiceDictation: true,
-      } as T;
-    case 'mobile_update_device_name':
-      return {
-        deviceId: 'preview-device-001',
-        devicePubkeyB64: 'PREVIEW_PUBKEY',
-        fingerprint: 'PREV-IEW0-0001-DEMO',
-        deviceName: String(args?.name ?? 'Mobile Web Preview'),
-        platform: 'desktop',
-      } as T;
-    default:
-      throw {
-        code: 'host_offline',
-        message: `Command '${cmd}' requires the Tauri Mobile runtime or a paired desktop host.`,
-        retryable: false,
-      } satisfies CommandError;
+  try {
+    return await getWebCompanionEngine().invoke<T>(cmd, args);
+  } catch (err) {
+    throw normalizeCommandError(err);
   }
 }
 
@@ -190,7 +223,7 @@ export async function subscribeCompanionEvents(
     });
     return unlisten;
   }
-  return () => {};
+  return getWebCompanionEngine().subscribe(handler);
 }
 
 export async function subscribeLocalNotifications(
@@ -209,7 +242,7 @@ export async function subscribeLocalNotifications(
     );
     return unlisten;
   }
-  return () => {};
+  return getWebCompanionEngine().subscribeLocalNotifications(handler);
 }
 
 export async function subscribeLocalNotificationActions(
@@ -228,18 +261,167 @@ export async function subscribeLocalNotificationActions(
     );
     return unlisten;
   }
-  return () => {};
+  return getWebCompanionEngine().subscribeLocalNotificationActions(handler);
 }
 
-export async function triggerNativeQrScan(): Promise<string | null> {
+export interface BarcodeScannerPluginLike {
+  Format: { QRCode: string };
+  checkPermissions: () => Promise<string>;
+  requestPermissions: () => Promise<string>;
+  scan: (options?: { windowed?: boolean; formats?: string[]; cameraDirection?: 'back' | 'front' }) => Promise<{
+    content?: string;
+  }>;
+  cancel: () => Promise<void>;
+  openAppSettings?: () => Promise<void>;
+}
+
+function classifyScannerError(err: unknown): NativeQrScanResult {
+  const raw =
+    err instanceof Error
+      ? err.message
+      : typeof err === 'string'
+        ? err
+        : err && typeof err === 'object' && 'message' in err
+          ? String((err as { message: unknown }).message)
+          : String(err ?? '');
+  const lower = raw.toLowerCase();
+  if (
+    lower.includes('cancel') ||
+    lower.includes('abort') ||
+    lower.includes('dismiss')
+  ) {
+    return { status: 'cancelled' };
+  }
+  if (
+    lower.includes('permission') ||
+    lower.includes('denied') ||
+    lower.includes('authorized') ||
+    lower.includes('restricted')
+  ) {
+    return { status: 'denied', reason: raw || 'camera_permission_denied' };
+  }
+  return { status: 'unsupported', reason: raw || 'camera_scanner_unavailable' };
+}
+
+/**
+ * Pure state machine driving `@tauri-apps/plugin-barcode-scanner` with `data-qr-scanning`
+ * transparent overlay lifecycle management (exported for direct unit testing).
+ */
+export async function runBarcodeScannerFlow(
+  plugin: BarcodeScannerPluginLike,
+  docElement?: { dataset: Record<string, string | undefined> } | null,
+): Promise<NativeQrScanResult> {
+  try {
+    let permission = await plugin.checkPermissions();
+    if (permission === 'prompt' || permission === 'prompt-with-rationale') {
+      permission = await plugin.requestPermissions();
+    }
+    if (permission === 'denied') {
+      return { status: 'denied', reason: 'camera_permission_denied' };
+    }
+    if (permission !== 'granted') {
+      return { status: 'unsupported', reason: `unexpected_permission_state:${permission}` };
+    }
+  } catch (err) {
+    return classifyScannerError(err);
+  }
+
+  if (docElement) {
+    docElement.dataset.qrScanning = 'true';
+  }
+  try {
+    const result = await plugin.scan({
+      windowed: true,
+      cameraDirection: 'back',
+      formats: [plugin.Format.QRCode],
+    });
+    const content = result?.content?.trim();
+    if (content) {
+      return { status: 'scanned', value: content };
+    }
+    return { status: 'cancelled' };
+  } catch (err) {
+    return classifyScannerError(err);
+  } finally {
+    if (docElement) {
+      delete docElement.dataset.qrScanning;
+    }
+  }
+}
+
+function normalizeBridgeScanResult(
+  raw: NativeQrScanResult | string | null | undefined,
+): NativeQrScanResult {
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim();
+    return trimmed ? { status: 'scanned', value: trimmed } : { status: 'cancelled' };
+  }
+  if (raw && typeof raw === 'object' && 'status' in raw) {
+    return raw;
+  }
+  return { status: 'unsupported', reason: 'bridge_scan_unavailable' };
+}
+
+/**
+ * Invoke the native iOS/Android QR code scanner (`tauri-plugin-barcode-scanner`) and return
+ * a structured status (`scanned` | `cancelled` | `denied` | `unsupported`).
+ */
+export async function triggerNativeQrScan(): Promise<NativeQrScanResult> {
   const bridge = getInjectedBridge();
   if (bridge?.scanQr) {
-    return bridge.scanQr();
+    try {
+      return normalizeBridgeScanResult(await bridge.scanQr());
+    } catch (err) {
+      return classifyScannerError(err);
+    }
   }
-  return null;
+  if (!hasTauriRuntime()) {
+    return { status: 'unsupported', reason: 'browser_runtime' };
+  }
+  try {
+    const plugin = (await import('@tauri-apps/plugin-barcode-scanner')) as unknown as BarcodeScannerPluginLike;
+    const docEl = typeof document !== 'undefined' ? document.documentElement : null;
+    return await runBarcodeScannerFlow(plugin, docEl);
+  } catch (err) {
+    return classifyScannerError(err);
+  }
 }
 
-// --- Tauri 2 Mobile IPC Commands (`mobile-app/src-tauri/src/commands.rs`) ---
+/** Cancel an active native camera QR scan overlay and restore the WebView surface. */
+export async function cancelNativeQrScan(): Promise<void> {
+  if (typeof document !== 'undefined') {
+    delete document.documentElement.dataset.qrScanning;
+  }
+  if (!hasTauriRuntime()) return;
+  try {
+    const plugin = await import('@tauri-apps/plugin-barcode-scanner');
+    await plugin.cancel();
+  } catch {
+    // Ignore when no active scan is running or platform does not implement cancel.
+  }
+}
+
+/** Open OS application settings so the user can re-enable camera permissions after denying. */
+export async function openNativeCameraSettings(): Promise<boolean> {
+  const bridge = getInjectedBridge();
+  if (bridge?.openCameraSettings) {
+    try {
+      return await bridge.openCameraSettings();
+    } catch {
+      return false;
+    }
+  }
+  if (!hasTauriRuntime()) return false;
+  try {
+    const plugin = await import('@tauri-apps/plugin-barcode-scanner');
+    await plugin.openAppSettings();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// --- Tauri 2 Mobile / WebCompanionEngine IPC Commands ---
 
 export const mobileApi = {
   getDeviceIdentity: () => callNative<DeviceIdentitySummary>('mobile_get_device_identity'),

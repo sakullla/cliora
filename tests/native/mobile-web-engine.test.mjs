@@ -1,0 +1,1074 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import { test } from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+import {
+  buildPairRequest,
+  buildRelayRegister,
+  bytesToUtf8,
+  canonicalPairRequestTranscript,
+  consumeWindowHashPairing,
+  decodeBase64,
+  decodePairingTicket,
+  decodeRelayFrame,
+  encodeBase64,
+  encodeBase64Url,
+  encodePairingUri,
+  encodeRelayFrame,
+  inspectPairingTicket,
+  issuePairingTicket,
+  MemoryStorage,
+  parseWebHashLaunchParams,
+  planBrowserRoutes,
+  redeemPairingShortCode,
+  signPairResponse,
+  utf8ToBytes,
+  WebClientHandshake,
+  WebCompanionEngine,
+  WebIdentityKeyPair,
+  WebMobileStore,
+  WebPublicIdentity,
+  WebServerHandshake,
+} from '../../mobile-app/src/lib/webEngine/index.ts';
+import { hmac } from '../../mobile-app/node_modules/@noble/hashes/hmac.js';
+import { sha256 } from '../../mobile-app/node_modules/@noble/hashes/sha2.js';
+import { x25519 } from '../../mobile-app/node_modules/@noble/curves/ed25519.js';
+import { runBarcodeScannerFlow } from '../../mobile-app/src/lib/mobileClient.ts';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const MOBILE_APP_DIR = path.resolve(__dirname, '../../mobile-app');
+
+// ---------------------------------------------------------------------------
+// In-memory MockWebSocket harness for deterministic Direct & Relay WS testing
+// ---------------------------------------------------------------------------
+
+function createMockWsRegistry() {
+  const handlers = new Map();
+
+  function register(url, onConnection) {
+    handlers.set(url, onConnection);
+  }
+
+  function factory(url) {
+    const serverHandler = handlers.get(url);
+    const clientWs = {
+      binaryType: 'arraybuffer',
+      readyState: 0,
+      onopen: null,
+      onmessage: null,
+      onerror: null,
+      onclose: null,
+      send(data) {
+        if (this.readyState !== 1) throw new Error('WebSocket not open');
+        const bytes =
+          data instanceof Uint8Array
+            ? new Uint8Array(data)
+            : new Uint8Array(data);
+        queueMicrotask(() => {
+          serverPeer.onClientMessage?.(bytes);
+        });
+      },
+      close(code = 1000, reason = '') {
+        if (this.readyState === 3) return;
+        this.readyState = 3;
+        queueMicrotask(() => {
+          serverPeer.onClientClose?.(code, reason);
+          this.onclose?.({ code, reason });
+        });
+      },
+    };
+
+    const serverPeer = {
+      onClientMessage: null,
+      onClientClose: null,
+      sendBinary(bytes) {
+        if (clientWs.readyState !== 1) return;
+        const copy = new Uint8Array(bytes);
+        queueMicrotask(() => {
+          clientWs.onmessage?.({ data: copy.buffer });
+        });
+      },
+      sendText(text) {
+        if (clientWs.readyState !== 1) return;
+        queueMicrotask(() => {
+          clientWs.onmessage?.({ data: text });
+        });
+      },
+      close(code = 1000, reason = '') {
+        if (clientWs.readyState === 3) return;
+        clientWs.readyState = 3;
+        queueMicrotask(() => {
+          clientWs.onclose?.({ code, reason });
+        });
+      },
+    };
+
+    queueMicrotask(() => {
+      if (!serverHandler) {
+        clientWs.readyState = 3;
+        clientWs.onerror?.(new Error(`ECONNREFUSED ${url}`));
+        return;
+      }
+      clientWs.readyState = 1;
+      serverHandler(serverPeer);
+      clientWs.onopen?.({});
+    });
+
+    return clientWs;
+  }
+
+  return { register, factory };
+}
+
+// ---------------------------------------------------------------------------
+// 1. Pure-TS cryptography (Ed25519, X25519, HKDF, ChaCha20-Poly1305)
+// ---------------------------------------------------------------------------
+
+test('WebIdentityKeyPair & WebPublicIdentity derive ID/fingerprint and enforce strict Ed25519', () => {
+  const kp = WebIdentityKeyPair.generate();
+  const pub = kp.publicIdentity();
+
+  assert.match(pub.id(), /^[0-9a-f]{32}$/);
+  assert.match(pub.fingerprint(), /^[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}$/);
+  assert.equal(pub.hostId(), pub.id());
+  assert.equal(pub.deviceId(), pub.id());
+
+  // Round-trip via secret seed b64
+  const restored = WebIdentityKeyPair.fromSecretB64(kp.toSecretB64());
+  assert.equal(restored.publicIdentity().toB64(), pub.toB64());
+
+  const msg = utf8ToBytes('cliora-remote-v1-test-payload');
+  const sig = kp.signB64(msg);
+  pub.verifyB64(msg, sig);
+
+  // Tampered message rejected
+  assert.throws(() => pub.verifyB64(utf8ToBytes('cliora-remote-v1-tampered'), sig), {
+    code: 'unauthenticated',
+  });
+
+  // Small-order / weak Ed25519 public key (identity point: 0x01 followed by 31 zeros) rejected
+  const identityPoint = new Uint8Array(32);
+  identityPoint[0] = 1;
+  assert.throws(() => WebPublicIdentity.fromBytes(identityPoint), {
+    code: 'pairing_invalid',
+  });
+});
+
+test('Mutual X25519+Ed25519 handshake & ChaCha20-Poly1305 SessionCipher enforce anti-replay and direction', () => {
+  const hostKp = WebIdentityKeyPair.generate();
+  const deviceKp = WebIdentityKeyPair.generate();
+
+  const { handshake: clientHs, clientHello } = WebClientHandshake.initiate(
+    deviceKp,
+    hostKp.publicIdentity(),
+    1_700_000_000,
+  );
+  const { handshake: serverHs, serverHello } = WebServerHandshake.respond(
+    hostKp,
+    clientHello,
+    deviceKp.publicIdentity(),
+    'control',
+    false,
+  );
+  const { clientFinish, cipher: clientCipher, outcome: clientOutcome } =
+    clientHs.processServerHello(serverHello);
+  const { cipher: serverCipher, outcome: serverOutcome } =
+    serverHs.verifyClientFinish(clientFinish);
+
+  assert.equal(clientOutcome.sessionBindingIdHex, serverOutcome.sessionBindingIdHex);
+  assert.equal(clientOutcome.sessionBindingIdHex.length, 64);
+  assert.equal(clientOutcome.permission, 'control');
+  assert.equal(clientOutcome.allowPersistentRules, false);
+
+  // Bidirectional encrypted JSON round-trip
+  const frame0 = clientCipher.encryptJson({ type: 'ping', timestamp: 123 });
+  assert.equal(frame0[0], 0x01); // version
+  assert.equal(frame0[1], 0x01); // c2s direction
+  assert.deepEqual(serverCipher.decryptJson(frame0), { type: 'ping', timestamp: 123 });
+
+  const sFrame0 = serverCipher.encryptJson({ type: 'pong', timestamp: 123 });
+  assert.equal(sFrame0[0], 0x01);
+  assert.equal(sFrame0[1], 0x02); // s2c direction
+  assert.deepEqual(clientCipher.decryptJson(sFrame0), { type: 'pong', timestamp: 123 });
+
+  // Anti-replay: re-decrypting frame0 must fail
+  assert.throws(() => serverCipher.decrypt(frame0), { code: 'unauthenticated' });
+
+  // Reflection attack: feeding client's own c2s frame back into clientCipher.decrypt must fail
+  const frame1 = clientCipher.encryptJson({ type: 'ping', timestamp: 456 });
+  assert.throws(() => clientCipher.decrypt(frame1), { code: 'unauthenticated' });
+
+  // Tampered header/AAD or ciphertext must fail WITHOUT desynchronizing nextExpectedSeq
+  const tampered = new Uint8Array(frame1);
+  tampered[tampered.length - 1] ^= 0x01;
+  assert.throws(() => serverCipher.decrypt(tampered), { code: 'unauthenticated' });
+  assert.equal(serverCipher.recv.nextExpectedSeq(), 1n);
+  // Genuine frame1 still decrypts cleanly at seq=1
+  assert.deepEqual(serverCipher.decryptJson(frame1), { type: 'ping', timestamp: 456 });
+
+  // Non-contributory all-zero X25519 peer public key rejected
+  const badHello = {
+    ...clientHello,
+    client_ephemeral_pub_b64: encodeBase64(new Uint8Array(32)),
+  };
+  assert.throws(
+    () => WebServerHandshake.respond(hostKp, badHello, deviceKp.publicIdentity(), 'control', false),
+    { code: 'unauthenticated' },
+  );
+});
+
+// ---------------------------------------------------------------------------
+// 2. Dual pairing URI (`cliora-pair://` & Web `#pair=`), hash scrubbing & short code
+// ---------------------------------------------------------------------------
+
+test('Dual pairing parser supports cliora-pair:// and Web #pair=, rejects expired/tampered, and clears hash', async () => {
+  const hostKp = WebIdentityKeyPair.generate();
+  const now = 1_700_000_000;
+  const ticket = issuePairingTicket(
+    hostKp,
+    'Studio Mac',
+    [
+      { kind: 'lan', url: 'ws://192.168.1.50:37219/ws', priority: 10 },
+      { kind: 'tunnel', url: 'wss://studio.trycloudflare.com/ws', priority: 30 },
+    ],
+    { nowSecs: now, ttlSecs: 300 },
+  );
+
+  const nativeUri = encodePairingUri(ticket);
+  const payload = encodeBase64Url(utf8ToBytes(JSON.stringify(ticket)));
+  const webUrl = `https://studio.trycloudflare.com/#pair=${payload}&session=acp%2D42%2Fmain&kind=acp`;
+
+  const previewNative = inspectPairingTicket(nativeUri, now + 10);
+  const previewWeb = inspectPairingTicket(webUrl, now + 10);
+  assert.deepEqual(previewWeb, previewNative);
+  assert.equal(previewWeb.hostName, 'Studio Mac');
+  assert.equal(previewWeb.ticketId, ticket.ticket_id);
+
+  // Expiry rejected
+  assert.throws(() => decodePairingTicket(webUrl, now + 301), { code: 'pairing_expired' });
+
+  // Tampered host_name rejected
+  const tamperedTicket = { ...ticket, host_name: 'Evil Host' };
+  const tamperedUri = encodePairingUri(tamperedTicket);
+  assert.throws(() => decodePairingTicket(tamperedUri, now + 10), { code: 'pairing_invalid' });
+
+  // Hash launch parsing + immediate history.replaceState scrubbing
+  const parsed = parseWebHashLaunchParams(webUrl);
+  assert.equal(parsed?.uri, nativeUri);
+  assert.equal(parsed?.targetSessionId, 'acp-42/main');
+  assert.equal(parsed?.targetSessionKind, 'acp');
+
+  const replacedCalls = [];
+  const fakeLocation = {
+    hash: `#pair=${payload}&session=pty%2D9&kind=pty`,
+    pathname: '/app',
+    search: '?lang=zh',
+  };
+  const fakeHistory = {
+    replaceState(data, unused, url) {
+      replacedCalls.push({ data, unused, url });
+    },
+  };
+  const consumed = consumeWindowHashPairing(fakeLocation, fakeHistory);
+  assert.equal(consumed?.uri, nativeUri);
+  assert.equal(consumed?.targetSessionId, 'pty-9');
+  assert.equal(consumed?.targetSessionKind, 'pty');
+  assert.deepEqual(replacedCalls, [{ data: null, unused: '', url: '/app?lang=zh' }]);
+
+  // Short code redemption via mocked fetch
+  const redeemed = await redeemPairingShortCode(
+    'http://192.168.1.50:37219/',
+    'ABCD-2345',
+    async (url, init) => {
+      assert.equal(url, 'http://192.168.1.50:37219/api/pair-code');
+      assert.equal(init.method, 'POST');
+      assert.deepEqual(JSON.parse(init.body), { code: 'ABCD-2345' });
+      return {
+        ok: true,
+        status: 200,
+        async json() {
+          return {
+            uri: nativeUri,
+            ticketId: ticket.ticket_id,
+            expiresAt: ticket.expires_at,
+            targetSessionId: 'acp-42/main',
+            targetSessionKind: 'acp',
+          };
+        },
+      };
+    },
+  );
+  assert.equal(redeemed.uri, nativeUri);
+  assert.equal(redeemed.targetSessionId, 'acp-42/main');
+  assert.equal(redeemed.targetSessionKind, 'acp');
+});
+
+// ---------------------------------------------------------------------------
+// 3. Browser mixed-content safe route planning
+// ---------------------------------------------------------------------------
+
+test('planBrowserRoutes blocks non-loopback ws:// on HTTPS pages and prefers same-origin routes', () => {
+  const endpoints = [
+    { kind: 'lan', url: 'ws://192.168.1.10:37219/ws', priority: 10 },
+    { kind: 'lan', url: 'ws://192.168.1.50:37219/ws', priority: 10 },
+    { kind: 'tailscale', url: 'ws://100.88.1.2:37219/ws', priority: 20 },
+    { kind: 'tunnel', url: 'wss://demo.trycloudflare.com/ws', priority: 30 },
+    { kind: 'relay', url: 'wss://relay.example.com/ws', priority: 40 },
+  ];
+
+  // HTTPS page hosted on quick tunnel: skips ws:// routes and puts same-origin wss:// first.
+  const httpsPlan = planBrowserRoutes(endpoints, {
+    protocol: 'https:',
+    host: 'demo.trycloudflare.com',
+  });
+  const runnableHttps = httpsPlan.filter((r) => !r.skipReason);
+  const skippedHttps = httpsPlan.filter((r) => r.skipReason);
+  assert.deepEqual(
+    runnableHttps.map((r) => r.candidate.url),
+    ['wss://demo.trycloudflare.com/ws', 'wss://relay.example.com/ws'],
+  );
+  assert.equal(skippedHttps.length, 3);
+  assert.ok(skippedHttps.every((r) => r.skipReason.includes('mixed_content_blocked')));
+
+  // HTTP LAN page: puts same-origin LAN IP first before other LAN/Tailscale/Tunnel/Relay routes.
+  const httpPlan = planBrowserRoutes(endpoints, {
+    protocol: 'http:',
+    host: '192.168.1.50:37219',
+  });
+  assert.equal(httpPlan[0].candidate.url, 'ws://192.168.1.50:37219/ws');
+  assert.equal(httpPlan[0].skipReason, null);
+  assert.equal(httpPlan.filter((r) => r.skipReason).length, 0);
+});
+
+// ---------------------------------------------------------------------------
+// 4. Relay binary framing codec
+// ---------------------------------------------------------------------------
+
+test('RelayFrame encode/decode round-trips Register, Forward opaque payload, and control signals', () => {
+  const token = utf8ToBytes('super-secret-relay-room-token');
+  const reg = buildRelayRegister(token, 'room-42', 'client', null, 1_700_000_000, encodeBase64(new Uint8Array(16)));
+  const encodedReg = encodeRelayFrame({ type: 'register', data: reg });
+  assert.equal(encodedReg[0], 0x01);
+  const decodedReg = decodeRelayFrame(encodedReg);
+  assert.equal(decodedReg.type, 'register');
+  assert.equal(decodedReg.data.auth_mac_b64, reg.auth_mac_b64);
+
+  const opaque = new Uint8Array([0x01, 0x01, 0xde, 0xad, 0xbe, 0xef]);
+  const encodedFwd = encodeRelayFrame({ type: 'forward', conn_id: 'conn-99', payload: opaque });
+  assert.equal(encodedFwd[0], 0x03);
+  const decodedFwd = decodeRelayFrame(encodedFwd);
+  assert.equal(decodedFwd.type, 'forward');
+  assert.equal(decodedFwd.conn_id, 'conn-99');
+  assert.deepEqual(decodedFwd.payload, opaque);
+
+  const offline = decodeRelayFrame(
+    encodeRelayFrame({ type: 'host_offline', room_id: 'room-42', reason: 'sleeping' }),
+  );
+  assert.deepEqual(offline, { type: 'host_offline', room_id: 'room-42', reason: 'sleeping' });
+});
+
+// ---------------------------------------------------------------------------
+// 5. Storage persistence, redaction & per-host isolation
+// ---------------------------------------------------------------------------
+
+test('WebMobileStore persists web identity, isolates per-host caches, and never leaks secrets in DTOs', () => {
+  const mem = new MemoryStorage();
+  const store1 = new WebMobileStore(mem);
+  const id1 = store1.deviceIdentitySummary();
+  assert.equal(id1.platform, 'web');
+  assert.equal(JSON.stringify(id1).includes('secret'), false);
+
+  store1.setDeviceName('Safari iPhone');
+  const store2 = new WebMobileStore(mem);
+  const id2 = store2.deviceIdentitySummary();
+  assert.equal(id2.deviceId, id1.deviceId);
+  assert.equal(id2.deviceName, 'Safari iPhone');
+
+  const hostKpA = WebIdentityKeyPair.generate();
+  const hostKpB = WebIdentityKeyPair.generate();
+  const hostIdA = hostKpA.publicIdentity().hostId();
+  const hostIdB = hostKpB.publicIdentity().hostId();
+
+  const summaryA = store2.upsertHost(
+    {
+      hostId: hostIdA,
+      hostName: 'Mac Studio',
+      hostPubkeyB64: hostKpA.publicIdentity().toB64(),
+      hostFingerprint: hostKpA.publicIdentity().fingerprint(),
+      permission: 'control',
+      allowPersistentRules: false,
+      endpoints: [{ kind: 'lan', url: 'ws://192.168.1.50:37219/ws', priority: 10 }],
+      relayRoomId: 'room-a',
+      relayRoomTokenB64: encodeBase64(utf8ToBytes('top-secret-token')),
+      pairedAt: 1_700_000_000,
+    },
+    true,
+  );
+  assert.equal(summaryA.hasRelayToken, true);
+  assert.equal(JSON.stringify(summaryA).includes('top-secret-token'), false);
+
+  store2.upsertHost(
+    {
+      hostId: hostIdB,
+      hostName: 'Linux Box',
+      hostPubkeyB64: hostKpB.publicIdentity().toB64(),
+      hostFingerprint: hostKpB.publicIdentity().fingerprint(),
+      permission: 'readonly',
+      allowPersistentRules: false,
+      endpoints: [{ kind: 'lan', url: 'ws://192.168.1.60:37219/ws', priority: 10 }],
+      pairedAt: 1_700_000_010,
+    },
+    false,
+  );
+
+  store2.saveOverviewCache(
+    hostIdA,
+    {
+      host_id: hostIdA,
+      host_name: 'Mac Studio',
+      synced_at: 100,
+      adapter_catalog: {},
+      quota_items: [],
+      usage_report: null,
+      recent_history: [],
+      failures: [],
+    },
+    101,
+  );
+  store2.saveOverviewCache(
+    hostIdB,
+    {
+      host_id: hostIdB,
+      host_name: 'Linux Box',
+      synced_at: 200,
+      adapter_catalog: {},
+      quota_items: [],
+      usage_report: null,
+      recent_history: [],
+      failures: [],
+    },
+    201,
+  );
+
+  assert.throws(() => store2.loadOverviewCache('../escape'), { code: 'invalid_request' });
+  store2.removeHost(hostIdA);
+  assert.equal(store2.loadOverviewCache(hostIdA), null);
+  assert.equal(store2.loadOverviewCache(hostIdB)?.snapshot.host_name, 'Linux Box');
+});
+
+// ---------------------------------------------------------------------------
+// 6. End-to-end WebCompanionEngine: Direct WS, Relay WS, Catch-up, Revocation & Shutdown
+// ---------------------------------------------------------------------------
+
+test('WebCompanionEngine completes Direct WS pairing, E2EE RPC, live events, cache fallback & revocation lockout', async () => {
+  const hostKp = WebIdentityKeyPair.generate();
+  const hostUrl = 'ws://192.168.1.50:37219/ws';
+  const registry = createMockWsRegistry();
+
+  let pairedDevicePub = null;
+  let activeServerPeer = null;
+  let activeServerCipher = null;
+  let revokedOnServer = false;
+
+  const now = Math.floor(Date.now() / 1000);
+  const ticket = issuePairingTicket(
+    hostKp,
+    'Studio Desktop',
+    [{ kind: 'lan', url: hostUrl, priority: 10 }],
+    { nowSecs: now, ttlSecs: 300 },
+  );
+  const webHashUrl = `http://192.168.1.50:37219/#pair=${encodeBase64Url(utf8ToBytes(JSON.stringify(ticket)))}&session=acp-1&kind=acp`;
+
+  registry.register(hostUrl, (peer) => {
+    let stage = 'init';
+    let serverHs = null;
+    let serverCipher = null;
+
+    peer.onClientMessage = (bytes) => {
+      if (stage === 'init') {
+        const msg = JSON.parse(bytesToUtf8(bytes));
+        if (msg.stage === 'pair_request') {
+          assert.equal(msg.platform, 'web');
+          pairedDevicePub = WebPublicIdentity.fromB64(msg.device_pubkey_b64);
+          const resp = signPairResponse(
+            hostKp,
+            msg.ticket_id,
+            'Studio Desktop',
+            pairedDevicePub,
+            'control',
+            [{ kind: 'lan', url: hostUrl, priority: 10 }],
+            null,
+            now,
+          );
+          peer.sendBinary(utf8ToBytes(JSON.stringify({ stage: 'pair_response', ...resp })));
+          return;
+        }
+        if (msg.stage === 'client_hello') {
+          if (revokedOnServer) {
+            peer.sendBinary(
+              utf8ToBytes(
+                JSON.stringify({
+                  stage: 'reject',
+                  error: {
+                    code: 'device_revoked',
+                    message: 'Device credentials have been revoked',
+                    retryable: false,
+                  },
+                }),
+              ),
+            );
+            peer.close();
+            return;
+          }
+          const { handshake, serverHello } = WebServerHandshake.respond(
+            hostKp,
+            msg,
+            pairedDevicePub,
+            'control',
+            false,
+          );
+          serverHs = handshake;
+          stage = 'await_finish';
+          peer.sendBinary(utf8ToBytes(JSON.stringify({ stage: 'server_hello', ...serverHello })));
+          return;
+        }
+      } else if (stage === 'await_finish') {
+        const msg = JSON.parse(bytesToUtf8(bytes));
+        assert.equal(msg.stage, 'client_finish');
+        const { cipher } = serverHs.verifyClientFinish(msg);
+        serverCipher = cipher;
+        activeServerCipher = cipher;
+        activeServerPeer = peer;
+        stage = 'encrypted';
+        return;
+      } else if (stage === 'encrypted') {
+        const wire = serverCipher.decryptJson(bytes);
+        if (wire.type === 'request') {
+          const { id, request } = wire;
+          if (request.method === 'subscribe') {
+            peer.sendBinary(
+              serverCipher.encryptJson({
+                type: 'response',
+                id,
+                result: {
+                  status: 'ok',
+                  data: {
+                    kind: 'subscribed',
+                    payload: {
+                      acp_catchups: [],
+                      pty_replays: [],
+                      attention: [],
+                      secret_notices: [],
+                    },
+                  },
+                },
+              }),
+            );
+          } else if (request.method === 'overview_snapshot') {
+            peer.sendBinary(
+              serverCipher.encryptJson({
+                type: 'response',
+                id,
+                result: {
+                  status: 'ok',
+                  data: {
+                    kind: 'overview_snapshot',
+                    payload: {
+                      host_id: hostKp.publicIdentity().hostId(),
+                      host_name: 'Studio Desktop',
+                      synced_at: now,
+                      adapter_catalog: {},
+                      quota_items: [],
+                      usage_report: null,
+                      recent_history: [],
+                      failures: [],
+                    },
+                  },
+                },
+              }),
+            );
+          } else if (request.method === 'acp_send_prompt') {
+            peer.sendBinary(
+              serverCipher.encryptJson({
+                type: 'response',
+                id,
+                result: {
+                  status: 'ok',
+                  data: {
+                    kind: 'action_ack',
+                    payload: { settled: true, already_settled: false },
+                  },
+                },
+              }),
+            );
+          }
+        }
+      }
+    };
+  });
+
+  const engine = new WebCompanionEngine({
+    storage: new MemoryStorage(),
+    webSocketFactory: registry.factory,
+    pageOrigin: { protocol: 'http:', host: '192.168.1.50:37219' },
+    autoReconnect: false,
+    heartbeatIntervalMs: 0,
+    consumeLocationHash: false,
+  });
+
+  const events = [];
+  engine.subscribe((ev) => events.push(ev));
+
+  try {
+    // Pair directly using the Web `#pair=...` URL
+    const pairOutcome = await engine.invoke('mobile_pair_host', {
+      uri: webHashUrl,
+      deviceName: 'My Mobile Safari',
+    });
+    assert.equal(pairOutcome.host.hostName, 'Studio Desktop');
+    assert.equal(pairOutcome.transport, 'lan');
+
+    // Connect and complete E2EE handshake + Subscribe catch-up
+    const status = await engine.invoke('mobile_connect', {});
+    assert.equal(status.state, 'connected');
+    assert.equal(status.permission, 'control');
+    assert.ok(events.some((e) => e.kind === 'subscribed'));
+
+    // Live RPC & overview cache persistence
+    const overview = await engine.invoke('mobile_get_overview', { preferCache: false });
+    assert.equal(overview.fromCache, false);
+    assert.equal(overview.hostName, 'Studio Desktop');
+
+    // Live policy downgrade event updates status immediately
+    activeServerPeer.sendBinary(
+      activeServerCipher.encryptJson({
+        type: 'event',
+        seq: 1,
+        event: {
+          event: 'device_policy_changed',
+          data: { permission: 'readonly', allow_persistent_rules: false },
+        },
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(engine.getConnectionStatus().permission, 'readonly');
+
+    // Immediate revocation via `host_shutting_down` locks write operations immediately!
+    revokedOnServer = true;
+    activeServerPeer.sendBinary(
+      activeServerCipher.encryptJson({
+        type: 'event',
+        seq: 2,
+        event: {
+          event: 'host_shutting_down',
+          data: { reason: 'device_revoked' },
+        },
+      }),
+    );
+    await new Promise((r) => setTimeout(r, 20));
+
+    const revokedStatus = engine.getConnectionStatus();
+    assert.equal(revokedStatus.state, 'host_offline');
+    assert.equal(revokedStatus.permission, null);
+    assert.ok(revokedStatus.reason?.includes('revoked'));
+
+    // Any subsequent write RPC is rejected immediately with `device_revoked`
+    await assert.rejects(
+      () =>
+        engine.invoke('mobile_send_rpc', {
+          request: {
+            method: 'acp_send_prompt',
+            params: { session_id: 'acp-1', text: 'hi', attachments: [] },
+          },
+        }),
+      (err) => err.code === 'device_revoked',
+    );
+
+    // Offline overview cache remains safely readable while disconnected
+    const cachedOverview = await engine.invoke('mobile_get_overview', { preferCache: false });
+    assert.equal(cachedOverview.fromCache, true);
+    assert.equal(cachedOverview.hostName, 'Studio Desktop');
+  } finally {
+    engine.dispose();
+  }
+});
+
+test('WebCompanionEngine communicates over Relay binary Forward frames and handles HostOffline', async () => {
+  const hostKp = WebIdentityKeyPair.generate();
+  const relayUrl = 'wss://relay.example.com/ws';
+  const roomId = 'room-relay-1';
+  const roomTokenB64 = encodeBase64(utf8ToBytes('relay-secret-key-32-bytes-long!!'));
+  const registry = createMockWsRegistry();
+
+  let pairedDevicePub = null;
+  let relayPeerRef = null;
+  const now = Math.floor(Date.now() / 1000);
+  const ticket = issuePairingTicket(
+    hostKp,
+    'Relay Desktop',
+    [
+      { kind: 'lan', url: 'ws://192.168.1.99:37219/ws', priority: 10 }, // skipped on HTTPS!
+      { kind: 'relay', url: relayUrl, priority: 40 },
+    ],
+    { relayRoomId: roomId, relayRoomTokenB64: roomTokenB64, nowSecs: now, ttlSecs: 300 },
+  );
+
+  registry.register(relayUrl, (peer) => {
+    relayPeerRef = peer;
+    let registered = false;
+    let stage = 'init';
+    let serverHs = null;
+    let serverCipher = null;
+
+    const sendForwarded = (payload) => {
+      peer.sendBinary(encodeRelayFrame({ type: 'forward', conn_id: 'c-1', payload }));
+    };
+
+    peer.onClientMessage = (bytes) => {
+      const frame = decodeRelayFrame(bytes);
+      if (!registered) {
+        assert.equal(frame.type, 'register');
+        assert.equal(frame.data.room_id, roomId);
+        assert.equal(frame.data.role, 'client');
+        registered = true;
+        peer.sendBinary(
+          encodeRelayFrame({
+            type: 'registered',
+            data: { room_id: roomId, role: 'client', conn_id: 'c-1', host_online: true },
+          }),
+        );
+        return;
+      }
+      if (frame.type !== 'forward') return;
+
+      if (stage === 'init') {
+        const msg = JSON.parse(bytesToUtf8(frame.payload));
+        if (msg.stage === 'pair_request') {
+          pairedDevicePub = WebPublicIdentity.fromB64(msg.device_pubkey_b64);
+          const resp = signPairResponse(
+            hostKp,
+            msg.ticket_id,
+            'Relay Desktop',
+            pairedDevicePub,
+            'control',
+            [{ kind: 'relay', url: relayUrl, priority: 40 }],
+            roomId,
+            now,
+          );
+          sendForwarded(utf8ToBytes(JSON.stringify({ stage: 'pair_response', ...resp })));
+          return;
+        }
+        if (msg.stage === 'client_hello') {
+          const { handshake, serverHello } = WebServerHandshake.respond(
+            hostKp,
+            msg,
+            pairedDevicePub,
+            'control',
+            true,
+          );
+          serverHs = handshake;
+          stage = 'await_finish';
+          sendForwarded(utf8ToBytes(JSON.stringify({ stage: 'server_hello', ...serverHello })));
+          return;
+        }
+      } else if (stage === 'await_finish') {
+        const msg = JSON.parse(bytesToUtf8(frame.payload));
+        const { cipher } = serverHs.verifyClientFinish(msg);
+        serverCipher = cipher;
+        stage = 'encrypted';
+      } else if (stage === 'encrypted') {
+        const wire = serverCipher.decryptJson(frame.payload);
+        if (wire.type === 'request' && wire.request.method === 'subscribe') {
+          sendForwarded(
+            serverCipher.encryptJson({
+              type: 'response',
+              id: wire.id,
+              result: {
+                status: 'ok',
+                data: {
+                  kind: 'subscribed',
+                  payload: { acp_catchups: [], pty_replays: [], attention: [], secret_notices: [] },
+                },
+              },
+            }),
+          );
+        } else if (wire.type === 'request' && wire.request.method === 'host_status') {
+          sendForwarded(
+            serverCipher.encryptJson({
+              type: 'response',
+              id: wire.id,
+              result: {
+                status: 'ok',
+                data: {
+                  kind: 'host_status',
+                  payload: {
+                    host_id: hostKp.publicIdentity().hostId(),
+                    host_name: 'Relay Desktop',
+                    protocol: 'cliora-remote-v1',
+                    app_version: '0.4.267',
+                    permission: 'control',
+                    allow_persistent_rules: true,
+                    keep_awake_enabled: false,
+                    transport: 'relay',
+                    server_time: now,
+                  },
+                },
+              },
+            }),
+          );
+        }
+      }
+    };
+  });
+
+  const engine = new WebCompanionEngine({
+    storage: new MemoryStorage(),
+    webSocketFactory: registry.factory,
+    pageOrigin: { protocol: 'https:', host: 'relay.example.com' },
+    autoReconnect: false,
+    heartbeatIntervalMs: 0,
+    consumeLocationHash: false,
+    transport: { relayHeartbeatIntervalMs: 0 },
+  });
+
+  try {
+    const pairRes = await engine.invoke('mobile_pair_host', { uri: encodePairingUri(ticket) });
+    assert.equal(pairRes.transport, 'relay');
+    assert.ok(pairRes.attempts.some((a) => a.outcome === 'skipped' && a.detail?.includes('mixed_content_blocked')));
+
+    const connStatus = await engine.invoke('mobile_connect', {});
+    assert.equal(connStatus.state, 'connected');
+    assert.equal(connStatus.activeTransport, 'relay');
+    assert.equal(connStatus.allowPersistentRules, true);
+
+    const hostStatus = await engine.invoke('mobile_send_rpc', { request: { method: 'host_status' } });
+    assert.equal(hostStatus.kind, 'host_status');
+    assert.equal(hostStatus.payload.transport, 'relay');
+
+    // Relay reports desktop host went offline -> immediate lockout
+    relayPeerRef.sendBinary(
+      encodeRelayFrame({ type: 'host_offline', room_id: roomId, reason: 'desktop_closed' }),
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    assert.equal(engine.getConnectionStatus().state, 'host_offline');
+    await assert.rejects(
+      () => engine.invoke('mobile_send_rpc', { request: { method: 'host_status' } }),
+      (err) => err.code === 'host_offline',
+    );
+  } finally {
+    engine.dispose();
+  }
+});
+
+test('Direct WS transport rejects unexpected plaintext text frames (no plaintext downgrade)', async () => {
+  const hostKp = WebIdentityKeyPair.generate();
+  const hostUrl = 'ws://192.168.1.77:37219/ws';
+  const registry = createMockWsRegistry();
+  const now = Math.floor(Date.now() / 1000);
+  const ticket = issuePairingTicket(
+    hostKp,
+    'Plaintext Attacker',
+    [{ kind: 'lan', url: hostUrl, priority: 10 }],
+    { nowSecs: now, ttlSecs: 300 },
+  );
+
+  registry.register(hostUrl, (peer) => {
+    peer.onClientMessage = () => {
+      peer.sendText('{"stage":"pair_response","fake":true}');
+    };
+  });
+
+  const engine = new WebCompanionEngine({
+    storage: new MemoryStorage(),
+    webSocketFactory: registry.factory,
+    pageOrigin: { protocol: 'http:', host: '192.168.1.77:37219' },
+    autoReconnect: false,
+    consumeLocationHash: false,
+  });
+
+  try {
+    await assert.rejects(
+      () => engine.invoke('mobile_pair_host', { uri: encodePairingUri(ticket) }),
+      (err) => err.code === 'reconnecting',
+    );
+  } finally {
+    engine.dispose();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 7. Native QR barcode scanner state machine (`runBarcodeScannerFlow`)
+// ---------------------------------------------------------------------------
+
+test('runBarcodeScannerFlow handles scanned, prompt->denied, cancelled, unsupported, and data-qr-scanning cleanup', async () => {
+  const makeDoc = () => ({ dataset: {} });
+
+  // Case 1: Granted & scanned, verifies `data-qr-scanning` is set during scan and removed after.
+  {
+    const doc = makeDoc();
+    let seenDuringScan = null;
+    const res = await runBarcodeScannerFlow(
+      {
+        Format: { QRCode: 'QR_CODE' },
+        checkPermissions: async () => 'granted',
+        requestPermissions: async () => 'granted',
+        scan: async () => {
+          seenDuringScan = doc.dataset.qrScanning;
+          return { content: 'https://demo.trycloudflare.com/#pair=abc123' };
+        },
+        cancel: async () => {},
+      },
+      doc,
+    );
+    assert.equal(seenDuringScan, 'true');
+    assert.equal(doc.dataset.qrScanning, undefined);
+    assert.deepEqual(res, {
+      status: 'scanned',
+      value: 'https://demo.trycloudflare.com/#pair=abc123',
+    });
+  }
+
+  // Case 2: Prompt -> requestPermissions denied -> structured `denied`
+  {
+    const doc = makeDoc();
+    let scanCalled = false;
+    const res = await runBarcodeScannerFlow(
+      {
+        Format: { QRCode: 'QR_CODE' },
+        checkPermissions: async () => 'prompt',
+        requestPermissions: async () => 'denied',
+        scan: async () => {
+          scanCalled = true;
+          return { content: 'never' };
+        },
+        cancel: async () => {},
+      },
+      doc,
+    );
+    assert.equal(scanCalled, false);
+    assert.equal(res.status, 'denied');
+    assert.equal(doc.dataset.qrScanning, undefined);
+  }
+
+  // Case 3: User cancels scan -> structured `cancelled` & cleanup
+  {
+    const doc = makeDoc();
+    const res = await runBarcodeScannerFlow(
+      {
+        Format: { QRCode: 'QR_CODE' },
+        checkPermissions: async () => 'granted',
+        requestPermissions: async () => 'granted',
+        scan: async () => {
+          assert.equal(doc.dataset.qrScanning, 'true');
+          throw new Error('User cancelled barcode scanning');
+        },
+        cancel: async () => {},
+      },
+      doc,
+    );
+    assert.deepEqual(res, { status: 'cancelled' });
+    assert.equal(doc.dataset.qrScanning, undefined);
+  }
+
+  // Case 4: Plugin unsupported on platform -> structured `unsupported`
+  {
+    const doc = makeDoc();
+    const res = await runBarcodeScannerFlow(
+      {
+        Format: { QRCode: 'QR_CODE' },
+        checkPermissions: async () => {
+          throw new Error('Plugin barcode-scanner is not implemented on desktop');
+        },
+        requestPermissions: async () => 'denied',
+        scan: async () => ({ content: '' }),
+        cancel: async () => {},
+      },
+      doc,
+    );
+    assert.equal(res.status, 'unsupported');
+    assert.equal(doc.dataset.qrScanning, undefined);
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 8. PWA manifest, icons & viewport accessibility
+// ---------------------------------------------------------------------------
+
+test('PWA manifest, icons, and accessible viewport (no user-scalable=no) are configured', () => {
+  const manifestPath = path.join(MOBILE_APP_DIR, 'public/manifest.webmanifest');
+  const htmlPath = path.join(MOBILE_APP_DIR, 'index.html');
+
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  assert.equal(manifest.display, 'standalone');
+  assert.ok(Array.isArray(manifest.icons) && manifest.icons.length >= 2);
+  for (const icon of manifest.icons) {
+    const rel = icon.src.replace(/^\/+/, '');
+    const iconFile = path.join(MOBILE_APP_DIR, 'public', rel);
+    assert.ok(fs.existsSync(iconFile), `Missing PWA icon referenced by manifest: ${icon.src}`);
+  }
+
+  const html = fs.readFileSync(htmlPath, 'utf8');
+  assert.ok(html.includes('rel="manifest"'), 'index.html must link manifest.webmanifest');
+  assert.ok(!html.includes('user-scalable=no'), 'index.html must not block pinch zoom with user-scalable=no');
+});
+
+test('webEngine has zero crypto.subtle dependencies and authenticates PairRequest MAC + Ed25519', () => {
+  // Static check: no source file in webEngine/ references crypto.subtle.
+  const webEngineDir = path.join(MOBILE_APP_DIR, 'src/lib/webEngine');
+  for (const file of fs.readdirSync(webEngineDir)) {
+    if (!file.endsWith('.ts')) continue;
+    const src = fs.readFileSync(path.join(webEngineDir, file), 'utf8');
+    // Ignore comments mentioning "crypto.subtle" by checking executable tokens outside comments
+    const stripped = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+    assert.equal(
+      stripped.includes('subtle'),
+      false,
+      `${file} must not reference crypto.subtle for LAN HTTP non-secure context compatibility`,
+    );
+  }
+
+  // Verify PairRequest HMAC-SHA256 + Ed25519 signature transcript matches specification.
+  const hostKp = WebIdentityKeyPair.generate();
+  const deviceKp = WebIdentityKeyPair.generate();
+  const now = 1_700_000_000;
+  const ticket = issuePairingTicket(
+    hostKp,
+    'LAN Host',
+    [{ kind: 'lan', url: 'ws://192.168.1.50:37219/ws', priority: 10 }],
+    { nowSecs: now, ttlSecs: 300 },
+  );
+  const ephPub = x25519.getPublicKey(x25519.utils.randomSecretKey());
+  const req = buildPairRequest(ticket, deviceKp, ephPub, 'Safari LAN', 'web');
+  const transcript = canonicalPairRequestTranscript(req, ticket.host_id);
+  const expectedMac = encodeBase64(hmac(sha256, decodeBase64(ticket.pairing_secret_b64), transcript));
+  assert.equal(req.mac_b64, expectedMac);
+  deviceKp.publicIdentity().verifyB64(transcript, req.device_signature_b64);
+
+  // Verify WebCompanionEngine captures and scrubs `#pair=...` automatically on boot.
+  const payload = encodeBase64Url(utf8ToBytes(JSON.stringify(ticket)));
+  const scrubbed = [];
+  const engine = new WebCompanionEngine({
+    storage: new MemoryStorage(),
+    consumeLocationHash: true,
+    locationObj: { hash: `#pair=${payload}&session=s-7&kind=acp`, pathname: '/', search: '' },
+    historyObj: {
+      replaceState(_d, _u, url) {
+        scrubbed.push(url);
+      },
+    },
+  });
+  try {
+    assert.deepEqual(scrubbed, ['/']);
+    const pending = engine.peekPendingHashPairing();
+    assert.equal(pending?.targetSessionId, 's-7');
+    assert.equal(pending?.targetSessionKind, 'acp');
+    const consumed = engine.consumePendingHashPairing();
+    assert.equal(consumed?.payload, payload);
+    assert.equal(engine.peekPendingHashPairing(), null);
+  } finally {
+    engine.dispose();
+  }
+});
+

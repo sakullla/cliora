@@ -622,6 +622,7 @@ fn default_device_name() -> String {
     match detect_device_platform() {
         DevicePlatform::Ios => "Cliora iOS".to_owned(),
         DevicePlatform::Android => "Cliora Android".to_owned(),
+        DevicePlatform::Web => "Cliora Web".to_owned(),
         DevicePlatform::Desktop | DevicePlatform::Unknown => "Cliora Mobile".to_owned(),
     }
 }
