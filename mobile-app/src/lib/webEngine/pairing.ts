@@ -231,7 +231,40 @@ export function canonicalTicketSigningBytes(ticket: PairingTicket): Uint8Array {
   return concatBytes(...parts);
 }
 
-/** Verify ticket version, host_id derivation, secret length, and host Ed25519 signature. */
+const VALID_TRANSPORT_KINDS = new Set(['lan', 'tailscale', 'tunnel', 'relay']);
+const VALID_PERMISSIONS = new Set(['readonly', 'control']);
+
+function validateEndpointsRuntime(endpoints: unknown): void {
+  if (!Array.isArray(endpoints)) {
+    throw new ProtocolEngineError('pairing_invalid', 'endpoints must be an array');
+  }
+  for (let i = 0; i < endpoints.length; i += 1) {
+    const ep = endpoints[i] as Record<string, unknown> | null | undefined;
+    if (!ep || typeof ep !== 'object') {
+      throw new ProtocolEngineError('pairing_invalid', `endpoints[${i}] must be an object`);
+    }
+    if (typeof ep.kind !== 'string' || !VALID_TRANSPORT_KINDS.has(ep.kind)) {
+      throw new ProtocolEngineError('pairing_invalid', `endpoints[${i}].kind is invalid`);
+    }
+    if (typeof ep.url !== 'string') {
+      throw new ProtocolEngineError('pairing_invalid', `endpoints[${i}].url must be a string`);
+    }
+    if (
+      ep.priority !== undefined &&
+      (typeof ep.priority !== 'number' || !Number.isInteger(ep.priority) || ep.priority < 0 || ep.priority > 255)
+    ) {
+      throw new ProtocolEngineError('pairing_invalid', `endpoints[${i}].priority must be a uint8`);
+    }
+  }
+}
+
+function validateNonNegativeInt(value: unknown, field: string): void {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
+    throw new ProtocolEngineError('pairing_invalid', `${field} must be a non-negative integer`);
+  }
+}
+
+/** Verify ticket version, runtime field types, host_id derivation, secret length, and host Ed25519 signature. */
 export function verifyPairingTicketIntegrity(ticket: PairingTicket): WebPublicIdentity {
   if (!ticket || typeof ticket !== 'object') {
     throw new ProtocolEngineError('pairing_invalid', 'Malformed pairing ticket payload');
@@ -245,9 +278,35 @@ export function verifyPairingTicketIntegrity(ticket: PairingTicket): WebPublicId
   if (typeof ticket.ticket_id !== 'string' || !ticket.ticket_id) {
     throw new ProtocolEngineError('pairing_invalid', 'ticket_id must not be empty');
   }
-  if (!Array.isArray(ticket.endpoints)) {
-    throw new ProtocolEngineError('pairing_invalid', 'endpoints must be an array');
+  if (typeof ticket.host_id !== 'string' || !ticket.host_id) {
+    throw new ProtocolEngineError('pairing_invalid', 'host_id must be a non-empty string');
   }
+  if (typeof ticket.host_name !== 'string') {
+    throw new ProtocolEngineError('pairing_invalid', 'host_name must be a string');
+  }
+  if (typeof ticket.host_pubkey_b64 !== 'string' || !ticket.host_pubkey_b64) {
+    throw new ProtocolEngineError('pairing_invalid', 'host_pubkey_b64 must be a non-empty string');
+  }
+  if (typeof ticket.pairing_secret_b64 !== 'string' || !ticket.pairing_secret_b64) {
+    throw new ProtocolEngineError('pairing_invalid', 'pairing_secret_b64 must be a non-empty string');
+  }
+  if (typeof ticket.host_signature_b64 !== 'string' || !ticket.host_signature_b64) {
+    throw new ProtocolEngineError('pairing_invalid', 'host_signature_b64 must be a non-empty string');
+  }
+  if (ticket.relay_room_id !== undefined && ticket.relay_room_id !== null && typeof ticket.relay_room_id !== 'string') {
+    throw new ProtocolEngineError('pairing_invalid', 'relay_room_id must be a string when present');
+  }
+  if (
+    ticket.relay_room_token_b64 !== undefined &&
+    ticket.relay_room_token_b64 !== null &&
+    typeof ticket.relay_room_token_b64 !== 'string'
+  ) {
+    throw new ProtocolEngineError('pairing_invalid', 'relay_room_token_b64 must be a string when present');
+  }
+  validateNonNegativeInt(ticket.issued_at, 'issued_at');
+  validateNonNegativeInt(ticket.expires_at, 'expires_at');
+  validateEndpointsRuntime(ticket.endpoints);
+
   const hostPub = WebPublicIdentity.fromB64(ticket.host_pubkey_b64);
   if (hostPub.hostId() !== ticket.host_id) {
     throw new ProtocolEngineError('pairing_invalid', 'Pairing host identity mismatch');
@@ -418,15 +477,36 @@ export function verifyPairResponse(
   expectedDevice: WebPublicIdentity,
   expectedTicketId: string,
 ): void {
+  if (!resp || typeof resp !== 'object') {
+    throw new ProtocolEngineError('pairing_invalid', 'Malformed pairing response payload');
+  }
   if (resp.protocol !== PROTOCOL_NAME) {
     throw new ProtocolEngineError(
       'pairing_invalid',
-      `Protocol version mismatch: expected ${PROTOCOL_NAME}, got ${resp.protocol}`,
+      `Protocol version mismatch: expected ${PROTOCOL_NAME}, got ${String(resp.protocol)}`,
     );
   }
-  if (resp.ticket_id !== expectedTicketId) {
+  if (typeof resp.ticket_id !== 'string' || resp.ticket_id !== expectedTicketId) {
     throw new ProtocolEngineError('pairing_invalid', 'Pairing response ticket_id mismatch');
   }
+  if (
+    typeof resp.host_id !== 'string' ||
+    typeof resp.host_name !== 'string' ||
+    typeof resp.host_pubkey_b64 !== 'string' ||
+    typeof resp.device_id !== 'string' ||
+    typeof resp.host_signature_b64 !== 'string'
+  ) {
+    throw new ProtocolEngineError('pairing_invalid', 'Pairing response contains invalid string fields');
+  }
+  if (typeof resp.permission !== 'string' || !VALID_PERMISSIONS.has(resp.permission)) {
+    throw new ProtocolEngineError('pairing_invalid', 'Pairing response permission is invalid');
+  }
+  if (resp.relay_room_id !== undefined && resp.relay_room_id !== null && typeof resp.relay_room_id !== 'string') {
+    throw new ProtocolEngineError('pairing_invalid', 'Pairing response relay_room_id is invalid');
+  }
+  validateNonNegativeInt(resp.paired_at, 'paired_at');
+  validateEndpointsRuntime(resp.endpoints);
+
   const respHost = WebPublicIdentity.fromB64(resp.host_pubkey_b64);
   if (!respHost.equals(expectedHost) || resp.host_id !== expectedHost.hostId()) {
     throw new ProtocolEngineError('pairing_invalid', 'Pairing response host identity mismatch');

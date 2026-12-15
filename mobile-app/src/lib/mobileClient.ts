@@ -146,7 +146,8 @@ export function getWebCompanionEngine(): WebCompanionEngine {
 export function consumePendingHashPairing(): WebHashPairingLaunch | null {
   if (isWebCompanionRuntime()) {
     const engine = getWebCompanionEngine();
-    return engine.consumePendingHashPairing() ?? engine.captureWindowHashPairing();
+    const pending = engine.consumePendingHashPairing();
+    if (pending) return pending;
   }
   return consumeWindowHashPairing();
 }

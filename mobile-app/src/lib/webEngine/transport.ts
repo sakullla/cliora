@@ -118,18 +118,74 @@ function defaultWebSocketFactory(url: string): WebSocketLike {
   return new globalThis.WebSocket(url) as unknown as WebSocketLike;
 }
 
-async function normalizeBinaryMessage(data: unknown): Promise<Uint8Array | null> {
+function tryExtractBinarySync(data: unknown): Uint8Array | 'blob' | null {
   if (data instanceof Uint8Array) return data;
   if (data instanceof ArrayBuffer) return new Uint8Array(data);
   if (ArrayBuffer.isView(data)) {
     return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
   }
   if (typeof Blob !== 'undefined' && data instanceof Blob) {
-    const buf = await data.arrayBuffer();
-    return new Uint8Array(buf);
+    return 'blob';
   }
   // Text frame or unsupported type -> return null so caller enforces binary-only framing.
   return null;
+}
+
+/**
+ * Serializes WebSocket `onmessage`, `onerror`, and `onclose` events in strict arrival order.
+ *
+ * - Synchronous binary payloads (`ArrayBuffer`, `Uint8Array`, typed arrays) execute immediately
+ *   with zero microtask hop when no prior `Blob` conversion is pending.
+ * - If a browser emits a `Blob`, subsequent frames, `onerror`, and `onclose` chain behind the
+ *   `Blob.arrayBuffer()` promise so terminal frames (`HostShuttingDown`, `Reject`, `HostOffline`)
+ *   are never preempted or dropped by an immediate socket close.
+ */
+function createOrderedSocketDispatcher() {
+  let pendingAsync: Promise<void> | null = null;
+
+  const runSyncOrQueue = (fn: () => void) => {
+    if (pendingAsync === null) {
+      fn();
+      return;
+    }
+    const next = pendingAsync.then(() => {
+      fn();
+    });
+    pendingAsync = next;
+    void next.finally(() => {
+      if (pendingAsync === next) {
+        pendingAsync = null;
+      }
+    });
+  };
+
+  const dispatchMessage = (data: unknown, onDecoded: (bytes: Uint8Array | null) => void) => {
+    const syncResult = tryExtractBinarySync(data);
+    if (syncResult !== 'blob') {
+      runSyncOrQueue(() => onDecoded(syncResult));
+      return;
+    }
+    const blob = data as Blob;
+    const prev = pendingAsync ?? Promise.resolve();
+    const next = prev.then(async () => {
+      try {
+        const buf = await blob.arrayBuffer();
+        onDecoded(new Uint8Array(buf));
+      } catch {
+        onDecoded(null);
+      }
+    });
+    pendingAsync = next;
+    void next.finally(() => {
+      if (pendingAsync === next) {
+        pendingAsync = null;
+      }
+    });
+  };
+
+  const hasPending = () => pendingAsync !== null;
+
+  return { runSyncOrQueue, dispatchMessage, hasPending };
 }
 
 /** Async buffered binary frame channel abstracting Direct WS and Relay WS. */
@@ -141,6 +197,7 @@ export class WebLogicalTransport {
   private readonly waiters: Array<(frame: TransportFrame | null) => void> = [];
   private readonly sendImpl: (payload: Uint8Array) => void;
   private readonly closeImpl: () => void;
+  private readonly hasPendingInboundImpl: () => boolean;
   private closed = false;
 
   constructor(
@@ -148,11 +205,13 @@ export class WebLogicalTransport {
     endpointUrl: string,
     sendImpl: (payload: Uint8Array) => void,
     closeImpl: () => void,
+    hasPendingInboundImpl: () => boolean = () => false,
   ) {
     this.kind = kind;
     this.endpointUrl = endpointUrl;
     this.sendImpl = sendImpl;
     this.closeImpl = closeImpl;
+    this.hasPendingInboundImpl = hasPendingInboundImpl;
   }
 
   pushInbound(frame: TransportFrame): void {
@@ -183,6 +242,10 @@ export class WebLogicalTransport {
 
   tryRecv(): TransportFrame | null {
     return this.queue.shift() ?? null;
+  }
+
+  hasPendingOrQueuedInbound(): boolean {
+    return this.queue.length > 0 || this.hasPendingInboundImpl();
   }
 
   recv(timeoutMs?: number): Promise<TransportFrame | null> {
@@ -306,6 +369,7 @@ async function openDirectWs(
   }
   const { ws } = opened;
   let closed = false;
+  const dispatcher = createOrderedSocketDispatcher();
 
   const transport = new WebLogicalTransport(
     kind,
@@ -321,14 +385,12 @@ async function openDirectWs(
         // ignore
       }
     },
+    dispatcher.hasPending,
   );
 
-  // Serialize Blob conversions if any browser emits Blobs.
-  let msgChain = Promise.resolve();
   ws.onmessage = (ev) => {
-    msgChain = msgChain.then(async () => {
+    dispatcher.dispatchMessage(ev.data, (bytes) => {
       if (closed) return;
-      const bytes = await normalizeBinaryMessage(ev.data);
       if (!bytes) {
         closed = true;
         try {
@@ -360,17 +422,21 @@ async function openDirectWs(
   };
 
   ws.onerror = () => {
-    if (closed) return;
-    closed = true;
-    transport.pushInbound({ type: 'closed', reason: 'websocket error' });
+    dispatcher.runSyncOrQueue(() => {
+      if (closed) return;
+      closed = true;
+      transport.pushInbound({ type: 'closed', reason: 'websocket error' });
+    });
   };
 
   ws.onclose = (ev) => {
-    if (closed) return;
-    closed = true;
-    transport.pushInbound({
-      type: 'closed',
-      reason: ev?.reason || null,
+    dispatcher.runSyncOrQueue(() => {
+      if (closed) return;
+      closed = true;
+      transport.pushInbound({
+        type: 'closed',
+        reason: ev?.reason || null,
+      });
     });
   };
 
@@ -402,142 +468,10 @@ async function openRelayWs(
   );
   const registerBytes = encodeRelayFrame({ type: 'register', data: register });
 
-  // Await first binary frame (`RelayRegistered` or `RelayError`) while buffering any early frames.
-  const earlyFrames: Uint8Array[] = [];
-  const firstFrameResult = await new Promise<
-    { ok: true; bytes: Uint8Array } | { ok: false; reason: string }
-  >((resolve) => {
-    let done = false;
-    const timer = setTimeout(() => {
-      if (done) return;
-      done = true;
-      try {
-        ws.close();
-      } catch {
-        // ignore
-      }
-      resolve({ ok: false, reason: 'relay registration timed out' });
-    }, connectTimeoutMs);
-
-    let chain = Promise.resolve();
-    ws.onmessage = (ev) => {
-      chain = chain.then(async () => {
-        const bytes = await normalizeBinaryMessage(ev.data);
-        if (!done) {
-          done = true;
-          clearTimeout(timer);
-          if (!bytes) {
-            resolve({ ok: false, reason: 'relay returned non-binary registration response' });
-          } else {
-            resolve({ ok: true, bytes });
-          }
-        } else if (bytes) {
-          earlyFrames.push(bytes);
-        }
-      });
-    };
-
-    ws.onerror = () => {
-      if (done) return;
-      done = true;
-      clearTimeout(timer);
-      resolve({ ok: false, reason: 'relay registration websocket error' });
-    };
-
-    ws.onclose = () => {
-      if (done) return;
-      done = true;
-      clearTimeout(timer);
-      resolve({ ok: false, reason: 'relay closed connection before registration confirmation' });
-    };
-
-    try {
-      ws.send(registerBytes);
-    } catch (err) {
-      if (!done) {
-        done = true;
-        clearTimeout(timer);
-        resolve({
-          ok: false,
-          reason: `relay register send failed: ${err instanceof Error ? err.message : String(err)}`,
-        });
-      }
-    }
-  });
-
-  if (!firstFrameResult.ok) {
-    try {
-      ws.close();
-    } catch {
-      // ignore
-    }
-    return { ok: false, kind: 'failed', reason: firstFrameResult.reason };
-  }
-
-  let registeredFrame;
-  try {
-    registeredFrame = decodeRelayFrame(firstFrameResult.bytes);
-  } catch (err) {
-    try {
-      ws.close();
-    } catch {
-      // ignore
-    }
-    return {
-      ok: false,
-      kind: 'failed',
-      reason: err instanceof Error ? err.message : String(err),
-    };
-  }
-
-  let assignedConnId: string;
-  if (registeredFrame.type === 'registered') {
-    if (!registeredFrame.data.host_online) {
-      try {
-        ws.close();
-      } catch {
-        // ignore
-      }
-      return {
-        ok: false,
-        kind: 'host_offline',
-        reason: 'desktop host is not connected to the relay room',
-      };
-    }
-    assignedConnId = registeredFrame.data.conn_id;
-  } else if (registeredFrame.type === 'error' && registeredFrame.code === 'host_offline') {
-    try {
-      ws.close();
-    } catch {
-      // ignore
-    }
-    return { ok: false, kind: 'host_offline', reason: registeredFrame.message };
-  } else if (registeredFrame.type === 'error') {
-    try {
-      ws.close();
-    } catch {
-      // ignore
-    }
-    return {
-      ok: false,
-      kind: 'failed',
-      reason: `relay rejected client (${registeredFrame.code}): ${registeredFrame.message}`,
-    };
-  } else {
-    try {
-      ws.close();
-    } catch {
-      // ignore
-    }
-    return {
-      ok: false,
-      kind: 'failed',
-      reason: `unexpected first relay frame: ${registeredFrame.type}`,
-    };
-  }
-
-  let closed = false;
+  let phase: 'registering' | 'live' | 'done' = 'registering';
+  let assignedConnId = '';
   let heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  const dispatcher = createOrderedSocketDispatcher();
   const stopHeartbeat = () => {
     if (heartbeatTimer !== null) {
       clearInterval(heartbeatTimer);
@@ -557,7 +491,7 @@ async function openRelayWs(
       ws.send(encoded);
     },
     () => {
-      closed = true;
+      phase = 'done';
       stopHeartbeat();
       try {
         ws.close();
@@ -565,15 +499,16 @@ async function openRelayWs(
         // ignore
       }
     },
+    dispatcher.hasPending,
   );
 
-  const handleRelayBytes = (bytes: Uint8Array) => {
-    if (closed) return;
+  const handleLiveRelayBytes = (bytes: Uint8Array) => {
+    if (phase !== 'live') return;
     let frame;
     try {
       frame = decodeRelayFrame(bytes);
     } catch (err) {
-      closed = true;
+      phase = 'done';
       stopHeartbeat();
       try {
         ws.close();
@@ -592,8 +527,13 @@ async function openRelayWs(
         transport.pushInbound({ type: 'payload', bytes: frame.payload });
         break;
       case 'host_offline':
-        closed = true;
+        phase = 'done';
         stopHeartbeat();
+        try {
+          ws.close();
+        } catch {
+          // ignore
+        }
         transport.pushInbound({ type: 'host_offline', reason: frame.reason });
         break;
       case 'host_online':
@@ -609,13 +549,16 @@ async function openRelayWs(
       case 'pong':
         break;
       case 'error':
+        phase = 'done';
+        stopHeartbeat();
+        try {
+          ws.close();
+        } catch {
+          // ignore
+        }
         if (frame.code === 'host_offline') {
-          closed = true;
-          stopHeartbeat();
           transport.pushInbound({ type: 'host_offline', reason: frame.message });
         } else {
-          closed = true;
-          stopHeartbeat();
           transport.pushInbound({
             type: 'closed',
             reason: `relay error (${frame.code}): ${frame.message}`,
@@ -627,59 +570,148 @@ async function openRelayWs(
     }
   };
 
-  let msgChain = Promise.resolve();
-  ws.onmessage = (ev) => {
-    msgChain = msgChain.then(async () => {
-      if (closed) return;
-      const bytes = await normalizeBinaryMessage(ev.data);
-      if (!bytes) {
-        closed = true;
-        stopHeartbeat();
-        try {
-          ws.close();
-        } catch {
-          // ignore
-        }
-        transport.pushInbound({
-          type: 'closed',
-          reason: 'unexpected text frame on relay transport',
-        });
-        return;
-      }
-      handleRelayBytes(bytes);
-    });
-  };
-
-  ws.onerror = () => {
-    if (closed) return;
-    closed = true;
-    stopHeartbeat();
-    transport.pushInbound({ type: 'closed', reason: 'relay websocket error' });
-  };
-
-  ws.onclose = (ev) => {
-    if (closed) return;
-    closed = true;
-    stopHeartbeat();
-    transport.pushInbound({ type: 'closed', reason: ev?.reason || null });
-  };
-
-  for (const early of earlyFrames) {
-    handleRelayBytes(early);
-  }
-
-  if (heartbeatIntervalMs > 0) {
-    heartbeatTimer = setInterval(() => {
-      if (closed) return;
+  return await new Promise<RouteOpenResult>((resolve) => {
+    let regSettled = false;
+    const regTimer = setTimeout(() => {
+      if (regSettled) return;
+      regSettled = true;
+      phase = 'done';
+      stopHeartbeat();
       try {
-        ws.send(encodeRelayFrame({ type: 'ping', timestamp: unixNowSecs() }));
+        ws.close();
       } catch {
-        // socket close handler will emit closed
+        // ignore
       }
-    }, heartbeatIntervalMs);
-  }
+      resolve({ ok: false, kind: 'failed', reason: 'relay registration timed out' });
+    }, connectTimeoutMs);
 
-  return { ok: true, transport };
+    const settleReg = (result: RouteOpenResult) => {
+      if (regSettled) return;
+      regSettled = true;
+      clearTimeout(regTimer);
+      resolve(result);
+    };
+
+    const failRegistration = (kind: 'host_offline' | 'failed', reason: string) => {
+      phase = 'done';
+      stopHeartbeat();
+      try {
+        ws.close();
+      } catch {
+        // ignore
+      }
+      settleReg({ ok: false, kind, reason });
+    };
+
+    // Single persistent handler wired once so frames arriving right after RelayRegistered
+    // or right before socket close are processed strictly in arrival order with zero race.
+    ws.onmessage = (ev) => {
+      dispatcher.dispatchMessage(ev.data, (bytes) => {
+        if (phase === 'done') return;
+
+        if (phase === 'registering') {
+          if (!bytes) {
+            failRegistration('failed', 'relay returned non-binary registration response');
+            return;
+          }
+          let registeredFrame;
+          try {
+            registeredFrame = decodeRelayFrame(bytes);
+          } catch (err) {
+            failRegistration('failed', err instanceof Error ? err.message : String(err));
+            return;
+          }
+
+          if (registeredFrame.type === 'registered') {
+            if (!registeredFrame.data.host_online) {
+              failRegistration('host_offline', 'desktop host is not connected to the relay room');
+              return;
+            }
+            assignedConnId = registeredFrame.data.conn_id;
+            phase = 'live';
+            if (heartbeatIntervalMs > 0) {
+              heartbeatTimer = setInterval(() => {
+                if (phase !== 'live') return;
+                try {
+                  ws.send(encodeRelayFrame({ type: 'ping', timestamp: unixNowSecs() }));
+                } catch {
+                  // socket close handler will emit closed
+                }
+              }, heartbeatIntervalMs);
+            }
+            settleReg({ ok: true, transport });
+            return;
+          }
+
+          if (registeredFrame.type === 'error' && registeredFrame.code === 'host_offline') {
+            failRegistration('host_offline', registeredFrame.message);
+            return;
+          }
+          if (registeredFrame.type === 'error') {
+            failRegistration(
+              'failed',
+              `relay rejected client (${registeredFrame.code}): ${registeredFrame.message}`,
+            );
+            return;
+          }
+          failRegistration('failed', `unexpected first relay frame: ${registeredFrame.type}`);
+          return;
+        }
+
+        // Live relay phase
+        if (!bytes) {
+          phase = 'done';
+          stopHeartbeat();
+          try {
+            ws.close();
+          } catch {
+            // ignore
+          }
+          transport.pushInbound({
+            type: 'closed',
+            reason: 'unexpected text frame on relay transport',
+          });
+          return;
+        }
+        handleLiveRelayBytes(bytes);
+      });
+    };
+
+    ws.onerror = () => {
+      dispatcher.runSyncOrQueue(() => {
+        if (phase === 'done') return;
+        if (phase === 'registering') {
+          failRegistration('failed', 'relay registration websocket error');
+          return;
+        }
+        phase = 'done';
+        stopHeartbeat();
+        transport.pushInbound({ type: 'closed', reason: 'relay websocket error' });
+      });
+    };
+
+    ws.onclose = (ev) => {
+      dispatcher.runSyncOrQueue(() => {
+        if (phase === 'done') return;
+        if (phase === 'registering') {
+          failRegistration('failed', 'relay closed connection before registration confirmation');
+          return;
+        }
+        phase = 'done';
+        stopHeartbeat();
+        transport.pushInbound({ type: 'closed', reason: ev?.reason || null });
+      });
+    };
+
+    try {
+      ws.send(registerBytes);
+    } catch (err) {
+      failRegistration(
+        'failed',
+        `relay register send failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
+    }
+  });
 }
 
 async function openRoute(
@@ -822,14 +854,16 @@ export async function pairWithUri(
       const reqPayload = utf8ToBytes(JSON.stringify({ stage: 'pair_request', ...pairRequest }));
       transport.send(reqPayload);
     } catch {
-      transport.close();
-      attempts.push({
-        kind: candidate.kind,
-        url: candidate.url,
-        outcome: 'failed',
-        detail: 'failed to send pair_request',
-      });
-      continue;
+      if (!transport.hasPendingOrQueuedInbound()) {
+        transport.close();
+        attempts.push({
+          kind: candidate.kind,
+          url: candidate.url,
+          outcome: 'failed',
+          detail: 'failed to send pair_request',
+        });
+        continue;
+      }
     }
 
     const reply = await recvHandshakeMessage(transport, config.handshakeTimeoutMs);
@@ -846,65 +880,66 @@ export async function pairWithUri(
     }
 
     const msg = reply.msg;
-    if (msg.stage === 'pair_response') {
-      const devicePub = deviceIdentity.publicIdentity();
-      verifyPairResponse(msg, hostPub, devicePub, ticket.ticket_id);
+    try {
+      if (msg.stage === 'pair_response') {
+        const devicePub = deviceIdentity.publicIdentity();
+        verifyPairResponse(msg, hostPub, devicePub, ticket.ticket_id);
 
-      const mergedEndpoints = mergePairedEndpoints(msg.endpoints, ticket.endpoints, candidate);
-      const relayRoomId = msg.relay_room_id ?? ticket.relay_room_id ?? null;
+        const mergedEndpoints = mergePairedEndpoints(msg.endpoints, ticket.endpoints, candidate);
+        const relayRoomId = msg.relay_room_id ?? ticket.relay_room_id ?? null;
 
-      const profile: StoredWebHostProfile = {
-        hostId: hostPub.hostId(),
-        hostName: msg.host_name,
-        hostPubkeyB64: hostPub.toB64(),
-        hostFingerprint: hostPub.fingerprint(),
-        permission: msg.permission,
-        allowPersistentRules: false,
-        endpoints: mergedEndpoints,
-        relayRoomId,
-        relayRoomTokenB64: ticket.relay_room_token_b64 ?? null,
-        pairedAt: msg.paired_at,
-        lastConnectedAt: nowSecs,
-        lastTransport: candidate.kind,
-      };
-      attempts.push({
-        kind: candidate.kind,
-        url: candidate.url,
-        outcome: 'connected',
-        detail: null,
-      });
-      transport.close();
-      return { profile, transport: candidate.kind, attempts };
-    }
-
-    if (msg.stage === 'reject') {
-      transport.close();
-      if (msg.error.code === 'service_disabled') {
+        const profile: StoredWebHostProfile = {
+          hostId: hostPub.hostId(),
+          hostName: msg.host_name,
+          hostPubkeyB64: hostPub.toB64(),
+          hostFingerprint: hostPub.fingerprint(),
+          permission: msg.permission,
+          allowPersistentRules: false,
+          endpoints: mergedEndpoints,
+          relayRoomId,
+          relayRoomTokenB64: ticket.relay_room_token_b64 ?? null,
+          pairedAt: msg.paired_at,
+          lastConnectedAt: nowSecs,
+          lastTransport: candidate.kind,
+        };
         attempts.push({
           kind: candidate.kind,
           url: candidate.url,
-          outcome: 'host_offline',
-          detail: msg.error.message,
+          outcome: 'connected',
+          detail: null,
         });
-        throw new WebTransportError('host_offline', msg.error.message, {
-          retryable: true,
+        return { profile, transport: candidate.kind, attempts };
+      }
+
+      if (msg.stage === 'reject') {
+        if (msg.error.code === 'service_disabled') {
+          attempts.push({
+            kind: candidate.kind,
+            url: candidate.url,
+            outcome: 'host_offline',
+            detail: msg.error.message,
+          });
+          throw new WebTransportError('host_offline', msg.error.message, {
+            retryable: true,
+            attempts,
+            rpcError: msg.error,
+          });
+        }
+        throw new WebTransportError(msg.error.code, msg.error.message, {
+          retryable: Boolean(msg.error.retryable),
           attempts,
           rpcError: msg.error,
         });
       }
-      throw new WebTransportError(msg.error.code, msg.error.message, {
-        retryable: Boolean(msg.error.retryable),
-        attempts,
-        rpcError: msg.error,
-      });
-    }
 
-    transport.close();
-    throw new WebTransportError(
-      'pairing_invalid',
-      `Unexpected pairing stage response: ${msg.stage}`,
-      { attempts },
-    );
+      throw new WebTransportError(
+        'pairing_invalid',
+        `Unexpected pairing stage response: ${msg.stage}`,
+        { attempts },
+      );
+    } finally {
+      transport.close();
+    }
   }
 
   if (confirmedHostOffline) {
@@ -973,14 +1008,16 @@ export async function connectAndHandshake(
     try {
       transport.send(utf8ToBytes(JSON.stringify({ stage: 'client_hello', ...clientHello })));
     } catch {
-      transport.close();
-      attempts.push({
-        kind: candidate.kind,
-        url: candidate.url,
-        outcome: 'failed',
-        detail: 'failed to send client_hello',
-      });
-      continue;
+      if (!transport.hasPendingOrQueuedInbound()) {
+        transport.close();
+        attempts.push({
+          kind: candidate.kind,
+          url: candidate.url,
+          outcome: 'failed',
+          detail: 'failed to send client_hello',
+        });
+        continue;
+      }
     }
 
     const reply = await recvHandshakeMessage(transport, config.handshakeTimeoutMs);

@@ -35,7 +35,10 @@ import {
 import { hmac } from '../../mobile-app/node_modules/@noble/hashes/hmac.js';
 import { sha256 } from '../../mobile-app/node_modules/@noble/hashes/sha2.js';
 import { x25519 } from '../../mobile-app/node_modules/@noble/curves/ed25519.js';
-import { runBarcodeScannerFlow } from '../../mobile-app/src/lib/mobileClient.ts';
+import {
+  consumePendingHashPairing,
+  runBarcodeScannerFlow,
+} from '../../mobile-app/src/lib/mobileClient.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const MOBILE_APP_DIR = path.resolve(__dirname, '../../mobile-app');
@@ -71,6 +74,7 @@ function createMockWsRegistry() {
         });
       },
       close(code = 1000, reason = '') {
+        serverPeer.clientClosedCount += 1;
         if (this.readyState === 3) return;
         this.readyState = 3;
         queueMicrotask(() => {
@@ -83,11 +87,45 @@ function createMockWsRegistry() {
     const serverPeer = {
       onClientMessage: null,
       onClientClose: null,
+      clientClosedCount: 0,
       sendBinary(bytes) {
         if (clientWs.readyState !== 1) return;
         const copy = new Uint8Array(bytes);
         queueMicrotask(() => {
           clientWs.onmessage?.({ data: copy.buffer });
+        });
+      },
+      sendBinaryAndCloseImmediately(bytes, code = 1000, reason = '') {
+        if (clientWs.readyState !== 1) return;
+        const copy = new Uint8Array(bytes);
+        queueMicrotask(() => {
+          clientWs.onmessage?.({ data: copy.buffer });
+          clientWs.readyState = 3;
+          clientWs.onclose?.({ code, reason });
+        });
+      },
+      sendBlobAndCloseImmediately(bytes, code = 1000, reason = '') {
+        if (clientWs.readyState !== 1) return;
+        const blob = new Blob([new Uint8Array(bytes)]);
+        queueMicrotask(() => {
+          clientWs.onmessage?.({ data: blob });
+          clientWs.readyState = 3;
+          clientWs.onclose?.({ code, reason });
+        });
+      },
+      sendMultipleSynchronously(chunks, { asBlob = false, closeAfter = false } = {}) {
+        if (clientWs.readyState !== 1) return;
+        const prepared = chunks.map((b) =>
+          asBlob ? new Blob([new Uint8Array(b)]) : new Uint8Array(b).buffer,
+        );
+        queueMicrotask(() => {
+          for (const data of prepared) {
+            clientWs.onmessage?.({ data });
+          }
+          if (closeAfter) {
+            clientWs.readyState = 3;
+            clientWs.onclose?.({ code: 1000, reason: '' });
+          }
         });
       },
       sendText(text) {
@@ -1071,4 +1109,420 @@ test('webEngine has zero crypto.subtle dependencies and authenticates PairReques
     engine.dispose();
   }
 });
+
+// ---------------------------------------------------------------------------
+// 9. Review regression tests: send+immediate-close ordering, PairResponse close,
+//    single-use hash consumption, and malformed ticket runtime validation
+// ---------------------------------------------------------------------------
+
+test('Direct WS preserves terminal frames (HostShuttingDown, Reject) when server closes immediately (ArrayBuffer & Blob)', async () => {
+  for (const useBlob of [false, true]) {
+    const hostKp = WebIdentityKeyPair.generate();
+    const hostUrl = `ws://192.168.1.${useBlob ? '81' : '80'}:37219/ws`;
+    const registry = createMockWsRegistry();
+    const now = Math.floor(Date.now() / 1000);
+    const ticket = issuePairingTicket(
+      hostKp,
+      'Immediate Close Host',
+      [{ kind: 'lan', url: hostUrl, priority: 10 }],
+      { nowSecs: now, ttlSecs: 300 },
+    );
+
+    let pairedDevicePub = null;
+    let activePeer = null;
+    let activeCipher = null;
+    let mode = 'normal'; // 'normal' | 'revoked' | 'replayed_pair'
+
+    registry.register(hostUrl, (peer) => {
+      let stage = 'init';
+      let serverHs = null;
+      let serverCipher = null;
+
+      const sendFinalAndClose = (bytes) => {
+        if (useBlob) {
+          peer.sendBlobAndCloseImmediately(bytes);
+        } else {
+          peer.sendBinaryAndCloseImmediately(bytes);
+        }
+      };
+
+      peer.onClientMessage = (bytes) => {
+        if (stage === 'init') {
+          const msg = JSON.parse(bytesToUtf8(bytes));
+          if (msg.stage === 'pair_request') {
+            if (mode === 'replayed_pair') {
+              sendFinalAndClose(
+                utf8ToBytes(
+                  JSON.stringify({
+                    stage: 'reject',
+                    error: {
+                      code: 'pairing_replayed',
+                      message: 'Pairing ticket already used',
+                      retryable: false,
+                    },
+                  }),
+                ),
+              );
+              return;
+            }
+            pairedDevicePub = WebPublicIdentity.fromB64(msg.device_pubkey_b64);
+            const resp = signPairResponse(
+              hostKp,
+              msg.ticket_id,
+              'Immediate Close Host',
+              pairedDevicePub,
+              'control',
+              [{ kind: 'lan', url: hostUrl, priority: 10 }],
+              null,
+              now,
+            );
+            sendFinalAndClose(utf8ToBytes(JSON.stringify({ stage: 'pair_response', ...resp })));
+            return;
+          }
+          if (msg.stage === 'client_hello') {
+            if (mode === 'revoked') {
+              sendFinalAndClose(
+                utf8ToBytes(
+                  JSON.stringify({
+                    stage: 'reject',
+                    error: {
+                      code: 'device_revoked',
+                      message: 'Device credentials have been revoked',
+                      retryable: false,
+                    },
+                  }),
+                ),
+              );
+              return;
+            }
+            const { handshake, serverHello } = WebServerHandshake.respond(
+              hostKp,
+              msg,
+              pairedDevicePub,
+              'control',
+              false,
+            );
+            serverHs = handshake;
+            stage = 'await_finish';
+            peer.sendBinary(utf8ToBytes(JSON.stringify({ stage: 'server_hello', ...serverHello })));
+            return;
+          }
+        } else if (stage === 'await_finish') {
+          const msg = JSON.parse(bytesToUtf8(bytes));
+          const { cipher } = serverHs.verifyClientFinish(msg);
+          serverCipher = cipher;
+          activeCipher = cipher;
+          activePeer = peer;
+          stage = 'encrypted';
+        } else if (stage === 'encrypted') {
+          const wire = serverCipher.decryptJson(bytes);
+          if (wire.type === 'request' && wire.request.method === 'subscribe') {
+            peer.sendBinary(
+              serverCipher.encryptJson({
+                type: 'response',
+                id: wire.id,
+                result: {
+                  status: 'ok',
+                  data: {
+                    kind: 'subscribed',
+                    payload: { acp_catchups: [], pty_replays: [], attention: [], secret_notices: [] },
+                  },
+                },
+              }),
+            );
+          }
+        }
+      };
+    });
+
+    const engine = new WebCompanionEngine({
+      storage: new MemoryStorage(),
+      webSocketFactory: registry.factory,
+      pageOrigin: { protocol: 'http:', host: `192.168.1.${useBlob ? '81' : '80'}:37219` },
+      autoReconnect: false,
+      heartbeatIntervalMs: 0,
+      consumeLocationHash: false,
+    });
+
+    try {
+      // 1. Pair with immediate PairResponse + close
+      const paired = await engine.invoke('mobile_pair_host', { uri: encodePairingUri(ticket) });
+      assert.equal(paired.host.hostName, 'Immediate Close Host');
+
+      // 2. Replayed pairing with Reject('pairing_replayed') + immediate close preserves exact error code
+      mode = 'replayed_pair';
+      await assert.rejects(
+        () => engine.invoke('mobile_pair_host', { uri: encodePairingUri(ticket) }),
+        (err) => err.code === 'pairing_replayed',
+      );
+      mode = 'normal';
+
+      // 3. Connect and receive HostShuttingDown('service_disabled') + immediate close -> host_offline (not reconnecting)
+      const st1 = await engine.invoke('mobile_connect', {});
+      assert.equal(st1.state, 'connected');
+      const shutFrame = activeCipher.encryptJson({
+        type: 'event',
+        seq: 1,
+        event: { event: 'host_shutting_down', data: { reason: 'service_disabled' } },
+      });
+      if (useBlob) {
+        activePeer.sendBlobAndCloseImmediately(shutFrame);
+      } else {
+        activePeer.sendBinaryAndCloseImmediately(shutFrame);
+      }
+      await new Promise((r) => setTimeout(r, 25));
+      assert.equal(engine.getConnectionStatus().state, 'host_offline');
+      assert.equal(engine.getConnectionStatus().reason, 'service_disabled');
+
+      // 4. Reconnect, then live revocation via HostShuttingDown('device_revoked') + immediate close
+      const st2 = await engine.invoke('mobile_connect', {});
+      assert.equal(st2.state, 'connected');
+      const revFrame = activeCipher.encryptJson({
+        type: 'event',
+        seq: 2,
+        event: { event: 'host_shutting_down', data: { reason: 'device_revoked' } },
+      });
+      if (useBlob) {
+        activePeer.sendBlobAndCloseImmediately(revFrame);
+      } else {
+        activePeer.sendBinaryAndCloseImmediately(revFrame);
+      }
+      await new Promise((r) => setTimeout(r, 25));
+      const revokedStatus = engine.getConnectionStatus();
+      assert.equal(revokedStatus.state, 'host_offline');
+      assert.equal(revokedStatus.permission, null);
+      assert.ok(revokedStatus.reason?.includes('revoked'));
+
+      // 5. Revoked device reconnect (Reject('device_revoked') + immediate close) rejects with device_revoked
+      mode = 'revoked';
+      const freshEngine = new WebCompanionEngine({
+        storage: engine.store.storage,
+        webSocketFactory: registry.factory,
+        pageOrigin: { protocol: 'http:', host: `192.168.1.${useBlob ? '81' : '80'}:37219` },
+        autoReconnect: false,
+        heartbeatIntervalMs: 0,
+        consumeLocationHash: false,
+      });
+      try {
+        await assert.rejects(
+          () => freshEngine.invoke('mobile_connect', {}),
+          (err) => err.code === 'device_revoked',
+        );
+        assert.equal(freshEngine.getConnectionStatus().permission, null);
+      } finally {
+        freshEngine.dispose();
+      }
+    } finally {
+      engine.dispose();
+    }
+  }
+});
+
+test('Relay WS preserves back-to-back RelayRegistered + Forward(Reject) + immediate close without race (ArrayBuffer & Blob)', async () => {
+  for (const asBlob of [false, true]) {
+    const hostKp = WebIdentityKeyPair.generate();
+    const relayUrl = `wss://relay-${asBlob ? 'blob' : 'buf'}.example.com/ws`;
+    const roomId = 'room-race';
+    const roomTokenB64 = encodeBase64(utf8ToBytes('relay-race-token-32-bytes-long!!'));
+    const registry = createMockWsRegistry();
+    const now = Math.floor(Date.now() / 1000);
+
+    const ticket = issuePairingTicket(
+      hostKp,
+      'Relay Race Host',
+      [{ kind: 'relay', url: relayUrl, priority: 40 }],
+      { relayRoomId: roomId, relayRoomTokenB64: roomTokenB64, nowSecs: now, ttlSecs: 300 },
+    );
+
+    registry.register(relayUrl, (peer) => {
+      peer.onClientMessage = (bytes) => {
+        const frame = decodeRelayFrame(bytes);
+        if (frame.type === 'register') {
+          // Deliver RelayRegistered AND an immediate forwarded Reject + close back-to-back!
+          const regFrame = encodeRelayFrame({
+            type: 'registered',
+            data: { room_id: roomId, role: 'client', conn_id: 'c-race', host_online: true },
+          });
+          const rejectPayload = utf8ToBytes(
+            JSON.stringify({
+              stage: 'reject',
+              error: {
+                code: 'pairing_replayed',
+                message: 'Replayed over relay',
+                retryable: false,
+              },
+            }),
+          );
+          const fwdFrame = encodeRelayFrame({
+            type: 'forward',
+            conn_id: 'c-race',
+            payload: rejectPayload,
+          });
+          peer.sendMultipleSynchronously([regFrame, fwdFrame], { asBlob, closeAfter: true });
+        }
+      };
+    });
+
+    const engine = new WebCompanionEngine({
+      storage: new MemoryStorage(),
+      webSocketFactory: registry.factory,
+      pageOrigin: { protocol: 'https:', host: `relay-${asBlob ? 'blob' : 'buf'}.example.com` },
+      autoReconnect: false,
+      heartbeatIntervalMs: 0,
+      consumeLocationHash: false,
+      transport: { relayHeartbeatIntervalMs: 0 },
+    });
+
+    try {
+      await assert.rejects(
+        () => engine.invoke('mobile_pair_host', { uri: encodePairingUri(ticket) }),
+        (err) => err.code === 'pairing_replayed',
+      );
+    } finally {
+      engine.dispose();
+    }
+  }
+});
+
+test('pairWithUri closes transport cleanly when PairResponse verification throws', async () => {
+  const hostKp = WebIdentityKeyPair.generate();
+  const wrongHostKp = WebIdentityKeyPair.generate();
+  const hostUrl = 'ws://192.168.1.90:37219/ws';
+  const registry = createMockWsRegistry();
+  const now = Math.floor(Date.now() / 1000);
+  const ticket = issuePairingTicket(
+    hostKp,
+    'Real Host',
+    [{ kind: 'lan', url: hostUrl, priority: 10 }],
+    { nowSecs: now, ttlSecs: 300 },
+  );
+
+  let serverPeerRef = null;
+  registry.register(hostUrl, (peer) => {
+    serverPeerRef = peer;
+    peer.onClientMessage = (bytes) => {
+      const msg = JSON.parse(bytesToUtf8(bytes));
+      if (msg.stage === 'pair_request') {
+        const devicePub = WebPublicIdentity.fromB64(msg.device_pubkey_b64);
+        // Signed by the WRONG host key -> verifyPairResponse will throw!
+        const forgedResp = signPairResponse(
+          wrongHostKp,
+          msg.ticket_id,
+          'Evil Host',
+          devicePub,
+          'control',
+          [{ kind: 'lan', url: hostUrl, priority: 10 }],
+          null,
+          now,
+        );
+        peer.sendBinary(utf8ToBytes(JSON.stringify({ stage: 'pair_response', ...forgedResp })));
+      }
+    };
+  });
+
+  const engine = new WebCompanionEngine({
+    storage: new MemoryStorage(),
+    webSocketFactory: registry.factory,
+    pageOrigin: { protocol: 'http:', host: '192.168.1.90:37219' },
+    autoReconnect: false,
+    consumeLocationHash: false,
+  });
+
+  try {
+    await assert.rejects(
+      () => engine.invoke('mobile_pair_host', { uri: encodePairingUri(ticket) }),
+      (err) => err.code === 'pairing_invalid',
+    );
+    assert.ok(
+      serverPeerRef.clientClosedCount >= 1,
+      'Transport WebSocket must be closed when verifyPairResponse throws',
+    );
+  } finally {
+    engine.dispose();
+  }
+});
+
+test('consumePendingHashPairing returns a post-init #pair=... ticket only once (single-use)', () => {
+  const prevWindow = globalThis.window;
+  const hostKp = WebIdentityKeyPair.generate();
+  const ticket = issuePairingTicket(
+    hostKp,
+    'Hash Host',
+    [{ kind: 'lan', url: 'ws://192.168.1.50:37219/ws', priority: 10 }],
+  );
+  const payload = encodeBase64Url(utf8ToBytes(JSON.stringify(ticket)));
+
+  const mockLocation = { hash: '', pathname: '/', search: '' };
+  const mockHistory = {
+    replaceState(_data, _unused, url) {
+      const idx = typeof url === 'string' ? url.indexOf('#') : -1;
+      mockLocation.hash = idx >= 0 ? url.slice(idx) : '';
+    },
+  };
+
+  globalThis.window = {
+    location: mockLocation,
+    history: mockHistory,
+  };
+
+  try {
+    // Initial boot with empty hash
+    assert.equal(consumePendingHashPairing(), null);
+
+    // Simulate post-init hashchange delivering a new #pair=... ticket
+    mockLocation.hash = `#pair=${payload}&session=acp-99&kind=acp`;
+
+    const first = consumePendingHashPairing();
+    assert.equal(first?.payload, payload);
+    assert.equal(first?.targetSessionId, 'acp-99');
+    assert.equal(mockLocation.hash, '');
+
+    // Second call (e.g. React StrictMode double effect) MUST return null, never replay the ticket
+    const second = consumePendingHashPairing();
+    assert.equal(second, null);
+  } finally {
+    if (prevWindow === undefined) {
+      delete globalThis.window;
+    } else {
+      globalThis.window = prevWindow;
+    }
+  }
+});
+
+test('decodePairingTicket rejects malformed JSON field types with pairing_invalid (never raw TypeError/RangeError)', () => {
+  const hostKp = WebIdentityKeyPair.generate();
+  const now = 1_700_000_000;
+  const validTicket = issuePairingTicket(
+    hostKp,
+    'Valid Host',
+    [{ kind: 'lan', url: 'ws://192.168.1.50:37219/ws', priority: 10 }],
+    { nowSecs: now, ttlSecs: 300 },
+  );
+
+  const malformedCases = [
+    { ...validTicket, host_name: 12345 },
+    { ...validTicket, host_id: null },
+    { ...validTicket, host_pubkey_b64: 999 },
+    { ...validTicket, pairing_secret_b64: {} },
+    { ...validTicket, host_signature_b64: [] },
+    { ...validTicket, issued_at: 'not-a-number' },
+    { ...validTicket, expires_at: -5 },
+    { ...validTicket, relay_room_id: 42 },
+    { ...validTicket, relay_room_token_b64: true },
+    { ...validTicket, endpoints: [{ kind: 'carrier_pigeon', url: 'ws://x/ws', priority: 1 }] },
+    { ...validTicket, endpoints: [{ kind: 'lan', url: 123, priority: 1 }] },
+    { ...validTicket, endpoints: [{ kind: 'lan', url: 'ws://x/ws', priority: 999 }] },
+    { ...validTicket, endpoints: [null] },
+  ];
+
+  for (const bad of malformedCases) {
+    const badUri = `cliora-pair://v1/${encodeBase64Url(utf8ToBytes(JSON.stringify(bad)))}`;
+    assert.throws(
+      () => decodePairingTicket(badUri, now),
+      (err) => err && err.name === 'ProtocolEngineError' && err.code === 'pairing_invalid',
+      `Expected ProtocolEngineError(pairing_invalid) for ${JSON.stringify(bad)}`,
+    );
+  }
+});
+
 
