@@ -6,9 +6,11 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
+    "build:mobile": "npm --prefix mobile-app run build",
     "test": "node scripts/test-ui.mjs",
     "test:unit": "node --test tests/native/*.test.mjs",
     "test:unit:all": "node scripts/test-unit.mjs",
+    "test:mobile": "node --test tests/native/mobile-companion-models.test.mjs tests/native/mobile-web-engine.test.mjs tests/native/mobile-web-e2e-interop.test.mjs",
     "verify:projects": "node scripts/test-ui.mjs workspace-projects.spec.ts filter-select-large.spec.ts dialog-portal-menu.spec.ts",
     "test:e2e": "node scripts/test-ui.mjs",
     "verify": "npm run test:unit && npm run build && npm run test",
