@@ -239,6 +239,8 @@ export default {
   resumeSessionHint: '重新连接原会话，保留对话上下文',
   restarting: '正在重启…',
   cloneSession: '再开一个',
+  cloneBeside: '并排再开一个',
+  acpEndpointMissing: '找不到该会话对应的已保存端点，请从新建会话中重新选择端点。',
   copyPath: '复制工作目录路径',
   pathCopied: '已复制路径',
   branchCopied: '已复制分支名',

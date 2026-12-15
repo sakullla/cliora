@@ -288,6 +288,9 @@ pub struct TransportStatus {
     pub kind: &'static str,
     /// local, remote or endpoint.
     pub target: &'static str,
+    /// Stored endpoint id when `target == "endpoint"`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub endpoint_id: Option<String>,
     pub name: Option<String>,
     pub host: Option<String>,
     pub scheme: Option<&'static str>,
@@ -305,6 +308,7 @@ impl TransportStatus {
         Self {
             kind: if remote { "sshStdio" } else { "stdio" },
             target: if remote { "remote" } else { "local" },
+            endpoint_id: None,
             name: None,
             host: None,
             scheme: None,
@@ -320,6 +324,7 @@ impl TransportStatus {
         Self {
             kind: plan.kind.key(),
             target: "endpoint",
+            endpoint_id: Some(plan.id.clone()),
             name: Some(plan.name.clone()),
             host: Some(plan.host.clone()),
             scheme: Some(plan.scheme),
@@ -520,4 +525,29 @@ impl Generation {
 pub(crate) struct Streams {
     pub connection: Mutex<bool>,
     pub sessions: Mutex<HashSet<String>>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn transport_status_carries_endpoint_id_only_for_endpoints() {
+        let stdio = TransportStatus::stdio(false, 1);
+        assert_eq!(stdio.endpoint_id, None);
+
+        let plan = plan_endpoint(&AcpEndpointSettings {
+            id: "ep-alpha".into(),
+            name: "Alpha".into(),
+            kind: EndpointKind::Http,
+            url: "https://agent.example.com/acp".into(),
+            auth: EndpointAuthMode::None,
+            credential_reference: None,
+            http2_prior_knowledge: false,
+        })
+        .expect("endpoint plan");
+        let status = TransportStatus::endpoint(&plan, 2);
+        assert_eq!(status.endpoint_id.as_deref(), Some("ep-alpha"));
+        assert_eq!(status.target, "endpoint");
+    }
 }

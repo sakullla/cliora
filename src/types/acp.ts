@@ -601,6 +601,8 @@ export type AcpConnectionDescriptor = {
 export type AcpTransportStatus = {
   kind: 'stdio' | 'sshStdio' | 'http' | 'websocket';
   target: 'local' | 'remote' | 'endpoint';
+  /** The stored endpoint id, when `target === 'endpoint'`. */
+  endpointId?: string | null;
   /** The endpoint's display name, for an endpoint connection. */
   name: string | null;
   host: string | null;

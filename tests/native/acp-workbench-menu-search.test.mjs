@@ -209,7 +209,7 @@ test('buildStageMoreMenu omits ACP-only & unavailable entries for terminal & rem
   assert.equal(terminalNodes.filter((node) => node.kind === 'submenu').length, 1);
   assert.ok(countTopLevelEntries(terminalNodes) <= 8);
   const topIds = terminalNodes.filter((node) => node.kind !== 'divider').map((node) => node.id);
-  assert.ok(topIds.includes('terminal-clone-or-restart'));
+  assert.ok(topIds.includes('terminal-clone'));
   assert.ok(topIds.includes('worktree-setup'));
   assert.ok(topIds.includes('archive-session'));
   assert.ok(topIds.includes('stage-more-submenu'));

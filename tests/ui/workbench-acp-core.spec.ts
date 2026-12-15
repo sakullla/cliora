@@ -677,3 +677,115 @@ test('R1/R2/R7: archiving persists across reload, same-directory sessions merge,
   await page.keyboard.press('Escape');
   await expect(stageRoot).toHaveCount(0);
 });
+
+test('cloning ACP and Endpoint sessions inherits protocol, mode, and config settings, preserves rail order, and supports clone beside', async ({ page }) => {
+  await installAcpMock(page, {
+    acp: { state: 'supported', evidence: 'interactive', reason: '', entry: { yolo: 'client' } },
+    endpoints: [
+      {
+        id: 'ep-prod',
+        name: 'Prod Endpoint',
+        kind: 'http',
+        url: 'https://agent.example.com/acp',
+        host: 'agent.example.com',
+        scheme: 'wss',
+        secure: true,
+        loopback: false,
+        auth: 'none',
+        credentialReference: null,
+        http2PriorKnowledge: false,
+      },
+    ],
+    conversations: [
+      snapshot({
+        id: 'a1',
+        toolId: 'codex',
+        directory: '/work/repo-clone',
+        mode: 'normal',
+        autoApprove: true,
+        autoApproveToggle: true,
+        connection: { preference: 'auto', requested: 2, version: 2, generation: 1, transport: 'stdio', target: 'local', downgrade: null, limits: [] },
+        config: {
+          modes: null,
+          models: null,
+          options: [
+            { id: 'mode', name: 'Mode', description: null, category: 'mode', type: 'select', currentValue: 'code', options: [{ value: 'code', name: 'Code', description: null, group: null }] },
+            { id: 'model', name: 'Model', description: null, category: 'model', type: 'select', currentValue: 'gpt-5', options: [{ value: 'gpt-5', name: 'GPT-5', description: null, group: null }] },
+            { id: 'effort', name: 'Effort', description: null, category: 'thought_level', type: 'select', currentValue: 'high', options: [{ value: 'high', name: 'High', description: null, group: null }] },
+          ],
+        },
+        info: { title: '源对话', updatedAt: null, usage: null },
+      }),
+      snapshot({
+        id: 'a2',
+        toolId: 'codex',
+        directory: '/work/repo-clone',
+        info: { title: '第二个对话', updatedAt: null, usage: null },
+      }),
+      snapshot({
+        id: 'ep1',
+        toolId: 'endpoint',
+        directory: '',
+        mode: 'normal',
+        autoApprove: true,
+        autoApproveToggle: true,
+        connection: { preference: 'v1', requested: 1, version: 1, generation: 1, transport: 'http', target: 'endpoint', downgrade: null, limits: ['endpointNoClientServices'] },
+        transport: { kind: 'http', target: 'endpoint', endpointId: 'ep-prod', name: 'Prod Endpoint', host: 'agent.example.com', scheme: 'wss', secure: true, auth: 'none', generation: 1, phase: 'ready', error: null },
+        config: {
+          modes: { currentModeId: 'plan', availableModes: [{ id: 'plan', name: 'Plan', description: null }] },
+          models: null,
+          options: [],
+        },
+        info: { title: '端点对话', updatedAt: null, usage: null },
+      }),
+    ],
+  });
+  await openWorkbench(page);
+
+  // Clone a1 via row menu -> inherits interaction='acp', worktreeIntent='given', protocol='auto', mode='yolo' (from autoApprove), and acpInitialSettings.
+  await page.locator('[role="tab"][data-session-id="a1"]').click({ button: 'right' });
+  const rowMenu = page.locator('[data-workbench-menu="root"]');
+  await expect(rowMenu.locator('[data-session-menu-clone]')).toHaveText('再开一个');
+  await expect(rowMenu.locator('[data-session-menu-clone-beside]')).toHaveText('并排再开一个');
+  await rowMenu.locator('[data-session-menu-clone]').click();
+
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __acpTest: { launches: Array<Record<string, unknown>> } }).__acpTest.launches.at(-1))).toMatchObject({
+    toolId: 'codex',
+    directory: '/work/repo-clone',
+    interaction: 'acp',
+    worktreeIntent: 'given',
+    protocol: 'auto',
+    mode: 'yolo',
+    acpInitialSettings: [
+      { selector: 'mode', configId: 'mode', value: 'code' },
+      { selector: 'model', configId: 'model', value: 'gpt-5' },
+      { selector: 'thought_level', configId: 'effort', value: 'high' },
+    ],
+  });
+
+  // New clone sits directly after a1 (before a2) in the rail group.
+  const groupIds = await page.locator('[data-group="dir:/work/repo-clone"] [role="tab"]').evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-session-id')));
+  expect(groupIds.indexOf('a-4')).toBe(groupIds.indexOf('a1') + 1);
+  expect(groupIds.indexOf('a2')).toBeGreaterThan(groupIds.indexOf('a-4'));
+
+  // Clone beside from row menu opens original and new clone side by side.
+  await page.locator('[role="tab"][data-session-id="a1"]').click({ button: 'right' });
+  await page.locator('[data-workbench-menu="root"] [data-session-menu-clone-beside]').click();
+  await expect(page.locator('[data-pane-session="a1"]')).toBeVisible();
+  await expect(page.locator('[data-pane-session="a-5"]')).toBeVisible();
+
+  // Clone Endpoint conversation -> invokes acp_start_endpoint with exact endpointId and inherited options.
+  await page.locator('[role="tab"][data-session-id="ep1"]').click({ button: 'right' });
+  await page.locator('[data-workbench-menu="root"] [data-session-menu-clone]').click();
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __acpTest: { endpointStarts: unknown[] } }).__acpTest.endpointStarts.at(-1))).toEqual([
+    'ep-prod',
+    null,
+    {
+      protocol: 'v1',
+      mode: 'yolo',
+      sessionEnvironment: {
+        initialSettings: [{ selector: 'mode', value: 'plan' }],
+      },
+    },
+  ]);
+});

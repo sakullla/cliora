@@ -239,6 +239,8 @@ export default {
   resumeSessionHint: 'Reconnect to the original conversation',
   restarting: 'Restarting…',
   cloneSession: 'Open another',
+  cloneBeside: 'Open another beside',
+  acpEndpointMissing: 'The saved endpoint for this conversation could not be found. Start a new session and choose an endpoint again.',
   copyPath: 'Copy working directory path',
   pathCopied: 'Path copied',
   branchCopied: 'Branch name copied',

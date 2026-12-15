@@ -2270,7 +2270,7 @@ test('the launcher follows the start preference saved in Settings', async ({ pag
   expect(await page.evaluate(() => (window as unknown as { __worktreeSaves: string[] }).__worktreeSaves)).toEqual(['worktree']);
 });
 
-test('running duplicate follows the preference, while restart and an existing checkout keep the given directory', async ({ page }) => {
+test('duplicate stays in the source directory with explicit terminal interaction, supports clone beside, and ended sessions keep both clone and restart', async ({ page }) => {
   await page.addInitScript(() => {
     Object.assign(window, {
       __worktrees: [
@@ -2288,7 +2288,7 @@ test('running duplicate follows the preference, while restart and an existing ch
   await page.getByRole('button', { name: '更多终端操作' }).click();
   // The launch preference and prepare command live in Settings, not in the context menus.
   const terminal = page.getByRole('menu', { name: '终端操作' });
-  await expect(terminal.getByRole('menuitem', { name: '再开一个' })).toBeVisible();
+  await expect(terminal.getByRole('menuitem', { name: '再开一个', exact: true })).toBeVisible();
   await expect(terminal.getByRole('menuitemradio')).toHaveCount(0);
   await expect(terminal.getByRole('textbox', { name: '准备命令' })).toHaveCount(0);
   await page.keyboard.press('Escape');
@@ -2297,26 +2297,42 @@ test('running duplicate follows the preference, while restart and an existing ch
   const sessionMenu = page.getByRole('menu', { name: 'Codex 会话操作' });
   await expect(sessionMenu.getByRole('menuitemradio', { name: '新建工作树' })).toHaveCount(0);
   await expect(sessionMenu.getByRole('textbox', { name: '准备命令' })).toHaveCount(0);
-  await sessionMenu.getByRole('menuitem', { name: '再开一个' }).click();
+  await expect(sessionMenu.getByRole('menuitem', { name: '并排再开一个', exact: true })).toBeVisible();
+  await sessionMenu.getByRole('menuitem', { name: '再开一个', exact: true }).click();
   await expect.poll(() => page.evaluate(() => (window as unknown as { __launches: Array<Record<string, unknown>> }).__launches.at(-1))).toMatchObject({
-    worktreeIntent: 'preference', directory: 'C:/work', taskText: 'feat: hello?',
+    worktreeIntent: 'given', directory: 'C:/work', interaction: 'terminal',
   });
+  // Cloned session is placed directly after s1 in the rail.
+  await expect(page.locator('[role="tab"][data-session-id="launched-1"]')).toBeVisible();
+  const railIdsAfterClone = await page.locator('[role="tab"][data-session-id]').evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-session-id')));
+  expect(railIdsAfterClone.indexOf('launched-1')).toBe(railIdsAfterClone.indexOf('s1') + 1);
+  // Clone beside opens s1 and the new clone side by side in split view.
+  await page.locator('[role="tab"][data-session-id="s1"]').hover();
+  await page.locator('[role="tab"][data-session-id="s1"]').click({ button: 'right' });
+  await page.getByRole('menu', { name: 'Codex 会话操作' }).getByRole('menuitem', { name: '并排再开一个', exact: true }).click();
+  await expect(page.locator('[data-pane-session="s1"]')).toBeVisible();
+  await expect(page.locator('[data-pane-session="launched-2"]')).toBeVisible();
   await page.getByRole('button', { name: /在工作树中新开会话/ }).click();
   await page.getByRole('menu', { name: '在工作树中新开会话' }).getByRole('menuitemradio', { name: /shop-task/ }).click();
   await expect.poll(() => page.evaluate(() => (window as unknown as { __launches: Array<Record<string, unknown>> }).__launches.at(-1))).toMatchObject({
-    worktreeIntent: 'given', directory: 'C:/work-task',
+    worktreeIntent: 'given', directory: 'C:/work-task', interaction: 'terminal',
   });
 });
 
-test('an ended session restarts in the directory it already had', async ({ page }) => {
+test('an ended session restarts in the directory it already had and still offers Open another', async ({ page }) => {
   await installWorkbenchMock(page);
   await page.goto('/');
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
   await expect(page.locator('.xterm-accessibility-tree').first()).toContainText('codex-ready');
   await page.evaluate(() => (window as unknown as { __exit: (code: number) => void }).__exit(0));
+  await page.getByRole('button', { name: '更多终端操作' }).click();
+  const endedMenu = page.getByRole('menu', { name: '终端操作' });
+  await expect(endedMenu.getByRole('menuitem', { name: '再开一个', exact: true })).toBeVisible();
+  await expect(endedMenu.getByRole('menuitem', { name: '重新启动' })).toBeVisible();
+  await page.keyboard.press('Escape');
   await page.getByRole('button', { name: '重新启动' }).click();
   await expect.poll(() => page.evaluate(() => (window as unknown as { __launches: Array<Record<string, unknown>> }).__launches.at(-1))).toMatchObject({
-    worktreeIntent: 'given', directory: 'C:/work',
+    worktreeIntent: 'given', directory: 'C:/work', interaction: 'terminal',
   });
 });
 

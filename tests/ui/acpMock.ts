@@ -903,10 +903,41 @@ export async function installAcpMock(page: Page, config: Config = {}) {
             };
           }
           if (command === 'acp_start_endpoint') {
-            state.endpointStarts.push([args.endpointId, args.initialPrompt ?? null, (args.options as EndpointLaunchOptions | null) ?? null]);
+            const options = (args.options as EndpointLaunchOptions | null) ?? null;
+            state.endpointStarts.push([args.endpointId, args.initialPrompt ?? null, options]);
             const base = conversations[0];
             if (!base) throw { message: 'mock: an endpoint session needs one conversation fixture' };
-            const started = { ...base, id: `endpoint-${conversations.length + 1}`, toolId: 'endpoint', projectId: null, directory: '', state: 'ready' as const };
+            const ep = state.endpoints.find((item) => item.id === args.endpointId);
+            const started = {
+              ...base,
+              id: `endpoint-${conversations.length + 1}`,
+              toolId: 'endpoint',
+              projectId: null,
+              directory: '',
+              mode: options?.mode ?? base.mode,
+              autoApprove: (options?.mode ?? base.mode) === 'yolo',
+              state: 'ready' as const,
+              endReason: '' as const,
+              connection: {
+                ...base.connection,
+                preference: options?.protocol ?? base.connection.preference,
+                transport: ep?.kind ?? 'http',
+                target: 'endpoint' as const,
+              },
+              transport: {
+                kind: ep?.kind ?? 'http',
+                target: 'endpoint' as const,
+                endpointId: args.endpointId,
+                name: ep?.name ?? base.transport.name,
+                host: ep?.host ?? base.transport.host ?? 'agent.example.com',
+                scheme: ep?.scheme ?? base.transport.scheme ?? 'wss',
+                secure: ep?.secure ?? base.transport.secure ?? true,
+                auth: ep?.auth ?? 'none',
+                generation: 1,
+                phase: 'ready' as const,
+                error: null,
+              },
+            };
             conversations.unshift(started);
             return started;
           }
@@ -1266,7 +1297,7 @@ export async function installAcpMock(page: Page, config: Config = {}) {
             const id = find('a1') ? `a-${conversations.length + 1}` : 'a1';
             const snapshot: Snapshot = {
               hasSshOwner: String(request.projectId ?? '').startsWith('remote:'),
-              id, toolId: String(request.toolId), projectId: (request.projectId as string | null) ?? null, directory: 'C:/work',
+              id, toolId: String(request.toolId), projectId: (request.projectId as string | null) ?? null, directory: String(request.directory || 'C:/work'),
               mode: request.mode === 'yolo' ? 'yolo' : 'normal', interaction: 'acp', state: 'running', nativeSessionId: (request.resumeNativeId as string | null) ?? 'native-1', resume: request.resumeNativeId ? 'resumed' : 'none', authError: null,
               timeline: [{ kind: 'message', id: 'turn-0-user', role: 'user', text: 'first prompt', truncated: false, turnId: 'turn-0', subagent: null }],
               pending: [], grants: [], terminals: [], omittedTerminalIds: [], plans: [], plan: [], commands: [], config: { modes: null, options: [], models: null },

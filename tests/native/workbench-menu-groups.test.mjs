@@ -16,7 +16,8 @@ const LABELS = {
   acpNewWithSummary: '带摘要新建会话',
   acpNewWithSummaryHint: '摘要提示',
   acpNewConversation: '新开一个对话',
-  cloneSession: '克隆会话',
+  cloneSession: '再开一个',
+  cloneBeside: '并排再开一个',
   restartSession: '重新启动',
   restartHint: '重启提示',
   acpFallbackTerminal: '改用终端在此目录启动',
@@ -61,6 +62,7 @@ const FULL_ACP = {
   worktreeCount: 2,
   pinned: false,
   archived: false,
+  canCloneBeside: true,
   detailView: false,
   labels: LABELS,
 };
@@ -103,7 +105,7 @@ test('the stage More menu stays <= 8 level-1 entries, folds secondary items into
   assert.deepEqual(dividers, ['stage-group-session', 'stage-group-more', 'stage-group-danger']);
 
   assert.deepEqual(groupsOf(submenus[0].items), [
-    ['acp-fork', 'acp-fallback-terminal'],
+    ['clone-beside', 'acp-fork', 'acp-fallback-terminal'],
     ['pin-session', 'task-changes', 'copy-path', 'acp-export', 'acp-diagnostics', 'acp-revoke-grants'],
     ['acp-detail-view', 'appearance', 'shortcuts'],
   ]);
@@ -124,6 +126,8 @@ test('the stage More menu gives each entry its own unique icon across level 1 an
   const nodes = buildStageMoreMenu(FULL_ACP);
   assertUniqueIcons(nodes, 'live ACP');
   const icon = new Map(flattenMenuActions(nodes).map((action) => [action.id, action.icon]));
+  assert.equal(icon.get('acp-new-conversation'), 'plus');
+  assert.equal(icon.get('clone-beside'), 'splitPlus');
   assert.equal(icon.get('open-folder'), 'folderOpen');
   assert.equal(icon.get('copy-path'), 'copy');
   assert.equal(icon.get('task-changes'), 'gitCompare');
@@ -153,15 +157,37 @@ test('terminal and remote variants stay <= 8 level-1 entries with clean More sub
   assert.ok(countTopLevelEntries(terminal) <= 8);
   assertUniqueIcons(terminal, 'terminal');
   assert.deepEqual(groupsOf(terminal), [
-    ['terminal-clone-or-restart'],
+    ['terminal-clone'],
     ['rename-session', 'open-folder', 'worktree-setup', 'archive-session'],
     ['stage-more-submenu'],
     ['close-session'],
   ]);
   const termMore = terminal.find((node) => node.kind === 'submenu');
   assert.deepEqual(groupsOf(termMore.items), [
+    ['clone-beside'],
     ['pin-session', 'task-changes', 'copy-path'],
     ['appearance', 'shortcuts'],
+  ]);
+
+  const endedTerminal = buildStageMoreMenu({
+    ...FULL_ACP,
+    isAcp: false,
+    acpIsLive: false,
+    declaredList: false,
+    declaredFork: false,
+    canDeleteHistory: false,
+    turnInFlight: false,
+    running: false,
+    grantsCount: 0,
+    detailView: undefined,
+  });
+  assert.ok(countTopLevelEntries(endedTerminal) <= 8);
+  assertUniqueIcons(endedTerminal, 'ended terminal');
+  assert.deepEqual(groupsOf(endedTerminal), [
+    ['terminal-clone', 'terminal-restart'],
+    ['rename-session', 'open-folder', 'worktree-setup', 'archive-session'],
+    ['stage-more-submenu'],
+    ['close-session'],
   ]);
 
   const remote = buildStageMoreMenu({
@@ -195,7 +221,9 @@ test('the session rail menu includes archive, drops duplicate delete-history, an
     const actions = flattenMenuActions(nodes);
     const icon = new Map(actions.map((action) => [action.id, action.icon]));
     assert.equal(icon.get('archive-session'), 'archive');
-    assert.equal(icon.get('open-folder'), 'folderOpen');
+    assert.equal(icon.get('acp-new-conversation'), 'plus');
+  assert.equal(icon.get('clone-beside'), 'splitPlus');
+  assert.equal(icon.get('open-folder'), 'folderOpen');
     assert.equal(icon.get('copy-path'), 'copy');
     assert.equal(icon.get('acp-revoke-grants'), 'shieldOff');
     assert.equal(icon.has('acp-delete-history'), false);
@@ -204,7 +232,7 @@ test('the session rail menu includes archive, drops duplicate delete-history, an
 
 test('the menu icons exist in the shared icon set', () => {
   const iconSrc = readFileSync(new URL('../../src/components/Icon.tsx', import.meta.url), 'utf8');
-  for (const name of ['archive', 'folderOpen', 'shieldOff', 'gitCompare', 'more']) {
+  for (const name of ['archive', 'folderOpen', 'shieldOff', 'gitCompare', 'more', 'splitPlus']) {
     assert.match(iconSrc, new RegExp(`'${name}'`), `IconName lacks ${name}`);
     assert.match(iconSrc, new RegExp(`\\n  ${name}: '`), `icon path for ${name} is missing`);
   }

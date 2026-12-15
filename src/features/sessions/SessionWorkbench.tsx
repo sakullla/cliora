@@ -70,6 +70,14 @@ import { clearDiffKept, remapDiffKept } from './acp/diffKeptModel';
 import { acpDisplayVars, acpNoticeAllowed, acpNoticeChime, acpNoticeEdge, acpZoomAction, type AcpNoticeState } from './acp/acpDisplay';
 import { WorkbenchMenu } from './WorkbenchMenu';
 import { buildConversationTargetMenu, buildSessionRowMenu, buildStageMoreMenu, type ConversationTargetCallbacks, type WorkbenchMenuNode } from './workbenchMenuModel';
+import {
+  buildCloneAcpRequest,
+  buildCloneEndpointOptions,
+  buildCloneTerminalRequest,
+  insertAfterInArrangement,
+  isEndpointSession,
+  resolveEndpointId,
+} from './sessionClone';
 import { readAcpContextTarget, type AcpContextActions } from './acp/acpContextTarget';
 import type {
   AcpAttachment,
@@ -78,6 +86,7 @@ import type {
   AcpInitialSetting,
   AcpMcpServer,
   AcpProtocolPreference,
+  AcpSessionEnvironment,
   AcpSessionSnapshot,
   AcpSystemPromptMode,
   EndpointLaunchOptions,
@@ -1007,6 +1016,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
    *  directory, and it is never replaced by one when it fails. */
   const [endpointRows, setEndpointRows] = useState<AcpEndpointSummary[]>([]);
   const [endpointId, setEndpointId] = useState('');
+  /** In-memory session environment (additionalDirectories, systemPrompt, mcpServers) launched in this window so clones inherit it without persisting credentials. */
+  const acpEnvironmentsRef = useRef<Map<string, AcpSessionEnvironment>>(new Map());
   const [dialogError, setDialogError] = useState('');
   const [customRemotePath, setCustomRemotePath] = useState('');
   // Saved folders the selected host reported as gone, keyed by host so a switch never borrows another host's answer.
@@ -2311,7 +2322,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     deleteNativeSession: (id, nativeId) => acp.deleteNativeSession(id, nativeId),
     resumeNative: async (id, nativeId) => { const row = acpSessionRow(id); if (row) await resumeNativeConversation(row, nativeId); },
     reattachRemote: (id) => reconnectHostedConversation(id),
-    newConversation: async (id) => { const row = acpSessionRow(id); if (row) await launchInDirectory(row, 'acp'); },
+    newConversation: async (id) => { const row = acpSessionRow(id); if (row) await cloneSession(row); },
     reconnect: async (id) => {
       const reconnected = await acp.reconnect(id);
       if (reconnected) registerConversation(reconnected);
@@ -3123,6 +3134,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     remoteReplacements.current.delete(id);
     pendingRestored.current.delete(id);
     liveSessionIds.current.delete(id);
+    acpEnvironmentsRef.current.delete(id);
     sessionStateUpdates.current.delete(id);
     firstSeenAt.current.delete(id);
     seenRunning.current.delete(id);
@@ -3651,6 +3663,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         const prefillOnly = dialogPrefillDraftOnly.current;
         const rawDraft = initialPrompt;
         const snapshot = await acp.startEndpoint(endpointId, prefillOnly ? null : (rawDraft.trim() || null), endpointOptions);
+        if (endpointOptions.sessionEnvironment) acpEnvironmentsRef.current.set(snapshot.id, endpointOptions.sessionEnvironment);
         if (prefillOnly && rawDraft.trim()) writeAcpDraft(snapshot.id, rawDraft);
         registerConversation(snapshot);
         onFailure(null);
@@ -3808,6 +3821,18 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           })(),
         } : {}),
       };
+      const launchAcpEnv: AcpSessionEnvironment | null = !fallback && dialogInteraction === 'acp'
+        ? (() => {
+          const servers = acpServerSpecs();
+          const hasEnv = acpDirectories.length > 0 || !!acpPrompt.trim() || servers.length > 0;
+          if (!hasEnv) return null;
+          return {
+            ...(acpDirectories.length ? { additionalDirectories: [...acpDirectories] } : {}),
+            ...(acpPrompt.trim() ? { systemPrompt: { text: acpPrompt.trim(), mode: acpPromptMode } } : {}),
+            ...(servers.length ? { mcpServers: servers } : {}),
+          };
+        })()
+        : null;
       // An explicit creation runs in the background: the dialog closes at once,
       // real stages arrive as events and no other session is blocked.
       if (confirmed) {
@@ -3851,6 +3876,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         setDialogError('');
         void native.launchCli(tracked).then((result) => {
           const openedId = workbenchSessionId(result);
+          if (openedId && launchAcpEnv) acpEnvironmentsRef.current.set(openedId, launchAcpEnv);
           if (openedId && prefillOnly && rawDraft.trim()) writeAcpDraft(openedId, rawDraft);
           void settleWorktreeOperation(operationId, result, watched);
         }).catch((error) => {
@@ -3862,6 +3888,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       if (result.warnings?.length) setNotice(result.warnings.join('\n'));
       const opened = await adoptLaunchResult(result);
       if (opened) {
+        if (launchAcpEnv) acpEnvironmentsRef.current.set(opened, launchAcpEnv);
         if (prefillOnly && rawDraft.trim()) writeAcpDraft(opened, rawDraft);
         dialogPrefillDraftOnly.current = false;
         onFailure(null);
@@ -4104,57 +4131,109 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     return { id: saved.id, toolId: saved.toolId, projectId: saved.projectId, directory: saved.directory, mode: saved.mode, running: false, exitCode: null };
   }
 
+  /** Place a newly cloned session directly after its source in the rail, optionally beside it in split view, and focus it once mounted. */
+  function placeClonedSession(sourceId: string | undefined, openedId: string, projectId: string | null | undefined, beside: boolean, prefillDraft?: string) {
+    if (sourceId && sourceId !== openedId) {
+      const visibleSeed = sessionsRef.current.map((item) => item.id);
+      setArrangement((current) => insertAfterInArrangement(current, sourceId, openedId, RAIL_ORDER_LIMIT, visibleSeed));
+      if (beside && splitRoom) setSplit([sourceId, openedId]);
+    }
+    selectPendingSession(openedId, projectId);
+    if (prefillDraft?.trim()) {
+      requestAnimationFrame(() => {
+        const handle = acpHandles.current.get(openedId);
+        handle?.fillDraft(prefillDraft);
+        handle?.focus();
+      });
+    } else {
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        if (selectedIdRef.current === openedId) focusSession(openedId);
+      }));
+    }
+  }
+
   /**
-   * The two documented recoveries in the same working directory: a new conversation
-   * (a fresh native session, nothing replayed) or an explicit terminal start that reuses
-   * the directory and project configuration an earlier attempt created.
+   * Launch a fresh session in the target session's working directory (or endpoint),
+   * strictly preserving the requested interaction kind, mode, protocol, and ACP settings.
+   * Never creates an implicit worktree: worktree creation belongs to explicit Worktree flows.
    */
   async function launchInDirectory(
     session: WorkbenchSession,
     interaction: 'acp' | 'terminal',
     login = false,
     prefillDraft?: string,
-    options?: { notice?: string; rethrow?: boolean },
+    options?: { notice?: string; rethrow?: boolean; sourceId?: string; beside?: boolean },
   ) {
     if (busy) return;
     setBusy(session.id);
     setActionError('');
     setNotice('');
     try {
-      const tool = tools.find((item) => item.id === session.toolId);
+      const sourceSnapshot = acpStore.get(session.id)?.snapshot ?? null;
+      const inheritedEnv = acpEnvironmentsRef.current.get(session.id) ?? null;
+
+      if (interaction === 'acp' && isEndpointSession(session, sourceSnapshot)) {
+        let epId = resolveEndpointId(sourceSnapshot, endpointRows);
+        if (!epId) {
+          const fresh = await acp.endpoints().catch(() => endpointRows);
+          if (fresh !== endpointRows) setEndpointRows(fresh);
+          epId = resolveEndpointId(sourceSnapshot, fresh);
+        }
+        if (!epId) throw new Error(t('sessions.acpEndpointMissing'));
+        const endpointOptions = buildCloneEndpointOptions({
+          session,
+          snapshot: sourceSnapshot,
+          inheritedEnvironment: inheritedEnv,
+        });
+        const started = await acp.startEndpoint(epId, null, endpointOptions);
+        if (inheritedEnv) acpEnvironmentsRef.current.set(started.id, inheritedEnv);
+        if (prefillDraft?.trim()) writeAcpDraft(started.id, prefillDraft);
+        registerConversation(started);
+        onFailure(null);
+        if (options?.notice) setNotice(options.notice);
+        if (activeTargetId !== 'local') {
+          selectionTarget.current = 'local';
+          setActiveTargetId('local');
+          onRemoteTargetChange?.('local');
+        }
+        placeClonedSession(options?.sourceId ?? session.id, started.id, null, !!options?.beside, prefillDraft);
+        return;
+      }
+
+      const tool = tools.find((item) => item.id === session.toolId) ?? null;
       if (interaction === 'acp') {
         const target = libraryHostId(session.projectId, remoteProjects);
         if (!target) throw new Error(t('sessions.workspaceUnavailable', { path: session.directory }));
-        if (!await ensureAcpDependency(tool, target,
+        if (!await ensureAcpDependency(tool ?? undefined, target,
           () => launchSelection.current.host === target)) return;
+      } else if (!login && launchSettings && launchSettings.selected !== 'workbench') {
+        const updated = await native.setPreferredTerminal('workbench').catch(() => null);
+        if (updated) setLaunchSettings(updated);
       }
-      // Keep YOLO only when the target interaction declares it: an ACP session
-      // started with client-side YOLO opens in normal mode when switched to a
-      // terminal whose adapter declares no YOLO arguments.
-      const mode: LaunchMode = session.mode === 'yolo'
-        && (!tool || launchYoloSupport(tool, interaction).available)
-        ? 'yolo'
-        : 'normal';
-      const result = await native.launchCli(login
+
+      const request = login
         // The confirmed preview and this launch send the same request.
         ? terminalLoginRequest(session)
-        : {
-          ...inheritedBinding(session),
-          toolId: session.toolId,
-          projectId: session.projectId,
-          sessionId: null,
-          mode,
-          directory: session.directory || null,
-          worktreeIntent: 'given',
-          initialPrompt: null,
-          resumeLatest: false,
-          interaction,
-        });
+        : interaction === 'acp'
+          ? buildCloneAcpRequest({
+            session,
+            snapshot: sourceSnapshot,
+            tool,
+            binding: inheritedBinding(session),
+            inheritedEnvironment: inheritedEnv,
+          })
+          : buildCloneTerminalRequest({
+            session,
+            tool,
+            binding: inheritedBinding(session),
+          });
+      const result = await native.launchCli(request);
       const opened = workbenchSessionId(result);
       if (opened) {
         if (isAcpLaunch(result)) {
           const snapshot = await acp.session(opened);
           if (!snapshot) throw new Error(t('sessions.startedSessionMissing'));
+          if (inheritedEnv) acpEnvironmentsRef.current.set(opened, inheritedEnv);
           if (prefillDraft?.trim()) writeAcpDraft(opened, prefillDraft);
           registerConversation(snapshot);
         } else {
@@ -4169,14 +4248,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         } else if (warningText) {
           setNotice(warningText);
         }
-        selectPendingSession(opened, result.projectId);
-        if (prefillDraft?.trim()) {
-          requestAnimationFrame(() => {
-            const handle = acpHandles.current.get(opened);
-            handle?.fillDraft(prefillDraft);
-            handle?.focus();
-          });
-        }
+        placeClonedSession(options?.sourceId, opened, result.projectId, !!options?.beside, prefillDraft);
         return;
       }
       if (result.warnings?.length) setNotice(result.warnings.join('\n'));
@@ -4187,52 +4259,67 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     } finally { setBusy(''); refreshLedger(); }
   }
 
-  async function restartOrCloneSession(session: WorkbenchSession, replaceEnded: boolean, directoryIntent?: 'given' | 'preference') {
+  /**
+   * One-click clone of any session (Terminal, local/remote ACP, or Endpoint):
+   * preserves the source session's interaction kind, directory, mode, protocol,
+   * and settings without creating an implicit worktree.
+   */
+  async function cloneSession(
+    session: WorkbenchSession,
+    options?: { beside?: boolean; directoryOverride?: string; projectIdOverride?: string | null },
+  ) {
+    const sourceSnapshot = acpStore.get(session.id)?.snapshot ?? null;
+    const isAcp = !!conversationOf(session.id) || isEndpointSession(session, sourceSnapshot);
+    const target: WorkbenchSession = {
+      ...session,
+      ...(options?.directoryOverride !== undefined ? { directory: options.directoryOverride } : {}),
+      ...(options?.projectIdOverride !== undefined ? { projectId: options.projectIdOverride } : {}),
+    };
+    await launchInDirectory(target, isAcp ? 'acp' : 'terminal', false, undefined, {
+      sourceId: session.id,
+      beside: options?.beside,
+    });
+  }
+
+  /** Restart an ended terminal session in-place in its own directory, replacing the ended tab. */
+  async function restartEndedSession(session: WorkbenchSession) {
     if (busy) return;
     const remote = !!session.projectId?.startsWith('remote:');
-    const wantsNew = directoryIntent === 'given' ? false : !replaceEnded && !remote;
-    setBusy(replaceEnded ? `restart:${session.id}` : `clone:${session.id}`);
+    setBusy(`restart:${session.id}`);
     setActionError('');
     setNotice('');
     try {
-      let useWorkbench = launchSettings?.selected === 'workbench';
       if (launchSettings && launchSettings.selected !== 'workbench') {
         const updated = await native.setPreferredTerminal('workbench').catch(() => null);
         if (updated) setLaunchSettings(updated);
-        useWorkbench = updated?.selected === 'workbench';
       }
-      const intent = wantsNew && useWorkbench ? 'preference' : 'given';
-      const taskLine = intent === 'preference' ? firstTaskLine(taskTitle(session)) : null;
-      const resumeRemoteId = replaceEnded && remote && session.connectionState === 'remote_ended' ? session.remoteSessionId : null;
-      const tool = tools.find((item) => item.id === session.toolId);
-      const nextInteraction = launchInteraction(tool, launchSettings, { remote, resume: !!resumeRemoteId });
-      const mode: LaunchMode = session.mode === 'yolo'
-        && (!tool || launchYoloSupport(tool, nextInteraction).available)
-        ? 'yolo'
-        : 'normal';
+      const resumeRemoteId = remote && session.connectionState === 'remote_ended' ? session.remoteSessionId : null;
+      const tool = tools.find((item) => item.id === session.toolId) ?? null;
+      const baseRequest = buildCloneTerminalRequest({
+        session,
+        tool,
+        binding: inheritedBinding(session),
+      });
       const result = await native.launchCli({
-        ...inheritedBinding(session),
-        toolId: session.toolId,
-        projectId: session.projectId,
-        sessionId: null,
-        mode,
-        directory: session.directory || null,
-        worktreeIntent: intent,
-        ...(resumeRemoteId ? { remoteIntent: { kind: 'resume', remoteSessionId: resumeRemoteId } } : {}),
-        ...(taskLine ? { taskText: taskLine } : {}),
+        ...baseRequest,
+        ...(resumeRemoteId ? { remoteIntent: { kind: 'resume' as const, remoteSessionId: resumeRemoteId } } : {}),
       });
       if (result.warnings?.length) setNotice(result.warnings.join('\n'));
       const opened = await adoptLaunchResult(result);
       if (opened) {
         if (resumeRemoteId) remoteReplacements.current.set(opened, session.id);
-        if (replaceEnded && !session.running && !resumeRemoteId) {
+        if (!session.running && !resumeRemoteId) {
+          setArrangement((current) => remapArrangement(current, { [session.id]: opened }));
           await native.closeWorkbenchSession(session.id).catch(() => {});
-          forgetSession(session.id);
+          forgetSession(session.id, { preserveArrangement: true });
         }
         onFailure(null);
         selectPendingSession(opened, result.projectId);
         const listed = await native.listWorkbenchSessions().catch(() => sessions);
         if (Array.isArray(listed)) applyListedSessions(listed);
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+          if (selectedIdRef.current === opened) focusSession(opened);
+        }));
         return;
       }
       setNotice(result.status === 'desktop_requested' ? t('sessions.desktopOpened') : t('sessions.externalOpened'));
@@ -4446,7 +4533,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     setWorktreeMenuOpen(false);
     if (worktree.current || !worktree.path) return;
     const targetProject = availableProjects.find((item) => !item.workspaceBacked && item.path && sameDirectory(item.path, worktree.path)) ?? null;
-    await restartOrCloneSession({ ...session, projectId: targetProject?.id ?? null, directory: worktree.path }, false, 'given');
+    await cloneSession(session, { directoryOverride: worktree.path, projectIdOverride: targetProject?.id ?? null });
   }
 
   async function submitComposer() {
@@ -4589,11 +4676,12 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   // sessions under new ids and maps the ranks across, so the rail comes back in the same order;
   // a session that only restores on a later retry still returns to its old place.
   useEffect(() => {
+    const allPresent = [...sessions, ...conversationRows];
     setArrangement((current) => {
       const ranked = new Set([...current.order, ...current.pinned]);
-      const missing = sessions.filter((session) => !ranked.has(session.id)).map((session) => session.id);
+      const missing = allPresent.filter((session) => !ranked.has(session.id)).map((session) => session.id);
       if (!missing.length) return current;
-      const live = new Set(sessions.map((session) => session.id));
+      const live = new Set(allPresent.map((session) => session.id));
       // Ranks of sessions not on screen wait for a restore that may never come; keep the list
       // bounded by dropping those, never a rank that belongs to a session on screen.
       let order = [...current.order, ...missing];
@@ -4602,7 +4690,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       }
       return { ...current, order };
     });
-  }, [sessions]);
+  }, [sessions, conversationRows]);
 
   useEffect(() => {
     try { localStorage.setItem(RAIL_ARRANGE_KEY, JSON.stringify(arrangement)); } catch { /* Storage is optional. */ }
@@ -6583,7 +6671,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                           new run. They carry different marks and their own names, so a narrow bar
                           that hides the labels still tells them apart. */}
                       {canResume && <Button variant="primary" size="sm" className={styles.endedRestart} disabled={!!busy || restoring} aria-label={t('sessions.resumeSession')} title={t('sessions.resumeSessionHint')} onClick={() => void reconnectLocalSession(session)} icon={<Icon name="refresh" size={13} />}><span className={styles.endedRestartLabel}>{busy === 'restore:' + session.id ? t('sessions.resumingSession') : t('sessions.resumeSession')}</span><span className={styles.endedRestartShort} aria-hidden="true">{t('sessions.resumeShort')}</span></Button>}
-                      <Button variant={canResume ? 'secondary' : 'primary'} size="sm" className={styles.endedRestart} disabled={!!busy || restoring} aria-label={session.reattachable ? t('sessions.reattachShort') : t('sessions.restartSession')} title={session.reattachable ? t('sessions.reattachRemote') : t('sessions.restartHint')} onClick={() => void (session.reattachable ? reattachSession(session) : restartOrCloneSession(session, true))} icon={<Icon name={session.reattachable ? 'server' : 'play'} size={13} />}><span className={styles.endedRestartLabel}>{session.reattachable ? t(busy === 'reattach:' + session.id ? 'sessions.reattaching' : 'sessions.reattachShort') : busy === 'restart:' + session.id ? t('sessions.restarting') : t('sessions.restartSession')}</span><span className={styles.endedRestartShort} aria-hidden="true">{session.reattachable ? t('sessions.reattachShort') : t('sessions.restartShort')}</span></Button>
+                      <Button variant={canResume ? 'secondary' : 'primary'} size="sm" className={styles.endedRestart} disabled={!!busy || restoring} aria-label={session.reattachable ? t('sessions.reattachShort') : t('sessions.restartSession')} title={session.reattachable ? t('sessions.reattachRemote') : t('sessions.restartHint')} onClick={() => void (session.reattachable ? reattachSession(session) : restartEndedSession(session))} icon={<Icon name={session.reattachable ? 'server' : 'play'} size={13} />}><span className={styles.endedRestartLabel}>{session.reattachable ? t(busy === 'reattach:' + session.id ? 'sessions.reattaching' : 'sessions.reattachShort') : busy === 'restart:' + session.id ? t('sessions.restarting') : t('sessions.restartSession')}</span><span className={styles.endedRestartShort} aria-hidden="true">{session.reattachable ? t('sessions.reattachShort') : t('sessions.restartShort')}</span></Button>
                       {writeRecoveryNeeded && <Button variant="primary" size="sm" className={styles.endedRestart} disabled={!!busy} title={t('common.remoteWrite.unknown')} onClick={() => requestWriteRecovery(remoteTargetId)} icon={<Icon name="alert" size={13} />}><span className={styles.endedRestartLabel}>{t('common.remoteWrite.open')}</span></Button>}
                     </div> : visible && session.running && mobileOwnsWidth && ptyGrid ? <div className={styles.endedBar} data-mobile-width-owner={session.id}>
                       <span className={styles.endedGlyph}><Icon name="connections" size={15} /></span>
@@ -7106,6 +7194,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           worktreeCount: ledger.length,
           pinned,
           archived,
+          canCloneBeside: splitRoom,
           detailView: conversation ? readAcpDetail(session.id) : undefined,
           labels: {
             acpDetailView: t('sessions.acpDetailView'),
@@ -7117,6 +7206,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
             acpNewWithSummaryHint: t('sessions.acpNewWithSummaryHint'),
             acpNewConversation: t('sessions.acpNewConversation'),
             cloneSession: t('sessions.cloneSession'),
+            cloneBeside: t('sessions.cloneBeside'),
             restartSession: t('sessions.restartSession'),
             restartHint: t('sessions.restartHint'),
             acpFallbackTerminal: t('sessions.acpFallbackTerminal'),
@@ -7144,9 +7234,11 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
               void acpHandle.forkCurrent().catch((value) => setActionError(formatFailure(value, t('sessions.acpForkFailed'), t('sessions.failureHint'))));
             }),
             onSummary: () => openConversationDialog((acpHandle) => acpHandle.openNewWithSummary()),
-            onNewConversation: () => { void launchInDirectory(session, 'acp'); },
-            onCloneOrRestart: () => { void restartOrCloneSession(session, !session.running); },
-            onFallbackTerminal: () => { void launchInDirectory(session, 'terminal'); },
+            onNewConversation: () => { void cloneSession(session); },
+            onCloneSession: () => { void cloneSession(session); },
+            onCloneBeside: () => { void cloneSession(session, { beside: true }); },
+            onRestartSession: () => { void restartEndedSession(session); },
+            onFallbackTerminal: () => { void launchInDirectory(session, 'terminal', false, undefined, { sourceId: session.id }); },
             onExportMarkdown: () => openConversationDialog((acpHandle) => acpHandle.openExport()),
             onDiagnostics: () => openConversationDialog((acpHandle) => acpHandle.openDiagnostics()),
             onRevokeGrants: () => { void acpHandles.current.get(session.id)?.revokeAllGrants(); },
@@ -7195,6 +7287,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           pinned,
           archived,
           canOpenBeside: !!besideTarget,
+          canCloneBeside: splitRoom,
           labels: {
             acpHistoryOpen: t('sessions.acpHistoryOpen'),
             acpForkConversation: t('sessions.acpForkConversation'),
@@ -7203,6 +7296,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
             acpNewWithSummaryHint: t('sessions.acpNewWithSummaryHint'),
             acpNewConversation: t('sessions.acpNewConversation'),
             cloneSession: t('sessions.cloneSession'),
+            cloneBeside: t('sessions.cloneBeside'),
             restartSession: t('sessions.restartSession'),
             restartHint: t('sessions.restartHint'),
             acpFallbackTerminal: t('sessions.acpFallbackTerminal'),
@@ -7235,9 +7329,11 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
               void acpHandle.forkCurrent().catch((value) => setActionError(formatFailure(value, t('sessions.acpForkFailed'), t('sessions.failureHint'))));
             }),
             onSummary: () => openConversationDialog((acpHandle) => acpHandle.openNewWithSummary()),
-            onNewConversation: () => { void launchInDirectory(session, 'acp'); },
-            onCloneOrRestart: () => { void restartOrCloneSession(session, !session.running); },
-            onFallbackTerminal: () => { void launchInDirectory(session, 'terminal'); },
+            onNewConversation: () => { void cloneSession(session); },
+            onCloneSession: () => { void cloneSession(session); },
+            onCloneBeside: () => { void cloneSession(session, { beside: true }); },
+            onRestartSession: () => { void restartEndedSession(session); },
+            onFallbackTerminal: () => { void launchInDirectory(session, 'terminal', false, undefined, { sourceId: session.id }); },
             onHistory: () => openConversationDialog((acpHandle) => acpHandle.openHistory()),
             onExportMarkdown: () => openConversationDialog((acpHandle) => acpHandle.openExport()),
             onDiagnostics: () => openConversationDialog((acpHandle) => acpHandle.openDiagnostics()),

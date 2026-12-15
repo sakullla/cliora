@@ -78,6 +78,7 @@ export type StageMoreMenuLabels = {
   acpNewWithSummaryHint: string;
   acpNewConversation: string;
   cloneSession: string;
+  cloneBeside?: string;
   restartSession: string;
   restartHint: string;
   acpFallbackTerminal: string;
@@ -114,6 +115,9 @@ export type StageMoreMenuCallbacks = {
   onFork?: () => void;
   onSummary?: () => void;
   onNewConversation?: () => void;
+  onCloneSession?: () => void;
+  onCloneBeside?: () => void;
+  onRestartSession?: () => void;
   onCloneOrRestart?: () => void;
   onFallbackTerminal?: () => void;
   onExportMarkdown?: () => void;
@@ -157,6 +161,8 @@ export type StageMoreMenuContext = {
   worktreeCount: number;
   pinned: boolean;
   archived?: boolean;
+  /** Whether the viewport has room to open a cloned session beside this one in split view. */
+  canCloneBeside?: boolean;
   /** Whether the live conversation approves without asking; absent when unavailable. */
   autoApprove?: boolean;
   /** Whether the conversation shows its detailed process; absent outside a conversation
@@ -288,21 +294,34 @@ export function buildStageMoreMenu(ctx: StageMoreMenuContext): WorkbenchMenuNode
     nodes.push({
       kind: 'action',
       id: 'acp-new-conversation',
-      label: labels.acpNewConversation,
-      icon: 'chat',
+      label: labels.cloneSession,
+      icon: 'plus',
       disabled: ctx.busy,
-      onSelect: callbacks?.onNewConversation,
+      dataAttrs: { 'data-session-menu-clone': '' },
+      onSelect: callbacks?.onCloneSession ?? callbacks?.onNewConversation,
     });
   } else {
     nodes.push({
       kind: 'action',
-      id: 'terminal-clone-or-restart',
-      label: ctx.running ? labels.cloneSession : labels.restartSession,
-      icon: ctx.running ? 'plus' : 'refresh',
+      id: 'terminal-clone',
+      label: labels.cloneSession,
+      icon: 'plus',
       disabled: ctx.busy,
-      ariaDescription: !ctx.running ? labels.restartHint : undefined,
-      onSelect: callbacks?.onCloneOrRestart,
+      dataAttrs: { 'data-session-menu-clone': '' },
+      onSelect: callbacks?.onCloneSession ?? (ctx.running ? callbacks?.onCloneOrRestart : undefined),
     });
+    if (!ctx.running) {
+      nodes.push({
+        kind: 'action',
+        id: 'terminal-restart',
+        label: labels.restartSession,
+        icon: 'refresh',
+        disabled: ctx.busy,
+        ariaDescription: labels.restartHint,
+        dataAttrs: { 'data-session-menu-restart': '' },
+        onSelect: callbacks?.onRestartSession ?? callbacks?.onCloneOrRestart,
+      });
+    }
   }
 
   // Group 2: Core session & workspace actions.
@@ -349,6 +368,17 @@ export function buildStageMoreMenu(ctx: StageMoreMenuContext): WorkbenchMenuNode
 
   // Group 3: Secondary / maintenance actions folded into a single "More" submenu.
   const moreItems: WorkbenchMenuNode[] = [];
+  if (ctx.canCloneBeside && labels.cloneBeside) {
+    moreItems.push({
+      kind: 'action',
+      id: 'clone-beside',
+      label: labels.cloneBeside,
+      icon: 'splitPlus',
+      disabled: ctx.busy,
+      dataAttrs: { 'data-session-menu-clone-beside': '' },
+      onSelect: callbacks?.onCloneBeside,
+    });
+  }
   if (ctx.isAcp) {
     if (ctx.acpIsLive && ctx.declaredFork) {
       moreItems.push({
@@ -381,6 +411,8 @@ export function buildStageMoreMenu(ctx: StageMoreMenuContext): WorkbenchMenuNode
       disabled: ctx.busy,
       onSelect: callbacks?.onFallbackTerminal,
     });
+    moreItems.push({ kind: 'divider', id: 'stage-more-session-divider' });
+  } else if (moreItems.length > 0) {
     moreItems.push({ kind: 'divider', id: 'stage-more-session-divider' });
   }
 
@@ -593,11 +625,23 @@ export function buildSessionRowMenu(ctx: SessionRowMenuContext): WorkbenchMenuNo
     nodes.push({
       kind: 'action',
       id: 'acp-new-conversation',
-      label: labels.acpNewConversation,
-      icon: 'chat',
+      label: labels.cloneSession,
+      icon: 'plus',
       disabled: ctx.busy,
-      onSelect: callbacks?.onNewConversation,
+      dataAttrs: { 'data-session-menu-clone': '' },
+      onSelect: callbacks?.onCloneSession ?? callbacks?.onNewConversation,
     });
+    if (ctx.canCloneBeside && labels.cloneBeside) {
+      nodes.push({
+        kind: 'action',
+        id: 'clone-beside',
+        label: labels.cloneBeside,
+        icon: 'splitPlus',
+        disabled: ctx.busy,
+        dataAttrs: { 'data-session-menu-clone-beside': '' },
+        onSelect: callbacks?.onCloneBeside,
+      });
+    }
     nodes.push({
       kind: 'action',
       id: 'acp-fallback-terminal',
@@ -638,13 +682,36 @@ export function buildSessionRowMenu(ctx: SessionRowMenuContext): WorkbenchMenuNo
   } else {
     nodes.push({
       kind: 'action',
-      id: 'terminal-clone-or-restart',
-      label: ctx.running ? labels.cloneSession : labels.restartSession,
-      icon: ctx.running ? 'plus' : 'refresh',
+      id: 'terminal-clone',
+      label: labels.cloneSession,
+      icon: 'plus',
       disabled: ctx.busy,
-      ariaDescription: !ctx.running ? labels.restartHint : undefined,
-      onSelect: callbacks?.onCloneOrRestart,
+      dataAttrs: { 'data-session-menu-clone': '' },
+      onSelect: callbacks?.onCloneSession ?? (ctx.running ? callbacks?.onCloneOrRestart : undefined),
     });
+    if (ctx.canCloneBeside && labels.cloneBeside) {
+      nodes.push({
+        kind: 'action',
+        id: 'clone-beside',
+        label: labels.cloneBeside,
+        icon: 'splitPlus',
+        disabled: ctx.busy,
+        dataAttrs: { 'data-session-menu-clone-beside': '' },
+        onSelect: callbacks?.onCloneBeside,
+      });
+    }
+    if (!ctx.running) {
+      nodes.push({
+        kind: 'action',
+        id: 'terminal-restart',
+        label: labels.restartSession,
+        icon: 'refresh',
+        disabled: ctx.busy,
+        ariaDescription: labels.restartHint,
+        dataAttrs: { 'data-session-menu-restart': '' },
+        onSelect: callbacks?.onRestartSession ?? callbacks?.onCloneOrRestart,
+      });
+    }
   }
 
   nodes.push({ kind: 'divider', id: 'row-dir-divider' });
