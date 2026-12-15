@@ -36,7 +36,9 @@ import { hmac } from '../../mobile-app/node_modules/@noble/hashes/hmac.js';
 import { sha256 } from '../../mobile-app/node_modules/@noble/hashes/sha2.js';
 import { x25519 } from '../../mobile-app/node_modules/@noble/curves/ed25519.js';
 import {
+  canRedeemSameOriginShortCode,
   consumePendingHashPairing,
+  redeemPairingShortCode as redeemClientShortCode,
   runBarcodeScannerFlow,
 } from '../../mobile-app/src/lib/mobileClient.ts';
 
@@ -1522,6 +1524,335 @@ test('decodePairingTicket rejects malformed JSON field types with pairing_invali
       (err) => err && err.name === 'ProtocolEngineError' && err.code === 'pairing_invalid',
       `Expected ProtocolEngineError(pairing_invalid) for ${JSON.stringify(bad)}`,
     );
+  }
+});
+
+// ---------------------------------------------------------------------------
+// 10. Short-code HTTP error classification & same-origin runtime guard
+// ---------------------------------------------------------------------------
+
+test('redeemPairingShortCode classifies desktop 404/429/500/200 and non-desktop 405/404/200 HTML responses accurately', async () => {
+  const hostKp = WebIdentityKeyPair.generate();
+  const ticket = issuePairingTicket(
+    hostKp,
+    'Short Code Desktop',
+    [{ kind: 'lan', url: 'ws://192.168.1.50:37219/ws', priority: 10 }],
+  );
+  const validUri = encodePairingUri(ticket);
+
+  const mockFetch = (status, body, contentType = 'application/json; charset=utf-8') => async () =>
+    new Response(body, { status, headers: { 'Content-Type': contentType } });
+
+  // 1. 404 JSON { error: 'invalid_or_expired_code' } -> pairing_expired
+  await assert.rejects(
+    () =>
+      redeemPairingShortCode(
+        'http://192.168.1.50:37219',
+        'ABCD-2345',
+        mockFetch(404, JSON.stringify({ error: 'invalid_or_expired_code' })),
+      ),
+    (err) =>
+      err.name === 'ProtocolEngineError' &&
+      err.code === 'pairing_expired' &&
+      err.retryable === false,
+  );
+
+  // 1b. 404 JSON { error: 'pairing_expired' } -> pairing_expired
+  await assert.rejects(
+    () =>
+      redeemPairingShortCode(
+        'http://192.168.1.50:37219',
+        'ABCD-2345',
+        mockFetch(404, JSON.stringify({ error: 'pairing_expired' })),
+      ),
+    (err) =>
+      err.name === 'ProtocolEngineError' &&
+      err.code === 'pairing_expired' &&
+      err.retryable === false,
+  );
+
+  // 2. 429 -> rate_limited (retryable: true)
+  await assert.rejects(
+    () =>
+      redeemPairingShortCode(
+        'http://192.168.1.50:37219',
+        'ABCD-2345',
+        mockFetch(429, JSON.stringify({ error: 'rate_limited' })),
+      ),
+    (err) =>
+      err.name === 'ProtocolEngineError' &&
+      err.code === 'rate_limited' &&
+      err.retryable === true,
+  );
+
+  // 3. 405 (Relay / static host) -> short_code_unsupported_origin
+  await assert.rejects(
+    () =>
+      redeemPairingShortCode(
+        'https://relay.example.com',
+        'ABCD-2345',
+        mockFetch(405, JSON.stringify({ error: 'method_not_allowed' })),
+      ),
+    (err) =>
+      err.name === 'ProtocolEngineError' &&
+      err.code === 'short_code_unsupported_origin' &&
+      err.retryable === false,
+  );
+
+  // 4. 404 non-JSON HTML (non-desktop host) -> short_code_unsupported_origin
+  await assert.rejects(
+    () =>
+      redeemPairingShortCode(
+        'https://static.example.com',
+        'ABCD-2345',
+        mockFetch(404, '<!doctype html><html><body>404 Not Found</body></html>', 'text/html'),
+      ),
+    (err) =>
+      err.name === 'ProtocolEngineError' &&
+      err.code === 'short_code_unsupported_origin' &&
+      err.retryable === false,
+  );
+
+  // 4b. 404 non-desktop JSON payload -> short_code_unsupported_origin
+  await assert.rejects(
+    () =>
+      redeemPairingShortCode(
+        'https://static.example.com',
+        'ABCD-2345',
+        mockFetch(404, JSON.stringify({ error: 'not_found' })),
+      ),
+    (err) =>
+      err.name === 'ProtocolEngineError' &&
+      err.code === 'short_code_unsupported_origin' &&
+      err.retryable === false,
+  );
+
+  // 5. 200 non-JSON HTML SPA fallback -> short_code_unsupported_origin
+  await assert.rejects(
+    () =>
+      redeemPairingShortCode(
+        'https://spa-host.example.com',
+        'ABCD-2345',
+        mockFetch(200, '<!doctype html><html><div id="root"></div></html>', 'text/html'),
+      ),
+    (err) =>
+      err.name === 'ProtocolEngineError' &&
+      err.code === 'short_code_unsupported_origin' &&
+      err.retryable === false,
+  );
+
+  // 6. 500 JSON error -> short_code_failed
+  await assert.rejects(
+    () =>
+      redeemPairingShortCode(
+        'http://192.168.1.50:37219',
+        'ABCD-2345',
+        mockFetch(500, JSON.stringify({ error: 'internal_server_error' })),
+      ),
+    (err) =>
+      err.name === 'ProtocolEngineError' &&
+      err.code === 'short_code_failed' &&
+      err.retryable === true,
+  );
+
+  // 6b. 400 JSON error -> short_code_failed
+  await assert.rejects(
+    () =>
+      redeemPairingShortCode(
+        'http://192.168.1.50:37219',
+        'ABCD-2345',
+        mockFetch(400, JSON.stringify({ error: 'invalid_json' })),
+      ),
+    (err) =>
+      err.name === 'ProtocolEngineError' &&
+      err.code === 'short_code_failed' &&
+      err.retryable === false,
+  );
+
+  // 7. 200 valid JSON missing `uri` -> pairing_invalid
+  await assert.rejects(
+    () =>
+      redeemPairingShortCode(
+        'http://192.168.1.50:37219',
+        'ABCD-2345',
+        mockFetch(200, JSON.stringify({ ticketId: ticket.ticket_id })),
+      ),
+    (err) =>
+      err.name === 'ProtocolEngineError' &&
+      err.code === 'pairing_invalid' &&
+      err.retryable === false,
+  );
+
+  // 8. 200 valid JSON -> decoded ShortCodeRedeemResult
+  const redeemed = await redeemPairingShortCode(
+    'http://192.168.1.50:37219/',
+    'ABCD-2345',
+    mockFetch(
+      200,
+      JSON.stringify({
+        uri: validUri,
+        ticketId: ticket.ticket_id,
+        expiresAt: ticket.expires_at,
+        targetSessionId: 'acp-7',
+        targetSessionKind: 'ACP',
+      }),
+    ),
+  );
+  assert.deepEqual(redeemed, {
+    uri: validUri,
+    ticketId: ticket.ticket_id,
+    expiresAt: ticket.expires_at,
+    targetSessionId: 'acp-7',
+    targetSessionKind: 'acp',
+  });
+});
+
+test('canRedeemSameOriginShortCode and mobileClient.redeemPairingShortCode guard non-Web/Tauri origins and support test bridges', async () => {
+  const prevWindow = globalThis.window;
+  const prevFetch = globalThis.fetch;
+  let fetchCalls = 0;
+
+  globalThis.fetch = async () => {
+    fetchCalls += 1;
+    throw new Error('fetch should not have been called');
+  };
+
+  try {
+    // 1. Desktop-served LAN HTTP Web origin -> allowed
+    globalThis.window = {
+      location: {
+        protocol: 'http:',
+        hostname: '192.168.1.50',
+        origin: 'http://192.168.1.50:37219',
+      },
+    };
+    assert.equal(canRedeemSameOriginShortCode(), true);
+
+    // 2. HTTPS tunnel Web origin -> allowed
+    globalThis.window = {
+      location: {
+        protocol: 'https:',
+        hostname: 'studio.trycloudflare.com',
+        origin: 'https://studio.trycloudflare.com',
+      },
+    };
+    assert.equal(canRedeemSameOriginShortCode(), true);
+
+    // 3. Tauri native WebView (`__TAURI_INTERNALS__`) -> blocked without fetch
+    globalThis.window = {
+      __TAURI_INTERNALS__: { invoke: async () => null },
+      location: {
+        protocol: 'tauri:',
+        hostname: 'localhost',
+        origin: 'tauri://localhost',
+      },
+    };
+    assert.equal(canRedeemSameOriginShortCode(), false);
+    await assert.rejects(
+      () => redeemClientShortCode('ABCD-2345'),
+      (err) => err.code === 'short_code_unsupported_origin' && err.retryable === false,
+    );
+    assert.equal(fetchCalls, 0);
+
+    // 4. Android/Windows Tauri WebView hostname `http://tauri.localhost` -> blocked without fetch
+    globalThis.window = {
+      location: {
+        protocol: 'http:',
+        hostname: 'tauri.localhost',
+        origin: 'http://tauri.localhost',
+      },
+    };
+    assert.equal(canRedeemSameOriginShortCode(), false);
+    await assert.rejects(
+      () => redeemClientShortCode('ABCD-2345'),
+      (err) => err.code === 'short_code_unsupported_origin' && err.retryable === false,
+    );
+    assert.equal(fetchCalls, 0);
+
+    // 5. Injected Native App bridge (no redeemShortCode, no override) -> blocked without fetch
+    globalThis.window = {
+      __CLIORA_MOBILE_BRIDGE__: {
+        invoke: async () => null,
+      },
+      location: {
+        protocol: 'http:',
+        hostname: '127.0.0.1',
+        origin: 'http://127.0.0.1:4173',
+      },
+    };
+    assert.equal(canRedeemSameOriginShortCode(), false);
+    await assert.rejects(
+      () => redeemClientShortCode('ABCD-2345'),
+      (err) => err.code === 'short_code_unsupported_origin' && err.retryable === false,
+    );
+    assert.equal(fetchCalls, 0);
+
+    // 6. Injected bridge with `redeemShortCode` -> allowed & delegates + normalizes errors
+    let delegatedCode = null;
+    globalThis.window = {
+      __CLIORA_MOBILE_BRIDGE__: {
+        invoke: async () => null,
+        redeemShortCode: async (code) => {
+          delegatedCode = code;
+          if (code === 'FAIL-9999') {
+            throw { code: 'short_code_unsupported_origin', message: 'Relay 405', retryable: false };
+          }
+          return {
+            uri: 'cliora-pair://v1/mock',
+            ticketId: 't-1',
+            expiresAt: 1_800_000_000,
+            targetSessionId: 'acp-1',
+            targetSessionKind: 'acp',
+          };
+        },
+      },
+      location: {
+        protocol: 'http:',
+        hostname: '127.0.0.1',
+        origin: 'http://127.0.0.1:4173',
+      },
+    };
+    assert.equal(canRedeemSameOriginShortCode(), true);
+    const bridgeResult = await redeemClientShortCode('ABCD-2345');
+    assert.equal(delegatedCode, 'ABCD-2345');
+    assert.equal(bridgeResult.uri, 'cliora-pair://v1/mock');
+    await assert.rejects(
+      () => redeemClientShortCode('FAIL-9999'),
+      (err) => err.code === 'short_code_unsupported_origin' && err.message === 'Relay 405',
+    );
+    assert.equal(fetchCalls, 0);
+
+    // 7. Injected bridge with explicit `canRedeemSameOriginShortCode: false` overrides `redeemShortCode`
+    let shouldNotBeCalled = false;
+    globalThis.window = {
+      __CLIORA_MOBILE_BRIDGE__: {
+        invoke: async () => null,
+        canRedeemSameOriginShortCode: false,
+        redeemShortCode: async () => {
+          shouldNotBeCalled = true;
+          throw new Error('should not run');
+        },
+      },
+      location: {
+        protocol: 'http:',
+        hostname: '127.0.0.1',
+        origin: 'http://127.0.0.1:4173',
+      },
+    };
+    assert.equal(canRedeemSameOriginShortCode(), false);
+    await assert.rejects(
+      () => redeemClientShortCode('ABCD-2345'),
+      (err) => err.code === 'short_code_unsupported_origin' && err.retryable === false,
+    );
+    assert.equal(shouldNotBeCalled, false);
+    assert.equal(fetchCalls, 0);
+  } finally {
+    if (prevWindow === undefined) {
+      delete globalThis.window;
+    } else {
+      globalThis.window = prevWindow;
+    }
+    globalThis.fetch = prevFetch;
   }
 });
 

@@ -86,6 +86,8 @@ export interface MobileCompanionBridge {
   subscribeLocalNotificationActions?: (handler: (route: LocalNotificationRoute) => void) => () => void;
   scanQr?: () => Promise<NativeQrScanResult | string | null>;
   openCameraSettings?: () => Promise<boolean>;
+  redeemShortCode?: (shortCode: string) => Promise<ShortCodeRedeemResult>;
+  canRedeemSameOriginShortCode?: boolean;
 }
 
 declare global {
@@ -166,18 +168,69 @@ export function peekPendingHashPairing(): WebHashPairingLaunch | null {
 /** Parse either a `cliora-pair://v1/...` URI or a Web `#pair=...` URL into normalized launch info. */
 export { extractWebPairFragment, parseWebHashLaunchParams };
 
+const SHORT_CODE_UNSUPPORTED_ORIGIN_MESSAGE =
+  'Short-code redemption is only available when opened directly from the desktop Cliora Web origin; paste the full pairing link or cliora-pair:// code instead';
+
+/**
+ * Whether the current runtime/origin may attempt same-origin 8-char short-code redemption
+ * (`POST /api/pair-code`). True only in desktop-served HTTP(S) Web/PWA contexts (or when a
+ * Playwright test bridge opts in), and false in the bundled Tauri Native Companion App.
+ */
+export function canRedeemSameOriginShortCode(): boolean {
+  const bridge = getInjectedBridge();
+  if (bridge && typeof bridge.canRedeemSameOriginShortCode === 'boolean') {
+    return bridge.canRedeemSameOriginShortCode;
+  }
+  if (bridge && typeof bridge.redeemShortCode === 'function') {
+    return true;
+  }
+  if (!isWebCompanionRuntime()) {
+    return false;
+  }
+  if (typeof window === 'undefined' || !window.location) {
+    return false;
+  }
+  const { protocol, hostname } = window.location;
+  const isHttpOrHttps = protocol === 'http:' || protocol === 'https:';
+  const normalizedHost = typeof hostname === 'string' ? hostname.toLowerCase() : '';
+  return (
+    isHttpOrHttps &&
+    normalizedHost !== 'tauri.localhost' &&
+    !normalizedHost.endsWith('.tauri.localhost')
+  );
+}
+
 /** Redeem an 8-character single-use pairing short code against a desktop HTTP origin (`POST /api/pair-code`). */
 export async function redeemPairingShortCode(
   shortCode: string,
   baseHttpUrl?: string,
 ): Promise<ShortCodeRedeemResult> {
+  const trimmedBase = baseHttpUrl?.trim();
+  if (!trimmedBase) {
+    if (!canRedeemSameOriginShortCode()) {
+      throw {
+        code: 'short_code_unsupported_origin',
+        message: SHORT_CODE_UNSUPPORTED_ORIGIN_MESSAGE,
+        retryable: false,
+      } satisfies CommandError;
+    }
+    const bridge = getInjectedBridge();
+    if (bridge?.redeemShortCode) {
+      try {
+        return await bridge.redeemShortCode(shortCode);
+      } catch (err) {
+        throw normalizeCommandError(err);
+      }
+    }
+  }
+
   const origin =
-    baseHttpUrl ??
+    trimmedBase ||
     (typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '');
-  if (!origin) {
+  if (!origin || origin === 'null') {
     throw {
-      code: 'pairing_invalid',
-      message: 'Desktop HTTP origin is required to redeem a short code',
+      code: 'short_code_unsupported_origin',
+      message: SHORT_CODE_UNSUPPORTED_ORIGIN_MESSAGE,
       retryable: false,
     } satisfies CommandError;
   }

@@ -589,6 +589,36 @@ export function issuePairingTicket(
   return ticket;
 }
 
+async function parseShortCodeResponseBody(response: Response): Promise<{
+  isJson: boolean;
+  jsonObject: Record<string, unknown> | null;
+}> {
+  if (typeof response.text === 'function') {
+    const rawText = await response.text();
+    try {
+      const parsed: unknown = JSON.parse(rawText);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return { isJson: true, jsonObject: parsed as Record<string, unknown> };
+      }
+      return { isJson: true, jsonObject: null };
+    } catch {
+      return { isJson: false, jsonObject: null };
+    }
+  }
+  if (typeof response.json === 'function') {
+    try {
+      const parsed: unknown = await response.json();
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return { isJson: true, jsonObject: parsed as Record<string, unknown> };
+      }
+      return { isJson: true, jsonObject: null };
+    } catch {
+      return { isJson: false, jsonObject: null };
+    }
+  }
+  return { isJson: false, jsonObject: null };
+}
+
 /** Redeem a single-use 8-char short code via desktop `POST /api/pair-code`. */
 export async function redeemPairingShortCode(
   baseHttpUrl: string,
@@ -607,22 +637,78 @@ export async function redeemPairingShortCode(
   });
 
   if (response.status === 429) {
-    throw new ProtocolEngineError('pairing_invalid', 'Too many short-code attempts; please wait and retry', true);
-  }
-  if (!response.ok) {
-    throw new ProtocolEngineError('pairing_expired', 'Pairing short code is invalid or expired');
+    throw new ProtocolEngineError(
+      'rate_limited',
+      'Too many short-code attempts; please wait and retry',
+      true,
+    );
   }
 
-  const data = (await response.json()) as Record<string, unknown>;
-  if (typeof data.uri !== 'string' || !data.uri) {
-    throw new ProtocolEngineError('pairing_invalid', 'Desktop returned invalid short-code payload');
+  const { isJson, jsonObject } = await parseShortCodeResponseBody(response);
+
+  if (response.status === 405) {
+    throw new ProtocolEngineError(
+      'short_code_unsupported_origin',
+      'Short-code redemption is only supported on the desktop-served Web companion origin',
+      false,
+    );
   }
-  const kindRaw = typeof data.targetSessionKind === 'string' ? data.targetSessionKind.toLowerCase() : null;
+
+  if (response.status === 404) {
+    const errCode = typeof jsonObject?.error === 'string' ? jsonObject.error : null;
+    if (errCode === 'invalid_or_expired_code' || errCode === 'pairing_expired') {
+      throw new ProtocolEngineError(
+        'pairing_expired',
+        'Pairing short code is invalid or expired',
+        false,
+      );
+    }
+    throw new ProtocolEngineError(
+      'short_code_unsupported_origin',
+      'Short-code redemption is only supported on the desktop-served Web companion origin',
+      false,
+    );
+  }
+
+  if (!response.ok) {
+    const detail =
+      typeof jsonObject?.message === 'string' && jsonObject.message.trim()
+        ? `: ${jsonObject.message.trim()}`
+        : typeof jsonObject?.error === 'string' && jsonObject.error.trim()
+          ? `: ${jsonObject.error.trim()}`
+          : '';
+    throw new ProtocolEngineError(
+      'short_code_failed',
+      `Short-code redemption failed (HTTP ${response.status})${detail}`,
+      response.status >= 500,
+    );
+  }
+
+  if (!isJson) {
+    throw new ProtocolEngineError(
+      'short_code_unsupported_origin',
+      'Short-code redemption is only supported on the desktop-served Web companion origin',
+      false,
+    );
+  }
+
+  if (!jsonObject || typeof jsonObject.uri !== 'string' || !jsonObject.uri) {
+    throw new ProtocolEngineError(
+      'pairing_invalid',
+      'Desktop returned invalid short-code payload',
+      false,
+    );
+  }
+  const kindRaw =
+    typeof jsonObject.targetSessionKind === 'string'
+      ? jsonObject.targetSessionKind.toLowerCase()
+      : null;
   return {
-    uri: data.uri,
-    ticketId: typeof data.ticketId === 'string' ? data.ticketId : '',
-    expiresAt: typeof data.expiresAt === 'number' ? data.expiresAt : 0,
-    targetSessionId: typeof data.targetSessionId === 'string' ? data.targetSessionId : null,
+    uri: jsonObject.uri,
+    ticketId: typeof jsonObject.ticketId === 'string' ? jsonObject.ticketId : '',
+    expiresAt: typeof jsonObject.expiresAt === 'number' ? jsonObject.expiresAt : 0,
+    targetSessionId:
+      typeof jsonObject.targetSessionId === 'string' ? jsonObject.targetSessionId : null,
     targetSessionKind: kindRaw === 'acp' || kindRaw === 'pty' ? kindRaw : null,
   };
 }
