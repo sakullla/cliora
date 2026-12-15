@@ -95,6 +95,7 @@ import { WorkbenchComposer } from './WorkbenchComposer';
 import { TerminalAppearance } from './TerminalAppearance';
 import { WorkbenchShortcuts } from './WorkbenchShortcuts';
 import { ensureRemoteProject, lastRemoteDir, missingRemoteProjects, rememberRemoteDir, rememberedRemoteDir, remoteBaseName, remoteStartPath, useRemoteFolderPicker } from '../remote/remoteLaunch';
+import type { MobileHandoffTarget } from '../remote/mobileRemoteHelpers';
 import { requestWriteRecovery, useWriteRecoveryNeeded } from '../remote/writeReceipts';
 const RemoteSshSettings = lazy(() => import('../settings/GeneralSettings').then((m) => ({ default: m.RemoteSshSettings })));
 import styles from './SessionWorkbench.module.css';
@@ -651,7 +652,7 @@ async function moveDraftAttachments(fromId: string, toId: string) {
   }
 }
 
-export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remoteTargetId = 'local', syncedRemoteTargets = [], onRemoteTargetChange, focusSessionId, focusToken, reviewSignal = null, feedback = null, onFeedbackChange, failure, onFailure, onOpenHome, onOpenRecords, remoteIntent, railHost = null, railSlim = false, onToggleRailSlim, onRailLayout, onLiveCountChange, railToggleRef, windowChrome = null, captionSlotRef, notifications }: {
+export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remoteTargetId = 'local', syncedRemoteTargets = [], onRemoteTargetChange, focusSessionId, focusToken, reviewSignal = null, feedback = null, onFeedbackChange, failure, onFailure, onOpenHome, onOpenRecords, onOpenMobileHandoff, remoteIntent, railHost = null, railSlim = false, onToggleRailSlim, onRailLayout, onLiveCountChange, railToggleRef, windowChrome = null, captionSlotRef, notifications }: {
   remoteIntent?: RemoteWorkbenchIntent | null;
   /** The native window frame; set, the session title bar is also the window's title bar. */
   windowChrome?: WindowChrome | null;
@@ -687,6 +688,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   onFailure: (failure: WorkbenchFailure | null) => void;
   onOpenHome: () => void;
   onOpenRecords?: () => void;
+  /** Opens the lightweight "Continue on phone" handoff dialog targeting the given session. */
+  onOpenMobileHandoff?: (target?: MobileHandoffTarget) => void;
 }) {
   const { t } = useTranslation();
   const writeRecoveryNeeded = useWriteRecoveryNeeded(remoteTargetId);
@@ -6551,6 +6554,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                       )}
                     </Button>}
                     {splitRoom && <IconButton size="sm" className={styles.toolButton} data-tool="split" aria-label={t('sessions.splitView')} aria-pressed={!!split} disabled={!split && !canSplit} title={splitLabel + ` (${modLabel}+Shift+D)`} onClick={toggleSplit} icon={<Icon name="columns" size={15} />} />}
+                    {nativeAvailable && onOpenMobileHandoff && <IconButton size="sm" className={styles.toolButton} data-tool="mobile-handoff" aria-label={t('sessions.continueOnMobile')} title={`${t('sessions.continueOnMobile')} · ${t('sessions.continueOnMobileHint')}`} onClick={() => onOpenMobileHandoff({ sessionId: current.id, kind: currentIsAcp ? 'acp' : 'pty', title: title ? stableTitle(title) : toolName(current) })} icon={<Icon name="connections" size={15} />} />}
                     <IconButton size="sm" className={`${styles.toolButton} ${styles.focusBtn}`} aria-pressed={focusMode} aria-label={focusMode ? t('sessions.exitFocusMode') : t('sessions.focusMode')} title={(focusMode ? t('sessions.exitFocusMode') : t('sessions.focusMode')) + ' · ' + t('sessions.focusHint')} onClick={() => setFocusMode((value) => !value)} icon={<Icon name={focusMode ? 'minimize' : 'maximize'} size={15} />} />
                     <IconButton size="sm" className={`${styles.toolButton} ${styles.moreActionBtn}`} data-tool="more" aria-label={t('sessions.moreActions')} aria-haspopup="menu" onClick={(event) => { const rect = event.currentTarget.getBoundingClientRect(); openTerminalMenu(current, rect.right, rect.bottom + 6, event.currentTarget); }} onKeyDown={(event) => { if (!menuKey(event)) return; event.preventDefault(); const rect = event.currentTarget.getBoundingClientRect(); openTerminalMenu(current, rect.right, rect.bottom + 6, event.currentTarget); }} icon={<Icon name="more" size={15} />} />
                   </span>
@@ -7351,6 +7355,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
             pinLabel: pinned ? t('sessions.unpinSession') : t('sessions.pinSession'),
             archiveLabel: archived ? t('sessions.unarchiveSession') : t('sessions.archiveSession'),
             openBeside: besideTarget ? t('sessions.openBeside', { name: toolName(besideTarget) }) : undefined,
+            continueOnMobile: nativeAvailable && onOpenMobileHandoff ? t('sessions.continueOnMobile') : undefined,
             acpEndTurn: t('sessions.acpEndTurn'),
             acpEndTurnHint: t('sessions.acpEndTurnHint'),
             closeLabel: conversation ? t('sessions.acpCloseConversation') : session.running ? t('sessions.end') : t('sessions.removeSession'),
@@ -7364,6 +7369,13 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
               if (!besideTarget) return;
               setSelectedId(session.id);
               setSplit([besideTarget.id, session.id]);
+            },
+            onContinueOnMobile: () => {
+              onOpenMobileHandoff?.({
+                sessionId: session.id,
+                kind: conversation ? 'acp' : 'pty',
+                title: name,
+              });
             },
             onFork: () => openConversationDialog((acpHandle) => {
               void acpHandle.forkCurrent().catch((value) => setActionError(formatFailure(value, t('sessions.acpForkFailed'), t('sessions.failureHint'))));

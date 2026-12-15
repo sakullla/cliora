@@ -484,6 +484,8 @@ export default {
   reviewReturnExpiredAction: 'Start the review again in cliora; nothing here creates a replacement session or touches the repository.',
   gitRepository: 'Repository {{name}}',
   openBeside: 'Show beside {{name}}',
+  continueOnMobile: 'Continue on phone',
+  continueOnMobileHint: 'Show a handoff QR code to open this session on your phone',
   reattachRemote: 'Resume remote session',
   reattachShort: 'Resume session',
   reattaching: 'Resuming…',

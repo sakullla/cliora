@@ -5,7 +5,7 @@ import { Icon } from '../../components/Icon';
 import { StatusBanner } from '../../components/StatusBanner';
 import { Badge, Button, IconButton, Segmented, Switch } from '../../components/ui';
 import { confirmAction } from '../../lib/confirm';
-import { mobileRemote, nativeAvailable } from '../../lib/native';
+import { mobileRemote, nativeAvailable, onMobileRemoteChanged } from '../../lib/native';
 import type { Tone } from '../../lib/statusTone';
 import {
   CONFIGURABLE_NOTIFY_EVENTS,
@@ -15,16 +15,31 @@ import {
   type DevicePlatform,
   type IssuedPairingTicket,
   type MobileRemoteConfigUpdate,
+  type MobileRemoteDiagnosis,
   type MobileRemoteStatus,
   type NotifyChannelDraft,
   type NotifyChannelKind,
   type NotifyChannelRecord,
   type NotifyEventType,
   type PairedDeviceRecord,
+  type QuickTunnelState,
   type RelayBridgeState,
   type RemoteAuditEntry,
   type TransportKind,
 } from '../../types/mobileRemote';
+import { MobilePairingPanel, type PairedEventSummary } from '../remote/MobilePairingPanel';
+import {
+  buildNotifyPreset,
+  buildRelayDockerCommand,
+  copyTextSafe,
+  diagnosticStatusTone,
+  formatUnixSeconds,
+  generateRelayCredentials,
+  quickTunnelBadgeTone,
+  readMobileRemoteError,
+  relayBadgeTone,
+  resolveDiagnosticCodeKey,
+} from '../remote/mobileRemoteHelpers';
 import { SettingsSubView } from './SettingsLayout';
 import styles from './RemoteControlSettings.module.css';
 
@@ -47,46 +62,6 @@ type ChannelFormState = {
   enabled: boolean;
   events: Exclude<NotifyEventType, 'test'>[];
 };
-
-function readErrorMessage(error: unknown, fallback: string): string {
-  if (typeof error === 'string' && error.trim()) return error.trim();
-  if (error && typeof error === 'object' && 'message' in error) {
-    const msg = (error as { message?: unknown }).message;
-    if (typeof msg === 'string' && msg.trim()) return msg.trim();
-  }
-  return fallback;
-}
-
-function formatUnixSeconds(unixSecs: number | null | undefined, locale: string): string {
-  if (!unixSecs || unixSecs <= 0) return '';
-  try {
-    return new Intl.DateTimeFormat(locale, {
-      month: 'short',
-      day: 'numeric',
-      hour: '2-digit',
-      minute: '2-digit',
-      second: '2-digit',
-    }).format(new Date(unixSecs * 1000));
-  } catch {
-    return new Date(unixSecs * 1000).toLocaleString();
-  }
-}
-
-function formatCountdown(remainingSecs: number): string {
-  const clamped = Math.max(0, Math.floor(remainingSecs));
-  const mins = Math.floor(clamped / 60);
-  const secs = clamped % 60;
-  return `${mins}:${String(secs).padStart(2, '0')}`;
-}
-
-function relayBadgeTone(state: RelayBridgeState): Tone {
-  switch (state) {
-    case 'connected': return 'success';
-    case 'connecting': return 'info';
-    case 'error': return 'danger';
-    default: return 'neutral';
-  }
-}
 
 function auditOutcomeTone(outcome: AuditOutcome): Tone {
   switch (outcome) {
@@ -126,9 +101,14 @@ function initialChannelForm(existing: NotifyChannelRecord | null): ChannelFormSt
   };
 }
 
-export function RemoteControlSettings() {
+export function RemoteControlSettings({
+  onStatusChange,
+}: {
+  onStatusChange?: (status: MobileRemoteStatus) => void;
+} = {}) {
   const { t, i18n } = useTranslation();
-  const locale = i18n.language.startsWith('en') ? 'en-US' : 'zh-CN';
+  const isEnglish = i18n.language.startsWith('en');
+  const locale = isEnglish ? 'en-US' : 'zh-CN';
   const hostNameId = useId();
   const bindPortId = useId();
   const tunnelUrlId = useId();
@@ -145,6 +125,12 @@ export function RemoteControlSettings() {
   const [savingKey, setSavingKey] = useState<string | null>(null);
   const [subView, setSubView] = useState<SubViewState>({ kind: 'main' });
 
+  // Progressive disclosure states (default collapsed to keep first screen focused)
+  const [advancedNetworkOpen, setAdvancedNetworkOpen] = useState(false);
+  const [securityOpen, setSecurityOpen] = useState(false);
+  const [notifyOpen, setNotifyOpen] = useState(false);
+  const autoExpandedRef = useRef(false);
+
   // Editable host / network form states synced from status.config
   const [hostNameDraft, setHostNameDraft] = useState('');
   const [bindPortDraft, setBindPortDraft] = useState('37219');
@@ -153,17 +139,23 @@ export function RemoteControlSettings() {
   const [relayUrlDraft, setRelayUrlDraft] = useState('');
   const [relayRoomDraft, setRelayRoomDraft] = useState('');
   const [relayTokenDraft, setRelayTokenDraft] = useState('');
+  const [dockerCopied, setDockerCopied] = useState(false);
+  const [quickTunnelUrlCopied, setQuickTunnelUrlCopied] = useState(false);
+
+  // Connectivity diagnostics state
+  const [diagnosis, setDiagnosis] = useState<MobileRemoteDiagnosis | null>(null);
+  const [diagnosing, setDiagnosing] = useState(false);
 
   // Pairing sub-view state
   const [ticket, setTicket] = useState<IssuedPairingTicket | null>(null);
   const [pairLoading, setPairLoading] = useState(false);
   const [pairError, setPairError] = useState('');
-  const [pairCopied, setPairCopied] = useState(false);
-  const [nowSecs, setNowSecs] = useState(() => Math.floor(Date.now() / 1000));
+  const [pairedDeviceNotice, setPairedDeviceNotice] = useState<PairedEventSummary | null>(null);
 
   // Channel editor sub-view state
   const [channelForm, setChannelForm] = useState<ChannelFormState>(() => initialChannelForm(null));
   const [channelFormError, setChannelFormError] = useState('');
+  const [channelPresetNotice, setChannelPresetNotice] = useState('');
   const [testingChannelId, setTestingChannelId] = useState<string | null>(null);
 
   // Audit sub-view state
@@ -187,6 +179,23 @@ export function RemoteControlSettings() {
     setRelayTokenDraft('');
   }, []);
 
+  const applyFreshStatus = useCallback((next: MobileRemoteStatus, syncDrafts: boolean) => {
+    setStatus(next);
+    onStatusChange?.(next);
+    if (syncDrafts) syncDraftsFromStatus(next);
+    if (!autoExpandedRef.current) {
+      autoExpandedRef.current = true;
+      const hasPublicPath = Boolean(
+        next.config.tunnelUrl.trim()
+        || next.config.relayUrl.trim()
+        || next.quickTunnel?.state === 'running'
+        || next.quickTunnel?.state === 'error',
+      );
+      if (hasPublicPath) setAdvancedNetworkOpen(true);
+      if (next.listenError) setSecurityOpen(true);
+    }
+  }, [onStatusChange, syncDraftsFromStatus]);
+
   const reloadAll = useCallback(async () => {
     if (!nativeAvailable) {
       setLoading(false);
@@ -200,33 +209,54 @@ export function RemoteControlSettings() {
         mobileRemote.listNotifyChannels(),
       ]);
       if (!mountedRef.current) return;
-      setStatus(nextStatus);
+      applyFreshStatus(nextStatus, true);
       setDevices(Array.isArray(nextDevices) ? nextDevices : []);
       setChannels(Array.isArray(nextChannels) ? nextChannels : []);
-      syncDraftsFromStatus(nextStatus);
       setLoadError('');
     } catch (error) {
       if (mountedRef.current) {
-        setLoadError(readErrorMessage(error, t('settings.mobileRemote.loadFailed')));
+        setLoadError(readMobileRemoteError(error, t('settings.mobileRemote.loadFailed')));
       }
     } finally {
       if (mountedRef.current) setLoading(false);
     }
-  }, [syncDraftsFromStatus, t]);
+  }, [applyFreshStatus, t]);
 
   useEffect(() => {
     void reloadAll();
   }, [reloadAll]);
 
-  // Countdown tick while pairing sub-view is open
+  // Real-time event subscription for live status, pairing completion, and tunnel/relay changes
   useEffect(() => {
-    if (subView.kind !== 'pair' || !ticket) return;
-    setNowSecs(Math.floor(Date.now() / 1000));
-    const timer = window.setInterval(() => {
-      setNowSecs(Math.floor(Date.now() / 1000));
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [subView.kind, ticket]);
+    if (!nativeAvailable) return;
+    let active = true;
+    let dispose: (() => void) | null = null;
+    void onMobileRemoteChanged((event) => {
+      if (!active || !mountedRef.current) return;
+      if (event.kind === 'device_paired') {
+        setPairedDeviceNotice({
+          deviceName: event.deviceName?.trim() || event.deviceId || t('settings.mobileRemote.platformUnknown'),
+          platform: event.platform ?? null,
+        });
+      }
+      void Promise.all([
+        mobileRemote.status(),
+        mobileRemote.listDevices(false),
+      ]).then(([freshStatus, freshDevices]) => {
+        if (!active || !mountedRef.current) return;
+        applyFreshStatus(freshStatus, false);
+        if (Array.isArray(freshDevices)) setDevices(freshDevices);
+      }).catch(() => {});
+    }).then((unlisten) => {
+      if (!active) unlisten();
+      else dispose = unlisten;
+    }).catch(() => {});
+
+    return () => {
+      active = false;
+      dispose?.();
+    };
+  }, [applyFreshStatus, t]);
 
   const activeDeviceMap = useMemo(() => {
     const map = new Map<string, TransportKind>();
@@ -240,6 +270,7 @@ export function RemoteControlSettings() {
     switch (platform) {
       case 'ios': return t('settings.mobileRemote.platformIos');
       case 'android': return t('settings.mobileRemote.platformAndroid');
+      case 'web': return t('settings.mobileRemote.platformWeb');
       case 'desktop': return t('settings.mobileRemote.platformDesktop');
       default: return t('settings.mobileRemote.platformUnknown');
     }
@@ -260,6 +291,15 @@ export function RemoteControlSettings() {
       case 'connecting': return t('settings.mobileRemote.relayStateConnecting');
       case 'error': return t('settings.mobileRemote.relayStateError');
       default: return t('settings.mobileRemote.relayStateDisabled');
+    }
+  }, [t]);
+
+  const quickTunnelStateLabel = useCallback((state: QuickTunnelState): string => {
+    switch (state) {
+      case 'running': return t('settings.mobileRemote.quickTunnelStateRunning');
+      case 'starting': return t('settings.mobileRemote.quickTunnelStateStarting');
+      case 'error': return t('settings.mobileRemote.quickTunnelStateError');
+      default: return t('settings.mobileRemote.quickTunnelStateIdle');
     }
   }, [t]);
 
@@ -311,17 +351,16 @@ export function RemoteControlSettings() {
     try {
       const next = await mobileRemote.updateConfig(update);
       if (!mountedRef.current) return;
-      setStatus(next);
-      syncDraftsFromStatus(next);
+      applyFreshStatus(next, true);
       setBanner({ tone: 'success', text: successMessage });
     } catch (error) {
       if (mountedRef.current) {
-        setBanner({ tone: 'error', text: readErrorMessage(error, t('settings.mobileRemote.saveFailed')) });
+        setBanner({ tone: 'error', text: readMobileRemoteError(error, t('settings.mobileRemote.saveFailed')) });
       }
     } finally {
       if (mountedRef.current) setSavingKey(null);
     }
-  }, [syncDraftsFromStatus, t]);
+  }, [applyFreshStatus, t]);
 
   const handleSaveHost = (event: FormEvent) => {
     event.preventDefault();
@@ -358,18 +397,80 @@ export function RemoteControlSettings() {
     void applyConfigUpdate('relay-clear', { relayToken: '' }, t('settings.mobileRemote.networkSaved'));
   };
 
+  const handleGenerateRelayCredentials = () => {
+    const generated = generateRelayCredentials();
+    setRelayRoomDraft(generated.roomId);
+    setRelayTokenDraft(generated.token);
+    setDockerCopied(false);
+    setBanner({ tone: 'success', text: t('settings.mobileRemote.relayGeneratedNotice') });
+  };
+
+  const handleCopyDockerCommand = async () => {
+    const ok = await copyTextSafe(buildRelayDockerCommand(relayTokenDraft));
+    if (mountedRef.current && ok) setDockerCopied(true);
+  };
+
+  const handleStartQuickTunnel = async () => {
+    setSavingKey('quick-tunnel');
+    setBanner(null);
+    try {
+      const next = await mobileRemote.startQuickTunnel();
+      if (!mountedRef.current) return;
+      applyFreshStatus(next, false);
+      setQuickTunnelUrlCopied(false);
+      setBanner({ tone: 'success', text: t('settings.mobileRemote.quickTunnelStartedNotice') });
+    } catch (error) {
+      if (mountedRef.current) {
+        setBanner({ tone: 'error', text: readMobileRemoteError(error, t('settings.mobileRemote.quickTunnelStartFailed')) });
+      }
+    } finally {
+      if (mountedRef.current) setSavingKey(null);
+    }
+  };
+
+  const handleStopQuickTunnel = async () => {
+    setSavingKey('quick-tunnel');
+    setBanner(null);
+    try {
+      const next = await mobileRemote.stopQuickTunnel();
+      if (!mountedRef.current) return;
+      applyFreshStatus(next, false);
+      setBanner({ tone: 'success', text: t('settings.mobileRemote.quickTunnelStoppedNotice') });
+    } catch (error) {
+      if (mountedRef.current) {
+        setBanner({ tone: 'error', text: readMobileRemoteError(error, t('settings.mobileRemote.quickTunnelStopFailed')) });
+      }
+    } finally {
+      if (mountedRef.current) setSavingKey(null);
+    }
+  };
+
+  const handleRunDiagnosis = async () => {
+    setDiagnosing(true);
+    setBanner(null);
+    try {
+      const result = await mobileRemote.diagnose();
+      if (!mountedRef.current) return;
+      setDiagnosis(result);
+    } catch (error) {
+      if (mountedRef.current) {
+        setBanner({ tone: 'error', text: readMobileRemoteError(error, t('settings.mobileRemote.diagnoseFailed')) });
+      }
+    } finally {
+      if (mountedRef.current) setDiagnosing(false);
+    }
+  };
+
   const issueTicket = useCallback(async () => {
     setPairLoading(true);
     setPairError('');
-    setPairCopied(false);
     try {
       const next = await mobileRemote.issuePairingTicket();
       if (!mountedRef.current) return;
       setTicket(next);
-      setNowSecs(Math.floor(Date.now() / 1000));
     } catch (error) {
       if (mountedRef.current) {
-        setPairError(readErrorMessage(error, t('settings.mobileRemote.pairError')));
+        setPairError(readMobileRemoteError(error, t('settings.mobileRemote.pairError')));
       }
     } finally {
       if (mountedRef.current) setPairLoading(false);
@@ -378,18 +479,9 @@ export function RemoteControlSettings() {
 
   const openPairSubView = () => {
     setTicket(null);
+    setPairedDeviceNotice(null);
     setSubView({ kind: 'pair' });
     void issueTicket();
-  };
-
-  const copyPairingCode = async () => {
-    if (!ticket) return;
-    try {
-      await navigator.clipboard.writeText(ticket.uri);
-      if (mountedRef.current) setPairCopied(true);
-    } catch {
-      // Fallback for non-clipboard contexts; code remains user-selectable.
-    }
   };
 
   const handleDevicePermissionChange = async (device: PairedDeviceRecord, permission: DevicePermission) => {
@@ -409,7 +501,7 @@ export function RemoteControlSettings() {
       });
     } catch (error) {
       if (mountedRef.current) {
-        setBanner({ tone: 'error', text: readErrorMessage(error, t('settings.mobileRemote.permissionSaveFailed')) });
+        setBanner({ tone: 'error', text: readMobileRemoteError(error, t('settings.mobileRemote.permissionSaveFailed')) });
       }
     } finally {
       if (mountedRef.current) setSavingKey(null);
@@ -434,11 +526,11 @@ export function RemoteControlSettings() {
       if (!mountedRef.current) return;
       setDevices((current) => current.filter((item) => item.deviceId !== device.deviceId));
       const nextStatus = await mobileRemote.status().catch(() => null);
-      if (mountedRef.current && nextStatus) setStatus(nextStatus);
+      if (mountedRef.current && nextStatus) applyFreshStatus(nextStatus, false);
       setBanner({ tone: 'success', text: t('settings.mobileRemote.revokedNotice', { name: device.name }) });
     } catch (error) {
       if (mountedRef.current) {
-        setBanner({ tone: 'error', text: readErrorMessage(error, t('settings.mobileRemote.revokeFailed')) });
+        setBanner({ tone: 'error', text: readMobileRemoteError(error, t('settings.mobileRemote.revokeFailed')) });
       }
     } finally {
       if (mountedRef.current) setSavingKey(null);
@@ -448,7 +540,21 @@ export function RemoteControlSettings() {
   const openChannelEditor = (existing: NotifyChannelRecord | null) => {
     setChannelForm(initialChannelForm(existing));
     setChannelFormError('');
+    setChannelPresetNotice('');
     setSubView({ kind: 'channel', editing: existing });
+  };
+
+  const applyNotifyPreset = (kind: NotifyChannelKind) => {
+    const preset = buildNotifyPreset(kind, isEnglish);
+    setChannelForm((prev) => ({
+      ...prev,
+      kind: preset.kind,
+      name: preset.name,
+      endpointUrl: preset.endpointUrl,
+      events: preset.events,
+    }));
+    setChannelFormError('');
+    setChannelPresetNotice(t('settings.mobileRemote.notifyPresetApplied', { name: notifyKindLabel(kind) }));
   };
 
   const handleSaveChannel = async (event: FormEvent) => {
@@ -491,11 +597,12 @@ export function RemoteControlSettings() {
           ? current.map((item) => (item.channelId === saved.channelId ? saved : item))
           : [...current, saved];
       });
+      setNotifyOpen(true);
       setSubView({ kind: 'main' });
       setBanner({ tone: 'success', text: t('settings.mobileRemote.channelSaved', { name: saved.name }) });
     } catch (error) {
       if (mountedRef.current) {
-        setChannelFormError(readErrorMessage(error, t('settings.mobileRemote.channelSaveFailed')));
+        setChannelFormError(readMobileRemoteError(error, t('settings.mobileRemote.channelSaveFailed')));
       }
     } finally {
       if (mountedRef.current) setSavingKey(null);
@@ -518,7 +625,7 @@ export function RemoteControlSettings() {
       setChannels((current) => current.map((item) => (item.channelId === saved.channelId ? saved : item)));
     } catch (error) {
       if (mountedRef.current) {
-        setBanner({ tone: 'error', text: readErrorMessage(error, t('settings.mobileRemote.channelSaveFailed')) });
+        setBanner({ tone: 'error', text: readMobileRemoteError(error, t('settings.mobileRemote.channelSaveFailed')) });
       }
     } finally {
       if (mountedRef.current) setSavingKey(null);
@@ -545,7 +652,7 @@ export function RemoteControlSettings() {
       setBanner({ tone: 'success', text: t('settings.mobileRemote.notifyDeleted', { name: channel.name }) });
     } catch (error) {
       if (mountedRef.current) {
-        setBanner({ tone: 'error', text: readErrorMessage(error, t('settings.mobileRemote.notifyDeleteFailed')) });
+        setBanner({ tone: 'error', text: readMobileRemoteError(error, t('settings.mobileRemote.notifyDeleteFailed')) });
       }
     } finally {
       if (mountedRef.current) setSavingKey(null);
@@ -590,7 +697,7 @@ export function RemoteControlSettings() {
           tone: 'error',
           text: t('settings.mobileRemote.notifyTestFailed', {
             name: channel.name,
-            error: readErrorMessage(error, t('settings.mobileRemote.saveFailed')),
+            error: readMobileRemoteError(error, t('settings.mobileRemote.saveFailed')),
           }),
         });
       }
@@ -608,7 +715,7 @@ export function RemoteControlSettings() {
       setAuditEntries(Array.isArray(entries) ? entries : []);
     } catch (error) {
       if (mountedRef.current) {
-        setAuditError(readErrorMessage(error, t('settings.mobileRemote.auditLoadFailed')));
+        setAuditError(readMobileRemoteError(error, t('settings.mobileRemote.auditLoadFailed')));
       }
     } finally {
       if (mountedRef.current) setAuditLoading(false);
@@ -624,110 +731,37 @@ export function RemoteControlSettings() {
     return <EmptyState icon="connections" title={t('settings.categories.nativeOnly')} />;
   }
 
-  // --- Sub-view 1: QR & Text-Code Pairing ---
+  // --- Sub-view 1: Dual-Track QR & Text-Code Pairing ---
   if (subView.kind === 'pair') {
-    const remainingSecs = ticket ? ticket.expiresAt - nowSecs : 0;
-    const expired = !!ticket && remainingSecs <= 0;
-    const qrSrc = ticket?.qrSvg
-      ? `data:image/svg+xml;charset=utf-8,${encodeURIComponent(ticket.qrSvg)}`
-      : '';
     return (
       <SettingsSubView
         title={t('settings.mobileRemote.pairViewTitle')}
         hint={t('settings.mobileRemote.pairViewHint')}
-        onBack={() => { setSubView({ kind: 'main' }); void reloadAll(); }}
+        onBack={() => { setSubView({ kind: 'main' }); setPairedDeviceNotice(null); void reloadAll(); }}
         backDisabled={pairLoading}
       >
         <div className={styles.panel} data-mobile-pair-view="">
-          {pairError && (
-            <StatusBanner
-              tone="error"
-              action={<Button variant="secondary" size="sm" onClick={() => void issueTicket()}>{t('settings.mobileRemote.retry')}</Button>}
-            >
-              {pairError}
-            </StatusBanner>
-          )}
-          {pairLoading && !ticket ? (
-            <div className={styles.empty} role="status">
-              <strong>{t('settings.mobileRemote.pairLoading')}</strong>
-            </div>
-          ) : ticket ? (
-            <>
-              <div className={styles.pairLayout}>
-                <div className={styles.qrFrame}>
-                  <img
-                    className={styles.qrImage}
-                    src={qrSrc}
-                    alt={t('settings.mobileRemote.pairQrAlt')}
-                    width={216}
-                    height={216}
-                    data-mobile-pair-qr=""
-                  />
-                </div>
-                <div className={styles.pairDetails}>
-                  <div className={styles.sectionTitleRow}>
-                    <strong>{ticket.hostName}</strong>
-                    <Badge tone={expired ? 'danger' : 'info'} dot>
-                      {expired
-                        ? t('settings.mobileRemote.pairExpired')
-                        : t('settings.mobileRemote.pairExpiresIn', { time: formatCountdown(remainingSecs) })}
-                    </Badge>
-                  </div>
-                  <div className={styles.metaBar}>
-                    <span className={styles.metaItem}>
-                      <span>{t('settings.mobileRemote.hostFingerprintLabel')}:</span>
-                      <code>{ticket.hostFingerprint}</code>
-                    </span>
-                  </div>
-                  <div className={styles.pairCodeBox}>
-                    <span className={styles.fieldLabel}>{t('settings.mobileRemote.pairTextCodeLabel')}</span>
-                    <code className={styles.pairCodeText} data-mobile-pair-uri="">{ticket.uri}</code>
-                    <div className={styles.pairActions}>
-                      <Button
-                        variant="primary"
-                        size="sm"
-                        icon={<Icon name={pairCopied ? 'check' : 'copy'} size={14} />}
-                        onClick={() => void copyPairingCode()}
-                      >
-                        {pairCopied ? t('settings.mobileRemote.pairCopied') : t('settings.mobileRemote.pairCopyButton')}
-                      </Button>
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        disabled={pairLoading}
-                        icon={<Icon name="refresh" size={14} />}
-                        onClick={() => void issueTicket()}
-                      >
-                        {t('settings.mobileRemote.pairRegenerateButton')}
-                      </Button>
-                    </div>
-                  </div>
-                  <p className={styles.fieldHint}>{t('settings.mobileRemote.pairOneTimeNotice')}</p>
-                </div>
-              </div>
-              {ticket.endpoints.length > 0 && (
-                <div className={styles.formCard}>
-                  <span className={styles.fieldLabel}>{t('settings.mobileRemote.pairEndpointsTitle')}</span>
-                  <ul className={styles.endpointList}>
-                    {ticket.endpoints.map((ep, idx) => (
-                      <li key={`${ep.kind}-${ep.url}-${idx}`} className={styles.endpointRow}>
-                        <Badge tone={ep.kind === 'lan' || ep.kind === 'tailscale' ? 'success' : 'info'}>
-                          {transportLabel(ep.kind)}
-                        </Badge>
-                        <code>{ep.url}</code>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              )}
-            </>
-          ) : null}
+          <MobilePairingPanel
+            ticket={ticket}
+            loading={pairLoading}
+            error={pairError}
+            webBundleEmbedded={status?.webBundleEmbedded}
+            pairedDevice={pairedDeviceNotice}
+            showEndpoints
+            onRegenerate={() => void issueTicket()}
+            onClearPairedNotice={() => setPairedDeviceNotice(null)}
+            onManageDevices={() => {
+              setSubView({ kind: 'main' });
+              setPairedDeviceNotice(null);
+              void reloadAll();
+            }}
+          />
         </div>
       </SettingsSubView>
     );
   }
 
-  // --- Sub-view 2: Notification Channel Create / Edit ---
+  // --- Sub-view 2: Notification Channel Create / Edit (with preset templates) ---
   if (subView.kind === 'channel') {
     const isEdit = Boolean(channelForm.channelId);
     const urlPlaceholder = channelForm.kind === 'ntfy'
@@ -735,6 +769,11 @@ export function RemoteControlSettings() {
       : channelForm.kind === 'bark'
         ? t('settings.mobileRemote.channelUrlPlaceholderBark')
         : t('settings.mobileRemote.channelUrlPlaceholderWebhook');
+    const kindGuide = channelForm.kind === 'ntfy'
+      ? t('settings.mobileRemote.notifyGuideNtfy')
+      : channelForm.kind === 'bark'
+        ? t('settings.mobileRemote.notifyGuideBark')
+        : t('settings.mobileRemote.notifyGuideWebhook');
     const toggleEvent = (eventType: Exclude<NotifyEventType, 'test'>, checked: boolean) => {
       setChannelForm((prev) => ({
         ...prev,
@@ -752,7 +791,47 @@ export function RemoteControlSettings() {
       >
         <form className={styles.panel} onSubmit={handleSaveChannel} data-mobile-channel-form="">
           {channelFormError && <StatusBanner tone="error">{channelFormError}</StatusBanner>}
+          {channelPresetNotice && (
+            <StatusBanner tone="success" onDismiss={() => setChannelPresetNotice('')}>
+              {channelPresetNotice}
+            </StatusBanner>
+          )}
           <div className={styles.formCard}>
+            {!isEdit && (
+              <div className={styles.field}>
+                <span className={styles.fieldLabel}>{t('settings.mobileRemote.notifyPresetsLabel')}</span>
+                <div className={styles.presetBar}>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    data-notify-preset="ntfy"
+                    onClick={() => applyNotifyPreset('ntfy')}
+                  >
+                    {t('settings.mobileRemote.notifyPresetNtfy')}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    data-notify-preset="bark"
+                    onClick={() => applyNotifyPreset('bark')}
+                  >
+                    {t('settings.mobileRemote.notifyPresetBark')}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    data-notify-preset="webhook"
+                    onClick={() => applyNotifyPreset('webhook')}
+                  >
+                    {t('settings.mobileRemote.notifyPresetWebhook')}
+                  </Button>
+                </div>
+              </div>
+            )}
+
             <div className={styles.field}>
               <span className={styles.fieldLabel}>{t('settings.mobileRemote.channelKindLabel')}</span>
               <Segmented<NotifyChannelKind>
@@ -765,6 +844,7 @@ export function RemoteControlSettings() {
                   { value: 'bark', label: t('settings.mobileRemote.notifyKindBark') },
                 ]}
               />
+              <p className={styles.fieldHint}>{kindGuide}</p>
             </div>
 
             <div className={styles.formGrid}>
@@ -949,6 +1029,43 @@ export function RemoteControlSettings() {
   if (!status) return null;
 
   const { config } = status;
+  const lanEndpoints = status.endpoints.filter((ep) => ep.kind === 'lan');
+  const tailscaleEndpoints = status.endpoints.filter((ep) => ep.kind === 'tailscale');
+  const quickTunnel = status.quickTunnel ?? {
+    available: false,
+    binaryPath: null,
+    state: 'idle' as const,
+    publicUrl: null,
+    error: null,
+    startedAt: null,
+  };
+  const hasPublicConfigured = Boolean(
+    config.tunnelUrl.trim()
+    || config.relayUrl.trim()
+    || quickTunnel.state === 'running'
+    || quickTunnel.state === 'starting',
+  );
+  const dockerCommand = buildRelayDockerCommand(relayTokenDraft);
+  const elevateRedline = status.pendingSecretApprovals > 0;
+
+  const redlineNoticeCard = (
+    <div className={styles.redlineCard} role="note" data-secret-redline-notice="">
+      <span className={styles.redlineIcon} aria-hidden="true">
+        <Icon name="lock" size={18} />
+      </span>
+      <div className={styles.redlineCopy}>
+        <div className={styles.sectionTitleRow}>
+          <strong>{t('settings.mobileRemote.secretRedlineTitle')}</strong>
+          {status.pendingSecretApprovals > 0 && (
+            <Badge tone="warning" dot>
+              {t('settings.mobileRemote.pendingSecretsBadge', { count: status.pendingSecretApprovals })}
+            </Badge>
+          )}
+        </div>
+        <p>{t('settings.mobileRemote.secretRedlineBody')}</p>
+      </div>
+    </div>
+  );
 
   return (
     <div className={styles.panel} data-mobile-remote-settings="">
@@ -962,8 +1079,9 @@ export function RemoteControlSettings() {
           {t('settings.mobileRemote.statusListenError', { error: status.listenError })}
         </StatusBanner>
       )}
+      {elevateRedline && redlineNoticeCard}
 
-      {/* 1. Service & Keep-awake */}
+      {/* 1. First-screen Core: Service Switch, Keep-Awake & Quick Pair */}
       <section className={styles.section} id="settings-mobile-service">
         <div className={styles.sectionHead}>
           <div className={styles.sectionCopy}>
@@ -990,6 +1108,16 @@ export function RemoteControlSettings() {
               onClick={() => void reloadAll()}
             >
               {t('settings.mobileRemote.refresh')}
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={!config.enabled}
+              title={!config.enabled ? t('settings.mobileRemote.pairDisabledHint') : undefined}
+              icon={<Icon name="plus" size={14} />}
+              onClick={openPairSubView}
+            >
+              {t('settings.mobileRemote.pairNewButton')}
             </Button>
           </div>
         </div>
@@ -1033,70 +1161,14 @@ export function RemoteControlSettings() {
             </div>
           </div>
         </div>
-
-        <form className={styles.formCard} onSubmit={handleSaveHost}>
-          <div className={styles.formGrid}>
-            <label className={styles.field} htmlFor={hostNameId}>
-              <span className={styles.fieldLabel}>{t('settings.mobileRemote.hostNameLabel')}</span>
-              <input
-                id={hostNameId}
-                type="text"
-                value={hostNameDraft}
-                placeholder={t('settings.mobileRemote.hostNamePlaceholder')}
-                onChange={(e) => setHostNameDraft(e.currentTarget.value)}
-              />
-            </label>
-            <label className={styles.field} htmlFor={bindPortId}>
-              <span className={styles.fieldLabel}>{t('settings.mobileRemote.bindPortLabel')}</span>
-              <input
-                id={bindPortId}
-                type="number"
-                min={1024}
-                max={65535}
-                value={bindPortDraft}
-                onChange={(e) => { setBindPortDraft(e.currentTarget.value); setBindPortError(''); }}
-              />
-              {bindPortError && <span className={styles.fieldError}>{bindPortError}</span>}
-            </label>
-          </div>
-          <div className={styles.metaBar}>
-            <span className={styles.metaItem}>
-              <span>{t('settings.mobileRemote.hostFingerprintLabel')}:</span>
-              <code>{status.hostFingerprint}</code>
-            </span>
-            {status.listenAddr && (
-              <span className={styles.metaItem}>
-                <span>{t('settings.mobileRemote.listenAddrLabel')}:</span>
-                <code>{status.listenAddr}</code>
-              </span>
-            )}
-          </div>
-          <div className={styles.formActions}>
-            <Button type="submit" variant="secondary" size="sm" disabled={savingKey !== null}>
-              {t('settings.mobileRemote.saveHostButton')}
-            </Button>
-          </div>
-        </form>
       </section>
 
-      {/* 2. Paired Devices & Pairing */}
+      {/* 2. Paired Devices */}
       <section className={styles.section} id="settings-mobile-devices">
         <div className={styles.sectionHead}>
           <div className={styles.sectionCopy}>
             <h3>{t('settings.mobileRemote.devicesTitle')}</h3>
             <p>{t('settings.mobileRemote.devicesDescription')}</p>
-          </div>
-          <div className={styles.sectionActions}>
-            <Button
-              variant="primary"
-              size="sm"
-              disabled={!config.enabled}
-              title={!config.enabled ? t('settings.mobileRemote.pairDisabledHint') : undefined}
-              icon={<Icon name="plus" size={14} />}
-              onClick={openPairSubView}
-            >
-              {t('settings.mobileRemote.pairNewButton')}
-            </Button>
           </div>
         </div>
 
@@ -1164,82 +1236,36 @@ export function RemoteControlSettings() {
         )}
       </section>
 
-      {/* 3. Security Boundaries & Prompt Secrets Red Line */}
-      <section className={styles.section} id="settings-mobile-security">
-        <div className={styles.sectionHead}>
-          <div className={styles.sectionCopy}>
-            <h3>{t('settings.mobileRemote.securityTitle')}</h3>
-            <p>{t('settings.mobileRemote.securityDescription')}</p>
-          </div>
-        </div>
-
-        <div className={styles.redlineCard} role="note" data-secret-redline-notice="">
-          <span className={styles.redlineIcon} aria-hidden="true">
-            <Icon name="lock" size={18} />
-          </span>
-          <div className={styles.redlineCopy}>
-            <div className={styles.sectionTitleRow}>
-              <strong>{t('settings.mobileRemote.secretRedlineTitle')}</strong>
-              {status.pendingSecretApprovals > 0 && (
-                <Badge tone="warning" dot>
-                  {t('settings.mobileRemote.pendingSecretsBadge', { count: status.pendingSecretApprovals })}
-                </Badge>
-              )}
-            </div>
-            <p>{t('settings.mobileRemote.secretRedlineBody')}</p>
-          </div>
-        </div>
-
-        <div className={styles.card}>
-          <div className={styles.row}>
-            <div className={styles.rowCopy}>
-              <strong>{t('settings.mobileRemote.persistentRulesLabel')}</strong>
-              <p>{t('settings.mobileRemote.persistentRulesHint')}</p>
-            </div>
-            <div className={styles.rowControl}>
-              <Switch
-                aria-label={t('settings.mobileRemote.persistentRulesLabel')}
-                checked={config.allowPersistentRules}
-                disabled={savingKey !== null}
-                onChange={(allowPersistentRules) => void applyConfigUpdate(
-                  'allowPersistentRules',
-                  { allowPersistentRules },
-                  t('settings.mobileRemote.persistentRulesSaved'),
-                )}
-              />
-            </div>
-          </div>
-
-          <div className={styles.row}>
-            <div className={styles.rowCopy}>
-              <strong>{t('settings.mobileRemote.auditRowLabel')}</strong>
-              <p>{t('settings.mobileRemote.auditRowHint')}</p>
-            </div>
-            <div className={styles.rowControl}>
-              <Button
-                variant="secondary"
-                size="sm"
-                icon={<Icon name="shield" size={14} />}
-                onClick={openAuditSubView}
-              >
-                {t('settings.mobileRemote.auditOpenButton')}
-              </Button>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      {/* 4. Multi-Path Routing: LAN / Tailscale / Tunnel / Self-Hosted Relay */}
+      {/* 3. Three-Tier Scenario Network & Connectivity Self-Check */}
       <section className={styles.section} id="settings-mobile-network">
         <div className={styles.sectionHead}>
           <div className={styles.sectionCopy}>
             <div className={styles.sectionTitleRow}>
-              <h3>{t('settings.mobileRemote.networkTitle')}</h3>
-              <Badge tone={relayBadgeTone(status.relay.state)} dot={status.relay.state !== 'disabled'}>
-                {`${t('settings.mobileRemote.relayStatusLabel')}: ${relayStateLabel(status.relay.state)}`}
-              </Badge>
+              <h3>{t('settings.mobileRemote.networkScenariosTitle')}</h3>
+              {status.relay.state !== 'disabled' && (
+                <Badge tone={relayBadgeTone(status.relay.state)} dot>
+                  {`${t('settings.mobileRemote.relayStatusLabel')}: ${relayStateLabel(status.relay.state)}`}
+                </Badge>
+              )}
+              {quickTunnel.state === 'running' && (
+                <Badge tone="success" dot>
+                  {`${t('settings.mobileRemote.diagPath.quick_tunnel')}: ${quickTunnelStateLabel(quickTunnel.state)}`}
+                </Badge>
+              )}
             </div>
-            <p>{t('settings.mobileRemote.networkDescription')}</p>
+            <p>{t('settings.mobileRemote.networkScenariosDescription')}</p>
+          </div>
+          <div className={styles.sectionActions}>
+            <Button
+              variant="secondary"
+              size="sm"
+              disabled={diagnosing}
+              data-diagnose-button=""
+              icon={<Icon name="shield" size={14} />}
+              onClick={() => void handleRunDiagnosis()}
+            >
+              {diagnosing ? t('settings.mobileRemote.diagnosing') : t('settings.mobileRemote.diagnoseButton')}
+            </Button>
           </div>
         </div>
 
@@ -1247,217 +1273,589 @@ export function RemoteControlSettings() {
           <StatusBanner tone="warning">{status.relay.error}</StatusBanner>
         )}
 
-        <div className={styles.formCard}>
-          <span className={styles.fieldLabel}>{t('settings.mobileRemote.discoveredEndpointsLabel')}</span>
-          {status.endpoints.length === 0 ? (
-            <p className={styles.fieldHint}>{t('settings.mobileRemote.discoveredEndpointsEmpty')}</p>
-          ) : (
-            <ul className={styles.endpointList}>
-              {status.endpoints.map((ep, idx) => (
-                <li key={`${ep.kind}-${ep.url}-${idx}`} className={styles.endpointRow}>
-                  <Badge tone={ep.kind === 'lan' || ep.kind === 'tailscale' ? 'success' : 'info'}>
-                    {transportLabel(ep.kind)}
-                  </Badge>
-                  <code>{ep.url}</code>
+        {diagnosis && (
+          <div className={styles.diagCard} data-diagnose-panel="">
+            <div className={styles.sectionTitleRow}>
+              <strong>{t('settings.mobileRemote.diagnoseTitle')}</strong>
+              <Badge tone="neutral">{formatUnixSeconds(diagnosis.checkedAt, locale)}</Badge>
+            </div>
+            <ul className={styles.diagList}>
+              {diagnosis.checks.map((check) => (
+                <li key={check.path} className={styles.diagItem} data-diagnose-path={check.path} data-diagnose-status={check.status}>
+                  <div className={styles.diagItemHead}>
+                    <strong>{t(`settings.mobileRemote.diagPath.${check.path}`)}</strong>
+                    <div className={styles.sectionActions}>
+                      {typeof check.latencyMs === 'number' && (
+                        <Badge tone="neutral">{t('settings.mobileRemote.diagnoseLatency', { ms: check.latencyMs })}</Badge>
+                      )}
+                      <Badge tone={diagnosticStatusTone(check.status)} dot={check.status === 'ok' || check.status === 'error'}>
+                        {t(`settings.mobileRemote.diagStatus.${check.status}`)}
+                      </Badge>
+                    </div>
+                  </div>
+                  <p className={styles.diagDetail}>
+                    {t(`settings.mobileRemote.diagCode.${resolveDiagnosticCodeKey(check.code)}`)}
+                  </p>
+                  {check.url && <code className={styles.diagUrl}>{check.url}</code>}
+                  {check.detail && <p className={styles.diagDetail}>{check.detail}</p>}
                 </li>
               ))}
             </ul>
-          )}
-        </div>
-
-        <form className={styles.formCard} onSubmit={handleSaveNetwork}>
-          <div className={styles.formGrid}>
-            <label className={`${styles.field} ${styles.fieldFull}`} htmlFor={tunnelUrlId}>
-              <span className={styles.fieldLabel}>{t('settings.mobileRemote.tunnelUrlLabel')}</span>
-              <input
-                id={tunnelUrlId}
-                type="text"
-                value={tunnelUrlDraft}
-                placeholder={t('settings.mobileRemote.tunnelUrlPlaceholder')}
-                onChange={(e) => setTunnelUrlDraft(e.currentTarget.value)}
-              />
-            </label>
-
-            <label className={`${styles.field} ${styles.fieldFull}`} htmlFor={relayUrlId}>
-              <span className={styles.fieldLabel}>{t('settings.mobileRemote.relayUrlLabel')}</span>
-              <input
-                id={relayUrlId}
-                type="text"
-                value={relayUrlDraft}
-                placeholder={t('settings.mobileRemote.relayUrlPlaceholder')}
-                onChange={(e) => setRelayUrlDraft(e.currentTarget.value)}
-              />
-            </label>
-
-            <label className={styles.field} htmlFor={relayRoomId}>
-              <span className={styles.fieldLabel}>{t('settings.mobileRemote.relayRoomIdLabel')}</span>
-              <input
-                id={relayRoomId}
-                type="text"
-                value={relayRoomDraft}
-                placeholder={t('settings.mobileRemote.relayRoomIdPlaceholder')}
-                onChange={(e) => setRelayRoomDraft(e.currentTarget.value)}
-              />
-            </label>
-
-            <label className={styles.field} htmlFor={relayTokenId}>
-              <span className={styles.fieldLabel}>
-                <span>{t('settings.mobileRemote.relayTokenLabel')}</span>
-                {config.hasRelayToken && (
-                  <Badge tone="success">{t('settings.mobileRemote.relayTokenConfigured')}</Badge>
-                )}
-              </span>
-              <input
-                id={relayTokenId}
-                type="password"
-                value={relayTokenDraft}
-                placeholder={config.hasRelayToken
-                  ? t('settings.mobileRemote.relayTokenPlaceholderConfigured')
-                  : t('settings.mobileRemote.relayTokenPlaceholderEmpty')}
-                onChange={(e) => setRelayTokenDraft(e.currentTarget.value)}
-              />
-            </label>
           </div>
+        )}
 
-          <div className={styles.formActions}>
-            {config.hasRelayToken && (
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                className={styles.dangerBtn}
-                disabled={savingKey !== null}
-                onClick={handleClearRelayToken}
+        <div className={styles.tierGrid}>
+          {/* Tier 1: Same Wi-Fi / LAN */}
+          <div className={styles.tierCard} data-network-tier="lan" data-ready={lanEndpoints.length > 0 || undefined}>
+            <div className={styles.tierHeader}>
+              <div className={styles.tierCopy}>
+                <strong>{t('settings.mobileRemote.tierLanTitle')}</strong>
+                <p>{t('settings.mobileRemote.tierLanSubtitle')}</p>
+              </div>
+              <Badge
+                tone={lanEndpoints.length > 0 ? 'success' : config.enabled ? 'warning' : 'neutral'}
+                dot={lanEndpoints.length > 0}
               >
-                {t('settings.mobileRemote.clearRelayTokenButton')}
-              </Button>
-            )}
-            <Button type="submit" variant="primary" size="sm" disabled={savingKey !== null}>
-              {t('settings.mobileRemote.saveNetworkButton')}
-            </Button>
+                {lanEndpoints.length > 0
+                  ? t('settings.mobileRemote.tierLanReady')
+                  : config.enabled
+                    ? t('settings.mobileRemote.tierLanUnavailable')
+                    : t('settings.mobileRemote.tierLanStandby')}
+              </Badge>
+            </div>
+            {lanEndpoints.length > 0 ? (
+              <ul className={styles.endpointList}>
+                {lanEndpoints.map((ep, idx) => (
+                  <li key={`${ep.url}-${idx}`} className={styles.endpointRow}>
+                    <Badge tone="success">{transportLabel('lan')}</Badge>
+                    <code>{ep.url}</code>
+                  </li>
+                ))}
+              </ul>
+            ) : config.enabled ? (
+              <p className={styles.fieldHint}>{t('settings.mobileRemote.tierLanUnavailableHint')}</p>
+            ) : null}
           </div>
-        </form>
+
+          {/* Tier 2: Tailscale Zero-Config */}
+          <div className={styles.tierCard} data-network-tier="tailscale" data-ready={tailscaleEndpoints.length > 0 || undefined}>
+            <div className={styles.tierHeader}>
+              <div className={styles.tierCopy}>
+                <strong>{t('settings.mobileRemote.tierTailscaleTitle')}</strong>
+                <p>{t('settings.mobileRemote.tierTailscaleSubtitle')}</p>
+              </div>
+              <Badge tone={tailscaleEndpoints.length > 0 ? 'success' : 'neutral'} dot={tailscaleEndpoints.length > 0}>
+                {tailscaleEndpoints.length > 0
+                  ? t('settings.mobileRemote.tierTailscaleReady')
+                  : t('settings.mobileRemote.tierTailscaleNotDetected')}
+              </Badge>
+            </div>
+            {tailscaleEndpoints.length > 0 ? (
+              <ul className={styles.endpointList}>
+                {tailscaleEndpoints.map((ep, idx) => (
+                  <li key={`${ep.url}-${idx}`} className={styles.endpointRow}>
+                    <Badge tone="success">{transportLabel('tailscale')}</Badge>
+                    <code>{ep.url}</code>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <div className={styles.stepsBox}>
+                <strong>{t('settings.mobileRemote.tierTailscaleGuideTitle')}</strong>
+                <ul className={styles.stepsList}>
+                  <li>{t('settings.mobileRemote.tierTailscaleStep1')}</li>
+                  <li>{t('settings.mobileRemote.tierTailscaleStep2')}</li>
+                  <li>{t('settings.mobileRemote.tierTailscaleStep3')}</li>
+                </ul>
+              </div>
+            )}
+          </div>
+
+          {/* Tier 3: Advanced Public Internet (Collapsible) */}
+          <div className={styles.disclosureCard} data-network-tier="advanced">
+            <button
+              type="button"
+              className={styles.disclosureTrigger}
+              aria-expanded={advancedNetworkOpen}
+              onClick={() => setAdvancedNetworkOpen((open) => !open)}
+            >
+              <div className={styles.tierCopy}>
+                <strong>{t('settings.mobileRemote.tierAdvancedTitle')}</strong>
+                <p>
+                  {hasPublicConfigured
+                    ? t('settings.mobileRemote.tierAdvancedSummaryActive')
+                    : t('settings.mobileRemote.tierAdvancedSummaryIdle')}
+                </p>
+              </div>
+              <span className={styles.disclosureMeta}>
+                <span>
+                  {advancedNetworkOpen
+                    ? t('settings.mobileRemote.tierAdvancedCollapse')
+                    : t('settings.mobileRemote.tierAdvancedExpand')}
+                </span>
+                <Icon name={advancedNetworkOpen ? 'chevronDown' : 'chevronRight'} size={15} />
+              </span>
+            </button>
+
+            {advancedNetworkOpen && (
+              <div className={styles.disclosureBody}>
+                {/* 3A. Optional cloudflared quick tunnel */}
+                <div className={styles.subCard} data-quick-tunnel-card="">
+                  <div className={styles.tierHeader}>
+                    <div className={styles.tierCopy}>
+                      <div className={styles.sectionTitleRow}>
+                        <strong>{t('settings.mobileRemote.quickTunnelTitle')}</strong>
+                        <Badge tone={quickTunnelBadgeTone(quickTunnel.state)} dot={quickTunnel.state === 'running' || quickTunnel.state === 'error'}>
+                          {quickTunnelStateLabel(quickTunnel.state)}
+                        </Badge>
+                      </div>
+                      <p>{t('settings.mobileRemote.quickTunnelHint')}</p>
+                    </div>
+                    {quickTunnel.available && (
+                      <div className={styles.sectionActions}>
+                        {quickTunnel.state === 'running' || quickTunnel.state === 'starting' ? (
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            size="sm"
+                            disabled={savingKey !== null}
+                            onClick={() => void handleStopQuickTunnel()}
+                          >
+                            {savingKey === 'quick-tunnel'
+                              ? t('settings.mobileRemote.quickTunnelStopping')
+                              : t('settings.mobileRemote.quickTunnelStop')}
+                          </Button>
+                        ) : (
+                          <Button
+                            type="button"
+                            variant="primary"
+                            size="sm"
+                            disabled={!config.enabled || savingKey !== null}
+                            title={!config.enabled ? t('settings.mobileRemote.quickTunnelEnableFirst') : undefined}
+                            onClick={() => void handleStartQuickTunnel()}
+                          >
+                            {savingKey === 'quick-tunnel'
+                              ? t('settings.mobileRemote.quickTunnelStarting')
+                              : quickTunnel.state === 'error'
+                                ? t('settings.mobileRemote.quickTunnelRestart')
+                                : t('settings.mobileRemote.quickTunnelStart')}
+                          </Button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {!quickTunnel.available ? (
+                    <div className={styles.stepsBox}>
+                      <span>{t('settings.mobileRemote.quickTunnelNotInstalled')}</span>
+                      <code className={styles.installSnippet}>{t('settings.mobileRemote.quickTunnelInstallCmd')}</code>
+                    </div>
+                  ) : (
+                    <>
+                      {!config.enabled && (
+                        <p className={styles.fieldHint}>{t('settings.mobileRemote.quickTunnelEnableFirst')}</p>
+                      )}
+                      {quickTunnel.error && (
+                        <StatusBanner tone="error">{quickTunnel.error}</StatusBanner>
+                      )}
+                      {quickTunnel.publicUrl && (
+                        <div className={styles.endpointRow}>
+                          <Badge tone="success">{t('settings.mobileRemote.diagPath.quick_tunnel')}</Badge>
+                          <code>{quickTunnel.publicUrl}</code>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            icon={<Icon name={quickTunnelUrlCopied ? 'check' : 'copy'} size={13} />}
+                            onClick={async () => {
+                              const ok = await copyTextSafe(quickTunnel.publicUrl ?? '');
+                              if (mountedRef.current && ok) setQuickTunnelUrlCopied(true);
+                            }}
+                          >
+                            {quickTunnelUrlCopied
+                              ? t('settings.mobileRemote.quickTunnelUrlCopied')
+                              : t('settings.mobileRemote.quickTunnelCopyUrl')}
+                          </Button>
+                        </div>
+                      )}
+                    </>
+                  )}
+                </div>
+
+                {/* 3B. Custom Tunnel & Self-Hosted Relay */}
+                <form className={styles.subCard} onSubmit={handleSaveNetwork}>
+                  <div className={styles.tierHeader}>
+                    <div className={styles.tierCopy}>
+                      <div className={styles.sectionTitleRow}>
+                        <strong>{t('settings.mobileRemote.customRelayTitle')}</strong>
+                        <Badge tone={relayBadgeTone(status.relay.state)} dot={status.relay.state !== 'disabled'}>
+                          {`${t('settings.mobileRemote.relayStatusLabel')}: ${relayStateLabel(status.relay.state)}`}
+                        </Badge>
+                      </div>
+                      <p>{t('settings.mobileRemote.customRelayHint')}</p>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      data-generate-relay-config=""
+                      icon={<Icon name="sparkle" size={14} />}
+                      onClick={handleGenerateRelayCredentials}
+                    >
+                      {t('settings.mobileRemote.relayGenerateButton')}
+                    </Button>
+                  </div>
+
+                  <div className={styles.formGrid}>
+                    <label className={`${styles.field} ${styles.fieldFull}`} htmlFor={tunnelUrlId}>
+                      <span className={styles.fieldLabel}>{t('settings.mobileRemote.tunnelUrlLabel')}</span>
+                      <input
+                        id={tunnelUrlId}
+                        type="text"
+                        value={tunnelUrlDraft}
+                        placeholder={t('settings.mobileRemote.tunnelUrlPlaceholder')}
+                        onChange={(e) => setTunnelUrlDraft(e.currentTarget.value)}
+                      />
+                    </label>
+
+                    <label className={`${styles.field} ${styles.fieldFull}`} htmlFor={relayUrlId}>
+                      <span className={styles.fieldLabel}>{t('settings.mobileRemote.relayUrlLabel')}</span>
+                      <input
+                        id={relayUrlId}
+                        type="text"
+                        value={relayUrlDraft}
+                        placeholder={t('settings.mobileRemote.relayUrlPlaceholder')}
+                        onChange={(e) => setRelayUrlDraft(e.currentTarget.value)}
+                      />
+                    </label>
+
+                    <label className={styles.field} htmlFor={relayRoomId}>
+                      <span className={styles.fieldLabel}>{t('settings.mobileRemote.relayRoomIdLabel')}</span>
+                      <input
+                        id={relayRoomId}
+                        type="text"
+                        value={relayRoomDraft}
+                        placeholder={t('settings.mobileRemote.relayRoomIdPlaceholder')}
+                        onChange={(e) => setRelayRoomDraft(e.currentTarget.value)}
+                      />
+                    </label>
+
+                    <label className={styles.field} htmlFor={relayTokenId}>
+                      <span className={styles.fieldLabel}>
+                        <span>{t('settings.mobileRemote.relayTokenLabel')}</span>
+                        {config.hasRelayToken && (
+                          <Badge tone="success">{t('settings.mobileRemote.relayTokenConfigured')}</Badge>
+                        )}
+                      </span>
+                      <input
+                        id={relayTokenId}
+                        type="password"
+                        value={relayTokenDraft}
+                        placeholder={config.hasRelayToken
+                          ? t('settings.mobileRemote.relayTokenPlaceholderConfigured')
+                          : t('settings.mobileRemote.relayTokenPlaceholderEmpty')}
+                        onChange={(e) => { setRelayTokenDraft(e.currentTarget.value); setDockerCopied(false); }}
+                      />
+                    </label>
+                  </div>
+
+                  <div className={styles.field}>
+                    <span className={styles.fieldLabel}>
+                      <span>{t('settings.mobileRemote.relayDockerTitle')}</span>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        data-copy-docker-cmd=""
+                        icon={<Icon name={dockerCopied ? 'check' : 'copy'} size={13} />}
+                        onClick={() => void handleCopyDockerCommand()}
+                      >
+                        {dockerCopied
+                          ? t('settings.mobileRemote.relayDockerCopied')
+                          : t('settings.mobileRemote.relayCopyDockerButton')}
+                      </Button>
+                    </span>
+                    <pre className={styles.codeBlock}>{dockerCommand}</pre>
+                  </div>
+
+                  <div className={styles.formActions}>
+                    {config.hasRelayToken && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        className={styles.dangerBtn}
+                        disabled={savingKey !== null}
+                        onClick={handleClearRelayToken}
+                      >
+                        {t('settings.mobileRemote.clearRelayTokenButton')}
+                      </Button>
+                    )}
+                    <Button type="submit" variant="primary" size="sm" disabled={savingKey !== null}>
+                      {t('settings.mobileRemote.saveNetworkButton')}
+                    </Button>
+                  </div>
+                </form>
+              </div>
+            )}
+          </div>
+        </div>
       </section>
 
-      {/* 5. Desensitized Offline Notification Channels */}
-      <section className={styles.section} id="settings-mobile-notify">
-        <div className={styles.sectionHead}>
-          <div className={styles.sectionCopy}>
-            <h3>{t('settings.mobileRemote.notifyTitle')}</h3>
-            <p>{t('settings.mobileRemote.notifyDescription')}</p>
-          </div>
-          <div className={styles.sectionActions}>
-            <Button
-              variant="primary"
-              size="sm"
-              icon={<Icon name="plus" size={14} />}
-              onClick={() => openChannelEditor(null)}
-            >
-              {t('settings.mobileRemote.notifyAddButton')}
-            </Button>
-          </div>
-        </div>
-
-        <div className={styles.card}>
-          <div className={styles.row}>
-            <div className={styles.rowCopy}>
-              <strong>{t('settings.mobileRemote.notifyAlwaysLabel')}</strong>
-              <p>{t('settings.mobileRemote.notifyAlwaysHint')}</p>
+      {/* 4. Collapsible: Security Boundaries, Host/Port & Audit Log */}
+      <section className={styles.section} id="settings-mobile-security" data-collapsible="security">
+        <div className={styles.disclosureCard}>
+          <button
+            type="button"
+            className={styles.disclosureTrigger}
+            aria-expanded={securityOpen}
+            onClick={() => setSecurityOpen((open) => !open)}
+          >
+            <div className={styles.tierCopy}>
+              <strong>{t('settings.mobileRemote.advancedSecurityTitle')}</strong>
+              <p>
+                {t('settings.mobileRemote.advancedSecuritySummary', {
+                  port: config.bindPort,
+                  rules: config.allowPersistentRules
+                    ? t('settings.mobileRemote.advancedSecurityRulesUnlocked')
+                    : t('settings.mobileRemote.advancedSecurityRulesLocked'),
+                })}
+              </p>
             </div>
-            <div className={styles.rowControl}>
-              <Switch
-                aria-label={t('settings.mobileRemote.notifyAlwaysLabel')}
-                checked={config.notifyAlwaysExternal}
-                disabled={savingKey !== null}
-                onChange={(notifyAlwaysExternal) => void applyConfigUpdate(
-                  'notifyAlwaysExternal',
-                  { notifyAlwaysExternal },
-                  t('settings.mobileRemote.notifyAlwaysSaved'),
-                )}
-              />
-            </div>
-          </div>
-        </div>
+            <span className={styles.disclosureMeta}>
+              <Icon name={securityOpen ? 'chevronDown' : 'chevronRight'} size={15} />
+            </span>
+          </button>
 
-        {channels.length === 0 ? (
-          <div className={styles.empty}>
-            <strong>{t('settings.mobileRemote.notifyEmptyTitle')}</strong>
-            <p>{t('settings.mobileRemote.notifyEmptyDetail')}</p>
-          </div>
-        ) : (
-          <ul className={styles.list}>
-            {channels.map((channel) => {
-              const testing = testingChannelId === channel.channelId;
-              const busy = savingKey === `channel-toggle:${channel.channelId}`
-                || savingKey === `channel-delete:${channel.channelId}`;
-              return (
-                <li key={channel.channelId} className={styles.listItem} data-notify-channel={channel.channelId}>
-                  <div className={styles.itemMain}>
-                    <div className={styles.itemTitleRow}>
-                      <strong>{channel.name}</strong>
-                      <Badge tone="info">{notifyKindLabel(channel.kind)}</Badge>
-                      {channel.lastStatus === 'ok' && (
-                        <Badge tone="success">{t('settings.mobileRemote.notifyLastStatusOk')}</Badge>
-                      )}
-                      {channel.lastStatus && channel.lastStatus !== 'ok' && (
-                        <Badge tone="danger">
-                          {t('settings.mobileRemote.notifyLastStatusError', { error: channel.lastError || '' })}
-                        </Badge>
-                      )}
-                    </div>
-                    <div className={styles.itemMeta}>
-                      <code>{channel.endpointUrl}</code>
-                      {channel.lastSentAt ? (
-                        <span>
-                          {t('settings.mobileRemote.notifyLastSent', {
-                            time: formatUnixSeconds(channel.lastSentAt, locale),
-                          })}
-                        </span>
-                      ) : null}
-                    </div>
-                    <div className={styles.eventChips}>
-                      {channel.events.map((ev) => (
-                        <Badge key={ev} tone="neutral">{notifyEventLabel(ev)}</Badge>
-                      ))}
-                    </div>
+          {securityOpen && (
+            <div className={styles.disclosureBody}>
+              {!elevateRedline && redlineNoticeCard}
+
+              <div className={styles.card}>
+                <div className={styles.row}>
+                  <div className={styles.rowCopy}>
+                    <strong>{t('settings.mobileRemote.persistentRulesLabel')}</strong>
+                    <p>{t('settings.mobileRemote.persistentRulesHint')}</p>
                   </div>
-                  <div className={styles.itemActions}>
+                  <div className={styles.rowControl}>
                     <Switch
-                      aria-label={t('settings.mobileRemote.notifyEnabledLabel', { name: channel.name })}
-                      checked={channel.enabled}
-                      disabled={busy}
-                      onChange={(enabled) => void handleToggleChannelEnabled(channel, enabled)}
+                      aria-label={t('settings.mobileRemote.persistentRulesLabel')}
+                      checked={config.allowPersistentRules}
+                      disabled={savingKey !== null}
+                      onChange={(allowPersistentRules) => void applyConfigUpdate(
+                        'allowPersistentRules',
+                        { allowPersistentRules },
+                        t('settings.mobileRemote.persistentRulesSaved'),
+                      )}
                     />
+                  </div>
+                </div>
+
+                <div className={styles.row}>
+                  <div className={styles.rowCopy}>
+                    <strong>{t('settings.mobileRemote.auditRowLabel')}</strong>
+                    <p>{t('settings.mobileRemote.auditRowHint')}</p>
+                  </div>
+                  <div className={styles.rowControl}>
                     <Button
                       variant="secondary"
                       size="sm"
-                      disabled={testing || busy}
-                      icon={<Icon name="bell" size={14} />}
-                      onClick={() => void handleTestChannel(channel)}
+                      icon={<Icon name="shield" size={14} />}
+                      onClick={openAuditSubView}
                     >
-                      {testing ? t('settings.mobileRemote.notifyTesting') : t('settings.mobileRemote.notifyTestButton')}
+                      {t('settings.mobileRemote.auditOpenButton')}
                     </Button>
-                    <IconButton
-                      aria-label={`${t('settings.mobileRemote.notifyEditButton')} ${channel.name}`}
-                      title={t('settings.mobileRemote.notifyEditButton')}
-                      disabled={busy}
-                      icon={<Icon name="pencil" size={14} />}
-                      onClick={() => openChannelEditor(channel)}
+                  </div>
+                </div>
+              </div>
+
+              <form className={styles.formCard} onSubmit={handleSaveHost}>
+                <div className={styles.formGrid}>
+                  <label className={styles.field} htmlFor={hostNameId}>
+                    <span className={styles.fieldLabel}>{t('settings.mobileRemote.hostNameLabel')}</span>
+                    <input
+                      id={hostNameId}
+                      type="text"
+                      value={hostNameDraft}
+                      placeholder={t('settings.mobileRemote.hostNamePlaceholder')}
+                      onChange={(e) => setHostNameDraft(e.currentTarget.value)}
                     />
-                    <IconButton
-                      aria-label={`${t('settings.mobileRemote.notifyDeleteButton')} ${channel.name}`}
-                      title={t('settings.mobileRemote.notifyDeleteButton')}
-                      className={styles.dangerBtn}
-                      disabled={busy}
-                      icon={<Icon name="trash" size={14} />}
-                      onClick={() => void handleDeleteChannel(channel)}
+                  </label>
+                  <label className={styles.field} htmlFor={bindPortId}>
+                    <span className={styles.fieldLabel}>{t('settings.mobileRemote.bindPortLabel')}</span>
+                    <input
+                      id={bindPortId}
+                      type="number"
+                      min={1024}
+                      max={65535}
+                      value={bindPortDraft}
+                      onChange={(e) => { setBindPortDraft(e.currentTarget.value); setBindPortError(''); }}
+                    />
+                    {bindPortError && <span className={styles.fieldError}>{bindPortError}</span>}
+                  </label>
+                </div>
+                <div className={styles.metaBar}>
+                  <span className={styles.metaItem}>
+                    <span>{t('settings.mobileRemote.hostFingerprintLabel')}:</span>
+                    <code>{status.hostFingerprint}</code>
+                  </span>
+                  {status.listenAddr && (
+                    <span className={styles.metaItem}>
+                      <span>{t('settings.mobileRemote.listenAddrLabel')}:</span>
+                      <code>{status.listenAddr}</code>
+                    </span>
+                  )}
+                </div>
+                <div className={styles.formActions}>
+                  <Button type="submit" variant="secondary" size="sm" disabled={savingKey !== null}>
+                    {t('settings.mobileRemote.saveHostButton')}
+                  </Button>
+                </div>
+              </form>
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* 5. Collapsible: Desensitized Offline Notification Channels */}
+      <section className={styles.section} id="settings-mobile-notify" data-collapsible="notify">
+        <div className={styles.disclosureCard}>
+          <button
+            type="button"
+            className={styles.disclosureTrigger}
+            aria-expanded={notifyOpen}
+            onClick={() => setNotifyOpen((open) => !open)}
+          >
+            <div className={styles.tierCopy}>
+              <strong>{t('settings.mobileRemote.advancedNotifyTitle')}</strong>
+              <p>{t('settings.mobileRemote.advancedNotifySummary', { count: channels.length })}</p>
+            </div>
+            <span className={styles.disclosureMeta}>
+              <Icon name={notifyOpen ? 'chevronDown' : 'chevronRight'} size={15} />
+            </span>
+          </button>
+
+          {notifyOpen && (
+            <div className={styles.disclosureBody}>
+              <div className={styles.sectionHead}>
+                <div className={styles.sectionCopy}>
+                  <p>{t('settings.mobileRemote.notifyDescription')}</p>
+                </div>
+                <div className={styles.sectionActions}>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    icon={<Icon name="plus" size={14} />}
+                    onClick={() => openChannelEditor(null)}
+                  >
+                    {t('settings.mobileRemote.notifyAddButton')}
+                  </Button>
+                </div>
+              </div>
+
+              <div className={styles.card}>
+                <div className={styles.row}>
+                  <div className={styles.rowCopy}>
+                    <strong>{t('settings.mobileRemote.notifyAlwaysLabel')}</strong>
+                    <p>{t('settings.mobileRemote.notifyAlwaysHint')}</p>
+                  </div>
+                  <div className={styles.rowControl}>
+                    <Switch
+                      aria-label={t('settings.mobileRemote.notifyAlwaysLabel')}
+                      checked={config.notifyAlwaysExternal}
+                      disabled={savingKey !== null}
+                      onChange={(notifyAlwaysExternal) => void applyConfigUpdate(
+                        'notifyAlwaysExternal',
+                        { notifyAlwaysExternal },
+                        t('settings.mobileRemote.notifyAlwaysSaved'),
+                      )}
                     />
                   </div>
-                </li>
-              );
-            })}
-          </ul>
-        )}
+                </div>
+              </div>
+
+              {channels.length === 0 ? (
+                <div className={styles.empty}>
+                  <strong>{t('settings.mobileRemote.notifyEmptyTitle')}</strong>
+                  <p>{t('settings.mobileRemote.notifyEmptyDetail')}</p>
+                </div>
+              ) : (
+                <ul className={styles.list}>
+                  {channels.map((channel) => {
+                    const testing = testingChannelId === channel.channelId;
+                    const busy = savingKey === `channel-toggle:${channel.channelId}`
+                      || savingKey === `channel-delete:${channel.channelId}`;
+                    return (
+                      <li key={channel.channelId} className={styles.listItem} data-notify-channel={channel.channelId}>
+                        <div className={styles.itemMain}>
+                          <div className={styles.itemTitleRow}>
+                            <strong>{channel.name}</strong>
+                            <Badge tone="info">{notifyKindLabel(channel.kind)}</Badge>
+                            {channel.lastStatus === 'ok' && (
+                              <Badge tone="success">{t('settings.mobileRemote.notifyLastStatusOk')}</Badge>
+                            )}
+                            {channel.lastStatus && channel.lastStatus !== 'ok' && (
+                              <Badge tone="danger">
+                                {t('settings.mobileRemote.notifyLastStatusError', { error: channel.lastError || '' })}
+                              </Badge>
+                            )}
+                          </div>
+                          <div className={styles.itemMeta}>
+                            <code>{channel.endpointUrl}</code>
+                            {channel.lastSentAt ? (
+                              <span>
+                                {t('settings.mobileRemote.notifyLastSent', {
+                                  time: formatUnixSeconds(channel.lastSentAt, locale),
+                                })}
+                              </span>
+                            ) : null}
+                          </div>
+                          <div className={styles.eventChips}>
+                            {channel.events.map((ev) => (
+                              <Badge key={ev} tone="neutral">{notifyEventLabel(ev)}</Badge>
+                            ))}
+                          </div>
+                        </div>
+                        <div className={styles.itemActions}>
+                          <Switch
+                            aria-label={t('settings.mobileRemote.notifyEnabledLabel', { name: channel.name })}
+                            checked={channel.enabled}
+                            disabled={busy}
+                            onChange={(enabled) => void handleToggleChannelEnabled(channel, enabled)}
+                          />
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            disabled={testing || busy}
+                            icon={<Icon name="bell" size={14} />}
+                            onClick={() => void handleTestChannel(channel)}
+                          >
+                            {testing ? t('settings.mobileRemote.notifyTesting') : t('settings.mobileRemote.notifyTestButton')}
+                          </Button>
+                          <IconButton
+                            aria-label={`${t('settings.mobileRemote.notifyEditButton')} ${channel.name}`}
+                            title={t('settings.mobileRemote.notifyEditButton')}
+                            disabled={busy}
+                            icon={<Icon name="pencil" size={14} />}
+                            onClick={() => openChannelEditor(channel)}
+                          />
+                          <IconButton
+                            aria-label={`${t('settings.mobileRemote.notifyDeleteButton')} ${channel.name}`}
+                            title={t('settings.mobileRemote.notifyDeleteButton')}
+                            className={styles.dangerBtn}
+                            disabled={busy}
+                            icon={<Icon name="trash" size={14} />}
+                            onClick={() => void handleDeleteChannel(channel)}
+                          />
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
+          )}
+        </div>
       </section>
     </div>
   );

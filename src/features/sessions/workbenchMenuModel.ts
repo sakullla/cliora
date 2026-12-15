@@ -177,6 +177,7 @@ export type SessionRowMenuLabels = Omit<
   'taskChanges' | 'reviewHint' | 'menuAppearance' | 'menuShortcuts' | 'moreSubmenuLabel' | 'acpAutoApprove' | 'acpAutoApproveHint' | 'acpDetailView' | 'acpDetailViewHint'
 > & {
   openBeside?: string;
+  continueOnMobile?: string;
 };
 
 export type SessionRowMenuCallbacks = Omit<
@@ -184,6 +185,7 @@ export type SessionRowMenuCallbacks = Omit<
   'onTaskChanges' | 'onAppearance' | 'onShortcuts' | 'onToggleAutoApprove' | 'onToggleDetailView'
 > & {
   onOpenBeside?: () => void;
+  onContinueOnMobile?: () => void;
 };
 
 export type SessionRowMenuContext = Omit<
@@ -583,6 +585,17 @@ export function buildSessionRowMenu(ctx: SessionRowMenuContext): WorkbenchMenuNo
       label: labels.openBeside,
       icon: 'columns',
       onSelect: callbacks?.onOpenBeside,
+    });
+  }
+
+  if (labels.continueOnMobile) {
+    nodes.push({
+      kind: 'action',
+      id: 'continue-on-mobile',
+      label: labels.continueOnMobile,
+      icon: 'connections',
+      dataAttrs: { 'data-session-menu-mobile': '' },
+      onSelect: callbacks?.onContinueOnMobile,
     });
   }
 

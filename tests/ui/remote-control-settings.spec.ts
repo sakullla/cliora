@@ -4,19 +4,26 @@ import { agentMessage, installAcpMock, openWorkbench, snapshot, toolItem } from 
 
 /**
  * T4 Playwright E2E coverage (synthetic Tauri IPC):
- * - Desktop Settings `mobile` category (`RemoteControlSettings.tsx`): service/keep-awake switches,
- *   host/port save, persistent-rules security lock & Prompt Secrets red-line notice,
- *   LAN/Tailscale/Tunnel/Self-Hosted Relay settings, QR SVG + text pairing sub-view,
- *   device readonly/control switching & destructive revocation confirm, Webhook/ntfy/Bark CRUD
- *   and test send, and remote audit log viewer.
- * - Desktop Workbench live sync: externally created PTY sessions (`cliora:session-created`),
- *   PTY width ownership (`cliora:session-grid` + reclaim), and ACP checkpoint/worktree revert
- *   refresh (`cliora:acp-worktree-changed`).
+ * - Desktop Shell sidebar status capsule & lightweight one-step "Continue on phone" handoff dialog
+ *   (including real-time `cliora:mobile-remote-changed` pairing feedback and listen-error recovery).
+ * - Workbench topbar `.stageTail` and session-rail row menu "Continue on phone" targeting active session.
+ * - Refactored `RemoteControlSettings.tsx`: focused first screen, elevated Prompt Secrets red-line,
+ *   3-tier scenario networking (LAN / Tailscale auto-detect + 3-step guide / collapsible Advanced
+ *   Public Internet with optional `cloudflared` quick tunnel, one-click relay generation + Docker
+ *   command, and multi-path `mobile_remote_diagnose` self-check), dual-track Web/PWA + Companion App
+ *   pairing with 8-char short code and real-time pairing success, progressive disclosure for security
+ *   & notifications, notification preset templates (ntfy / Bark / Webhook), device permissions &
+ *   revocation confirm, audit log viewer, and live PTY/ACP sync regressions.
  */
 
 type MobileMockOptions = {
   enabled?: boolean;
+  listenError?: string | null;
   pendingSecretApprovals?: number;
+  hasTailscale?: boolean;
+  quickTunnelAvailable?: boolean;
+  webBundleEmbedded?: boolean;
+  diagnoseChecks?: Array<Record<string, unknown>>;
   ptySessions?: Array<Record<string, unknown>>;
   initialPtyGrids?: Array<{
     session_id: string;
@@ -68,8 +75,26 @@ async function installMobileRemoteHarness(page: Page, options: MobileMockOptions
       updatedAt: 1765600000,
     };
 
+    const hasTailscale = opts.hasTailscale ?? true;
+    const listenError = opts.listenError ?? null;
+    const quickTunnel: {
+      available: boolean;
+      binaryPath: string | null;
+      state: 'idle' | 'starting' | 'running' | 'error';
+      publicUrl: string | null;
+      error: string | null;
+      startedAt: number | null;
+    } = {
+      available: opts.quickTunnelAvailable ?? true,
+      binaryPath: (opts.quickTunnelAvailable ?? true) ? '/usr/local/bin/cloudflared' : null,
+      state: 'idle',
+      publicUrl: null,
+      error: null,
+      startedAt: null,
+    };
+
     let ticketSeq = 0;
-    const devices = [
+    const devices: Array<Record<string, any>> = [
       {
         deviceId: 'dev-iphone',
         name: 'iPhone 16 Pro',
@@ -161,6 +186,10 @@ async function installMobileRemoteHarness(page: Page, options: MobileMockOptions
 
     const calls = {
       configUpdates: [] as Array<Record<string, unknown>>,
+      ticketRequests: [] as Array<{ ttlSeconds: number | null; targetSessionId: string | null; targetSessionKind: string | null }>,
+      quickTunnelStarts: 0,
+      quickTunnelStops: 0,
+      diagnoseCalls: 0,
       permissionChanges: [] as Array<{ deviceId: string; permission: string }>,
       revocations: [] as string[],
       channelSaves: [] as Array<Record<string, unknown>>,
@@ -177,47 +206,54 @@ async function installMobileRemoteHarness(page: Page, options: MobileMockOptions
     let customCheckpoints: Record<string, unknown> | null = null;
 
     const buildStatus = () => {
-      const endpoints = config.enabled
+      const running = config.enabled && !listenError;
+      const endpoints = running
         ? [
             { kind: 'lan', url: `ws://192.168.1.42:${config.bindPort}/ws`, priority: 10 },
-            { kind: 'tailscale', url: `ws://100.88.12.5:${config.bindPort}/ws`, priority: 20 },
+            ...(hasTailscale ? [{ kind: 'tailscale', url: `ws://100.88.12.5:${config.bindPort}/ws`, priority: 20 }] : []),
+            ...(quickTunnel.state === 'running' && quickTunnel.publicUrl
+              ? [{ kind: 'tunnel', url: `${quickTunnel.publicUrl.replace(/^https:/, 'wss:')}/ws`, priority: 25 }]
+              : []),
             ...(config.tunnelUrl ? [{ kind: 'tunnel', url: config.tunnelUrl, priority: 30 }] : []),
             ...(config.relayUrl ? [{ kind: 'relay', url: config.relayUrl, priority: 40 }] : []),
           ]
         : [];
       const relayConfigured = Boolean(config.relayUrl && config.relayRoomId && config.hasRelayToken);
+      const activeConnections = running
+        ? devices
+            .filter((d) => d.deviceId === 'dev-iphone' || d.platform === 'web')
+            .map((d, index) => ({
+              connectionId: `conn-${index + 1}`,
+              deviceId: d.deviceId,
+              deviceName: d.name,
+              transport: d.lastTransport ?? 'lan',
+              connectedAt: 1765600050,
+            }))
+        : [];
       return {
         config: { ...config },
         hostFingerprint: 'A1B2-C3D4-E5F6-0718',
-        running: config.enabled,
-        listenAddr: config.enabled ? `0.0.0.0:${config.bindPort}` : null,
-        listenError: null,
+        running,
+        listenAddr: running ? `0.0.0.0:${config.bindPort}` : null,
+        listenError,
         endpoints,
         relay: {
-          state: config.enabled && relayConfigured ? 'connected' : 'disabled',
+          state: running && relayConfigured ? 'connected' : 'disabled',
           error: null,
           url: config.relayUrl || null,
           roomId: config.relayRoomId || null,
         },
-        activeConnections: config.enabled
-          ? devices
-              .filter((d) => d.deviceId === 'dev-iphone')
-              .map((d) => ({
-                connectionId: 'conn-1',
-                deviceId: d.deviceId,
-                deviceName: d.name,
-                transport: 'lan',
-                connectedAt: 1765600050,
-              }))
-          : [],
-        activeDeviceCount: config.enabled && devices.some((d) => d.deviceId === 'dev-iphone') ? 1 : 0,
+        quickTunnel: { ...quickTunnel },
+        webBundleEmbedded: opts.webBundleEmbedded ?? true,
+        activeConnections,
+        activeDeviceCount: activeConnections.length,
         pairedDeviceCount: devices.length,
         pendingSecretApprovals: opts.pendingSecretApprovals ?? 0,
       };
     };
 
-    const sampleQrSvg = (seq: number) =>
-      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 29 29" shape-rendering="crispEdges" role="img" aria-label="Cliora Pairing QR Code"><rect width="100%" height="100%" fill="#ffffff"/><path d="M4 4h7v7H4zM18 4h7v7h-7zM4 18h7v7H4zM${12 + (seq % 4)} 14h2v2h-2z" fill="#111111"/></svg>`;
+    const sampleQrSvg = (seq: number, label = 'Cliora Pairing QR Code') =>
+      `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 29 29" shape-rendering="crispEdges" role="img" aria-label="${label}"><rect width="100%" height="100%" fill="#ffffff"/><path d="M4 4h7v7H4zM18 4h7v7h-7zM4 18h7v7H4zM${12 + (seq % 4)} 14h2v2h-2z" fill="#111111"/></svg>`;
 
     internals.invoke = async (command: string, args: Record<string, any> = {}) => {
       if (command === 'plugin:event|listen') {
@@ -236,7 +272,13 @@ async function installMobileRemoteHarness(page: Page, options: MobileMockOptions
       if (command === 'mobile_remote_update_config') {
         const u = args.update ?? {};
         calls.configUpdates.push({ ...u });
-        if (typeof u.enabled === 'boolean') config.enabled = u.enabled;
+        if (typeof u.enabled === 'boolean') {
+          config.enabled = u.enabled;
+          if (!u.enabled) {
+            quickTunnel.state = 'idle';
+            quickTunnel.publicUrl = null;
+          }
+        }
         if (typeof u.bindPort === 'number') config.bindPort = u.bindPort;
         if (typeof u.keepAwake === 'boolean') config.keepAwake = u.keepAwake;
         if (typeof u.allowPersistentRules === 'boolean') config.allowPersistentRules = u.allowPersistentRules;
@@ -252,12 +294,30 @@ async function installMobileRemoteHarness(page: Page, options: MobileMockOptions
       if (command === 'mobile_remote_issue_pairing_ticket') {
         if (!config.enabled) throw { code: 'service_disabled', message: '请先开启手机远程控制' };
         ticketSeq += 1;
+        const targetSessionId = args.targetSessionId ?? null;
+        const targetSessionKind = args.targetSessionKind ?? null;
+        calls.ticketRequests.push({
+          ttlSeconds: args.ttlSeconds ?? null,
+          targetSessionId,
+          targetSessionKind,
+        });
         const now = Math.floor(Date.now() / 1000);
         const status = buildStatus();
+        const sessionSuffix = targetSessionId
+          ? `&session=${encodeURIComponent(targetSessionId)}${targetSessionKind ? `&kind=${encodeURIComponent(targetSessionKind)}` : ''}`
+          : '';
+        const baseHttp = quickTunnel.state === 'running' && quickTunnel.publicUrl
+          ? quickTunnel.publicUrl
+          : `http://192.168.1.42:${config.bindPort}`;
         return {
           ticketId: `ticket-${ticketSeq}`,
           uri: `cliora-pair://v1/MOCK_TICKET_${ticketSeq}_SECURE`,
-          qrSvg: sampleQrSvg(ticketSeq),
+          qrSvg: sampleQrSvg(ticketSeq, 'Cliora App QR'),
+          webUrl: `${baseHttp}/#pair=MOCK_WEB_${ticketSeq}${sessionSuffix}`,
+          webQrSvg: sampleQrSvg(ticketSeq + 10, 'Cliora Web QR'),
+          shortCode: `ABCD-${1000 + ticketSeq}`,
+          targetSessionId,
+          targetSessionKind,
           hostId: config.hostId,
           hostName: config.hostName,
           hostFingerprint: status.hostFingerprint,
@@ -265,6 +325,97 @@ async function installMobileRemoteHarness(page: Page, options: MobileMockOptions
           issuedAt: now,
           expiresAt: now + 300,
           ttlSeconds: 300,
+        };
+      }
+      if (command === 'mobile_remote_start_quick_tunnel') {
+        calls.quickTunnelStarts += 1;
+        if (!config.enabled) throw { code: 'service_disabled', message: '请先开启手机远程控制' };
+        quickTunnel.state = 'running';
+        quickTunnel.publicUrl = 'https://jade-studio.trycloudflare.com';
+        quickTunnel.error = null;
+        quickTunnel.startedAt = Math.floor(Date.now() / 1000);
+        const next = buildStatus();
+        emitEvent('cliora:mobile-remote-changed', {
+          kind: 'tunnel_changed',
+          state: 'running',
+          timestamp: Math.floor(Date.now() / 1000),
+        });
+        return next;
+      }
+      if (command === 'mobile_remote_stop_quick_tunnel') {
+        calls.quickTunnelStops += 1;
+        quickTunnel.state = 'idle';
+        quickTunnel.publicUrl = null;
+        quickTunnel.error = null;
+        quickTunnel.startedAt = null;
+        const next = buildStatus();
+        emitEvent('cliora:mobile-remote-changed', {
+          kind: 'tunnel_changed',
+          state: 'idle',
+          timestamp: Math.floor(Date.now() / 1000),
+        });
+        return next;
+      }
+      if (command === 'mobile_remote_diagnose') {
+        calls.diagnoseCalls += 1;
+        const checks = opts.diagnoseChecks ?? [
+          {
+            path: 'listener',
+            status: config.enabled && !listenError ? 'ok' : 'warn',
+            code: config.enabled && !listenError ? 'listener_ok' : 'service_disabled',
+            url: config.enabled ? `http://127.0.0.1:${config.bindPort}` : null,
+            latencyMs: 3,
+            detail: null,
+          },
+          {
+            path: 'lan',
+            status: 'ok',
+            code: 'lan_ready',
+            url: `http://192.168.1.42:${config.bindPort}`,
+            latencyMs: null,
+            detail: null,
+          },
+          {
+            path: 'tailscale',
+            status: hasTailscale ? 'ok' : 'unconfigured',
+            code: hasTailscale ? 'tailscale_ready' : 'tailscale_not_detected',
+            url: hasTailscale ? `http://100.88.12.5:${config.bindPort}` : null,
+            latencyMs: null,
+            detail: null,
+          },
+          {
+            path: 'quick_tunnel',
+            status: quickTunnel.state === 'running' ? 'ok' : 'unconfigured',
+            code: !quickTunnel.available
+              ? 'quick_tunnel_not_installed'
+              : quickTunnel.state === 'running'
+                ? 'quick_tunnel_running'
+                : 'quick_tunnel_idle',
+            url: quickTunnel.publicUrl,
+            latencyMs: quickTunnel.state === 'running' ? 42 : null,
+            detail: null,
+          },
+          {
+            path: 'custom_tunnel',
+            status: config.tunnelUrl ? 'ok' : 'unconfigured',
+            code: config.tunnelUrl ? 'tunnel_ok' : 'tunnel_unconfigured',
+            url: config.tunnelUrl || null,
+            latencyMs: config.tunnelUrl ? 28 : null,
+            detail: null,
+          },
+          {
+            path: 'relay',
+            status: config.relayUrl ? 'error' : 'unconfigured',
+            code: config.relayUrl ? 'relay_auth_failed' : 'relay_unconfigured',
+            url: config.relayUrl || null,
+            latencyMs: config.relayUrl ? 65 : null,
+            detail: config.relayUrl ? 'auth_failed' : null,
+          },
+        ];
+        return {
+          checkedAt: Math.floor(Date.now() / 1000),
+          serviceEnabled: config.enabled,
+          checks,
         };
       }
       if (command === 'mobile_remote_list_devices') {
@@ -332,8 +483,6 @@ async function installMobileRemoteHarness(page: Page, options: MobileMockOptions
         calls.channelTests.push(args.channelId);
         const sentAt = Math.floor(Date.now() / 1000);
         const target = channels.find((c) => c.channelId === args.channelId);
-        // Simulate a real backend delivery failure (`lastStatus: 'failed'`, matching Rust notify.rs)
-        // on the pre-existing `ch-1` webhook while newly added channels succeed.
         if (args.channelId === 'ch-1') {
           if (target) {
             target.lastStatus = 'failed';
@@ -401,6 +550,28 @@ async function installMobileRemoteHarness(page: Page, options: MobileMockOptions
 
     win.__mobileRemoteTest = {
       calls,
+      emitMobileRemoteChanged: (event: Record<string, any>) => {
+        if (event.kind === 'device_paired') {
+          const newId = event.deviceId ?? `dev-paired-${devices.length + 1}`;
+          if (!devices.some((item) => item.deviceId === newId)) {
+            devices.unshift({
+              deviceId: newId,
+              name: event.deviceName ?? 'Safari on iPhone',
+              platform: event.platform ?? 'web',
+              pubkeyB64: 'DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD=',
+              permission: 'readonly',
+              createdAt: Math.floor(Date.now() / 1000),
+              lastSeenAt: Math.floor(Date.now() / 1000),
+              lastTransport: event.transport ?? 'lan',
+              revokedAt: null,
+            });
+          }
+        }
+        emitEvent('cliora:mobile-remote-changed', {
+          timestamp: Math.floor(Date.now() / 1000),
+          ...event,
+        });
+      },
       emitSessionCreated: (session: Record<string, any>) => {
         if (!ptySessions.some((item) => item.id === session.id)) ptySessions.push({ ...session });
         emitEvent('cliora:session-created', session);
@@ -436,7 +607,138 @@ async function openMobileRemoteSettings(page: Page) {
 
 const getCalls = (page: Page) => page.evaluate(() => (window as any).__mobileRemoteTest.calls);
 
-test('desktop Remote Control settings: service switches, security red-line, relay config, and settings search', async ({ page }) => {
+test('sidebar capsule & one-step handoff dialog: enable in one click, live pairing event, and listen error state', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  await installAcpMock(page);
+  await installMobileRemoteHarness(page, { enabled: false });
+  await page.goto('/');
+
+  // Sidebar status capsule reflects off state initially.
+  const capsule = page.locator('[data-mobile-remote-capsule]');
+  await expect(capsule).toBeVisible();
+  await expect(capsule).toHaveAttribute('data-state', 'off');
+  await expect(capsule).toContainText('未开启');
+
+  // Clicking capsule opens the lightweight handoff dialog with one-step enable.
+  await capsule.click();
+  const dialog = page.locator('[data-mobile-handoff-dialog]');
+  await expect(dialog).toBeVisible();
+  await expect(dialog.locator('[data-mobile-handoff-off]')).toBeVisible();
+
+  // One click enables the service and immediately displays Web/PWA QR code + short code.
+  await dialog.getByRole('button', { name: '开启并生成二维码' }).click();
+  await expect(dialog.locator('[data-mobile-pair-qr]')).toBeVisible();
+  await expect(dialog.locator('[data-mobile-pair-web-url]')).toContainText('http://192.168.1.42:37219/#pair=MOCK_WEB_1');
+  await expect(dialog.locator('[data-mobile-pair-short-code]')).toHaveText('ABCD-1001');
+
+  // Sidebar capsule updates to online state automatically.
+  await expect(capsule).toHaveAttribute('data-state', 'online');
+  await expect(capsule).toContainText('1 台在线');
+
+  // Real-time `device_paired` event shows immediate pairing success banner with device name & Web platform.
+  await page.evaluate(() => {
+    (window as any).__mobileRemoteTest.emitMobileRemoteChanged({
+      kind: 'device_paired',
+      deviceId: 'dev-safari',
+      deviceName: 'Safari on iPhone',
+      platform: 'web',
+      transport: 'lan',
+    });
+  });
+  const success = dialog.locator('[data-mobile-pair-success]');
+  await expect(success).toBeVisible();
+  await expect(success).toContainText('已配对成功：Safari on iPhone');
+  await expect(success).toContainText('Web 浏览器');
+
+  // Turning off remote control from the dialog disconnects and returns capsule to off.
+  await dialog.getByRole('button', { name: '关闭远程控制' }).click();
+  await expect(dialog.locator('[data-mobile-handoff-off]')).toBeVisible();
+  await expect(capsule).toHaveAttribute('data-state', 'off');
+  expect(pageErrors).toEqual([]);
+});
+
+test('sidebar capsule & handoff dialog surface listenError with port fix action instead of showing running', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  await installAcpMock(page);
+  await installMobileRemoteHarness(page, { enabled: true, listenError: 'address already in use (0.0.0.0:37219)' });
+  await page.goto('/');
+
+  const capsule = page.locator('[data-mobile-remote-capsule]');
+  await expect(capsule).toHaveAttribute('data-state', 'error');
+  await expect(capsule).toContainText('连接异常');
+
+  await capsule.click();
+  const dialog = page.locator('[data-mobile-handoff-dialog]');
+  await expect(dialog).toBeVisible();
+  await expect(dialog).toContainText('address already in use (0.0.0.0:37219)');
+  await expect(dialog.locator('[data-mobile-pair-qr]')).toHaveCount(0);
+
+  // Clicking fix port closes the handoff dialog and jumps straight to mobile settings with security/port expanded.
+  await dialog.getByRole('button', { name: '前往设置修复端口' }).click();
+  await expect(page.locator('[data-mobile-remote-settings]')).toBeVisible();
+  await expect(page.locator('[data-collapsible="security"] button[aria-expanded="true"]')).toBeVisible();
+  expect(pageErrors).toEqual([]);
+});
+
+test('workbench stageTail and session row menu "Continue on phone" pass targetSessionId & kind to pairing ticket', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  const conv = snapshot({
+    id: 'a1',
+    timeline: [
+      { kind: 'message', id: 'u1', role: 'user', text: '重构远程控制交互', truncated: false, turnId: 'turn-1', subagent: null, protocolBound: true },
+      agentMessage('m1', '已准备好。', { turnId: 'turn-1' }),
+    ],
+  });
+
+  await installAcpMock(page, { conversations: [conv] });
+  await installMobileRemoteHarness(page, { enabled: true });
+  await openWorkbench(page);
+
+  // 1. Trigger handoff from the workbench topbar `.stageTail` button.
+  const stageBtn = page.locator('[data-tool="mobile-handoff"]');
+  await expect(stageBtn).toBeVisible();
+  await stageBtn.click();
+
+  const dialog = page.locator('[data-mobile-handoff-dialog]');
+  await expect(dialog).toBeVisible();
+  await expect(dialog.locator('[data-mobile-handoff-target="a1"]')).toContainText('AI 对话');
+  await expect(dialog.locator('[data-mobile-pair-web-url]')).toContainText('session=a1&kind=acp');
+
+  // Switch to Companion App track inside handoff dialog and verify install guidance + URI code.
+  await dialog.getByRole('radio', { name: '伴侣 App 配对' }).click();
+  await expect(dialog.locator('[data-mobile-pair-uri]')).toHaveText('cliora-pair://v1/MOCK_TICKET_1_SECURE');
+  await expect(dialog.locator('[data-companion-install-guide]')).toContainText('GitHub Releases');
+
+  await page.keyboard.press('Escape');
+  await expect(dialog).toBeHidden();
+
+  // 2. Trigger handoff from the session row context menu (`buildSessionRowMenu`).
+  const sessionTab = page.locator('[role="tab"][data-session-id="a1"]');
+  await expect(sessionTab).toBeVisible();
+  await sessionTab.click({ button: 'right' });
+  const rowMobileAction = page.locator('[data-session-menu-mobile]');
+  await expect(rowMobileAction).toBeVisible();
+  await expect(rowMobileAction).toContainText('在手机上继续');
+  await rowMobileAction.click();
+
+  await expect(dialog).toBeVisible();
+  await expect(dialog.locator('[data-mobile-handoff-target="a1"]')).toBeVisible();
+
+  const calls = await getCalls(page);
+  expect(calls.ticketRequests).toEqual([
+    { ttlSeconds: null, targetSessionId: 'a1', targetSessionKind: 'acp' },
+    { ttlSeconds: null, targetSessionId: 'a1', targetSessionKind: 'acp' },
+  ]);
+  expect(pageErrors).toEqual([]);
+});
+
+test('desktop Remote Control settings: focused first screen, elevated red-line, progressive disclosure, and relay config', async ({ page }) => {
   const pageErrors: string[] = [];
   page.on('pageerror', (err) => pageErrors.push(err.message));
 
@@ -444,7 +746,7 @@ test('desktop Remote Control settings: service switches, security red-line, rela
   await installMobileRemoteHarness(page, { enabled: false, pendingSecretApprovals: 1 });
   await page.goto('/');
 
-  // Settings search discovers the new mobile category and jumps directly to it.
+  // Settings search discovers the mobile category and jumps directly to it.
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '设置', exact: true }).click();
   const modal = page.getByRole('dialog', { name: '设置' });
   await expect(modal).toBeVisible();
@@ -458,31 +760,41 @@ test('desktop Remote Control settings: service switches, security red-line, rela
   await expect(panel.getByText('未开启', { exact: true })).toBeVisible();
   await expect(panel.getByRole('button', { name: '配对新设备' })).toBeDisabled();
 
-  // Prompt Secrets desktop-only red-line notice & live pending secret badge are visible.
+  // Prompt Secrets desktop-only red-line notice is automatically elevated to top when pending > 0.
   const redline = panel.locator('[data-secret-redline-notice]');
+  await expect(redline).toBeVisible();
   await expect(redline).toContainText('Prompt Secrets 仅限桌面端审批');
   await expect(redline).toContainText('当前有 1 条密钥审批等待桌面处理');
 
-  // Enable remote control service & keep-awake & persistent-rules toggle.
+  // Advanced public internet, security/port, and offline notifications are collapsed by default.
+  await expect(panel.locator('[data-network-tier="advanced"] button[aria-expanded="false"]')).toBeVisible();
+  await expect(panel.locator('[data-collapsible="security"] button[aria-expanded="false"]')).toBeVisible();
+  await expect(panel.locator('[data-collapsible="notify"] button[aria-expanded="false"]')).toBeVisible();
+
+  // Enable remote control service & keep-awake switch -> LAN & Tailscale tiers show ready endpoints.
   const enableSwitch = panel.getByRole('switch', { name: '开启手机远程控制' });
   await expect(enableSwitch).not.toBeChecked();
   await enableSwitch.click();
   await expect(enableSwitch).toBeChecked();
   await expect(panel.getByText('服务运行中', { exact: true })).toBeVisible();
-  await expect(panel.getByText('ws://192.168.1.42:37219/ws')).toBeVisible();
-  await expect(panel.getByText('ws://100.88.12.5:37219/ws')).toBeVisible();
+  await expect(panel.locator('[data-network-tier="lan"]')).toContainText('ws://192.168.1.42:37219/ws');
+  await expect(panel.locator('[data-network-tier="tailscale"]')).toContainText('已就绪，外出可用');
+  await expect(panel.locator('[data-network-tier="tailscale"]')).toContainText('ws://100.88.12.5:37219/ws');
   await expect(panel.getByRole('button', { name: '配对新设备' })).toBeEnabled();
 
   const keepAwakeSwitch = panel.getByRole('switch', { name: '远程控制开启时阻止系统休眠' });
   await keepAwakeSwitch.click();
   await expect(keepAwakeSwitch).toBeChecked();
 
+  // Expand Security collapsible and toggle persistent rules.
+  await panel.locator('[data-collapsible="security"] button').first().click();
   const persistentSwitch = panel.getByRole('switch', { name: '允许已授权手机修改持久权限规则与 autoApprove' });
   await expect(persistentSwitch).not.toBeChecked();
   await persistentSwitch.click();
   await expect(persistentSwitch).toBeChecked();
 
-  // Configure external Tunnel + Self-Hosted E2EE Relay and verify token saved/cleared.
+  // Expand Advanced Public Internet and configure external Tunnel + Self-Hosted E2EE Relay.
+  await panel.locator('[data-network-tier="advanced"] button').first().click();
   await panel.getByLabel('外部隧道 URL（可选）').fill('wss://tunnel.example.com/ws');
   await panel.getByLabel('自托管 E2EE 中继 URL（可选）').fill('wss://relay.example.com/ws');
   await panel.getByLabel('中继房间 ID').fill('studio-room-1');
@@ -490,7 +802,7 @@ test('desktop Remote Control settings: service switches, security red-line, rela
   await panel.getByRole('button', { name: '保存网络与中继设置' }).click();
 
   await expect(panel.getByText('已保存密钥', { exact: true })).toBeVisible();
-  await expect(panel.getByText('中继桥接状态: 已连接')).toBeVisible();
+  await expect(panel.getByText('中继桥接状态: 已连接').first()).toBeVisible();
 
   await panel.getByRole('button', { name: '清除密钥' }).click();
   await expect(panel.getByText('已保存密钥', { exact: true })).toBeHidden();
@@ -511,7 +823,84 @@ test('desktop Remote Control settings: service switches, security red-line, rela
   expect(pageErrors).toEqual([]);
 });
 
-test('QR SVG and text-code pairing sub-view issues, regenerates, and exits with Escape', async ({ page }) => {
+test('three-tier networking: Tailscale 3-step guide, cloudflared quick tunnel, one-click relay generation, and connectivity self-check', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  await installAcpMock(page);
+  await installMobileRemoteHarness(page, { enabled: true, hasTailscale: false, quickTunnelAvailable: true });
+  await page.goto('/');
+
+  const modal = await openMobileRemoteSettings(page);
+  const panel = modal.locator('[data-mobile-remote-settings]');
+
+  // Tailscale tier shows 3-step setup guide when Tailscale is not detected.
+  const tsTier = panel.locator('[data-network-tier="tailscale"]');
+  await expect(tsTier).toContainText('未检测到');
+  await expect(tsTier).toContainText('三步开启外出免配置访问');
+
+  // Expand Advanced Public Internet tier.
+  await panel.locator('[data-network-tier="advanced"] button').first().click();
+
+  // Start and stop optional `cloudflared` quick tunnel.
+  const tunnelCard = panel.locator('[data-quick-tunnel-card]');
+  await expect(tunnelCard).toBeVisible();
+  await tunnelCard.getByRole('button', { name: '启动快捷隧道' }).click();
+  await expect(tunnelCard).toContainText('https://jade-studio.trycloudflare.com');
+  await expect(tunnelCard).toContainText('在线');
+  await tunnelCard.getByRole('button', { name: '停止隧道' }).click();
+  await expect(tunnelCard).toContainText('未启动');
+
+  // One-click generate random Room ID & 32-byte Base64 token + ready-to-run Docker command.
+  await panel.locator('[data-generate-relay-config]').click();
+  const roomInput = panel.getByLabel('中继房间 ID');
+  const tokenInput = panel.getByLabel('中继房间密钥');
+  await expect(roomInput).toHaveValue(/^studio-[a-z0-9]{8}$/);
+  const generatedToken = await tokenInput.inputValue();
+  expect(generatedToken.length).toBeGreaterThanOrEqual(40);
+  await expect(panel).toContainText(`CLIORA_RELAY_TOKEN="${generatedToken}"`);
+  await expect(panel).toContainText('ghcr.io/sakullla/cliora-mobile-relay:latest');
+
+  // Save relay URL and run multi-path connectivity self-check (`mobile_remote_diagnose`).
+  await panel.getByLabel('自托管 E2EE 中继 URL（可选）').fill('wss://relay.example.com/ws');
+  await panel.getByRole('button', { name: '保存网络与中继设置' }).click();
+
+  await panel.locator('[data-diagnose-button]').click();
+  const diagPanel = panel.locator('[data-diagnose-panel]');
+  await expect(diagPanel).toBeVisible();
+  await expect(diagPanel.locator('[data-diagnose-path="listener"]')).toContainText('可用');
+  await expect(diagPanel.locator('[data-diagnose-path="lan"]')).toContainText('可用');
+  await expect(diagPanel.locator('[data-diagnose-path="tailscale"]')).toContainText('未配置');
+  await expect(diagPanel.locator('[data-diagnose-path="relay"]')).toContainText('异常');
+  await expect(diagPanel.locator('[data-diagnose-path="relay"]')).toContainText('中继房间鉴权失败');
+
+  const calls = await getCalls(page);
+  expect(calls.quickTunnelStarts).toBe(1);
+  expect(calls.quickTunnelStops).toBe(1);
+  expect(calls.diagnoseCalls).toBe(1);
+  expect(pageErrors).toEqual([]);
+});
+
+test('missing cloudflared binary shows lightweight install hint without errors', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  await installAcpMock(page);
+  await installMobileRemoteHarness(page, { enabled: true, quickTunnelAvailable: false });
+  await page.goto('/');
+
+  const modal = await openMobileRemoteSettings(page);
+  const panel = modal.locator('[data-mobile-remote-settings]');
+  await panel.locator('[data-network-tier="advanced"] button').first().click();
+
+  const tunnelCard = panel.locator('[data-quick-tunnel-card]');
+  await expect(tunnelCard).toContainText('本机未检测到 cloudflared');
+  await expect(tunnelCard).toContainText('brew install cloudflared');
+  await expect(tunnelCard.getByRole('button', { name: '启动快捷隧道' })).toHaveCount(0);
+  expect(pageErrors).toEqual([]);
+});
+
+test('dual-track QR pairing sub-view supports Web/PWA & Companion App, real-time pairing event, regenerate, and Escape', async ({ page }) => {
   const pageErrors: string[] = [];
   page.on('pageerror', (err) => pageErrors.push(err.message));
 
@@ -525,23 +914,44 @@ test('QR SVG and text-code pairing sub-view issues, regenerates, and exits with 
   const pairView = modal.locator('[data-mobile-pair-view]');
   await expect(pairView).toBeVisible();
 
+  // Defaults to Web/PWA camera-scan tab with QR SVG, webUrl, and 8-char short code.
   const qrImg = pairView.locator('[data-mobile-pair-qr]');
   await expect(qrImg).toBeVisible();
   await expect(qrImg).toHaveAttribute('src', /^data:image\/svg\+xml;charset=utf-8,/);
-
-  const uriCode = pairView.locator('[data-mobile-pair-uri]');
-  await expect(uriCode).toHaveText('cliora-pair://v1/MOCK_TICKET_1_SECURE');
+  await expect(pairView.locator('[data-mobile-pair-web-url]')).toHaveText('http://192.168.1.42:37219/#pair=MOCK_WEB_1');
+  await expect(pairView.locator('[data-mobile-pair-short-code]')).toHaveText('ABCD-1001');
   await expect(pairView).toContainText('A1B2-C3D4-E5F6-0718');
   await expect(pairView).toContainText('ws://192.168.1.42:37219/ws');
+
+  // Switch to Companion App tab -> displays `cliora-pair://` URI & install guide.
+  await pairView.getByRole('radio', { name: '伴侣 App 配对' }).click();
+  const uriCode = pairView.locator('[data-mobile-pair-uri]');
+  await expect(uriCode).toHaveText('cliora-pair://v1/MOCK_TICKET_1_SECURE');
+  await expect(pairView.locator('[data-companion-install-guide]')).toBeVisible();
 
   // Regenerating issues a brand new single-use ticket.
   await pairView.getByRole('button', { name: '重新生成' }).click();
   await expect(uriCode).toHaveText('cliora-pair://v1/MOCK_TICKET_2_SECURE');
+  await expect(pairView.locator('[data-mobile-pair-short-code]')).toHaveText('ABCD-1002');
 
-  // Escape leaves the sub-view while keeping the Settings modal open.
+  // Real-time `device_paired` event shows live success feedback in the pairing sub-view.
+  await page.evaluate(() => {
+    (window as any).__mobileRemoteTest.emitMobileRemoteChanged({
+      kind: 'device_paired',
+      deviceId: 'dev-web-chrome',
+      deviceName: 'Chrome on Android',
+      platform: 'web',
+      transport: 'lan',
+    });
+  });
+  await expect(pairView.locator('[data-mobile-pair-success]')).toContainText('已配对成功：Chrome on Android');
+  await expect(pairView.locator('[data-mobile-pair-success]')).toContainText('Web 浏览器');
+
+  // Escape leaves the sub-view while keeping the Settings modal open, and the new Web device is listed.
   await page.keyboard.press('Escape');
   await expect(modal).toBeVisible();
   await expect(modal.locator('[data-mobile-remote-settings]')).toBeVisible();
+  await expect(modal.locator('[data-paired-device="dev-web-chrome"]')).toContainText('Web 浏览器');
   expect(pageErrors).toEqual([]);
 });
 
@@ -582,7 +992,7 @@ test('paired device permission switching and destructive revocation confirm', as
   expect(pageErrors).toEqual([]);
 });
 
-test('offline notification channels CRUD, test send, and audit log viewer', async ({ page }) => {
+test('offline notification channels CRUD with preset templates, test send, and audit log viewer', async ({ page }) => {
   const pageErrors: string[] = [];
   page.on('pageerror', (err) => pageErrors.push(err.message));
 
@@ -592,18 +1002,24 @@ test('offline notification channels CRUD, test send, and audit log viewer', asyn
 
   const modal = await openMobileRemoteSettings(page);
 
-  // Failed test send persists `lastStatus: 'failed'` (matching Rust notify.rs) and renders both banner & per-channel failure badge.
+  // Expand Offline Notifications collapsible section.
+  await modal.locator('[data-collapsible="notify"] button').first().click();
+
+  // Failed test send persists `lastStatus: 'failed'` and renders both banner & per-channel failure badge.
   const webhookRow = modal.locator('[data-notify-channel="ch-1"]');
   await expect(webhookRow).toBeVisible();
   await webhookRow.getByRole('button', { name: '发送测试' }).click();
   await expect(modal).toContainText('「Team Webhook」发送失败：connection refused');
   await expect(webhookRow).toContainText('上次发送失败：connection refused');
 
-  // Add a Bark channel via sub-view.
+  // Add a Bark channel via sub-view using the one-click Bark preset template first.
   await modal.getByRole('button', { name: '新增通知通道' }).click();
   const form = modal.locator('[data-mobile-channel-form]');
   await expect(form).toBeVisible();
-  await form.getByRole('radio', { name: 'Bark' }).click();
+  await form.locator('[data-notify-preset="bark"]').click();
+  await expect(form.getByLabel('通道名称')).toHaveValue('iPhone Bark 推送');
+  await expect(form.getByLabel('接收地址（URL）')).toHaveValue('https://api.day.app/<your-bark-key>');
+
   await form.getByLabel('通道名称').fill('随身 Bark');
   await form.getByLabel('接收地址（URL）').fill('https://api.day.app/demo-key');
   await form.getByLabel('鉴权令牌 / Header（可选）').fill('bark-token-123');
@@ -627,7 +1043,9 @@ test('offline notification channels CRUD, test send, and audit log viewer', asyn
   await confirmDialog.getByRole('button', { name: '删除通道' }).click();
   await expect(barkRow).toBeHidden();
 
-  // Open Audit Log viewer sub-view and inspect closed-set entries.
+  // Expand Security collapsible and inspect redline notice + Audit Log viewer sub-view.
+  await modal.locator('[data-collapsible="security"] button').first().click();
+  await expect(modal.locator('[data-secret-redline-notice]')).toBeVisible();
   await modal.getByRole('button', { name: '查看审计日志' }).click();
   const auditView = modal.locator('[data-mobile-audit-view]');
   await expect(auditView).toBeVisible();
@@ -705,7 +1123,6 @@ test('desktop Workbench live-syncs externally created PTY sessions and PTY width
 
   // Resizing desktop viewport while mobile owns width does NOT push resize_workbench_session.
   await page.setViewportSize({ width: 1180, height: 760 });
-  // Deliberate 150ms settle window to verify no desktop resize IPC fires while mobile owns width.
   await page.waitForTimeout(150);
   expect((await getCalls(page)).resizeCalls.length).toBe(resizesBefore);
 

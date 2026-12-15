@@ -484,6 +484,8 @@ export default {
   reviewReturnExpiredAction: '请在栖点中重新发起这次审查；这里不会创建替代会话，也不会改动仓库。',
   gitRepository: '仓库 {{name}}',
   openBeside: '与 {{name}} 并排显示',
+  continueOnMobile: '在手机上继续',
+  continueOnMobileHint: '生成接力二维码，手机扫码即可直达此会话',
   reattachRemote: '继续远程会话',
   reattachShort: '继续会话',
   reattaching: '正在继续…',
