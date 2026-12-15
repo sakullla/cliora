@@ -997,19 +997,31 @@ export function isLanOnlyEndpoints(
   return endpoints.every((ep) => ep?.kind === 'lan');
 }
 
+function isMixedContentAttempt(attempt: RouteAttemptLike | null | undefined): boolean {
+  const detail = (attempt?.detail ?? '').toLowerCase();
+  return (
+    detail.includes('mixed_content') ||
+    detail.includes('mixed content') ||
+    detail.includes('insecure websocket') ||
+    detail.includes('insecure ws://') ||
+    detail.includes('https page')
+  );
+}
+
+/**
+ * Returns true only when at least one route was blocked/skipped due to mixed content
+ * AND no non-mixed runnable route (e.g. wss:// tunnel or relay) was actually attempted.
+ */
 function hasMixedContentRouteFailure(
   routeAttempts: ReadonlyArray<RouteAttemptLike> | null | undefined,
 ): boolean {
   if (!routeAttempts || routeAttempts.length === 0) return false;
-  return routeAttempts.some((attempt) => {
-    const detail = (attempt?.detail ?? '').toLowerCase();
-    return (
-      detail.includes('mixed_content') ||
-      detail.includes('mixed content') ||
-      detail.includes('insecure websocket') ||
-      detail.includes('https page')
-    );
-  });
+  const hasMixed = routeAttempts.some((attempt) => isMixedContentAttempt(attempt));
+  if (!hasMixed) return false;
+  const attemptedRunnableRoute = routeAttempts.some(
+    (attempt) => attempt?.outcome !== 'skipped' && !isMixedContentAttempt(attempt),
+  );
+  return !attemptedRunnableRoute;
 }
 
 /**
@@ -1053,6 +1065,9 @@ export function classifyConnectionReason(
     mixedFromAttempts
   ) {
     return { code: 'mixed_content', exitCode: null };
+  }
+  if (lower.includes('not connected to the relay') || lower.includes('desktop host is not connected')) {
+    return { code: 'host_offline', exitCode: null };
   }
   if (
     lower.includes('unable to reach') ||

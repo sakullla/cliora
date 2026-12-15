@@ -734,6 +734,38 @@ test('Theme preference resolution, readable connection error classification, sem
     }),
     { code: 'mixed_content', exitCode: null },
   );
+  // HTTPS cross-network deployments skip ws:// LAN before trying wss:// tunnel/relay;
+  // those real tunnel/relay failures must NOT be misclassified as mixed_content!
+  assert.deepEqual(
+    classifyConnectionReason('Unable to reach desktop host on any configured route', {
+      lanOnly: false,
+      routeAttempts: [
+        { kind: 'lan', outcome: 'skipped', detail: 'mixed_content_blocked: insecure ws:// endpoint skipped on HTTPS page' },
+        { kind: 'tunnel', outcome: 'failed', detail: 'WebSocket connection failed' },
+      ],
+    }),
+    { code: 'unreachable_routes', exitCode: null },
+  );
+  assert.deepEqual(
+    classifyConnectionReason('desktop host is not connected to the relay room', {
+      lanOnly: false,
+      routeAttempts: [
+        { kind: 'lan', outcome: 'skipped', detail: 'mixed_content_blocked: insecure ws:// endpoint skipped on HTTPS page' },
+        { kind: 'relay', outcome: 'host_offline', detail: 'desktop host is not connected to the relay room' },
+      ],
+    }),
+    { code: 'host_offline', exitCode: null },
+  );
+  assert.deepEqual(
+    classifyConnectionReason('Unable to reach desktop host on any configured route', {
+      lanOnly: false,
+      routeAttempts: [
+        { kind: 'lan', outcome: 'skipped', detail: 'mixed_content_blocked: insecure ws:// endpoint skipped on HTTPS page' },
+        { kind: 'tailscale', outcome: 'skipped', detail: 'mixed_content_blocked: insecure ws:// endpoint skipped on HTTPS page' },
+      ],
+    }),
+    { code: 'mixed_content', exitCode: null },
+  );
 
   // 2b. LAN-only endpoint detection & pairing error classification
   assert.equal(isLanOnlyEndpoints([{ kind: 'lan' }]), true);
