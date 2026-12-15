@@ -148,6 +148,32 @@ export function MobileHandoffDialog({
     }
   };
 
+  /** Force a full listener restart when `config.enabled` is already true with a stale `listenError`. */
+  const handleRetryListener = async () => {
+    setEnabling(true);
+    setActionError('');
+    setTicketError('');
+    try {
+      if (status?.config.enabled) {
+        await mobileRemote.updateConfig({ enabled: false });
+        if (!mountedRef.current) return;
+      }
+      const next = await mobileRemote.updateConfig({ enabled: true });
+      if (!mountedRef.current) return;
+      setStatus(next);
+      onStatusChange?.(next);
+      if (next.running && !next.listenError) {
+        await issueForTarget(target);
+      }
+    } catch (error) {
+      if (mountedRef.current) {
+        setActionError(readMobileRemoteError(error, t('settings.mobileRemote.saveFailed')));
+      }
+    } finally {
+      if (mountedRef.current) setEnabling(false);
+    }
+  };
+
   const handleDisableService = async () => {
     setDisabling(true);
     setActionError('');
@@ -237,7 +263,7 @@ export function MobileHandoffDialog({
                   >
                     {t('settings.mobileRemote.handoffFixPort')}
                   </Button>
-                  <Button variant="secondary" size="sm" onClick={() => void handleEnableAndPair()}>
+                  <Button variant="secondary" size="sm" disabled={enabling} onClick={() => void handleRetryListener()}>
                     {t('settings.mobileRemote.retry')}
                   </Button>
                 </div>

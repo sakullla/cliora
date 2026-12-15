@@ -183,6 +183,7 @@ export function RemoteControlSettings({
     setStatus(next);
     onStatusChange?.(next);
     if (syncDrafts) syncDraftsFromStatus(next);
+    if (next.listenError) setSecurityOpen(true);
     if (!autoExpandedRef.current) {
       autoExpandedRef.current = true;
       const hasPublicPath = Boolean(
@@ -192,7 +193,6 @@ export function RemoteControlSettings({
         || next.quickTunnel?.state === 'error',
       );
       if (hasPublicPath) setAdvancedNetworkOpen(true);
-      if (next.listenError) setSecurityOpen(true);
     }
   }, [onStatusChange, syncDraftsFromStatus]);
 
@@ -352,7 +352,9 @@ export function RemoteControlSettings({
       const next = await mobileRemote.updateConfig(update);
       if (!mountedRef.current) return;
       applyFreshStatus(next, true);
-      setBanner({ tone: 'success', text: successMessage });
+      if (!next.listenError) {
+        setBanner({ tone: 'success', text: successMessage });
+      }
     } catch (error) {
       if (mountedRef.current) {
         setBanner({ tone: 'error', text: readMobileRemoteError(error, t('settings.mobileRemote.saveFailed')) });
@@ -361,6 +363,32 @@ export function RemoteControlSettings({
       if (mountedRef.current) setSavingKey(null);
     }
   }, [applyFreshStatus, t]);
+
+  /** Force a full listener restart when `config.enabled` is already true with a stale `listenError`. */
+  const handleRetryListener = useCallback(async () => {
+    setSavingKey('retry-listener');
+    setBanner(null);
+    try {
+      if (status?.config.enabled) {
+        await mobileRemote.updateConfig({ enabled: false });
+        if (!mountedRef.current) return;
+      }
+      const next = await mobileRemote.updateConfig({ enabled: true });
+      if (!mountedRef.current) return;
+      applyFreshStatus(next, true);
+      if (!next.listenError && next.running) {
+        setBanner({ tone: 'success', text: t('settings.mobileRemote.enabledSaved') });
+      }
+    } catch (error) {
+      if (mountedRef.current) {
+        setBanner({ tone: 'error', text: readMobileRemoteError(error, t('settings.mobileRemote.saveFailed')) });
+      }
+    } finally {
+      if (mountedRef.current) {
+        setSavingKey((current) => (current === 'retry-listener' ? null : current));
+      }
+    }
+  }, [applyFreshStatus, status?.config.enabled, t]);
 
   const handleSaveHost = (event: FormEvent) => {
     event.preventDefault();
@@ -411,25 +439,29 @@ export function RemoteControlSettings({
   };
 
   const handleStartQuickTunnel = async () => {
-    setSavingKey('quick-tunnel');
+    setSavingKey('quick-tunnel-start');
     setBanner(null);
     try {
       const next = await mobileRemote.startQuickTunnel();
       if (!mountedRef.current) return;
       applyFreshStatus(next, false);
       setQuickTunnelUrlCopied(false);
-      setBanner({ tone: 'success', text: t('settings.mobileRemote.quickTunnelStartedNotice') });
+      if (next.quickTunnel?.state === 'running') {
+        setBanner({ tone: 'success', text: t('settings.mobileRemote.quickTunnelStartedNotice') });
+      }
     } catch (error) {
       if (mountedRef.current) {
         setBanner({ tone: 'error', text: readMobileRemoteError(error, t('settings.mobileRemote.quickTunnelStartFailed')) });
       }
     } finally {
-      if (mountedRef.current) setSavingKey(null);
+      if (mountedRef.current) {
+        setSavingKey((current) => (current === 'quick-tunnel-start' ? null : current));
+      }
     }
   };
 
   const handleStopQuickTunnel = async () => {
-    setSavingKey('quick-tunnel');
+    setSavingKey('quick-tunnel-stop');
     setBanner(null);
     try {
       const next = await mobileRemote.stopQuickTunnel();
@@ -441,7 +473,9 @@ export function RemoteControlSettings({
         setBanner({ tone: 'error', text: readMobileRemoteError(error, t('settings.mobileRemote.quickTunnelStopFailed')) });
       }
     } finally {
-      if (mountedRef.current) setSavingKey(null);
+      if (mountedRef.current) {
+        setSavingKey((current) => (current === 'quick-tunnel-stop' ? null : current));
+      }
     }
   };
 
@@ -1075,7 +1109,33 @@ export function RemoteControlSettings({
         </StatusBanner>
       )}
       {status.listenError && (
-        <StatusBanner tone="error">
+        <StatusBanner
+          tone="error"
+          action={
+            <div className={styles.sectionActions}>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  setSecurityOpen(true);
+                  requestAnimationFrame(() => {
+                    document.getElementById(bindPortId)?.focus();
+                  });
+                }}
+              >
+                {t('settings.mobileRemote.fixPortButton')}
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={savingKey !== null}
+                onClick={() => void handleRetryListener()}
+              >
+                {t('settings.mobileRemote.retry')}
+              </Button>
+            </div>
+          }
+        >
           {t('settings.mobileRemote.statusListenError', { error: status.listenError })}
         </StatusBanner>
       )}
@@ -1087,8 +1147,12 @@ export function RemoteControlSettings({
           <div className={styles.sectionCopy}>
             <div className={styles.sectionTitleRow}>
               <h2>{t('settings.mobileRemote.title')}</h2>
-              <Badge tone={status.running ? 'success' : 'neutral'} dot>
-                {status.running ? t('settings.mobileRemote.statusRunning') : t('settings.mobileRemote.statusStopped')}
+              <Badge tone={status.listenError ? 'danger' : status.running ? 'success' : 'neutral'} dot>
+                {status.listenError
+                  ? t('settings.mobileRemote.statusError')
+                  : status.running
+                    ? t('settings.mobileRemote.statusRunning')
+                    : t('settings.mobileRemote.statusStopped')}
               </Badge>
               <Badge tone="neutral">
                 {t('settings.mobileRemote.activeDevicesCount', {
@@ -1112,8 +1176,12 @@ export function RemoteControlSettings({
             <Button
               variant="primary"
               size="sm"
-              disabled={!config.enabled}
-              title={!config.enabled ? t('settings.mobileRemote.pairDisabledHint') : undefined}
+              disabled={!config.enabled || !status.running || Boolean(status.listenError)}
+              title={status.listenError
+                ? t('settings.mobileRemote.statusListenError', { error: status.listenError })
+                : !config.enabled
+                  ? t('settings.mobileRemote.pairDisabledHint')
+                  : undefined}
               icon={<Icon name="plus" size={14} />}
               onClick={openPairSubView}
             >
@@ -1418,10 +1486,10 @@ export function RemoteControlSettings({
                             type="button"
                             variant="secondary"
                             size="sm"
-                            disabled={savingKey !== null}
+                            disabled={savingKey !== null && savingKey !== 'quick-tunnel-start'}
                             onClick={() => void handleStopQuickTunnel()}
                           >
-                            {savingKey === 'quick-tunnel'
+                            {savingKey === 'quick-tunnel-stop'
                               ? t('settings.mobileRemote.quickTunnelStopping')
                               : t('settings.mobileRemote.quickTunnelStop')}
                           </Button>
@@ -1430,11 +1498,11 @@ export function RemoteControlSettings({
                             type="button"
                             variant="primary"
                             size="sm"
-                            disabled={!config.enabled || savingKey !== null}
+                            disabled={!config.enabled || !status.running || Boolean(status.listenError) || savingKey !== null}
                             title={!config.enabled ? t('settings.mobileRemote.quickTunnelEnableFirst') : undefined}
                             onClick={() => void handleStartQuickTunnel()}
                           >
-                            {savingKey === 'quick-tunnel'
+                            {savingKey === 'quick-tunnel-start'
                               ? t('settings.mobileRemote.quickTunnelStarting')
                               : quickTunnel.state === 'error'
                                 ? t('settings.mobileRemote.quickTunnelRestart')

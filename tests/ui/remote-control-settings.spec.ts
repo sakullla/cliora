@@ -19,9 +19,12 @@ import { agentMessage, installAcpMock, openWorkbench, snapshot, toolItem } from 
 type MobileMockOptions = {
   enabled?: boolean;
   listenError?: string | null;
+  portConflictError?: string | null;
+  relayActiveDespiteListenError?: boolean;
   pendingSecretApprovals?: number;
   hasTailscale?: boolean;
   quickTunnelAvailable?: boolean;
+  deferQuickTunnelStart?: boolean;
   webBundleEmbedded?: boolean;
   diagnoseChecks?: Array<Record<string, unknown>>;
   ptySessions?: Array<Record<string, unknown>>;
@@ -76,7 +79,11 @@ async function installMobileRemoteHarness(page: Page, options: MobileMockOptions
     };
 
     const hasTailscale = opts.hasTailscale ?? true;
-    const listenError = opts.listenError ?? null;
+    let portConflictError: string | null = opts.portConflictError ?? opts.listenError ?? null;
+    let listenError: string | null = opts.listenError ?? null;
+    const relayActiveDespiteListenError = Boolean(opts.relayActiveDespiteListenError ?? false);
+    const deferQuickTunnelStart = Boolean(opts.deferQuickTunnelStart ?? false);
+    let pendingQuickTunnelResolve: ((status: Record<string, unknown>) => void) | null = null;
     const quickTunnel: {
       available: boolean;
       binaryPath: string | null;
@@ -206,8 +213,10 @@ async function installMobileRemoteHarness(page: Page, options: MobileMockOptions
     let customCheckpoints: Record<string, unknown> | null = null;
 
     const buildStatus = () => {
-      const running = config.enabled && !listenError;
-      const endpoints = running
+      const listenerRunning = config.enabled && !listenError;
+      const relayBridgeActive = config.enabled && relayActiveDespiteListenError;
+      const running = listenerRunning || relayBridgeActive;
+      const endpoints = listenerRunning
         ? [
             { kind: 'lan', url: `ws://192.168.1.42:${config.bindPort}/ws`, priority: 10 },
             ...(hasTailscale ? [{ kind: 'tailscale', url: `ws://100.88.12.5:${config.bindPort}/ws`, priority: 20 }] : []),
@@ -219,7 +228,7 @@ async function installMobileRemoteHarness(page: Page, options: MobileMockOptions
           ]
         : [];
       const relayConfigured = Boolean(config.relayUrl && config.relayRoomId && config.hasRelayToken);
-      const activeConnections = running
+      const activeConnections = listenerRunning
         ? devices
             .filter((d) => d.deviceId === 'dev-iphone' || d.platform === 'web')
             .map((d, index) => ({
@@ -234,11 +243,11 @@ async function installMobileRemoteHarness(page: Page, options: MobileMockOptions
         config: { ...config },
         hostFingerprint: 'A1B2-C3D4-E5F6-0718',
         running,
-        listenAddr: running ? `0.0.0.0:${config.bindPort}` : null,
+        listenAddr: listenerRunning ? `0.0.0.0:${config.bindPort}` : null,
         listenError,
         endpoints,
         relay: {
-          state: running && relayConfigured ? 'connected' : 'disabled',
+          state: (listenerRunning && relayConfigured) || relayBridgeActive ? 'connected' : 'disabled',
           error: null,
           url: config.relayUrl || null,
           roomId: config.relayRoomId || null,
@@ -272,6 +281,8 @@ async function installMobileRemoteHarness(page: Page, options: MobileMockOptions
       if (command === 'mobile_remote_update_config') {
         const u = args.update ?? {};
         calls.configUpdates.push({ ...u });
+        const prevEnabled = config.enabled;
+        const prevPort = config.bindPort;
         if (typeof u.enabled === 'boolean') {
           config.enabled = u.enabled;
           if (!u.enabled) {
@@ -288,6 +299,11 @@ async function installMobileRemoteHarness(page: Page, options: MobileMockOptions
         if (typeof u.relayRoomId === 'string') config.relayRoomId = u.relayRoomId;
         if (typeof u.relayToken === 'string') config.hasRelayToken = u.relayToken.length > 0;
         if (typeof u.notifyAlwaysExternal === 'boolean') config.notifyAlwaysExternal = u.notifyAlwaysExternal;
+        // Mirror Rust `config_update_requires_restart`: only restart when enabled or bindPort actually changes.
+        const requiresRestart = prevEnabled !== config.enabled || prevPort !== config.bindPort;
+        if (requiresRestart) {
+          listenError = config.enabled ? portConflictError : null;
+        }
         config.updatedAt = Math.floor(Date.now() / 1000);
         return buildStatus();
       }
@@ -330,6 +346,19 @@ async function installMobileRemoteHarness(page: Page, options: MobileMockOptions
       if (command === 'mobile_remote_start_quick_tunnel') {
         calls.quickTunnelStarts += 1;
         if (!config.enabled) throw { code: 'service_disabled', message: '请先开启手机远程控制' };
+        if (deferQuickTunnelStart) {
+          quickTunnel.state = 'starting';
+          quickTunnel.publicUrl = null;
+          quickTunnel.error = null;
+          emitEvent('cliora:mobile-remote-changed', {
+            kind: 'tunnel_changed',
+            state: 'starting',
+            timestamp: Math.floor(Date.now() / 1000),
+          });
+          return new Promise((resolve) => {
+            pendingQuickTunnelResolve = resolve;
+          });
+        }
         quickTunnel.state = 'running';
         quickTunnel.publicUrl = 'https://jade-studio.trycloudflare.com';
         quickTunnel.error = null;
@@ -349,6 +378,11 @@ async function installMobileRemoteHarness(page: Page, options: MobileMockOptions
         quickTunnel.error = null;
         quickTunnel.startedAt = null;
         const next = buildStatus();
+        if (pendingQuickTunnelResolve) {
+          const resolvePending = pendingQuickTunnelResolve;
+          pendingQuickTunnelResolve = null;
+          resolvePending(next);
+        }
         emitEvent('cliora:mobile-remote-changed', {
           kind: 'tunnel_changed',
           state: 'idle',
@@ -550,6 +584,9 @@ async function installMobileRemoteHarness(page: Page, options: MobileMockOptions
 
     win.__mobileRemoteTest = {
       calls,
+      setPortConflict: (err: string | null) => {
+        portConflictError = err;
+      },
       emitMobileRemoteChanged: (event: Record<string, any>) => {
         if (event.kind === 'device_paired') {
           const newId = event.deviceId ?? `dev-paired-${devices.length + 1}`;
@@ -659,7 +696,7 @@ test('sidebar capsule & one-step handoff dialog: enable in one click, live pairi
   expect(pageErrors).toEqual([]);
 });
 
-test('sidebar capsule & handoff dialog surface listenError with port fix action instead of showing running', async ({ page }) => {
+test('sidebar capsule & handoff dialog surface listenError with working Retry restart and port fix action', async ({ page }) => {
   const pageErrors: string[] = [];
   page.on('pageerror', (err) => pageErrors.push(err.message));
 
@@ -681,6 +718,97 @@ test('sidebar capsule & handoff dialog surface listenError with port fix action 
   await dialog.getByRole('button', { name: '前往设置修复端口' }).click();
   await expect(page.locator('[data-mobile-remote-settings]')).toBeVisible();
   await expect(page.locator('[data-collapsible="security"] button[aria-expanded="true"]')).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  // Reopen handoff dialog, free the port conflict, and click Retry -> forces disable/re-enable restart and recovers.
+  await capsule.click();
+  await expect(dialog).toBeVisible();
+  await page.evaluate(() => {
+    (window as any).__mobileRemoteTest.setPortConflict(null);
+  });
+  await dialog.getByRole('button', { name: '重试' }).click();
+  await expect(dialog.locator('[data-mobile-pair-qr]')).toBeVisible();
+  await expect(capsule).toHaveAttribute('data-state', 'online');
+
+  const calls = await getCalls(page);
+  expect(calls.configUpdates).toEqual([{ enabled: false }, { enabled: true }]);
+  expect(pageErrors).toEqual([]);
+});
+
+test('RemoteControlSettings enabling into a listenError suppresses green running state, expands port editor, disables pairing, and recovers via Retry', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  await installAcpMock(page);
+  await installMobileRemoteHarness(page, {
+    enabled: false,
+    portConflictError: 'address already in use (0.0.0.0:37219)',
+    relayActiveDespiteListenError: true,
+  });
+  await page.goto('/');
+
+  const modal = await openMobileRemoteSettings(page);
+  const panel = modal.locator('[data-mobile-remote-settings]');
+
+  // Security/port section starts collapsed when disabled.
+  await expect(panel.locator('[data-collapsible="security"] button[aria-expanded="false"]')).toBeVisible();
+
+  // Flip the service toggle ON into a port conflict (even with relay bridge running):
+  await panel.getByRole('switch', { name: '开启手机远程控制' }).click();
+
+  // Must surface listenError with recovery actions, NOT green enabledSaved banner or green Running badge.
+  await expect(panel).toContainText('监听异常：address already in use (0.0.0.0:37219)');
+  await expect(panel.getByText('已开启手机远程控制。')).toHaveCount(0);
+  await expect(panel.getByText('服务运行中', { exact: true })).toHaveCount(0);
+  await expect(panel.getByText('监听异常', { exact: true })).toBeVisible();
+  await expect(panel.getByRole('button', { name: '配对新设备' })).toBeDisabled();
+  await expect(panel.locator('[data-collapsible="security"] button[aria-expanded="true"]')).toBeVisible();
+  await expect(panel.getByRole('button', { name: '修改端口' })).toBeVisible();
+
+  // Free the port conflict and click Retry -> performs disable/re-enable restart and recovers cleanly.
+  await page.evaluate(() => {
+    (window as any).__mobileRemoteTest.setPortConflict(null);
+  });
+  await panel.getByRole('button', { name: '重试' }).click();
+  await expect(panel.getByText('服务运行中', { exact: true })).toBeVisible();
+  await expect(panel.getByRole('button', { name: '配对新设备' })).toBeEnabled();
+
+  const calls = await getCalls(page);
+  expect(calls.configUpdates).toEqual([{ enabled: true }, { enabled: false }, { enabled: true }]);
+  expect(pageErrors).toEqual([]);
+});
+
+test('cloudflared quick tunnel Stop button stays enabled with Stop label and cancels while starting', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  await installAcpMock(page);
+  await installMobileRemoteHarness(page, {
+    enabled: true,
+    quickTunnelAvailable: true,
+    deferQuickTunnelStart: true,
+  });
+  await page.goto('/');
+
+  const modal = await openMobileRemoteSettings(page);
+  const panel = modal.locator('[data-mobile-remote-settings]');
+  await panel.locator('[data-network-tier="advanced"] button').first().click();
+
+  const tunnelCard = panel.locator('[data-quick-tunnel-card]');
+  await tunnelCard.getByRole('button', { name: '启动快捷隧道' }).click();
+
+  // While state === 'starting' and startQuickTunnel is still in-flight, Stop stays clickable and is NOT mislabeled "正在停止…".
+  await expect(tunnelCard).toContainText('启动中');
+  const stopButton = tunnelCard.getByRole('button', { name: '停止隧道' });
+  await expect(stopButton).toBeVisible();
+  await expect(stopButton).toBeEnabled();
+  await expect(tunnelCard.getByText('正在停止…')).toHaveCount(0);
+
+  await stopButton.click();
+  await expect(tunnelCard).toContainText('未启动');
+  const calls = await getCalls(page);
+  expect(calls.quickTunnelStarts).toBe(1);
+  expect(calls.quickTunnelStops).toBe(1);
   expect(pageErrors).toEqual([]);
 });
 
