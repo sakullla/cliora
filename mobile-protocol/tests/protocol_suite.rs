@@ -271,6 +271,60 @@ fn pairing_exchange_and_single_use_store() {
 }
 
 #[test]
+fn web_platform_pairing_and_web_fragment_decoding() {
+    let host_kp = IdentityKeyPair::generate().unwrap();
+    let web_device_kp = IdentityKeyPair::generate().unwrap();
+    let now = 1_765_000_100u64;
+
+    // `DevicePlatform::Web` serializes and deserializes as `"web"`.
+    assert_eq!(serde_json::to_string(&DevicePlatform::Web).unwrap(), "\"web\"");
+    assert_eq!(
+        serde_json::from_str::<DevicePlatform>("\"web\"").unwrap(),
+        DevicePlatform::Web
+    );
+
+    let ticket = PairingTicket::issue(
+        &host_kp,
+        "Studio-Mac",
+        sample_endpoints(),
+        None,
+        None,
+        now,
+        300,
+    )
+    .unwrap();
+
+    let payload_b64 = ticket.encode_base64url().unwrap();
+    let web_url = format!("https://demo.trycloudflare.com/#pair={payload_b64}&session=acp-1&kind=acp");
+    let decoded_from_web = PairingTicket::decode_any(&web_url, now + 5).unwrap();
+    assert_eq!(decoded_from_web, ticket);
+
+    let uri = ticket.encode_uri().unwrap();
+    let decoded_from_uri = PairingTicket::decode_any(&uri, now + 5).unwrap();
+    assert_eq!(decoded_from_uri, ticket);
+
+    // PairRequest with `DevicePlatform::Web` binds platform `"web"` into MAC + Ed25519 transcript.
+    let req = PairRequest::build(
+        &ticket,
+        &web_device_kp,
+        &[11u8; 32],
+        "Safari on iPhone",
+        DevicePlatform::Web,
+    )
+    .unwrap();
+    let verified = req.verify(&ticket, now + 5).expect("valid web pair request");
+    assert_eq!(verified, web_device_kp.public_identity());
+
+    // Tampering platform from `Web` to `Ios` must fail MAC verification.
+    let mut tampered = req;
+    tampered.platform = DevicePlatform::Ios;
+    assert!(matches!(
+        tampered.verify(&ticket, now + 5),
+        Err(ProtocolError::PairingMacMismatch)
+    ));
+}
+
+#[test]
 fn mutual_x25519_ed25519_handshake_and_mitm_rejections() {
     let host_kp = IdentityKeyPair::generate().unwrap();
     let device_kp = IdentityKeyPair::generate().unwrap();

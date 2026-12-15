@@ -11,6 +11,7 @@
 
 pub mod attention;
 pub mod authz;
+pub mod diagnose;
 pub mod events;
 pub mod network;
 pub mod notify;
@@ -20,6 +21,8 @@ pub mod rpc_handler;
 pub mod server;
 pub mod session;
 pub mod storage;
+pub mod tunnel;
+pub mod web_assets;
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -29,6 +32,7 @@ use mobile_protocol::{
     EndpointCandidate, NotifyEventType, PairingTicket, PairingTicketStore,
     SecretApprovalReadonlyNotice, DEFAULT_PAIRING_TTL_SECS,
 };
+use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use serde::Serialize;
 use tauri::AppHandle;
 use tokio::sync::mpsc;
@@ -36,8 +40,13 @@ use tokio::sync::mpsc;
 use crate::credentials::{AppCredentialStore, CredentialStore};
 use crate::database::Database;
 use crate::mobile_remote::attention::{collect_live_attention_with_db, AttentionTracker};
-use crate::mobile_remote::events::InternalSignal;
-use crate::mobile_remote::network::{build_endpoint_candidates, normalize_ws_url};
+use crate::mobile_remote::diagnose::{run_diagnosis, MobileRemoteDiagnosis};
+use crate::mobile_remote::events::{
+    emit_desktop_changed, InternalSignal, MobileRemoteChangedEvent,
+};
+use crate::mobile_remote::network::{
+    build_endpoint_candidates_with_tunnel, normalize_ws_url, select_best_web_base_url,
+};
 use crate::mobile_remote::notify::{
     dispatch_offline_nonblocking, send_test_channel, NotificationThrottle, NotifyDeliveryResult,
 };
@@ -46,22 +55,36 @@ use crate::mobile_remote::relay_client::{
     start_relay_bridge, RelayBridgeHandle, RelayBridgeStatus,
 };
 use crate::mobile_remote::server::{start_direct_server, DirectServerHandle};
-use crate::mobile_remote::session::{ActiveConnectionInfo, ActiveConnections, HostShared};
+use crate::mobile_remote::session::{
+    generate_short_code, ActiveConnectionInfo, ActiveConnections, HostShared, ShortCodeEntry,
+    ShortCodeStore,
+};
 use crate::mobile_remote::storage::{
     delete_notify_channel, ensure_host_identity, list_audit, list_devices, list_notify_channels,
     load_config, load_relay_room_token, record_audit, revoke_device, save_config,
     save_notify_channel, set_device_permission, unix_now_secs, MobileRemoteConfig,
     MobileRemoteConfigUpdate, NotifyChannelDraft, NotifyChannelRecord, PairedDeviceRecord,
 };
+use crate::mobile_remote::tunnel::{
+    idle_quick_tunnel_status, start_quick_tunnel, QuickTunnelHandle, QuickTunnelStatus,
+};
+use crate::mobile_remote::web_assets::has_embedded_web_bundle;
 use crate::secrets::approval::{self, ReadonlyObservation};
 
-/// Issued single-use pairing ticket payload returned to desktop Settings QR/text sub-view.
+/// Issued single-use pairing ticket payload returned to desktop Settings & handoff QR views.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IssuedPairingTicket {
     pub ticket_id: String,
     pub uri: String,
     pub qr_svg: String,
+    pub web_url: String,
+    pub web_qr_svg: String,
+    pub short_code: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_session_kind: Option<String>,
     pub host_id: String,
     pub host_name: String,
     pub host_fingerprint: String,
@@ -71,7 +94,7 @@ pub struct IssuedPairingTicket {
     pub ttl_seconds: u64,
 }
 
-/// Complete runtime status payload rendered by desktop Settings `mobile` category.
+/// Complete runtime status payload rendered by desktop Settings `mobile` category & status capsule.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MobileRemoteStatus {
@@ -84,6 +107,8 @@ pub struct MobileRemoteStatus {
     pub listen_error: Option<String>,
     pub endpoints: Vec<EndpointCandidate>,
     pub relay: RelayBridgeStatus,
+    pub quick_tunnel: QuickTunnelStatus,
+    pub web_bundle_embedded: bool,
     pub active_connections: Vec<ActiveConnectionInfo>,
     pub active_device_count: usize,
     pub paired_device_count: usize,
@@ -93,11 +118,14 @@ pub struct MobileRemoteStatus {
 struct RuntimeSlot {
     app: Option<AppHandle>,
     tickets: Arc<Mutex<PairingTicketStore>>,
+    short_codes: Arc<Mutex<ShortCodeStore>>,
     connections: Arc<ActiveConnections>,
     bound_port: Arc<Mutex<Option<u16>>>,
+    quick_tunnel_url: Arc<Mutex<Option<String>>>,
     throttle: Arc<NotificationThrottle>,
     direct_server: Option<DirectServerHandle>,
     relay_bridge: Option<RelayBridgeHandle>,
+    quick_tunnel: Option<QuickTunnelHandle>,
     listen_error: Option<String>,
 }
 
@@ -106,11 +134,14 @@ impl Default for RuntimeSlot {
         Self {
             app: None,
             tickets: Arc::new(Mutex::new(PairingTicketStore::new())),
+            short_codes: Arc::new(Mutex::new(ShortCodeStore::new())),
             connections: Arc::new(ActiveConnections::default()),
             bound_port: Arc::new(Mutex::new(None)),
+            quick_tunnel_url: Arc::new(Mutex::new(None)),
             throttle: Arc::new(NotificationThrottle::default()),
             direct_server: None,
             relay_bridge: None,
+            quick_tunnel: None,
             listen_error: None,
         }
     }
@@ -182,7 +213,7 @@ pub fn install(app: AppHandle) {
     });
 }
 
-/// Cleanly stop all remote listeners, relay bridge, active clients, and keep-awake hold on app exit.
+/// Cleanly stop all remote listeners, relay bridge, quick tunnel, active clients, and keep-awake hold on app exit.
 pub fn shutdown() {
     approval::set_readonly_observer(None);
     events::register_signal_sender(None);
@@ -195,6 +226,15 @@ pub fn shutdown() {
         }
         if let Some(mut relay) = slot.relay_bridge.take() {
             relay.stop_nonblocking();
+        }
+        if let Some(mut tunnel) = slot.quick_tunnel.take() {
+            tunnel.stop_nonblocking();
+        }
+        if let Ok(mut codes) = slot.short_codes.lock() {
+            codes.clear();
+        }
+        if let Ok(mut qt_url) = slot.quick_tunnel_url.lock() {
+            *qt_url = None;
         }
         if let Ok(mut bp) = slot.bound_port.lock() {
             *bp = None;
@@ -374,20 +414,33 @@ pub async fn apply_runtime_state(
     let host_fingerprint = host_identity.public_identity().fingerprint();
 
     // Stop any previous handles cleanly before re-binding or disabling.
-    let (old_direct, old_relay, shared) = {
+    let (old_direct, old_relay, old_tunnel, shared, emit_app) = {
         let mut slot = runtime()
             .lock()
             .map_err(|_| "远程控制运行态锁不可用".to_owned())?;
         if app.is_some() {
             slot.app = app.clone();
         }
+        let prev_port = slot.bound_port.lock().ok().and_then(|p| *p);
         let old_direct = slot.direct_server.take();
         let old_relay = slot.relay_bridge.take();
+        let should_stop_tunnel = !config.enabled || prev_port != Some(config.bind_port);
+        let old_tunnel = if should_stop_tunnel {
+            if let Ok(mut qt_url) = slot.quick_tunnel_url.lock() {
+                *qt_url = None;
+            }
+            slot.quick_tunnel.take()
+        } else {
+            None
+        };
         slot.listen_error = None;
         if !config.enabled {
             slot.connections.disconnect_all("service_disabled");
             if let Ok(mut store) = slot.tickets.lock() {
                 *store = PairingTicketStore::new();
+            }
+            if let Ok(mut codes) = slot.short_codes.lock() {
+                codes.clear();
             }
         }
         let shared = HostShared {
@@ -395,12 +448,19 @@ pub async fn apply_runtime_state(
             app: slot.app.clone(),
             host_identity: Arc::new(host_identity),
             tickets: Arc::clone(&slot.tickets),
+            short_codes: Arc::clone(&slot.short_codes),
             connections: Arc::clone(&slot.connections),
             bound_port: Arc::clone(&slot.bound_port),
+            quick_tunnel_url: Arc::clone(&slot.quick_tunnel_url),
+            web_root_override: None,
         };
-        (old_direct, old_relay, shared)
+        let emit_app = slot.app.clone();
+        (old_direct, old_relay, old_tunnel, shared, emit_app)
     };
 
+    if let Some(tunnel) = old_tunnel {
+        tunnel.shutdown().await;
+    }
     if let Some(direct) = old_direct {
         direct.shutdown().await;
     }
@@ -410,6 +470,10 @@ pub async fn apply_runtime_state(
 
     if !config.enabled {
         crate::power::set_remote_keep_awake(false);
+        emit_desktop_changed(
+            emit_app.as_ref(),
+            MobileRemoteChangedEvent::simple("status_changed"),
+        );
         return build_status(&db, config, host_fingerprint);
     }
 
@@ -453,6 +517,11 @@ pub async fn apply_runtime_state(
         slot.relay_bridge = relay_handle;
     }
 
+    emit_desktop_changed(
+        emit_app.as_ref(),
+        MobileRemoteChangedEvent::simple("status_changed"),
+    );
+
     build_status(&db, config, host_fingerprint)
 }
 
@@ -478,6 +547,15 @@ fn build_status(
         .as_ref()
         .map(RelayBridgeHandle::status)
         .unwrap_or_default();
+    let quick_tunnel = slot
+        .quick_tunnel
+        .as_ref()
+        .map(QuickTunnelHandle::status)
+        .unwrap_or_else(idle_quick_tunnel_status);
+    let quick_tunnel_url = slot
+        .quick_tunnel
+        .as_ref()
+        .and_then(QuickTunnelHandle::public_url);
     let active_connections = slot.connections.list();
     let active_device_count = {
         let mut unique = std::collections::HashSet::new();
@@ -486,7 +564,8 @@ fn build_status(
         }
         unique.len()
     };
-    let endpoints = build_endpoint_candidates(&config, bound_port);
+    let endpoints =
+        build_endpoint_candidates_with_tunnel(&config, bound_port, quick_tunnel_url.as_deref());
 
     Ok(MobileRemoteStatus {
         config,
@@ -496,6 +575,8 @@ fn build_status(
         listen_error,
         endpoints,
         relay,
+        quick_tunnel,
+        web_bundle_embedded: has_embedded_web_bundle(),
         active_connections,
         active_device_count,
         paired_device_count,
@@ -550,28 +631,176 @@ pub async fn update_config(
         }
     }
 
+    let emit_app = app.or_else(|| runtime().lock().ok().and_then(|s| s.app.clone()));
+    emit_desktop_changed(
+        emit_app.as_ref(),
+        MobileRemoteChangedEvent::simple("status_changed"),
+    );
+
     get_status(&db)
+}
+
+/// Start the optional isolated `cloudflared` quick tunnel forwarding to the active desktop port.
+pub async fn start_quick_tunnel_service(
+    db: Arc<Database>,
+    app: Option<AppHandle>,
+) -> Result<MobileRemoteStatus, String> {
+    let _apply_guard = apply_lock().lock().await;
+    let cfg = load_config(&db)?;
+    if !cfg.enabled {
+        return Err("请先开启“手机远程控制”服务后再启动快捷隧道".to_owned());
+    }
+
+    let (old_tunnel, bound_port, shared_url, effective_app) = {
+        let mut slot = runtime()
+            .lock()
+            .map_err(|_| "远程控制运行态锁不可用".to_owned())?;
+        if app.is_some() {
+            slot.app = app.clone();
+        }
+        let port = slot
+            .bound_port
+            .lock()
+            .ok()
+            .and_then(|p| *p)
+            .ok_or_else(|| "本地远程监听服务尚未就绪，请先检查端口状态".to_owned())?;
+        let old = slot.quick_tunnel.take();
+        if let Ok(mut url) = slot.quick_tunnel_url.lock() {
+            *url = None;
+        }
+        (old, port, Arc::clone(&slot.quick_tunnel_url), slot.app.clone())
+    };
+
+    if let Some(old) = old_tunnel {
+        old.shutdown().await;
+    }
+
+    let handle = start_quick_tunnel(bound_port, effective_app, Some(shared_url)).await?;
+    {
+        let mut slot = runtime()
+            .lock()
+            .map_err(|_| "远程控制运行态锁不可用".to_owned())?;
+        slot.quick_tunnel = Some(handle);
+    }
+
+    get_status(&db)
+}
+
+/// Stop the running `cloudflared` quick tunnel and reap its isolated process tree.
+pub async fn stop_quick_tunnel_service(
+    db: Arc<Database>,
+    app: Option<AppHandle>,
+) -> Result<MobileRemoteStatus, String> {
+    let _apply_guard = apply_lock().lock().await;
+    let (old_tunnel, emit_app) = {
+        let mut slot = runtime()
+            .lock()
+            .map_err(|_| "远程控制运行态锁不可用".to_owned())?;
+        if app.is_some() {
+            slot.app = app.clone();
+        }
+        if let Ok(mut url) = slot.quick_tunnel_url.lock() {
+            *url = None;
+        }
+        (slot.quick_tunnel.take(), slot.app.clone())
+    };
+
+    if let Some(tunnel) = old_tunnel {
+        tunnel.shutdown().await;
+    } else {
+        let mut evt = MobileRemoteChangedEvent::simple("tunnel_changed");
+        evt.state = Some("idle".to_owned());
+        emit_desktop_changed(emit_app.as_ref(), evt);
+    }
+
+    get_status(&db)
+}
+
+/// Run real multi-path connectivity self-check across listener, LAN, Tailscale, tunnels, and relay.
+pub async fn diagnose(db: Arc<Database>) -> Result<MobileRemoteDiagnosis, String> {
+    let creds = AppCredentialStore;
+    let (_, config) = ensure_host_identity(&db, &creds)?;
+    let (bound_port, listen_error, quick_tunnel) = {
+        let slot = runtime()
+            .lock()
+            .map_err(|_| "远程控制运行态锁不可用".to_owned())?;
+        let port = slot.bound_port.lock().ok().and_then(|p| *p);
+        let err = slot.listen_error.clone();
+        let qt = slot
+            .quick_tunnel
+            .as_ref()
+            .map(QuickTunnelHandle::status)
+            .unwrap_or_else(idle_quick_tunnel_status);
+        (port, err, qt)
+    };
+    let relay_token = load_relay_room_token(&creds).ok().flatten();
+    Ok(run_diagnosis(
+        &config,
+        bound_port,
+        listen_error.as_deref(),
+        &quick_tunnel,
+        relay_token.as_ref().map(|t| t.bytes.as_slice()),
+    )
+    .await)
 }
 
 pub fn issue_pairing_ticket(
     db: &Database,
     ttl_seconds: Option<u64>,
+    target_session_id: Option<String>,
+    target_session_kind: Option<String>,
 ) -> Result<IssuedPairingTicket, String> {
-    let creds = AppCredentialStore;
-    let (identity, config) = ensure_host_identity(db, &creds)?;
+    issue_pairing_ticket_with_creds(
+        db,
+        &AppCredentialStore,
+        ttl_seconds,
+        target_session_id,
+        target_session_kind,
+    )
+}
+
+pub(crate) fn issue_pairing_ticket_with_creds(
+    db: &Database,
+    creds: &dyn CredentialStore,
+    ttl_seconds: Option<u64>,
+    target_session_id: Option<String>,
+    target_session_kind: Option<String>,
+) -> Result<IssuedPairingTicket, String> {
+    let (identity, config) = ensure_host_identity(db, creds)?;
     if !config.enabled {
         return Err("请先开启“手机远程控制”开关后再生成配对二维码".into());
     }
 
-    let bound_port = runtime()
+    let clean_session_id = target_session_id
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty());
+    let clean_session_kind = match target_session_kind
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+    {
+        None => None,
+        Some(kind) if matches!(kind.as_str(), "acp" | "pty") => Some(kind),
+        Some(_) => return Err("不支持的目标会话类型，仅支持 acp 或 pty".to_owned()),
+    };
+
+    let (bound_port, quick_tunnel_url) = runtime()
         .lock()
         .ok()
-        .and_then(|s| s.bound_port.lock().ok().and_then(|p| *p));
-    let endpoints = build_endpoint_candidates(&config, bound_port);
+        .map(|s| {
+            let bp = s.bound_port.lock().ok().and_then(|p| *p);
+            let qt = s
+                .quick_tunnel
+                .as_ref()
+                .and_then(QuickTunnelHandle::public_url);
+            (bp, qt)
+        })
+        .unwrap_or((None, None));
+    let endpoints =
+        build_endpoint_candidates_with_tunnel(&config, bound_port, quick_tunnel_url.as_deref());
     let relay_room_id = (!config.relay_room_id.trim().is_empty())
         .then(|| config.relay_room_id.clone());
     let relay_room_token_b64 = if relay_room_id.is_some() {
-        load_relay_room_token(&creds)?
+        load_relay_room_token(creds)?
             .map(|token| token.b64.as_str().to_owned())
     } else {
         None
@@ -596,10 +825,36 @@ pub fn issue_pairing_ticket(
         .encode_uri()
         .map_err(|err| format!("编码配对码失败：{err}"))?;
     let qr_svg = render_qr_svg(&uri)?;
+    let payload_b64 = ticket
+        .encode_base64url()
+        .map_err(|err| format!("编码网页配对载荷失败：{err}"))?;
+
+    let web_base = select_best_web_base_url(
+        &endpoints,
+        bound_port.unwrap_or(config.bind_port),
+        quick_tunnel_url.as_deref(),
+    );
+    let mut fragment = format!("pair={payload_b64}");
+    if let Some(sid) = clean_session_id.as_deref() {
+        let encoded_sid = utf8_percent_encode(sid, NON_ALPHANUMERIC).to_string();
+        fragment.push_str(&format!("&session={encoded_sid}"));
+    }
+    if let Some(kind) = clean_session_kind.as_deref() {
+        fragment.push_str(&format!("&kind={kind}"));
+    }
+    let web_url = format!("{web_base}/#{fragment}");
+    let web_qr_svg = render_qr_svg(&web_url)?;
+    let short_code = generate_short_code();
+
     let issued = IssuedPairingTicket {
         ticket_id: ticket.ticket_id.clone(),
-        uri,
+        uri: uri.clone(),
         qr_svg,
+        web_url,
+        web_qr_svg,
+        short_code: short_code.clone(),
+        target_session_id: clean_session_id.clone(),
+        target_session_kind: clean_session_kind.clone(),
         host_id: ticket.host_id.clone(),
         host_name: ticket.host_name.clone(),
         host_fingerprint: identity.public_identity().fingerprint(),
@@ -612,7 +867,20 @@ pub fn issue_pairing_ticket(
     if let Ok(slot) = runtime().lock() {
         if let Ok(mut store) = slot.tickets.lock() {
             store.prune_expired(now);
-            store.insert(ticket);
+            store.insert(ticket.clone());
+        }
+        if let Ok(mut codes) = slot.short_codes.lock() {
+            codes.prune_expired(now);
+            codes.insert(
+                &short_code,
+                ShortCodeEntry {
+                    ticket_id: ticket.ticket_id,
+                    uri,
+                    expires_at: ticket.expires_at,
+                    target_session_id: clean_session_id,
+                    target_session_kind: clean_session_kind,
+                },
+            );
         }
     }
 
@@ -658,6 +926,19 @@ pub fn update_device_permission(
             cfg.allow_persistent_rules,
             db,
         );
+        emit_desktop_changed(
+            slot.app.as_ref(),
+            MobileRemoteChangedEvent {
+                kind: "status_changed".to_owned(),
+                device_id: Some(updated.device_id.clone()),
+                device_name: Some(updated.name.clone()),
+                platform: Some(updated.platform),
+                transport: updated.last_transport,
+                state: None,
+                error: None,
+                timestamp: unix_now_secs(),
+            },
+        );
     }
     Ok(updated)
 }
@@ -679,6 +960,19 @@ pub fn revoke_paired_device(db: &Database, device_id: &str) -> Result<PairedDevi
     if let Ok(slot) = runtime().lock() {
         slot.connections
             .disconnect_device(device_id, "device_revoked");
+        emit_desktop_changed(
+            slot.app.as_ref(),
+            MobileRemoteChangedEvent {
+                kind: "device_revoked".to_owned(),
+                device_id: Some(revoked.device_id.clone()),
+                device_name: Some(revoked.name.clone()),
+                platform: Some(revoked.platform),
+                transport: revoked.last_transport,
+                state: None,
+                error: None,
+                timestamp: now,
+            },
+        );
     }
     Ok(revoked)
 }
@@ -735,18 +1029,23 @@ mod tests {
 
     use crate::credentials::CredentialStore;
     use crate::database::Database;
+    use crate::mobile_remote::diagnose;
+    use crate::mobile_remote::issue_pairing_ticket_with_creds;
     use crate::mobile_remote::notify::{
         dispatch_to_matching_channels, NotificationThrottle,
     };
     use crate::mobile_remote::relay_client::start_relay_bridge;
     use crate::mobile_remote::rpc_handler::{dispatch_rpc, RpcContext};
     use crate::mobile_remote::server::start_direct_server;
-    use crate::mobile_remote::session::{ActiveConnections, HostShared};
-    use crate::mobile_remote::storage::{
-        ensure_host_identity, list_audit, list_notify_channels, revoke_device, save_config,
-        save_notify_channel, set_device_permission, unix_now_secs, MobileRemoteConfigUpdate,
-        NotifyChannelDraft,
+    use crate::mobile_remote::session::{
+        generate_short_code, ActiveConnections, HostShared, ShortCodeEntry, ShortCodeStore,
     };
+    use crate::mobile_remote::storage::{
+        ensure_host_identity, list_audit, list_devices, list_notify_channels, revoke_device,
+        save_config, save_notify_channel, set_device_permission, unix_now_secs,
+        MobileRemoteConfig, MobileRemoteConfigUpdate, NotifyChannelDraft,
+    };
+    use crate::mobile_remote::tunnel::QuickTunnelStatus;
 
     #[derive(Default)]
     struct MemoryCredentials {
@@ -791,8 +1090,11 @@ mod tests {
             app: None,
             host_identity: Arc::new(identity),
             tickets: Arc::new(Mutex::new(PairingTicketStore::new())),
+            short_codes: Arc::new(Mutex::new(ShortCodeStore::new())),
             connections: Arc::new(ActiveConnections::default()),
             bound_port: Arc::new(Mutex::new(None)),
+            quick_tunnel_url: Arc::new(Mutex::new(None)),
+            web_root_override: None,
         };
         (db, creds, shared)
     }
@@ -2659,6 +2961,438 @@ mod tests {
         creds.put(CRED_RELAY_TOKEN, &b64_16).unwrap();
         let loaded_16 = load_relay_room_token(&creds).unwrap().unwrap();
         assert_eq!(loaded_16.bytes.as_slice(), &raw_16);
+    }
+
+    #[tokio::test]
+    async fn single_port_serves_pwa_assets_short_code_and_web_e2ee_ws() {
+        let (db, _creds, mut shared) = test_host_shared();
+        let dist_dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dist_dir.path().join("assets")).unwrap();
+        std::fs::write(dist_dir.path().join("index.html"), b"<html>cliora-web-pwa</html>").unwrap();
+        std::fs::write(
+            dist_dir.path().join("manifest.webmanifest"),
+            b"{\"name\":\"Cliora\"}",
+        )
+        .unwrap();
+        std::fs::write(
+            dist_dir.path().join("assets/main.js"),
+            b"console.log('cliora');",
+        )
+        .unwrap();
+        shared.web_root_override = Some(dist_dir.path().to_path_buf());
+
+        let server = start_direct_server(
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+            shared.clone(),
+        )
+        .await
+        .expect("start single-port server");
+        let base_http = server.http_url();
+        let http = reqwest::Client::builder()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap();
+
+        // 1. Root & SPA route serve index.html with security headers.
+        let root_resp = http.get(format!("{base_http}/")).send().await.unwrap();
+        assert_eq!(root_resp.status(), reqwest::StatusCode::OK);
+        assert_eq!(
+            root_resp.headers().get("x-content-type-options").unwrap(),
+            "nosniff"
+        );
+        assert_eq!(root_resp.text().await.unwrap(), "<html>cliora-web-pwa</html>");
+
+        let spa_resp = http
+            .get(format!("{base_http}/workbench/acp-9"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(spa_resp.status(), reqwest::StatusCode::OK);
+        assert_eq!(spa_resp.text().await.unwrap(), "<html>cliora-web-pwa</html>");
+
+        // 2. Static assets serve with correct Content-Type and immutable cache.
+        let js_resp = http
+            .get(format!("{base_http}/assets/main.js"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(js_resp.status(), reqwest::StatusCode::OK);
+        assert!(js_resp
+            .headers()
+            .get("cache-control")
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .contains("immutable"));
+        assert_eq!(js_resp.text().await.unwrap(), "console.log('cliora');");
+
+        // 3. Path traversal is strictly rejected with 404.
+        let mut raw_stream = tokio::net::TcpStream::connect(server.local_addr)
+            .await
+            .unwrap();
+        raw_stream
+            .write_all(b"GET /../etc/passwd HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .await
+            .unwrap();
+        let mut raw_resp = Vec::new();
+        raw_stream.read_to_end(&mut raw_resp).await.unwrap();
+        let raw_text = String::from_utf8_lossy(&raw_resp);
+        assert!(
+            raw_text.starts_with("HTTP/1.1 404 Not Found"),
+            "traversal must 404, got: {raw_text}"
+        );
+
+        // 4. `/healthz` returns JSON liveness, `/ws` without upgrade returns 426.
+        let health = http.get(format!("{base_http}/healthz")).send().await.unwrap();
+        assert_eq!(health.status(), reqwest::StatusCode::OK);
+        let health_json: serde_json::Value = health.json().await.unwrap();
+        assert_eq!(health_json["ok"], true);
+
+        let no_upgrade = http.get(format!("{base_http}/ws")).send().await.unwrap();
+        assert_eq!(no_upgrade.status(), reqwest::StatusCode::UPGRADE_REQUIRED);
+
+        // 5. Issue a ticket + short code, redeem once via `POST /api/pair-code`, reject replay.
+        let now = unix_now_secs();
+        let ticket = PairingTicket::issue(
+            &shared.host_identity,
+            "TestDesktop",
+            vec![mobile_protocol::EndpointCandidate::new(
+                TransportKind::Lan,
+                server.ws_url(),
+            )],
+            None,
+            None,
+            now,
+            300,
+        )
+        .unwrap();
+        let ticket_uri = ticket.encode_uri().unwrap();
+        let short_code = generate_short_code();
+        shared.tickets.lock().unwrap().insert(ticket.clone());
+        shared.short_codes.lock().unwrap().insert(
+            &short_code,
+            ShortCodeEntry {
+                ticket_id: ticket.ticket_id.clone(),
+                uri: ticket_uri.clone(),
+                expires_at: ticket.expires_at,
+                target_session_id: Some("acp-42".to_owned()),
+                target_session_kind: Some("acp".to_owned()),
+            },
+        );
+
+        let redeem = http
+            .post(format!("{base_http}/api/pair-code"))
+            .json(&serde_json::json!({ "code": short_code }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(redeem.status(), reqwest::StatusCode::OK);
+        let redeemed_json: serde_json::Value = redeem.json().await.unwrap();
+        assert_eq!(redeemed_json["uri"], ticket_uri);
+        assert_eq!(redeemed_json["targetSessionId"], "acp-42");
+        assert_eq!(redeemed_json["targetSessionKind"], "acp");
+
+        // Second redemption of the same short code must fail with 404.
+        let replay_redeem = http
+            .post(format!("{base_http}/api/pair-code"))
+            .json(&serde_json::json!({ "code": short_code }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(replay_redeem.status(), reqwest::StatusCode::NOT_FOUND);
+
+        // 6. On the EXACT SAME port, pair and authenticate a `DevicePlatform::Web` client over binary `/ws`.
+        let web_device_kp = IdentityKeyPair::generate().unwrap();
+        let (mut ws, _) = tokio_tungstenite::connect_async(server.ws_url())
+            .await
+            .expect("connect /ws on same port");
+        let pair_req = PairRequest::build(
+            &ticket,
+            &web_device_kp,
+            &[19u8; 32],
+            "Mobile Safari",
+            DevicePlatform::Web,
+        )
+        .unwrap();
+        ws.send(Message::Binary(
+            serde_json::to_vec(&HandshakeMessage::PairRequest(pair_req))
+                .unwrap()
+                .into(),
+        ))
+        .await
+        .unwrap();
+        let pair_reply = ws.next().await.unwrap().unwrap();
+        let Message::Binary(pair_bytes) = pair_reply else {
+            panic!("expected binary pair response");
+        };
+        let HandshakeMessage::PairResponse(pair_resp) =
+            serde_json::from_slice(&pair_bytes).unwrap()
+        else {
+            panic!("expected PairResponse");
+        };
+        pair_resp
+            .verify(
+                &shared.host_identity.public_identity(),
+                &web_device_kp.public_identity(),
+                &ticket.ticket_id,
+            )
+            .expect("valid pair response");
+
+        // Verify device persisted with `DevicePlatform::Web`.
+        let devices = list_devices(&db, false).unwrap();
+        let web_dev = devices
+            .iter()
+            .find(|d| d.device_id == web_device_kp.public_identity().device_id())
+            .expect("web device persisted");
+        assert_eq!(web_dev.platform, DevicePlatform::Web);
+        assert_eq!(web_dev.permission, DevicePermission::Control);
+
+        // Mutual E2EE handshake on same socket + verify Prompt Secrets redline & readonly enforcement.
+        let (client_hs, hello) = ClientHandshake::initiate(
+            web_device_kp.clone(),
+            shared.host_identity.public_identity(),
+            unix_now_secs(),
+        )
+        .unwrap();
+        ws.send(Message::Binary(
+            serde_json::to_vec(&HandshakeMessage::ClientHello(hello))
+                .unwrap()
+                .into(),
+        ))
+        .await
+        .unwrap();
+        let Message::Binary(sh_bytes) = ws.next().await.unwrap().unwrap() else {
+            panic!("expected ServerHello");
+        };
+        let HandshakeMessage::ServerHello(sh) = serde_json::from_slice(&sh_bytes).unwrap() else {
+            panic!("expected ServerHello variant");
+        };
+        let (finish, cipher, _) = client_hs.process_server_hello(&sh).unwrap();
+        ws.send(Message::Binary(
+            serde_json::to_vec(&HandshakeMessage::ClientFinish(finish))
+                .unwrap()
+                .into(),
+        ))
+        .await
+        .unwrap();
+
+        let (mut send_cipher, mut recv_cipher) = cipher.split();
+        // Send a forbidden secret read attempt -> must be rejected with `ForbiddenSecretRedline`.
+        let forbidden_raw = serde_json::json!({
+            "type": "request",
+            "id": 101u64,
+            "method": "secret_approve_raw_read",
+            "params": {}
+        });
+        let frame = send_cipher.encrypt_json(&forbidden_raw).unwrap();
+        ws.send(Message::Binary(frame.into())).await.unwrap();
+        let Message::Binary(resp_frame) = ws.next().await.unwrap().unwrap() else {
+            panic!("expected encrypted response");
+        };
+        let resp_msg: WireMessage = recv_cipher.decrypt_json(&resp_frame).unwrap();
+        match resp_msg {
+            WireMessage::Response {
+                id,
+                result: RpcResult::Err { error },
+            } => {
+                assert_eq!(id, 101);
+                assert_eq!(error.code, ErrorCode::ForbiddenSecretRedline);
+            }
+            other => panic!("expected ForbiddenSecretRedline, got {other:?}"),
+        }
+
+        // Downgrade Web device to readonly -> write must fail with `ForbiddenReadOnly`.
+        set_device_permission(
+            &db,
+            &web_device_kp.public_identity().device_id(),
+            DevicePermission::Readonly,
+        )
+        .unwrap();
+        let write_req = WireMessage::Request {
+            id: 102,
+            request: RpcRequest::PtyResize {
+                session_id: "pty-1".to_owned(),
+                cols: 100,
+                rows: 30,
+            },
+        };
+        ws.send(Message::Binary(
+            send_cipher.encrypt_json(&write_req).unwrap().into(),
+        ))
+        .await
+        .unwrap();
+        let Message::Binary(resp_frame) = ws.next().await.unwrap().unwrap() else {
+            panic!("expected encrypted readonly rejection");
+        };
+        let resp_msg: WireMessage = recv_cipher.decrypt_json(&resp_frame).unwrap();
+        match resp_msg {
+            WireMessage::Response {
+                id,
+                result: RpcResult::Err { error },
+            } => {
+                assert_eq!(id, 102);
+                assert_eq!(error.code, ErrorCode::ForbiddenReadOnly);
+            }
+            other => panic!("expected ForbiddenReadOnly, got {other:?}"),
+        }
+
+        // Revoke Web device -> active connection receives `HostShuttingDown("device_revoked")` and closes.
+        revoke_device(&db, &web_device_kp.public_identity().device_id(), unix_now_secs()).unwrap();
+        shared
+            .connections
+            .disconnect_device(&web_device_kp.public_identity().device_id(), "device_revoked");
+        let Message::Binary(shutdown_frame) = ws.next().await.unwrap().unwrap() else {
+            panic!("expected HostShuttingDown event");
+        };
+        let shutdown_msg: WireMessage = recv_cipher.decrypt_json(&shutdown_frame).unwrap();
+        assert!(matches!(
+            shutdown_msg,
+            WireMessage::Event {
+                event: mobile_protocol::RemoteEvent::HostShuttingDown { ref reason },
+                ..
+            } if reason == "device_revoked"
+        ));
+
+        let _ = ws.close(None).await;
+        server.shutdown().await;
+    }
+
+    #[test]
+    fn issue_pairing_ticket_generates_web_url_session_target_and_short_code() {
+        let db = Arc::new(Database::open(Path::new(":memory:")).expect("in-memory db"));
+        let creds = MemoryCredentials::default();
+        let _ = ensure_host_identity(&db, &creds).unwrap();
+        save_config(
+            &db,
+            &creds,
+            MobileRemoteConfigUpdate {
+                enabled: Some(true),
+                host_name: Some("Studio-Mac".to_owned()),
+                tunnel_url: Some("https://demo-custom.example.com".to_owned()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let issued = issue_pairing_ticket_with_creds(
+            &db,
+            &creds,
+            Some(180),
+            Some("acp-session/1".to_owned()),
+            Some("ACP".to_owned()),
+        )
+        .expect("issue ticket");
+
+        assert!(issued.uri.starts_with("cliora-pair://v1/"));
+        assert!(issued.qr_svg.contains("<svg"));
+        assert!(issued
+            .web_url
+            .starts_with("https://demo-custom.example.com/#pair="));
+        assert!(issued.web_url.contains("&session=acp%2Dsession%2F1"));
+        assert!(issued.web_url.contains("&kind=acp"));
+        assert!(issued.web_qr_svg.contains("<svg"));
+        assert_eq!(issued.short_code.len(), 9);
+        assert_eq!(issued.short_code.as_bytes()[4], b'-');
+        assert_eq!(issued.target_session_id.as_deref(), Some("acp-session/1"));
+        assert_eq!(issued.target_session_kind.as_deref(), Some("acp"));
+
+        // Both `uri` and `web_url` decode to the exact same cryptographically verified `PairingTicket`.
+        let now = unix_now_secs();
+        let from_uri = PairingTicket::decode_any(&issued.uri, now).unwrap();
+        let from_web = PairingTicket::decode_any(&issued.web_url, now).unwrap();
+        assert_eq!(from_uri, from_web);
+
+        // Invalid session kind is rejected.
+        let err = issue_pairing_ticket_with_creds(
+            &db,
+            &creds,
+            None,
+            Some("s1".to_owned()),
+            Some("invalid".to_owned()),
+        )
+        .unwrap_err();
+        assert!(err.contains("acp"));
+    }
+
+    #[tokio::test]
+    async fn diagnose_probes_listener_tunnel_and_real_relay_auth() {
+        let (_db, _creds, shared) = test_host_shared();
+        let direct = start_direct_server(
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+            shared.clone(),
+        )
+        .await
+        .expect("start direct server");
+
+        // Start a real in-process `cliora-mobile-relay` configured with a test room secret.
+        let relay_secret = b"diagnose-test-secret-0123456789!".to_vec();
+        let room_id = "diag-room";
+        let valid_token = derive_room_token(&relay_secret, room_id);
+        let relay_cfg = cliora_mobile_relay::RelayConfig::with_server_secret(
+            SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0),
+            relay_secret,
+        );
+        let relay_server = cliora_mobile_relay::RelayServer::bind(relay_cfg)
+            .await
+            .expect("start relay");
+
+        let mut cfg = MobileRemoteConfig {
+            enabled: true,
+            bind_port: direct.local_addr.port(),
+            tunnel_url: "ftp://invalid-scheme".to_owned(),
+            relay_url: relay_server.ws_url(),
+            relay_room_id: room_id.to_owned(),
+            has_relay_token: true,
+            ..Default::default()
+        };
+        let idle_qt = QuickTunnelStatus {
+            available: false,
+            binary_path: None,
+            state: "idle".to_owned(),
+            public_url: None,
+            error: None,
+            started_at: None,
+        };
+
+        // 1. Valid relay token + live listener + invalid tunnel URL.
+        let report = diagnose::run_diagnosis(
+            &cfg,
+            Some(direct.local_addr.port()),
+            None,
+            &idle_qt,
+            Some(valid_token.as_slice()),
+        )
+        .await;
+        let find = |path: &str| report.checks.iter().find(|c| c.path == path).unwrap();
+        assert_eq!(find("listener").status, "ok");
+        assert_eq!(find("listener").code, "listener_ok");
+        assert_eq!(find("quick_tunnel").code, "quick_tunnel_not_installed");
+        assert_eq!(find("custom_tunnel").status, "error");
+        assert_eq!(find("custom_tunnel").code, "tunnel_invalid_url");
+        assert_eq!(find("relay").status, "ok");
+        assert_eq!(find("relay").code, "relay_ok");
+
+        // 2. Wrong relay token must be classified as `relay_auth_failed`.
+        let wrong_token = [0x11u8; 32];
+        cfg.tunnel_url.clear();
+        let bad_report = diagnose::run_diagnosis(
+            &cfg,
+            Some(direct.local_addr.port()),
+            None,
+            &idle_qt,
+            Some(&wrong_token),
+        )
+        .await;
+        let bad_relay = bad_report
+            .checks
+            .iter()
+            .find(|c| c.path == "relay")
+            .unwrap();
+        assert_eq!(bad_relay.status, "error");
+        assert_eq!(bad_relay.code, "relay_auth_failed");
+
+        relay_server.shutdown().await;
+        direct.shutdown().await;
     }
 
     mod os_pipe {

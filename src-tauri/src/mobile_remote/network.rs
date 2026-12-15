@@ -34,7 +34,12 @@ pub fn discover_local_ipv4s() -> Vec<(TransportKind, Ipv4Addr)> {
     let mut found = BTreeSet::new();
 
     // Primary outbound route probe (no packets sent; kernel selects source interface IP).
-    for target in ["192.0.2.1:80", "100.100.100.100:80", "10.255.255.1:80"] {
+    for target in [
+        "192.0.2.1:80",
+        "100.100.100.100:80",
+        "100.64.0.1:80",
+        "10.255.255.1:80",
+    ] {
         if let Ok(socket) = UdpSocket::bind("0.0.0.0:0") {
             if socket.connect(target).is_ok() {
                 if let Ok(std::net::SocketAddr::V4(addr)) = socket.local_addr() {
@@ -89,10 +94,49 @@ pub fn normalize_ws_url(raw: &str) -> Option<String> {
     Some(parsed.to_string())
 }
 
+/// Convert an HTTP/HTTPS/WS/WSS endpoint URL into its normalized HTTP(S) base origin/path
+/// suitable for Web/PWA QR URLs and `/healthz` probes (strips trailing `/ws` and `/`).
+pub fn ws_url_to_http_base(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let mut parsed = url::Url::parse(trimmed).ok()?;
+    let target_scheme = match parsed.scheme() {
+        "ws" | "http" => "http",
+        "wss" | "https" => "https",
+        _ => return None,
+    };
+    let _ = parsed.set_scheme(target_scheme);
+    parsed.set_query(None);
+    parsed.set_fragment(None);
+    let stripped = parsed
+        .path()
+        .trim_end_matches('/')
+        .strip_suffix("/ws")
+        .unwrap_or_else(|| parsed.path().trim_end_matches('/'))
+        .to_owned();
+    if stripped.is_empty() {
+        parsed.set_path("");
+    } else {
+        parsed.set_path(&stripped);
+    }
+    Some(parsed.to_string().trim_end_matches('/').to_owned())
+}
+
 /// Build the prioritized endpoint candidate list advertised in pairing tickets and desktop status.
 pub fn build_endpoint_candidates(
     config: &MobileRemoteConfig,
     bound_port: Option<u16>,
+) -> Vec<EndpointCandidate> {
+    build_endpoint_candidates_with_tunnel(config, bound_port, None)
+}
+
+/// Build the prioritized endpoint candidate list, merging an optional active `cloudflared` quick tunnel.
+pub fn build_endpoint_candidates_with_tunnel(
+    config: &MobileRemoteConfig,
+    bound_port: Option<u16>,
+    quick_tunnel_url: Option<&str>,
 ) -> Vec<EndpointCandidate> {
     let port = bound_port.unwrap_or(config.bind_port);
     let mut endpoints = Vec::new();
@@ -112,6 +156,16 @@ pub fn build_endpoint_candidates(
         endpoints.push(EndpointCandidate::new(TransportKind::Lan, url));
     }
 
+    if let Some(qt_url) = quick_tunnel_url.and_then(normalize_ws_url) {
+        if seen.insert(qt_url.clone()) {
+            endpoints.push(EndpointCandidate {
+                kind: TransportKind::Tunnel,
+                url: qt_url,
+                priority: TransportKind::Tunnel.default_priority().saturating_sub(2),
+            });
+        }
+    }
+
     if let Some(tunnel_ws) = normalize_ws_url(&config.tunnel_url) {
         if seen.insert(tunnel_ws.clone()) {
             endpoints.push(EndpointCandidate::new(TransportKind::Tunnel, tunnel_ws));
@@ -128,6 +182,69 @@ pub fn build_endpoint_candidates(
 
     endpoints.sort_by_key(|ep| (ep.priority, ep.url.clone()));
     endpoints
+}
+
+fn is_loopback_endpoint(url_str: &str) -> bool {
+    url::Url::parse(url_str)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_owned))
+        .is_some_and(|host| host == "127.0.0.1" || host == "localhost" || host == "::1")
+}
+
+/// Choose the most user-reachable HTTP(S) base URL for the phone camera Web/PWA `#pair=...` QR code.
+///
+/// Priority:
+/// 1. Active `cloudflared` quick tunnel (`https://*.trycloudflare.com`)
+/// 2. Configured HTTPS tunnel (`wss://...` -> `https://...`)
+/// 3. Non-loopback LAN endpoint (`http://<lan-ip>:<port>`)
+/// 4. Tailscale endpoint (`http://<tailscale-ip>:<port>`)
+/// 5. Any other configured tunnel endpoint
+/// 6. Self-hosted Relay origin (if configured)
+/// 7. `http://127.0.0.1:<port>` fallback
+pub fn select_best_web_base_url(
+    endpoints: &[EndpointCandidate],
+    bound_port: u16,
+    quick_tunnel_url: Option<&str>,
+) -> String {
+    if let Some(base) = quick_tunnel_url.and_then(ws_url_to_http_base) {
+        return base;
+    }
+    if let Some(base) = endpoints
+        .iter()
+        .filter(|ep| ep.kind == TransportKind::Tunnel && ep.url.starts_with("wss://"))
+        .find_map(|ep| ws_url_to_http_base(&ep.url))
+    {
+        return base;
+    }
+    if let Some(base) = endpoints
+        .iter()
+        .filter(|ep| ep.kind == TransportKind::Lan && !is_loopback_endpoint(&ep.url))
+        .find_map(|ep| ws_url_to_http_base(&ep.url))
+    {
+        return base;
+    }
+    if let Some(base) = endpoints
+        .iter()
+        .filter(|ep| ep.kind == TransportKind::Tailscale)
+        .find_map(|ep| ws_url_to_http_base(&ep.url))
+    {
+        return base;
+    }
+    if let Some(base) = endpoints
+        .iter()
+        .filter(|ep| ep.kind == TransportKind::Tunnel)
+        .find_map(|ep| ws_url_to_http_base(&ep.url))
+    {
+        return base;
+    }
+    if let Some(base) = endpoints
+        .iter()
+        .filter(|ep| ep.kind == TransportKind::Relay)
+        .find_map(|ep| ws_url_to_http_base(&ep.url))
+    {
+        return base;
+    }
+    format!("http://127.0.0.1:{bound_port}")
 }
 
 #[cfg(test)]
@@ -163,5 +280,43 @@ mod tests {
             Some("ws://127.0.0.1:8787/custom".to_owned())
         );
         assert_eq!(normalize_ws_url("ftp://bad"), None);
+    }
+
+    #[test]
+    fn converts_ws_to_http_base_and_selects_best_web_origin() {
+        assert_eq!(
+            ws_url_to_http_base("ws://192.168.1.20:37219/ws"),
+            Some("http://192.168.1.20:37219".to_owned())
+        );
+        assert_eq!(
+            ws_url_to_http_base("wss://demo.trycloudflare.com/ws"),
+            Some("https://demo.trycloudflare.com".to_owned())
+        );
+        assert_eq!(
+            ws_url_to_http_base("https://relay.example.com/sub/ws"),
+            Some("https://relay.example.com/sub".to_owned())
+        );
+
+        let lan_only = vec![EndpointCandidate::new(
+            TransportKind::Lan,
+            "ws://192.168.1.50:37219/ws",
+        )];
+        assert_eq!(
+            select_best_web_base_url(&lan_only, 37219, None),
+            "http://192.168.1.50:37219"
+        );
+        assert_eq!(
+            select_best_web_base_url(&lan_only, 37219, Some("https://qt.trycloudflare.com")),
+            "https://qt.trycloudflare.com"
+        );
+
+        let loopback_and_ts = vec![
+            EndpointCandidate::new(TransportKind::Lan, "ws://127.0.0.1:37219/ws"),
+            EndpointCandidate::new(TransportKind::Tailscale, "ws://100.88.1.2:37219/ws"),
+        ];
+        assert_eq!(
+            select_best_web_base_url(&loopback_and_ts, 37219, None),
+            "http://100.88.1.2:37219"
+        );
     }
 }

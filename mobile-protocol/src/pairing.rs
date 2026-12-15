@@ -46,6 +46,7 @@ fn platform_tag(platform: DevicePlatform) -> &'static str {
     match platform {
         DevicePlatform::Ios => "ios",
         DevicePlatform::Android => "android",
+        DevicePlatform::Web => "web",
         DevicePlatform::Desktop => "desktop",
         DevicePlatform::Unknown => "unknown",
     }
@@ -65,6 +66,26 @@ fn permission_tag(permission: DevicePermission) -> &'static str {
         DevicePermission::Readonly => "readonly",
         DevicePermission::Control => "control",
     }
+}
+
+/// Extract the `pair=<base64url>` payload from a Web pairing URL or fragment (`http(s)://.../#pair=...&session=...`).
+pub fn extract_web_pair_fragment(input: &str) -> Option<&str> {
+    let fragment = if let Some((_, frag)) = input.split_once('#') {
+        frag
+    } else if input.starts_with("pair=") {
+        input
+    } else {
+        return None;
+    };
+    for part in fragment.split('&') {
+        if let Some(value) = part.strip_prefix("pair=") {
+            let trimmed = value.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed);
+            }
+        }
+    }
+    None
 }
 
 /// Time-limited, single-use pairing ticket issued by a desktop host and encoded into QR / text URI.
@@ -155,11 +176,32 @@ impl PairingTicket {
         Ok(ticket)
     }
 
+    /// Encode this ticket payload as URL-safe unpadded base64 (used by both `cliora-pair://` and `#pair=`).
+    pub fn encode_base64url(&self) -> Result<String, ProtocolError> {
+        let json = serde_json::to_vec(self)?;
+        Ok(B64_URL.encode(json))
+    }
+
     /// Encode this ticket into the compact text pairing URI `cliora-pair://v1/<base64url>`.
     pub fn encode_uri(&self) -> Result<String, ProtocolError> {
-        let json = serde_json::to_vec(self)?;
-        let encoded = B64_URL.encode(json);
+        let encoded = self.encode_base64url()?;
         Ok(format!("{PAIRING_URI_PREFIX}{encoded}"))
+    }
+
+    /// Decode a raw base64url ticket payload and verify its signature without checking clock expiry.
+    pub fn decode_base64url_unverified_time(encoded: &str) -> Result<Self, ProtocolError> {
+        let trimmed = encoded.trim();
+        if trimmed.is_empty() {
+            return Err(ProtocolError::InvalidPairingUri(
+                "empty pairing payload".to_owned(),
+            ));
+        }
+        let bytes = B64_URL
+            .decode(trimmed)
+            .map_err(|err| ProtocolError::InvalidPairingUri(err.to_string()))?;
+        let ticket: Self = serde_json::from_slice(&bytes)?;
+        ticket.verify_integrity()?;
+        Ok(ticket)
     }
 
     /// Decode a pairing URI, verify cryptographic integrity/signature, and check expiration at `now`.
@@ -177,16 +219,28 @@ impl PairingTicket {
                 "URI must start with '{PAIRING_URI_PREFIX}'"
             )));
         };
-        if encoded.is_empty() {
-            return Err(ProtocolError::InvalidPairingUri(
-                "empty pairing payload".to_owned(),
-            ));
+        Self::decode_base64url_unverified_time(encoded)
+    }
+
+    /// Decode either a `cliora-pair://v1/<base64url>` URI or a Web `#pair=<base64url>[&...]` URL,
+    /// verifying cryptographic integrity without checking clock expiry.
+    pub fn decode_any_unverified_time(input: &str) -> Result<Self, ProtocolError> {
+        let trimmed = input.trim();
+        if let Some(encoded) = trimmed.strip_prefix(PAIRING_URI_PREFIX) {
+            return Self::decode_base64url_unverified_time(encoded);
         }
-        let bytes = B64_URL
-            .decode(encoded)
-            .map_err(|err| ProtocolError::InvalidPairingUri(err.to_string()))?;
-        let ticket: Self = serde_json::from_slice(&bytes)?;
-        ticket.verify_integrity()?;
+        if let Some(encoded) = extract_web_pair_fragment(trimmed) {
+            return Self::decode_base64url_unverified_time(encoded);
+        }
+        Err(ProtocolError::InvalidPairingUri(format!(
+            "URI must start with '{PAIRING_URI_PREFIX}' or contain '#pair='"
+        )))
+    }
+
+    /// Decode either a `cliora-pair://v1/...` URI or a Web `#pair=...` URL and check expiry at `now`.
+    pub fn decode_any(input: &str, now: u64) -> Result<Self, ProtocolError> {
+        let ticket = Self::decode_any_unverified_time(input)?;
+        ticket.verify_expiry(now)?;
         Ok(ticket)
     }
 

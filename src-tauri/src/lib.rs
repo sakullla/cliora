@@ -672,6 +672,9 @@ pub fn run() {
             commands::mobile_remote_status,
             commands::mobile_remote_update_config,
             commands::mobile_remote_issue_pairing_ticket,
+            commands::mobile_remote_start_quick_tunnel,
+            commands::mobile_remote_stop_quick_tunnel,
+            commands::mobile_remote_diagnose,
             commands::mobile_remote_list_devices,
             commands::mobile_remote_set_device_permission,
             commands::mobile_remote_revoke_device,
@@ -727,6 +730,9 @@ fn handle_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
         acp::shutdown();
         session_host::shutdown();
         remote::agent_pool::shutdown_all();
+    } else if matches!(event, tauri::RunEvent::Exit) {
+        // Double-cleanup safety net to guarantee quick-tunnel and remote listeners never leak.
+        mobile_remote::shutdown();
     }
     #[cfg(target_os = "macos")]
     if let tauri::RunEvent::Reopen {

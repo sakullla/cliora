@@ -195,6 +195,7 @@ impl PublicIdentity {
 pub enum DevicePlatform {
     Ios,
     Android,
+    Web,
     Desktop,
     Unknown,
 }

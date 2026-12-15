@@ -9783,12 +9783,50 @@ pub async fn mobile_remote_update_config(
 pub async fn mobile_remote_issue_pairing_ticket(
     app: AppHandle,
     ttl_seconds: Option<u64>,
+    target_session_id: Option<String>,
+    target_session_kind: Option<String>,
 ) -> Result<crate::mobile_remote::IssuedPairingTicket, ApiError> {
     blocking(move || {
         let db = app.state::<AppState>().database(&app)?;
-        crate::mobile_remote::issue_pairing_ticket(&db, ttl_seconds).map_err(native_error)
+        crate::mobile_remote::issue_pairing_ticket(
+            &db,
+            ttl_seconds,
+            target_session_id,
+            target_session_kind,
+        )
+        .map_err(native_error)
     })
     .await
+}
+
+#[tauri::command]
+pub async fn mobile_remote_start_quick_tunnel(
+    app: AppHandle,
+) -> Result<crate::mobile_remote::MobileRemoteStatus, ApiError> {
+    let db = app.state::<AppState>().database(&app)?;
+    crate::mobile_remote::start_quick_tunnel_service(db, Some(app))
+        .await
+        .map_err(native_error)
+}
+
+#[tauri::command]
+pub async fn mobile_remote_stop_quick_tunnel(
+    app: AppHandle,
+) -> Result<crate::mobile_remote::MobileRemoteStatus, ApiError> {
+    let db = app.state::<AppState>().database(&app)?;
+    crate::mobile_remote::stop_quick_tunnel_service(db, Some(app))
+        .await
+        .map_err(native_error)
+}
+
+#[tauri::command]
+pub async fn mobile_remote_diagnose(
+    app: AppHandle,
+) -> Result<crate::mobile_remote::diagnose::MobileRemoteDiagnosis, ApiError> {
+    let db = app.state::<AppState>().database(&app)?;
+    crate::mobile_remote::diagnose(db)
+        .await
+        .map_err(native_error)
 }
 
 #[tauri::command]

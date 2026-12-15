@@ -77,6 +77,81 @@ pub struct NotifyDeliveryResult {
     pub sent_at: u64,
 }
 
+/// Redact credentials, path tokens (e.g. Bark device key / webhook token), and query secrets from
+/// a notification endpoint URL before surfacing it in any error message or persistence record.
+pub(crate) fn redact_url_for_error(raw_url: &str) -> String {
+    let Ok(parsed) = url::Url::parse(raw_url.trim()) else {
+        return "<invalid-url>".to_owned();
+    };
+    let scheme = parsed.scheme();
+    if !matches!(scheme, "http" | "https") {
+        return "<unsupported-scheme>".to_owned();
+    }
+    let Some(host) = parsed.host_str() else {
+        return "<invalid-url>".to_owned();
+    };
+    let host_port = match parsed.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_owned(),
+    };
+    let has_path = !parsed.path().is_empty() && parsed.path() != "/";
+    let has_query = parsed.query().is_some();
+    match (has_path, has_query) {
+        (true, true) => format!("{scheme}://{host_port}/<redacted>?<redacted>"),
+        (true, false) => format!("{scheme}://{host_port}/<redacted>"),
+        (false, true) => format!("{scheme}://{host_port}?<redacted>"),
+        (false, false) => format!("{scheme}://{host_port}"),
+    }
+}
+
+/// Classify a `reqwest::Error` into a human-readable message without ever embedding the raw URL
+/// or credential query/path segments.
+pub(crate) fn classify_reqwest_error(err: &reqwest::Error, endpoint_url: &str) -> String {
+    let safe_target = redact_url_for_error(endpoint_url);
+    if err.is_timeout() {
+        return format!("请求超时（5 秒内未响应）：{safe_target}");
+    }
+    if err.is_builder() {
+        return format!("通知地址格式无效：{safe_target}");
+    }
+    if err.is_redirect() {
+        return format!("重定向次数过多：{safe_target}");
+    }
+    // Inspect lowercase error chain text only to distinguish TLS / DNS / connect refused without
+    // echoing the raw error string back to callers.
+    let mut chain = String::new();
+    let mut source: Option<&(dyn std::error::Error + 'static)> = std::error::Error::source(err);
+    while let Some(inner) = source {
+        chain.push_str(&inner.to_string().to_ascii_lowercase());
+        chain.push(' ');
+        source = inner.source();
+    }
+    if chain.contains("certificate") || chain.contains("tls") || chain.contains("ssl") || chain.contains("handshake") {
+        return format!("TLS 证书校验失败：{safe_target}");
+    }
+    if chain.contains("dns") || chain.contains("failed to lookup") || chain.contains("resolve") || chain.contains("nodename nor servname") {
+        return format!("域名解析失败，请检查通知地址或网络：{safe_target}");
+    }
+    if err.is_connect() || chain.contains("connection refused") || chain.contains("connect") {
+        return format!("无法连接到通知服务器（地址不可达或连接被拒）：{safe_target}");
+    }
+    format!("通知网络请求失败：{safe_target}")
+}
+
+/// Classify a non-2xx HTTP status code into an actionable, URL-redacted message.
+pub(crate) fn classify_http_status(status: reqwest::StatusCode, endpoint_url: &str) -> String {
+    let code = status.as_u16();
+    let safe_target = redact_url_for_error(endpoint_url);
+    match code {
+        401 | 403 => format!("鉴权失败（HTTP {code}），请检查通知密钥或凭据：{safe_target}"),
+        404 => format!("通知接口路径不存在（HTTP 404），请检查地址：{safe_target}"),
+        429 => format!("触发远端限流（HTTP 429），请稍后重试：{safe_target}"),
+        400..=499 => format!("通知请求被远端拒绝（HTTP {code}）：{safe_target}"),
+        500..=599 => format!("通知服务端内部异常（HTTP {code}）：{safe_target}"),
+        _ => format!("远端返回 HTTP {code}：{safe_target}"),
+    }
+}
+
 /// Send one strictly desensitized notification to one channel using a 5-second timeout.
 pub async fn deliver_to_channel(
     client: &reqwest::Client,
@@ -88,7 +163,18 @@ pub async fn deliver_to_channel(
         return Err("通知载荷未通过脱敏安全检查，已中止发送".into());
     }
 
-    let mut req = client.post(&channel.endpoint_url).timeout(HTTP_TIMEOUT);
+    let endpoint = channel.endpoint_url.trim();
+    match url::Url::parse(endpoint) {
+        Ok(parsed) if matches!(parsed.scheme(), "http" | "https") && parsed.host_str().is_some() => {}
+        _ => {
+            return Err(format!(
+                "通知地址格式无效（仅支持 http/https）：{}",
+                redact_url_for_error(endpoint)
+            ));
+        }
+    }
+
+    let mut req = client.post(endpoint).timeout(HTTP_TIMEOUT);
 
     if let Some(secret) = credential.map(str::trim).filter(|s| !s.is_empty()) {
         if secret.contains(':') && !secret.to_ascii_lowercase().starts_with("bearer ") {
@@ -136,10 +222,10 @@ pub async fn deliver_to_channel(
     let response = req
         .send()
         .await
-        .map_err(|err| format!("发送失败：{err}"))?;
+        .map_err(|err| classify_reqwest_error(&err, endpoint))?;
     let status = response.status();
     if !status.is_success() {
-        return Err(format!("远端返回 HTTP {}", status.as_u16()));
+        return Err(classify_http_status(status, endpoint));
     }
     Ok(())
 }
@@ -278,5 +364,96 @@ pub async fn send_test_channel(
                 sent_at,
             })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn redacts_bark_keys_webhook_tokens_userinfo_and_queries() {
+        assert_eq!(
+            redact_url_for_error("https://api.day.app/MySuperSecretBarkKey999"),
+            "https://api.day.app/<redacted>"
+        );
+        assert_eq!(
+            redact_url_for_error("https://user:s3cr3t@ntfy.sh/private-topic?auth=tok123"),
+            "https://ntfy.sh/<redacted>?<redacted>"
+        );
+        assert_eq!(
+            redact_url_for_error("http://127.0.0.1:8080/hooks/abc/secret-token"),
+            "http://127.0.0.1:8080/<redacted>"
+        );
+        assert_eq!(
+            redact_url_for_error("https://hooks.example.com"),
+            "https://hooks.example.com"
+        );
+        assert_eq!(redact_url_for_error("not-a-url-secret"), "<invalid-url>");
+    }
+
+    #[test]
+    fn classifies_http_status_without_leaking_secrets() {
+        let bark_url = "https://api.day.app/BarkSecretKeyXYZ";
+        let err_401 = classify_http_status(reqwest::StatusCode::UNAUTHORIZED, bark_url);
+        assert!(err_401.contains("鉴权失败"));
+        assert!(err_401.contains("401"));
+        assert!(!err_401.contains("BarkSecretKeyXYZ"));
+        assert!(err_401.contains("https://api.day.app/<redacted>"));
+
+        let err_404 = classify_http_status(reqwest::StatusCode::NOT_FOUND, bark_url);
+        assert!(err_404.contains("404"));
+        assert!(!err_404.contains("BarkSecretKeyXYZ"));
+
+        let err_500 = classify_http_status(reqwest::StatusCode::INTERNAL_SERVER_ERROR, bark_url);
+        assert!(err_500.contains("500"));
+        assert!(!err_500.contains("BarkSecretKeyXYZ"));
+    }
+
+    #[tokio::test]
+    async fn deliver_to_channel_connect_failure_never_leaks_bark_key() {
+        // Bind then immediately drop a local port so connect fails deterministically with ECONNREFUSED.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed_port = listener.local_addr().unwrap().port();
+        drop(listener);
+
+        let secret_key = "SUPER_SECRET_BARK_KEY_DO_NOT_LEAK";
+        let channel = NotifyChannelRecord {
+            channel_id: "ch-1".to_owned(),
+            kind: NotifyChannelKind::Bark,
+            name: "Bark".to_owned(),
+            endpoint_url: format!("http://127.0.0.1:{closed_port}/{secret_key}?token=TOPSECRET"),
+            has_credential: false,
+            enabled: true,
+            events: vec![NotifyEventType::Approval],
+            last_status: None,
+            last_error: None,
+            last_sent_at: None,
+            created_at: 0,
+        };
+        let notification = DesensitizedNotification::new_sanitized(
+            NotifyEventType::Test,
+            "host-1",
+            "Mac",
+            None,
+            Some("Test"),
+            None,
+            None,
+            100,
+            "Test notification",
+        );
+        let client = reqwest::Client::builder().timeout(HTTP_TIMEOUT).build().unwrap();
+        let err = deliver_to_channel(&client, &channel, None, &notification)
+            .await
+            .expect_err("closed port must fail");
+        assert!(
+            !err.contains(secret_key),
+            "error leaked Bark key: {err}"
+        );
+        assert!(
+            !err.contains("TOPSECRET"),
+            "error leaked query token: {err}"
+        );
+        assert!(err.contains("<redacted>"), "error should show redacted URL: {err}");
     }
 }

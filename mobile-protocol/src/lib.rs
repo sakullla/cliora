@@ -62,7 +62,9 @@ pub use notify::{
     sanitize_notification_text, BarkPayload, DesensitizedNotification, NotifyChannelKind,
     NotifyEventType, NtfyPayload,
 };
-pub use pairing::{PairRequest, PairResponse, PairingTicket, PairingTicketStore};
+pub use pairing::{
+    extract_web_pair_fragment, PairRequest, PairResponse, PairingTicket, PairingTicketStore,
+};
 pub use relay::{
     compute_relay_register_mac, constant_time_token_eq, derive_room_token,
     verify_relay_register_mac, RelayErrorCode, RelayFrame, RelayRegister, RelayRegistered,

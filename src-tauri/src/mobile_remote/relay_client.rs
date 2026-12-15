@@ -22,6 +22,7 @@ use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::Message;
 use zeroize::Zeroizing;
 
+use crate::mobile_remote::events::{emit_desktop_changed, MobileRemoteChangedEvent};
 use crate::mobile_remote::session::{run_peer_session, HostShared};
 use crate::mobile_remote::storage::unix_now_secs;
 
@@ -106,7 +107,7 @@ pub fn start_relay_bridge(
             if *shutdown_rx.borrow() {
                 break;
             }
-            set_status(&task_status, "connecting", None);
+            set_status(&task_status, shared.app.as_ref(), "connecting", None);
             match run_relay_connection(
                 &relay_ws_url,
                 &room_id,
@@ -122,7 +123,7 @@ pub fn start_relay_bridge(
                     break;
                 }
                 Err(err) => {
-                    set_status(&task_status, "error", Some(err));
+                    set_status(&task_status, shared.app.as_ref(), "error", Some(err));
                 }
             }
 
@@ -139,7 +140,7 @@ pub fn start_relay_bridge(
             }
             backoff = (backoff * 2).min(MAX_BACKOFF);
         }
-        set_status(&task_status, "disabled", None);
+        set_status(&task_status, shared.app.as_ref(), "disabled", None);
     });
 
     RelayBridgeHandle {
@@ -149,10 +150,25 @@ pub fn start_relay_bridge(
     }
 }
 
-fn set_status(status: &Arc<Mutex<RelayBridgeStatus>>, state: &str, error: Option<String>) {
-    if let Ok(mut guard) = status.lock() {
+fn set_status(
+    status: &Arc<Mutex<RelayBridgeStatus>>,
+    app: Option<&tauri::AppHandle>,
+    state: &str,
+    error: Option<String>,
+) {
+    let changed = if let Ok(mut guard) = status.lock() {
+        let diff = guard.state != state || guard.error != error;
         guard.state = state.to_owned();
-        guard.error = error;
+        guard.error = error.clone();
+        diff
+    } else {
+        false
+    };
+    if changed {
+        let mut evt = MobileRemoteChangedEvent::simple("relay_changed");
+        evt.state = Some(state.to_owned());
+        evt.error = error;
+        emit_desktop_changed(app, evt);
     }
 }
 
@@ -211,7 +227,7 @@ async fn run_relay_connection(
     };
     match RelayFrame::decode(&reg_bytes).map_err(|err| err.to_string())? {
         RelayFrame::Registered(_) => {
-            set_status(status, "connected", None);
+            set_status(status, shared.app.as_ref(), "connected", None);
         }
         RelayFrame::Error { code, message } => {
             return Err(format!("中继拒绝注册 ({code:?})：{message}"));

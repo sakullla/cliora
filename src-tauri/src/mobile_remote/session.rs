@@ -10,17 +10,18 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use mobile_protocol::{
-    AuditEventKind, AuditOutcome, DevicePermission, ErrorCode, HandshakeMessage, IdentityKeyPair,
-    PairResponse, PairingTicketStore, ProtocolError, PublicIdentity, RemoteEvent, RpcErrorPayload,
-    RpcResult, ServerHandshake, TransportKind, WireMessage,
+    AuditEventKind, AuditOutcome, DevicePermission, DevicePlatform, ErrorCode, HandshakeMessage,
+    IdentityKeyPair, PairResponse, PairingTicketStore, ProtocolError, PublicIdentity, RemoteEvent,
+    RpcErrorPayload, RpcResult, ServerHandshake, TransportKind, WireMessage,
 };
+use rand::Rng;
 use tauri::AppHandle;
 use tokio::sync::{broadcast, mpsc};
 
 use crate::database::Database;
 use crate::mobile_remote::authz::{parse_and_authorize, AuthorizedWireMessage};
-use crate::mobile_remote::events;
-use crate::mobile_remote::network::build_endpoint_candidates;
+use crate::mobile_remote::events::{self, emit_desktop_changed, MobileRemoteChangedEvent};
+use crate::mobile_remote::network::build_endpoint_candidates_with_tunnel;
 use crate::mobile_remote::rpc_handler::{dispatch_rpc, RpcContext};
 use crate::mobile_remote::storage::{
     get_device, load_config, record_audit, touch_device_seen, unix_now_secs, upsert_paired_device,
@@ -163,6 +164,107 @@ impl ActiveConnections {
     }
 }
 
+/// Single-use short-code binding associated with an issued `PairingTicket`.
+#[derive(Clone, Debug)]
+pub struct ShortCodeEntry {
+    pub ticket_id: String,
+    pub uri: String,
+    pub expires_at: u64,
+    pub target_session_id: Option<String>,
+    pub target_session_kind: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ShortCodeRedeemError {
+    InvalidOrExpired,
+    RateLimited,
+}
+
+/// Unambiguous 32-char Crockford-style alphabet (omits 0/O/1/I/L) for 8-char pairing short codes.
+const SHORT_CODE_ALPHABET: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+/// Generate a cryptographically random 8-character human-readable pairing short code (`XXXX-XXXX`).
+pub fn generate_short_code() -> String {
+    let mut bytes = [0u8; 8];
+    rand::rng().fill_bytes(&mut bytes);
+    let mut out = String::with_capacity(9);
+    for (idx, b) in bytes.iter().enumerate() {
+        if idx == 4 {
+            out.push('-');
+        }
+        out.push(SHORT_CODE_ALPHABET[(b & 0x1F) as usize] as char);
+    }
+    out
+}
+
+/// Normalize a user-entered short code by stripping dashes/spaces and uppercasing ASCII letters.
+pub fn normalize_short_code(raw: &str) -> String {
+    raw.chars()
+        .filter(|ch| ch.is_ascii_alphanumeric())
+        .map(|ch| ch.to_ascii_uppercase())
+        .collect()
+}
+
+/// In-memory single-use short-code store with per-window failed-attempt throttling.
+#[derive(Default, Debug)]
+pub struct ShortCodeStore {
+    entries: HashMap<String, ShortCodeEntry>,
+    failed_attempts: Vec<u64>,
+}
+
+impl ShortCodeStore {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn insert(&mut self, short_code: &str, entry: ShortCodeEntry) {
+        let key = normalize_short_code(short_code);
+        if !key.is_empty() {
+            self.entries.insert(key, entry);
+        }
+    }
+
+    pub fn prune_expired(&mut self, now: u64) {
+        self.entries.retain(|_, entry| now <= entry.expires_at);
+        self.failed_attempts
+            .retain(|ts| now.saturating_sub(*ts) < 60);
+    }
+
+    pub fn remove_by_ticket_id(&mut self, ticket_id: &str) {
+        self.entries.retain(|_, entry| entry.ticket_id != ticket_id);
+    }
+
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        self.failed_attempts.clear();
+    }
+
+    /// Atomically redeem a single-use short code, returning its signed pairing URI and optional
+    /// target session metadata. Enforces a 60-second failure throttle to prevent brute force.
+    pub fn redeem(
+        &mut self,
+        raw_code: &str,
+        now: u64,
+    ) -> Result<ShortCodeEntry, ShortCodeRedeemError> {
+        self.prune_expired(now);
+        if self.failed_attempts.len() >= 8 {
+            return Err(ShortCodeRedeemError::RateLimited);
+        }
+        let key = normalize_short_code(raw_code);
+        if key.len() != 8 {
+            self.failed_attempts.push(now);
+            return Err(ShortCodeRedeemError::InvalidOrExpired);
+        }
+        match self.entries.remove(&key) {
+            Some(entry) if now <= entry.expires_at => Ok(entry),
+            _ => {
+                self.failed_attempts.push(now);
+                Err(ShortCodeRedeemError::InvalidOrExpired)
+            }
+        }
+    }
+}
+
 /// Shared host runtime dependencies passed to every direct or relayed connection handler.
 #[derive(Clone)]
 pub struct HostShared {
@@ -170,8 +272,11 @@ pub struct HostShared {
     pub app: Option<AppHandle>,
     pub host_identity: Arc<IdentityKeyPair>,
     pub tickets: Arc<Mutex<PairingTicketStore>>,
+    pub short_codes: Arc<Mutex<ShortCodeStore>>,
     pub connections: Arc<ActiveConnections>,
     pub bound_port: Arc<Mutex<Option<u16>>>,
+    pub quick_tunnel_url: Arc<Mutex<Option<String>>>,
+    pub web_root_override: Option<std::path::PathBuf>,
 }
 
 /// Drive a single logical peer channel (either a direct WebSocket or one `conn_id` over relay)
@@ -183,7 +288,7 @@ pub async fn run_peer_session(
     outbound_tx: mpsc::Sender<Vec<u8>>,
 ) {
     // Stage 1: Handshake / Pairing negotiation (strictly before encrypted session begins).
-    let (cipher, device_id, device_name) = loop {
+    let (cipher, device_id, device_name, device_platform) = loop {
         let Some(raw) = inbound_rx.recv().await else {
             return;
         };
@@ -227,7 +332,7 @@ pub async fn run_peer_session(
             }
             HandshakeMessage::ClientHello(hello) => {
                 match start_server_handshake(&shared, transport, &hello) {
-                    Ok((server_hs, server_hello, dev_id, dev_name)) => {
+                    Ok((server_hs, server_hello, dev_id, dev_name, dev_platform)) => {
                         if send_handshake(
                             &outbound_tx,
                             &HandshakeMessage::ServerHello(server_hello),
@@ -257,7 +362,9 @@ pub async fn run_peer_session(
                             }
                         };
                         match server_hs.verify_client_finish(&finish) {
-                            Ok((cipher, _outcome)) => break (cipher, dev_id, dev_name),
+                            Ok((cipher, _outcome)) => {
+                                break (cipher, dev_id, dev_name, dev_platform)
+                            }
                             Err(err) => {
                                 let _ = record_audit(
                                     &shared.db,
@@ -333,6 +440,19 @@ pub async fn run_peer_session(
             connected_at: now,
         },
         ctrl_tx,
+    );
+    emit_desktop_changed(
+        shared.app.as_ref(),
+        MobileRemoteChangedEvent {
+            kind: "device_connected".to_owned(),
+            device_id: Some(device_id.clone()),
+            device_name: Some(device_name.clone()),
+            platform: Some(device_platform),
+            transport: Some(transport),
+            state: None,
+            error: None,
+            timestamp: now,
+        },
     );
 
     let (mut send_cipher, mut recv_cipher) = cipher.split();
@@ -473,6 +593,19 @@ pub async fn run_peer_session(
         None,
         None,
     );
+    emit_desktop_changed(
+        shared.app.as_ref(),
+        MobileRemoteChangedEvent {
+            kind: "device_disconnected".to_owned(),
+            device_id: Some(device_id),
+            device_name: Some(device_name),
+            platform: Some(device_platform),
+            transport: Some(transport),
+            state: None,
+            error: None,
+            timestamp: unix_now_secs(),
+        },
+    );
 }
 
 fn handle_pair_request(
@@ -517,6 +650,10 @@ fn handle_pair_request(
         }
     };
 
+    if let Ok(mut codes) = shared.short_codes.lock() {
+        codes.remove_by_ticket_id(&ticket.ticket_id);
+    }
+
     let device_id = device_pub.device_id();
     let device_name = if req.device_name.trim().is_empty() {
         "Mobile Companion".to_owned()
@@ -553,8 +690,24 @@ fn handle_pair_request(
         None,
     );
 
+    emit_desktop_changed(
+        shared.app.as_ref(),
+        MobileRemoteChangedEvent {
+            kind: "device_paired".to_owned(),
+            device_id: Some(device_id.clone()),
+            device_name: Some(device_name.clone()),
+            platform: Some(req.platform),
+            transport: Some(transport),
+            state: None,
+            error: None,
+            timestamp: now,
+        },
+    );
+
     let bound_port = shared.bound_port.lock().ok().and_then(|p| *p);
-    let endpoints = build_endpoint_candidates(&config, bound_port);
+    let quick_tunnel_url = shared.quick_tunnel_url.lock().ok().and_then(|u| u.clone());
+    let endpoints =
+        build_endpoint_candidates_with_tunnel(&config, bound_port, quick_tunnel_url.as_deref());
     let relay_room_id = (!config.relay_room_id.trim().is_empty())
         .then(|| config.relay_room_id.clone());
 
@@ -574,7 +727,16 @@ fn start_server_handshake(
     shared: &HostShared,
     transport: TransportKind,
     hello: &mobile_protocol::ClientHello,
-) -> Result<(ServerHandshake, mobile_protocol::ServerHello, String, String), RpcErrorPayload> {
+) -> Result<
+    (
+        ServerHandshake,
+        mobile_protocol::ServerHello,
+        String,
+        String,
+        DevicePlatform,
+    ),
+    RpcErrorPayload,
+> {
     let config = load_config(&shared.db)
         .map_err(|err| RpcErrorPayload::new(ErrorCode::InternalError, err))?;
     if !config.enabled {
@@ -629,7 +791,7 @@ fn start_server_handshake(
     )
     .map_err(|err| RpcErrorPayload::new(ErrorCode::Unauthenticated, err.to_string()))?;
 
-    Ok((hs, server_hello, device.device_id, device.name))
+    Ok((hs, server_hello, device.device_id, device.name, device.platform))
 }
 
 async fn send_handshake(

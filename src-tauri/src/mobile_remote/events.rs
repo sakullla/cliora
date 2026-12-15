@@ -9,16 +9,67 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{LazyLock, Mutex};
 
 use mobile_protocol::{
-    AcpCatchUpPayload, AttentionItem, PtyGridState, RemoteEvent, SecretApprovalReadonlyNotice,
-    ACP_EVENT_CATCHUP_CAPACITY,
+    AcpCatchUpPayload, AttentionItem, DevicePlatform, PtyGridState, RemoteEvent,
+    SecretApprovalReadonlyNotice, TransportKind, ACP_EVENT_CATCHUP_CAPACITY,
 };
 use serde_json::Value;
+use tauri::AppHandle;
 use tokio::sync::{broadcast, mpsc};
 
 use crate::acp::{AcpEvent, AcpUpdate};
+use crate::mobile_remote::storage::unix_now_secs;
 use crate::session_host::SessionSnapshot;
 
 const BROADCAST_CAPACITY: usize = 1024;
+
+/// Desktop Tauri event emitted whenever mobile remote control state, pairing, connection,
+/// relay bridge, or quick tunnel status changes (R1, R3, R4, ADR-3).
+pub const MOBILE_REMOTE_CHANGED_EVENT: &str = "cliora:mobile-remote-changed";
+
+/// Structured desktop event payload published on [`MOBILE_REMOTE_CHANGED_EVENT`].
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MobileRemoteChangedEvent {
+    /// `status_changed` | `device_paired` | `device_connected` | `device_disconnected`
+    /// | `device_revoked` | `relay_changed` | `tunnel_changed`
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<DevicePlatform>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport: Option<TransportKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub state: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    pub timestamp: u64,
+}
+
+impl MobileRemoteChangedEvent {
+    pub fn simple(kind: impl Into<String>) -> Self {
+        Self {
+            kind: kind.into(),
+            device_id: None,
+            device_name: None,
+            platform: None,
+            transport: None,
+            state: None,
+            error: None,
+            timestamp: unix_now_secs(),
+        }
+    }
+}
+
+/// Emit a desktop `cliora:mobile-remote-changed` event if an `AppHandle` is attached.
+pub fn emit_desktop_changed(app: Option<&AppHandle>, payload: MobileRemoteChangedEvent) {
+    if let Some(handle) = app {
+        use tauri::Emitter;
+        let _ = handle.emit(MOBILE_REMOTE_CHANGED_EVENT, payload);
+    }
+}
 
 /// Internal non-blocking trigger signals sent to the background Attention & Offline Notifier task.
 #[derive(Clone, Debug)]

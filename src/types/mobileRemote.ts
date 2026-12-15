@@ -13,7 +13,7 @@
 
 export type DevicePermission = 'readonly' | 'control';
 
-export type DevicePlatform = 'ios' | 'android' | 'desktop' | 'unknown';
+export type DevicePlatform = 'ios' | 'android' | 'web' | 'desktop' | 'unknown';
 
 export type TransportKind = 'lan' | 'tailscale' | 'tunnel' | 'relay';
 
@@ -288,6 +288,63 @@ export type RelayBridgeStatus = {
   roomId?: string | null;
 };
 
+export type QuickTunnelState = 'idle' | 'starting' | 'running' | 'error';
+
+export type QuickTunnelStatus = {
+  available: boolean;
+  binaryPath?: string | null;
+  state: QuickTunnelState;
+  publicUrl?: string | null;
+  error?: string | null;
+  startedAt?: number | null;
+};
+
+export type MobileRemoteDiagnosticPath =
+  | 'listener'
+  | 'lan'
+  | 'tailscale'
+  | 'quick_tunnel'
+  | 'custom_tunnel'
+  | 'relay';
+
+export type MobileRemoteDiagnosticStatus = 'ok' | 'warn' | 'error' | 'unconfigured';
+
+export type MobileRemoteDiagnosticCheck = {
+  path: MobileRemoteDiagnosticPath;
+  status: MobileRemoteDiagnosticStatus;
+  code: string;
+  url?: string | null;
+  latencyMs?: number | null;
+  detail?: string | null;
+};
+
+export type MobileRemoteDiagnosis = {
+  checkedAt: number;
+  serviceEnabled: boolean;
+  checks: MobileRemoteDiagnosticCheck[];
+};
+
+export type MobileRemoteChangedKind =
+  | 'status_changed'
+  | 'device_paired'
+  | 'device_connected'
+  | 'device_disconnected'
+  | 'device_revoked'
+  | 'relay_changed'
+  | 'tunnel_changed';
+
+/** Desktop event payload emitted on `cliora:mobile-remote-changed`. */
+export type MobileRemoteChangedEvent = {
+  kind: MobileRemoteChangedKind;
+  deviceId?: string | null;
+  deviceName?: string | null;
+  platform?: DevicePlatform | null;
+  transport?: TransportKind | null;
+  state?: string | null;
+  error?: string | null;
+  timestamp: number;
+};
+
 export type ActiveConnectionInfo = {
   connectionId: string;
   deviceId: string;
@@ -304,6 +361,8 @@ export type MobileRemoteStatus = {
   listenError?: string | null;
   endpoints: EndpointCandidate[];
   relay: RelayBridgeStatus;
+  quickTunnel?: QuickTunnelStatus;
+  webBundleEmbedded?: boolean;
   activeConnections: ActiveConnectionInfo[];
   activeDeviceCount: number;
   pairedDeviceCount: number;
@@ -314,6 +373,11 @@ export type IssuedPairingTicket = {
   ticketId: string;
   uri: string;
   qrSvg: string;
+  webUrl: string;
+  webQrSvg: string;
+  shortCode: string;
+  targetSessionId?: string | null;
+  targetSessionKind?: 'acp' | 'pty' | null;
   hostId: string;
   hostName: string;
   hostFingerprint: string;

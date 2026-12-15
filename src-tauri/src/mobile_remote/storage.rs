@@ -193,6 +193,7 @@ fn platform_to_str(platform: DevicePlatform) -> &'static str {
     match platform {
         DevicePlatform::Ios => "ios",
         DevicePlatform::Android => "android",
+        DevicePlatform::Web => "web",
         DevicePlatform::Desktop => "desktop",
         DevicePlatform::Unknown => "unknown",
     }
@@ -202,6 +203,7 @@ fn platform_from_str(raw: &str) -> DevicePlatform {
     match raw {
         "ios" => DevicePlatform::Ios,
         "android" => DevicePlatform::Android,
+        "web" => DevicePlatform::Web,
         "desktop" => DevicePlatform::Desktop,
         _ => DevicePlatform::Unknown,
     }
