@@ -291,33 +291,54 @@ impl Drop for QuickTunnelHandle {
     }
 }
 
-/// Start a `cloudflared` quick tunnel forwarding to `http://127.0.0.1:<local_port>`.
-pub async fn start_quick_tunnel(
+/// Awaitable readiness future returned immediately after spawning `cloudflared` so the caller can
+/// register [`QuickTunnelHandle`] into runtime state and release locks before waiting for the URL.
+pub struct QuickTunnelReady {
+    rx: oneshot::Receiver<Result<String, String>>,
+    timeout: Duration,
+}
+
+impl QuickTunnelReady {
+    /// Wait until `cloudflared` publishes a `https://*.trycloudflare.com` URL, fails, is cancelled,
+    /// or exceeds the startup timeout.
+    pub async fn wait_ready(self) -> Result<String, String> {
+        match tokio::time::timeout(self.timeout, self.rx).await {
+            Ok(Ok(Ok(url))) => Ok(url),
+            Ok(Ok(Err(err))) => Err(err),
+            Ok(Err(_)) => Err("cloudflared 快捷隧道在启动期间已中止".to_owned()),
+            Err(_) => Err("等待 cloudflared 分配公网地址超时，请检查网络或重试".to_owned()),
+        }
+    }
+}
+
+/// Spawn a `cloudflared` quick tunnel forwarding to `http://127.0.0.1:<local_port>`, immediately
+/// returning the live process handle and an awaitable readiness gate.
+pub fn spawn_quick_tunnel(
     local_port: u16,
     app: Option<AppHandle>,
     shared_url: Option<Arc<Mutex<Option<String>>>>,
-) -> Result<QuickTunnelHandle, String> {
+) -> Result<(QuickTunnelHandle, QuickTunnelReady), String> {
     let Some(binary) = detect_cloudflared_binary() else {
         return Err("未检测到 cloudflared，请先安装后再一键启动快捷隧道".to_owned());
     };
-    start_quick_tunnel_with_binary(
+    spawn_quick_tunnel_with_binary(
         binary,
         local_port,
         app,
         shared_url,
         DEFAULT_TUNNEL_STARTUP_TIMEOUT,
     )
-    .await
 }
 
-/// Start a quick tunnel using an explicit binary path (also used by unit tests with mock scripts).
-pub async fn start_quick_tunnel_with_binary(
+/// Spawn a quick tunnel using an explicit binary path and return `(QuickTunnelHandle, QuickTunnelReady)`
+/// immediately so callers can register the handle for cancellation/shutdown before awaiting readiness.
+pub fn spawn_quick_tunnel_with_binary(
     binary: PathBuf,
     local_port: u16,
     app: Option<AppHandle>,
     shared_url: Option<Arc<Mutex<Option<String>>>>,
     startup_timeout: Duration,
-) -> Result<QuickTunnelHandle, String> {
+) -> Result<(QuickTunnelHandle, QuickTunnelReady), String> {
     let mut std_cmd = crate::background_process::command(&binary);
     std_cmd
         .args([
@@ -551,6 +572,8 @@ pub async fn start_quick_tunnel_with_binary(
         }
     });
 
+    emit_tunnel_event(app.as_ref(), "starting", None);
+
     let handle = QuickTunnelHandle {
         shutdown_tx,
         status,
@@ -559,19 +582,31 @@ pub async fn start_quick_tunnel_with_binary(
         task: Some(task),
     };
 
-    match tokio::time::timeout(startup_timeout, ready_rx).await {
-        Ok(Ok(Ok(_url))) => Ok(handle),
-        Ok(Ok(Err(err))) => {
+    Ok((
+        handle,
+        QuickTunnelReady {
+            rx: ready_rx,
+            timeout: startup_timeout,
+        },
+    ))
+}
+
+/// Convenience helper that spawns a quick tunnel and awaits its `trycloudflare.com` URL.
+#[cfg(test)]
+pub async fn start_quick_tunnel_with_binary(
+    binary: PathBuf,
+    local_port: u16,
+    app: Option<AppHandle>,
+    shared_url: Option<Arc<Mutex<Option<String>>>>,
+    startup_timeout: Duration,
+) -> Result<QuickTunnelHandle, String> {
+    let (handle, ready) =
+        spawn_quick_tunnel_with_binary(binary, local_port, app, shared_url, startup_timeout)?;
+    match ready.wait_ready().await {
+        Ok(_url) => Ok(handle),
+        Err(err) => {
             handle.shutdown().await;
             Err(err)
-        }
-        Ok(Err(_)) => {
-            handle.shutdown().await;
-            Err("cloudflared 快捷隧道在启动期间意外终止".to_owned())
-        }
-        Err(_) => {
-            handle.shutdown().await;
-            Err("等待 cloudflared 分配公网地址超时，请检查网络或重试".to_owned())
         }
     }
 }
@@ -721,5 +756,64 @@ mod tests {
             .err()
             .expect("must fail when binary exits before emitting URL");
         assert!(err.contains("failed to connect to edge"));
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn quick_tunnel_abort_during_in_flight_startup_reaps_process_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let child_pid_file = dir.path().join("slow_descendant.pid");
+        // Mock binary that spawns a descendant and hangs without printing a URL.
+        let script = write_mock_script(
+            dir.path(),
+            "mock-cloudflared-hang",
+            &format!(
+                "#!/bin/sh\n\
+                 sleep 30 &\n\
+                 echo $! > '{}'\n\
+                 echo 'INF connecting to edge...' >&2\n\
+                 wait\n",
+                child_pid_file.display()
+            ),
+        );
+
+        let (mut handle, ready) =
+            spawn_quick_tunnel_with_binary(script, 37219, None, None, Duration::from_secs(20))
+                .expect("spawn succeeds immediately");
+        assert_eq!(handle.status().state, "starting");
+
+        // Wait briefly for the mock script to spawn its descendant and write the PID file.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        while !child_pid_file.exists() && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let descendant_pid: i32 = std::fs::read_to_string(&child_pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+
+        // Simulate `mobile_remote::shutdown()` calling `stop_nonblocking()` during startup.
+        let started_abort = tokio::time::Instant::now();
+        handle.stop_nonblocking();
+        let ready_res = ready.wait_ready().await;
+        assert!(ready_res.is_err(), "aborted startup must fail readiness");
+        assert!(
+            started_abort.elapsed() < Duration::from_secs(2),
+            "readiness wait must unblock immediately on stop_nonblocking"
+        );
+
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        let alive = std::process::Command::new("/bin/kill")
+            .args(["-0", &descendant_pid.to_string()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        assert!(
+            !alive,
+            "descendant pid {descendant_pid} must be reaped when in-flight startup is aborted"
+        );
     }
 }

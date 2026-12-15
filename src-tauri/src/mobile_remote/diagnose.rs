@@ -55,6 +55,15 @@ pub struct MobileRemoteDiagnosis {
     pub checks: Vec<MobileRemoteDiagnosticCheck>,
 }
 
+/// Returns true when `raw_url` targets a local loopback host (`127.0.0.1`, `localhost`, `::1`),
+/// which must bypass `HTTP_PROXY` / `ALL_PROXY` environment settings.
+fn is_loopback_http_url(raw_url: &str) -> bool {
+    url::Url::parse(raw_url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_owned))
+        .is_some_and(|host| matches!(host.as_str(), "127.0.0.1" | "localhost" | "::1" | "[::1]"))
+}
+
 /// Run real multi-path diagnostics against the current runtime config, bound port, tunnel, and relay.
 pub async fn run_diagnosis(
     config: &MobileRemoteConfig,
@@ -63,17 +72,33 @@ pub async fn run_diagnosis(
     quick_tunnel: &QuickTunnelStatus,
     relay_token: Option<&[u8]>,
 ) -> MobileRemoteDiagnosis {
-    let client = reqwest::Client::builder()
+    // Dedicated no-proxy client for loopback listener / local-host probes so `HTTP_PROXY` /
+    // `ALL_PROXY` never causes false failures on `127.0.0.1`.
+    let loopback_client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(2))
+        .build()
+        .ok();
+    let remote_client = reqwest::Client::builder()
         .timeout(PROBE_TIMEOUT)
         .build()
         .ok();
     let effective_port = bound_port.unwrap_or(config.bind_port);
 
     let (listener_check, quick_tunnel_check, custom_tunnel_check, relay_check) = tokio::join!(
-        probe_listener(client.as_ref(), config, bound_port, listen_error),
-        probe_quick_tunnel(client.as_ref(), quick_tunnel),
-        probe_custom_tunnel(client.as_ref(), &config.tunnel_url),
-        probe_relay(client.as_ref(), config, relay_token),
+        probe_listener(loopback_client.as_ref(), config, bound_port, listen_error),
+        probe_quick_tunnel(remote_client.as_ref(), quick_tunnel),
+        probe_custom_tunnel(
+            loopback_client.as_ref(),
+            remote_client.as_ref(),
+            &config.tunnel_url
+        ),
+        probe_relay(
+            loopback_client.as_ref(),
+            remote_client.as_ref(),
+            config,
+            relay_token
+        ),
     );
 
     let local_ips = discover_local_ipv4s();
@@ -312,7 +337,8 @@ async fn probe_quick_tunnel(
 }
 
 async fn probe_custom_tunnel(
-    client: Option<&reqwest::Client>,
+    loopback_client: Option<&reqwest::Client>,
+    remote_client: Option<&reqwest::Client>,
     raw_tunnel_url: &str,
 ) -> MobileRemoteDiagnosticCheck {
     let trimmed = raw_tunnel_url.trim();
@@ -338,6 +364,11 @@ async fn probe_custom_tunnel(
         };
     };
 
+    let client = if is_loopback_http_url(&http_base) {
+        loopback_client
+    } else {
+        remote_client
+    };
     let Some(client) = client else {
         return MobileRemoteDiagnosticCheck {
             path: "custom_tunnel".to_owned(),
@@ -383,7 +414,8 @@ async fn probe_custom_tunnel(
 }
 
 async fn probe_relay(
-    client: Option<&reqwest::Client>,
+    loopback_client: Option<&reqwest::Client>,
+    remote_client: Option<&reqwest::Client>,
     config: &MobileRemoteConfig,
     relay_token: Option<&[u8]>,
 ) -> MobileRemoteDiagnosticCheck {
@@ -426,7 +458,12 @@ async fn probe_relay(
 
     let started = Instant::now();
 
-    // Step 1: verify HTTP `/healthz`.
+    // Step 1: verify HTTP `/healthz` (bypass proxy for loopback self-hosted relay targets).
+    let client = if is_loopback_http_url(&http_base) {
+        loopback_client
+    } else {
+        remote_client
+    };
     if let Some(client) = client {
         let health_url = format!("{http_base}/healthz");
         match client.get(&health_url).timeout(PROBE_TIMEOUT).send().await {

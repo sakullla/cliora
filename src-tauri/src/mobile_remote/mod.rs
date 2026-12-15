@@ -66,7 +66,7 @@ use crate::mobile_remote::storage::{
     MobileRemoteConfigUpdate, NotifyChannelDraft, NotifyChannelRecord, PairedDeviceRecord,
 };
 use crate::mobile_remote::tunnel::{
-    idle_quick_tunnel_status, start_quick_tunnel, QuickTunnelHandle, QuickTunnelStatus,
+    idle_quick_tunnel_status, spawn_quick_tunnel, QuickTunnelHandle, QuickTunnelStatus,
 };
 use crate::mobile_remote::web_assets::has_embedded_web_bundle;
 use crate::secrets::approval::{self, ReadonlyObservation};
@@ -122,6 +122,7 @@ struct RuntimeSlot {
     connections: Arc<ActiveConnections>,
     bound_port: Arc<Mutex<Option<u16>>>,
     quick_tunnel_url: Arc<Mutex<Option<String>>>,
+    quick_tunnel_gen: u64,
     throttle: Arc<NotificationThrottle>,
     direct_server: Option<DirectServerHandle>,
     relay_bridge: Option<RelayBridgeHandle>,
@@ -138,6 +139,7 @@ impl Default for RuntimeSlot {
             connections: Arc::new(ActiveConnections::default()),
             bound_port: Arc::new(Mutex::new(None)),
             quick_tunnel_url: Arc::new(Mutex::new(None)),
+            quick_tunnel_gen: 0,
             throttle: Arc::new(NotificationThrottle::default()),
             direct_server: None,
             relay_bridge: None,
@@ -213,6 +215,30 @@ pub fn install(app: AppHandle) {
     });
 }
 
+fn shutdown_runtime_slot(slot: &mut RuntimeSlot) {
+    slot.connections.disconnect_all("desktop_exiting");
+    if let Some(mut direct) = slot.direct_server.take() {
+        direct.stop_nonblocking();
+    }
+    if let Some(mut relay) = slot.relay_bridge.take() {
+        relay.stop_nonblocking();
+    }
+    if let Some(mut tunnel) = slot.quick_tunnel.take() {
+        slot.quick_tunnel_gen = slot.quick_tunnel_gen.wrapping_add(1);
+        tunnel.stop_nonblocking();
+    }
+    if let Ok(mut codes) = slot.short_codes.lock() {
+        codes.clear();
+    }
+    if let Ok(mut qt_url) = slot.quick_tunnel_url.lock() {
+        *qt_url = None;
+    }
+    if let Ok(mut bp) = slot.bound_port.lock() {
+        *bp = None;
+    }
+    slot.listen_error = None;
+}
+
 /// Cleanly stop all remote listeners, relay bridge, quick tunnel, active clients, and keep-awake hold on app exit.
 pub fn shutdown() {
     approval::set_readonly_observer(None);
@@ -220,26 +246,7 @@ pub fn shutdown() {
     crate::power::set_remote_keep_awake(false);
 
     if let Ok(mut slot) = runtime().lock() {
-        slot.connections.disconnect_all("desktop_exiting");
-        if let Some(mut direct) = slot.direct_server.take() {
-            direct.stop_nonblocking();
-        }
-        if let Some(mut relay) = slot.relay_bridge.take() {
-            relay.stop_nonblocking();
-        }
-        if let Some(mut tunnel) = slot.quick_tunnel.take() {
-            tunnel.stop_nonblocking();
-        }
-        if let Ok(mut codes) = slot.short_codes.lock() {
-            codes.clear();
-        }
-        if let Ok(mut qt_url) = slot.quick_tunnel_url.lock() {
-            *qt_url = None;
-        }
-        if let Ok(mut bp) = slot.bound_port.lock() {
-            *bp = None;
-        }
-        slot.listen_error = None;
+        shutdown_runtime_slot(&mut slot);
     }
 }
 
@@ -426,6 +433,7 @@ pub async fn apply_runtime_state(
         let old_relay = slot.relay_bridge.take();
         let should_stop_tunnel = !config.enabled || prev_port != Some(config.bind_port);
         let old_tunnel = if should_stop_tunnel {
+            slot.quick_tunnel_gen = slot.quick_tunnel_gen.wrapping_add(1);
             if let Ok(mut qt_url) = slot.quick_tunnel_url.lock() {
                 *qt_url = None;
             }
@@ -501,20 +509,17 @@ pub async fn apply_runtime_state(
         None
     };
 
-    {
+    let failed_direct_tunnel = {
         let mut slot = runtime()
             .lock()
             .map_err(|_| "远程控制运行态锁不可用".to_owned())?;
-        match direct_result {
-            Ok(handle) => {
-                slot.direct_server = Some(handle);
-                slot.listen_error = None;
-            }
-            Err(err) => {
-                slot.listen_error = Some(err);
-            }
-        }
+        let orphan_tunnel = apply_direct_server_result(&mut slot, direct_result);
         slot.relay_bridge = relay_handle;
+        orphan_tunnel
+    };
+
+    if let Some(tunnel) = failed_direct_tunnel {
+        tunnel.shutdown().await;
     }
 
     emit_desktop_changed(
@@ -523,6 +528,31 @@ pub async fn apply_runtime_state(
     );
 
     build_status(&db, config, host_fingerprint)
+}
+
+/// Apply the outcome of `start_direct_server` to `RuntimeSlot`.
+///
+/// If binding the local listener failed, returns any still-running `QuickTunnelHandle` so the
+/// caller shuts it down outside the lock instead of advertising a broken tunnel URL.
+fn apply_direct_server_result(
+    slot: &mut RuntimeSlot,
+    direct_result: Result<DirectServerHandle, String>,
+) -> Option<QuickTunnelHandle> {
+    match direct_result {
+        Ok(handle) => {
+            slot.direct_server = Some(handle);
+            slot.listen_error = None;
+            None
+        }
+        Err(err) => {
+            slot.listen_error = Some(err);
+            slot.quick_tunnel_gen = slot.quick_tunnel_gen.wrapping_add(1);
+            if let Ok(mut qt_url) = slot.quick_tunnel_url.lock() {
+                *qt_url = None;
+            }
+            slot.quick_tunnel.take()
+        }
+    }
 }
 
 fn build_status(
@@ -641,52 +671,96 @@ pub async fn update_config(
 }
 
 /// Start the optional isolated `cloudflared` quick tunnel forwarding to the active desktop port.
+///
+/// Registers the spawned `QuickTunnelHandle` (with `state: "starting"`) into `RuntimeSlot` BEFORE
+/// awaiting stderr URL readiness and releases `APPLY_LOCK` during the wait so `stop_quick_tunnel`,
+/// `update_config(enabled: false)`, and `mobile_remote::shutdown()` can cancel and reap the process
+/// group immediately without blocking.
 pub async fn start_quick_tunnel_service(
     db: Arc<Database>,
     app: Option<AppHandle>,
 ) -> Result<MobileRemoteStatus, String> {
-    let _apply_guard = apply_lock().lock().await;
-    let cfg = load_config(&db)?;
-    if !cfg.enabled {
-        return Err("请先开启“手机远程控制”服务后再启动快捷隧道".to_owned());
-    }
+    let (my_gen, ready) = {
+        let _apply_guard = apply_lock().lock().await;
+        let cfg = load_config(&db)?;
+        if !cfg.enabled {
+            return Err("请先开启“手机远程控制”服务后再启动快捷隧道".to_owned());
+        }
 
-    let (old_tunnel, bound_port, shared_url, effective_app) = {
-        let mut slot = runtime()
-            .lock()
-            .map_err(|_| "远程控制运行态锁不可用".to_owned())?;
-        if app.is_some() {
-            slot.app = app.clone();
+        let (old_tunnel, bound_port, shared_url, effective_app) = {
+            let mut slot = runtime()
+                .lock()
+                .map_err(|_| "远程控制运行态锁不可用".to_owned())?;
+            if app.is_some() {
+                slot.app = app.clone();
+            }
+            let port = slot
+                .bound_port
+                .lock()
+                .ok()
+                .and_then(|p| *p)
+                .ok_or_else(|| "本地远程监听服务尚未就绪，请先检查端口状态".to_owned())?;
+            slot.quick_tunnel_gen = slot.quick_tunnel_gen.wrapping_add(1);
+            let old = slot.quick_tunnel.take();
+            if let Ok(mut url) = slot.quick_tunnel_url.lock() {
+                *url = None;
+            }
+            (old, port, Arc::clone(&slot.quick_tunnel_url), slot.app.clone())
+        };
+
+        if let Some(old) = old_tunnel {
+            old.shutdown().await;
         }
-        let port = slot
-            .bound_port
-            .lock()
-            .ok()
-            .and_then(|p| *p)
-            .ok_or_else(|| "本地远程监听服务尚未就绪，请先检查端口状态".to_owned())?;
-        let old = slot.quick_tunnel.take();
-        if let Ok(mut url) = slot.quick_tunnel_url.lock() {
-            *url = None;
-        }
-        (old, port, Arc::clone(&slot.quick_tunnel_url), slot.app.clone())
+
+        let (handle, ready) = spawn_quick_tunnel(bound_port, effective_app, Some(shared_url))?;
+        let my_gen = {
+            let mut slot = runtime()
+                .lock()
+                .map_err(|_| "远程控制运行态锁不可用".to_owned())?;
+            slot.quick_tunnel_gen = slot.quick_tunnel_gen.wrapping_add(1);
+            let generation = slot.quick_tunnel_gen;
+            slot.quick_tunnel = Some(handle);
+            generation
+        };
+        (my_gen, ready)
     };
 
-    if let Some(old) = old_tunnel {
-        old.shutdown().await;
+    // Wait for `https://*.trycloudflare.com` WITHOUT holding `APPLY_LOCK`.
+    match ready.wait_ready().await {
+        Ok(_url) => {
+            let still_current = runtime()
+                .lock()
+                .map(|slot| slot.quick_tunnel_gen == my_gen && slot.quick_tunnel.is_some())
+                .unwrap_or(false);
+            if !still_current {
+                return Err("快捷隧道在启动期间已被停止".to_owned());
+            }
+            get_status(&db)
+        }
+        Err(err) => {
+            let stale_handle = runtime()
+                .lock()
+                .ok()
+                .and_then(|mut slot| {
+                    if slot.quick_tunnel_gen == my_gen {
+                        slot.quick_tunnel_gen = slot.quick_tunnel_gen.wrapping_add(1);
+                        if let Ok(mut url) = slot.quick_tunnel_url.lock() {
+                            *url = None;
+                        }
+                        slot.quick_tunnel.take()
+                    } else {
+                        None
+                    }
+                });
+            if let Some(handle) = stale_handle {
+                handle.shutdown().await;
+            }
+            Err(err)
+        }
     }
-
-    let handle = start_quick_tunnel(bound_port, effective_app, Some(shared_url)).await?;
-    {
-        let mut slot = runtime()
-            .lock()
-            .map_err(|_| "远程控制运行态锁不可用".to_owned())?;
-        slot.quick_tunnel = Some(handle);
-    }
-
-    get_status(&db)
 }
 
-/// Stop the running `cloudflared` quick tunnel and reap its isolated process tree.
+/// Stop the running (or currently starting) `cloudflared` quick tunnel and reap its isolated process tree.
 pub async fn stop_quick_tunnel_service(
     db: Arc<Database>,
     app: Option<AppHandle>,
@@ -699,6 +773,7 @@ pub async fn stop_quick_tunnel_service(
         if app.is_some() {
             slot.app = app.clone();
         }
+        slot.quick_tunnel_gen = slot.quick_tunnel_gen.wrapping_add(1);
         if let Ok(mut url) = slot.quick_tunnel_url.lock() {
             *url = None;
         }
@@ -3393,6 +3468,120 @@ mod tests {
 
         relay_server.shutdown().await;
         direct.shutdown().await;
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn shutdown_reaps_in_flight_quick_tunnel_and_direct_bind_error_clears_tunnel() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::process::Stdio;
+        use crate::mobile_remote::{
+            apply_direct_server_result, shutdown_runtime_slot,
+            tunnel::{spawn_quick_tunnel_with_binary, start_quick_tunnel_with_binary},
+            RuntimeSlot,
+        };
+
+        let dir = tempfile::tempdir().unwrap();
+        let hang_pid_file = dir.path().join("hang_descendant.pid");
+        let hang_script = dir.path().join("mock-hang");
+        std::fs::write(
+            &hang_script,
+            format!(
+                "#!/bin/sh\n\
+                 sleep 30 &\n\
+                 echo $! > '{}'\n\
+                 echo 'INF waiting...' >&2\n\
+                 wait\n",
+                hang_pid_file.display()
+            ),
+        )
+        .unwrap();
+        let mut perms = std::fs::metadata(&hang_script).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&hang_script, perms).unwrap();
+
+        // 1. Register an in-flight starting tunnel in an isolated `RuntimeSlot`, then run `shutdown_runtime_slot`.
+        let (handle, ready) = spawn_quick_tunnel_with_binary(
+            hang_script,
+            37219,
+            None,
+            None,
+            Duration::from_secs(20),
+        )
+        .expect("spawn in-flight mock tunnel");
+        assert_eq!(handle.status().state, "starting");
+        let mut shutdown_slot = RuntimeSlot::default();
+        shutdown_slot.quick_tunnel_gen = shutdown_slot.quick_tunnel_gen.wrapping_add(1);
+        shutdown_slot.quick_tunnel = Some(handle);
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        while !hang_pid_file.exists() && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let hang_pid: i32 = std::fs::read_to_string(&hang_pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+
+        // Calling `shutdown_runtime_slot` (invoked by `mobile_remote::shutdown()`) during startup
+        // must immediately reap the process group and unblock readiness.
+        let started = tokio::time::Instant::now();
+        shutdown_runtime_slot(&mut shutdown_slot);
+        assert!(shutdown_slot.quick_tunnel.is_none());
+        assert!(ready.wait_ready().await.is_err());
+        assert!(started.elapsed() < Duration::from_secs(2));
+        tokio::time::sleep(Duration::from_millis(120)).await;
+
+        let alive = std::process::Command::new("/bin/kill")
+            .args(["-0", &hang_pid.to_string()])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        assert!(
+            !alive,
+            "shutdown() must reap in-flight quick tunnel process group descendant {hang_pid}"
+        );
+
+        // 2. When `start_direct_server` returns `Err`, `apply_direct_server_result` extracts & clears any active tunnel.
+        let ok_script = dir.path().join("mock-ok");
+        std::fs::write(
+            &ok_script,
+            "#!/bin/sh\n\
+             echo 'INF | https://rebind-check.trycloudflare.com |' >&2\n\
+             sleep 30\n",
+        )
+        .unwrap();
+        let mut perms = std::fs::metadata(&ok_script).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&ok_script, perms).unwrap();
+
+        let mut local_slot = RuntimeSlot::default();
+        let shared_url = Arc::clone(&local_slot.quick_tunnel_url);
+        let running_tunnel = start_quick_tunnel_with_binary(
+            ok_script,
+            37219,
+            None,
+            Some(shared_url),
+            Duration::from_secs(5),
+        )
+        .await
+        .expect("start running mock tunnel");
+        assert_eq!(
+            local_slot.quick_tunnel_url.lock().unwrap().as_deref(),
+            Some("https://rebind-check.trycloudflare.com")
+        );
+        local_slot.quick_tunnel = Some(running_tunnel);
+
+        let orphan = apply_direct_server_result(&mut local_slot, Err("address in use".to_owned()));
+        assert!(orphan.is_some(), "must return orphan tunnel for shutdown");
+        assert!(local_slot.quick_tunnel.is_none());
+        assert!(local_slot.quick_tunnel_url.lock().unwrap().is_none());
+        assert_eq!(local_slot.listen_error.as_deref(), Some("address in use"));
+
+        orphan.unwrap().shutdown().await;
     }
 
     mod os_pipe {
