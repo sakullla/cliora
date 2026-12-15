@@ -121,7 +121,9 @@ jobs:
 
       - name: Install frontend dependencies
         if: steps.release-cache.outputs.cache-hit != 'true' || env.PREBUILD_MACOS == 'true'
-        run: npm ci --prefer-offline --no-audit --no-fund
+        run: |
+          npm ci --prefer-offline --no-audit --no-fund
+          npm --prefix mobile-app ci --prefer-offline --no-audit --no-fund
 
       - name: Compile release dependencies without packaging or signing
         if: steps.release-cache.outputs.cache-hit != 'true' || env.PREBUILD_MACOS == 'true'

@@ -1023,20 +1023,44 @@ test('Real Rust cliora-mobile-relay serves mobile-app/dist and completes full We
     assert.equal(manifestRes.status, 200);
     assert.ok(manifestRes.headers.get('content-type')?.includes('application/manifest+json'));
 
-    const assets = fs.readdirSync(path.join(webDir, 'assets'));
-    const jsAsset = assets.find((f) => f.endsWith('.js'));
-    assert.ok(jsAsset, 'Expected a JS asset under webDir/assets');
-    const jsRes = await fetch(`${baseHttp}/assets/${jsAsset}`);
-    assert.equal(jsRes.status, 200);
-    assert.ok(jsRes.headers.get('cache-control')?.includes('immutable'));
-    assert.equal((await jsRes.text()).length, fs.statSync(path.join(webDir, 'assets', jsAsset)).size);
+    const assets = fs.readdirSync(path.join(webDir, 'assets')).sort();
+    const jsAssets = assets.filter((f) => f.endsWith('.js'));
+    assert.ok(jsAssets.length >= 1, 'Expected at least one JS asset under webDir/assets');
+    if (usingRealDist) {
+      assert.ok(
+        jsAssets.some((f) => /^index-.*\.js$/.test(f)),
+        `Expected a built index-*.js bundle under mobile-app/dist/assets, found: ${jsAssets.join(', ')}`,
+      );
+    }
+    for (const jsAsset of jsAssets) {
+      const jsRes = await fetch(`${baseHttp}/assets/${jsAsset}`);
+      assert.equal(jsRes.status, 200, `Expected 200 for /assets/${jsAsset}`);
+      assert.ok(jsRes.headers.get('content-type')?.includes('javascript'));
+      assert.ok(jsRes.headers.get('cache-control')?.includes('immutable'));
+      const fetchedBytes = new Uint8Array(await jsRes.arrayBuffer());
+      const diskBytes = fs.readFileSync(path.join(webDir, 'assets', jsAsset));
+      assert.equal(
+        fetchedBytes.byteLength,
+        diskBytes.byteLength,
+        `Exact UTF-8 byte length mismatch for /assets/${jsAsset}`,
+      );
+      assert.equal(
+        Buffer.compare(fetchedBytes, diskBytes),
+        0,
+        `Exact byte content mismatch for /assets/${jsAsset}`,
+      );
+    }
 
-    const cssAsset = assets.find((f) => f.endsWith('.css'));
-    if (cssAsset) {
+    const cssAssets = assets.filter((f) => f.endsWith('.css'));
+    for (const cssAsset of cssAssets) {
       const cssRes = await fetch(`${baseHttp}/assets/${cssAsset}`);
-      assert.equal(cssRes.status, 200);
+      assert.equal(cssRes.status, 200, `Expected 200 for /assets/${cssAsset}`);
       assert.ok(cssRes.headers.get('content-type')?.includes('text/css'));
       assert.ok(cssRes.headers.get('cache-control')?.includes('immutable'));
+      const fetchedBytes = new Uint8Array(await cssRes.arrayBuffer());
+      const diskBytes = fs.readFileSync(path.join(webDir, 'assets', cssAsset));
+      assert.equal(fetchedBytes.byteLength, diskBytes.byteLength);
+      assert.equal(Buffer.compare(fetchedBytes, diskBytes), 0);
     }
 
     if (usingRealDist) {

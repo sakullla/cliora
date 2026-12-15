@@ -207,7 +207,9 @@ jobs:
           save-if: false
 
       - name: Install frontend dependencies
-        run: npm ci --prefer-offline --no-audit --no-fund
+        run: |
+          npm ci --prefer-offline --no-audit --no-fund
+          npm --prefix mobile-app ci --prefer-offline --no-audit --no-fund
 
       - name: Require stable macOS signing certificate
         if: matrix.platform == 'macos'
