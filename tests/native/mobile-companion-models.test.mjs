@@ -8,16 +8,19 @@ import {
   buildPinnedAttentionList,
   buildPtyAccessorySequence,
   buildRemoteHostLookup,
+  buildSessionDraftStorageKey,
   checkControlAction,
   classifyConnectionReason,
   classifyPairingError,
   classifyPairingInput,
   classifyQuotaItem,
   classifyQuotaProgressTone,
+  clearSessionDraft,
   computeDiffLineNumberDigits,
   computeMobilePtyDimensions,
   computeViewportLayoutState,
   DARK_THEME_COLOR,
+  DEFAULT_DOCUMENT_TITLE,
   decodeBase64Bytes,
   decodeUtf8Base64,
   deriveCapabilities,
@@ -34,12 +37,16 @@ import {
   formatRemoteHostChipLabel,
   formatShortSessionId,
   formatToolDisplayName,
+  formatUnreadDocumentTitle,
   getPtyWidthMode,
   hunkToRemoteHunkRange,
   isLanOnlyEndpoints,
   isPersistentPermissionOptionKind,
+  isUnsupportedHostMethodError,
   KEYBOARD_OPEN_THRESHOLD_PX,
   LIGHT_THEME_COLOR,
+  loadSessionDraft,
+  MOBILE_DRAFT_STORAGE_PREFIX,
   nextThemePreference,
   normalizeHistoryRole,
   normalizeRouteOutcome,
@@ -52,8 +59,10 @@ import {
   resolveMobileTheme,
   resolveNotificationNavigationTarget,
   resolveSessionRemoteHost,
+  saveSessionDraft,
   shouldAutoConnectOnBootstrap,
   shouldSendPtyResize,
+  shouldSuppressSessionNotification,
   sortAttentionItems,
   themeColorForMode,
   transitionConnectionStatus,
@@ -1158,4 +1167,342 @@ test('visualViewport layout calculation and extended PTY accessory keybar defini
   assert.equal(buildPtyAccessorySequence('dash'), '-');
   assert.equal(buildPtyAccessorySequence('pipe'), '|');
   assert.equal(buildPtyAccessorySequence('tilde'), '~');
+});
+
+test('GFM Markdown table parser handles alignments, escaped/code pipes, padding, mixed blocks, and rejects non-tables (R1)', () => {
+  const sample = [
+    '## Matrix',
+    'Intro line right above table:',
+    '| Tool | Mode | Score |',
+    '| :--- | :---: | ---: |',
+    '| `codex | claude` | **ready** | 98 |',
+    '| foo \\| bar | [docs](https://cliora.dev) |',
+    '| extra | col | 100 | ignored |',
+    '- Next list item without blank line',
+    '',
+    'Col A | Col B',
+    '--- | ---',
+    '1 | 2',
+    '',
+    '> Quote after table',
+    '',
+    '```markdown',
+    '| Not | A Table |',
+    '| --- | --- |',
+    '```',
+  ].join('\n');
+
+  const blocks = parseLightweightMarkdown(sample);
+  assert.equal(blocks.length, 7);
+  assert.deepEqual(blocks[0], { type: 'heading', level: 2, text: 'Matrix' });
+  assert.deepEqual(blocks[1], { type: 'paragraph', text: 'Intro line right above table:' });
+  assert.deepEqual(blocks[2], {
+    type: 'table',
+    headers: ['Tool', 'Mode', 'Score'],
+    alignments: ['left', 'center', 'right'],
+    rows: [
+      ['`codex | claude`', '**ready**', '98'],
+      ['foo | bar', '[docs](https://cliora.dev)', ''],
+      ['extra', 'col', '100'],
+    ],
+  });
+  assert.deepEqual(blocks[3], {
+    type: 'list',
+    ordered: false,
+    items: ['Next list item without blank line'],
+  });
+  assert.deepEqual(blocks[4], {
+    type: 'table',
+    headers: ['Col A', 'Col B'],
+    alignments: [null, null],
+    rows: [['1', '2']],
+  });
+  assert.deepEqual(blocks[5], { type: 'blockquote', text: 'Quote after table' });
+  assert.deepEqual(blocks[6], {
+    type: 'code',
+    language: 'markdown',
+    code: '| Not | A Table |\n| --- | --- |',
+  });
+
+  // Header-only table (no body rows)
+  const headerOnly = parseLightweightMarkdown('| Name | Value |\n| --- | ---: |');
+  assert.deepEqual(headerOnly, [
+    {
+      type: 'table',
+      headers: ['Name', 'Value'],
+      alignments: [null, 'right'],
+      rows: [],
+    },
+  ]);
+
+  // Non-tables must NOT be misparsed as tables
+  const mismatchedCols = parseLightweightMarkdown('| A | B |\n| --- |\n| 1 | 2 |');
+  assert.equal(mismatchedCols.length, 1);
+  assert.equal(mismatchedCols[0].type, 'paragraph');
+
+  const setextLike = parseLightweightMarkdown('Heading\n---');
+  assert.equal(setextLike.length, 1);
+  assert.equal(setextLike[0].type, 'paragraph');
+
+  const nonDelimiter = parseLightweightMarkdown('| A | B |\n| foo | bar |');
+  assert.equal(nonDelimiter.length, 1);
+  assert.equal(nonDelimiter[0].type, 'paragraph');
+
+  // Inline tokens inside table cell preserve safe links and block javascript: links
+  const cellInline = parseInlineMarkdown('[ok](https://cliora.dev) [bad](javascript:alert(1))');
+  assert.ok(cellInline.some((tok) => tok.type === 'link' && tok.href === 'https://cliora.dev'));
+  assert.equal(
+    cellInline.some((tok) => tok.type === 'link' && tok.href.startsWith('javascript:')),
+    false,
+  );
+});
+
+test('Per-host-and-session draft storage helpers isolate sessions and handle storage errors safely (R2)', () => {
+  assert.equal(MOBILE_DRAFT_STORAGE_PREFIX, 'cliora.mobile.draft');
+  assert.equal(
+    buildSessionDraftStorageKey('host-studio', 'acp-1'),
+    'cliora.mobile.draft.host-studio.acp-1',
+  );
+  assert.equal(
+    buildSessionDraftStorageKey('', 'acp-1'),
+    'cliora.mobile.draft.default.acp-1',
+  );
+  assert.equal(
+    buildSessionDraftStorageKey(null, 'acp-1'),
+    'cliora.mobile.draft.default.acp-1',
+  );
+  assert.equal(buildSessionDraftStorageKey('host-studio', '   '), null);
+  assert.equal(buildSessionDraftStorageKey('host-studio', null), null);
+
+  const backing = new Map();
+  const mockStorage = {
+    getItem: (key) => (backing.has(key) ? backing.get(key) : null),
+    setItem: (key, value) => {
+      backing.set(key, value);
+    },
+    removeItem: (key) => {
+      backing.delete(key);
+    },
+  };
+
+  // Isolate drafts across sessions and hosts
+  assert.equal(saveSessionDraft('host-a', 'acp-1', 'Fix login flow ', mockStorage), true);
+  assert.equal(saveSessionDraft('host-a', 'acp-2', 'Review diff', mockStorage), true);
+  assert.equal(saveSessionDraft('host-b', 'acp-1', 'Other host draft', mockStorage), true);
+
+  assert.equal(loadSessionDraft('host-a', 'acp-1', mockStorage), 'Fix login flow ');
+  assert.equal(loadSessionDraft('host-a', 'acp-2', mockStorage), 'Review diff');
+  assert.equal(loadSessionDraft('host-b', 'acp-1', mockStorage), 'Other host draft');
+  assert.equal(loadSessionDraft('host-a', 'acp-missing', mockStorage), '');
+
+  // Saving empty/whitespace-only draft removes stored key cleanly
+  assert.equal(saveSessionDraft('host-a', 'acp-2', '   ', mockStorage), true);
+  assert.equal(backing.has('cliora.mobile.draft.host-a.acp-2'), false);
+  assert.equal(loadSessionDraft('host-a', 'acp-2', mockStorage), '');
+
+  // Clearing removes only the targeted session draft
+  assert.equal(clearSessionDraft('host-a', 'acp-1', mockStorage), true);
+  assert.equal(loadSessionDraft('host-a', 'acp-1', mockStorage), '');
+  assert.equal(loadSessionDraft('host-b', 'acp-1', mockStorage), 'Other host draft');
+
+  // Null or throwing storage never throws
+  assert.equal(loadSessionDraft('host-a', 'acp-1', null), '');
+  assert.equal(saveSessionDraft('host-a', 'acp-1', 'draft', null), false);
+  assert.equal(clearSessionDraft('host-a', 'acp-1', null), false);
+
+  const throwingStorage = {
+    getItem: () => {
+      throw new Error('SecurityError');
+    },
+    setItem: () => {
+      throw new Error('QuotaExceededError');
+    },
+    removeItem: () => {
+      throw new Error('SecurityError');
+    },
+  };
+  assert.equal(loadSessionDraft('host-a', 'acp-1', throwingStorage), '');
+  assert.equal(saveSessionDraft('host-a', 'acp-1', 'draft', throwingStorage), false);
+  assert.equal(clearSessionDraft('host-a', 'acp-1', throwingStorage), false);
+});
+
+test('Unread document title formatter, active-session notification suppression, and older-host RPC classification (R5/R7/R8)', () => {
+  // 1. Browser tab unread-title badge
+  assert.equal(DEFAULT_DOCUMENT_TITLE, 'Cliora');
+  assert.equal(formatUnreadDocumentTitle(0), 'Cliora');
+  assert.equal(formatUnreadDocumentTitle(-3), 'Cliora');
+  assert.equal(formatUnreadDocumentTitle(null), 'Cliora');
+  assert.equal(formatUnreadDocumentTitle(undefined), 'Cliora');
+  assert.equal(formatUnreadDocumentTitle(Number.NaN), 'Cliora');
+  assert.equal(formatUnreadDocumentTitle(Number.POSITIVE_INFINITY), 'Cliora');
+  assert.equal(formatUnreadDocumentTitle(1), '(1) Cliora');
+  assert.equal(formatUnreadDocumentTitle(3.8), '(3) Cliora');
+  assert.equal(formatUnreadDocumentTitle(99), '(99) Cliora');
+  assert.equal(formatUnreadDocumentTitle(100), '(99+) Cliora');
+  assert.equal(formatUnreadDocumentTitle(4, 'Cliora Mobile'), '(4) Cliora Mobile');
+  assert.equal(formatUnreadDocumentTitle(2, '   '), '(2) Cliora');
+
+  // 2. Active-session notification suppression
+  assert.equal(
+    shouldSuppressSessionNotification({
+      notificationHostId: 'host-a',
+      notificationSessionId: 'acp-1',
+      notificationKind: 'approval',
+      activeHostId: 'host-a',
+      activeSessionId: 'acp-1',
+      isPageVisible: true,
+      isWindowFocused: true,
+    }),
+    true,
+  );
+  // Omitting isWindowFocused defaults to focused when page is visible
+  assert.equal(
+    shouldSuppressSessionNotification({
+      notificationSessionId: 'acp-1',
+      activeSessionId: 'acp-1',
+      isPageVisible: true,
+    }),
+    true,
+  );
+  // Hidden tab -> never suppress
+  assert.equal(
+    shouldSuppressSessionNotification({
+      notificationHostId: 'host-a',
+      notificationSessionId: 'acp-1',
+      activeHostId: 'host-a',
+      activeSessionId: 'acp-1',
+      isPageVisible: false,
+      isWindowFocused: true,
+    }),
+    false,
+  );
+  // Unfocused window -> never suppress
+  assert.equal(
+    shouldSuppressSessionNotification({
+      notificationHostId: 'host-a',
+      notificationSessionId: 'acp-1',
+      activeHostId: 'host-a',
+      activeSessionId: 'acp-1',
+      isPageVisible: true,
+      isWindowFocused: false,
+    }),
+    false,
+  );
+  // Different session -> never suppress
+  assert.equal(
+    shouldSuppressSessionNotification({
+      notificationHostId: 'host-a',
+      notificationSessionId: 'acp-2',
+      activeHostId: 'host-a',
+      activeSessionId: 'acp-1',
+      isPageVisible: true,
+    }),
+    false,
+  );
+  // Different host with colliding session ID -> never suppress
+  assert.equal(
+    shouldSuppressSessionNotification({
+      notificationHostId: 'host-b',
+      notificationSessionId: 'acp-1',
+      activeHostId: 'host-a',
+      activeSessionId: 'acp-1',
+      isPageVisible: true,
+    }),
+    false,
+  );
+  // On Workbench home (no active session) or host-wide notification without session -> never suppress
+  assert.equal(
+    shouldSuppressSessionNotification({
+      notificationHostId: 'host-a',
+      notificationSessionId: 'acp-1',
+      activeHostId: 'host-a',
+      activeSessionId: null,
+      isPageVisible: true,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldSuppressSessionNotification({
+      notificationHostId: 'host-a',
+      notificationSessionId: null,
+      notificationKind: 'secret_desktop_only',
+      activeHostId: 'host-a',
+      activeSessionId: 'acp-1',
+      isPageVisible: true,
+    }),
+    false,
+  );
+
+  // 3. Older-host unsupported-RPC error classification
+  assert.equal(
+    isUnsupportedHostMethodError({
+      code: 'invalid_request',
+      message: 'Invalid wire request payload: unknown variant `acp_list_files`, expected one of ...',
+    }),
+    true,
+  );
+  assert.equal(
+    isUnsupportedHostMethodError({
+      code: 'invalid_request',
+      message: 'Invalid wire request payload: data did not match any variant',
+    }),
+    true,
+  );
+  assert.equal(
+    isUnsupportedHostMethodError({
+      code: 'invalid_request',
+      message: "Unknown RPC method 'acp_fork_session'",
+    }),
+    true,
+  );
+  assert.equal(
+    isUnsupportedHostMethodError({ code: 'unsupported_method', message: 'Not implemented' }),
+    true,
+  );
+  assert.equal(
+    isUnsupportedHostMethodError({ code: 'method_not_found', message: 'No handler' }),
+    true,
+  );
+  assert.equal(
+    isUnsupportedHostMethodError(new Error('Invalid wire request payload: unknown variant `acp_set_mode`')),
+    true,
+  );
+  assert.equal(
+    isUnsupportedHostMethodError('unknown variant `acp_reconnect`'),
+    true,
+  );
+
+  // Must NOT misclassify validation, red-line, capability, or network errors
+  assert.equal(
+    isUnsupportedHostMethodError({ code: 'invalid_request', message: 'Missing required field session_id' }),
+    false,
+  );
+  assert.equal(
+    isUnsupportedHostMethodError({
+      code: 'forbidden_secret_redline',
+      message: 'Invalid wire request payload',
+    }),
+    false,
+  );
+  assert.equal(
+    isUnsupportedHostMethodError({
+      code: 'forbidden_unsupported_write',
+      message: 'Unsupported write method',
+    }),
+    false,
+  );
+  assert.equal(
+    isUnsupportedHostMethodError({
+      code: 'unsupported_capability',
+      message: 'Fork launch requires desktop AppHandle',
+    }),
+    false,
+  );
+  assert.equal(
+    isUnsupportedHostMethodError({ code: 'host_offline', message: 'Desktop offline' }),
+    false,
+  );
+  assert.equal(isUnsupportedHostMethodError(null), false);
+  assert.equal(isUnsupportedHostMethodError(undefined), false);
+  assert.equal(isUnsupportedHostMethodError({}), false);
 });

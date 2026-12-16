@@ -1375,11 +1375,19 @@ export function normalizeRouteOutcome(outcome: string | null | undefined): Local
 // 9. Safe lightweight Markdown parser for mobile ACP messages (no HTML injection)
 // ---------------------------------------------------------------------------
 
+export type MarkdownTableAlignment = 'left' | 'center' | 'right' | null;
+
 export type MarkdownBlock =
   | { type: 'code'; language: string; code: string }
   | { type: 'heading'; level: 1 | 2 | 3; text: string }
   | { type: 'blockquote'; text: string }
   | { type: 'list'; ordered: boolean; items: string[] }
+  | {
+      type: 'table';
+      headers: string[];
+      alignments: MarkdownTableAlignment[];
+      rows: string[][];
+    }
   | { type: 'paragraph'; text: string };
 
 export type MarkdownInlineToken =
@@ -1388,6 +1396,109 @@ export type MarkdownInlineToken =
   | { type: 'bold'; text: string }
   | { type: 'italic'; text: string }
   | { type: 'link'; label: string; href: string };
+
+const TABLE_DELIMITER_CELL_RE = /^:?-+:?$/;
+
+function splitMarkdownTableRow(line: string): string[] | null {
+  const trimmed = line.trim();
+  if (!trimmed || !trimmed.includes('|') || trimmed === '|') {
+    return null;
+  }
+
+  const cells: string[] = [];
+  let current = '';
+  let inCode = false;
+  let endedWithDelimiterPipe = false;
+  const start = trimmed.startsWith('|') ? 1 : 0;
+
+  for (let idx = start; idx < trimmed.length; idx += 1) {
+    const ch = trimmed[idx];
+    if (ch === '\\' && idx + 1 < trimmed.length && trimmed[idx + 1] === '|') {
+      current += '|';
+      idx += 1;
+      endedWithDelimiterPipe = false;
+      continue;
+    }
+    if (ch === '`') {
+      if (inCode) {
+        inCode = false;
+      } else if (trimmed.indexOf('`', idx + 1) !== -1) {
+        inCode = true;
+      }
+      current += ch;
+      endedWithDelimiterPipe = false;
+      continue;
+    }
+    if (!inCode && ch === '|') {
+      cells.push(current.trim());
+      current = '';
+      endedWithDelimiterPipe = true;
+      continue;
+    }
+    current += ch;
+    endedWithDelimiterPipe = false;
+  }
+
+  if (!endedWithDelimiterPipe) {
+    cells.push(current.trim());
+  }
+
+  return cells.length > 0 ? cells : null;
+}
+
+function parseMarkdownTableSeparator(line: string): MarkdownTableAlignment[] | null {
+  const cells = splitMarkdownTableRow(line);
+  if (!cells || cells.length === 0) return null;
+
+  const alignments: MarkdownTableAlignment[] = [];
+  for (const cell of cells) {
+    if (!TABLE_DELIMITER_CELL_RE.test(cell)) {
+      return null;
+    }
+    const left = cell.startsWith(':');
+    const right = cell.endsWith(':');
+    if (left && right) {
+      alignments.push('center');
+    } else if (left) {
+      alignments.push('left');
+    } else if (right) {
+      alignments.push('right');
+    } else {
+      alignments.push(null);
+    }
+  }
+  return alignments;
+}
+
+function parseMarkdownTableHeader(
+  lines: readonly string[],
+  startIndex: number,
+): { headers: string[]; alignments: MarkdownTableAlignment[] } | null {
+  if (startIndex + 1 >= lines.length) return null;
+  const headerLine = lines[startIndex];
+  const sepLine = lines[startIndex + 1];
+  if (!headerLine.includes('|') || !sepLine.includes('|')) {
+    return null;
+  }
+  const headers = splitMarkdownTableRow(headerLine);
+  const alignments = parseMarkdownTableSeparator(sepLine);
+  if (!headers || !alignments || headers.length !== alignments.length) {
+    return null;
+  }
+  return { headers, alignments };
+}
+
+function isMarkdownTableBodyStop(line: string): boolean {
+  return (
+    !line.trim() ||
+    !line.includes('|') ||
+    /^```/.test(line) ||
+    /^(#{1,3})\s+/.test(line) ||
+    /^>\s?/.test(line) ||
+    /^\s*[-*+]\s+/.test(line) ||
+    /^\s*\d+\.\s+/.test(line)
+  );
+}
 
 export function parseLightweightMarkdown(input: string): MarkdownBlock[] {
   const text = input.replace(/\r\n/g, '\n');
@@ -1443,6 +1554,31 @@ export function parseLightweightMarkdown(input: string): MarkdownBlock[] {
       continue;
     }
 
+    // GFM Markdown table
+    const tableHeader = parseMarkdownTableHeader(lines, i);
+    if (tableHeader) {
+      const colCount = tableHeader.headers.length;
+      const rows: string[][] = [];
+      i += 2;
+      while (i < lines.length && !isMarkdownTableBodyStop(lines[i])) {
+        const parsedRow = splitMarkdownTableRow(lines[i]);
+        if (!parsedRow) break;
+        const normalizedRow =
+          parsedRow.length >= colCount
+            ? parsedRow.slice(0, colCount)
+            : [...parsedRow, ...Array<string>(colCount - parsedRow.length).fill('')];
+        rows.push(normalizedRow);
+        i += 1;
+      }
+      blocks.push({
+        type: 'table',
+        headers: tableHeader.headers,
+        alignments: tableHeader.alignments,
+        rows,
+      });
+      continue;
+    }
+
     // Unordered list
     if (/^\s*[-*+]\s+/.test(line)) {
       const items: string[] = [];
@@ -1474,7 +1610,8 @@ export function parseLightweightMarkdown(input: string): MarkdownBlock[] {
       !/^(#{1,3})\s+/.test(lines[i]) &&
       !/^>\s?/.test(lines[i]) &&
       !/^\s*[-*+]\s+/.test(lines[i]) &&
-      !/^\s*\d+\.\s+/.test(lines[i])
+      !/^\s*\d+\.\s+/.test(lines[i]) &&
+      !parseMarkdownTableHeader(lines, i)
     ) {
       paraLines.push(lines[i]);
       i += 1;
@@ -1926,4 +2063,202 @@ export function computeViewportLayoutState(
     keyboardInsetPx,
     keyboardOpen,
   };
+}
+
+// ---------------------------------------------------------------------------
+// 11. Per-session draft persistence, unread tab title, notification suppression & older-host RPC fallback
+// ---------------------------------------------------------------------------
+
+export const MOBILE_DRAFT_STORAGE_PREFIX = 'cliora.mobile.draft';
+
+export type DraftStorageLike = {
+  getItem: (key: string) => string | null;
+  setItem: (key: string, value: string) => void;
+  removeItem: (key: string) => void;
+};
+
+function resolveDraftStorage(storage?: DraftStorageLike | null): DraftStorageLike | null {
+  if (storage !== undefined) return storage;
+  try {
+    if (typeof globalThis !== 'undefined' && 'localStorage' in globalThis && globalThis.localStorage) {
+      return globalThis.localStorage;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+/**
+ * Builds the canonical per-host-and-session draft key:
+ * `cliora.mobile.draft.<hostId>.<sessionId>` (defaulting empty host IDs to `default`).
+ * Returns `null` when `sessionId` is blank.
+ */
+export function buildSessionDraftStorageKey(
+  hostId: string | null | undefined,
+  sessionId: string | null | undefined,
+): string | null {
+  const sid = (sessionId ?? '').trim();
+  if (!sid) return null;
+  const hid = (hostId ?? '').trim() || 'default';
+  return `${MOBILE_DRAFT_STORAGE_PREFIX}.${hid}.${sid}`;
+}
+
+/** Loads a persisted composer draft for `(hostId, sessionId)`, returning `''` when absent or unreadable. */
+export function loadSessionDraft(
+  hostId: string | null | undefined,
+  sessionId: string | null | undefined,
+  storage?: DraftStorageLike | null,
+): string {
+  const key = buildSessionDraftStorageKey(hostId, sessionId);
+  const store = resolveDraftStorage(storage);
+  if (!key || !store) return '';
+  try {
+    return store.getItem(key) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+/**
+ * Persists a composer draft for `(hostId, sessionId)`.
+ * Removes the stored entry when `draft` is empty or whitespace-only so storage stays clean.
+ */
+export function saveSessionDraft(
+  hostId: string | null | undefined,
+  sessionId: string | null | undefined,
+  draft: string,
+  storage?: DraftStorageLike | null,
+): boolean {
+  const key = buildSessionDraftStorageKey(hostId, sessionId);
+  const store = resolveDraftStorage(storage);
+  if (!key || !store) return false;
+  try {
+    if (!draft.trim()) {
+      store.removeItem(key);
+    } else {
+      store.setItem(key, draft);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Clears any persisted composer draft for `(hostId, sessionId)` (e.g. after sending). */
+export function clearSessionDraft(
+  hostId: string | null | undefined,
+  sessionId: string | null | undefined,
+  storage?: DraftStorageLike | null,
+): boolean {
+  const key = buildSessionDraftStorageKey(hostId, sessionId);
+  const store = resolveDraftStorage(storage);
+  if (!key || !store) return false;
+  try {
+    store.removeItem(key);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export const DEFAULT_DOCUMENT_TITLE = 'Cliora';
+
+/**
+ * Formats the browser tab `document.title` with an unread attention count badge:
+ * - `<= 0` / null / non-finite -> `baseTitle` (e.g. `'Cliora'`)
+ * - `1..99` -> `'(3) Cliora'`
+ * - `> 99` -> `'(99+) Cliora'`
+ */
+export function formatUnreadDocumentTitle(
+  unreadCount: number | null | undefined,
+  baseTitle = DEFAULT_DOCUMENT_TITLE,
+): string {
+  const cleanBase = baseTitle.trim() || DEFAULT_DOCUMENT_TITLE;
+  if (unreadCount == null || typeof unreadCount !== 'number' || !Number.isFinite(unreadCount)) {
+    return cleanBase;
+  }
+  const count = Math.floor(unreadCount);
+  if (count <= 0) {
+    return cleanBase;
+  }
+  const badge = count > 99 ? '99+' : String(count);
+  return `(${badge}) ${cleanBase}`;
+}
+
+export type SessionNotificationSuppressionInput = {
+  notificationHostId?: string | null;
+  notificationSessionId?: string | null;
+  notificationKind?: string | null;
+  activeHostId?: string | null;
+  activeSessionId?: string | null;
+  isPageVisible: boolean;
+  /** Optional window focus signal (`document.hasFocus()`). Defaults to `true` when omitted. */
+  isWindowFocused?: boolean;
+};
+
+/**
+ * Returns `true` when an incoming local/browser attention notification should be suppressed
+ * because the user is actively viewing the exact same host & session in a visible, focused foreground window.
+ */
+export function shouldSuppressSessionNotification(
+  input: SessionNotificationSuppressionInput,
+): boolean {
+  if (!input.isPageVisible) return false;
+  if (input.isWindowFocused === false) return false;
+
+  const targetSessionId = (input.notificationSessionId ?? '').trim();
+  const activeSessionId = (input.activeSessionId ?? '').trim();
+  if (!targetSessionId || !activeSessionId) return false;
+  if (targetSessionId !== activeSessionId) return false;
+
+  const targetHostId = (input.notificationHostId ?? '').trim();
+  const activeHostId = (input.activeHostId ?? '').trim();
+  if (targetHostId && activeHostId && targetHostId !== activeHostId) {
+    return false;
+  }
+
+  return true;
+}
+
+/**
+ * Identifies wire errors returned by an older desktop host that does not recognize a newer
+ * `cliora-remote-v1` RPC method (`code === 'invalid_request'` with `Invalid wire request payload`
+ * or `unknown variant`), so the UI can show a graceful upgrade hint without disconnecting.
+ */
+export function isUnsupportedHostMethodError(err: unknown): boolean {
+  if (err == null) return false;
+
+  let code = '';
+  let message = '';
+
+  if (typeof err === 'string') {
+    message = err;
+  } else if (typeof err === 'object') {
+    const rec = err as { code?: unknown; message?: unknown };
+    if (typeof rec.code === 'string') {
+      code = rec.code.trim().toLowerCase();
+    }
+    if (typeof rec.message === 'string') {
+      message = rec.message;
+    }
+  }
+
+  if (code === 'unsupported_method' || code === 'method_not_found') {
+    return true;
+  }
+  if (code && code !== 'invalid_request') {
+    return false;
+  }
+
+  const lower = message.trim().toLowerCase();
+  if (!lower) return false;
+
+  return (
+    lower.includes('invalid wire request payload') ||
+    lower.includes('unknown variant') ||
+    lower.includes('unknown rpc method') ||
+    lower.includes('unknown method') ||
+    lower.includes('unsupported method')
+  );
 }

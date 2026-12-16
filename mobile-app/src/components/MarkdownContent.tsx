@@ -63,8 +63,9 @@ function CodeBlock({
   code: string;
   onToast?: (message: string) => void;
 }) {
-  const { t } = useMobileI18n();
+  const { locale, t } = useMobileI18n();
   const [copied, setCopied] = useState(false);
+  const [wrapped, setWrapped] = useState(true);
 
   const handleCopy = async () => {
     const ok = await copyTextToClipboard(code);
@@ -77,21 +78,60 @@ function CodeBlock({
     }
   };
 
+  const wrapLabel =
+    locale === 'zh'
+      ? wrapped
+        ? '软换行'
+        : '横向滚动'
+      : wrapped
+        ? 'Wrap'
+        : 'Scroll';
+
   return (
-    <div className="md-code-card" data-testid="md-code-block">
+    <div
+      className="md-code-card"
+      data-testid="md-code-block"
+      data-wrap={wrapped ? 'true' : 'false'}
+    >
       <div className="md-code-card__head">
         <span className="md-code-card__lang">{language || t('acp.codeBlock')}</span>
-        <button
-          type="button"
-          className="md-code-card__copy"
-          onClick={() => void handleCopy()}
-          data-testid="md-code-copy-btn"
+        <div
+          className="md-code-card__actions"
+          style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}
         >
-          {copied ? <IconCheck size={12} /> : <IconCopy size={12} />}
-          <span>{copied ? t('common.copied') : t('common.copy')}</span>
-        </button>
+          <button
+            type="button"
+            className={`md-code-card__copy md-code-card__wrap-toggle${
+              wrapped ? ' md-code-card__wrap-toggle--active' : ''
+            }`}
+            onClick={() => setWrapped((prev) => !prev)}
+            aria-pressed={wrapped}
+            data-testid="md-code-wrap-toggle"
+          >
+            <span>{wrapLabel}</span>
+          </button>
+          <button
+            type="button"
+            className="md-code-card__copy"
+            onClick={() => void handleCopy()}
+            data-testid="md-code-copy-btn"
+          >
+            {copied ? <IconCheck size={12} /> : <IconCopy size={12} />}
+            <span>{copied ? t('common.copied') : t('common.copy')}</span>
+          </button>
+        </div>
       </div>
-      <pre className="md-code-card__pre">
+      <pre
+        className={`md-code-card__pre${
+          wrapped ? ' md-code-card__pre--wrap' : ' md-code-card__pre--scroll'
+        }`}
+        style={
+          wrapped
+            ? { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', wordBreak: 'break-word' }
+            : { whiteSpace: 'pre', overflowX: 'auto' }
+        }
+        data-testid="md-code-pre"
+      >
         <code>{code}</code>
       </pre>
     </div>
@@ -100,8 +140,9 @@ function CodeBlock({
 
 /**
  * Lightweight, injection-safe Markdown renderer for mobile ACP conversations.
- * Supports fenced code blocks with one-tap copy, inline code, bold/italic,
- * headings, lists, blockquotes, and http(s) links without dangerouslySetInnerHTML.
+ * Supports fenced code blocks with mobile soft-wrap/scroll toggle and one-tap copy,
+ * responsive GFM tables, inline code, bold/italic, headings, lists, blockquotes,
+ * and http(s) links without dangerouslySetInnerHTML.
  */
 export function MarkdownContent({ text, onToast }: MarkdownContentProps) {
   const blocks = useMemo(() => parseLightweightMarkdown(text), [text]);
@@ -150,6 +191,59 @@ export function MarkdownContent({ text, onToast }: MarkdownContentProps) {
                   <li key={i}>{renderInline(parseInlineMarkdown(item))}</li>
                 ))}
               </ul>
+            );
+          case 'table':
+            return (
+              <div
+                key={idx}
+                className="md-table-wrap"
+                data-testid="md-table-wrap"
+                style={{ overflowX: 'auto', maxWidth: '100%', WebkitOverflowScrolling: 'touch' }}
+              >
+                <table
+                  className="md-table"
+                  data-testid="md-table"
+                  style={{ borderCollapse: 'collapse', width: 'max-content', minWidth: '100%' }}
+                >
+                  <thead>
+                    <tr>
+                      {block.headers.map((header, colIdx) => {
+                        const align = block.alignments[colIdx] ?? undefined;
+                        return (
+                          <th
+                            key={colIdx}
+                            className="md-table__th"
+                            style={align ? { textAlign: align } : undefined}
+                          >
+                            {renderInline(parseInlineMarkdown(header))}
+                          </th>
+                        );
+                      })}
+                    </tr>
+                  </thead>
+                  {block.rows.length > 0 && (
+                    <tbody>
+                      {block.rows.map((row, rowIdx) => (
+                        <tr key={rowIdx}>
+                          {block.headers.map((_, colIdx) => {
+                            const cell = row[colIdx] ?? '';
+                            const align = block.alignments[colIdx] ?? undefined;
+                            return (
+                              <td
+                                key={colIdx}
+                                className="md-table__td"
+                                style={align ? { textAlign: align } : undefined}
+                              >
+                                {renderInline(parseInlineMarkdown(cell))}
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      ))}
+                    </tbody>
+                  )}
+                </table>
+              </div>
             );
           case 'paragraph':
             return (
