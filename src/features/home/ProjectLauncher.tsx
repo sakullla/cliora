@@ -424,7 +424,12 @@ export function ProjectLauncher({ tools, repair, spotlight, projectQuery, onQuer
     } catch (value) { if (inEditor) showDialogError(value); else showPageError(value); return false; }
     finally {
       setBusy('');
-      if (inEditor) requestAnimationFrame(() => (repair?.projectId === project.id ? repairToolSelect : editToolSelect).current?.focus());
+      if (inEditor) {
+        requestAnimationFrame(() => {
+          const trigger = (repair?.projectId === project.id ? repairToolSelect : editToolSelect).current;
+          if (trigger && trigger.getAttribute('aria-expanded') !== 'true') trigger.focus();
+        });
+      }
     }
   }
 

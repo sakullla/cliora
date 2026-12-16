@@ -174,8 +174,9 @@ export function FilterSelect({ label, value, options, placeholder, disabled = fa
     return () => document.removeEventListener('mousedown', close);
   }, [open]);
   useEffect(() => {
-    if (!open || showSearch) return;
-    panel.current?.focus();
+    if (!open) return;
+    if (showSearch) searchInputRef.current?.focus();
+    else panel.current?.focus();
   }, [open, showSearch, box]);
 
   // Every row has a fixed height, so the list is laid out by arithmetic, not by measuring: the panel
