@@ -413,7 +413,39 @@ export type PtyAccessoryKey =
   | 'left'
   | 'right'
   | 'enter'
-  | 'clear';
+  | 'clear'
+  | 'slash'
+  | 'dash'
+  | 'pipe'
+  | 'tilde';
+
+export type PtyAccessoryKeyItem = {
+  id: PtyAccessoryKey | 'ctrl';
+  label: string;
+  /** True for high-frequency AI CLI keys prioritized in the 390px first screen. */
+  primary: boolean;
+  /** True for sticky modifier toggle (`ctrl`) rather than direct byte emission. */
+  modifier?: boolean;
+};
+
+/** Ordered touch accessory bar definition: primary high-frequency keys first, extended keys scrollable right. */
+export const PTY_ACCESSORY_KEY_ITEMS: readonly PtyAccessoryKeyItem[] = [
+  { id: 'esc', label: 'Esc', primary: true },
+  { id: 'tab', label: 'Tab', primary: true },
+  { id: 'ctrl', label: 'Ctrl', primary: true, modifier: true },
+  { id: 'up', label: '↑', primary: true },
+  { id: 'down', label: '↓', primary: true },
+  { id: 'left', label: '←', primary: true },
+  { id: 'right', label: '→', primary: true },
+  { id: 'ctrl_c', label: 'Ctrl+C', primary: true },
+  { id: 'enter', label: 'Enter', primary: true },
+  { id: 'ctrl_d', label: 'Ctrl+D', primary: false },
+  { id: 'clear', label: 'Clear', primary: false },
+  { id: 'slash', label: '/', primary: false },
+  { id: 'dash', label: '-', primary: false },
+  { id: 'pipe', label: '|', primary: false },
+  { id: 'tilde', label: '~', primary: false },
+] as const;
 
 /** Translates a touch accessory keybar button (or Ctrl-modified printable key) into VT escape bytes. */
 export function buildPtyAccessorySequence(key: PtyAccessoryKey | string, ctrlArmed = false): string {
@@ -438,6 +470,14 @@ export function buildPtyAccessorySequence(key: PtyAccessoryKey | string, ctrlArm
       return '\r';
     case 'clear':
       return '\x0c';
+    case 'slash':
+      return '/';
+    case 'dash':
+      return '-';
+    case 'pipe':
+      return '|';
+    case 'tilde':
+      return '~';
     default: {
       if (ctrlArmed && key.length === 1) {
         const upper = key.toUpperCase().charCodeAt(0);
@@ -1484,4 +1524,411 @@ export function parseInlineMarkdown(input: string): MarkdownInlineToken[] {
     tokens.push({ type: 'text', text: input.slice(lastIndex) });
   }
   return tokens;
+}
+
+// ---------------------------------------------------------------------------
+// 10. Cross-platform path titles, SSH/UUID noise reduction, Usage formatting & Viewport math
+// ---------------------------------------------------------------------------
+
+/**
+ * Extracts the final directory name from either Windows (`\`) or POSIX (`/`) paths,
+ * stripping trailing separators and bare drive/root anchors (e.g. `/`, `C:\`, `C:/`).
+ * Falls back to `fallback` when the path is empty or root-only.
+ */
+export function extractDirectoryBasename(
+  rawPath: string | null | undefined,
+  fallback = '',
+): string {
+  const trimmed = (rawPath ?? '').trim();
+  if (!trimmed) return fallback;
+  const normalized = trimmed.replace(/\\/g, '/').replace(/\/+$/g, '');
+  if (!normalized || /^[A-Za-z]:$/.test(normalized)) {
+    return fallback;
+  }
+  const parts = normalized.split('/').filter(Boolean);
+  if (parts.length === 0) return fallback;
+  const last = parts[parts.length - 1];
+  if (!last || /^[A-Za-z]:$/.test(last)) {
+    return fallback;
+  }
+  return last;
+}
+
+const UUID_PATTERN = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
+const OPAQUE_HEX_PREFIX_RE = /^(?:(?:ssh|remote|target|host|node|cliora)[:_-]+)?([0-9a-f]{8})(?:-[0-9a-f]{4}){2,}(?:-[0-9a-f]{4,12})?$/i;
+const LONG_HEX_TOKEN_RE = /^(?:(?:ssh|remote|target|host|node|cliora)[:_-]+)?([0-9a-f]{16,})$/i;
+
+/**
+ * Formats an SSH remote host chip label for UI display without mutating underlying target IDs.
+ * Named hosts render as `SSH · <name>`; unresolved UUID or long hex target IDs collapse to
+ * a friendly short tag such as `SSH · #956c`.
+ */
+export function formatRemoteHostChipLabel(
+  hostLabel: string | null | undefined,
+  targetId?: string | null,
+): string {
+  const cleanCandidate = (raw: string | null | undefined): string => {
+    const trimmed = (raw ?? '').trim().replace(/^ssh\s*·\s*/i, '').trim();
+    if (!trimmed || trimmed.toLowerCase() === 'local' || trimmed.toLowerCase() === 'ssh') {
+      return '';
+    }
+    return trimmed;
+  };
+
+  const candidate = cleanCandidate(hostLabel) || cleanCandidate(targetId);
+  if (!candidate) return 'SSH';
+
+  const opaqueMatch = OPAQUE_HEX_PREFIX_RE.exec(candidate) ?? LONG_HEX_TOKEN_RE.exec(candidate);
+  if (opaqueMatch) {
+    return `SSH · #${opaqueMatch[1].slice(0, 4).toLowerCase()}`;
+  }
+
+  const embeddedUuid = UUID_PATTERN.exec(candidate);
+  if (embeddedUuid) {
+    return `SSH · #${embeddedUuid[0].slice(0, 4).toLowerCase()}`;
+  }
+
+  return `SSH · ${candidate}`;
+}
+
+/**
+ * Compresses verbose remote session IDs (e.g. `cliora-codex-956c20be-...-123456801be3`)
+ * into a concise hash suffix (`#801be3`) while preserving short readable IDs (`#rem-ssh-01`).
+ */
+export function formatShortSessionId(remoteSessionId: string | null | undefined): string {
+  const trimmed = (remoteSessionId ?? '').trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('#') && trimmed.length <= 13) {
+    return trimmed;
+  }
+
+  const uuidMatch = UUID_PATTERN.exec(trimmed);
+  if (uuidMatch) {
+    const hexOnly = uuidMatch[0].replace(/-/g, '').toLowerCase();
+    return `#${hexOnly.slice(-6)}`;
+  }
+
+  if (trimmed.length <= 12) {
+    return trimmed.startsWith('#') ? trimmed : `#${trimmed}`;
+  }
+
+  const alnum = trimmed.replace(/[^a-zA-Z0-9]/g, '');
+  if (alnum.length >= 6) {
+    return `#${alnum.slice(-6).toLowerCase()}`;
+  }
+  return `#${trimmed.slice(-6).toLowerCase()}`;
+}
+
+const EN_US_INT_FORMATTER = new Intl.NumberFormat('en-US', {
+  maximumFractionDigits: 0,
+});
+
+const EN_US_MONEY_FORMATTER = new Intl.NumberFormat('en-US', {
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
+
+/** Formats integer counts with thousands separators (`357230` -> `'357,230'`); missing/non-finite -> `'—'`. */
+export function formatCompactCount(value: number | null | undefined): string {
+  if (value == null || typeof value !== 'number' || !Number.isFinite(value)) {
+    return '—';
+  }
+  return EN_US_INT_FORMATTER.format(Math.round(value));
+}
+
+/**
+ * Formats token totals using `B` / `M` / `k` compact units (`62_419_860_000` -> `'62.42B'`,
+ * `205_000` -> `'205.0k'`); missing/non-finite values return `'—'`.
+ */
+export function formatCompactTokens(count: number | null | undefined): string {
+  if (count == null || typeof count !== 'number' || !Number.isFinite(count)) {
+    return '—';
+  }
+  const abs = Math.abs(count);
+  if (abs >= 1_000_000_000) {
+    return `${(count / 1_000_000_000).toFixed(2)}B`;
+  }
+  if (abs >= 1_000_000) {
+    return `${(count / 1_000_000).toFixed(2)}M`;
+  }
+  if (abs >= 1_000) {
+    return `${(count / 1_000).toFixed(1)}k`;
+  }
+  return String(Math.round(count));
+}
+
+/**
+ * Formats monetary amounts with thousands separators and 2 decimals
+ * (`10535.77, 'USD'` -> `'$10,535.77'`, `'CNY'` -> `'¥...'`, others -> `'<CODE> 10,535.77'`).
+ */
+export function formatCurrencyAmount(
+  amount: number | null | undefined,
+  currency?: string | null,
+): string {
+  if (amount == null || typeof amount !== 'number' || !Number.isFinite(amount)) {
+    return '—';
+  }
+  const code = (currency ?? 'USD').trim().toUpperCase() || 'USD';
+  const sign = amount < 0 ? '-' : '';
+  const formatted = EN_US_MONEY_FORMATTER.format(Math.abs(amount));
+  if (code === 'USD' || code === '$') {
+    return `${sign}$${formatted}`;
+  }
+  if (code === 'CNY' || code === 'RMB' || code === '¥') {
+    return `${sign}¥${formatted}`;
+  }
+  return `${sign}${code} ${formatted}`;
+}
+
+const BUILTIN_TOOL_DISPLAY_NAMES: Readonly<Record<string, string>> = {
+  claude: 'Claude Code',
+  claude_code: 'Claude Code',
+  'claude-code': 'Claude Code',
+  claudecode: 'Claude Code',
+  codex: 'Codex',
+  open_code: 'OpenCode',
+  opencode: 'OpenCode',
+  'open-code': 'OpenCode',
+  antigravity: 'Antigravity',
+  codebuddy: 'CodeBuddy',
+  code_buddy: 'CodeBuddy',
+  'code-buddy': 'CodeBuddy',
+  deepseek: 'DeepSeek',
+  grok: 'Grok',
+  pi: 'Pi',
+  omp: 'oh-my-pi',
+  oh_my_pi: 'oh-my-pi',
+  'oh-my-pi': 'oh-my-pi',
+  cursor: 'Cursor',
+  cline: 'Cline',
+  devin: 'Devin',
+  kiro: 'Kiro',
+  zcode: 'ZCode',
+  z_code: 'ZCode',
+  kimi_code: 'Kimi Code',
+  'kimi-code': 'Kimi Code',
+  mimo_code: 'MiMo Code',
+  'mimo-code': 'MiMo Code',
+  minimax_code: 'MiniMax Code',
+  'minimax-code': 'MiniMax Code',
+  command_code: 'Command Code',
+  'command-code': 'Command Code',
+  qoder_cn: 'Qoder',
+  qoder: 'Qoder',
+  gemini: 'Gemini CLI',
+  gemini_cli: 'Gemini CLI',
+  'gemini-cli': 'Gemini CLI',
+  aider: 'Aider',
+};
+
+type AdapterCatalogEntryLike = {
+  id?: string | null;
+  name?: string | null;
+  descriptor?: { id?: string | null; name?: string | null } | null;
+};
+
+export type AdapterCatalogLookupInput =
+  | ReadonlyMap<string, string>
+  | ReadonlyArray<AdapterCatalogEntryLike>
+  | {
+      registered?: ReadonlyArray<AdapterCatalogEntryLike> | null;
+      adapters?: ReadonlyArray<AdapterCatalogEntryLike> | null;
+      [key: string]: unknown;
+    }
+  | null
+  | undefined;
+
+function canonicalToolKey(id: string): string {
+  return id.trim().toLowerCase().replace(/[-_\s]+/g, '');
+}
+
+function lookupCatalogToolName(
+  rawLower: string,
+  rawCanonical: string,
+  catalog: AdapterCatalogLookupInput,
+): string | null {
+  if (!catalog) return null;
+
+  const tryMatchEntry = (entry: AdapterCatalogEntryLike | null | undefined): string | null => {
+    if (!entry || typeof entry !== 'object') return null;
+    const entryId = (entry.id ?? entry.descriptor?.id ?? '').trim();
+    const entryName = (entry.name ?? entry.descriptor?.name ?? '').trim();
+    if (!entryId || !entryName) return null;
+    const lower = entryId.toLowerCase();
+    if (lower === rawLower || canonicalToolKey(entryId) === rawCanonical) {
+      return entryName;
+    }
+    return null;
+  };
+
+  if (catalog instanceof Map) {
+    for (const [k, v] of catalog.entries()) {
+      const name = typeof v === 'string' ? v.trim() : '';
+      if (!name) continue;
+      if (k.trim().toLowerCase() === rawLower || canonicalToolKey(k) === rawCanonical) {
+        return name;
+      }
+    }
+    return null;
+  }
+
+  if (Array.isArray(catalog)) {
+    for (const entry of catalog) {
+      const matched = tryMatchEntry(entry);
+      if (matched) return matched;
+    }
+    return null;
+  }
+
+  if (typeof catalog === 'object') {
+    const obj = catalog as {
+      registered?: ReadonlyArray<AdapterCatalogEntryLike> | null;
+      adapters?: ReadonlyArray<AdapterCatalogEntryLike> | null;
+      [key: string]: unknown;
+    };
+    if (Array.isArray(obj.registered)) {
+      for (const entry of obj.registered) {
+        const matched = tryMatchEntry(entry);
+        if (matched) return matched;
+      }
+    }
+    if (Array.isArray(obj.adapters)) {
+      for (const entry of obj.adapters) {
+        const matched = tryMatchEntry(entry);
+        if (matched) return matched;
+      }
+    }
+    for (const [key, val] of Object.entries(obj)) {
+      if (key === 'registered' || key === 'adapters' || key === 'managedIds' || key === 'preservedUnknown') {
+        continue;
+      }
+      if (key.trim().toLowerCase() !== rawLower && canonicalToolKey(key) !== rawCanonical) {
+        continue;
+      }
+      if (typeof val === 'string' && val.trim()) {
+        return val.trim();
+      }
+      if (val && typeof val === 'object') {
+        const rec = val as AdapterCatalogEntryLike;
+        const name = (rec.name ?? rec.descriptor?.name ?? '').trim();
+        if (name) return name;
+      }
+    }
+  }
+
+  return null;
+}
+
+/**
+ * Resolves a CLI tool identifier (e.g. `open_code`, `claude`) to a canonical human-readable name:
+ * 1. `adapterCatalog` canonical name (supports `AdapterCatalog.registered`, `CatalogAdapter[]`, Map, or Record)
+ * 2. Built-in CLI display alias table
+ * 3. Title Case fallback for snake_case / kebab-case identifiers
+ */
+export function formatToolDisplayName(
+  rawId: string | null | undefined,
+  adapterCatalog?: AdapterCatalogLookupInput,
+): string {
+  const trimmed = (rawId ?? '').trim();
+  if (!trimmed) return '';
+
+  const lower = trimmed.toLowerCase();
+  const canonical = canonicalToolKey(trimmed);
+
+  const fromCatalog = lookupCatalogToolName(lower, canonical, adapterCatalog);
+  if (fromCatalog) return fromCatalog;
+
+  const builtin = BUILTIN_TOOL_DISPLAY_NAMES[lower] ?? BUILTIN_TOOL_DISPLAY_NAMES[canonical];
+  if (builtin) return builtin;
+
+  if (!/[-_\s]/.test(trimmed) && /[A-Z]/.test(trimmed)) {
+    return trimmed;
+  }
+
+  return trimmed
+    .split(/[-_\s]+/)
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1).toLowerCase())
+    .join(' ');
+}
+
+export const KEYBOARD_OPEN_THRESHOLD_PX = 120;
+
+export type ViewportMetricsInput = {
+  innerHeight: number | null | undefined;
+  visualViewportHeight?: number | null;
+  visualViewportOffsetTop?: number | null;
+  /** Optional baseline height for environments where `innerHeight` shrinks alongside `visualViewport`. */
+  baselineHeight?: number | null;
+};
+
+export type ViewportLayoutState = {
+  hasVisualViewport: boolean;
+  /** CSS value for `--vvh` (e.g. `'524px'`, or `'100dvh'` when `visualViewport` is absent). */
+  cssHeight: string;
+  /** CSS value for `--vvt` (clamped `>= 0px`). */
+  cssOffsetTop: string;
+  heightPx: number | null;
+  offsetTopPx: number;
+  keyboardInsetPx: number;
+  keyboardOpen: boolean;
+};
+
+/**
+ * Pure viewport & soft-keyboard state calculator backing `useMobileViewport`.
+ * Falls back cleanly to `100dvh` when `window.visualViewport` is unavailable,
+ * and marks `keyboardOpen = true` when obscured height exceeds `keyboardThresholdPx` (default 120px).
+ */
+export function computeViewportLayoutState(
+  input: ViewportMetricsInput,
+  keyboardThresholdPx = KEYBOARD_OPEN_THRESHOLD_PX,
+): ViewportLayoutState {
+  const innerHeight =
+    typeof input.innerHeight === 'number' && Number.isFinite(input.innerHeight) && input.innerHeight > 0
+      ? input.innerHeight
+      : null;
+  const vvHeight =
+    typeof input.visualViewportHeight === 'number' &&
+    Number.isFinite(input.visualViewportHeight) &&
+    input.visualViewportHeight > 0
+      ? input.visualViewportHeight
+      : null;
+
+  if (vvHeight === null) {
+    return {
+      hasVisualViewport: false,
+      cssHeight: '100dvh',
+      cssOffsetTop: '0px',
+      heightPx: innerHeight,
+      offsetTopPx: 0,
+      keyboardInsetPx: 0,
+      keyboardOpen: false,
+    };
+  }
+
+  const rawOffsetTop =
+    typeof input.visualViewportOffsetTop === 'number' && Number.isFinite(input.visualViewportOffsetTop)
+      ? input.visualViewportOffsetTop
+      : 0;
+  const heightPx = Math.round(vvHeight);
+  const offsetTopPx = Math.max(0, Math.round(rawOffsetTop));
+
+  const referenceHeight = Math.max(
+    innerHeight ?? 0,
+    typeof input.baselineHeight === 'number' && Number.isFinite(input.baselineHeight) && input.baselineHeight > 0
+      ? input.baselineHeight
+      : 0,
+  );
+  const keyboardInsetPx = referenceHeight > 0 ? Math.max(0, Math.round(referenceHeight - vvHeight)) : 0;
+  const keyboardOpen = keyboardInsetPx > keyboardThresholdPx;
+
+  return {
+    hasVisualViewport: true,
+    cssHeight: `${heightPx}px`,
+    cssOffsetTop: `${offsetTopPx}px`,
+    heightPx,
+    offsetTopPx,
+    keyboardInsetPx,
+    keyboardOpen,
+  };
 }

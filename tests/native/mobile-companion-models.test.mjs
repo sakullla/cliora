@@ -16,6 +16,7 @@ import {
   classifyQuotaProgressTone,
   computeDiffLineNumberDigits,
   computeMobilePtyDimensions,
+  computeViewportLayoutState,
   DARK_THEME_COLOR,
   decodeBase64Bytes,
   decodeUtf8Base64,
@@ -23,13 +24,21 @@ import {
   describeConnectionBanner,
   encodeUtf8Base64,
   evaluateOfflineCacheFreshness,
+  extractDirectoryBasename,
   filterHistoryItems,
+  formatCompactCount,
   formatCompactPath,
+  formatCompactTokens,
+  formatCurrencyAmount,
   formatRemainingCountdown,
+  formatRemoteHostChipLabel,
+  formatShortSessionId,
+  formatToolDisplayName,
   getPtyWidthMode,
   hunkToRemoteHunkRange,
   isLanOnlyEndpoints,
   isPersistentPermissionOptionKind,
+  KEYBOARD_OPEN_THRESHOLD_PX,
   LIGHT_THEME_COLOR,
   nextThemePreference,
   normalizeHistoryRole,
@@ -37,6 +46,7 @@ import {
   parseInlineMarkdown,
   parseLightweightMarkdown,
   parseThemePreference,
+  PTY_ACCESSORY_KEY_ITEMS,
   ptyBytesPastEnd,
   resolveEffectiveConnectionState,
   resolveMobileTheme,
@@ -931,4 +941,210 @@ test('Safe lightweight Markdown parser extracts code blocks, lists, quotes, inli
     inline.some((tok) => tok.type === 'link' && tok.href.startsWith('javascript:')),
     false,
   );
+});
+
+test('Cross-platform path basename extraction, SSH host/UUID noise reduction, and short session IDs (R3)', () => {
+  // Windows & POSIX path basenames
+  assert.equal(
+    extractDirectoryBasename('C:\\Users\\12976\\project\\nginx-reverse-emby'),
+    'nginx-reverse-emby',
+  );
+  assert.equal(extractDirectoryBasename('C:\\Users\\dev\\my-app\\\\'), 'my-app');
+  assert.equal(extractDirectoryBasename('/srv/project/cliora/'), 'cliora');
+  assert.equal(extractDirectoryBasename('C:\\Users/dev\\mixed-sep/'), 'mixed-sep');
+  assert.equal(extractDirectoryBasename('~/workspace/demo'), 'demo');
+  assert.equal(extractDirectoryBasename('cliora'), 'cliora');
+  assert.equal(extractDirectoryBasename('/', 'codex'), 'codex');
+  assert.equal(extractDirectoryBasename('C:\\', 'claude'), 'claude');
+  assert.equal(extractDirectoryBasename('D:/', 'opencode'), 'opencode');
+  assert.equal(extractDirectoryBasename('C:', 'fallback'), 'fallback');
+  assert.equal(extractDirectoryBasename('   ', 'fallback'), 'fallback');
+  assert.equal(extractDirectoryBasename(null, 'fallback'), 'fallback');
+
+  // Friendly SSH host chip labels (never leaks raw UUIDs, preserves named hosts & IPs)
+  assert.equal(formatRemoteHostChipLabel('Prod GPU', 'prod-gpu'), 'SSH · Prod GPU');
+  assert.equal(
+    formatRemoteHostChipLabel('Prod GPU', '956c20be-68fc-4a1d-9b2c-123456801be3'),
+    'SSH · Prod GPU',
+  );
+  assert.equal(formatRemoteHostChipLabel('SSH · Prod GPU', 'prod-gpu'), 'SSH · Prod GPU');
+  assert.equal(formatRemoteHostChipLabel('10.0.0.9', 'prod-gpu'), 'SSH · 10.0.0.9');
+  assert.equal(
+    formatRemoteHostChipLabel('956c20be-68fc-4a1d-9b2c-123456801be3'),
+    'SSH · #956c',
+  );
+  assert.equal(
+    formatRemoteHostChipLabel('ssh:956C20BE-68FC-4A1D-9B2C-123456801BE3'),
+    'SSH · #956c',
+  );
+  assert.equal(
+    formatRemoteHostChipLabel('remote:956c20be-68fc-4a1d-9b2c-123456801be3'),
+    'SSH · #956c',
+  );
+  assert.equal(
+    formatRemoteHostChipLabel('', '956c20be-68fc-4a1d-9b2c-123456801be3'),
+    'SSH · #956c',
+  );
+  assert.equal(formatRemoteHostChipLabel('956c20be68fc4a1d9b2c1234'), 'SSH · #956c');
+  assert.equal(formatRemoteHostChipLabel('', null), 'SSH');
+
+  // Concise remote session tail tags
+  assert.equal(
+    formatShortSessionId('cliora-codex-956c20be-68fc-4a1d-9b2c-123456801be3'),
+    '#801be3',
+  );
+  assert.equal(formatShortSessionId('956C20BE-68FC-4A1D-9B2C-123456801BE3'), '#801be3');
+  assert.equal(formatShortSessionId('cliora-session-abcdef987654'), '#987654');
+  assert.equal(formatShortSessionId('rem-ssh-01'), '#rem-ssh-01');
+  assert.equal(formatShortSessionId('#801be3'), '#801be3');
+  assert.equal(formatShortSessionId('   '), '');
+  assert.equal(formatShortSessionId(null), '');
+});
+
+test('Usage count/token/currency formatters and canonical CLI tool display names (R4)', () => {
+  // Compact counts with thousands separators
+  assert.equal(formatCompactCount(357230), '357,230');
+  assert.equal(formatCompactCount(2675), '2,675');
+  assert.equal(formatCompactCount(0), '0');
+  assert.equal(formatCompactCount(null), '—');
+  assert.equal(formatCompactCount(undefined), '—');
+  assert.equal(formatCompactCount(Number.NaN), '—');
+  assert.equal(formatCompactCount(Number.POSITIVE_INFINITY), '—');
+
+  // Compact tokens supporting B / M / k and em-dash for empty/non-finite
+  assert.equal(formatCompactTokens(62_419_860_000), '62.42B');
+  assert.equal(formatCompactTokens(1_250_000), '1.25M');
+  assert.equal(formatCompactTokens(205_000), '205.0k');
+  assert.equal(formatCompactTokens(88_000), '88.0k');
+  assert.equal(formatCompactTokens(999), '999');
+  assert.equal(formatCompactTokens(0), '0');
+  assert.equal(formatCompactTokens(null), '—');
+  assert.equal(formatCompactTokens(undefined), '—');
+  assert.equal(formatCompactTokens(Number.NaN), '—');
+
+  // Currency formatting with thousands separators
+  assert.equal(formatCurrencyAmount(10535.77, 'USD'), '$10,535.77');
+  assert.equal(formatCurrencyAmount(10535.77), '$10,535.77');
+  assert.equal(formatCurrencyAmount(1234.5, 'cny'), '¥1,234.50');
+  assert.equal(formatCurrencyAmount(88.5, 'EUR'), 'EUR 88.50');
+  assert.equal(formatCurrencyAmount(-12.5, 'USD'), '-$12.50');
+  assert.equal(formatCurrencyAmount(null, 'USD'), '—');
+  assert.equal(formatCurrencyAmount(Number.NaN, 'USD'), '—');
+
+  // Tool display name resolution: adapter catalog > built-in aliases > Title Case fallback
+  assert.equal(formatToolDisplayName('open_code'), 'OpenCode');
+  assert.equal(formatToolDisplayName('claude'), 'Claude Code');
+  assert.equal(formatToolDisplayName('claude_code'), 'Claude Code');
+  assert.equal(formatToolDisplayName('codex'), 'Codex');
+  assert.equal(formatToolDisplayName('antigravity'), 'Antigravity');
+  assert.equal(formatToolDisplayName('codebuddy'), 'CodeBuddy');
+  assert.equal(formatToolDisplayName('deepseek'), 'DeepSeek');
+  assert.equal(formatToolDisplayName('grok'), 'Grok');
+  assert.equal(formatToolDisplayName('pi'), 'Pi');
+  assert.equal(formatToolDisplayName('my_custom_cli'), 'My Custom Cli');
+  assert.equal(formatToolDisplayName('custom-agent'), 'Custom Agent');
+  assert.equal(formatToolDisplayName('MyCustomCLI'), 'MyCustomCLI');
+  assert.equal(formatToolDisplayName(''), '');
+
+  // AdapterCatalog.registered & CatalogAdapter[] & Map override built-ins
+  assert.equal(
+    formatToolDisplayName('open_code', {
+      registered: [{ id: 'opencode', name: 'OpenCode Studio' }],
+    }),
+    'OpenCode Studio',
+  );
+  assert.equal(
+    formatToolDisplayName('custom_runner', [
+      { descriptor: { id: 'custom_runner', name: 'Custom Runner Pro' } },
+    ]),
+    'Custom Runner Pro',
+  );
+  assert.equal(
+    formatToolDisplayName('codex', new Map([['codex', 'Codex Enterprise']])),
+    'Codex Enterprise',
+  );
+});
+
+test('visualViewport layout calculation and extended PTY accessory keybar definitions (R1/R2)', () => {
+  // Fallback to 100dvh when visualViewport is unavailable
+  assert.deepEqual(
+    computeViewportLayoutState({ innerHeight: 844, visualViewportHeight: null }),
+    {
+      hasVisualViewport: false,
+      cssHeight: '100dvh',
+      cssOffsetTop: '0px',
+      heightPx: 844,
+      offsetTopPx: 0,
+      keyboardInsetPx: 0,
+      keyboardOpen: false,
+    },
+  );
+
+  // Full portrait viewport without keyboard
+  assert.deepEqual(
+    computeViewportLayoutState({
+      innerHeight: 844,
+      visualViewportHeight: 844,
+      visualViewportOffsetTop: 0,
+    }),
+    {
+      hasVisualViewport: true,
+      cssHeight: '844px',
+      cssOffsetTop: '0px',
+      heightPx: 844,
+      offsetTopPx: 0,
+      keyboardInsetPx: 0,
+      keyboardOpen: false,
+    },
+  );
+
+  // Minor browser toolbar delta (<= 120px threshold) does NOT trigger keyboardOpen
+  const toolbarState = computeViewportLayoutState({
+    innerHeight: 844,
+    visualViewportHeight: 844 - KEYBOARD_OPEN_THRESHOLD_PX,
+    visualViewportOffsetTop: 0,
+  });
+  assert.equal(toolbarState.keyboardOpen, false);
+  assert.equal(toolbarState.keyboardInsetPx, KEYBOARD_OPEN_THRESHOLD_PX);
+
+  // iOS soft keyboard open (> 120px delta) with scrolled visualViewport offsetTop
+  assert.deepEqual(
+    computeViewportLayoutState({
+      innerHeight: 844,
+      visualViewportHeight: 524,
+      visualViewportOffsetTop: 48,
+    }),
+    {
+      hasVisualViewport: true,
+      cssHeight: '524px',
+      cssOffsetTop: '48px',
+      heightPx: 524,
+      offsetTopPx: 48,
+      keyboardInsetPx: 320,
+      keyboardOpen: true,
+    },
+  );
+
+  // Negative rubber-band overscroll offsetTop is clamped to 0px
+  const overscroll = computeViewportLayoutState({
+    innerHeight: 844,
+    visualViewportHeight: 844,
+    visualViewportOffsetTop: -14,
+  });
+  assert.equal(overscroll.offsetTopPx, 0);
+  assert.equal(overscroll.cssOffsetTop, '0px');
+
+  // High-frequency-first PTY accessory keybar ordering + extended key byte sequences
+  assert.deepEqual(
+    PTY_ACCESSORY_KEY_ITEMS.filter((item) => item.primary).map((item) => item.id),
+    ['esc', 'tab', 'ctrl', 'up', 'down', 'left', 'right', 'ctrl_c', 'enter'],
+  );
+  assert.deepEqual(
+    PTY_ACCESSORY_KEY_ITEMS.filter((item) => !item.primary).map((item) => item.id),
+    ['ctrl_d', 'clear', 'slash', 'dash', 'pipe', 'tilde'],
+  );
+  assert.equal(buildPtyAccessorySequence('slash'), '/');
+  assert.equal(buildPtyAccessorySequence('dash'), '-');
+  assert.equal(buildPtyAccessorySequence('pipe'), '|');
+  assert.equal(buildPtyAccessorySequence('tilde'), '~');
 });

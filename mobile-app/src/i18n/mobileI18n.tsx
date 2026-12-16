@@ -115,6 +115,17 @@ const zhMessages = {
   'wb.state.failed': '已失败',
   'wb.state.exited': '已退出',
   'wb.readonlyHint': '只读监控模式：可实时查看会话、Diff 与终端，写操作和审批已禁用。',
+  'wb.remoteHostShort': '远端',
+  'wb.attentionClearCompact': '暂无待处理阻塞项',
+
+  // Immersive Session Bar & Quick Switcher
+  'session.switchTitle': '切换活跃会话',
+  'session.switchCurrent': '当前会话',
+  'session.switchEmpty': '暂无其他活跃会话',
+  'session.switchAria': '切换活跃会话',
+  'session.moreMenu': '更多选项',
+  'session.backToWorkbench': '返回工作台',
+  'session.appearance': '终端与外观',
 
   // ACP Conversation
   'acp.tab.chat': '对话',
@@ -217,6 +228,13 @@ const zhMessages = {
   'pty.relaunch': '快捷重建',
   'pty.readonlyBanner': '只读监控模式：禁止向终端写入按键或调整桌面列宽。',
   'pty.copyEmpty': '当前终端暂无可复制的输出',
+  'pty.inputShow': '展开输入行',
+  'pty.inputHide': '收起输入行',
+  'pty.widthSettings': '列宽与终端设置',
+  'pty.fontSize': '字体大小',
+  'pty.copyOutput': '复制终端输出',
+  'pty.desktopSwipeHint': '桌面列宽 · 左右滑动查看完整行',
+  'pty.ctrlStickyOn': 'Ctrl 组合键已激活',
 
   // Quick Launch / Resume Sheet
   'launch.title': '快捷新建 / 恢复会话',
@@ -281,6 +299,9 @@ const zhMessages = {
   'overview.usage.cost': '估算费用',
   'overview.usage.byTool': '按 CLI 工具分布',
   'overview.usage.byModel': '按模型分布',
+  'overview.usage.reqUnit': '次请求',
+  'overview.usage.reqCount': '{{count}} 次请求',
+  'overview.usage.shareLabel': '占比 {{percent}}%',
   'overview.usageEmpty': '暂无用量统计数据',
   'overview.noCacheOffline': '桌面当前离线，且本机尚无该主机的离线总览缓存。',
 
@@ -462,6 +483,17 @@ const enMessages: Record<MobileMessageKey, string> = {
   'wb.state.failed': 'Failed',
   'wb.state.exited': 'Exited',
   'wb.readonlyHint': 'Read-only monitoring mode: viewing sessions, diffs, and terminals is allowed; writes and approvals are disabled.',
+  'wb.remoteHostShort': 'Remote',
+  'wb.attentionClearCompact': 'No pending blockers',
+
+  // Immersive Session Bar & Quick Switcher
+  'session.switchTitle': 'Switch Active Session',
+  'session.switchCurrent': 'Current',
+  'session.switchEmpty': 'No other active sessions',
+  'session.switchAria': 'Switch active session',
+  'session.moreMenu': 'More options',
+  'session.backToWorkbench': 'Back to Workbench',
+  'session.appearance': 'Terminal & Appearance',
 
   // ACP Conversation
   'acp.tab.chat': 'Chat',
@@ -564,6 +596,13 @@ const enMessages: Record<MobileMessageKey, string> = {
   'pty.relaunch': 'Relaunch',
   'pty.readonlyBanner': 'Read-only mode: typing into PTY and resizing desktop columns are disabled.',
   'pty.copyEmpty': 'No terminal output to copy yet',
+  'pty.inputShow': 'Show input bar',
+  'pty.inputHide': 'Hide input bar',
+  'pty.widthSettings': 'Width & Terminal Settings',
+  'pty.fontSize': 'Font Size',
+  'pty.copyOutput': 'Copy Terminal Output',
+  'pty.desktopSwipeHint': 'Desktop width · Swipe horizontally to view full line',
+  'pty.ctrlStickyOn': 'Ctrl modifier armed',
 
   // Quick Launch / Resume Sheet
   'launch.title': 'Quick Launch / Resume',
@@ -628,6 +667,9 @@ const enMessages: Record<MobileMessageKey, string> = {
   'overview.usage.cost': 'Est. Cost',
   'overview.usage.byTool': 'By CLI Tool',
   'overview.usage.byModel': 'By Model',
+  'overview.usage.reqUnit': 'req',
+  'overview.usage.reqCount': '{{count}} req',
+  'overview.usage.shareLabel': '{{percent}}% share',
   'overview.usageEmpty': 'No usage report data available',
   'overview.noCacheOffline': 'Desktop is offline and no cached overview snapshot is stored for this host.',
 
