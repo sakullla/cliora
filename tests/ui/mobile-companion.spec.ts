@@ -90,6 +90,11 @@ type HarnessOptions = {
   scanQrResult?: { status: 'scanned'; value: string } | { status: 'cancelled' } | { status: 'denied'; reason?: string } | { status: 'unsupported'; reason?: string };
   openCameraSettingsResult?: boolean;
   canRedeemSameOriginShortCode?: boolean;
+  emptyAttention?: boolean;
+  extraPtySessions?: Array<Record<string, any>>;
+  extraUnattachedRemote?: Array<Record<string, any>>;
+  usageReportOverride?: Record<string, any>;
+  mockVisualViewport?: boolean;
   redeemShortCodeOutcome?:
     | {
         ok: true;
@@ -110,6 +115,38 @@ type HarnessOptions = {
 async function installMobileCompanionBridge(page: Page, options: HarnessOptions = {}) {
   await page.addInitScript((opts: HarnessOptions) => {
     const win = window as unknown as Record<string, any>;
+    let fakeVisualViewport: (EventTarget & {
+      height: number;
+      width: number;
+      offsetTop: number;
+      offsetLeft: number;
+      pageTop: number;
+      pageLeft: number;
+      scale: number;
+    }) | null = null;
+    if (opts.mockVisualViewport) {
+      const vp = new EventTarget() as EventTarget & {
+        height: number;
+        width: number;
+        offsetTop: number;
+        offsetLeft: number;
+        pageTop: number;
+        pageLeft: number;
+        scale: number;
+      };
+      vp.width = window.innerWidth;
+      vp.height = window.innerHeight;
+      vp.offsetTop = 0;
+      vp.offsetLeft = 0;
+      vp.pageTop = 0;
+      vp.pageLeft = 0;
+      vp.scale = 1;
+      fakeVisualViewport = vp;
+      Object.defineProperty(window, 'visualViewport', {
+        configurable: true,
+        get: () => fakeVisualViewport,
+      });
+    }
     const listeners = new Set<(event: any) => void>();
     const localNotifListeners = new Set<(payload: any) => void>();
     const localNotifActionListeners = new Set<(route: any) => void>();
@@ -449,18 +486,23 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
         startedAt: 1765590000,
         lastSeenAt: 1765600000,
       },
+      ...(opts.extraUnattachedRemote ?? []),
     ];
 
-    const secretNotices: any[] = [
-      {
-        aliases: ['PROD_OPENAI_KEY', 'GITHUB_PAT'],
-        source: 'claude-code',
-        expires_at: Math.floor(Date.now() / 1000) + 180,
-        session_id: 'acp-main',
-      },
-    ];
+    const secretNotices: any[] = opts.emptyAttention
+      ? []
+      : [
+          {
+            aliases: ['PROD_OPENAI_KEY', 'GITHUB_PAT'],
+            source: 'claude-code',
+            expires_at: Math.floor(Date.now() / 1000) + 180,
+            session_id: 'acp-main',
+          },
+        ];
 
-    const attentionHostA: any[] = [
+    const attentionHostA: any[] = opts.emptyAttention
+      ? []
+      : [
       {
         item_id: 'attn-fail',
         kind: 'failure',
@@ -644,7 +686,7 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
 
     const allSearchableHistory: any[] = [...recentHistory, searchedOnlyHistory];
 
-    const usageReport = {
+    const usageReport = opts.usageReportOverride ?? {
       generatedAt: 1765600000000,
       from: 1765000000000,
       to: 1765600000000,
@@ -687,6 +729,11 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
 
     const extraAcpSessions: Record<string, any> = {};
     const extraPtySessions: Record<string, any> = {};
+    for (const extraPty of opts.extraPtySessions ?? []) {
+      if (extraPty?.id) {
+        extraPtySessions[extraPty.id] = extraPty;
+      }
+    }
     const deferredConnectResolvers: Array<() => void> = [];
     const deferredOverviewResolvers: Array<() => void> = [];
 
@@ -940,6 +987,14 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
             owner: params.take_control ? { mode: 'mobile', device_id: 'dev-iphone-1' } : { mode: 'desktop' },
           };
           return { kind: 'pty_grid', payload: ptyGrid };
+        case 'pty_resize':
+          ptyGrid = {
+            ...ptyGrid,
+            session_id: params.session_id,
+            cols: params.cols ?? ptyGrid.cols,
+            rows: params.rows ?? ptyGrid.rows,
+          };
+          return { kind: 'pty_grid', payload: ptyGrid };
         case 'launch_catalog':
           return {
             kind: 'launch_catalog',
@@ -1159,6 +1214,14 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
       emit,
       emitLocalNotification,
       emitLocalNotificationAction,
+      setVisualViewport: (height: number, offsetTop = 0) => {
+        if (!fakeVisualViewport) return;
+        fakeVisualViewport.height = height;
+        fakeVisualViewport.offsetTop = offsetTop;
+        fakeVisualViewport.pageTop = offsetTop;
+        fakeVisualViewport.dispatchEvent(new Event('resize'));
+        fakeVisualViewport.dispatchEvent(new Event('scroll'));
+      },
       addExtraAcpSession: (id: string, title: string, messageText: string) => {
         extraAcpSessions[id] = {
           ...structuredClone(acpSessionA),
@@ -1681,13 +1744,17 @@ test('PTY terminal: replay truncation, accessory keybar, and desktop/mobile widt
   await page.getByTestId('pty-command-input').fill('ls -la');
   await page.getByTestId('pty-send-btn').click();
 
-  // Explicitly take mobile width control, then return to desktop width
+  // Explicitly take mobile width control via session settings sheet, then return to desktop width
+  await page.getByTestId('pty-width-owner-badge').click();
+  await expect(page.getByTestId('pty-settings-menu')).toBeVisible();
   await page.getByTestId('pty-width-mobile-btn').click();
   await expect(page.getByTestId('pty-width-owner-badge')).toHaveAttribute('data-width-mode', 'mobile');
   await assertNoHorizontalOverflow(page, 'pty-mobile-width');
 
   await page.getByTestId('pty-width-desktop-btn').click();
   await expect(page.getByTestId('pty-width-owner-badge')).toHaveAttribute('data-width-mode', 'desktop');
+  await page.getByTestId('pty-settings-menu').getByRole('button', { name: '关闭' }).click();
+  await expect(page.getByTestId('pty-settings-menu')).toHaveCount(0);
 
   // Verify CompanionEvent::Subscribed.pty_replays catch-up + UTF-8 multibyte overlap deduplication (R2/R6)
   await page.evaluate(() => {
@@ -1959,8 +2026,10 @@ test('Local notification banner & OS notification action navigate to target host
 
   await page.getByTestId('local-notification-open-btn').click();
   await expect(page.getByTestId('local-notification-banner')).toHaveCount(0);
-  await expect(page.getByTestId('header-host-switcher')).toContainText('MacMini-Build');
+  await expect(page.getByTestId('top-bar')).toHaveCount(0);
+  await expect(page.getByTestId('mobile-app-shell')).toHaveAttribute('data-active-host', 'MacMini-Build');
   await expect(page.getByTestId('acp-session-view')).toBeVisible();
+  await expect(page.getByTestId('acp-session-view')).toHaveAttribute('data-host-name', 'MacMini-Build');
   await expect(page.getByTestId('acp-timeline')).toContainText('MacMini-Build workspace ready');
   await assertNoHorizontalOverflow(page, 'notif-navigated-acp-other-host');
 
@@ -1974,8 +2043,11 @@ test('Local notification banner & OS notification action navigate to target host
     });
   });
 
-  await expect(page.getByTestId('header-host-switcher')).toContainText('Studio-Linux');
+  await expect(page.getByTestId('top-bar')).toHaveCount(0);
+  await expect(page.getByTestId('mobile-app-shell')).toHaveAttribute('data-active-host', 'Studio-Linux');
   await expect(page.getByTestId('pty-session-view')).toBeVisible();
+  await expect(page.getByTestId('pty-session-view')).toHaveAttribute('data-host-name', 'Studio-Linux');
+  await expect(page.getByTestId('pty-session-header')).toContainText('Studio-Linux');
   await assertNoHorizontalOverflow(page, 'notif-action-navigated-pty');
 
   // (c) Tap a secret_desktop_only notification -> navigates to Workbench Attention without any secret approval button
@@ -2222,12 +2294,17 @@ test('Light/Dark theme switching syncs data-theme, theme-color, xterm canvas, se
   const darkStageBg = await page.getByTestId('pty-terminal-stage').evaluate((el) => getComputedStyle(el).backgroundColor);
   await assertNoHorizontalOverflow(page, 'pty-dark');
 
-  // Header theme cycle: dark -> light
-  await page.getByTestId('header-theme-toggle').click();
+  // In-session theme cycle via compact more menu: dark -> light (soft paper canvas #f7f8fa)
+  await expect(page.getByTestId('top-bar')).toHaveCount(0);
+  await page.getByTestId('session-more-btn').click();
+  await expect(page.getByTestId('pty-settings-menu')).toBeVisible();
+  await page.getByTestId('session-theme-toggle').click();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
   await expect(page.locator('meta[name="theme-color"]')).toHaveAttribute('content', '#f6f7f9');
+  await page.getByTestId('pty-settings-menu').getByRole('button', { name: '关闭' }).click();
   const lightStageBg = await page.getByTestId('pty-terminal-stage').evaluate((el) => getComputedStyle(el).backgroundColor);
   expect(lightStageBg).not.toBe(darkStageBg);
+  expect(lightStageBg).toBe('rgb(247, 248, 250)');
   await assertNoHorizontalOverflow(page, 'pty-light');
 
   expect(pageErrors).toEqual([]);
@@ -2299,7 +2376,9 @@ test('Web #pair URL hash auto-pairs into target session, immediately scrubs loca
   await page.goto(`${baseUrl}/#pair=valid-studio-ticket&session=acp-main&kind=acp`);
 
   await expect(page.getByTestId('acp-session-view')).toBeVisible();
-  await expect(page.getByTestId('header-host-switcher')).toContainText('Studio-Linux');
+  await expect(page.getByTestId('top-bar')).toHaveCount(0);
+  await expect(page.getByTestId('acp-session-view')).toHaveAttribute('data-host-name', 'Studio-Linux');
+  await expect(page.getByTestId('mobile-app-shell')).toHaveAttribute('data-active-host', 'Studio-Linux');
   const scrubbedHash = await page.evaluate(() => window.location.hash);
   expect(scrubbedHash).toBe('');
   await assertNoHorizontalOverflow(page, 'hash-auto-pair-acp');
@@ -2365,6 +2444,8 @@ test('ACP Markdown code blocks, image thumbnails, collapsible approval dock, PTY
       },
     });
   });
+  await page.getByTestId('session-more-btn').click();
+  await expect(page.getByTestId('pty-settings-menu')).toBeVisible();
   await page.getByTestId('pty-copy-btn').click();
   await expect(page.getByTestId('mobile-toast')).toContainText('复制失败');
 
@@ -2480,7 +2561,9 @@ test('Short-code pairing contract: desktop Web submit, unsupported-origin/rate-l
   await page.getByTestId('pair-submit-btn').click();
 
   await expect(page.getByTestId('acp-session-view')).toBeVisible();
-  await expect(page.getByTestId('header-host-switcher')).toContainText('Studio-Linux');
+  await expect(page.getByTestId('top-bar')).toHaveCount(0);
+  await expect(page.getByTestId('acp-session-view')).toHaveAttribute('data-host-name', 'Studio-Linux');
+  await expect(page.getByTestId('mobile-app-shell')).toHaveAttribute('data-active-host', 'Studio-Linux');
   const redeemedCalls = await page.evaluate(() => ({
     redeemed: (window as any).__MOBILE_TEST_CONTROL__.redeemedShortCodes,
     paired: (window as any).__MOBILE_TEST_CONTROL__.invokedCommands.filter(
@@ -2589,5 +2672,492 @@ test('Short-code pairing contract: desktop Web submit, unsupported-origin/rate-l
   await assertNoHorizontalOverflow(page, 'short-code-native-app-guard');
 
   page.off('request', onRequest);
+  expect(pageErrors).toEqual([]);
+});
+
+test('Immersive session shell hides global chrome, switches sessions in-place, and locks visualViewport without status-bar overlap when soft keyboard opens', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+  await installMobileCompanionBridge(page, { paired: true, mockVisualViewport: true });
+
+  await page.goto(baseUrl);
+  await expect(page.getByTestId('top-bar')).toBeVisible();
+  await expect(page.getByTestId('bottom-nav')).toBeVisible();
+  await expect(page.getByTestId('mobile-app-shell')).toHaveAttribute('data-in-session', 'false');
+
+  // 1. Entering ACP session hides global top-bar & bottom-nav, keeping a single-row immersive header
+  await page.getByTestId('acp-session-card-acp-main').click();
+  await expect(page.getByTestId('acp-session-view')).toBeVisible();
+  await expect(page.getByTestId('mobile-app-shell')).toHaveAttribute('data-in-session', 'true');
+  await expect(page.getByTestId('top-bar')).toHaveCount(0);
+  await expect(page.getByTestId('bottom-nav')).toHaveCount(0);
+  await expect(page.getByTestId('acp-session-header')).toBeVisible();
+  await assertNoHorizontalOverflow(page, 'immersive-acp-initial');
+
+  // Input font-size >= 16px prevents iOS Safari auto-zoom on focus
+  const acpFontSize = await page
+    .getByTestId('acp-composer-input')
+    .evaluate((el) => Number.parseFloat(getComputedStyle(el).fontSize));
+  expect(acpFontSize).toBeGreaterThanOrEqual(16);
+
+  // Simulate iOS Safari/PWA soft keyboard open with visualViewport scroll offset
+  await page.evaluate(() => (window as any).__MOBILE_TEST_CONTROL__.setVisualViewport(504, 24));
+  await expect(page.locator('html')).toHaveAttribute('data-keyboard-open', 'true');
+  const acpVpMetrics = await page.evaluate(() => {
+    const rootStyle = document.documentElement.style;
+    const shell = document.querySelector('[data-testid="mobile-app-shell"]')!.getBoundingClientRect();
+    const header = document.querySelector('[data-testid="acp-session-header"]')!.getBoundingClientRect();
+    const composer = document.querySelector('[data-testid="acp-composer-input"]')!.getBoundingClientRect();
+    return {
+      vvh: rootStyle.getPropertyValue('--vvh'),
+      vvt: rootStyle.getPropertyValue('--vvt'),
+      shellTop: shell.top,
+      shellBottom: shell.bottom,
+      headerTop: header.top,
+      composerBottom: composer.bottom,
+    };
+  });
+  expect(acpVpMetrics.vvh).toBe('504px');
+  expect(acpVpMetrics.vvt).toBe('24px');
+  expect(acpVpMetrics.shellTop).toBeGreaterThanOrEqual(23.5);
+  expect(acpVpMetrics.shellBottom).toBeLessThanOrEqual(528.5);
+  expect(acpVpMetrics.headerTop).toBeGreaterThanOrEqual(23.5);
+  expect(acpVpMetrics.composerBottom).toBeLessThanOrEqual(528.5);
+  await assertNoHorizontalOverflow(page, 'immersive-acp-keyboard-open');
+
+  // Dismiss keyboard
+  await page.evaluate(() => (window as any).__MOBILE_TEST_CONTROL__.setVisualViewport(844, 0));
+  await expect(page.locator('html')).toHaveAttribute('data-keyboard-open', 'false');
+
+  // 2. Quick-switch from ACP directly to PTY without returning to Workbench
+  await page.getByTestId('session-switcher-btn').click();
+  await expect(page.getByTestId('session-switcher-sheet')).toBeVisible();
+  await expect(page.getByTestId('session-switcher-host')).toContainText('Studio-Linux');
+  await expect(page.getByTestId('session-switch-item-acp-acp-main')).toContainText('当前');
+  await page.getByTestId('session-switch-item-pty-pty-main').click();
+
+  await expect(page.getByTestId('pty-session-view')).toBeVisible();
+  await expect(page.getByTestId('top-bar')).toHaveCount(0);
+  await expect(page.getByTestId('bottom-nav')).toHaveCount(0);
+  await expect(page.getByTestId('pty-session-header')).toBeVisible();
+
+  const ptyFontSize = await page
+    .getByTestId('pty-command-input')
+    .evaluate((el) => Number.parseFloat(getComputedStyle(el).fontSize));
+  expect(ptyFontSize).toBeGreaterThanOrEqual(16);
+
+  // Simulate soft keyboard open inside PTY session
+  await page.evaluate(() => (window as any).__MOBILE_TEST_CONTROL__.setVisualViewport(480, 16));
+  await expect(page.locator('html')).toHaveAttribute('data-keyboard-open', 'true');
+  const ptyVpMetrics = await page.evaluate(() => {
+    const header = document.querySelector('[data-testid="pty-session-header"]')!.getBoundingClientRect();
+    const controls = document.querySelector('[data-testid="pty-controls"]')!.getBoundingClientRect();
+    return {
+      headerTop: header.top,
+      controlsBottom: controls.bottom,
+    };
+  });
+  expect(ptyVpMetrics.headerTop).toBeGreaterThanOrEqual(15.5);
+  expect(ptyVpMetrics.controlsBottom).toBeLessThanOrEqual(496.5);
+  await assertNoHorizontalOverflow(page, 'immersive-pty-keyboard-open');
+
+  await page.evaluate(() => (window as any).__MOBILE_TEST_CONTROL__.setVisualViewport(844, 0));
+  await expect(page.locator('html')).toHaveAttribute('data-keyboard-open', 'false');
+
+  // Quick-switch back from PTY to ACP, then back to Workbench restores global chrome
+  await page.getByTestId('session-switcher-btn').click();
+  await page.getByTestId('session-switch-item-acp-acp-main').click();
+  await expect(page.getByTestId('acp-session-view')).toBeVisible();
+
+  await page.getByTestId('session-back-btn').click();
+  await expect(page.getByTestId('workbench-view')).toBeVisible();
+  await expect(page.getByTestId('top-bar')).toBeVisible();
+  await expect(page.getByTestId('bottom-nav')).toBeVisible();
+  await expect(page.getByTestId('mobile-app-shell')).toHaveAttribute('data-in-session', 'false');
+  await assertNoHorizontalOverflow(page, 'returned-to-workbench');
+
+  expect(pageErrors).toEqual([]);
+});
+
+test('PTY dual-mode input (collapsible IME row, high-frequency keys & IME guard), desktop-width pty_resize protection, and mobile-width auto-resize sync', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+  await installMobileCompanionBridge(page, { paired: true, mockVisualViewport: true });
+
+  await page.goto(baseUrl);
+  await page.getByTestId('pty-session-card-pty-main').click();
+  await expect(page.getByTestId('pty-session-view')).toBeVisible();
+  await expect(page.getByTestId('pty-width-owner-badge')).toHaveAttribute('data-width-mode', 'desktop');
+
+  // Desktop 120-col PTY shows clear horizontal swipe reading hint on 390px phone
+  await expect(page.getByTestId('pty-desktop-swipe-hint')).toBeVisible();
+
+  // Primary high-frequency keys exist in first-screen accessory bar
+  for (const keyId of ['esc', 'tab', 'ctrl', 'up', 'down', 'left', 'right', 'ctrl_c', 'enter']) {
+    await expect(page.getByTestId(`pty-key-${keyId}`)).toBeVisible();
+  }
+
+  // Collapse and re-expand the IME command input row
+  await expect(page.getByTestId('pty-input-row')).toBeVisible();
+  await expect(page.getByTestId('pty-input-toggle')).toHaveAttribute('aria-expanded', 'true');
+  await page.getByTestId('pty-input-toggle').click();
+  await expect(page.getByTestId('pty-input-row')).toHaveCount(0);
+  await expect(page.getByTestId('pty-input-toggle')).toHaveAttribute('aria-expanded', 'false');
+  await assertNoHorizontalOverflow(page, 'pty-input-collapsed');
+
+  await page.getByTestId('pty-input-toggle').click();
+  await expect(page.getByTestId('pty-input-row')).toBeVisible();
+  await expect(page.getByTestId('pty-input-toggle')).toHaveAttribute('aria-expanded', 'true');
+
+  // High-frequency keys + sticky Ctrl modifier + IME isComposing Enter protection
+  await page.getByTestId('pty-key-tab').click();
+  await page.getByTestId('pty-key-down').click();
+  await page.getByTestId('pty-key-left').click();
+  await page.getByTestId('pty-key-right').click();
+  await page.getByTestId('pty-key-enter').click();
+
+  await page.getByTestId('pty-key-ctrl').click();
+  await expect(page.getByTestId('pty-key-ctrl')).toHaveAttribute('aria-pressed', 'true');
+  await page.getByTestId('pty-command-input').fill('l');
+  await page.getByTestId('pty-send-btn').click();
+  await expect(page.getByTestId('pty-key-ctrl')).toHaveAttribute('aria-pressed', 'false');
+
+  // Enter during IME composition (`isComposing: true`) must NOT prematurely submit
+  await page.getByTestId('pty-command-input').fill('中文命令');
+  await page.getByTestId('pty-command-input').evaluate((el) => {
+    el.dispatchEvent(
+      new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true, isComposing: true }),
+    );
+  });
+  await expect(page.getByTestId('pty-command-input')).toHaveValue('中文命令');
+  // Real Enter after composition submits cleanly
+  await page.getByTestId('pty-command-input').press('Enter');
+  await expect(page.getByTestId('pty-command-input')).toHaveValue('');
+
+  const sentSequences = await page.evaluate(() =>
+    (window as any).__MOBILE_TEST_CONTROL__.rpcLog
+      .filter((r: any) => r.method === 'pty_write_input')
+      .map((r: any) => {
+        const bin = atob(r.params.data_base64);
+        const bytes = Uint8Array.from(bin, (ch) => ch.charCodeAt(0));
+        return new TextDecoder().decode(bytes);
+      }),
+  );
+  expect(sentSequences).toEqual(['\t', '\x1b[B', '\x1b[D', '\x1b[C', '\r', '\x0c', '中文命令\r']);
+
+  // Desktop width mode NEVER sends `pty_resize` even on viewport resize, input toggle, or font zoom
+  await page.evaluate(() => (window as any).__MOBILE_TEST_CONTROL__.setVisualViewport(520, 0));
+  await page.getByTestId('pty-input-toggle').click();
+  await page.getByTestId('session-more-btn').click();
+  await page.getByTestId('pty-zoom-in').click();
+  await page.getByTestId('pty-settings-menu').getByRole('button', { name: '关闭' }).click();
+  await page.evaluate(() => (window as any).__MOBILE_TEST_CONTROL__.setVisualViewport(844, 0));
+  await page.waitForTimeout(320);
+
+  const desktopResizeCalls = await page.evaluate(() =>
+    (window as any).__MOBILE_TEST_CONTROL__.rpcLog.filter((r: any) => r.method === 'pty_resize'),
+  );
+  expect(desktopResizeCalls).toHaveLength(0);
+
+  // Switch to mobile width mode -> swipe hint hides, and subsequent viewport/font changes auto-sync `pty_resize`
+  await page.getByTestId('pty-width-owner-badge').click();
+  await page.getByTestId('pty-width-mobile-btn').click();
+  await expect(page.getByTestId('pty-width-owner-badge')).toHaveAttribute('data-width-mode', 'mobile');
+  await page.getByTestId('pty-settings-menu').getByRole('button', { name: '关闭' }).click();
+  await expect(page.getByTestId('pty-desktop-swipe-hint')).toHaveCount(0);
+
+  // Trigger stage height change via visualViewport keyboard open -> debounced `pty_resize` fires automatically
+  await page.evaluate(() => (window as any).__MOBILE_TEST_CONTROL__.setVisualViewport(480, 0));
+  await expect
+    .poll(async () =>
+      page.evaluate(() =>
+        (window as any).__MOBILE_TEST_CONTROL__.rpcLog.filter((r: any) => r.method === 'pty_resize').length,
+      ),
+    )
+    .toBeGreaterThanOrEqual(1);
+
+  const afterViewportResizeCount = await page.evaluate(() =>
+    (window as any).__MOBILE_TEST_CONTROL__.rpcLog.filter((r: any) => r.method === 'pty_resize').length,
+  );
+
+  // Font zoom while in mobile width mode also auto-syncs `pty_resize` with updated cols/rows
+  await page.getByTestId('session-more-btn').click();
+  await page.getByTestId('pty-zoom-out').click();
+  await page.getByTestId('pty-settings-menu').getByRole('button', { name: '关闭' }).click();
+  await expect
+    .poll(async () =>
+      page.evaluate(() =>
+        (window as any).__MOBILE_TEST_CONTROL__.rpcLog.filter((r: any) => r.method === 'pty_resize').length,
+      ),
+    )
+    .toBeGreaterThan(afterViewportResizeCount);
+
+  const latestResize = await page.evaluate(() => {
+    const calls = (window as any).__MOBILE_TEST_CONTROL__.rpcLog.filter((r: any) => r.method === 'pty_resize');
+    return calls[calls.length - 1]?.params;
+  });
+  expect(latestResize.session_id).toBe('pty-main');
+  expect(latestResize.cols).toBeGreaterThanOrEqual(32);
+  expect(latestResize.rows).toBeGreaterThanOrEqual(12);
+  await expect(page.getByTestId('pty-width-owner-badge')).toContainText(`${latestResize.cols}×${latestResize.rows}`);
+  await assertNoHorizontalOverflow(page, 'pty-mobile-auto-resized');
+
+  expect(pageErrors).toEqual([]);
+});
+
+test('Workbench Windows path titles, UUID noise reduction, compact clear-attention bar, Overview usage formatting/share bars & light terminal #f7f8fa alignment', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  const rawUuidTarget = '956c20be-1111-4222-8333-123456801be3';
+  const verboseRemoteSessionId = `cliora-${rawUuidTarget}-abcdef801be3`;
+
+  await installMobileCompanionBridge(page, {
+    paired: true,
+    emptyAttention: true,
+    extraPtySessions: [
+      {
+        id: 'pty-win',
+        toolId: 'open_code',
+        projectId: 'proj-win',
+        directory: 'C:\\Users\\12976\\project\\cliora\\',
+        mode: 'normal',
+        running: true,
+        exitCode: null,
+        startedAt: 1765599600,
+      },
+      {
+        id: 'pty-uuid-ssh',
+        toolId: 'claude',
+        projectId: `remote:${rawUuidTarget}`,
+        targetId: rawUuidTarget,
+        directory: '/srv/work/inference-api',
+        mode: 'normal',
+        running: true,
+        exitCode: null,
+        startedAt: 1765599700,
+      },
+    ],
+    extraUnattachedRemote: [
+      {
+        interaction: 'terminal',
+        controlled: true,
+        remoteSessionId: verboseRemoteSessionId,
+        projectId: `remote:${rawUuidTarget}`,
+        targetId: rawUuidTarget,
+        toolId: 'codex',
+        directory: '/opt/services/data-sync',
+        mode: 'normal',
+        startedAt: 1765591000,
+        lastSeenAt: 1765600100,
+      },
+    ],
+    usageReportOverride: {
+      generatedAt: 1765600000000,
+      from: 1765000000000,
+      to: 1765600000000,
+      bucket: 'day',
+      currency: 'USD',
+      totals: {
+        requests: 357230,
+        usageRecords: 357230,
+        unknownRequestRecords: 0,
+        sessions: 1248,
+        input: 40_000_000_000,
+        cacheRead: 10_000_000_000,
+        cacheWrite: 2_419_860_000,
+        output: 10_000_000_000,
+        total: 62_419_860_000,
+        cost: 10535.77,
+        unpricedTokens: 0,
+      },
+      previous: null,
+      timeline: [],
+      byTool: [
+        {
+          key: 'open_code',
+          label: 'open_code',
+          toolId: 'open_code',
+          model: null,
+          projectId: null,
+          priced: true,
+          totals: {
+            requests: 214338,
+            usageRecords: 214338,
+            unknownRequestRecords: 0,
+            sessions: 748,
+            input: 30_000_000_000,
+            cacheRead: 5_000_000_000,
+            cacheWrite: 2_000_000_000,
+            output: 8_000_000_000,
+            total: 45_000_000_000,
+            cost: 7200.5,
+            unpricedTokens: 0,
+          },
+        },
+        {
+          key: 'claude',
+          label: 'claude',
+          toolId: 'claude',
+          model: null,
+          projectId: null,
+          priced: true,
+          totals: {
+            requests: 142892,
+            usageRecords: 142892,
+            unknownRequestRecords: 0,
+            sessions: 500,
+            input: 10_000_000_000,
+            cacheRead: 5_000_000_000,
+            cacheWrite: 419_860_000,
+            output: 2_000_000_000,
+            total: 17_419_860_000,
+            cost: 3335.27,
+            unpricedTokens: 0,
+          },
+        },
+      ],
+      byModel: [
+        {
+          key: 'claude-sonnet-4',
+          label: 'claude-sonnet-4',
+          toolId: 'claude',
+          model: 'claude-sonnet-4',
+          projectId: null,
+          priced: true,
+          totals: {
+            requests: 120000,
+            usageRecords: 120000,
+            unknownRequestRecords: 0,
+            sessions: 400,
+            input: 1_800_000,
+            cacheRead: 250_000,
+            cacheWrite: 100_000,
+            output: 300_000,
+            total: 2_450_000,
+            cost: 120.5,
+            unpricedTokens: 0,
+          },
+        },
+        {
+          key: 'gpt-5-codex',
+          label: 'gpt-5-codex',
+          toolId: 'codex',
+          model: 'gpt-5-codex',
+          projectId: null,
+          priced: true,
+          totals: {
+            requests: 22000,
+            usageRecords: 22000,
+            unknownRequestRecords: 0,
+            sessions: 100,
+            input: 200_000,
+            cacheRead: 50_000,
+            cacheWrite: 20_000,
+            output: 80_000,
+            total: 350_000,
+            cost: 15.2,
+            unpricedTokens: 0,
+          },
+        },
+      ],
+      byProject: [],
+      topSessions: [],
+      models: ['claude-sonnet-4', 'gpt-5-codex'],
+      untimedRequests: 0,
+      duplicateRequests: 0,
+      partialSessions: 0,
+      staleSessions: 0,
+      mixedCurrency: false,
+      latestEventAt: 1765600000000,
+      priceSources: ['builtin'],
+      scans: [],
+    },
+  });
+
+  await page.goto(baseUrl);
+  await expect(page.getByTestId('workbench-view')).toBeVisible();
+
+  // 1. Compact single-line clear-attention bar when zero blocking items exist
+  await expect(page.getByTestId('attention-clear-bar')).toBeVisible();
+  await expect(page.getByTestId('attention-list')).toHaveCount(0);
+  await expect(page.getByTestId('workbench-quick-launch-btn')).toBeVisible();
+
+  // 2. Windows path basename extraction & canonical tool name on PTY session card
+  const winCard = page.getByTestId('pty-session-card-pty-win');
+  await expect(winCard.locator('.card__title')).toHaveText('cliora');
+  await expect(winCard).toContainText('OpenCode');
+  await expect(winCard).not.toContainText('open_code');
+
+  // 3. Unresolved UUID SSH target collapses to short tag `SSH · #956c` (never raw 36-char UUID)
+  const uuidChip = page.getByTestId(`host-filter-${rawUuidTarget}`);
+  await expect(uuidChip).toHaveText('SSH · #956c');
+  const uuidPtyCard = page.getByTestId('pty-session-card-pty-uuid-ssh');
+  await expect(uuidPtyCard).toContainText('SSH · #956c');
+  await expect(uuidPtyCard).not.toContainText(rawUuidTarget);
+
+  // 4. Unattached remote session uses directory basename as main title and short 6-char tail `#801be3`
+  const unattachedCard = page.getByTestId(`unattached-ssh-${verboseRemoteSessionId}`);
+  await expect(unattachedCard.locator('.card__title')).toHaveText('data-sync');
+  await expect(unattachedCard).toContainText('#801be3');
+  await expect(unattachedCard).toContainText('SSH · #956c');
+  await expect(unattachedCard).not.toContainText(verboseRemoteSessionId);
+  await assertNoHorizontalOverflow(page, 'workbench-denoised-and-compact-bar');
+
+  // 5. Overview Usage tab: B/M/k units, thousands separators, canonical tool names & proportional share bars
+  await page.getByTestId('nav-overview').click();
+  await page.getByTestId('overview-tab-usage').click();
+  await expect(page.getByTestId('usage-stat-requests')).toHaveText('357,230');
+  await expect(page.getByTestId('usage-stat-sessions')).toHaveText('1,248');
+  await expect(page.getByTestId('usage-stat-tokens')).toHaveText('62.42B');
+  await expect(page.getByTestId('usage-stat-cost')).toHaveText('$10,535.77');
+
+  const openCodeRow = page.getByTestId('usage-tool-row-open_code');
+  await expect(openCodeRow).toContainText('OpenCode');
+  await expect(openCodeRow).not.toContainText('open_code');
+  await expect(openCodeRow).toContainText('72%');
+  await expect(openCodeRow).toContainText('45.00B');
+  await expect(openCodeRow).toContainText('214,338');
+
+  const claudeRow = page.getByTestId('usage-tool-row-claude');
+  await expect(claudeRow).toContainText('Claude Code');
+  await expect(claudeRow).toContainText('28%');
+  await expect(claudeRow).toContainText('17.42B');
+  await expect(claudeRow).toContainText('142,892');
+
+  const [openCodeBarWidth, claudeBarWidth] = await Promise.all([
+    page.getByTestId('usage-tool-bar-open_code').evaluate((el) => Number.parseFloat((el as HTMLElement).style.width)),
+    page.getByTestId('usage-tool-bar-claude').evaluate((el) => Number.parseFloat((el as HTMLElement).style.width)),
+  ]);
+  expect(openCodeBarWidth).toBeGreaterThan(70);
+  expect(claudeBarWidth).toBeGreaterThan(25);
+  expect(openCodeBarWidth).toBeGreaterThan(claudeBarWidth);
+
+  await expect(page.getByTestId('usage-by-model-card')).toContainText('2.45M');
+  await expect(page.getByTestId('usage-by-model-card')).toContainText('350.0k');
+  await assertNoHorizontalOverflow(page, 'overview-usage-formatted');
+
+  // 6. Light theme terminal stage canvas aligns with soft paper `#f7f8fa` & Windows title in session header
+  await page.getByTestId('nav-workbench').click();
+  await page.getByTestId('pty-session-card-pty-win').click();
+  await expect(page.getByTestId('pty-session-view')).toBeVisible();
+  await expect(page.getByTestId('session-header-title')).toHaveText('cliora');
+  await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+
+  const lightCanvas = await page.evaluate(() => {
+    const stage = document.querySelector('[data-testid="pty-terminal-stage"]') as HTMLElement;
+    const xtermScrollable = stage.querySelector('.xterm-scrollable-element') as HTMLElement | null;
+    const termBgVar = getComputedStyle(document.documentElement).getPropertyValue('--term-bg').trim();
+    return {
+      stageBg: getComputedStyle(stage).backgroundColor,
+      xtermBg: xtermScrollable ? getComputedStyle(xtermScrollable).backgroundColor : null,
+      termBgVar,
+    };
+  });
+  expect(lightCanvas.termBgVar.toLowerCase()).toBe('#f7f8fa');
+  expect(lightCanvas.stageBg).toBe('rgb(247, 248, 250)');
+  expect(lightCanvas.xtermBg).toBe('rgb(247, 248, 250)');
+  await assertNoHorizontalOverflow(page, 'pty-win-light-canvas');
+
   expect(pageErrors).toEqual([]);
 });
