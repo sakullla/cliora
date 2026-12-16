@@ -11,6 +11,7 @@ import {
   decodeBase64Bytes,
   encodeUtf8Base64,
   extractDirectoryBasename,
+  formatShortSessionId,
   formatToolDisplayName,
   getPtyWidthMode,
   ptyBytesPastEnd,
@@ -278,18 +279,16 @@ export function PtySessionView({
     return () => window.cancelAnimationFrame(rafId);
   }, [fontSize, activeCols, activeRows, widthState.mode, inputExpanded, updateScrollHints]);
 
-  // Observe stage size changes (keyboard open/close, input row toggle, orientation change):
-  // ONLY sends debounced `pty_resize` when this mobile device explicitly owns PTY width!
-  useEffect(() => {
-    const stageEl = stageRef.current;
-    if (!stageEl) return;
+  const cancelPendingResize = useCallback(() => {
+    if (resizeTimerRef.current !== null) {
+      window.clearTimeout(resizeTimerRef.current);
+      resizeTimerRef.current = null;
+    }
+  }, []);
 
-    const scheduleResizeIfOwned = () => {
-      updateScrollHints();
-      if (resizeTimerRef.current !== null) {
-        window.clearTimeout(resizeTimerRef.current);
-        resizeTimerRef.current = null;
-      }
+  const scheduleResizeIfOwned = useCallback(
+    (overrideFontSize?: number) => {
+      cancelPendingResize();
       if (
         !canTakePtyWidthRef.current ||
         !shouldSendPtyResize(gridRef.current, deviceIdRef.current, permissionRef.current)
@@ -308,7 +307,8 @@ export function PtySessionView({
         }
         const rect = el.getBoundingClientRect();
         if (rect.width < 100 || rect.height < 60) return;
-        const dims = computeMobilePtyDimensions(rect.width, rect.height, fontSizeRef.current);
+        const targetFont = overrideFontSize ?? fontSizeRef.current;
+        const dims = computeMobilePtyDimensions(rect.width, rect.height, targetFont);
         if (dims.cols === activeColsRef.current && dims.rows === activeRowsRef.current) {
           return;
         }
@@ -319,13 +319,31 @@ export function PtySessionView({
             // non-fatal resize failure
           });
       }, RESIZE_DEBOUNCE_MS);
+    },
+    [cancelPendingResize, session.id],
+  );
+
+  // Cancel any queued resize immediately when session exits, disconnects, or leaves mobile width ownership
+  useEffect(() => {
+    if (!capabilities.canTakePtyWidth || !shouldSendPtyResize(grid, deviceId, permission)) {
+      cancelPendingResize();
+    }
+  }, [capabilities.canTakePtyWidth, grid, deviceId, permission, cancelPendingResize]);
+
+  // Observe stage size changes (keyboard open/close, input row toggle, orientation change):
+  // ONLY sends debounced `pty_resize` when this mobile device explicitly owns PTY width!
+  useEffect(() => {
+    const stageEl = stageRef.current;
+    if (!stageEl) return;
+
+    const handleObservedResize = () => {
+      updateScrollHints();
+      scheduleResizeIfOwned();
     };
 
     let observer: ResizeObserver | null = null;
     if (typeof ResizeObserver !== 'undefined') {
-      observer = new ResizeObserver(() => {
-        scheduleResizeIfOwned();
-      });
+      observer = new ResizeObserver(handleObservedResize);
       observer.observe(stageEl);
     }
 
@@ -333,13 +351,10 @@ export function PtySessionView({
 
     return () => {
       window.cancelAnimationFrame(rafId);
-      if (resizeTimerRef.current !== null) {
-        window.clearTimeout(resizeTimerRef.current);
-        resizeTimerRef.current = null;
-      }
+      cancelPendingResize();
       observer?.disconnect();
     };
-  }, [session.id, updateScrollHints]);
+  }, [session.id, updateScrollHints, scheduleResizeIfOwned, cancelPendingResize]);
 
   // Load initial replay snapshot; buffer any live chunks arriving before replay completes
   useEffect(() => {
@@ -464,22 +479,13 @@ export function PtySessionView({
     }
   };
 
-  const handleFontChange = async (delta: number) => {
+  const handleFontChange = (delta: number) => {
     const nextFont = Math.max(9, Math.min(18, fontSize + delta));
+    if (nextFont === fontSize) return;
+    fontSizeRef.current = nextFont;
     setFontSize(nextFont);
-    if (shouldSendPtyResize(grid, deviceId, permission)) {
-      const stageRect = stageRef.current?.getBoundingClientRect();
-      const dims = computeMobilePtyDimensions(
-        stageRect?.width ?? 360,
-        stageRect?.height ?? 360,
-        nextFont,
-      );
-      try {
-        const updated = await remoteRpc.ptyResize(session.id, dims.cols, dims.rows);
-        onGridUpdated(updated);
-      } catch {
-        // non-fatal resize failure
-      }
+    if (capabilities.canTakePtyWidth && shouldSendPtyResize(grid, deviceId, permission)) {
+      scheduleResizeIfOwned(nextFont);
     }
   };
 
@@ -500,7 +506,10 @@ export function PtySessionView({
         : t('pty.ownerOtherMobile', { cols: activeCols, rows: activeRows });
 
   const toolDisplayName = formatToolDisplayName(session.toolId, adapterCatalog) || session.toolId;
-  const title = extractDirectoryBasename(session.directory, toolDisplayName || session.id);
+  const title = extractDirectoryBasename(
+    session.directory,
+    toolDisplayName || formatShortSessionId(session.id) || session.id,
+  );
 
   const switcherList: PtySessionSwitchItem[] =
     sessionSwitchItems.length > 0
@@ -857,7 +866,7 @@ export function PtySessionView({
                 <button
                   type="button"
                   className="btn btn--xs btn--secondary"
-                  onClick={() => void handleFontChange(-1)}
+                  onClick={() => handleFontChange(-1)}
                   aria-label="Zoom out"
                   data-testid="pty-zoom-out"
                 >
@@ -866,7 +875,7 @@ export function PtySessionView({
                 <button
                   type="button"
                   className="btn btn--xs btn--secondary"
-                  onClick={() => void handleFontChange(1)}
+                  onClick={() => handleFontChange(1)}
                   aria-label="Zoom in"
                   data-testid="pty-zoom-in"
                 >

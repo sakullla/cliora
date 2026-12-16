@@ -591,7 +591,6 @@ export function WorkbenchView({
                           </span>
                           <span className="session-card__host">{hostDisplay}</span>
                         </div>
-                        {shortId && <span className="meta-text mono-wrap">{shortId}</span>}
                       </div>
                       <div className="card__title">{title}</div>
                       {compactDir && (

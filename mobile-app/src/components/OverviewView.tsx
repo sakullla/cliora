@@ -517,7 +517,7 @@ export function OverviewView({
                         const barWidth =
                           tokens > 0 ? Math.max(3, Math.min(100, rawShare)) : 0;
                         const displayName = formatToolDisplayName(
-                          group.label || group.key,
+                          group.toolId || group.key || group.label,
                           overview.snapshot.adapter_catalog,
                         );
                         return (

@@ -302,6 +302,16 @@ textarea:focus-visible {
   background: var(--bg);
 }
 
+/* Immersive session shell clears iOS status bar once at the root so banners or session header never collide or double-pad */
+.app-shell--session {
+  padding-top: env(safe-area-inset-top, 0px);
+  background: var(--surface);
+}
+
+.app-shell--session .app-main {
+  background: var(--bg);
+}
+
 .top-bar {
   position: relative;
   z-index: 22;
@@ -1485,7 +1495,7 @@ textarea:focus-visible {
 }
 
 .session-header--immersive {
-  padding: calc(6px + env(safe-area-inset-top, 0px)) 10px 6px;
+  padding: 6px 10px;
   background: var(--surface-glass);
   backdrop-filter: blur(12px);
   -webkit-backdrop-filter: blur(12px);
@@ -2486,7 +2496,7 @@ textarea:focus-visible {
   flex-shrink: 0;
   background: var(--surface);
   border-top: 1px solid var(--line);
-  padding: 6px 8px calc(6px + env(safe-area-inset-bottom, 0px));
+  padding: 6px 6px calc(6px + env(safe-area-inset-bottom, 0px));
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -2495,14 +2505,14 @@ textarea:focus-visible {
 .pty-keybar-wrap {
   display: flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   min-width: 0;
 }
 
 .pty-keybar {
   display: flex;
   align-items: center;
-  gap: 3px;
+  gap: 2px;
   overflow-x: auto;
   flex: 1;
   min-width: 0;
@@ -2517,14 +2527,14 @@ textarea:focus-visible {
 
 .key-pill {
   min-height: 34px;
-  min-width: 32px;
-  padding: 4px 7px;
+  min-width: 28px;
+  padding: 4px 5px;
   border-radius: 7px;
   border: 1px solid var(--control-line);
   background: var(--surface-2);
   color: var(--text);
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: 11px;
   font-weight: 600;
   white-space: nowrap;
   flex-shrink: 0;
@@ -2538,13 +2548,13 @@ textarea:focus-visible {
 }
 
 .key-pill--arrow {
-  min-width: 28px;
-  padding: 4px 5px;
+  min-width: 24px;
+  padding: 4px 3px;
 }
 
 .key-pill--toggle {
-  min-width: 34px;
-  padding: 4px 7px;
+  min-width: 32px;
+  padding: 4px 6px;
   background: var(--surface);
   color: var(--text-2);
 }

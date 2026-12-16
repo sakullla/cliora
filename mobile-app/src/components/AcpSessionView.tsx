@@ -7,6 +7,7 @@ import {
   buildEffectiveElicitationContent,
   extractDirectoryBasename,
   formatRemainingCountdown,
+  formatShortSessionId,
   formatToolDisplayName,
   isPersistentPermissionOptionKind,
   validateImageAttachment,
@@ -475,7 +476,10 @@ export function AcpSessionView({
     formatToolDisplayName(snapshot.toolId, adapterCatalog) || snapshot.toolId;
   const title =
     snapshot.info?.title ||
-    extractDirectoryBasename(snapshot.directory, toolDisplayName || snapshot.id);
+    extractDirectoryBasename(
+      snapshot.directory,
+      toolDisplayName || formatShortSessionId(snapshot.id) || snapshot.id,
+    );
   const completedPlanCount = (snapshot.plan ?? []).filter((e) => e.status === 'completed').length;
   const stateKey = `wb.state.${snapshot.state}` as Parameters<typeof t>[0];
   const statusTone =
