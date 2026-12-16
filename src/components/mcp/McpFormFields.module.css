@@ -91,11 +91,23 @@
 .pasteToggle:hover:not(:disabled) { border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent); box-shadow: none; }
 .pasteToggle[aria-expanded='true'] { border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent); }
 .pasteBox { display: grid; gap: var(--space-2); padding: var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface-2); animation: reveal var(--medium) var(--ease); }
-.pasteBox > p { margin: 0; color: var(--text); font-size: var(--fs-body); font-weight: var(--fw-regular); line-height: 1.5; }
-.pasteBox textarea { width: 100%; font-family: var(--font-mono); font-size: var(--fs-body); font-weight: var(--fw-regular); }
-.pasteActions { display: flex; justify-content: flex-end; gap: var(--space-2); }
+.pasteHead { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-2); }
+.pasteHead > p { margin: 0; color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-regular); line-height: 1.5; }
+.pasteClose, .pasteClose:hover:not(:disabled) { flex: none; display: grid; place-items: center; width: 24px; height: 24px; min-height: 24px; padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text-3); box-shadow: none; }
+.pasteClose:hover:not(:disabled) { background: var(--row-hover); color: var(--text); }
+.pasteBox textarea { width: 100%; font-family: var(--font-mono); font-size: var(--fs-caption); font-weight: var(--fw-regular); line-height: 1.5; }
+.pastePreview { display: grid; gap: var(--space-2); padding: var(--space-2) var(--space-2_5); border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
+.pasteMultiHead { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); font-size: var(--fs-caption); color: var(--text-2); }
+.pasteMultiList { display: grid; gap: var(--space-1_5); margin: 0; padding: 0; list-style: none; }
+.pasteMultiList > li + li { padding-top: var(--space-1_5); border-top: 1px solid var(--line); }
+.pastePreviewRow { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); min-width: 0; }
+.pastePreviewInfo { display: grid; gap: var(--space-0_5); min-width: 0; flex: 1; }
+.pastePreviewTitle { display: flex; align-items: center; gap: var(--space-1_5); min-width: 0; }
+.pastePreviewTitle strong { font-size: var(--fs-control); font-weight: var(--fw-semibold); color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pastePreviewInfo code { font-family: var(--font-mono); font-size: var(--fs-micro); color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pasteWarning { font-size: var(--fs-micro); color: var(--warning); line-height: 1.4; }
 /* Sits in the header row beside the paste button, so it never pushes fields down. */
-.pasteNotice { display: inline-flex; flex: 1; justify-content: flex-end; align-items: center; gap: var(--space-1_5); min-width: 0; overflow: hidden; color: var(--text); font-size: var(--fs-body); font-weight: var(--fw-regular); white-space: nowrap; text-overflow: ellipsis; animation: fade-in var(--medium) var(--ease); }
+.pasteNotice { display: inline-flex; flex: 1; justify-content: flex-end; align-items: center; gap: var(--space-1_5); min-width: 0; overflow: hidden; color: var(--text); font-size: var(--fs-caption); font-weight: var(--fw-medium); white-space: nowrap; text-overflow: ellipsis; animation: fade-in var(--medium) var(--ease); }
 .pasteNotice svg { flex: none; color: var(--accent); }
 
 @container (max-width: 420px) {

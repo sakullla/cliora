@@ -1,13 +1,13 @@
-import { useEffect, useId, useState, type ClipboardEvent } from 'react';
+import { useEffect, useId, useMemo, useState, type ClipboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
-import { isRemoteMcp, mcpCommandLine, mcpDraftIssues, parseMcpServerCollection, type KeyValueRow, type McpParsedServer } from '../../lib/mcp';
+import { isRemoteMcp, mcpCommandLine, mcpDraftIssues, mcpParseIssueTexts, mcpTransportBadge, parseMcpServerCollection, type KeyValueRow, type McpParsedServer } from '../../lib/mcp';
 import { writeClipboard } from '../../lib/clipboard';
 import type { McpDraft, McpTransport } from '../../types/resources';
 import { Icon } from '../Icon';
 import { KeyValueRows } from './KeyValueRows';
 import { navigateChoices } from '../../lib/choiceNavigation';
 import styles from './McpFormFields.module.css';
-import { Button } from '../ui';
+import { Badge, Button } from '../ui';
 
 const transports: Array<{ value: McpTransport; label: string; icon: 'terminal' | 'globe' }> = [
   { value: 'stdio', label: 'stdio', icon: 'terminal' },
@@ -34,7 +34,6 @@ export function McpFormFields({ draft, onChange, envRows, onEnvRowsChange, heade
   const id = useId();
   const [pasteOpen, setPasteOpen] = useState(initialPasteOpen || !!initialPasteText);
   const [pasteText, setPasteText] = useState(initialPasteText);
-  const [pasteError, setPasteError] = useState('');
   const [pasteNotice, setPasteNotice] = useState('');
   const [urlBlurred, setUrlBlurred] = useState(false);
   const [copied, setCopied] = useState(false);
@@ -48,6 +47,8 @@ export function McpFormFields({ draft, onChange, envRows, onEnvRowsChange, heade
     const timer = window.setTimeout(() => setPasteNotice(''), 4000);
     return () => window.clearTimeout(timer);
   }, [pasteNotice]);
+  const liveParsed = useMemo(() => (pasteText.trim() ? parseMcpServerCollection(pasteText) : []), [pasteText]);
+  const liveError = pasteText.trim().length > 0 && liveParsed.length === 0 ? t('library.resources.pasteImportError') : '';
   const issues = mcpDraftIssues(draft);
   const nameIssue = issues.name === 'nameInvalid' || (showIssues && issues.name) ? issues.name : undefined;
   const commandIssue = showIssues ? issues.command : undefined;
@@ -56,21 +57,38 @@ export function McpFormFields({ draft, onChange, envRows, onEnvRowsChange, heade
   const cardOn = (value: McpTransport) => value === 'stdio' ? draft.transport === 'stdio' : isRemoteMcp(draft.transport);
   const cwd = draft.transport === 'stdio' ? (draft.cwd ?? '').trim() : '';
 
-  function imported(parsed: McpParsedServer[], source: string) {
-    const needsCorrection = onImport?.(parsed, source) ?? false;
-    setPasteNotice(t('tools.mcp.pasted'));
-    return needsCorrection;
+  function serverSummary(server: McpParsedServer) {
+    return isRemoteMcp(server.transport)
+      ? (server.url.trim() || t('library.resources.noUrl'))
+      : (mcpCommandLine(server.command, server.args) || t('library.resources.noCommand'));
   }
-  function applyPaste() {
-    const parsed = parseMcpServerCollection(pasteText);
-    if (!parsed.length) { setPasteError(t('library.resources.pasteImportError')); return; }
-    const needsCorrection = imported(parsed, pasteText);
-    setPasteError('');
+
+  function applyParsed(parsed: McpParsedServer[], source: string) {
+    if (!parsed.length) return;
+    const needsCorrection = onImport?.(parsed, source) ?? false;
+    const filledName = parsed.length === 1 ? (parsed[0].name.trim() || draft.name.trim()) : '';
+    setPasteNotice(filledName ? t('library.resources.pasteImportFilled', { name: filledName }) : t('tools.mcp.pasted'));
     if (!needsCorrection) {
       setPasteText('');
       setPasteOpen(false);
     }
   }
+
+  function handlePasteBoxPaste(event: ClipboardEvent<HTMLTextAreaElement>) {
+    if (!onImport) return;
+    // Only auto-fill when pasting into an empty/fully-selected box so partial edits aren't hijacked.
+    const el = event.currentTarget;
+    const replacesAll = el.selectionStart === 0 && el.selectionEnd === el.value.length;
+    if (!replacesAll && el.value.trim()) return;
+    const text = event.clipboardData.getData('text/plain');
+    if (!text.trim()) return;
+    const parsed = parseMcpServerCollection(text);
+    if (parsed.length === 1 && parsed[0].invalid.length === 0) {
+      event.preventDefault();
+      applyParsed(parsed, text);
+    }
+  }
+
   function pasteIntoName(event: ClipboardEvent<HTMLInputElement>) {
     if (!onImport) return;
     const text = event.clipboardData.getData('text/plain');
@@ -78,23 +96,74 @@ export function McpFormFields({ draft, onChange, envRows, onEnvRowsChange, heade
     const parsed = parseMcpServerCollection(text);
     if (!parsed.length) return;
     event.preventDefault();
-    if (imported(parsed, text)) {
-      setPasteText(text);
-      setPasteOpen(true);
+    if (parsed.length === 1) {
+      applyParsed(parsed, text);
+      return;
     }
+    setPasteText(text);
+    setPasteOpen(true);
   }
 
   return <div className={styles.form}>
     {(onImport || title) && <div className={styles.formHead}>
       {title ? <h3>{title}</h3> : <span />}
       {pasteNotice && <span className={styles.pasteNotice} role="status"><Icon name="check" size={14} />{pasteNotice}</span>}
-      {onImport && <button type="button" className={styles.pasteToggle} aria-expanded={pasteOpen} disabled={disabled} onClick={() => { setPasteOpen((value) => !value); setPasteError(''); setPasteNotice(''); }}><Icon name="clipboard" size={14} />{t('library.resources.pasteImport')}</button>}
+      {onImport && <button type="button" className={styles.pasteToggle} aria-expanded={pasteOpen} disabled={disabled} onClick={() => { setPasteOpen((value) => !value); setPasteNotice(''); }}><Icon name="clipboard" size={14} />{t('library.resources.pasteImport')}</button>}
     </div>}
-    {onImport && pasteOpen && <div className={styles.pasteBox}>
-      <p>{t('library.resources.pasteImportHint')}</p>
-      <textarea aria-label={t('library.resources.pasteImportAria')} rows={4} value={pasteText} spellCheck={false} onChange={(event) => setPasteText(event.target.value)} placeholder={'{"mcpServers":{"name":{"command":"npx","args":["-y","pkg"]}}}'} />
-      {pasteError && <p className={styles.fieldError} role="alert">{pasteError}</p>}
-      <div className={styles.pasteActions}><Button onClick={() => { setPasteOpen(false); setPasteError(''); }}>{t('library.resources.back')}</Button><Button variant="primary" disabled={!pasteText.trim()} onClick={applyPaste}>{t('library.resources.pasteImportApply')}</Button></div>
+    {onImport && pasteOpen && <div className={styles.pasteBox} data-mcp-paste-box="">
+      <div className={styles.pasteHead}>
+        <p>{t('library.resources.pasteImportHint')}</p>
+        <button type="button" className={styles.pasteClose} aria-label={t('common.dialog.close')} onClick={() => { setPasteOpen(false); }}><Icon name="close" size={14} /></button>
+      </div>
+      <textarea
+        aria-label={t('library.resources.pasteImportAria')}
+        rows={4}
+        value={pasteText}
+        spellCheck={false}
+        onChange={(event) => setPasteText(event.target.value)}
+        onPaste={handlePasteBoxPaste}
+        placeholder={'{"mcpServers":{"name":{"command":"npx","args":["-y","pkg"]}}}'}
+      />
+      {liveError && <p className={styles.fieldError} role="alert">{liveError}</p>}
+      {liveParsed.length === 1 && (() => {
+        const item = liveParsed[0];
+        const warning = mcpParseIssueTexts(t, item).join(' ');
+        return <div className={styles.pastePreview} data-mcp-paste-preview="">
+          <div className={styles.pastePreviewRow}>
+            <div className={styles.pastePreviewInfo}>
+              <div className={styles.pastePreviewTitle}>
+                <strong>{item.name.trim() || draft.name.trim() || t('tools.mcp.batchUnnamed', { index: 1 })}</strong>
+                <Badge tone={isRemoteMcp(item.transport) ? 'info' : 'neutral'}>{mcpTransportBadge(item.transport)}</Badge>
+              </div>
+              <code>{serverSummary(item)}</code>
+              {warning && <small className={styles.pasteWarning}>{warning}</small>}
+            </div>
+            <Button variant="primary" size="sm" onClick={() => applyParsed([item], pasteText)}>{t('library.resources.pasteImportApply')}</Button>
+          </div>
+        </div>;
+      })()}
+      {liveParsed.length > 1 && <div className={styles.pastePreview} data-mcp-paste-preview="">
+        <div className={styles.pasteMultiHead}>
+          <span>{t('library.resources.pasteImportMatchedMulti', { count: liveParsed.length })}</span>
+          <Button variant="primary" size="sm" onClick={() => applyParsed(liveParsed, pasteText)}>{t('library.resources.pasteImportBatch', { count: liveParsed.length })}</Button>
+        </div>
+        <ul className={styles.pasteMultiList}>
+          {liveParsed.map((item, idx) => {
+            const warning = mcpParseIssueTexts(t, item).join(' ');
+            return <li key={`${idx}-${item.name}`} className={styles.pastePreviewRow}>
+              <div className={styles.pastePreviewInfo}>
+                <div className={styles.pastePreviewTitle}>
+                  <strong>{item.name.trim() || t('tools.mcp.batchUnnamed', { index: idx + 1 })}</strong>
+                  <Badge tone={isRemoteMcp(item.transport) ? 'info' : 'neutral'}>{mcpTransportBadge(item.transport)}</Badge>
+                </div>
+                <code>{serverSummary(item)}</code>
+                {warning && <small className={styles.pasteWarning}>{warning}</small>}
+              </div>
+              <Button variant="ghost" size="sm" onClick={() => applyParsed([item], pasteText)}>{t('library.resources.pasteImportFillOne')}</Button>
+            </li>;
+          })}
+        </ul>
+      </div>}
     </div>}
     <label className={styles.field}>{t('tools.mcp.name')}
       <input aria-label={t('tools.mcp.nameAria')} aria-invalid={!!nameIssue || undefined} aria-describedby={nameIssue ? `${id}-name` : undefined} value={draft.name} disabled={disabled} spellCheck={false} autoComplete="off" onChange={(event) => onChange({ ...draft, name: event.target.value })} onPaste={pasteIntoName} placeholder={t('tools.mcp.namePlaceholder')} />

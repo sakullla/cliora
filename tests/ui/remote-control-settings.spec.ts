@@ -18,6 +18,7 @@ import { agentMessage, installAcpMock, openWorkbench, snapshot, toolItem } from 
 
 type MobileMockOptions = {
   enabled?: boolean;
+  remoteSshEnabled?: boolean;
   listenError?: string | null;
   portConflictError?: string | null;
   relayActiveDespiteListenError?: boolean;
@@ -278,6 +279,20 @@ async function installMobileRemoteHarness(page: Page, options: MobileMockOptions
         const set = eventListeners.get(args.event);
         set?.delete(args.eventId ?? args.handler);
         return origInvoke(command, args);
+      }
+
+      if (command === 'get_bootstrap' && typeof opts.remoteSshEnabled === 'boolean') {
+        const result = await origInvoke(command, args);
+        if (result && typeof result === 'object' && 'preferences' in result) {
+          return {
+            ...result,
+            preferences: {
+              ...result.preferences,
+              remote_ssh_enabled: opts.remoteSshEnabled,
+            },
+          };
+        }
+        return result;
       }
 
       if (command === 'mobile_remote_status') return buildStatus();
@@ -650,22 +665,24 @@ async function openMobileRemoteSettings(page: Page) {
 
 const getCalls = (page: Page) => page.evaluate(() => (window as any).__mobileRemoteTest.calls);
 
-test('sidebar capsule & one-step handoff dialog: enable in one click, live pairing event, and listen error state', async ({ page }) => {
+test('sidebar capsule is hidden when off, appears fused when enabled, and supports one-step handoff + live pairing', async ({ page }) => {
   const pageErrors: string[] = [];
   page.on('pageerror', (err) => pageErrors.push(err.message));
 
-  await installAcpMock(page);
-  await installMobileRemoteHarness(page, { enabled: false });
+  await installAcpMock(page, {
+    conversations: [snapshot({ id: 'a1', state: 'running', timeline: [agentMessage('m1', 'ready')] })],
+  });
+  await installMobileRemoteHarness(page, { enabled: false, remoteSshEnabled: true });
   await page.goto('/');
+  await openWorkbench(page);
 
-  // Sidebar status capsule reflects off state initially.
+  // Sidebar remote indicator stays hidden while mobile remote control is disabled.
   const capsule = page.locator('[data-mobile-remote-capsule]');
-  await expect(capsule).toBeVisible();
-  await expect(capsule).toHaveAttribute('data-state', 'off');
-  await expect(capsule).toContainText('未开启');
+  await expect(capsule).toHaveCount(0);
+  await expect(page.locator('.sidebar-host')).toBeVisible();
 
-  // Clicking capsule opens the lightweight handoff dialog with one-step enable.
-  await capsule.click();
+  // Clicking the workbench handoff action opens the lightweight dialog with one-step enable.
+  await page.locator('[data-tool="mobile-handoff"]').click();
   const dialog = page.locator('[data-mobile-handoff-dialog]');
   await expect(dialog).toBeVisible();
   await expect(dialog.locator('[data-mobile-handoff-off]')).toBeVisible();
@@ -676,9 +693,21 @@ test('sidebar capsule & one-step handoff dialog: enable in one click, live pairi
   await expect(dialog.locator('[data-mobile-pair-web-url]')).toContainText('http://192.168.1.42:37219/#pair=MOCK_WEB_1');
   await expect(dialog.locator('[data-mobile-pair-short-code]')).toHaveText('ABCD-1001');
 
-  // Sidebar capsule updates to online state automatically.
+  // Sidebar remote button appears fused with the host switcher on the exact same footer row as theme switch.
+  await expect(capsule).toBeVisible();
   await expect(capsule).toHaveAttribute('data-state', 'online');
-  await expect(capsule).toContainText('1 台在线');
+  await expect(capsule).toHaveAttribute('aria-label', '手机远程 · 1 台在线');
+  const hostBox = await page.locator('.sidebar-host').boundingBox();
+  const capsuleBox = await capsule.boundingBox();
+  const themeBox = await page.locator('.theme-switch').boundingBox();
+  expect(hostBox).not.toBeNull();
+  expect(capsuleBox).not.toBeNull();
+  expect(themeBox).not.toBeNull();
+  const hostMidY = hostBox!.y + hostBox!.height / 2;
+  const capsuleMidY = capsuleBox!.y + capsuleBox!.height / 2;
+  const themeMidY = themeBox!.y + themeBox!.height / 2;
+  expect(Math.abs(hostMidY - capsuleMidY)).toBeLessThanOrEqual(4);
+  expect(Math.abs(hostMidY - themeMidY)).toBeLessThanOrEqual(4);
 
   // Real-time `device_paired` event shows immediate pairing success banner with device name & Web platform.
   await page.evaluate(() => {
@@ -695,10 +724,10 @@ test('sidebar capsule & one-step handoff dialog: enable in one click, live pairi
   await expect(success).toContainText('已配对成功：Safari on iPhone');
   await expect(success).toContainText('Web 浏览器');
 
-  // Turning off remote control from the dialog disconnects and returns capsule to off.
+  // Turning off remote control from the dialog disconnects and hides the sidebar remote button again.
   await dialog.getByRole('button', { name: '关闭远程控制' }).click();
   await expect(dialog.locator('[data-mobile-handoff-off]')).toBeVisible();
-  await expect(capsule).toHaveAttribute('data-state', 'off');
+  await expect(capsule).toHaveCount(0);
   expect(pageErrors).toEqual([]);
 });
 

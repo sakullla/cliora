@@ -69,9 +69,13 @@ const REVEAL_FRAMES = 90;
  *  reveal from matching one an earlier mount applied. */
 let revealScopes = 0;
 /** How many frames a jump to the latest output re-checks virtualized row heights after jumping. */
-const CONVERGE_FRAMES = 24;
+const CONVERGE_FRAMES = 32;
 /** How long an explicit jump-to-latest guards against stale/layout scroll events while converging. */
-const JUMP_PIN_MS = 400;
+const JUMP_PIN_MS = 600;
+/** Brief window after a programmatic follow-bottom write so async pre-write scroll events cannot break follow. */
+const FOLLOW_WRITE_GRACE_MS = 80;
+/** Window right after jumpToLatest during which tiny residual trackpad inertia ticks are ignored. */
+const JUMP_INERTIA_GRACE_MS = 250;
 /** Frames a detail-view switch keeps the reading position while rows re-measure (ADR-4). */
 const DETAIL_SETTLE_FRAMES = 40;
 /** Frames a detail-view switch keeps the reading position while rows re-measure (ADR-5). */
@@ -1130,6 +1134,8 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
   const pinFrameRef = useRef(0);
   /** Grace deadline for an explicit jumpToLatest so queued/layout scroll events cannot disengage it. */
   const jumpPinUntilRef = useRef(-Infinity);
+  /** Most recent programmatic scrollToBottomNow write, used to recognize stale pre-write scroll events (R4). */
+  const lastFollowWriteRef = useRef<{ at: number; prevTop: number }>({ at: -Infinity, prevTop: 0 });
   /** Single RAF lock for programmatic bottom writes (R3). */
   const followRafRef = useRef(0);
   /** The scroll position & dimensions left behind by the last scroll event or follow write. */
@@ -1401,19 +1407,26 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
     // without accumulating multi-pixel rounding drift across dozens of unmounted rows (R3).
     measureElement: (element, entry, instance) => {
       const box = entry?.borderBoxSize?.[0];
-      // A display:none pane reports every row as zero during the deferred unmount.
-      // Preserve its real measurements for the first frame back at the saved anchor.
-      if (!active) {
+      const fallback = () => {
         const index = instance.indexFromElement(element);
         const segment = segmentsRef.current[index];
         return segment ? instance.itemSizeCache.get(instance.options.getItemKey(index)) ?? estimateSegment(segment) : 0;
+      };
+      // A display:none or zero-height pane reports every row as zero during hide/unmount.
+      // Preserve its real measurements so virtualizer never applies a huge negative delta to scrollTop.
+      if (!activeRef.current || !logRef.current || logRef.current.clientHeight === 0) {
+        return fallback();
       }
-      if (box) return Math.round(box.blockSize * 4) / 4;
+      if (box) {
+        const measured = Math.round(box.blockSize * 4) / 4;
+        return measured > 0 ? measured : fallback();
+      }
       if (!entry) {
         const cached = instance.itemSizeCache.get(instance.options.getItemKey(instance.indexFromElement(element)));
-        if (cached !== undefined) return cached;
+        if (cached !== undefined && cached > 0) return cached;
       }
-      return Math.round(element.getBoundingClientRect().height * 4) / 4;
+      const rectHeight = Math.round(element.getBoundingClientRect().height * 4) / 4;
+      return rectHeight > 0 ? rectHeight : fallback();
     },
     gap: metrics.gap,
     scrollMargin: metrics.margin,
@@ -1465,6 +1478,8 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
   }, [active, renderRows, following, fullFrom, segmentCount]);
   /** Synchronously writes scrollTop to bottom and keeps tracking refs and virtualizer offset aligned (R4). */
   const scrollToBottomNow = useCallback((node: HTMLDivElement) => {
+    const beforeTop = node.scrollTop;
+    lastFollowWriteRef.current = { at: performance.now(), prevTop: beforeTop };
     node.scrollTo({ top: node.scrollHeight, behavior: 'instant' });
     const maxTop = Math.max(0, node.scrollHeight - node.clientHeight);
     if (node.scrollTop < maxTop - 1) node.scrollTop = node.scrollHeight;
@@ -1514,8 +1529,12 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
     writeTimelineSizes(sessionId, measured);
   }, [sessionId]);
   virtualizer.shouldAdjustScrollPositionOnItemSizeChange ??= (item, _delta, instance) => {
-    if (followRef.current) return false;
+    if (followRef.current || pinFrameRef.current !== 0 || performance.now() < jumpPinUntilRef.current) return false;
     const offset = logRef.current?.scrollTop ?? 0;
+    // Never let virtualizer overwrite DOM scrollTop from a stale cached scrollOffset (e.g. 0
+    // on initial mount or after a pane switch), which would teleport the timeline back to top.
+    const virtualOffset = instance.scrollOffset;
+    if (virtualOffset == null || Math.abs(virtualOffset - offset) > 4) return false;
     if (!instance.itemSizeCache.has(item.key)) return item.start < offset;
     return item.end <= offset && instance.scrollDirection !== 'backward';
   };
@@ -2172,7 +2191,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
     if (!node) return;
     const wasFollowing = followRef.current;
     const startMaxTop = Math.max(0, node.scrollHeight - node.clientHeight);
-    const needsConvergence = !wasFollowing || startMaxTop - node.scrollTop > FOLLOW_SLACK;
+    const needsConvergence = !wasFollowing || startMaxTop - node.scrollTop > 2;
     readerTookOver();
     pinnedActiveTurnRef.current = null;
     stopPin();
@@ -2195,12 +2214,13 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
     setFollowing(true);
     setAnchor(null);
     scrollToBottomNow(node);
+    scheduleFollowBottom();
     rememberPosition(node, true);
     if (needsConvergence) {
       convergeBottom();
     }
     scheduleActiveTurnReport();
-  }, [readerTookOver, rememberPosition, scrollToBottomNow, scheduleActiveTurnReport]);
+  }, [readerTookOver, rememberPosition, scrollToBottomNow, scheduleFollowBottom, scheduleActiveTurnReport]);
 
   useEffect(() => {
     if (!trackActiveTurn || !active) {
@@ -2264,7 +2284,9 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
       }
       scrollToBottomNow(target);
       const distance = target.scrollHeight - target.scrollTop - target.clientHeight;
-      const arrived = distance <= 2;
+      const lastIndex = segmentsRef.current.length - 1;
+      const lastRowMounted = lastIndex < 0 || Boolean(innerRef.current?.querySelector(`[data-acp-row][data-index="${lastIndex}"]`));
+      const arrived = distance <= 2 && lastRowMounted;
       stable = arrived && Math.abs(target.scrollHeight - lastHeight) <= 1 ? stable + 1 : 0;
       lastHeight = target.scrollHeight;
       frames += 1;
@@ -2511,10 +2533,15 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
           if (innerCanScrollInDirection(event.target, event.currentTarget, event.deltaY)) {
             return;
           }
+          const now = performance.now();
+          // Ignore tiny residual macOS trackpad momentum ticks immediately after an explicit jumpToLatest click.
+          if (now < jumpPinUntilRef.current && now - downIntentRef.current < JUMP_INERTIA_GRACE_MS && Math.abs(event.deltaY) < 4) {
+            return;
+          }
           pinnedActiveTurnRef.current = null;
           stopPin();
           downIntentRef.current = -Infinity;
-          upIntentRef.current = performance.now();
+          upIntentRef.current = now;
           return;
         }
         if (event.deltaY > 0 && !innerCanScrollInDirection(event.target, event.currentTarget, event.deltaY)) {
@@ -2628,7 +2655,11 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
           userUp,
           userDown,
           scrollbarDrag: scrollbarDragRef.current,
-          pinning: pinFrameRef.current !== 0 || now < jumpPinUntilRef.current,
+          pinning: pinFrameRef.current !== 0
+            || now < jumpPinUntilRef.current
+            || (!userUp && !scrollbarDragRef.current
+              && now - lastFollowWriteRef.current.at < FOLLOW_WRITE_GRACE_MS
+              && Math.abs(clampedTop - lastFollowWriteRef.current.prevTop) <= 4),
           slack: FOLLOW_SLACK,
         });
         if (decision.clearFollowHold) {

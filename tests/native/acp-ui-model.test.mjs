@@ -2321,3 +2321,25 @@ test('R9/T4: AskUser redesign enforces adaptive 62vh/560px card, top-down field 
   assert.match(dockTsx, /step\.kind === 'form-field' && step\.primaryField/);
   assert.match(dockTsx, /step\.kind === 'question'/);
 });
+
+test('buildSegments groups remote reattached/truncated live turns with yolo_allowed notices into a work process', () => {
+  // 1. Reattached remote session: replayed user message has turnId === '', live tools & yolo_allowed have turnId === 'turn-9'.
+  const reattached = [
+    user('u-replay', ''),
+    toolItem('t1', { turnId: 'turn-9', toolKind: 'execute' }),
+    { kind: 'notice', id: 'n1', level: 'info', code: 'yolo_allowed', turnId: 'turn-9', text: '已自动允许：git diff（Allow）' },
+    toolItem('t2', { turnId: 'turn-9', toolKind: 'execute' }),
+    { kind: 'notice', id: 'n2', level: 'info', code: 'yolo_allowed', turnId: 'turn-9', text: '已自动允许：grep（Allow）' },
+  ];
+  assert.deepEqual(shape(buildSegments(reattached, { turnOpen: true })), ['u-replay', 'process[tool:t1,n1,tool:t2,n2]']);
+
+  // 2. Truncated remote replay: live turn tool calls & yolo_allowed arrive without a preceding user message.
+  const truncated = [
+    { kind: 'notice', id: 'n-trunc', level: 'warning', code: 'remote_replay_truncated', turnId: '', text: '远端回放已达到保留上限，仅显示最近的消息' },
+    toolItem('t1', { turnId: 'turn-12', toolKind: 'execute' }),
+    { kind: 'notice', id: 'n1', level: 'info', code: 'yolo_allowed', turnId: 'turn-12', text: '已自动允许：git diff（Allow）' },
+    toolItem('t2', { turnId: 'turn-12', toolKind: 'execute' }),
+    { kind: 'notice', id: 'n2', level: 'info', code: 'yolo_allowed', turnId: 'turn-12', text: '已自动允许：grep（Allow）' },
+  ];
+  assert.deepEqual(shape(buildSegments(truncated, { turnOpen: true })), ['n-trunc', 'process[tool:t1,n1,tool:t2,n2]']);
+});

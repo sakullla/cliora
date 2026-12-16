@@ -259,6 +259,16 @@ export function isDirectDesktopWebUrl(ticket: IssuedPairingTicket | null): boole
   return true;
 }
 
+export function isLoopbackEndpointUrl(rawUrl: string): boolean {
+  try {
+    const normalized = rawUrl.trim().replace(/^ws:/i, 'http:').replace(/^wss:/i, 'https:');
+    const host = new URL(normalized).hostname.toLowerCase();
+    return host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]';
+  } catch {
+    return false;
+  }
+}
+
 export async function copyTextSafe(text: string): Promise<boolean> {
   try {
     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {

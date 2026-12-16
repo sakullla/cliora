@@ -182,9 +182,9 @@ test('an MCP import preview names the entry it cannot preview, aligns values and
   const editor = page.getByRole('dialog', { name: '新建 MCP' });
   await editor.getByRole('button', { name: '粘贴导入' }).click();
   await editor.getByRole('textbox', { name: '粘贴 MCP JSON' }).fill(JSON.stringify({ mcpServers: { good: { command: 'npx', args: ['-y', 'good-server'] }, bad: { command: 'uvx', args: ['bad-server'] } } }));
-  await editor.getByRole('button', { name: '解析并填入' }).click();
+  await editor.getByRole('button', { name: '批量导入 2 项' }).click();
   const review = page.getByRole('dialog', { name: '审查 MCP 导入' });
-  await review.getByRole('button', { name: '预览选中的 2 项' }).click();
+  // Auto-previews on open without requiring an extra click.
   const items = review.getByRole('list', { name: '待导入 MCP 列表' }).locator(':scope > li');
   const good = items.filter({ hasText: 'good-server' });
   const bad = items.filter({ hasText: 'bad-server' });

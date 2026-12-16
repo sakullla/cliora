@@ -11,7 +11,7 @@ import { StatusBanner } from '../../components/StatusBanner';
 import { SkeletonRows } from '../../components/Skeleton';
 import { ScopeMarks, samePath, scopeLabel } from './CliMarks';
 import { confirmAction } from '../../lib/confirm';
-import { blankMcpDraft, editableRowsOf, hasMcpIssues, isRemoteMcp, keptMcpArgs, mcpCopyName, mcpCwdOf, mcpDefaultName, mcpDraftIssues, mcpDraftOf, mcpParseIssueTexts, mcpSummary, mcpTransportBadge, recordOfRows, type KeyValueRow, type McpParsedServer } from '../../lib/mcp';
+import { applyParsedServer, blankMcpDraft, editableRowsOf, hasMcpIssues, isRemoteMcp, keptMcpArgs, mcpCopyName, mcpCwdOf, mcpDefaultName, mcpDraftIssues, mcpDraftOf, mcpParseIssueTexts, mcpSummary, mcpTransportBadge, recordOfRows, type KeyValueRow, type McpParsedServer } from '../../lib/mcp';
 import { McpFormFields } from '../../components/mcp/McpFormFields';
 import { McpBatchImport, type McpBatchItem } from '../../components/mcp/McpBatchImport';
 import { useFeedback } from '../../lib/toast';
@@ -243,8 +243,23 @@ export function LibraryMcp({ active, tools, projects, createSignal = 0, onCountC
   }, [createSignal]);
 
   function importJson(parsed: McpParsedServer[], source: string) {
+    // Single server fills the form directly in place so the user can review fields,
+    // pick target CLIs on the right, and save in one step.
+    if (parsed.length === 1 && draft) {
+      const server = parsed[0];
+      const applied = applyParsedServer(draft, server);
+      setDraft(applied.draft);
+      setEnvRows(applied.envRows);
+      setHeaderRows(applied.headerRows);
+      setShowIssues(false);
+      const warning = mcpParseIssueTexts(t, server).join(' ');
+      setDialogError(warning ? t('library.resources.pasteImportWarning', { detail: warning }) : '');
+      setImportSource('');
+      return false;
+    }
+    // Multiple servers open the streamlined batch import dialog.
     // Explicit names are claimed first, so a generated default never takes a name a later entry carries.
-    const explicit = parsed.map(server => server.name.trim() || (parsed.length === 1 ? draft?.name.trim() ?? '' : ''));
+    const explicit = parsed.map(server => server.name.trim());
     const taken = new Set([...definitions.map(item => item.name), ...explicit.filter(Boolean)]);
     const items = parsed.map((server, index): McpBatchItem => {
       let name = explicit[index];

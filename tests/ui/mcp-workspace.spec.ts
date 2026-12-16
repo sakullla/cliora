@@ -240,25 +240,39 @@ test('a conflicting target compares both contents and needs the explicit replace
   expect(commit.args.targets).toEqual([expect.objectContaining({ toolId: 'codex', allowReplace: true, previewToken: 'token-1', baselineHash: 'hash-old' })]);
 });
 
-test('batch import keeps the paste review and previews and commits the same current-CLI target', async ({ page }) => {
+test('single-server paste fills the form directly, and multi-server batch import auto-previews and commits current-CLI target', async ({ page }) => {
   await install(page);
   await page.getByRole('button', { name: '添加 MCP', exact: true }).first().click();
   const editor = page.getByRole('article', { name: '添加 MCP' });
   await expect(editor).toBeVisible();
   await editor.getByRole('button', { name: '粘贴导入' }).click();
-  const source = JSON.stringify({ mcpServers: { imported: { command: 'npx', args: ['-y', 'imported'] } } });
-  await editor.getByRole('textbox', { name: '粘贴 MCP JSON' }).fill(source);
-  await editor.getByRole('button', { name: '解析并填入' }).click();
+  const singleSource = JSON.stringify({ mcpServers: { imported: { command: 'npx', args: ['-y', 'imported'] } } });
+  await editor.getByRole('textbox', { name: '粘贴 MCP JSON' }).fill(singleSource);
+  await editor.getByRole('button', { name: '填入表单' }).click();
+  // Single server fills the editor directly without opening a second dialog.
+  await expect(page.getByRole('dialog', { name: '审查 MCP 导入' })).toHaveCount(0);
+  await expect(editor.getByRole('textbox', { name: '名称' })).toHaveValue('imported');
+  await expect(editor.getByRole('textbox', { name: '命令' })).toHaveValue('npx');
+
+  // Multi-server JSON opens the auto-previewed batch dialog for the current CLI target.
+  await editor.getByRole('button', { name: '粘贴导入' }).click();
+  const multiSource = JSON.stringify({
+    mcpServers: {
+      first: { command: 'npx', args: ['-y', 'first'] },
+      second: { command: 'uvx', args: ['second'] },
+    },
+  });
+  await editor.getByRole('textbox', { name: '粘贴 MCP JSON' }).fill(multiSource);
+  await editor.getByRole('button', { name: '批量导入 2 项' }).click();
 
   const review = page.getByRole('dialog', { name: '审查 MCP 导入' });
-  await expect(review).toContainText('imported');
-  await review.getByRole('button', { name: '预览选中的 1 项' }).click();
+  await expect(review).toContainText('first');
+  await expect(review.getByRole('button', { name: '确认导入 2 项' })).toBeEnabled();
   const preview = await lastCall(page, 'preview_mcp_draft');
-  expect(preview.args.draft).toEqual(expect.objectContaining({ name: 'imported', args: ['-y', 'imported'] }));
   expect(preview.args.targets).toEqual([expect.objectContaining({ toolId: 'codex', scope: 'global', projectPath: null, contextId: 'ctx-1', enabled: true })]);
 
-  await review.getByRole('button', { name: '确认导入 1 项' }).click();
-  await expect(review.getByText('已保存 imported')).toBeVisible();
+  await review.getByRole('button', { name: '确认导入 2 项' }).click();
+  await expect(review.getByText('已保存 first')).toBeVisible();
   const commit = await lastCall(page, 'commit_mcp_draft');
   expect(commit.args.targets).toEqual([expect.objectContaining({ toolId: 'codex', scope: 'global', contextId: 'ctx-1', enabled: true, allowReplace: false })]);
 });

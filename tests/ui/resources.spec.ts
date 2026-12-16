@@ -161,7 +161,7 @@ async function openMcpPasteReview(page: Page, surface: 'library' | 'current CLI'
   if (formName !== null) await editor.getByRole('textbox', { name: '名称' }).fill(formName);
   await editor.getByRole('button', { name: '粘贴导入' }).click();
   await editor.getByRole('textbox', { name: '粘贴 MCP JSON' }).fill(source);
-  await editor.getByRole('button', { name: '解析并填入' }).click();
+  await editor.getByRole('button', { name: /^批量导入/ }).click();
   return page.getByRole('dialog', { name: '审查 MCP 导入' });
 }
 
@@ -206,7 +206,7 @@ test('MCP argument and environment fields edit with row controls, support Enter 
   expect(saved.headers).toEqual({ Authorization: 'Bearer local-secret', 'X-Team': 'desk' });
 });
 
-test('paste review returns to the original source for duplicate and semantic corrections', async ({ page }) => {
+test('paste review returns to the original source for duplicate and semantic corrections, and single-server fills form directly', async ({ page }) => {
   await mockResources(page);
   await page.goto('/');
   await page.evaluate(() => {
@@ -219,7 +219,7 @@ test('paste review returns to the original source for duplicate and semantic cor
   const dialog = page.getByRole('dialog');
   await dialog.getByRole('button', { name: '粘贴导入' }).click();
   await dialog.getByRole('textbox', { name: '粘贴 MCP JSON' }).fill(source);
-  await dialog.getByRole('button', { name: '解析并填入' }).click();
+  await dialog.getByRole('button', { name: '批量导入 3 项' }).click();
   const review = page.getByRole('dialog', { name: '审查 MCP 导入' });
   await expect(review).toContainText('重复或已存在');
   await expect(review).toContainText('请填写要运行的命令');
@@ -229,13 +229,16 @@ test('paste review returns to the original source for duplicate and semantic cor
   const paste = dialog.getByRole('textbox', { name: '粘贴 MCP JSON' });
   await expect(paste).toBeVisible();
   await expect(paste).toHaveValue(source);
-  await paste.fill(JSON.stringify({ mcpServers: { corrected: { command: 'uvx' } } }));
-  await dialog.getByRole('button', { name: '解析并填入' }).click();
-  await expect(review.getByRole('checkbox', { name: '选择导入 corrected' })).toBeChecked();
+  // Replacing with a single clean server fills the form directly in place without opening the batch dialog.
+  await paste.fill(JSON.stringify({ mcpServers: { corrected: { command: 'uvx', args: ['pkg'] } } }));
+  await dialog.getByRole('button', { name: '填入表单' }).click();
+  await expect(page.getByRole('dialog', { name: '审查 MCP 导入' })).toHaveCount(0);
+  await expect(dialog.getByRole('textbox', { name: '名称' })).toHaveValue('corrected');
+  await expect(dialog.getByRole('textbox', { name: '命令' })).toHaveValue('uvx');
 });
 
 for (const surface of ['library'] as const) {
-  test(`${surface} paste review restores the original source after backend validation rejects control characters`, async ({ page }) => {
+  test(`${surface} paste review auto-previews and restores original source after backend validation rejects control characters`, async ({ page }) => {
     await mockResources(page);
     await page.addInitScript(() => {
       const win = window as any;
@@ -248,19 +251,24 @@ for (const surface of ['library'] as const) {
       };
     });
     await page.goto('/');
-    const source = JSON.stringify({ mcpServers: { rejected: surface === 'library'
-      ? { command: 'npx', env: { BAD: 'line\nbreak' } }
-      : { url: 'https://example.test/mcp', headers: { 'X-Test': 'bad\r\nvalue' } } } });
+    const source = JSON.stringify({
+      mcpServers: {
+        rejected: surface === 'library'
+          ? { command: 'npx', env: { BAD: 'line\nbreak' } }
+          : { url: 'https://example.test/mcp', headers: { 'X-Test': 'bad\r\nvalue' } },
+        other: { command: 'uvx', args: ['ok'] },
+      },
+    });
     const review = await openMcpPasteReview(page, surface, source);
-    await review.getByRole('button', { name: '预览选中的 1 项' }).click();
+    // Batch dialog auto-previews on open and surfaces backend validation errors immediately.
     await expect(review.getByRole('alert')).toContainText('env/headers 不能包含控制字符');
     await review.getByRole('button', { name: '返回', exact: true }).click();
     const editor = mcpEditor(page, surface);
     const paste = editor.getByRole('textbox', { name: '粘贴 MCP JSON' });
     await expect(paste).toBeVisible();
     await expect(paste).toHaveValue(source);
-    await paste.fill(JSON.stringify({ mcpServers: { corrected: { command: 'uvx' } } }));
-    await editor.getByRole('button', { name: '解析并填入' }).click();
+    await paste.fill(JSON.stringify({ mcpServers: { corrected: { command: 'uvx' }, second: { command: 'npx' } } }));
+    await editor.getByRole('button', { name: '批量导入 2 项' }).click();
     await expect(review.getByRole('checkbox', { name: '选择导入 corrected' })).toBeChecked();
   });
 }
@@ -936,17 +944,17 @@ test('batch import keeps mixed target results partial and retries the remaining 
   await startLibraryMcp(page);
   const dialog = page.getByRole('dialog');
   await dialog.getByRole('button', { name: '粘贴导入' }).click();
-  await dialog.getByRole('textbox', { name: '粘贴 MCP JSON' }).fill(JSON.stringify({ mcpServers: { mixed: { command: 'npx' } } }));
-  await dialog.getByRole('button', { name: '解析并填入' }).click();
+  await dialog.getByRole('textbox', { name: '粘贴 MCP JSON' }).fill(JSON.stringify({ mcpServers: { mixed: { command: 'npx' }, extra: { command: 'uvx' } } }));
+  await dialog.getByRole('button', { name: '批量导入 2 项' }).click();
   const review = page.getByRole('dialog', { name: '审查 MCP 导入' });
-  await review.getByRole('button', { name: '预览选中的 1 项' }).click();
-  await review.getByRole('button', { name: '确认导入 1 项' }).click();
+  // Auto-previewed on open; confirm directly.
+  await review.getByRole('button', { name: '确认导入 2 项' }).click();
   await expect(review.getByText('部分完成，可重试')).toBeVisible();
   await expect(review.getByText('second target failed')).toBeVisible();
   await expect(review.getByRole('button', { name: '预览选中的 1 项' })).toBeEnabled();
   await review.getByRole('button', { name: '预览选中的 1 项' }).click();
   await review.getByRole('button', { name: '确认导入 1 项' }).click();
-  await expect(review.getByText('已完成', { exact: true })).toBeVisible();
+  await expect(review.getByText('已完成', { exact: true }).first()).toBeVisible();
   await expect(review.getByText('部分完成，可重试')).toHaveCount(0);
 });
 
@@ -1496,31 +1504,25 @@ async function mcpDefinitions(page: Page) {
 }
 
 for (const surface of ['library'] as const) {
-  test(`${surface} cc-switch record without a name gets an editable default name, keeps cwd and reviews the full command`, async ({ page }) => {
+  test(`${surface} cc-switch record without a name fills the form directly, keeps cwd and saves cleanly`, async ({ page }) => {
     await mockResources(page);
     await page.goto('/');
+    await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '资料库' }).click();
+    await page.getByRole('tab', { name: 'MCP', exact: true }).click();
+    await page.getByRole('button', { name: '新建 MCP', exact: true }).first().click();
+    const dialog = page.getByRole('dialog', { name: '新建 MCP' });
     const source = JSON.stringify({ server: { type: 'stdio', command: 'uvx', args: ['mcp-server-fetch', '--root', 'C:/Program Files/data'], cwd: 'C:/work/fetch', env: { REGION: 'eu' } }, apps: { claude: true } });
-    const review = await openMcpPasteReview(page, surface, source, null);
-    const name = review.getByRole('textbox', { name: '第 1 项的导入名称' });
-    await expect(name).toHaveValue('mcp-server');
-    await expect(review.getByRole('checkbox', { name: '选择导入 mcp-server' })).toBeChecked();
-    await expect(review).not.toContainText('请填写名称');
-    const content = review.getByLabel('写入内容');
-    await expect(content).toContainText('uvx');
-    await expect(content).toContainText('mcp-server-fetch');
-    await expect(content).toContainText('C:/Program Files/data');
-    await expect(content).toContainText('C:/work/fetch');
-
-    await review.getByRole('button', { name: '预览选中的 1 项' }).click();
-    await expect(review.getByRole('button', { name: '确认导入 1 项' })).toBeEnabled();
-    // Editing the name drops the old preview, so the row has to be previewed again before it can be confirmed.
-    await name.fill('fetch-tool');
-    await expect(review.getByRole('button', { name: '预览选中的 1 项' })).toBeEnabled();
-    await expect(review.getByRole('button', { name: /确认导入/ })).toHaveCount(0);
-    await expect(review.getByRole('checkbox', { name: '选择导入 fetch-tool' })).toBeChecked();
-    await review.getByRole('button', { name: '预览选中的 1 项' }).click();
-    await review.getByRole('button', { name: '确认导入 1 项' }).click();
-    await expect(review.getByText('已保存 fetch-tool')).toBeVisible();
+    await dialog.getByRole('button', { name: '粘贴导入' }).click();
+    await dialog.getByRole('textbox', { name: '粘贴 MCP JSON' }).fill(source);
+    await dialog.getByRole('button', { name: '填入表单' }).click();
+    await expect(page.getByRole('dialog', { name: '审查 MCP 导入' })).toHaveCount(0);
+    await expect(dialog.getByRole('textbox', { name: '命令' })).toHaveValue('uvx');
+    await expect(dialog.getByRole('textbox', { name: '工作目录' })).toHaveValue('C:/work/fetch');
+    await expect(dialog).toContainText('mcp-server-fetch');
+    await expect(dialog).toContainText('C:/Program Files/data');
+    await dialog.getByRole('textbox', { name: '名称' }).fill('fetch-tool');
+    await dialog.getByRole('button', { name: '保存', exact: true }).click();
+    await expect(dialog).toHaveCount(0);
     const [saved] = await mcpDefinitions(page);
     expect(saved).toMatchObject({ name: 'fetch-tool', transport: 'stdio', command: 'uvx', cwd: 'C:/work/fetch', env: { REGION: 'eu' } });
     expect(saved.args).toEqual(['mcp-server-fetch', '--root', 'C:/Program Files/data']);

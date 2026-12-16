@@ -819,11 +819,26 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         onRemoteTargetChange?.(target);
       }
     }
+    setNewDialogOpen(false);
+    setNarrowRailOpen(false);
+    setWorktreeMenuOpen(false);
+    setSplit((current) => current && !current.includes(id) ? null : current);
+    setRailSearch((current) => current ? '' : current);
+    setCollapsedProjects((current) => {
+      if (!current.size) return current;
+      const key = projectId || null;
+      if (!key || !current.has(key)) return current;
+      const next = new Set(current);
+      next.delete(key);
+      return next;
+    });
     pendingSelectionId.current = id;
     setSelectedId(id);
   }
   const [loading, setLoading] = useState(nativeAvailable);
   const [sessionListSucceeded, setSessionListSucceeded] = useState(false);
+  const sessionListSucceededRef = useRef(false);
+  sessionListSucceededRef.current = sessionListSucceeded;
   const [acpListReady, setAcpListReady] = useState(false);
   const [listError, setListError] = useState('');
   const [actionError, setActionError] = useState('');
@@ -1039,6 +1054,32 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     const targetChanged = selectionTarget.current !== activeTargetId;
     selectionTarget.current = activeTargetId;
     if (targetChanged) pendingSelectionId.current = null;
+    const takePendingFocus = !!focusSessionId
+      && appliedFocusToken.current !== focusToken
+      && scopedSessions.some((item) => item.id === focusSessionId);
+    if (takePendingFocus) {
+      appliedFocusToken.current = focusToken;
+      if (pendingSelectionId.current === focusSessionId) pendingSelectionId.current = null;
+      setNewDialogOpen(false);
+      setNarrowRailOpen(false);
+      setWorktreeMenuOpen(false);
+      setSplit((current) => current && !current.includes(focusSessionId) ? null : current);
+      const focusedRow = scopedSessions.find((item) => item.id === focusSessionId);
+      if (focusedRow && isSessionArchived(focusedRow, archivedIds)) setArchivedCollapsed(false);
+      if (focusedRow?.projectId) {
+        setCollapsedProjects((current) => {
+          if (!current.has(focusedRow.projectId!)) return current;
+          const next = new Set(current);
+          next.delete(focusedRow.projectId!);
+          return next;
+        });
+      }
+      setSelectedId(focusSessionId);
+      requestAnimationFrame(() => {
+        document.querySelector<HTMLElement>(`[data-session-id="${CSS.escape(focusSessionId)}"]`)?.scrollIntoView({ block: 'nearest' });
+      });
+      return;
+    }
     setSelectedId((current) => {
       if (!targetChanged && current && scopedSessions.some((item) => item.id === current)) {
         if (pendingSelectionId.current === current) pendingSelectionId.current = null;
@@ -1048,6 +1089,11 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         const existsElsewhere = sessions.some((item) => item.id === current)
           || conversationRows.some((item) => item.id === current);
         if (!existsElsewhere) return current;
+        // A freshly focused remote session can arrive via ACP events before remoteProjects finishes reloading.
+        const focusedRemotePending = current === focusSessionId
+          && appliedFocusToken.current !== focusToken
+          && activeTargetId !== 'local';
+        if (focusedRemotePending) return current;
         // The pending session belongs to another host scope; never trap this host
         // on "正在读取会话" waiting for an item that cannot enter `scopedSessions`.
         pendingSelectionId.current = null;
@@ -1059,7 +1105,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       return scopedSessions.find((item) => item.running)?.id ?? scopedSessions[0]?.id ?? null;
     });
     setSplit((current) => current && current.every((id) => scopedSessions.some((item) => item.id === id)) ? current : null);
-  }, [activeTargetId, scopedSessions]);
+  }, [activeTargetId, scopedSessions, focusSessionId, focusToken]);
 
   useEffect(() => { setActiveTargetId(remoteTargetId); }, [remoteTargetId]);
   useEffect(() => { setQuickError(null); }, [activeTargetId]);
@@ -2422,16 +2468,22 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   const focusLookup = useRef<string | null>(null);
   useEffect(() => {
     if (!focusSessionId) return;
-    selectPendingSession(focusSessionId);
+    const knownSnapshot = acpStore.get(focusSessionId)?.snapshot ?? null;
+    const knownTerminal = allSessionsRef.current.find((item) => item.id === focusSessionId) ?? null;
+    selectPendingSession(focusSessionId, knownSnapshot?.projectId ?? knownTerminal?.projectId);
     if (!nativeAvailable || acpStore.known(focusSessionId)) return;
     const id = focusSessionId;
     focusLookup.current = id;
     void acp.session(id).then((snapshot) => {
-      if (snapshot && snapshot.id === id) registerConversation(snapshot);
+      if (snapshot && snapshot.id === id) {
+        registerConversation(snapshot);
+        selectPendingSession(id, snapshot.projectId);
+      }
     }).catch(() => {}).finally(() => {
       if (focusLookup.current !== id) return;
       focusLookup.current = null;
-      if (acpStore.known(id) || allSessionsRef.current.some((item) => item.id === id)) return;
+      // Do not release pending selection for a PTY session whose listWorkbenchSessions() is still in flight.
+      if (!sessionListSucceededRef.current || acpStore.known(id) || allSessionsRef.current.some((item) => item.id === id)) return;
       // Neither a conversation nor a listed terminal: release the pending selection.
       if (pendingSelectionId.current === id) pendingSelectionId.current = null;
       setSelectedId((current) => current === id && !allSessionsRef.current.some((item) => item.id === id)
@@ -2577,7 +2629,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       applyListedSessions(next);
       setSessionListSucceeded(true);
       setListError('');
-      const takeFocus = !!focusSessionId && appliedFocusToken.current !== focusToken && next.some((item) => item.id === focusSessionId);
+      const takeFocus = !!focusSessionId
+        && appliedFocusToken.current !== focusToken
+        && (next.some((item) => item.id === focusSessionId) || acpStore.known(focusSessionId));
       if (takeFocus) appliedFocusToken.current = focusToken;
       setSelectedId((current) => {
         if (takeFocus) return focusSessionId;

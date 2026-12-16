@@ -383,23 +383,29 @@ export function buildSegments(timeline: readonly AcpTimelineItem[], options: Seg
   const processOf = new Array<number>(count).fill(-1);
   const processEndOf: number[] = [];
   const rounds: Round[] = [];
-  for (let round = 0; round < starts.length; round += 1) {
-    const start = starts[round];
-    const end = round + 1 < starts.length ? starts[round + 1] : count;
-    const turnId = timeline[start].turnId;
-    const member = (item: AcpTimelineItem) => item.turnId === turnId && ownSubagent(item) == null;
+
+  const registerProcessSpan = (
+    bodyStart: number,
+    end: number,
+    baseTurnId: string,
+    member: (item: AcpTimelineItem) => boolean,
+    hasFollowingRound: boolean,
+  ) => {
     let lastTool = -1;
+    let firstNonEmptyTurnId = baseTurnId;
     let reason: AcpTurnReason | '' = '';
-    let ended = round + 1 < starts.length || !turnOpen;
+    let ended = hasFollowingRound || !turnOpen;
     let waiting = false;
-    for (let index = start + 1; index < end; index += 1) {
+    for (let index = bodyStart; index < end; index += 1) {
       const item = timeline[index];
       const request = waitingRequest(item);
       if (request && pending.has(request)) waiting = true;
       if (!member(item)) continue;
+      if (!firstNonEmptyTurnId && item.turnId) firstNonEmptyTurnId = item.turnId;
       if (item.kind === 'tool') lastTool = index;
       if (item.kind === 'turn') { reason = item.reason; ended = true; }
     }
+    const effectiveTurnId = firstNonEmptyTurnId;
     const last = lastTool >= 0 ? timeline[lastTool] : null;
     const interrupted = ended && (reason === 'cancelled' || reason === 'disconnected' || (last?.kind === 'tool' && toolActive(last)));
 
@@ -414,23 +420,24 @@ export function buildSegments(timeline: readonly AcpTimelineItem[], options: Seg
         const item = timeline[index];
         const trailingThought = member(item) && item.kind === 'message' && item.role === 'thought';
         const trailingAutoApproval = item.kind === 'notice' && isAutoApprovalCode(item.code)
-          && ownSubagent(item) == null && (item.turnId === turnId || item.turnId === '');
+          && ownSubagent(item) == null && (baseTurnId === '' || item.turnId === effectiveTurnId || item.turnId === '');
         if (!trailingThought && !trailingAutoApproval) break;
         processEnd = index;
       }
     }
+    const roundIndex = rounds.length;
     let lastProcessed: ProcessItem | null = null;
-    for (let index = start + 1; index <= processEnd; index += 1) {
+    for (let index = bodyStart; index <= processEnd; index += 1) {
       if (nestedChild.has(index)) continue;
       const item = timeline[index];
       const quietHostNotice = item.kind === 'notice' && item.level !== 'error'
-        && ownSubagent(item) == null && (item.turnId === turnId || item.turnId === '');
+        && ownSubagent(item) == null && (baseTurnId === '' || item.turnId === effectiveTurnId || item.turnId === '');
       if (!member(item) && !quietHostNotice) continue;
       const processable = quietHostNotice
         || (item.kind === 'message' && (item.role === 'agent' || item.role === 'thought'))
         || (item.kind === 'tool' && !(item.permission && pending.has(item.permission.requestId)));
       if (!processable) continue;
-      processOf[index] = round;
+      processOf[index] = roundIndex;
       lastProcessed = item as ProcessItem;
     }
 
@@ -451,12 +458,60 @@ export function buildSegments(timeline: readonly AcpTimelineItem[], options: Seg
       else activity = { kind: 'working' };
     }
     let waitingCards = 0;
-    for (let index = start + 1; index < end; index += 1) {
+    for (let index = bodyStart; index < end; index += 1) {
       const item = timeline[index];
       if (item.kind === 'tool' && member(item) && item.permission && pending.has(item.permission.requestId)) waitingCards += 1;
     }
-    rounds.push({ turnId, ended, interrupted, reason, activity, awaiting: ended ? new Set() : awaitingCalls(timeline, start, end, member, pending), waiting: waitingCards });
+    const anchorStart = Math.max(0, bodyStart - 1);
+    rounds.push({ turnId: effectiveTurnId, ended, interrupted, reason, activity, awaiting: ended ? new Set() : awaitingCalls(timeline, anchorStart, end, member, pending), waiting: waitingCards });
     processEndOf.push(processEnd);
+  };
+
+  // Remote SSH-hosted or trimmed sessions whose earliest user prompt was clipped off
+  // (`remote_replay_truncated` / `trimmed` notice in the leading prefix) still group
+  // their leading live-turn tool calls & auto-approval notices into a work process.
+  const prefixEnd = starts.length ? starts[0] : count;
+  const prefixClipped = prefixEnd > 0 && timeline.slice(0, prefixEnd).some(
+    (item) => item.kind === 'notice' && (item.code === 'remote_replay_truncated' || item.code === 'trimmed'),
+  );
+  if (prefixClipped) {
+    const orphanTurns: string[] = [];
+    const seenOrphanTurns = new Set<string>();
+    for (let index = 0; index < prefixEnd; index += 1) {
+      if (nestedChild.has(index) || startup.has(index)) continue;
+      const item = timeline[index];
+      if (item.kind === 'tool' && ownSubagent(item) == null && item.turnId !== '' && !seenOrphanTurns.has(item.turnId)) {
+        seenOrphanTurns.add(item.turnId);
+        orphanTurns.push(item.turnId);
+      }
+    }
+    for (let t = 0; t < orphanTurns.length; t += 1) {
+      const orphanTurnId = orphanTurns[t];
+      let firstIdx = -1;
+      for (let index = 0; index < prefixEnd; index += 1) {
+        if (nestedChild.has(index) || startup.has(index)) continue;
+        const item = timeline[index];
+        if (ownSubagent(item) == null && item.turnId === orphanTurnId) {
+          firstIdx = index;
+          break;
+        }
+      }
+      if (firstIdx < 0) continue;
+      const member = (item: AcpTimelineItem) => item.turnId === orphanTurnId && ownSubagent(item) == null;
+      registerProcessSpan(firstIdx, prefixEnd, orphanTurnId, member, starts.length > 0 || t + 1 < orphanTurns.length);
+    }
+  }
+
+  for (let round = 0; round < starts.length; round += 1) {
+    const start = starts[round];
+    const end = round + 1 < starts.length ? starts[round + 1] : count;
+    const turnId = timeline[start].turnId;
+    // When a round's user message arrived from history replay (`turnId === ''`, e.g.
+    // remote `_cliora/live` attach) and the active turn continued live under a newly
+    // opened turnId, keep those root items in the same round's work process.
+    const member = (item: AcpTimelineItem) =>
+      ownSubagent(item) == null && (turnId === '' || item.turnId === turnId);
+    registerProcessSpan(start + 1, end, turnId, member, round + 1 < starts.length);
   }
 
   const segments: TimelineSegment[] = [];

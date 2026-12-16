@@ -37,7 +37,7 @@
 .groupChip { flex: none; }
 
 /* Repository rows: crisp scannable rhythm, quiet until hovered, generous viewport for large projects. */
-.list { display: grid; grid-auto-rows: max-content; max-height: min(540px, 58vh); overflow: auto; overscroll-behavior: contain; margin: 0 calc(var(--space-2) * -1); padding-right: var(--space-0_5); scrollbar-width: thin; }
+.list { display: grid; grid-auto-rows: max-content; max-height: min(540px, 58vh); overflow: auto; overscroll-behavior: contain; margin: 0 calc(var(--space-2) * -1); padding-right: var(--space-0_5); }
 /* Identity (name, and only the detail that tells a row apart) on the left; the worktree picker and
    actions stay in fixed tracks on the right so every row lines up at every width. */
 .row { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; align-content: center; column-gap: var(--space-3); row-gap: 0; min-height: 44px; padding: var(--space-1_5) var(--space-2_5); border-radius: var(--radius); transition: background-color var(--fast) var(--ease); }

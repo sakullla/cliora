@@ -461,6 +461,20 @@ impl AcpTimelineItem {
         }
     }
 
+    fn turn_id_mut(&mut self) -> &mut String {
+        match self {
+            Self::Message(item) => &mut item.turn_id,
+            Self::Tool(item) => &mut item.turn_id,
+            Self::Notice(item) => &mut item.turn_id,
+            Self::Turn(item) => &mut item.turn_id,
+            Self::Subagent(item) => &mut item.turn_id,
+            Self::Access(item) => &mut item.turn_id,
+            Self::Elicitation(item) => &mut item.turn_id,
+            Self::Plan(item) => &mut item.turn_id,
+            Self::Compaction(item) => &mut item.turn_id,
+        }
+    }
+
     /// Characters this item holds against the timeline budget.
     fn weight(&self) -> usize {
         match self {
@@ -2213,6 +2227,38 @@ impl Timeline {
         self.weight += notice.weight();
         self.items.insert(0, notice);
         true
+    }
+
+    /// When a reattached SSH-hosted session replays history frames (`turn_id == ""`) right
+    /// before `_cliora/turn { running: true }` opens a live turn id, stamp the trailing
+    /// open user round's empty-turn items with that turn id so the process groups cleanly.
+    pub fn adopt_trailing_empty_turn(&mut self, turn_id: &str) -> bool {
+        if turn_id.is_empty() {
+            return false;
+        }
+        let mut start: Option<usize> = None;
+        for (index, item) in self.items.iter().enumerate().rev() {
+            if matches!(item, AcpTimelineItem::Turn(_)) {
+                break;
+            }
+            if matches!(item, AcpTimelineItem::Message(msg) if msg.role == "user" && msg.subagent.is_none()) {
+                if item.turn_id().is_empty() {
+                    start = Some(index);
+                }
+                break;
+            }
+        }
+        let Some(from) = start else {
+            return false;
+        };
+        let mut changed = false;
+        for item in &mut self.items[from..] {
+            if item.turn_id().is_empty() {
+                *item.turn_id_mut() = turn_id.to_owned();
+                changed = true;
+            }
+        }
+        changed
     }
 }
 

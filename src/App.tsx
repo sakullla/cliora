@@ -1330,9 +1330,10 @@ export default function App() {
       </nav>
       </div>
       <div className="sidebar-foot" data-workbench={railDocked || undefined}>
-        {bootstrap.preferences.remote_ssh_enabled && <div className="sidebar-host"><HostSwitcher targets={remoteTargets} value={remoteTargetId} onChange={changeRemoteTarget} onManage={openHostManagement} collapsed={wideShell && sidebarCollapsed} /></div>}
         {updateOffer && <button type="button" className="sidebar-update" title={t('common.shell.updateTitle', { version: updateOffer.version })} aria-label={t('common.shell.updateTitle', { version: updateOffer.version })} onClick={openAppUpdate}><span className="sidebar-update-glyph" aria-hidden="true"><Icon name="download" size={14} /></span><span className="sidebar-update-text">{t('common.shell.updateAvailable', { version: updateOffer.version })}</span><span className="sidebar-update-action" aria-hidden="true">{t('common.shell.updateAction')}</span></button>}
-        {nativeAvailable && mobileRemoteAvailable && (() => {
+        {(() => {
+          const showHost = bootstrap.preferences.remote_ssh_enabled;
+          const showMobileRemote = nativeAvailable && mobileRemoteAvailable && Boolean(mobileRemoteStatus?.config.enabled);
           const capsuleState = getMobileRemoteCapsuleState(mobileRemoteStatus);
           const activeCount = mobileRemoteStatus?.activeDeviceCount ?? 0;
           const pairedCount = mobileRemoteStatus?.pairedDeviceCount ?? 0;
@@ -1340,19 +1341,54 @@ export default function App() {
             ? t('common.shell.mobileRemoteOnline', { count: activeCount })
             : capsuleState === 'error'
               ? t('common.shell.mobileRemoteError')
-              : capsuleState === 'ready'
-                ? (pairedCount > 0 ? t('common.shell.mobileRemoteStandby') : t('common.shell.mobileRemoteReady'))
-                : t('common.shell.mobileRemoteOff');
+              : pairedCount > 0 ? t('common.shell.mobileRemoteStandby') : t('common.shell.mobileRemoteReady');
           const titleText = capsuleState === 'online'
             ? t('common.shell.mobileRemoteTitleOnline', { count: activeCount })
             : capsuleState === 'error'
               ? t('common.shell.mobileRemoteTitleError')
-              : capsuleState === 'ready'
-                ? t('common.shell.mobileRemoteTitleReady')
-                : t('common.shell.mobileRemoteTitleOff');
-          return <button type="button" className="sidebar-remote" data-mobile-remote-capsule="" data-state={capsuleState} title={titleText} aria-label={`${t('common.shell.mobileRemoteLabel')} · ${stateText}`} onClick={() => openMobileHandoff()}><span className="sidebar-remote-glyph" aria-hidden="true"><Icon name="connections" size={14} /><span className="sidebar-remote-dot" /></span><span className="sidebar-remote-text">{t('common.shell.mobileRemoteLabel')}</span><span className="sidebar-remote-state">{stateText}</span></button>;
+              : t('common.shell.mobileRemoteTitleReady');
+          const mobileRemoteButton = showMobileRemote ? (
+            <button
+              type="button"
+              className="sidebar-remote"
+              data-mobile-remote-capsule=""
+              data-compact={showHost ? '' : undefined}
+              data-state={capsuleState}
+              title={titleText}
+              aria-label={`${t('common.shell.mobileRemoteLabel')} · ${stateText}`}
+              onClick={() => openMobileHandoff()}
+            >
+              <span className="sidebar-remote-glyph" aria-hidden="true">
+                <Icon name="connections" size={14} />
+                <span className="sidebar-remote-dot" />
+              </span>
+              {showHost ? (
+                capsuleState === 'online' && activeCount > 0 ? <span className="sidebar-remote-count" aria-hidden="true">{activeCount}</span> : null
+              ) : (
+                <span className="sidebar-remote-text">{stateText}</span>
+              )}
+            </button>
+          ) : null;
+          if (showHost && showMobileRemote) {
+            return (
+              <div className="sidebar-host-group">
+                <div className="sidebar-host"><HostSwitcher targets={remoteTargets} value={remoteTargetId} onChange={changeRemoteTarget} onManage={openHostManagement} collapsed={wideShell && sidebarCollapsed} /></div>
+                <span className="sidebar-host-divider" aria-hidden="true" />
+                {mobileRemoteButton}
+              </div>
+            );
+          }
+          if (showHost) {
+            return <div className="sidebar-host"><HostSwitcher targets={remoteTargets} value={remoteTargetId} onChange={changeRemoteTarget} onManage={openHostManagement} collapsed={wideShell && sidebarCollapsed} /></div>;
+          }
+          if (showMobileRemote) {
+            return mobileRemoteButton;
+          }
+          if (!railDocked) {
+            return <div className="sidebar-status" title={nativeAvailable ? t('common.shell.statusLocalTitle') : t('common.shell.statusPreviewTitle')}><span className="status-dot" data-tone={nativeAvailable ? undefined : 'preview'} /><span className="status-text" data-short={nativeAvailable ? t('common.shell.statusLocalShort') : t('common.shell.statusPreviewShort')}>{nativeAvailable ? t('common.shell.statusLocal') : t('common.shell.statusPreview')}</span></div>;
+          }
+          return null;
         })()}
-        {!bootstrap.preferences.remote_ssh_enabled && !railDocked && <div className="sidebar-status" title={nativeAvailable ? t('common.shell.statusLocalTitle') : t('common.shell.statusPreviewTitle')}><span className="status-dot" data-tone={nativeAvailable ? undefined : 'preview'} /><span className="status-text" data-short={nativeAvailable ? t('common.shell.statusLocalShort') : t('common.shell.statusPreviewShort')}>{nativeAvailable ? t('common.shell.statusLocal') : t('common.shell.statusPreview')}</span></div>}
         {(() => { const index = Math.max(0, themes.findIndex((item) => item.id === bootstrap.preferences.theme)); const current = themes[index]; const next = themes[(index + 1) % themes.length]; const label = `${t('common.theme.switch')} (${t(`common.theme.${current.id}`)} → ${t(`common.theme.${next.id}`)})`; return <button type="button" className="theme-cycle" aria-label={label} title={label} disabled={busy} onClick={() => void updateTheme(next.id)}><Icon name={current.glyph} size={16} /></button>; })()}
         <div className="theme-switch" role="group" aria-label={t('common.theme.switch')}>{themes.map((item) => { const label = t(`common.theme.${item.id}`); return <button key={item.id} type="button" aria-label={label} title={label} aria-pressed={bootstrap.preferences.theme === item.id} disabled={busy} onClick={() => { if (bootstrap.preferences.theme !== item.id) void updateTheme(item.id); }}><Icon name={item.glyph} size={14} /></button>; })}</div>
       </div>

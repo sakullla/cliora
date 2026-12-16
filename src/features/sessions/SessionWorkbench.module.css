@@ -568,8 +568,21 @@
      and would otherwise trip a horizontal scrollbar, especially in the slim rail. */
   overflow: hidden auto;
   overscroll-behavior: contain;
-  scrollbar-width: thin;
   padding: var(--space-1) var(--space-2) var(--space-3);
+}
+.list::-webkit-scrollbar { width: 6px; }
+.list::-webkit-scrollbar-thumb {
+  background: transparent;
+  border: 1.5px solid transparent;
+  border-radius: var(--radius-pill);
+  background-clip: padding-box;
+}
+.list:hover::-webkit-scrollbar-thumb,
+.list:focus-within::-webkit-scrollbar-thumb {
+  background-color: color-mix(in srgb, var(--line-strong) 78%, transparent);
+}
+.list::-webkit-scrollbar-thumb:hover {
+  background-color: var(--text-3);
 }
 .sessionGroup { display: grid; gap: var(--space-0_5); min-width: 0; }
 .sessionGroup + .sessionGroup { margin-top: var(--space-0_5); }
@@ -1866,7 +1879,7 @@
 .worktreeMenuHead { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); padding: var(--space-1) var(--space-1_5) var(--space-1_5); color: var(--text-3); font-size: var(--fs-micro); font-weight: var(--fw-semibold); }
 .worktreeMenuHead em { padding: 0 var(--space-1_5); border-radius: var(--radius-pill); background: var(--surface-2); font-style: normal; font-variant-numeric: tabular-nums; line-height: 16px; }
 .worktreeMenu > * { flex: none; }
-.worktreeMenu > .worktreeList { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 1px; flex: 0 1 auto; min-height: 52px; overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+.worktreeMenu > .worktreeList { display: grid; grid-template-columns: minmax(0, 1fr); align-content: start; gap: 1px; flex: 0 1 auto; min-height: 52px; overflow-y: auto; overscroll-behavior: contain; }
 .worktreeActions { display: grid; grid-template-columns: minmax(0, 1fr); gap: 1px; margin-top: var(--space-0_5); padding-top: var(--space-1); border-top: 1px solid var(--line); }
 .worktreeFilter { display: flex; align-items: center; gap: var(--space-1_5); height: 30px; margin: 0 0 var(--space-1); padding: 0 var(--space-2); border: 1px solid var(--control-line); border-radius: var(--radius-sm); background: var(--surface); color: var(--text-3); }
 .worktreeFilter:focus-within { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent-ring); }

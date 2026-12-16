@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { hasMcpIssues, isRemoteMcp, keptMcpArgs, mcpCwdOf, mcpDraftIssues, mcpTransportBadge } from '../../lib/mcp';
 import type { McpCommitResult, McpDraft, McpDraftPreview } from '../../types/resources';
@@ -56,6 +56,11 @@ export function McpBatchImport({ items, reservedNames = [], onPreview, onCommit,
   });
   const [busy, setBusy] = useState(false);
   const [reviewed, setReviewed] = useState(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
   const issues = new Map(rows.map(row => [row.key, isComplete(row) ? '' : issueOf(row, rows)]));
   const active = (row: Row) => row.selected && !isComplete(row) && !issues.get(row.key);
   const selectedCount = rows.filter(active).length;
@@ -69,19 +74,32 @@ export function McpBatchImport({ items, reservedNames = [], onPreview, onCommit,
   function rename(key: string, name: string) {
     setRows(current => current.map(row => row.key === key ? { ...row, draft: { ...row.draft, name }, generatedName: false, selected: true, preview: null, replace: false, error: '' } : row));
   }
-  async function preview() {
+  async function preview(targetRows = rows.filter(active)) {
+    if (!targetRows.length) return;
     setBusy(true); setReviewed(true);
-    for (const row of rows.filter(active)) {
+    for (const row of targetRows) {
+      if (!mountedRef.current) return;
       patch(row.key, { pending: true, error: '', preview: null, replace: false });
       try {
         const value = await onPreview({ ...row.draft, name: row.draft.name.trim(), args: keptMcpArgs(row.draft.args), cwd: mcpCwdOf(row.draft) });
+        if (!mountedRef.current) return;
         patch(row.key, { preview: value, pending: false });
       } catch (error) {
+        if (!mountedRef.current) return;
         patch(row.key, { error: failure(error), pending: false });
       }
     }
-    setBusy(false);
+    if (mountedRef.current) setBusy(false);
   }
+  // Auto-preview valid selected rows on open so multi-server batch import takes one click instead of two.
+  const autoPreviewedRef = useRef(false);
+  useEffect(() => {
+    if (autoPreviewedRef.current) return;
+    autoPreviewedRef.current = true;
+    const initialActive = rows.filter(active);
+    if (initialActive.length > 0) void preview(initialActive);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   async function commit() {
     setBusy(true);
     const incomplete = new Set(rows.filter(row => !isComplete(row)).map(row => row.key));

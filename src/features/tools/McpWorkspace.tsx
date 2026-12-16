@@ -12,7 +12,7 @@ import { StatusBanner } from '../../components/StatusBanner';
 import { extractRemoteAgentFailure } from '../../lib/feedback';
 import { RemoteAgentRecovery, RemoteRevalidatingNotice } from '../remote/RemoteAgentRecovery';
 import { useFeedback } from '../../lib/toast';
-import { blankMcpDraft, editableRowsOf, hasMcpIssues, isRemoteMcp, keptMcpArgs, mcpCwdOf, mcpDefaultName, mcpDraftIssues, mcpDraftOf, mcpParseIssueTexts, mcpSummary, mcpTransportBadge, recordOfRows, type KeyValueRow, type McpParsedServer } from '../../lib/mcp';
+import { applyParsedServer, blankMcpDraft, editableRowsOf, hasMcpIssues, isRemoteMcp, keptMcpArgs, mcpCwdOf, mcpDefaultName, mcpDraftIssues, mcpDraftOf, mcpParseIssueTexts, mcpSummary, mcpTransportBadge, recordOfRows, type KeyValueRow, type McpParsedServer } from '../../lib/mcp';
 import { McpFormFields } from '../../components/mcp/McpFormFields';
 import { McpDetails } from '../../components/mcp/McpDetails';
 import { McpBatchImport, type McpBatchItem } from '../../components/mcp/McpBatchImport';
@@ -332,8 +332,22 @@ export function McpWorkspace({ toolId, toolName = '', scopeLabel = '', scope, pr
     return { ...value, id: found?.id ?? null, expectedVersion: found?.version ?? null, inLibrary: found?.inLibrary === true || syncLibrary };
   }
   function importJson(parsed: McpParsedServer[], source: string) {
+    // Single server fills the current editor directly in place instead of jumping to a separate modal.
+    if (parsed.length === 1) {
+      const server = parsed[0];
+      const applied = applyParsedServer(draft, server);
+      setDraft(applied.draft);
+      setEnvRows(applied.envRows);
+      setHeaderRows(applied.headerRows);
+      setShowIssues(false);
+      const warning = mcpParseIssueTexts(t, server).join(' ');
+      setError(warning ? t('library.resources.pasteImportWarning', { detail: warning }) : '');
+      setImportSource('');
+      return false;
+    }
+    // Multiple servers open the streamlined batch import dialog.
     // Explicit names are claimed first, so a generated default never takes a name a later entry carries.
-    const explicit = parsed.map(server => server.name.trim() || (parsed.length === 1 ? draft.name.trim() : ''));
+    const explicit = parsed.map(server => server.name.trim());
     const taken = new Set([...definitions.map(item => item.name), ...entries.map(item => item.name), ...explicit.filter(Boolean)]);
     const items = parsed.map((server, index): McpBatchItem => {
       let name = explicit[index];

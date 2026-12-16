@@ -8,7 +8,7 @@ import { Badge, Button } from '../../components/ui';
 import { mobileRemote, nativeAvailable, onMobileRemoteChanged } from '../../lib/native';
 import type { IssuedPairingTicket, MobileRemoteStatus, TransportKind } from '../../types/mobileRemote';
 import { MobilePairingPanel, type PairedEventSummary } from './MobilePairingPanel';
-import { readMobileRemoteError, type MobileHandoffTarget } from './mobileRemoteHelpers';
+import { isLoopbackEndpointUrl, readMobileRemoteError, type MobileHandoffTarget } from './mobileRemoteHelpers';
 import styles from './MobileHandoffDialog.module.css';
 
 export function MobileHandoffDialog({
@@ -202,7 +202,7 @@ export function MobileHandoffDialog({
     }
   };
 
-  const hasLan = Boolean(status?.endpoints.some((ep) => ep.kind === 'lan'));
+  const hasLan = Boolean(status?.endpoints.some((ep) => ep.kind === 'lan' && !isLoopbackEndpointUrl(ep.url)));
   const hasTailscale = Boolean(status?.endpoints.some((ep) => ep.kind === 'tailscale'));
   const hasQuickTunnel = status?.quickTunnel?.state === 'running' && Boolean(status.quickTunnel.publicUrl);
   const hasCustomTunnel = Boolean(status?.config.tunnelUrl.trim());

@@ -2098,17 +2098,23 @@ impl Session {
             // when this desktop attached). A turn this host started is its own.
             "_cliora/turn" if self.ssh_owner.is_some() => {
                 if params["running"] == true {
-                    {
+                    let opened_turn_id = {
                         let mut turn = guard(&self.turn);
                         if turn.is_some() { return; }
+                        let id = format!("turn-{}", self.next_seq());
                         *turn = Some(Turn {
-                            id: format!("turn-{}", self.next_seq()),
+                            id: id.clone(),
                             phase: TurnPhase::Sent,
                             cancel_requested: false,
                             ended_while_sending: None,
                             prompt_request_id: None,
                             force_stopping: false,
                         });
+                        id
+                    };
+                    let adopted = guard(&self.timeline).adopt_trailing_empty_turn(&opened_turn_id);
+                    if adopted {
+                        self.publish();
                     }
                     self.settle_status();
                 } else if let Some(id) = {
