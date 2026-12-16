@@ -585,6 +585,7 @@ impl MobileConnectionManager {
         };
 
         let target_session_id = extract_request_session_id(&request);
+        let is_acp_close = matches!(&request, RpcRequest::AcpClose { .. });
         let (reply_tx, reply_rx) = oneshot::channel();
         rpc_tx
             .send(PendingRpcCall { request, reply_tx })
@@ -599,6 +600,26 @@ impl MobileConnectionManager {
         match rpc_result {
             Ok(response) => {
                 apply_rpc_response_side_effects(&self.inner, &host_id, &response);
+                if is_acp_close && matches!(&response, RpcResponse::ActionAck(_)) {
+                    if let Some(session_id) = target_session_id {
+                        let info = self
+                            .inner
+                            .sync_registry
+                            .lock()
+                            .expect("sync_registry poisoned")
+                            .host_mut(&host_id)
+                            .mark_session_ended(
+                                &session_id,
+                                "acp_closed".to_owned(),
+                                None,
+                                unix_now_secs(),
+                            );
+                        let _ = self.inner.event_tx.send(CompanionEvent::SessionEnded {
+                            host_id,
+                            info,
+                        });
+                    }
+                }
                 Ok(response)
             }
             Err(error) => {
@@ -1659,8 +1680,18 @@ fn extract_request_session_id(request: &RpcRequest) -> Option<String> {
         | RpcRequest::AcpReviewFileDiff { session_id, .. }
         | RpcRequest::AcpListCheckpoints { session_id }
         | RpcRequest::AcpPreviewRewind { session_id, .. }
+        | RpcRequest::AcpListFiles { session_id, .. }
         | RpcRequest::AcpSendPrompt { session_id, .. }
         | RpcRequest::AcpStopTurn { session_id }
+        | RpcRequest::AcpForceStop { session_id }
+        | RpcRequest::AcpSetMode { session_id, .. }
+        | RpcRequest::AcpSetConfig { session_id, .. }
+        | RpcRequest::AcpCancelWorkItem { session_id, .. }
+        | RpcRequest::AcpKillTerminal { session_id, .. }
+        | RpcRequest::AcpReconnect { session_id }
+        | RpcRequest::AcpResumeSession { session_id }
+        | RpcRequest::AcpClose { session_id }
+        | RpcRequest::AcpForkSession { session_id, .. }
         | RpcRequest::AcpRespondPermission { session_id, .. }
         | RpcRequest::AcpRespondBatchPermission { session_id, .. }
         | RpcRequest::AcpRespondAccess { session_id, .. }
@@ -1680,5 +1711,70 @@ fn extract_request_session_id(request: &RpcRequest) -> Option<String> {
         | RpcRequest::PtyResize { session_id, .. }
         | RpcRequest::PtyClose { session_id } => Some(session_id.clone()),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::extract_request_session_id;
+    use mobile_protocol::{RemoteAcpForkPrompt, RpcRequest};
+    use serde_json::json;
+
+    #[test]
+    fn extract_request_session_id_covers_new_acp_rpcs() {
+        let requests = vec![
+            RpcRequest::AcpListFiles {
+                session_id: "acp-1".to_owned(),
+                query: Some("src".to_owned()),
+                limit: Some(10),
+            },
+            RpcRequest::AcpSetMode {
+                session_id: "acp-2".to_owned(),
+                mode_id: "architect".to_owned(),
+            },
+            RpcRequest::AcpSetConfig {
+                session_id: "acp-3".to_owned(),
+                config_id: "_model".to_owned(),
+                value: json!("sonnet"),
+            },
+            RpcRequest::AcpForceStop {
+                session_id: "acp-4".to_owned(),
+            },
+            RpcRequest::AcpCancelWorkItem {
+                session_id: "acp-5".to_owned(),
+                kind: "tool".to_owned(),
+                target: "call-1".to_owned(),
+                subagent: None,
+            },
+            RpcRequest::AcpKillTerminal {
+                session_id: "acp-6".to_owned(),
+                terminal_id: "term-1".to_owned(),
+            },
+            RpcRequest::AcpReconnect {
+                session_id: "acp-7".to_owned(),
+            },
+            RpcRequest::AcpResumeSession {
+                session_id: "acp-8".to_owned(),
+            },
+            RpcRequest::AcpClose {
+                session_id: "acp-9".to_owned(),
+            },
+            RpcRequest::AcpForkSession {
+                session_id: "acp-10".to_owned(),
+                source_native_id: None,
+                message_id: None,
+                initial_prompt: Some(RemoteAcpForkPrompt {
+                    text: "retry".to_owned(),
+                    attachments: Vec::new(),
+                }),
+            },
+        ];
+
+        for (idx, req) in requests.into_iter().enumerate() {
+            assert_eq!(
+                extract_request_session_id(&req),
+                Some(format!("acp-{}", idx + 1))
+            );
+        }
     }
 }

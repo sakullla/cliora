@@ -7,9 +7,9 @@ use mobile_protocol::{
     AcpHunkRevertOutcomePayload, AcpRevertOutcomePayload, AcpUndoOutcomePayload, ActionAckPayload,
     AuditEventKind, AuditOutcome, DevicePermission, ElicitationAction, ErrorCode,
     HostStatusPayload, LaunchCatalogPayload, OverviewSnapshotPayload, PtyWidthOwner,
-    RemoteAcpAttachment, RemoteLaunchInteraction, RemoteLaunchMode, RemoteLaunchRequest,
-    RewindTarget, RpcErrorPayload, RpcRequest, RpcResponse, RpcResult, SubscribeResult,
-    TransportKind, WorkbenchSnapshotPayload, PROTOCOL_NAME,
+    RemoteAcpAttachment, RemoteAcpForkPrompt, RemoteLaunchInteraction, RemoteLaunchMode,
+    RemoteLaunchRequest, RewindTarget, RpcErrorPayload, RpcRequest, RpcResponse, RpcResult,
+    SubscribeResult, TransportKind, WorkbenchSnapshotPayload, PROTOCOL_NAME,
 };
 use serde_json::{json, Value};
 use tauri::AppHandle;
@@ -144,6 +144,21 @@ fn dispatch_blocking(ctx: &RpcContext, request: RpcRequest) -> Result<RpcRespons
                 })
             }
         },
+        RpcRequest::AcpListFiles {
+            session_id,
+            query,
+            limit,
+        } => {
+            let list = crate::acp::list_files(
+                &session_id,
+                query.as_deref().unwrap_or_default(),
+                limit.unwrap_or(50) as usize,
+            )
+            .map_err(map_session_error)?;
+            Ok(RpcResponse::AcpFiles {
+                files: to_json(&list)?,
+            })
+        }
 
         // --- ACP Control ---
         RpcRequest::AcpSendPrompt {
@@ -168,6 +183,96 @@ fn dispatch_blocking(ctx: &RpcContext, request: RpcRequest) -> Result<RpcRespons
                 detail: None,
             }))
         }
+        RpcRequest::AcpForceStop { session_id } => {
+            crate::acp::force_stop(&session_id).map_err(map_session_error)?;
+            Ok(RpcResponse::ActionAck(ActionAckPayload {
+                settled: true,
+                already_settled: false,
+                detail: None,
+            }))
+        }
+        RpcRequest::AcpSetMode {
+            session_id,
+            mode_id,
+        } => {
+            crate::acp::set_mode(&session_id, &mode_id).map_err(map_session_error)?;
+            Ok(RpcResponse::ActionAck(ActionAckPayload {
+                settled: true,
+                already_settled: false,
+                detail: None,
+            }))
+        }
+        RpcRequest::AcpSetConfig {
+            session_id,
+            config_id,
+            value,
+        } => {
+            crate::acp::set_config(&session_id, &config_id, &value).map_err(map_session_error)?;
+            Ok(RpcResponse::ActionAck(ActionAckPayload {
+                settled: true,
+                already_settled: false,
+                detail: None,
+            }))
+        }
+        RpcRequest::AcpCancelWorkItem {
+            session_id,
+            kind,
+            target,
+            subagent,
+        } => {
+            crate::acp::cancel_work_item(&session_id, &kind, &target, subagent.as_deref())
+                .map_err(map_session_error)?;
+            Ok(RpcResponse::ActionAck(ActionAckPayload {
+                settled: true,
+                already_settled: false,
+                detail: None,
+            }))
+        }
+        RpcRequest::AcpKillTerminal {
+            session_id,
+            terminal_id,
+        } => {
+            crate::acp::kill_terminal(&session_id, &terminal_id).map_err(map_session_error)?;
+            Ok(RpcResponse::ActionAck(ActionAckPayload {
+                settled: true,
+                already_settled: false,
+                detail: None,
+            }))
+        }
+        RpcRequest::AcpReconnect { session_id } => {
+            let snap = crate::acp::reconnect(&session_id).map_err(map_session_error)?;
+            Ok(RpcResponse::AcpSnapshot {
+                session: to_json(&snap)?,
+            })
+        }
+        RpcRequest::AcpResumeSession { session_id } => {
+            let snap =
+                crate::acp::resume_after_reconnect(&session_id).map_err(map_session_error)?;
+            Ok(RpcResponse::AcpSnapshot {
+                session: to_json(&snap)?,
+            })
+        }
+        RpcRequest::AcpClose { session_id } => {
+            crate::workbench_restore::close_conversation(&ctx.db, &session_id)
+                .map_err(map_session_error)?;
+            Ok(RpcResponse::ActionAck(ActionAckPayload {
+                settled: true,
+                already_settled: false,
+                detail: None,
+            }))
+        }
+        RpcRequest::AcpForkSession {
+            session_id,
+            source_native_id,
+            message_id,
+            initial_prompt,
+        } => handle_acp_fork_session(
+            ctx,
+            &session_id,
+            source_native_id.as_deref(),
+            message_id.as_deref(),
+            initial_prompt,
+        ),
         RpcRequest::AcpRespondPermission {
             session_id,
             request_id,
@@ -1539,4 +1644,526 @@ fn audit_allowed(
         session_id,
         None,
     );
+}
+
+fn handle_acp_fork_session(
+    ctx: &RpcContext,
+    session_id: &str,
+    source_native_id: Option<&str>,
+    message_id: Option<&str>,
+    initial_prompt: Option<RemoteAcpForkPrompt>,
+) -> Result<RpcResponse, RpcErrorPayload> {
+    let initial = initial_prompt.map(|prompt| crate::acp::AcpForkPrompt {
+        text: prompt.text,
+        attachments: map_attachments(&prompt.attachments),
+    });
+    let target = crate::acp::fork_session_prepare(session_id, source_native_id, message_id, initial)
+        .map_err(map_fork_error)?;
+    finalize_fork_target(ctx, target)
+}
+
+fn finalize_fork_target(
+    ctx: &RpcContext,
+    target: crate::acp::ForkTarget,
+) -> Result<RpcResponse, RpcErrorPayload> {
+    match target {
+        crate::acp::ForkTarget::Endpoint(snapshot) => Ok(RpcResponse::AcpSnapshot {
+            session: to_json(&*snapshot)?,
+        }),
+        crate::acp::ForkTarget::Launch(envelope) => {
+            let forked = envelope.resume_native_id.clone().unwrap_or_default();
+            let Some(app) = &ctx.app else {
+                crate::acp::take_fork_attachments(&forked);
+                return Err(RpcErrorPayload::new(
+                    ErrorCode::UnsupportedCapability,
+                    "Desktop launch host is unavailable in headless test mode",
+                ));
+            };
+            let launched = crate::commands::launch_now(app, *envelope);
+            crate::acp::take_fork_attachments(&forked);
+            let started = launched
+                .map_err(|err| RpcErrorPayload::new(ErrorCode::InvalidRequest, err.message))?;
+            let new_id = started.session_id.ok_or_else(|| {
+                RpcErrorPayload::new(
+                    ErrorCode::InternalError,
+                    "分叉会话已创建但未返回会话编号",
+                )
+            })?;
+            let snap = crate::acp::snapshot(&new_id).map_err(map_session_error)?;
+            Ok(RpcResponse::AcpSnapshot {
+                session: to_json(&snap)?,
+            })
+        }
+    }
+}
+
+fn map_fork_error(err: crate::acp::ForkError) -> RpcErrorPayload {
+    match err {
+        crate::acp::ForkError::Fork(msg) => map_session_error(msg),
+        crate::acp::ForkError::Prompt(code) => RpcErrorPayload::new(ErrorCode::InvalidRequest, code),
+        crate::acp::ForkError::Start(msg) => RpcErrorPayload::new(ErrorCode::InternalError, msg),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+    use std::sync::Arc;
+
+    use mobile_protocol::{
+        AuditEventKind, AuditOutcome, DevicePermission, DevicePlatform, ErrorCode,
+        RemoteAcpForkPrompt, RpcRequest, RpcResponse, RpcResult, TransportKind, WireMessage,
+    };
+    use serde_json::json;
+
+    use super::{dispatch_rpc, finalize_fork_target, RpcContext};
+    use crate::acp::{
+        AcpAgentDescriptor, AcpBackground, AcpClientServices, AcpConnectionDescriptor,
+        AcpForeground, AcpSessionConfig, AcpSessionInfo, AcpSessionSnapshot, ForkTarget,
+        ProtocolPreference, TransportStatus,
+    };
+    use crate::adapters::LaunchMode;
+    use crate::credentials::CredentialStore;
+    use crate::database::Database;
+    use crate::mobile_remote::authz::{parse_and_authorize, AuthorizedWireMessage};
+    use crate::mobile_remote::storage::{
+        ensure_host_identity, list_audit, save_config, upsert_paired_device,
+        MobileRemoteConfigUpdate, PairedDeviceRecord,
+    };
+
+    #[derive(Default)]
+    struct DummyCreds(std::sync::Mutex<std::collections::HashMap<String, String>>);
+
+    impl CredentialStore for DummyCreds {
+        fn put(&self, id: &str, secret: &str) -> Result<(), String> {
+            self.0.lock().unwrap().insert(id.to_owned(), secret.to_owned());
+            Ok(())
+        }
+        fn get(&self, id: &str) -> Result<String, String> {
+            self.0
+                .lock()
+                .unwrap()
+                .get(id)
+                .cloned()
+                .ok_or_else(|| "missing".to_owned())
+        }
+        fn delete(&self, id: &str) -> Result<(), String> {
+            self.0.lock().unwrap().remove(id);
+            Ok(())
+        }
+    }
+
+    fn setup_db_with_devices() -> Arc<Database> {
+        let db = Arc::new(Database::open(Path::new(":memory:")).expect("in-memory db"));
+        let creds = DummyCreds::default();
+        let _ = ensure_host_identity(&db, &creds).expect("host identity");
+        save_config(
+            &db,
+            &creds,
+            MobileRemoteConfigUpdate {
+                enabled: Some(true),
+                host_name: Some("RpcTestHost".to_owned()),
+                allow_persistent_rules: Some(false),
+                ..Default::default()
+            },
+        )
+        .expect("enable remote");
+        upsert_paired_device(
+            &db,
+            &PairedDeviceRecord {
+                device_id: "dev-ro".to_owned(),
+                name: "ReadonlyPhone".to_owned(),
+                platform: DevicePlatform::Ios,
+                pubkey_b64: "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".to_owned(),
+                permission: DevicePermission::Readonly,
+                created_at: 100,
+                last_seen_at: 100,
+                last_transport: Some(TransportKind::Lan),
+                revoked_at: None,
+            },
+        )
+        .expect("insert ro device");
+        upsert_paired_device(
+            &db,
+            &PairedDeviceRecord {
+                device_id: "dev-ctl".to_owned(),
+                name: "ControlPhone".to_owned(),
+                platform: DevicePlatform::Web,
+                pubkey_b64: "AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".to_owned(),
+                permission: DevicePermission::Control,
+                created_at: 100,
+                last_seen_at: 100,
+                last_transport: Some(TransportKind::Lan),
+                revoked_at: None,
+            },
+        )
+        .expect("insert ctl device");
+        db
+    }
+
+    fn make_ctx(db: Arc<Database>) -> RpcContext {
+        RpcContext {
+            db,
+            app: None,
+            device_id: "dev-ctl".to_owned(),
+            device_name: "ControlPhone".to_owned(),
+            transport: TransportKind::Lan,
+        }
+    }
+
+    fn sample_endpoint_snapshot(id: &str) -> AcpSessionSnapshot {
+        AcpSessionSnapshot {
+            id: id.to_owned(),
+            has_ssh_owner: false,
+            tool_id: "claude".to_owned(),
+            project_id: None,
+            directory: "/tmp/demo".to_owned(),
+            mode: LaunchMode::Normal,
+            interaction: "acp",
+            state: "ready",
+            native_session_id: Some("native-fork-1".to_owned()),
+            resume: "resumed",
+            auth_error: None,
+            timeline: Vec::new(),
+            pending: Vec::new(),
+            grants: Vec::new(),
+            terminals: Vec::new(),
+            omitted_terminal_ids: Vec::new(),
+            plans: Vec::new(),
+            plan: Vec::new(),
+            commands: Vec::new(),
+            config: AcpSessionConfig::default(),
+            info: AcpSessionInfo::default(),
+            agent: AcpAgentDescriptor::default(),
+            connection: AcpConnectionDescriptor {
+                preference: ProtocolPreference::Auto,
+                requested: 2,
+                version: 2,
+                generation: 1,
+                transport: "websocket",
+                target: "endpoint",
+                downgrade: None,
+                limits: Vec::new(),
+            },
+            foreground: AcpForeground::default(),
+            background: AcpBackground::default(),
+            media: Vec::new(),
+            diagnostics: Vec::new(),
+            last_turn_reason: "",
+            end_reason: "",
+            seq: 1,
+            services: AcpClientServices {
+                kind: "endpoint",
+                fs: false,
+                terminal: false,
+                files: false,
+                reason: Some("endpointTransportNoTargetAccess"),
+            },
+            transport: TransportStatus {
+                kind: "websocket",
+                target: "endpoint",
+                endpoint_id: Some("ep-1".to_owned()),
+                name: Some("Endpoint".to_owned()),
+                host: Some("127.0.0.1".to_owned()),
+                scheme: Some("ws"),
+                secure: Some(false),
+                auth: "none",
+                generation: 1,
+                phase: "ready",
+                error: None,
+            },
+            queue: crate::acp::queue::AcpQueue {
+                items: Vec::new(),
+                paused: false,
+                error: String::new(),
+            },
+            suggestions: Vec::new(),
+            auto_approve: false,
+            auto_approve_toggle: false,
+            stopping_since: None,
+        }
+    }
+
+    #[test]
+    fn authz_enforces_readonly_vs_control_and_preserves_unknown_method_fallback() {
+        let db = setup_db_with_devices();
+
+        // 1. `acp_list_files` is ReadOnly -> allowed for both readonly and control devices.
+        let list_files_bytes = serde_json::to_vec(&WireMessage::Request {
+            id: 1,
+            request: RpcRequest::AcpListFiles {
+                session_id: "acp-42".to_owned(),
+                query: Some("src".to_owned()),
+                limit: Some(20),
+            },
+        })
+        .unwrap();
+        assert!(matches!(
+            parse_and_authorize(&db, "dev-ro", TransportKind::Lan, &list_files_bytes),
+            Ok(AuthorizedWireMessage::Request { id: 1, .. })
+        ));
+        assert!(matches!(
+            parse_and_authorize(&db, "dev-ctl", TransportKind::Lan, &list_files_bytes),
+            Ok(AuthorizedWireMessage::Request { id: 1, .. })
+        ));
+
+        // 2. All 9 Control ACP RPCs are denied for readonly (with session_id audited) and allowed for control.
+        let control_requests: Vec<RpcRequest> = vec![
+            RpcRequest::AcpSetMode {
+                session_id: "acp-42".to_owned(),
+                mode_id: "architect".to_owned(),
+            },
+            RpcRequest::AcpSetConfig {
+                session_id: "acp-42".to_owned(),
+                config_id: "thought_level".to_owned(),
+                value: json!("high"),
+            },
+            RpcRequest::AcpForceStop {
+                session_id: "acp-42".to_owned(),
+            },
+            RpcRequest::AcpCancelWorkItem {
+                session_id: "acp-42".to_owned(),
+                kind: "tool".to_owned(),
+                target: "call-1".to_owned(),
+                subagent: None,
+            },
+            RpcRequest::AcpKillTerminal {
+                session_id: "acp-42".to_owned(),
+                terminal_id: "term-1".to_owned(),
+            },
+            RpcRequest::AcpReconnect {
+                session_id: "acp-42".to_owned(),
+            },
+            RpcRequest::AcpResumeSession {
+                session_id: "acp-42".to_owned(),
+            },
+            RpcRequest::AcpClose {
+                session_id: "acp-42".to_owned(),
+            },
+            RpcRequest::AcpForkSession {
+                session_id: "acp-42".to_owned(),
+                source_native_id: None,
+                message_id: Some("msg-1".to_owned()),
+                initial_prompt: Some(RemoteAcpForkPrompt {
+                    text: "retry".to_owned(),
+                    attachments: Vec::new(),
+                }),
+            },
+        ];
+
+        for (idx, req) in control_requests.into_iter().enumerate() {
+            let expected_action = req.method_name();
+            let bytes = serde_json::to_vec(&WireMessage::Request {
+                id: (idx + 10) as u64,
+                request: req,
+            })
+            .unwrap();
+
+            let err = match parse_and_authorize(&db, "dev-ro", TransportKind::Lan, &bytes) {
+                Ok(_) => panic!("readonly must reject {expected_action}"),
+                Err(rej) => rej,
+            };
+            assert_eq!(err.error.code, ErrorCode::ForbiddenReadOnly);
+            assert!(!err.disconnect);
+
+            assert!(
+                parse_and_authorize(&db, "dev-ctl", TransportKind::Lan, &bytes).is_ok(),
+                "control device must allow {expected_action}"
+            );
+        }
+
+        // Verify readonly denials preserved `session_id = Some("acp-42")` in audit log.
+        let audits = list_audit(&db, 50).expect("list audit");
+        assert!(audits.iter().any(|entry| {
+            entry.event_kind == AuditEventKind::ForbiddenRejected
+                && entry.outcome == AuditOutcome::Denied
+                && entry.action.as_deref() == Some("acp_set_config")
+                && entry.session_id.as_deref() == Some("acp-42")
+                && entry.reason_code == Some(ErrorCode::ForbiddenReadOnly)
+        }));
+        assert!(audits.iter().any(|entry| {
+            entry.action.as_deref() == Some("acp_fork_session")
+                && entry.session_id.as_deref() == Some("acp-42")
+        }));
+
+        // 3. Unknown future method preserves non-disconnecting InvalidRequest (`Invalid wire request payload` + `unknown variant`).
+        let unknown_bytes = serde_json::to_vec(&json!({
+            "type": "request",
+            "id": 99,
+            "request": {
+                "method": "acp_future_unrecognized_method",
+                "params": { "session_id": "acp-42" }
+            }
+        }))
+        .unwrap();
+        let unknown_rej = match parse_and_authorize(&db, "dev-ctl", TransportKind::Lan, &unknown_bytes) {
+            Ok(_) => panic!("unknown method must fail deserialization"),
+            Err(rej) => rej,
+        };
+        assert_eq!(unknown_rej.request_id, 99);
+        assert_eq!(unknown_rej.error.code, ErrorCode::InvalidRequest);
+        assert!(!unknown_rej.disconnect);
+        assert!(unknown_rej
+            .error
+            .message
+            .contains("Invalid wire request payload"));
+        assert!(unknown_rej.error.message.contains("unknown variant"));
+
+        // 4. Prompt Secrets and heavy-config redline probes remain classified and audited.
+        let secret_probe = serde_json::to_vec(&json!({
+            "type": "request",
+            "id": 100,
+            "request": { "method": "approve_secret", "params": {} }
+        }))
+        .unwrap();
+        let secret_rej = match parse_and_authorize(&db, "dev-ctl", TransportKind::Lan, &secret_probe) {
+            Ok(_) => panic!("secret probe must be rejected"),
+            Err(rej) => rej,
+        };
+        assert_eq!(secret_rej.error.code, ErrorCode::ForbiddenSecretRedline);
+        assert!(!secret_rej.disconnect);
+
+        let heavy_probe = serde_json::to_vec(&json!({
+            "type": "request",
+            "id": 101,
+            "request": { "method": "save_config", "params": {} }
+        }))
+        .unwrap();
+        let heavy_rej = match parse_and_authorize(&db, "dev-ctl", TransportKind::Lan, &heavy_probe) {
+            Ok(_) => panic!("heavy config write must be rejected"),
+            Err(rej) => rej,
+        };
+        assert_eq!(heavy_rej.error.code, ErrorCode::ForbiddenUnsupportedWrite);
+        assert!(!heavy_rej.disconnect);
+    }
+
+    #[test]
+    fn finalize_fork_target_handles_endpoint_and_headless_launch() {
+        let db = setup_db_with_devices();
+        let ctx = make_ctx(db);
+
+        // Endpoint fork returns AcpSnapshot directly even without AppHandle.
+        let snap = sample_endpoint_snapshot("acp-forked-ep");
+        let resp = finalize_fork_target(&ctx, ForkTarget::Endpoint(Box::new(snap)))
+            .expect("endpoint fork succeeds");
+        match resp {
+            RpcResponse::AcpSnapshot { session } => {
+                assert_eq!(session["id"], "acp-forked-ep");
+                assert_eq!(session["nativeSessionId"], "native-fork-1");
+            }
+            other => panic!("expected AcpSnapshot, got {other:?}"),
+        }
+
+        // Launch fork without AppHandle returns UnsupportedCapability.
+        let envelope = crate::launch::LaunchEnvelope {
+            request: crate::launch::LaunchRequest {
+                tool_id: "claude".to_owned(),
+                project_id: None,
+                session_id: None,
+                directory: Some("/tmp/demo".to_owned()),
+                initial_prompt: None,
+                mode: LaunchMode::Normal,
+                resume_latest: false,
+                agent: None,
+                session_options: None,
+                remote_intent: None,
+                interaction: Some(crate::launch::InteractionMode::Acp),
+            },
+            worktree_intent: crate::launch::WorktreeIntent::Given,
+            task_text: None,
+            worktree: crate::launch::WorktreeLaunchOptions::default(),
+            acp_terminal_login: false,
+            resume_native_id: Some("native-fork-2".to_owned()),
+            protocol: None,
+            additional_directories: Vec::new(),
+            system_prompt: None,
+            mcp_servers: Vec::new(),
+            acp_initial_settings: Vec::new(),
+        };
+        let err = finalize_fork_target(&ctx, ForkTarget::Launch(Box::new(envelope)))
+            .expect_err("headless Launch fork must return UnsupportedCapability");
+        assert_eq!(err.code, ErrorCode::UnsupportedCapability);
+    }
+
+    #[tokio::test]
+    async fn dispatch_new_acp_rpcs_maps_missing_sessions_and_idempotent_close() {
+        let db = setup_db_with_devices();
+        let ctx = make_ctx(db);
+
+        let missing_rpcs = vec![
+            RpcRequest::AcpListFiles {
+                session_id: "nonexistent-acp-rpc-test".to_owned(),
+                query: None,
+                limit: None,
+            },
+            RpcRequest::AcpSetMode {
+                session_id: "nonexistent-acp-rpc-test".to_owned(),
+                mode_id: "code".to_owned(),
+            },
+            RpcRequest::AcpSetConfig {
+                session_id: "nonexistent-acp-rpc-test".to_owned(),
+                config_id: "_model".to_owned(),
+                value: json!("sonnet"),
+            },
+            RpcRequest::AcpForceStop {
+                session_id: "nonexistent-acp-rpc-test".to_owned(),
+            },
+            RpcRequest::AcpCancelWorkItem {
+                session_id: "nonexistent-acp-rpc-test".to_owned(),
+                kind: "tool".to_owned(),
+                target: "call-1".to_owned(),
+                subagent: None,
+            },
+            RpcRequest::AcpKillTerminal {
+                session_id: "nonexistent-acp-rpc-test".to_owned(),
+                terminal_id: "term-1".to_owned(),
+            },
+            RpcRequest::AcpReconnect {
+                session_id: "nonexistent-acp-rpc-test".to_owned(),
+            },
+            RpcRequest::AcpResumeSession {
+                session_id: "nonexistent-acp-rpc-test".to_owned(),
+            },
+            RpcRequest::AcpForkSession {
+                session_id: "nonexistent-acp-rpc-test".to_owned(),
+                source_native_id: None,
+                message_id: None,
+                initial_prompt: None,
+            },
+        ];
+
+        for req in missing_rpcs {
+            let method = req.method_name();
+            match dispatch_rpc(ctx.clone(), req).await {
+                RpcResult::Err { error } => {
+                    assert_eq!(
+                        error.code,
+                        ErrorCode::NotFound,
+                        "{method} on missing session should map to NotFound, got: {error:?}"
+                    );
+                }
+                RpcResult::Ok { data } => {
+                    panic!("{method} on missing session should fail, got {data:?}");
+                }
+            }
+        }
+
+        // `acp_close` on an already-gone session succeeds idempotently via `close_conversation`.
+        match dispatch_rpc(
+            ctx,
+            RpcRequest::AcpClose {
+                session_id: "nonexistent-acp-rpc-test".to_owned(),
+            },
+        )
+        .await
+        {
+            RpcResult::Ok {
+                data: RpcResponse::ActionAck(ack),
+            } => {
+                assert!(ack.settled);
+                assert!(!ack.already_settled);
+            }
+            other => panic!("expected ActionAck from acp_close, got {other:?}"),
+        }
+    }
 }

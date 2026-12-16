@@ -512,6 +512,12 @@ export class WebCompanionEngine {
     try {
       const response = await this.sendEncryptedRpcOnSession(session, request);
       this.applyRpcResponseSideEffects(session.hostId, response);
+      if (request.method === 'acp_close' && response.kind === 'action_ack' && targetSessionId) {
+        const info = this.syncRegistry
+          .hostMut(session.hostId)
+          .markSessionEnded(targetSessionId, 'acp_closed', null, unixNowSecs());
+        this.emit({ kind: 'session_ended', payload: { host_id: session.hostId, info } });
+      }
       return response;
     } catch (err) {
       const norm = toCommandError(err);
@@ -1370,10 +1376,22 @@ export class WebCompanionEngine {
         );
         break;
       }
+      case 'acp_sessions': {
+        for (const s of response.payload.sessions ?? []) {
+          hostSync.recordAcpSnapshot(s, now);
+        }
+        break;
+      }
       case 'acp_snapshot': {
         const ended = hostSync.recordAcpSnapshot(response.payload.session, now);
         if (ended) {
           this.emit({ kind: 'session_ended', payload: { host_id: hostId, info: ended } });
+        }
+        break;
+      }
+      case 'pty_sessions': {
+        for (const p of response.payload.sessions ?? []) {
+          hostSync.recordPtySnapshot(p, now);
         }
         break;
       }

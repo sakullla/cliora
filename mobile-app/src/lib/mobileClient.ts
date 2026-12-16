@@ -2,7 +2,9 @@ import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type {
   AccessDecision,
+  AcpCancelWorkItemKind,
   AcpCheckpointList,
+  AcpFileList,
   AcpHunkRevertOutcomePayload,
   AcpRevertOutcomePayload,
   AcpRevertPreview,
@@ -42,6 +44,7 @@ import type {
   PtyReplayPayload,
   QuotaOverviewItem,
   RemoteAcpAttachment,
+  RemoteAcpForkPrompt,
   RemoteLaunchRequest,
   RewindTarget,
   RpcRequest,
@@ -118,6 +121,25 @@ export function normalizeCommandError(err: unknown): CommandError {
     message: typeof err === 'string' ? err : 'Unexpected error',
     retryable: false,
   };
+}
+
+/**
+ * Detect whether a remote RPC error indicates that an older desktop host does not
+ * recognize a newly-added `cliora-remote-v1` method (R7, ADR-3).
+ *
+ * Older hosts keep the E2EE session alive and return `invalid_request` with
+ * `"Invalid wire request payload: unknown variant ..."` so the UI can show a clear
+ * upgrade prompt without disconnecting.
+ */
+export function isUnsupportedHostMethodError(err: unknown): boolean {
+  const norm = normalizeCommandError(err);
+  if (norm.code !== 'invalid_request') return false;
+  const msg = norm.message.toLowerCase();
+  return (
+    msg.includes('unknown variant') ||
+    msg.includes('invalid wire request payload') ||
+    msg.includes('unknown rpc method')
+  );
 }
 
 function getInjectedBridge(): MobileCompanionBridge | null {
@@ -582,6 +604,35 @@ export const remoteRpc = {
       'acp_snapshot',
     ).session,
 
+  acpGetMedia: async (
+    sessionId: string,
+    mediaId: string,
+  ): Promise<{ mime_type: string; data_base64: string }> =>
+    expectKind(
+      await mobileApi.sendRpc({
+        method: 'acp_get_media',
+        params: { session_id: sessionId, media_id: mediaId },
+      }),
+      'acp_media',
+    ),
+
+  acpListFiles: async (
+    sessionId: string,
+    query?: string | null,
+    limit?: number | null,
+  ): Promise<AcpFileList> =>
+    expectKind(
+      await mobileApi.sendRpc({
+        method: 'acp_list_files',
+        params: {
+          session_id: sessionId,
+          query: query ?? null,
+          limit: limit ?? null,
+        },
+      }),
+      'acp_files',
+    ).files,
+
   acpSendPrompt: async (
     sessionId: string,
     text: string,
@@ -600,6 +651,109 @@ export const remoteRpc = {
       await mobileApi.sendRpc({ method: 'acp_stop_turn', params: { session_id: sessionId } }),
       'action_ack',
     ),
+
+  acpForceStop: async (sessionId: string): Promise<ActionAckPayload> =>
+    expectKind(
+      await mobileApi.sendRpc({ method: 'acp_force_stop', params: { session_id: sessionId } }),
+      'action_ack',
+    ),
+
+  acpSetMode: async (sessionId: string, modeId: string): Promise<ActionAckPayload> =>
+    expectKind(
+      await mobileApi.sendRpc({
+        method: 'acp_set_mode',
+        params: { session_id: sessionId, mode_id: modeId },
+      }),
+      'action_ack',
+    ),
+
+  acpSetConfig: async (
+    sessionId: string,
+    configId: string,
+    value: unknown,
+  ): Promise<ActionAckPayload> =>
+    expectKind(
+      await mobileApi.sendRpc({
+        method: 'acp_set_config',
+        params: { session_id: sessionId, config_id: configId, value },
+      }),
+      'action_ack',
+    ),
+
+  acpCancelWorkItem: async (
+    sessionId: string,
+    kind: AcpCancelWorkItemKind,
+    target: string,
+    subagent?: string | null,
+  ): Promise<ActionAckPayload> =>
+    expectKind(
+      await mobileApi.sendRpc({
+        method: 'acp_cancel_work_item',
+        params: {
+          session_id: sessionId,
+          kind,
+          target,
+          subagent: subagent ?? null,
+        },
+      }),
+      'action_ack',
+    ),
+
+  acpKillTerminal: async (sessionId: string, terminalId: string): Promise<ActionAckPayload> =>
+    expectKind(
+      await mobileApi.sendRpc({
+        method: 'acp_kill_terminal',
+        params: { session_id: sessionId, terminal_id: terminalId },
+      }),
+      'action_ack',
+    ),
+
+  acpReconnect: async (sessionId: string): Promise<AcpSessionSnapshot> =>
+    expectKind(
+      await mobileApi.sendRpc({ method: 'acp_reconnect', params: { session_id: sessionId } }),
+      'acp_snapshot',
+    ).session,
+
+  acpResumeSession: async (sessionId: string): Promise<AcpSessionSnapshot> =>
+    expectKind(
+      await mobileApi.sendRpc({
+        method: 'acp_resume_session',
+        params: { session_id: sessionId },
+      }),
+      'acp_snapshot',
+    ).session,
+
+  acpClose: async (sessionId: string): Promise<ActionAckPayload> =>
+    expectKind(
+      await mobileApi.sendRpc({ method: 'acp_close', params: { session_id: sessionId } }),
+      'action_ack',
+    ),
+
+  acpForkSession: async (
+    sessionId: string,
+    options?: {
+      sourceNativeId?: string | null;
+      messageId?: string | null;
+      initialPrompt?: RemoteAcpForkPrompt | null;
+    },
+  ): Promise<AcpSessionSnapshot> =>
+    expectKind(
+      await mobileApi.sendRpc({
+        method: 'acp_fork_session',
+        params: {
+          session_id: sessionId,
+          source_native_id: options?.sourceNativeId ?? null,
+          message_id: options?.messageId ?? null,
+          initial_prompt: options?.initialPrompt
+            ? {
+                text: options.initialPrompt.text,
+                attachments: options.initialPrompt.attachments ?? [],
+              }
+            : null,
+        },
+      }),
+      'acp_snapshot',
+    ).session,
 
   acpRespondPermission: async (
     sessionId: string,

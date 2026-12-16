@@ -76,7 +76,8 @@ pub use rpc::{
     AttentionItem, AttentionKind, BatchPermissionDecision, ConnectionState, ElicitationAction,
     HostStatusPayload, HunkRange, LaunchCatalogPayload, OfflineOverviewCache,
     OverviewSnapshotPayload, PtyGridState, PtyReplayPayload, PtyWidthOwner, RemoteAcpAttachment,
-    RemoteEvent, RemoteLaunchInteraction, RemoteLaunchMode, RemoteLaunchRequest, RewindTarget,
-    RpcRequest, RpcResponse, RpcResult, SecretApprovalReadonlyNotice, SessionKind, SubscribeResult,
-    WireMessage, WorkbenchSnapshotPayload,
+    RemoteAcpForkPrompt, RemoteEvent, RemoteLaunchInteraction, RemoteLaunchMode,
+    RemoteLaunchRequest, RewindTarget, RpcRequest, RpcResponse, RpcResult,
+    SecretApprovalReadonlyNotice, SessionKind, SubscribeResult, WireMessage,
+    WorkbenchSnapshotPayload,
 };

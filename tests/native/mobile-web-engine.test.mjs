@@ -38,7 +38,9 @@ import { x25519 } from '../../mobile-app/node_modules/@noble/curves/ed25519.js';
 import {
   canRedeemSameOriginShortCode,
   consumePendingHashPairing,
+  isUnsupportedHostMethodError,
   redeemPairingShortCode as redeemClientShortCode,
+  remoteRpc,
   runBarcodeScannerFlow,
 } from '../../mobile-app/src/lib/mobileClient.ts';
 
@@ -1853,6 +1855,360 @@ test('canRedeemSameOriginShortCode and mobileClient.redeemPairingShortCode guard
       globalThis.window = prevWindow;
     }
     globalThis.fetch = prevFetch;
+  }
+});
+
+test('isUnsupportedHostMethodError classifies older-host unknown-variant errors without false positives', () => {
+  assert.equal(
+    isUnsupportedHostMethodError({
+      code: 'invalid_request',
+      message: 'Invalid wire request payload: unknown variant `acp_list_files`, expected one of ...',
+      retryable: false,
+    }),
+    true,
+  );
+  assert.equal(
+    isUnsupportedHostMethodError({
+      code: 'invalid_request',
+      message: 'unknown variant `acp_fork_session`',
+      retryable: false,
+    }),
+    true,
+  );
+  assert.equal(
+    isUnsupportedHostMethodError({
+      code: 'invalid_request',
+      message: 'Invalid wire request payload: missing field',
+      retryable: false,
+    }),
+    true,
+  );
+  assert.equal(
+    isUnsupportedHostMethodError({
+      code: 'invalid_request',
+      message: "Unknown RPC method 'acp_future'",
+      retryable: false,
+    }),
+    true,
+  );
+
+  // Domain invalid_request or other error codes must NOT be misclassified as older-host errors.
+  assert.equal(
+    isUnsupportedHostMethodError({
+      code: 'invalid_request',
+      message: 'acp_fork_prompt_empty',
+      retryable: false,
+    }),
+    false,
+  );
+  assert.equal(
+    isUnsupportedHostMethodError({
+      code: 'unsupported_capability',
+      message: 'Agent does not declare session/fork',
+      retryable: false,
+    }),
+    false,
+  );
+  assert.equal(
+    isUnsupportedHostMethodError({
+      code: 'forbidden_read_only',
+      message: 'unknown variant `acp_set_mode`',
+      retryable: false,
+    }),
+    false,
+  );
+  assert.equal(isUnsupportedHostMethodError(null), false);
+  assert.equal(isUnsupportedHostMethodError('unknown variant'), false);
+});
+
+test('remoteRpc exposes typed wrappers for all 10 new ACP RPCs plus acpGetMedia', async () => {
+  const prevWindow = globalThis.window;
+  const sent = [];
+
+  globalThis.window = {
+    __CLIORA_MOBILE_BRIDGE__: {
+      invoke: async (cmd, args) => {
+        assert.equal(cmd, 'mobile_send_rpc');
+        const req = args.request;
+        sent.push(req);
+        switch (req.method) {
+          case 'acp_get_media':
+            return {
+              kind: 'acp_media',
+              payload: { mime_type: 'image/png', data_base64: 'iVBORw0=' },
+            };
+          case 'acp_list_files':
+            return {
+              kind: 'acp_files',
+              payload: { files: { files: ['src/App.tsx', 'Cargo.toml'], truncated: false, source: 'git' } },
+            };
+          case 'acp_reconnect':
+            return {
+              kind: 'acp_snapshot',
+              payload: { session: { id: req.params.session_id, state: 'ready', seq: 11 } },
+            };
+          case 'acp_resume_session':
+            return {
+              kind: 'acp_snapshot',
+              payload: { session: { id: req.params.session_id, state: 'ready', seq: 12 } },
+            };
+          case 'acp_fork_session':
+            return {
+              kind: 'acp_snapshot',
+              payload: { session: { id: 'acp-forked-2', state: 'ready', seq: 1 } },
+            };
+          default:
+            return {
+              kind: 'action_ack',
+              payload: { settled: true, already_settled: false, detail: null },
+            };
+        }
+      },
+    },
+  };
+
+  try {
+    const media = await remoteRpc.acpGetMedia('acp-1', 'm-1');
+    assert.deepEqual(media, { mime_type: 'image/png', data_base64: 'iVBORw0=' });
+
+    const files = await remoteRpc.acpListFiles('acp-1', 'src', 25);
+    assert.deepEqual(files, { files: ['src/App.tsx', 'Cargo.toml'], truncated: false, source: 'git' });
+
+    assert.equal((await remoteRpc.acpSetMode('acp-1', 'architect')).settled, true);
+    assert.equal((await remoteRpc.acpSetConfig('acp-1', 'thought_level', 'high')).settled, true);
+    assert.equal((await remoteRpc.acpForceStop('acp-1')).settled, true);
+    assert.equal((await remoteRpc.acpCancelWorkItem('acp-1', 'tool', 'call-9', 'sub-1')).settled, true);
+    assert.equal((await remoteRpc.acpKillTerminal('acp-1', 'term-2')).settled, true);
+    assert.equal((await remoteRpc.acpReconnect('acp-1')).seq, 11);
+    assert.equal((await remoteRpc.acpResumeSession('acp-1')).seq, 12);
+    assert.equal((await remoteRpc.acpClose('acp-1')).settled, true);
+
+    const forked = await remoteRpc.acpForkSession('acp-1', {
+      sourceNativeId: 'native-1',
+      messageId: 'msg-5',
+      initialPrompt: { text: 'retry cleanly', attachments: [{ type: 'file', path: 'README.md' }] },
+    });
+    assert.equal(forked.id, 'acp-forked-2');
+
+    assert.deepEqual(
+      sent.map((r) => r.method),
+      [
+        'acp_get_media',
+        'acp_list_files',
+        'acp_set_mode',
+        'acp_set_config',
+        'acp_force_stop',
+        'acp_cancel_work_item',
+        'acp_kill_terminal',
+        'acp_reconnect',
+        'acp_resume_session',
+        'acp_close',
+        'acp_fork_session',
+      ],
+    );
+    assert.deepEqual(sent[10].params, {
+      session_id: 'acp-1',
+      source_native_id: 'native-1',
+      message_id: 'msg-5',
+      initial_prompt: {
+        text: 'retry cleanly',
+        attachments: [{ type: 'file', path: 'README.md' }],
+      },
+    });
+  } finally {
+    if (prevWindow === undefined) {
+      delete globalThis.window;
+    } else {
+      globalThis.window = prevWindow;
+    }
+  }
+});
+
+test('WebCompanionEngine handles new ACP RPC sync side effects and older-host unsupported-method errors without disconnecting', async () => {
+  const hostKp = WebIdentityKeyPair.generate();
+  const hostUrl = 'ws://192.168.1.51:37219/ws';
+  const registry = createMockWsRegistry();
+
+  let pairedDevicePub = null;
+  const now = Math.floor(Date.now() / 1000);
+  const ticket = issuePairingTicket(
+    hostKp,
+    'Upgradeable Desktop',
+    [{ kind: 'lan', url: hostUrl, priority: 10 }],
+    { nowSecs: now, ttlSecs: 300 },
+  );
+
+  registry.register(hostUrl, (peer) => {
+    let stage = 'init';
+    let serverHs = null;
+    let serverCipher = null;
+
+    peer.onClientMessage = (bytes) => {
+      if (stage === 'init') {
+        const msg = JSON.parse(bytesToUtf8(bytes));
+        if (msg.stage === 'pair_request') {
+          pairedDevicePub = WebPublicIdentity.fromB64(msg.device_pubkey_b64);
+          const resp = signPairResponse(
+            hostKp,
+            msg.ticket_id,
+            'Upgradeable Desktop',
+            pairedDevicePub,
+            'control',
+            [{ kind: 'lan', url: hostUrl, priority: 10 }],
+            null,
+            now,
+          );
+          peer.sendBinary(utf8ToBytes(JSON.stringify({ stage: 'pair_response', ...resp })));
+          return;
+        }
+        if (msg.stage === 'client_hello') {
+          const { handshake, serverHello } = WebServerHandshake.respond(
+            hostKp,
+            msg,
+            pairedDevicePub,
+            'control',
+            false,
+          );
+          serverHs = handshake;
+          stage = 'await_finish';
+          peer.sendBinary(utf8ToBytes(JSON.stringify({ stage: 'server_hello', ...serverHello })));
+          return;
+        }
+      } else if (stage === 'await_finish') {
+        const msg = JSON.parse(bytesToUtf8(bytes));
+        const { cipher } = serverHs.verifyClientFinish(msg);
+        serverCipher = cipher;
+        stage = 'encrypted';
+        return;
+      } else if (stage === 'encrypted') {
+        const wire = serverCipher.decryptJson(bytes);
+        if (wire.type !== 'request') return;
+        const { id, request } = wire;
+        const sendOk = (data) =>
+          peer.sendBinary(
+            serverCipher.encryptJson({
+              type: 'response',
+              id,
+              result: { status: 'ok', data },
+            }),
+          );
+        const sendErr = (code, message) =>
+          peer.sendBinary(
+            serverCipher.encryptJson({
+              type: 'response',
+              id,
+              result: { status: 'err', error: { code, message, retryable: false } },
+            }),
+          );
+
+        switch (request.method) {
+          case 'subscribe':
+            sendOk({
+              kind: 'subscribed',
+              payload: { acp_catchups: [], pty_replays: [], attention: [], secret_notices: [] },
+            });
+            break;
+          case 'acp_list_files':
+            // Simulate an older host rejecting a new method with serde `unknown variant`.
+            if (request.params.query === '__simulate_older_host__') {
+              sendErr(
+                'invalid_request',
+                'Invalid wire request payload: unknown variant `acp_list_files`, expected one of `host_status`, `subscribe`',
+              );
+            } else {
+              sendOk({
+                kind: 'acp_files',
+                payload: { files: { files: ['src/index.ts'], truncated: false, source: 'git' } },
+              });
+            }
+            break;
+          case 'acp_close':
+            sendOk({ kind: 'action_ack', payload: { settled: true, already_settled: false } });
+            break;
+          case 'acp_reconnect':
+            sendOk({
+              kind: 'acp_snapshot',
+              payload: { session: { id: request.params.session_id, state: 'ready', seq: 15 } },
+            });
+            break;
+          case 'acp_fork_session':
+            sendOk({
+              kind: 'acp_snapshot',
+              payload: { session: { id: 'acp-child-99', state: 'ready', seq: 3 } },
+            });
+            break;
+          default:
+            sendOk({ kind: 'action_ack', payload: { settled: true, already_settled: false } });
+            break;
+        }
+      }
+    };
+  });
+
+  const engine = new WebCompanionEngine({
+    storage: new MemoryStorage(),
+    webSocketFactory: registry.factory,
+    pageOrigin: { protocol: 'http:', host: '192.168.1.51:37219' },
+    autoReconnect: false,
+    heartbeatIntervalMs: 0,
+    consumeLocationHash: false,
+  });
+
+  const events = [];
+  engine.subscribe((ev) => events.push(ev));
+
+  try {
+    await engine.invoke('mobile_pair_host', { uri: encodePairingUri(ticket) });
+    const status = await engine.invoke('mobile_connect', {});
+    assert.equal(status.state, 'connected');
+
+    // 1. Older-host unsupported method error is classified cleanly AND keeps connection alive.
+    await assert.rejects(
+      () =>
+        engine.invoke('mobile_send_rpc', {
+          request: {
+            method: 'acp_list_files',
+            params: { session_id: 'acp-1', query: '__simulate_older_host__', limit: 10 },
+          },
+        }),
+      (err) => isUnsupportedHostMethodError(err) === true,
+    );
+    assert.equal(engine.getConnectionStatus().state, 'connected');
+
+    // 2. Subsequent RPC on the same live E2EE session succeeds.
+    const filesResp = await engine.invoke('mobile_send_rpc', {
+      request: {
+        method: 'acp_list_files',
+        params: { session_id: 'acp-1', query: 'src', limit: 10 },
+      },
+    });
+    assert.equal(filesResp.kind, 'acp_files');
+    assert.deepEqual(filesResp.payload.files.files, ['src/index.ts']);
+
+    // 3. `acp_close` marks the session ended in sync cursors and emits `session_ended`.
+    await engine.invoke('mobile_send_rpc', {
+      request: { method: 'acp_close', params: { session_id: 'acp-1' } },
+    });
+    assert.equal(engine.getSessionConnectionState('acp-1'), 'session_ended');
+    assert.ok(events.some((ev) => ev.kind === 'session_ended' && ev.payload.info.sessionId === 'acp-1'));
+
+    // 4. `acp_reconnect` returning a ready AcpSnapshot clears ended state and updates cursor.
+    await engine.invoke('mobile_send_rpc', {
+      request: { method: 'acp_reconnect', params: { session_id: 'acp-1' } },
+    });
+    assert.equal(engine.getSessionConnectionState('acp-1'), 'connected');
+    assert.equal(engine.getSyncCursors().acpCursors['acp-1'], 15);
+
+    // 5. `acp_fork_session` returning a new AcpSnapshot seeds the new session's sync cursor.
+    await engine.invoke('mobile_send_rpc', {
+      request: {
+        method: 'acp_fork_session',
+        params: { session_id: 'acp-1', message_id: 'msg-1', initial_prompt: null },
+      },
+    });
+    assert.equal(engine.getSyncCursors().acpCursors['acp-child-99'], 3);
+  } finally {
+    engine.dispose();
   }
 });
 

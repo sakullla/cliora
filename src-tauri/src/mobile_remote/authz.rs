@@ -215,8 +215,18 @@ pub fn extract_session_id(request: &RpcRequest) -> Option<&str> {
         | RpcRequest::AcpReviewFileDiff { session_id, .. }
         | RpcRequest::AcpListCheckpoints { session_id }
         | RpcRequest::AcpPreviewRewind { session_id, .. }
+        | RpcRequest::AcpListFiles { session_id, .. }
         | RpcRequest::AcpSendPrompt { session_id, .. }
         | RpcRequest::AcpStopTurn { session_id }
+        | RpcRequest::AcpForceStop { session_id }
+        | RpcRequest::AcpSetMode { session_id, .. }
+        | RpcRequest::AcpSetConfig { session_id, .. }
+        | RpcRequest::AcpCancelWorkItem { session_id, .. }
+        | RpcRequest::AcpKillTerminal { session_id, .. }
+        | RpcRequest::AcpReconnect { session_id }
+        | RpcRequest::AcpResumeSession { session_id }
+        | RpcRequest::AcpClose { session_id }
+        | RpcRequest::AcpForkSession { session_id, .. }
         | RpcRequest::AcpRespondPermission { session_id, .. }
         | RpcRequest::AcpRespondBatchPermission { session_id, .. }
         | RpcRequest::AcpRespondAccess { session_id, .. }

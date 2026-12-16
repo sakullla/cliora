@@ -27,6 +27,7 @@ import type {
   AcpCheckpointList,
   AcpElicitation,
   AcpEvent,
+  AcpFileList,
   AcpHunkRevertResult,
   AcpQueue,
   AcpRevertPreview,
@@ -57,6 +58,7 @@ export type {
   AcpCheckpointList,
   AcpElicitation,
   AcpEvent,
+  AcpFileList,
   AcpHunkRevertResult,
   AcpLaunchPreset,
   AcpQueue,
@@ -381,6 +383,14 @@ export type AcpUndoOutcomePayload = {
   paths: string[];
 };
 
+/** Mirrors `mobile_protocol::RemoteAcpForkPrompt`. */
+export type RemoteAcpForkPrompt = {
+  text: string;
+  attachments?: RemoteAcpAttachment[];
+};
+
+export type AcpCancelWorkItemKind = 'tool' | 'terminal' | 'session';
+
 /** Mirrors `mobile_protocol::RpcRequest` (`#[serde(tag = "method", content = "params", rename_all = "snake_case")]`). */
 export type RpcRequest =
   | { method: 'host_status' }
@@ -396,8 +406,29 @@ export type RpcRequest =
   | { method: 'acp_review_file_diff'; params: { session_id: string; scope: string; path: string } }
   | { method: 'acp_list_checkpoints'; params: { session_id: string } }
   | { method: 'acp_preview_rewind'; params: { session_id: string; target: RewindTarget } }
+  | { method: 'acp_list_files'; params: { session_id: string; query?: string | null; limit?: number | null } }
   | { method: 'acp_send_prompt'; params: { session_id: string; text: string; attachments: RemoteAcpAttachment[] } }
   | { method: 'acp_stop_turn'; params: { session_id: string } }
+  | { method: 'acp_force_stop'; params: { session_id: string } }
+  | { method: 'acp_set_mode'; params: { session_id: string; mode_id: string } }
+  | { method: 'acp_set_config'; params: { session_id: string; config_id: string; value: unknown } }
+  | {
+      method: 'acp_cancel_work_item';
+      params: { session_id: string; kind: AcpCancelWorkItemKind | string; target: string; subagent?: string | null };
+    }
+  | { method: 'acp_kill_terminal'; params: { session_id: string; terminal_id: string } }
+  | { method: 'acp_reconnect'; params: { session_id: string } }
+  | { method: 'acp_resume_session'; params: { session_id: string } }
+  | { method: 'acp_close'; params: { session_id: string } }
+  | {
+      method: 'acp_fork_session';
+      params: {
+        session_id: string;
+        source_native_id?: string | null;
+        message_id?: string | null;
+        initial_prompt?: RemoteAcpForkPrompt | null;
+      };
+    }
   | {
       method: 'acp_respond_permission';
       params: { session_id: string; request_id: string; option_id?: string | null; cancelled?: boolean };
@@ -452,6 +483,7 @@ export type RpcResponse =
   | { kind: 'acp_worktree_file_diff'; payload: { diff: AcpWorktreeFileDiff } }
   | { kind: 'acp_review_file_diff'; payload: { diff: AcpReviewFileDiff } }
   | { kind: 'acp_checkpoints'; payload: { checkpoints: AcpCheckpointList } }
+  | { kind: 'acp_files'; payload: { files: AcpFileList } }
   | { kind: 'acp_rewind_preview'; payload: { preview: AcpRevertPreview | AcpReviewFileDiff } }
   | { kind: 'acp_revert_result'; payload: AcpRevertOutcomePayload }
   | { kind: 'acp_hunk_revert_result'; payload: AcpHunkRevertOutcomePayload }

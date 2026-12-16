@@ -164,6 +164,14 @@ pub enum RemoteAcpAttachment {
     },
 }
 
+/// Initial prompt sent once a forked ACP session has been resumed (R7, ADR-3).
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RemoteAcpForkPrompt {
+    pub text: String,
+    #[serde(default)]
+    pub attachments: Vec<RemoteAcpAttachment>,
+}
+
 /// One decision inside a batch tool permission response (R4).
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct BatchPermissionDecision {
@@ -327,6 +335,13 @@ pub enum RpcRequest {
         session_id: String,
         target: RewindTarget,
     },
+    AcpListFiles {
+        session_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<u32>,
+    },
 
     // --- ACP control operations (Control) ---
     AcpSendPrompt {
@@ -337,6 +352,47 @@ pub enum RpcRequest {
     },
     AcpStopTurn {
         session_id: String,
+    },
+    AcpForceStop {
+        session_id: String,
+    },
+    AcpSetMode {
+        session_id: String,
+        mode_id: String,
+    },
+    AcpSetConfig {
+        session_id: String,
+        config_id: String,
+        value: serde_json::Value,
+    },
+    AcpCancelWorkItem {
+        session_id: String,
+        kind: String,
+        target: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        subagent: Option<String>,
+    },
+    AcpKillTerminal {
+        session_id: String,
+        terminal_id: String,
+    },
+    AcpReconnect {
+        session_id: String,
+    },
+    AcpResumeSession {
+        session_id: String,
+    },
+    AcpClose {
+        session_id: String,
+    },
+    AcpForkSession {
+        session_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source_native_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        initial_prompt: Option<RemoteAcpForkPrompt>,
     },
     AcpRespondPermission {
         session_id: String,
@@ -489,8 +545,18 @@ impl RpcRequest {
             Self::AcpReviewFileDiff { .. } => "acp_review_file_diff",
             Self::AcpListCheckpoints { .. } => "acp_list_checkpoints",
             Self::AcpPreviewRewind { .. } => "acp_preview_rewind",
+            Self::AcpListFiles { .. } => "acp_list_files",
             Self::AcpSendPrompt { .. } => "acp_send_prompt",
             Self::AcpStopTurn { .. } => "acp_stop_turn",
+            Self::AcpForceStop { .. } => "acp_force_stop",
+            Self::AcpSetMode { .. } => "acp_set_mode",
+            Self::AcpSetConfig { .. } => "acp_set_config",
+            Self::AcpCancelWorkItem { .. } => "acp_cancel_work_item",
+            Self::AcpKillTerminal { .. } => "acp_kill_terminal",
+            Self::AcpReconnect { .. } => "acp_reconnect",
+            Self::AcpResumeSession { .. } => "acp_resume_session",
+            Self::AcpClose { .. } => "acp_close",
+            Self::AcpForkSession { .. } => "acp_fork_session",
             Self::AcpRespondPermission { .. } => "acp_respond_permission",
             Self::AcpRespondBatchPermission { .. } => "acp_respond_batch_permission",
             Self::AcpRespondAccess { .. } => "acp_respond_access",
@@ -537,6 +603,7 @@ impl RpcRequest {
             | Self::AcpReviewFileDiff { .. }
             | Self::AcpListCheckpoints { .. }
             | Self::AcpPreviewRewind { .. }
+            | Self::AcpListFiles { .. }
             | Self::PtyListSessions
             | Self::PtyReplay { .. }
             | Self::LaunchCatalog
@@ -548,6 +615,15 @@ impl RpcRequest {
 
             Self::AcpSendPrompt { .. }
             | Self::AcpStopTurn { .. }
+            | Self::AcpForceStop { .. }
+            | Self::AcpSetMode { .. }
+            | Self::AcpSetConfig { .. }
+            | Self::AcpCancelWorkItem { .. }
+            | Self::AcpKillTerminal { .. }
+            | Self::AcpReconnect { .. }
+            | Self::AcpResumeSession { .. }
+            | Self::AcpClose { .. }
+            | Self::AcpForkSession { .. }
             | Self::AcpRespondPermission { .. }
             | Self::AcpRespondBatchPermission { .. }
             | Self::AcpRespondAccess { .. }
@@ -797,6 +873,9 @@ pub enum RpcResponse {
     },
     AcpCheckpoints {
         checkpoints: serde_json::Value,
+    },
+    AcpFiles {
+        files: serde_json::Value,
     },
     AcpRewindPreview {
         preview: serde_json::Value,
