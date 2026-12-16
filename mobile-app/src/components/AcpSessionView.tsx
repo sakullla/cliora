@@ -5,9 +5,12 @@ import { useMobileI18n } from '../i18n/mobileI18n';
 import { normalizeCommandError, remoteRpc } from '../lib/mobileClient';
 import {
   buildEffectiveElicitationContent,
+  extractDirectoryBasename,
   formatRemainingCountdown,
+  formatToolDisplayName,
   isPersistentPermissionOptionKind,
   validateImageAttachment,
+  type AdapterCatalogLookupInput,
   type CapabilitySet,
 } from '../models/companionModels';
 import type {
@@ -21,8 +24,22 @@ import type {
 } from '../types/companion';
 import { AcpDiffRewindPanel } from './AcpDiffRewindPanel';
 import { AcpQueuePanel } from './AcpQueuePanel';
-import { IconArrowDown, IconCamera, IconClip, IconLock, IconMic } from './Icons';
+import {
+  IconArrowDown,
+  IconAutoTheme,
+  IconCamera,
+  IconChevronDown,
+  IconChevronLeft,
+  IconClip,
+  IconLock,
+  IconMic,
+  IconMoon,
+  IconSliders,
+  IconSun,
+} from './Icons';
 import { MarkdownContent } from './MarkdownContent';
+import { MobileSheet } from './MobileSheet';
+import { useMobileTheme } from './MobileThemeProvider';
 
 type AcpSubTab = 'chat' | 'diff' | 'queue';
 
@@ -34,11 +51,25 @@ type DraftImage = {
   size: number;
 };
 
+export type AcpSessionSwitchItem = {
+  id: string;
+  kind: 'acp' | 'pty';
+  title: string;
+  toolName: string;
+  running: boolean;
+  statusLabel: string;
+  needsAttention?: boolean;
+};
+
 type AcpSessionViewProps = {
   snapshot: AcpSessionSnapshot;
   secretNotices: SecretApprovalReadonlyNotice[];
   capabilities: CapabilitySet;
   worktreeRefreshToken: number;
+  hostName?: string | null;
+  sessionSwitchItems?: AcpSessionSwitchItem[];
+  adapterCatalog?: AdapterCatalogLookupInput;
+  onSwitchSession?: (kind: 'acp' | 'pty', sessionId: string) => void;
   onBack: () => void;
   onRefreshSnapshot: (sessionId: string) => Promise<void>;
   onToast: (message: string) => void;
@@ -62,12 +93,19 @@ export function AcpSessionView({
   secretNotices,
   capabilities,
   worktreeRefreshToken,
+  hostName,
+  sessionSwitchItems = [],
+  adapterCatalog,
+  onSwitchSession,
   onBack,
   onRefreshSnapshot,
   onToast,
 }: AcpSessionViewProps) {
   const { t, locale } = useMobileI18n();
+  const { themePreference, cycleTheme } = useMobileTheme();
   const [subTab, setSubTab] = useState<AcpSubTab>('chat');
+  const [switcherOpen, setSwitcherOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
   const [planExpanded, setPlanExpanded] = useState(false);
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
   const [draftText, setDraftText] = useState('');
@@ -433,9 +471,33 @@ export function AcpSessionView({
     }));
   };
 
-  const title = snapshot.info?.title || snapshot.directory.split('/').pop() || snapshot.id;
+  const toolDisplayName =
+    formatToolDisplayName(snapshot.toolId, adapterCatalog) || snapshot.toolId;
+  const title =
+    snapshot.info?.title ||
+    extractDirectoryBasename(snapshot.directory, toolDisplayName || snapshot.id);
   const completedPlanCount = (snapshot.plan ?? []).filter((e) => e.status === 'completed').length;
   const stateKey = `wb.state.${snapshot.state}` as Parameters<typeof t>[0];
+  const statusTone =
+    snapshot.state === 'waiting_permission' || snapshot.state === 'auth_required'
+      ? 'warn'
+      : !sessionLive || snapshot.state === 'failed' || snapshot.state === 'closed'
+        ? 'off'
+        : 'ok';
+
+  const switcherList: AcpSessionSwitchItem[] =
+    sessionSwitchItems.length > 0
+      ? sessionSwitchItems
+      : [
+          {
+            id: snapshot.id,
+            kind: 'acp',
+            title,
+            toolName: toolDisplayName,
+            running: sessionLive,
+            statusLabel: t(stateKey),
+          },
+        ];
 
   const renderToolCard = (item: AcpToolCall) => {
     const isOpen = Boolean(expandedIds[item.id]);
@@ -496,30 +558,67 @@ export function AcpSessionView({
   };
 
   return (
-    <div className="session-screen" data-testid="acp-session-view">
-      {/* Sticky Session Header */}
-      <div className="session-header">
+    <div
+      className="session-screen"
+      data-testid="acp-session-view"
+      data-host-name={hostName ?? ''}
+    >
+      {/* Immersive Single-Row Session Header + Compact Sub-Tabs (R1) */}
+      <header className="session-header session-header--immersive" data-testid="acp-session-header">
         <div className="session-header__row">
-          <button type="button" className="btn btn--sm btn--ghost" onClick={onBack} data-testid="session-back-btn">
-            ← {t('common.back')}
-          </button>
-          <div className="session-header__title-wrap">
-            <div className="session-header__title">{title}</div>
-            <div className="session-header__sub">
-              {snapshot.toolId} · {t(stateKey)}
-            </div>
-          </div>
           <button
             type="button"
-            className={`pill-btn ${snapshot.autoApprove ? 'pill-btn--warn' : ''}`}
-            disabled={!capabilities.canSetAutoApprove || busyAction === 'auto_approve'}
-            title={!capabilities.canSetAutoApprove ? t('acp.autoApproveLocked') : undefined}
-            onClick={handleToggleAutoApprove}
-            data-testid="acp-auto-approve-btn"
+            className="icon-btn icon-btn--compact session-header__back"
+            onClick={onBack}
+            aria-label={t('session.backToWorkbench')}
+            data-testid="session-back-btn"
           >
-            {!capabilities.canSetAutoApprove && <IconLock size={12} />}
-            <span>{t('acp.autoApprove')}</span>
+            <IconChevronLeft size={18} />
           </button>
+
+          <button
+            type="button"
+            className="session-switcher-trigger"
+            onClick={() => setSwitcherOpen(true)}
+            aria-expanded={switcherOpen}
+            aria-label={t('session.switchAria')}
+            data-testid="session-switcher-btn"
+          >
+            <span className={`status-dot status-dot--${statusTone}`} />
+            <span className="session-switcher-trigger__text">
+              <span className="session-switcher-trigger__title" data-testid="session-header-title">
+                {title}
+              </span>
+              <span className="session-switcher-trigger__sub">
+                {toolDisplayName} · {t(stateKey)}
+              </span>
+            </span>
+            <IconChevronDown size={14} className="session-switcher-trigger__chev" />
+          </button>
+
+          <div className="session-header__actions">
+            <button
+              type="button"
+              className={`pill-btn ${snapshot.autoApprove ? 'pill-btn--warn' : ''}`}
+              disabled={!capabilities.canSetAutoApprove || busyAction === 'auto_approve'}
+              title={!capabilities.canSetAutoApprove ? t('acp.autoApproveLocked') : undefined}
+              onClick={handleToggleAutoApprove}
+              data-testid="acp-auto-approve-btn"
+            >
+              {!capabilities.canSetAutoApprove && <IconLock size={12} />}
+              <span>{t('acp.autoApprove')}</span>
+            </button>
+            <button
+              type="button"
+              className="icon-btn icon-btn--compact"
+              onClick={() => setMenuOpen(true)}
+              aria-label={t('session.moreMenu')}
+              aria-expanded={menuOpen}
+              data-testid="session-more-btn"
+            >
+              <IconSliders size={15} />
+            </button>
+          </div>
         </div>
 
         <div className="segmented segmented--compact">
@@ -551,7 +650,7 @@ export function AcpSessionView({
             )}
           </button>
         </div>
-      </div>
+      </header>
 
       {/* Main Scrollable Area */}
       <div className="session-scroll-wrap">
@@ -1172,6 +1271,131 @@ export function AcpSessionView({
           </div>
         </div>
       )}
+
+      {/* Same-Host Active Session Quick Switcher Sheet (R1) */}
+      <MobileSheet
+        open={switcherOpen}
+        onClose={() => setSwitcherOpen(false)}
+        testId="session-switcher-sheet"
+      >
+        <div className="sheet__header">
+          <div className="sheet__title-group">
+            <h3 className="sheet__title">{t('session.switchTitle')}</h3>
+            {hostName && (
+              <span className="meta-text" data-testid="session-switcher-host">
+                {hostName}
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            className="btn btn--xs btn--ghost"
+            onClick={() => setSwitcherOpen(false)}
+          >
+            {t('common.close')}
+          </button>
+        </div>
+        <div className="sheet__body">
+          <div className="switcher-list">
+            {switcherList.map((item) => {
+              const isCurrent = item.kind === 'acp' && item.id === snapshot.id;
+              return (
+                <button
+                  key={`${item.kind}-${item.id}`}
+                  type="button"
+                  className={`switcher-item ${isCurrent ? 'is-current' : ''}`}
+                  onClick={() => {
+                    setSwitcherOpen(false);
+                    if (!isCurrent && onSwitchSession) {
+                      onSwitchSession(item.kind, item.id);
+                    }
+                  }}
+                  data-testid={`session-switch-item-${item.kind}-${item.id}`}
+                >
+                  <div className="switcher-item__main">
+                    <div className="switcher-item__top">
+                      <span
+                        className={`kind-tag ${
+                          item.kind === 'acp' ? 'kind-tag--acp' : 'kind-tag--pty'
+                        }`}
+                      >
+                        {item.kind === 'acp' ? 'ACP' : 'PTY'}
+                      </span>
+                      <span className="switcher-item__title">{item.title}</span>
+                    </div>
+                    <div className="meta-text">
+                      {item.toolName} · {item.statusLabel}
+                    </div>
+                  </div>
+                  <div className="switcher-item__right">
+                    {isCurrent ? (
+                      <span className="pill pill--accent">{t('session.switchCurrent')}</span>
+                    ) : (
+                      <span
+                        className={`status-dot status-dot--${
+                          item.needsAttention ? 'warn' : item.running ? 'ok' : 'off'
+                        }`}
+                      />
+                    )}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+          {switcherList.length <= 1 && (
+            <div className="meta-text" style={{ textAlign: 'center', paddingTop: 4 }}>
+              {t('session.switchEmpty')}
+            </div>
+          )}
+        </div>
+      </MobileSheet>
+
+      {/* Session Appearance & Host Info Sheet (R1) */}
+      <MobileSheet
+        open={menuOpen}
+        onClose={() => setMenuOpen(false)}
+        testId="acp-settings-menu"
+      >
+        <div className="sheet__header">
+          <div className="sheet__title-group">
+            <h3 className="sheet__title">{t('session.appearance')}</h3>
+            {hostName && (
+              <span className="meta-text" data-testid="session-menu-host">
+                {hostName}
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            className="btn btn--xs btn--ghost"
+            onClick={() => setMenuOpen(false)}
+          >
+            {t('common.close')}
+          </button>
+        </div>
+        <div className="sheet__body">
+          <div className="settings-group card">
+            <div className="settings-row">
+              <span className="settings-row__label">{t('common.theme')}</span>
+              <button
+                type="button"
+                className="btn btn--xs btn--secondary"
+                onClick={cycleTheme}
+                data-testid="session-theme-toggle"
+              >
+                {themePreference === 'dark' ? (
+                  <IconMoon size={14} />
+                ) : themePreference === 'light' ? (
+                  <IconSun size={14} />
+                ) : (
+                  <IconAutoTheme size={14} />
+                )}
+                <span>{t(`theme.${themePreference}`)}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </MobileSheet>
     </div>
   );
 }

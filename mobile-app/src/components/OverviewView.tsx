@@ -6,6 +6,10 @@ import {
   classifyQuotaProgressTone,
   evaluateOfflineCacheFreshness,
   filterHistoryItems,
+  formatCompactCount,
+  formatCompactTokens,
+  formatCurrencyAmount,
+  formatToolDisplayName,
   normalizeHistoryRole,
   type CapabilitySet,
 } from '../models/companionModels';
@@ -33,18 +37,9 @@ type OverviewViewProps = {
 function formatMetricNumber(metric: UsageMetric, value: number | null): string {
   if (value == null) return '—';
   if (metric.unit.kind === 'currency') {
-    return `${metric.unit.code} ${value.toFixed(2)}`;
+    return formatCurrencyAmount(value, metric.unit.code);
   }
-  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(2)}M`;
-  if (value >= 1_000) return `${(value / 1_000).toFixed(1)}k`;
-  return String(value);
-}
-
-function formatTokens(count: number | null | undefined): string {
-  if (count == null || !Number.isFinite(count)) return '0';
-  if (count >= 1_000_000) return `${(count / 1_000_000).toFixed(2)}M`;
-  if (count >= 1_000) return `${(count / 1_000).toFixed(1)}k`;
-  return String(count);
+  return formatCompactTokens(value);
 }
 
 export function OverviewView({
@@ -317,7 +312,11 @@ export function OverviewView({
                       <span className="card__title">{item.name}</span>
                       <span className={`pill ${pillTone}`}>{t(statusKey)}</span>
                     </div>
-                    {item.toolId && <div className="meta-text">{item.toolId}</div>}
+                    {item.toolId && (
+                      <div className="meta-text">
+                        {formatToolDisplayName(item.toolId, overview.snapshot.adapter_catalog)}
+                      </div>
+                    )}
 
                     {classified.status === 'unsupported' || classified.status === 'unconfigured' ? (
                       <div className="meta-text" data-testid={`quota-reason-${cardId}`}>
@@ -413,7 +412,9 @@ export function OverviewView({
                 onClick={() => void handleSearchHistory(historyQuery, tool)}
                 data-testid={`history-tool-chip-${tool}`}
               >
-                {tool === 'all' ? t('common.all') : tool}
+                {tool === 'all'
+                  ? t('common.all')
+                  : formatToolDisplayName(tool, overview.snapshot.adapter_catalog)}
               </button>
             ))}
           </div>
@@ -431,9 +432,13 @@ export function OverviewView({
                   data-testid={`history-row-${item.id}`}
                 >
                   <div className="card__top">
-                    <span className="pill pill--accent">{item.toolId}</span>
+                    <span className="kind-tag kind-tag--acp">
+                      {formatToolDisplayName(item.toolId, overview.snapshot.adapter_catalog)}
+                    </span>
                     <span className="meta-text">
-                      {t('overview.historyMessages', { count: item.messageCount })}
+                      {t('overview.historyMessages', {
+                        count: formatCompactCount(item.messageCount),
+                      })}
                     </span>
                     <span className="meta-text">{formatTimestamp(item.updatedAt)}</span>
                   </div>
@@ -470,51 +475,122 @@ export function OverviewView({
               <div className="stat-grid">
                 <div className="card stat-card">
                   <div className="meta-text">{t('overview.usage.requests')}</div>
-                  <div className="stat-card__value">{usageReport.totals.requests}</div>
+                  <div className="stat-card__value" data-testid="usage-stat-requests">
+                    {formatCompactCount(usageReport.totals.requests)}
+                  </div>
                 </div>
                 <div className="card stat-card">
                   <div className="meta-text">{t('overview.usage.sessions')}</div>
-                  <div className="stat-card__value">{usageReport.totals.sessions}</div>
+                  <div className="stat-card__value" data-testid="usage-stat-sessions">
+                    {formatCompactCount(usageReport.totals.sessions)}
+                  </div>
                 </div>
                 <div className="card stat-card">
                   <div className="meta-text">{t('overview.usage.tokens')}</div>
-                  <div className="stat-card__value">{formatTokens(usageReport.totals.total)}</div>
+                  <div className="stat-card__value" data-testid="usage-stat-tokens">
+                    {formatCompactTokens(usageReport.totals.total)}
+                  </div>
                 </div>
                 <div className="card stat-card">
                   <div className="meta-text">{t('overview.usage.cost')}</div>
-                  <div className="stat-card__value">
-                    {usageReport.totals.cost != null
-                      ? `${usageReport.currency || 'USD'} ${usageReport.totals.cost.toFixed(2)}`
-                      : '—'}
+                  <div className="stat-card__value" data-testid="usage-stat-cost">
+                    {formatCurrencyAmount(usageReport.totals.cost, usageReport.currency || 'USD')}
                   </div>
                 </div>
               </div>
 
-              {usageReport.byTool?.length > 0 && (
-                <div className="card">
-                  <div className="card__label">{t('overview.usage.byTool')}</div>
-                  {usageReport.byTool.map((group) => (
-                    <div key={group.key} className="kv-split">
-                      <span>{group.label}</span>
-                      <span className="meta-text">
-                        {formatTokens(group.totals.total)} · {group.totals.requests} req
-                      </span>
+              {usageReport.byTool?.length > 0 && (() => {
+                const toolTotalTokens =
+                  usageReport.byTool.reduce((sum, g) => sum + Math.max(0, g.totals.total || 0), 0) ||
+                  Math.max(0, usageReport.totals.total || 0);
+                return (
+                  <div className="card" data-testid="usage-by-tool-card">
+                    <div className="card__label">{t('overview.usage.byTool')}</div>
+                    <div className="usage-dist-list">
+                      {usageReport.byTool.map((group) => {
+                        const tokens = Math.max(0, group.totals.total || 0);
+                        const rawShare = toolTotalTokens > 0 ? (tokens / toolTotalTokens) * 100 : 0;
+                        const sharePercent =
+                          rawShare > 0 && rawShare < 1
+                            ? Number(rawShare.toFixed(1))
+                            : Math.round(rawShare);
+                        const barWidth =
+                          tokens > 0 ? Math.max(3, Math.min(100, rawShare)) : 0;
+                        const displayName = formatToolDisplayName(
+                          group.label || group.key,
+                          overview.snapshot.adapter_catalog,
+                        );
+                        return (
+                          <div
+                            key={group.key}
+                            className="usage-dist-row"
+                            data-testid={`usage-tool-row-${group.key}`}
+                          >
+                            <div className="usage-dist-row__top">
+                              <span className="usage-dist-row__name">
+                                <span>{displayName}</span>
+                                <span className="usage-dist-row__share">{sharePercent}%</span>
+                              </span>
+                              <span className="meta-text usage-dist-row__stats">
+                                {formatCompactTokens(group.totals.total)} ·{' '}
+                                {t('overview.usage.reqCount', {
+                                  count: formatCompactCount(group.totals.requests),
+                                })}
+                              </span>
+                            </div>
+                            <div className="progress-track progress-track--thin">
+                              <div
+                                className="progress-fill progress-fill--ok"
+                                style={{ width: `${barWidth}%` }}
+                                data-testid={`usage-tool-bar-${group.key}`}
+                                aria-label={t('overview.usage.shareLabel', {
+                                  percent: sharePercent,
+                                })}
+                              />
+                            </div>
+                          </div>
+                        );
+                      })}
                     </div>
-                  ))}
-                </div>
-              )}
+                  </div>
+                );
+              })()}
 
-              {usageReport.byModel?.length > 0 && (
-                <div className="card">
-                  <div className="card__label">{t('overview.usage.byModel')}</div>
-                  {usageReport.byModel.slice(0, 6).map((group) => (
-                    <div key={group.key} className="kv-split">
-                      <span className="mono-wrap">{group.label}</span>
-                      <span className="meta-text">{formatTokens(group.totals.total)}</span>
+              {usageReport.byModel?.length > 0 && (() => {
+                const topModels = usageReport.byModel.slice(0, 6);
+                const modelTotalTokens =
+                  usageReport.byModel.reduce((sum, g) => sum + Math.max(0, g.totals.total || 0), 0) ||
+                  Math.max(0, usageReport.totals.total || 0);
+                return (
+                  <div className="card" data-testid="usage-by-model-card">
+                    <div className="card__label">{t('overview.usage.byModel')}</div>
+                    <div className="usage-dist-list">
+                      {topModels.map((group) => {
+                        const tokens = Math.max(0, group.totals.total || 0);
+                        const rawShare = modelTotalTokens > 0 ? (tokens / modelTotalTokens) * 100 : 0;
+                        const barWidth =
+                          tokens > 0 ? Math.max(3, Math.min(100, rawShare)) : 0;
+                        return (
+                          <div key={group.key} className="usage-dist-row">
+                            <div className="usage-dist-row__top">
+                              <span className="mono-wrap usage-dist-row__model">{group.label}</span>
+                              <span className="meta-text usage-dist-row__stats">
+                                {formatCompactTokens(group.totals.total)}
+                              </span>
+                            </div>
+                            <div className="progress-track progress-track--thin">
+                              <div
+                                className="progress-fill progress-fill--subtle"
+                                style={{ width: `${barWidth}%` }}
+                              />
+                            </div>
+                          </div>
+                        );
+                      })}
                     </div>
-                  ))}
-                </div>
-              )}
+                  </div>
+                );
+              })()}
             </>
           )}
         </section>
@@ -545,8 +621,12 @@ export function OverviewView({
           ) : historyDetail ? (
             <div className="timeline-stack">
               <div className="meta-text mono-wrap">
-                {historyDetail.session.toolId} · {historyDetail.session.cwd || '—'} ·{' '}
-                {formatTokens(historyDetail.totals?.total)} tokens
+                {formatToolDisplayName(
+                  historyDetail.session.toolId,
+                  overview?.snapshot.adapter_catalog,
+                )}{' '}
+                · {historyDetail.session.cwd || '—'} ·{' '}
+                {formatCompactTokens(historyDetail.totals?.total)} tokens
               </div>
               {historyDetail.messages.map((msg) => {
                 const roleKey = normalizeHistoryRole(msg.role);

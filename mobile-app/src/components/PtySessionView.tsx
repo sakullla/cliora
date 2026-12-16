@@ -5,13 +5,17 @@ import { contrastFloor, terminalTheme } from '@cliora/features/sessions/terminal
 import { useMobileI18n } from '../i18n/mobileI18n';
 import { normalizeCommandError, remoteRpc } from '../lib/mobileClient';
 import {
+  PTY_ACCESSORY_KEY_ITEMS,
   buildPtyAccessorySequence,
   computeMobilePtyDimensions,
   decodeBase64Bytes,
   encodeUtf8Base64,
+  extractDirectoryBasename,
+  formatToolDisplayName,
   getPtyWidthMode,
   ptyBytesPastEnd,
   shouldSendPtyResize,
+  type AdapterCatalogLookupInput,
   type CapabilitySet,
   type PtyAccessoryKey,
 } from '../models/companionModels';
@@ -22,9 +26,30 @@ import type {
   WorkbenchSession,
 } from '../types/companion';
 import { copyTextToClipboard } from './clipboard';
+import {
+  IconAutoTheme,
+  IconChevronDown,
+  IconChevronLeft,
+  IconCopy,
+  IconKeyboard,
+  IconMoon,
+  IconSliders,
+  IconSun,
+} from './Icons';
+import { MobileSheet } from './MobileSheet';
 import { useMobileTheme } from './MobileThemeProvider';
 
 type PtyLiveChunk = { seq: number; offset: number; dataBase64: string };
+
+export type PtySessionSwitchItem = {
+  id: string;
+  kind: 'acp' | 'pty';
+  title: string;
+  toolName: string;
+  running: boolean;
+  statusLabel: string;
+  needsAttention?: boolean;
+};
 
 type PtySessionViewProps = {
   session: WorkbenchSession;
@@ -34,24 +59,18 @@ type PtySessionViewProps = {
   capabilities: CapabilitySet;
   liveOutputChunks: PtyLiveChunk[];
   reconnectReplay?: { seq: number; replay: PtyReplayPayload } | null;
+  hostName?: string | null;
+  sessionSwitchItems?: PtySessionSwitchItem[];
+  adapterCatalog?: AdapterCatalogLookupInput;
   onGridUpdated: (grid: PtyGridState) => void;
+  onSwitchSession?: (kind: 'acp' | 'pty', sessionId: string) => void;
   onBack: () => void;
   onRelaunch: () => void;
   onToast: (message: string) => void;
 };
 
-const ACCESSORY_KEYS: Array<{ id: PtyAccessoryKey; label: string }> = [
-  { id: 'esc', label: 'Esc' },
-  { id: 'tab', label: 'Tab' },
-  { id: 'ctrl_c', label: 'Ctrl+C' },
-  { id: 'ctrl_d', label: 'Ctrl+D' },
-  { id: 'up', label: '↑' },
-  { id: 'down', label: '↓' },
-  { id: 'left', label: '←' },
-  { id: 'right', label: '→' },
-  { id: 'enter', label: 'Enter' },
-  { id: 'clear', label: 'Clear' },
-];
+const ARROW_KEYS = new Set(['up', 'down', 'left', 'right']);
+const RESIZE_DEBOUNCE_MS = 180;
 
 export function PtySessionView({
   session,
@@ -61,18 +80,27 @@ export function PtySessionView({
   capabilities,
   liveOutputChunks,
   reconnectReplay,
+  hostName,
+  sessionSwitchItems = [],
+  adapterCatalog,
   onGridUpdated,
+  onSwitchSession,
   onBack,
   onRelaunch,
   onToast,
 }: PtySessionViewProps) {
   const { t } = useMobileI18n();
-  const { resolvedTheme } = useMobileTheme();
+  const { themePreference, resolvedTheme, cycleTheme } = useMobileTheme();
   const [fontSize, setFontSize] = useState(12);
   const [truncated, setTruncated] = useState(false);
   const [ctrlArmed, setCtrlArmed] = useState(false);
   const [pressedKey, setPressedKey] = useState<string | null>(null);
   const [commandInput, setCommandInput] = useState('');
+  const [inputExpanded, setInputExpanded] = useState(true);
+  const [switcherOpen, setSwitcherOpen] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [hasHorizontalOverflow, setHasHorizontalOverflow] = useState(false);
+  const [canScrollRight, setCanScrollRight] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [switchingWidth, setSwitchingWidth] = useState(false);
   const [plainTranscript, setPlainTranscript] = useState('');
@@ -96,6 +124,31 @@ export function PtySessionView({
   const activeCols = grid?.cols ?? 100;
   const activeRows = grid?.rows ?? 30;
 
+  const gridRef = useRef(grid);
+  gridRef.current = grid;
+  const fontSizeRef = useRef(fontSize);
+  fontSizeRef.current = fontSize;
+  const activeColsRef = useRef(activeCols);
+  activeColsRef.current = activeCols;
+  const activeRowsRef = useRef(activeRows);
+  activeRowsRef.current = activeRows;
+  const deviceIdRef = useRef(deviceId);
+  deviceIdRef.current = deviceId;
+  const permissionRef = useRef(permission);
+  permissionRef.current = permission;
+  const canTakePtyWidthRef = useRef(capabilities.canTakePtyWidth);
+  canTakePtyWidthRef.current = capabilities.canTakePtyWidth;
+  const resizeTimerRef = useRef<number | null>(null);
+
+  const updateScrollHints = useCallback(() => {
+    const el = stageRef.current;
+    if (!el) return;
+    const overflow = el.scrollWidth > el.clientWidth + 4;
+    const moreRight = el.scrollWidth - el.clientWidth - el.scrollLeft > 4;
+    setHasHorizontalOverflow(overflow);
+    setCanScrollRight(overflow && moreRight);
+  }, []);
+
   const writeDecodedBytes = useCallback((bytes: Uint8Array, resetFirst: boolean) => {
     if (resetFirst) {
       termRef.current?.reset();
@@ -116,28 +169,25 @@ export function PtySessionView({
     }
   }, []);
 
-  const applyLiveChunkList = useCallback(
-    (chunks: readonly PtyLiveChunk[]) => {
-      if (!chunks.length) return;
-      let appended = '';
-      for (const chunk of chunks) {
-        const raw = decodeBase64Bytes(chunk.dataBase64);
-        const res = ptyBytesPastEnd(raw, chunk.offset, streamEndOffsetRef.current);
-        streamEndOffsetRef.current = res.endOffset;
-        if (res.bytes.length > 0) {
-          const text = decoderRef.current.decode(res.bytes, { stream: true });
-          if (text) {
-            termRef.current?.write(text);
-            appended += text;
-          }
+  const applyLiveChunkList = useCallback((chunks: readonly PtyLiveChunk[]) => {
+    if (!chunks.length) return;
+    let appended = '';
+    for (const chunk of chunks) {
+      const raw = decodeBase64Bytes(chunk.dataBase64);
+      const res = ptyBytesPastEnd(raw, chunk.offset, streamEndOffsetRef.current);
+      streamEndOffsetRef.current = res.endOffset;
+      if (res.bytes.length > 0) {
+        const text = decoderRef.current.decode(res.bytes, { stream: true });
+        if (text) {
+          termRef.current?.write(text);
+          appended += text;
         }
       }
-      if (appended) {
-        setPlainTranscript((prev) => (prev + appended).slice(-32000));
-      }
-    },
-    [],
-  );
+    }
+    if (appended) {
+      setPlainTranscript((prev) => (prev + appended).slice(-32000));
+    }
+  }, []);
 
   const applyReplayPayload = useCallback(
     (replay: PtyReplayPayload, forceReset: boolean) => {
@@ -224,7 +274,72 @@ export function PtySessionView({
     } catch {
       // ignore resize race during unmount
     }
-  }, [fontSize, activeCols, activeRows]);
+    const rafId = window.requestAnimationFrame(updateScrollHints);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [fontSize, activeCols, activeRows, widthState.mode, inputExpanded, updateScrollHints]);
+
+  // Observe stage size changes (keyboard open/close, input row toggle, orientation change):
+  // ONLY sends debounced `pty_resize` when this mobile device explicitly owns PTY width!
+  useEffect(() => {
+    const stageEl = stageRef.current;
+    if (!stageEl) return;
+
+    const scheduleResizeIfOwned = () => {
+      updateScrollHints();
+      if (resizeTimerRef.current !== null) {
+        window.clearTimeout(resizeTimerRef.current);
+        resizeTimerRef.current = null;
+      }
+      if (
+        !canTakePtyWidthRef.current ||
+        !shouldSendPtyResize(gridRef.current, deviceIdRef.current, permissionRef.current)
+      ) {
+        return;
+      }
+      resizeTimerRef.current = window.setTimeout(() => {
+        resizeTimerRef.current = null;
+        const el = stageRef.current;
+        if (!el) return;
+        if (
+          !canTakePtyWidthRef.current ||
+          !shouldSendPtyResize(gridRef.current, deviceIdRef.current, permissionRef.current)
+        ) {
+          return;
+        }
+        const rect = el.getBoundingClientRect();
+        if (rect.width < 100 || rect.height < 60) return;
+        const dims = computeMobilePtyDimensions(rect.width, rect.height, fontSizeRef.current);
+        if (dims.cols === activeColsRef.current && dims.rows === activeRowsRef.current) {
+          return;
+        }
+        remoteRpc
+          .ptyResize(session.id, dims.cols, dims.rows)
+          .then((updated) => onGridUpdatedRef.current(updated))
+          .catch(() => {
+            // non-fatal resize failure
+          });
+      }, RESIZE_DEBOUNCE_MS);
+    };
+
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(() => {
+        scheduleResizeIfOwned();
+      });
+      observer.observe(stageEl);
+    }
+
+    const rafId = window.requestAnimationFrame(updateScrollHints);
+
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      if (resizeTimerRef.current !== null) {
+        window.clearTimeout(resizeTimerRef.current);
+        resizeTimerRef.current = null;
+      }
+      observer?.disconnect();
+    };
+  }, [session.id, updateScrollHints]);
 
   // Load initial replay snapshot; buffer any live chunks arriving before replay completes
   useEffect(() => {
@@ -384,88 +499,88 @@ export function PtySessionView({
         ? t('pty.ownerThisMobile', { cols: activeCols, rows: activeRows })
         : t('pty.ownerOtherMobile', { cols: activeCols, rows: activeRows });
 
-  const title = session.directory.split('/').pop() || session.id;
+  const toolDisplayName = formatToolDisplayName(session.toolId, adapterCatalog) || session.toolId;
+  const title = extractDirectoryBasename(session.directory, toolDisplayName || session.id);
+
+  const switcherList: PtySessionSwitchItem[] =
+    sessionSwitchItems.length > 0
+      ? sessionSwitchItems
+      : [
+          {
+            id: session.id,
+            kind: 'pty',
+            title,
+            toolName: toolDisplayName,
+            running: session.running,
+            statusLabel: session.running ? t('wb.state.running') : t('wb.state.exited'),
+          },
+        ];
 
   return (
-    <div className="session-screen" data-testid="pty-session-view">
-      {/* Header */}
-      <div className="session-header">
+    <div
+      className="session-screen"
+      data-testid="pty-session-view"
+      data-host-name={hostName ?? ''}
+    >
+      {/* Single-Row Immersive Session Header (R1) */}
+      <header className="session-header session-header--immersive" data-testid="pty-session-header">
         <div className="session-header__row">
           <button
             type="button"
-            className="btn btn--sm btn--ghost"
+            className="icon-btn icon-btn--compact session-header__back"
             onClick={onBack}
+            aria-label={t('session.backToWorkbench')}
             data-testid="session-back-btn"
           >
-            ← {t('common.back')}
+            <IconChevronLeft size={18} />
           </button>
-          <div className="session-header__title-wrap">
-            <div className="session-header__title">{title}</div>
-            <div className="session-header__sub">
-              {session.toolId} · {session.running ? t('wb.state.running') : t('wb.state.exited')}
-            </div>
-          </div>
-          <div className="pty-zoom-group">
-            <button
-              type="button"
-              className="btn btn--xs btn--ghost"
-              onClick={() => handleFontChange(-1)}
-              aria-label="Zoom out"
-              data-testid="pty-zoom-out"
-            >
-              A-
-            </button>
-            <button
-              type="button"
-              className="btn btn--xs btn--ghost"
-              onClick={() => handleFontChange(1)}
-              aria-label="Zoom in"
-              data-testid="pty-zoom-in"
-            >
-              A+
-            </button>
-            <button
-              type="button"
-              className="btn btn--xs btn--ghost"
-              onClick={handleCopy}
-              data-testid="pty-copy-btn"
-            >
-              {t('common.copy')}
-            </button>
-          </div>
-        </div>
 
-        {/* Explicit Desktop vs Mobile Width-Mode Bar (R6) */}
-        <div className="pty-width-bar" data-testid="pty-width-bar">
-          <span
-            className={`pill ${widthState.mode === 'mobile' ? 'pill--accent' : 'pill--neutral'}`}
-            data-testid="pty-width-owner-badge"
-            data-width-mode={widthState.mode}
+          <button
+            type="button"
+            className="session-switcher-trigger"
+            onClick={() => setSwitcherOpen(true)}
+            aria-expanded={switcherOpen}
+            aria-label={t('session.switchAria')}
+            data-testid="session-switcher-btn"
           >
-            {ownerBadgeText}
-          </span>
-          <div className="pty-width-capsule">
+            <span className={`status-dot status-dot--${session.running ? 'ok' : 'off'}`} />
+            <span className="session-switcher-trigger__text">
+              <span className="session-switcher-trigger__title" data-testid="session-header-title">
+                {title}
+              </span>
+              <span className="session-switcher-trigger__sub">
+                {toolDisplayName}
+                {hostName ? ` · ${hostName}` : ''}
+              </span>
+            </span>
+            <IconChevronDown size={14} className="session-switcher-trigger__chev" />
+          </button>
+
+          <div className="session-header__actions">
             <button
               type="button"
-              className={`pty-width-capsule__btn ${widthState.mode === 'desktop' ? 'is-active' : ''}`}
-              disabled={switchingWidth || !capabilities.canTakePtyWidth || widthState.mode === 'desktop'}
-              onClick={() => handleSetWidthMode(false)}
-              data-testid="pty-width-desktop-btn"
+              className={`width-badge-btn ${widthState.mode === 'mobile' ? 'is-mobile' : ''}`}
+              onClick={() => setMenuOpen(true)}
+              aria-label={ownerBadgeText}
+              title={ownerBadgeText}
+              data-testid="pty-width-owner-badge"
+              data-width-mode={widthState.mode}
             >
-              {t('pty.widthDesktop')}
+              {activeCols}×{activeRows}
             </button>
             <button
               type="button"
-              className={`pty-width-capsule__btn ${widthState.mode === 'mobile' ? 'is-active' : ''}`}
-              disabled={switchingWidth || !capabilities.canTakePtyWidth || widthState.ownedByThisDevice}
-              onClick={() => handleSetWidthMode(true)}
-              data-testid="pty-width-mobile-btn"
+              className="icon-btn icon-btn--compact"
+              onClick={() => setMenuOpen(true)}
+              aria-label={t('session.moreMenu')}
+              aria-expanded={menuOpen}
+              data-testid="session-more-btn"
             >
-              {t('pty.widthMobile')}
+              <IconSliders size={15} />
             </button>
           </div>
         </div>
-      </div>
+      </header>
 
       {/* Notices + Terminal Stage */}
       <div className="pty-body">
@@ -495,72 +610,305 @@ export function PtySessionView({
           </div>
         )}
 
-        <div
-          ref={stageRef}
-          className="pty-stage"
-          data-testid="pty-terminal-stage"
-          data-width-mode={widthState.mode}
-        >
-          <div ref={termHostRef} className="pty-xterm-mount" />
-          <pre className="sr-only" data-testid="pty-transcript-mirror">
-            {plainTranscript}
-          </pre>
+        <div className="pty-stage-wrap">
+          <div
+            ref={stageRef}
+            className="pty-stage"
+            onScroll={updateScrollHints}
+            data-testid="pty-terminal-stage"
+            data-width-mode={widthState.mode}
+          >
+            <div ref={termHostRef} className="pty-xterm-mount" />
+            <pre className="sr-only" data-testid="pty-transcript-mirror">
+              {plainTranscript}
+            </pre>
+          </div>
+          {widthState.mode === 'desktop' && canScrollRight && (
+            <div className="pty-stage-fade" aria-hidden="true" />
+          )}
         </div>
+
+        {widthState.mode === 'desktop' && hasHorizontalOverflow && (
+          <div className="pty-swipe-hint" data-testid="pty-desktop-swipe-hint">
+            <span>{t('pty.desktopSwipeHint')}</span>
+          </div>
+        )}
       </div>
 
-      {/* Accessory Keybar + Soft-Keyboard Input (R6) */}
+      {/* High-Frequency-First Accessory Keybar + Collapsible IME Input Row (R2) */}
       <div className="pty-controls" data-testid="pty-controls">
-        <div className="pty-keybar" data-testid="pty-accessory-keybar">
+        <div className="pty-keybar-wrap">
+          <div className="pty-keybar" data-testid="pty-accessory-keybar">
+            {PTY_ACCESSORY_KEY_ITEMS.map((item) => {
+              if (item.modifier) {
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    className={`key-pill ${ctrlArmed ? 'is-active' : ''}`}
+                    disabled={!capabilities.canWritePty}
+                    aria-pressed={ctrlArmed}
+                    onClick={() => setCtrlArmed((c) => !c)}
+                    data-testid={`pty-key-${item.id}`}
+                  >
+                    {item.label}
+                  </button>
+                );
+              }
+              const keyId = item.id as PtyAccessoryKey;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  className={`key-pill ${ARROW_KEYS.has(item.id) ? 'key-pill--arrow' : ''} ${
+                    pressedKey === item.id ? 'is-pressed' : ''
+                  }`}
+                  disabled={!capabilities.canWritePty}
+                  onClick={() => void handleAccessoryPress(keyId)}
+                  data-testid={`pty-key-${item.id}`}
+                >
+                  {item.label}
+                </button>
+              );
+            })}
+          </div>
+
           <button
             type="button"
-            className={`key-pill ${ctrlArmed ? 'is-active' : ''}`}
-            disabled={!capabilities.canWritePty}
-            onClick={() => setCtrlArmed((c) => !c)}
-            data-testid="pty-key-ctrl"
+            className={`key-pill key-pill--toggle ${inputExpanded ? 'is-expanded' : ''}`}
+            onClick={() => setInputExpanded((prev) => !prev)}
+            aria-expanded={inputExpanded}
+            aria-label={inputExpanded ? t('pty.inputHide') : t('pty.inputShow')}
+            title={inputExpanded ? t('pty.inputHide') : t('pty.inputShow')}
+            data-testid="pty-input-toggle"
           >
-            Ctrl
+            <IconKeyboard size={15} />
           </button>
-          {ACCESSORY_KEYS.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              className={`key-pill ${pressedKey === item.id ? 'is-pressed' : ''}`}
-              disabled={!capabilities.canWritePty}
-              onClick={() => handleAccessoryPress(item.id)}
-              data-testid={`pty-key-${item.id}`}
-            >
-              {item.label}
-            </button>
-          ))}
         </div>
 
-        <div className="pty-input-row">
-          <input
-            type="text"
-            className="field__input"
-            value={commandInput}
-            onChange={(e) => setCommandInput(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter') {
-                e.preventDefault();
-                void handleSendCommand();
-              }
-            }}
-            disabled={!capabilities.canWritePty}
-            placeholder={t('pty.inputPlaceholder')}
-            data-testid="pty-command-input"
-          />
+        {inputExpanded && (
+          <div className="pty-input-row" data-testid="pty-input-row">
+            <input
+              type="text"
+              className="field__input pty-input"
+              value={commandInput}
+              onChange={(e) => setCommandInput(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+                  e.preventDefault();
+                  void handleSendCommand();
+                }
+              }}
+              disabled={!capabilities.canWritePty}
+              placeholder={ctrlArmed ? t('pty.ctrlStickyOn') : t('pty.inputPlaceholder')}
+              data-testid="pty-command-input"
+            />
+            <button
+              type="button"
+              className="btn btn--sm btn--primary"
+              disabled={!capabilities.canWritePty}
+              onClick={() => void handleSendCommand()}
+              data-testid="pty-send-btn"
+            >
+              {t('pty.sendLine')}
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Same-Host Active Session Quick Switcher Sheet (R1) */}
+      <MobileSheet
+        open={switcherOpen}
+        onClose={() => setSwitcherOpen(false)}
+        testId="session-switcher-sheet"
+      >
+        <div className="sheet__header">
+          <div className="sheet__title-group">
+            <h3 className="sheet__title">{t('session.switchTitle')}</h3>
+            {hostName && (
+              <span className="meta-text" data-testid="session-switcher-host">
+                {hostName}
+              </span>
+            )}
+          </div>
           <button
             type="button"
-            className="btn btn--sm btn--primary"
-            disabled={!capabilities.canWritePty}
-            onClick={handleSendCommand}
-            data-testid="pty-send-btn"
+            className="btn btn--xs btn--ghost"
+            onClick={() => setSwitcherOpen(false)}
           >
-            {t('pty.sendLine')}
+            {t('common.close')}
           </button>
         </div>
-      </div>
+        <div className="sheet__body">
+          <div className="switcher-list">
+            {switcherList.map((item) => {
+              const isCurrent = item.kind === 'pty' && item.id === session.id;
+              return (
+                <button
+                  key={`${item.kind}-${item.id}`}
+                  type="button"
+                  className={`switcher-item ${isCurrent ? 'is-current' : ''}`}
+                  onClick={() => {
+                    setSwitcherOpen(false);
+                    if (!isCurrent && onSwitchSession) {
+                      onSwitchSession(item.kind, item.id);
+                    }
+                  }}
+                  data-testid={`session-switch-item-${item.kind}-${item.id}`}
+                >
+                  <div className="switcher-item__main">
+                    <div className="switcher-item__top">
+                      <span
+                        className={`kind-tag ${
+                          item.kind === 'acp' ? 'kind-tag--acp' : 'kind-tag--pty'
+                        }`}
+                      >
+                        {item.kind === 'acp' ? 'ACP' : 'PTY'}
+                      </span>
+                      <span className="switcher-item__title">{item.title}</span>
+                    </div>
+                    <div className="meta-text">
+                      {item.toolName} · {item.statusLabel}
+                    </div>
+                  </div>
+                  <div className="switcher-item__right">
+                    {isCurrent ? (
+                      <span className="pill pill--accent">{t('session.switchCurrent')}</span>
+                    ) : (
+                      <span
+                        className={`status-dot status-dot--${
+                          item.needsAttention ? 'warn' : item.running ? 'ok' : 'off'
+                        }`}
+                      />
+                    )}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+          {switcherList.length <= 1 && (
+            <div className="meta-text" style={{ textAlign: 'center', paddingTop: 4 }}>
+              {t('session.switchEmpty')}
+            </div>
+          )}
+        </div>
+      </MobileSheet>
+
+      {/* Terminal Width, Font Size, Copy & Theme Sheet (R1 / R2) */}
+      <MobileSheet
+        open={menuOpen}
+        onClose={() => setMenuOpen(false)}
+        testId="pty-settings-menu"
+      >
+        <div className="sheet__header">
+          <div className="sheet__title-group">
+            <h3 className="sheet__title">{t('pty.widthSettings')}</h3>
+            {hostName && (
+              <span className="meta-text" data-testid="session-menu-host">
+                {hostName}
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            className="btn btn--xs btn--ghost"
+            onClick={() => setMenuOpen(false)}
+          >
+            {t('common.close')}
+          </button>
+        </div>
+        <div className="sheet__body">
+          <div className="settings-group card">
+            <div className="settings-row settings-row--stacked">
+              <div className="settings-row__head">
+                <span className="settings-row__label">{ownerBadgeText}</span>
+              </div>
+              <div className="pty-width-capsule pty-width-capsule--full" data-testid="pty-width-bar">
+                <button
+                  type="button"
+                  className={`pty-width-capsule__btn ${widthState.mode === 'desktop' ? 'is-active' : ''}`}
+                  disabled={
+                    switchingWidth || !capabilities.canTakePtyWidth || widthState.mode === 'desktop'
+                  }
+                  onClick={() => void handleSetWidthMode(false)}
+                  data-testid="pty-width-desktop-btn"
+                >
+                  {t('pty.widthDesktop')}
+                </button>
+                <button
+                  type="button"
+                  className={`pty-width-capsule__btn ${widthState.mode === 'mobile' ? 'is-active' : ''}`}
+                  disabled={
+                    switchingWidth || !capabilities.canTakePtyWidth || widthState.ownedByThisDevice
+                  }
+                  onClick={() => void handleSetWidthMode(true)}
+                  data-testid="pty-width-mobile-btn"
+                >
+                  {t('pty.widthMobile')}
+                </button>
+              </div>
+            </div>
+
+            <div className="settings-row">
+              <span className="settings-row__label">
+                {t('pty.fontSize')} ({fontSize}px)
+              </span>
+              <div className="pty-zoom-group">
+                <button
+                  type="button"
+                  className="btn btn--xs btn--secondary"
+                  onClick={() => void handleFontChange(-1)}
+                  aria-label="Zoom out"
+                  data-testid="pty-zoom-out"
+                >
+                  A-
+                </button>
+                <button
+                  type="button"
+                  className="btn btn--xs btn--secondary"
+                  onClick={() => void handleFontChange(1)}
+                  aria-label="Zoom in"
+                  data-testid="pty-zoom-in"
+                >
+                  A+
+                </button>
+              </div>
+            </div>
+
+            <div className="settings-row">
+              <span className="settings-row__label">{t('common.theme')}</span>
+              <button
+                type="button"
+                className="btn btn--xs btn--secondary"
+                onClick={cycleTheme}
+                data-testid="session-theme-toggle"
+              >
+                {themePreference === 'dark' ? (
+                  <IconMoon size={14} />
+                ) : themePreference === 'light' ? (
+                  <IconSun size={14} />
+                ) : (
+                  <IconAutoTheme size={14} />
+                )}
+                <span>{t(`theme.${themePreference}`)}</span>
+              </button>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            className="btn btn--secondary btn--block"
+            onClick={() => {
+              setMenuOpen(false);
+              void handleCopy();
+            }}
+            data-testid="pty-copy-btn"
+          >
+            <IconCopy size={15} />
+            <span>{t('pty.copyOutput')}</span>
+          </button>
+        </div>
+      </MobileSheet>
     </div>
   );
 }

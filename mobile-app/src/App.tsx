@@ -11,10 +11,14 @@ import {
   subscribeLocalNotifications,
   type WebHashPairingLaunch,
 } from './lib/mobileClient';
+import { useMobileViewport } from './hooks/useMobileViewport';
 import {
   buildPinnedAttentionList,
   classifyPairingError,
   deriveCapabilities,
+  extractDirectoryBasename,
+  formatShortSessionId,
+  formatToolDisplayName,
   isLanOnlyEndpoints,
   resolveEffectiveConnectionState,
   resolveNotificationNavigationTarget,
@@ -80,6 +84,7 @@ const DEFAULT_CONNECTION_STATUS: ConnectionStatus = {
 };
 
 function CompanionAppInner() {
+  useMobileViewport();
   const { t, toggleLocale } = useMobileI18n();
   const { themePreference, cycleTheme } = useMobileTheme();
   const [tab, setTab] = useState<AppTab>('workbench');
@@ -990,16 +995,19 @@ function CompanionAppInner() {
     }
   };
 
-  const handleOpenAcp = async (sessionId: string) => {
-    setActiveSession({ kind: 'acp', sessionId });
-    if (connectionStatus.state === 'connected') {
-      await refreshAcpSnapshot(sessionId);
-    }
-  };
+  const handleOpenAcp = useCallback(
+    async (sessionId: string) => {
+      setActiveSession({ kind: 'acp', sessionId });
+      if (connectionStatusRef.current.state === 'connected') {
+        await refreshAcpSnapshot(sessionId);
+      }
+    },
+    [refreshAcpSnapshot],
+  );
 
-  const handleOpenPty = (sessionId: string) => {
+  const handleOpenPty = useCallback((sessionId: string) => {
     setActiveSession({ kind: 'pty', sessionId });
-  };
+  }, []);
 
   const handleAttachRemote = async (entry: RemoteSessionIndexEntry) => {
     setAttachingId(entry.remoteSessionId);
@@ -1038,6 +1046,75 @@ function CompanionAppInner() {
     activeSession?.kind === 'acp' ? acpSessions[activeSession.sessionId] ?? null : null;
   const activePtySession =
     activeSession?.kind === 'pty' ? ptySessions[activeSession.sessionId] ?? null : null;
+  const inSession = Boolean(activeAcpSnapshot || activePtySession);
+
+  useEffect(() => {
+    if (inSession) {
+      setHostMenuOpen(false);
+    }
+  }, [inSession]);
+
+  const effectiveAdapterCatalog = launchCatalog?.adapters ?? overview?.snapshot.adapter_catalog ?? null;
+
+  const sessionSwitchItems = useMemo(() => {
+    const items: Array<{
+      id: string;
+      kind: 'acp' | 'pty';
+      title: string;
+      toolName: string;
+      running: boolean;
+      statusLabel: string;
+      needsAttention?: boolean;
+    }> = [];
+
+    for (const snap of Object.values(acpSessions)) {
+      const toolName = formatToolDisplayName(snap.toolId, effectiveAdapterCatalog) || snap.toolId;
+      const stateKey = `wb.state.${snap.state}` as Parameters<typeof t>[0];
+      items.push({
+        id: snap.id,
+        kind: 'acp',
+        title:
+          snap.info?.title ||
+          extractDirectoryBasename(snap.directory, toolName || formatShortSessionId(snap.id) || snap.id),
+        toolName,
+        running: acpIsLive(snap),
+        statusLabel: t(stateKey),
+        needsAttention:
+          snap.state === 'waiting_permission' ||
+          snap.state === 'auth_required' ||
+          (snap.pending?.length ?? 0) > 0,
+      });
+    }
+
+    for (const pty of Object.values(ptySessions)) {
+      const toolName = formatToolDisplayName(pty.toolId, effectiveAdapterCatalog) || pty.toolId;
+      items.push({
+        id: pty.id,
+        kind: 'pty',
+        title: extractDirectoryBasename(
+          pty.directory,
+          toolName || formatShortSessionId(pty.id) || pty.id,
+        ),
+        toolName,
+        running: pty.running,
+        statusLabel: pty.running ? t('wb.state.running') : t('wb.state.exited'),
+        needsAttention: false,
+      });
+    }
+
+    return items;
+  }, [acpSessions, ptySessions, effectiveAdapterCatalog, t]);
+
+  const handleSwitchSession = useCallback(
+    (kind: 'acp' | 'pty', sessionId: string) => {
+      if (kind === 'acp') {
+        void handleOpenAcp(sessionId);
+      } else {
+        handleOpenPty(sessionId);
+      }
+    },
+    [handleOpenAcp],
+  );
 
   const transportLabel =
     connectionStatus.state === 'connected' && connectionStatus.activeTransport
@@ -1045,63 +1122,70 @@ function CompanionAppInner() {
       : t('transport.offline');
 
   return (
-    <div className="app-shell" data-testid="mobile-app-shell">
-      {/* Top App Header */}
-      <header className="top-bar">
-        <button
-          type="button"
-          className="host-switcher-btn"
-          onClick={() => (hosts.length > 0 ? setHostMenuOpen((o) => !o) : setPairSheetOpen(true))}
-          data-testid="header-host-switcher"
-        >
-          <span
-            className={`status-dot status-dot--${
-              connectionStatus.state === 'connected'
-                ? 'ok'
-                : connectionStatus.state === 'reconnecting'
-                  ? 'warn'
-                  : 'off'
-            }`}
-          />
-          <span className="host-switcher-btn__text">
-            <span className="host-switcher-btn__name">
-              {activeHost?.hostName || t('app.title')}
+    <div
+      className={`app-shell ${inSession ? 'app-shell--session' : ''}`}
+      data-testid="mobile-app-shell"
+      data-in-session={inSession ? 'true' : 'false'}
+      data-active-host={activeHost?.hostName ?? ''}
+    >
+      {/* Top App Header (hidden inside immersive full-screen session view) */}
+      {!inSession && (
+        <header className="top-bar" data-testid="top-bar">
+          <button
+            type="button"
+            className="host-switcher-btn"
+            onClick={() => (hosts.length > 0 ? setHostMenuOpen((o) => !o) : setPairSheetOpen(true))}
+            data-testid="header-host-switcher"
+          >
+            <span
+              className={`status-dot status-dot--${
+                connectionStatus.state === 'connected'
+                  ? 'ok'
+                  : connectionStatus.state === 'reconnecting'
+                    ? 'warn'
+                    : 'off'
+              }`}
+            />
+            <span className="host-switcher-btn__text">
+              <span className="host-switcher-btn__name">
+                {activeHost?.hostName || t('app.title')}
+              </span>
+              <span className="host-switcher-btn__sub">
+                {transportLabel} ·{' '}
+                {effectivePermission === 'control' ? t('perm.control') : t('perm.readonly')}
+              </span>
             </span>
-            <span className="host-switcher-btn__sub">
-              {transportLabel} ·{' '}
-              {effectivePermission === 'control' ? t('perm.control') : t('perm.readonly')}
-            </span>
-          </span>
-          <span className="host-switcher-btn__caret">▾</span>
-        </button>
+            <span className="host-switcher-btn__caret">▾</span>
+          </button>
 
-        <div className="top-bar__actions">
-          <button
-            type="button"
-            className="icon-btn icon-btn--compact"
-            onClick={cycleTheme}
-            aria-label={`${t('common.theme')}: ${t(`theme.${themePreference}`)}`}
-            title={`${t('common.theme')}: ${t(`theme.${themePreference}`)}`}
-            data-testid="header-theme-toggle"
-          >
-            {themePreference === 'dark' ? (
-              <IconMoon size={15} />
-            ) : themePreference === 'light' ? (
-              <IconSun size={15} />
-            ) : (
-              <IconAutoTheme size={15} />
-            )}
-          </button>
-          <button
-            type="button"
-            className="btn btn--xs btn--ghost"
-            onClick={toggleLocale}
-            data-testid="header-lang-toggle"
-          >
-            {t('common.switchLang')}
-          </button>
-        </div>
-      </header>
+          <div className="top-bar__actions">
+            <button
+              type="button"
+              className="icon-btn icon-btn--compact"
+              onClick={cycleTheme}
+              aria-label={`${t('common.theme')}: ${t(`theme.${themePreference}`)}`}
+              title={`${t('common.theme')}: ${t(`theme.${themePreference}`)}`}
+              data-testid="header-theme-toggle"
+            >
+              {themePreference === 'dark' ? (
+                <IconMoon size={15} />
+              ) : themePreference === 'light' ? (
+                <IconSun size={15} />
+              ) : (
+                <IconAutoTheme size={15} />
+              )}
+            </button>
+            <button
+              type="button"
+              className="btn btn--xs btn--ghost"
+              onClick={toggleLocale}
+              data-testid="header-lang-toggle"
+            >
+              {t('common.switchLang')}
+            </button>
+          </div>
+        </header>
+      )}
 
       {/* Floating Multi-Desktop Host Quick Switcher Popover (never shifts layout) */}
       {hostMenuOpen && (
@@ -1226,6 +1310,10 @@ function CompanionAppInner() {
             secretNotices={secretNotices}
             capabilities={capabilities}
             worktreeRefreshToken={worktreeRefreshTokens[activeAcpSnapshot.id] ?? 0}
+            hostName={activeHost?.hostName ?? null}
+            sessionSwitchItems={sessionSwitchItems}
+            adapterCatalog={effectiveAdapterCatalog}
+            onSwitchSession={handleSwitchSession}
             onBack={() => setActiveSession(null)}
             onRefreshSnapshot={async (id) => {
               await refreshAcpSnapshot(id);
@@ -1242,9 +1330,13 @@ function CompanionAppInner() {
             capabilities={capabilities}
             liveOutputChunks={ptyOutputMap[activePtySession.id] ?? []}
             reconnectReplay={ptyReconnectReplays[activePtySession.id] ?? null}
+            hostName={activeHost?.hostName ?? null}
+            sessionSwitchItems={sessionSwitchItems}
+            adapterCatalog={effectiveAdapterCatalog}
             onGridUpdated={(grid) =>
               setPtyGrids((prev) => ({ ...prev, [grid.session_id]: grid }))
             }
+            onSwitchSession={handleSwitchSession}
             onBack={() => setActiveSession(null)}
             onRelaunch={() => {
               setResumeTarget(null);

@@ -4,8 +4,12 @@ import { canRedeemSameOriginShortCode } from '../lib/mobileClient';
 import {
   buildPinnedAttentionList,
   buildRemoteHostLookup,
+  extractDirectoryBasename,
   formatCompactPath,
   formatRemainingCountdown,
+  formatRemoteHostChipLabel,
+  formatShortSessionId,
+  formatToolDisplayName,
   resolveSessionRemoteHost,
   type CapabilitySet,
 } from '../models/companionModels';
@@ -103,7 +107,15 @@ export function WorkbenchView({
   };
 
   const resolvePtyHost = (s: WorkbenchSession) =>
-    resolveSessionRemoteHost({ id: s.id, projectId: s.projectId }, remoteHostLookup);
+    resolveSessionRemoteHost(
+      {
+        id: s.id,
+        projectId: s.projectId,
+        targetId: s.targetId,
+        hostLabel: s.hostLabel,
+      },
+      remoteHostLookup,
+    );
 
   const resolveAttentionHost = (item: AttentionItem) =>
     resolveSessionRemoteHost(
@@ -154,7 +166,7 @@ export function WorkbenchView({
       { id: 'local', label: t('common.local') },
       ...Array.from(remoteChips.entries()).map(([id, label]) => ({
         id,
-        label: `SSH · ${label}`,
+        label: formatRemoteHostChipLabel(label, id),
       })),
     ];
   }, [pinnedAttention, acpSessions, ptySessions, unattachedRemoteSessions, remoteHostLookup, t]);
@@ -261,22 +273,24 @@ export function WorkbenchView({
       )}
 
       <div className="toolbar-row">
-        <div className="chip-scroll" role="tablist" aria-label="Host filter">
-          {hostFilterOptions.map((option) => (
-            <button
-              key={option.id}
-              type="button"
-              className={`chip ${hostFilter === option.id ? 'is-active' : ''}`}
-              onClick={() => setHostFilter(option.id)}
-              data-testid={`host-filter-${option.id}`}
-            >
-              {option.label}
-            </button>
-          ))}
+        <div className="toolbar-row__scroll">
+          <div className="chip-scroll" role="tablist" aria-label="Host filter">
+            {hostFilterOptions.map((option) => (
+              <button
+                key={option.id}
+                type="button"
+                className={`chip ${hostFilter === option.id ? 'is-active' : ''}`}
+                onClick={() => setHostFilter(option.id)}
+                data-testid={`host-filter-${option.id}`}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
         </div>
         <button
           type="button"
-          className={`icon-btn icon-btn--compact ${refreshing ? 'is-spinning' : ''}`}
+          className={`icon-btn icon-btn--compact toolbar-row__refresh ${refreshing ? 'is-spinning' : ''}`}
           onClick={onRefresh}
           disabled={refreshing}
           aria-label={refreshing ? t('common.refreshing') : t('common.refresh')}
@@ -301,124 +315,141 @@ export function WorkbenchView({
         </div>
       ) : (
         <>
-          {/* Tiered Attention-Pinned Section */}
+          {/* Tiered Attention-Pinned Section (compact single-line bar when clear) */}
           <section className="section" data-testid="attention-section">
-            <div className="section__header">
-              <h2 className="section__title">
-                {t('wb.attentionTitle')}
-                {visibleAttention.length > 0 && (
-                  <span className="pill pill--danger">{visibleAttention.length}</span>
-                )}
-              </h2>
-              <button
-                type="button"
-                className="btn btn--sm btn--primary"
-                onClick={onOpenQuickLaunch}
-                disabled={!capabilities.canLaunchNormal}
-                data-testid="workbench-quick-launch-btn"
-              >
-                + {t('wb.quickLaunch')}
-              </button>
-            </div>
-
             {visibleAttention.length === 0 ? (
-              <div className="card card--muted">{t('wb.attentionEmpty')}</div>
+              <div className="attention-clear-bar" data-testid="attention-clear-bar">
+                <div className="attention-clear-bar__status">
+                  <span className="status-dot status-dot--ok" />
+                  <span className="attention-clear-bar__text">{t('wb.attentionClearCompact')}</span>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn--sm btn--primary"
+                  onClick={onOpenQuickLaunch}
+                  disabled={!capabilities.canLaunchNormal}
+                  data-testid="workbench-quick-launch-btn"
+                >
+                  + {t('wb.quickLaunch')}
+                </button>
+              </div>
             ) : (
-              <div className="card-list" data-testid="attention-list">
-                {visibleAttention.map((item) => {
-                  const isSecret = item.kind === 'secret_desktop_only';
-                  const countdown = formatRemainingCountdown(item.expires_at, nowSecs);
-                  const badgeKey =
-                    item.kind === 'secret_desktop_only'
-                      ? 'wb.attn.secret_desktop_only'
-                      : item.kind === 'approval'
-                        ? 'wb.attn.approval'
+              <>
+                <div className="section__header">
+                  <h2 className="section__title">
+                    {t('wb.attentionTitle')}
+                    <span className="pill pill--danger">{visibleAttention.length}</span>
+                  </h2>
+                  <button
+                    type="button"
+                    className="btn btn--sm btn--primary"
+                    onClick={onOpenQuickLaunch}
+                    disabled={!capabilities.canLaunchNormal}
+                    data-testid="workbench-quick-launch-btn"
+                  >
+                    + {t('wb.quickLaunch')}
+                  </button>
+                </div>
+
+                <div className="card-list" data-testid="attention-list">
+                  {visibleAttention.map((item) => {
+                    const isSecret = item.kind === 'secret_desktop_only';
+                    const countdown = formatRemainingCountdown(item.expires_at, nowSecs);
+                    const badgeKey =
+                      item.kind === 'secret_desktop_only'
+                        ? 'wb.attn.secret_desktop_only'
+                        : item.kind === 'approval'
+                          ? 'wb.attn.approval'
+                          : item.kind === 'answer'
+                            ? 'wb.attn.answer'
+                            : 'wb.attn.failure';
+                    const pillTone =
+                      isSecret || item.kind === 'failure'
+                        ? 'pill--danger'
                         : item.kind === 'answer'
-                          ? 'wb.attn.answer'
-                          : 'wb.attn.failure';
-                  const pillTone =
-                    isSecret || item.kind === 'failure'
-                      ? 'pill--danger'
-                      : item.kind === 'answer'
-                        ? 'pill--info'
-                        : 'pill--warning';
+                          ? 'pill--info'
+                          : 'pill--warning';
 
-                  const resolvedHost = resolveAttentionHost(item);
-                  return (
-                    <div
-                      key={item.item_id}
-                      className={`card attention-card attention-card--${item.kind}`}
-                      data-testid={`attention-card-${item.item_id}`}
-                      data-attention-kind={item.kind}
-                    >
-                      <div className="card__top">
-                        <span className={`pill ${pillTone}`}>
-                          {isSecret && <IconShield size={11} />}
-                          {t(badgeKey)}
-                        </span>
-                        <span className="pill pill--neutral">
-                          {resolvedHost.isRemote
-                            ? `SSH · ${resolvedHost.hostLabel}`
-                            : t('common.local')}
-                        </span>
-                        {countdown && (
-                          <span className="meta-text">
-                            {t('wb.secretExpires', { time: countdown })}
+                    const resolvedHost = resolveAttentionHost(item);
+                    const hostDisplay = resolvedHost.isRemote
+                      ? formatRemoteHostChipLabel(resolvedHost.hostLabel, resolvedHost.targetId)
+                      : t('common.local');
+                    const toolLabel = item.tool_id
+                      ? formatToolDisplayName(item.tool_id, launchCatalog?.adapters) || item.tool_id
+                      : '';
+                    return (
+                      <div
+                        key={item.item_id}
+                        className={`card attention-card attention-card--${item.kind}`}
+                        data-testid={`attention-card-${item.item_id}`}
+                        data-attention-kind={item.kind}
+                      >
+                        <div className="card__top">
+                          <span className={`pill ${pillTone}`}>
+                            {isSecret && <IconShield size={11} />}
+                            {t(badgeKey)}
                           </span>
-                        )}
-                      </div>
-                      <div className="card__title">{item.title}</div>
-                      {item.project_name && <div className="meta-text">{item.project_name}</div>}
-                      <div className="card__summary">{item.summary}</div>
-
-                      {isSecret ? (
-                        <div
-                          className="secret-redline-box"
-                          data-testid={`secret-redline-${item.item_id}`}
-                        >
-                          <div className="secret-redline-box__aliases">
-                            {t('wb.secretAliases', {
-                              aliases: (item.secret_aliases ?? []).join(', ') || item.summary,
-                            })}
-                          </div>
-                          <div className="secret-redline-box__notice">
-                            {t('wb.secretCardNotice')}
-                          </div>
-                        </div>
-                      ) : (
-                        <div className="card__footer">
-                          <span className="meta-text">
-                            {item.tool_id ? `${item.tool_id} · ` : ''}
-                            {t('wb.pendingCount', { count: Math.max(1, item.pending_count) })}
-                          </span>
-                          {item.session_id && (
-                            <button
-                              type="button"
-                              className="btn btn--sm btn--primary"
-                              onClick={() =>
-                                item.session_kind === 'pty'
-                                  ? onOpenPty(item.session_id!)
-                                  : onOpenAcp(item.session_id!)
-                              }
-                              data-testid={`attention-open-${item.item_id}`}
-                            >
-                              {item.session_kind === 'pty' ? t('wb.kind.pty') : t('wb.kind.acp')} →
-                            </button>
+                          <span className="pill pill--neutral">{hostDisplay}</span>
+                          {countdown && (
+                            <span className="meta-text">
+                              {t('wb.secretExpires', { time: countdown })}
+                            </span>
                           )}
                         </div>
-                      )}
-                    </div>
-                  );
-                })}
-              </div>
+                        <div className="card__title">{item.title}</div>
+                        {item.project_name && <div className="meta-text">{item.project_name}</div>}
+                        <div className="card__summary">{item.summary}</div>
+
+                        {isSecret ? (
+                          <div
+                            className="secret-redline-box"
+                            data-testid={`secret-redline-${item.item_id}`}
+                          >
+                            <div className="secret-redline-box__aliases">
+                              {t('wb.secretAliases', {
+                                aliases: (item.secret_aliases ?? []).join(', ') || item.summary,
+                              })}
+                            </div>
+                            <div className="secret-redline-box__notice">
+                              {t('wb.secretCardNotice')}
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="card__footer">
+                            <span className="meta-text">
+                              {toolLabel ? `${toolLabel} · ` : ''}
+                              {t('wb.pendingCount', { count: Math.max(1, item.pending_count) })}
+                            </span>
+                            {item.session_id && (
+                              <button
+                                type="button"
+                                className="btn btn--sm btn--secondary"
+                                onClick={() =>
+                                  item.session_kind === 'pty'
+                                    ? onOpenPty(item.session_id!)
+                                    : onOpenAcp(item.session_id!)
+                                }
+                                data-testid={`attention-open-${item.item_id}`}
+                              >
+                                {item.session_kind === 'pty' ? t('wb.kind.pty') : t('wb.kind.acp')} →
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
             )}
           </section>
 
-          {/* Active ACP & PTY Sessions (clean, concise cards) */}
+          {/* Active ACP & PTY Sessions (clean, de-noised Graphite & Jade cards) */}
           <section className="section" data-testid="active-sessions-section">
             <div className="section__header">
               <h2 className="section__title">
-                {t('wb.sessionsTitle')} ({visibleAcp.length + visiblePty.length})
+                {t('wb.sessionsTitle')}
+                <span className="section__count">{visibleAcp.length + visiblePty.length}</span>
               </h2>
             </div>
 
@@ -427,10 +458,25 @@ export function WorkbenchView({
             ) : (
               <div className="card-list">
                 {visibleAcp.map((session) => {
+                  const toolName =
+                    formatToolDisplayName(session.toolId, launchCatalog?.adapters) || session.toolId;
                   const title =
-                    session.info?.title || session.directory.split('/').pop() || session.id;
+                    session.info?.title ||
+                    extractDirectoryBasename(
+                      session.directory,
+                      toolName || formatShortSessionId(session.id) || session.id,
+                    );
                   const resolvedHost = resolveAcpHost(session);
+                  const hostDisplay = resolvedHost.isRemote
+                    ? formatRemoteHostChipLabel(resolvedHost.hostLabel, resolvedHost.targetId)
+                    : t('common.local');
                   const stateKey = `wb.state.${session.state}` as Parameters<typeof t>[0];
+                  const statusTone =
+                    session.state === 'waiting_permission' || session.state === 'auth_required'
+                      ? 'warn'
+                      : session.state === 'failed' || session.state === 'closed'
+                        ? 'off'
+                        : 'ok';
                   const compactDir = formatCompactPath(session.directory);
                   return (
                     <button
@@ -440,28 +486,19 @@ export function WorkbenchView({
                       onClick={() => onOpenAcp(session.id)}
                       data-testid={`acp-session-card-${session.id}`}
                     >
-                      <div className="card__top">
-                        <span className="pill pill--accent">{t('wb.kind.acp')}</span>
-                        <span className="pill pill--neutral">
-                          {resolvedHost.isRemote
-                            ? `SSH · ${resolvedHost.hostLabel}`
-                            : t('common.local')}
-                        </span>
-                        <span
-                          className={`pill ${
-                            session.state === 'waiting_permission'
-                              ? 'pill--warning'
-                              : session.state === 'failed'
-                                ? 'pill--danger'
-                                : 'pill--ok'
-                          }`}
-                        >
-                          {t(stateKey)}
+                      <div className="session-card__meta-row">
+                        <div className="session-card__tags">
+                          <span className="kind-tag kind-tag--acp">{t('wb.kind.acp')}</span>
+                          <span className="session-card__host">{hostDisplay}</span>
+                        </div>
+                        <span className={`status-inline status-inline--${statusTone}`}>
+                          <span className={`status-dot status-dot--${statusTone}`} />
+                          <span>{t(stateKey)}</span>
                         </span>
                       </div>
                       <div className="card__title">{title}</div>
                       <div className="meta-text" title={session.directory}>
-                        {session.toolId}
+                        {toolName}
                         {compactDir ? ` · ${compactDir}` : ''}
                       </div>
                     </button>
@@ -469,8 +506,17 @@ export function WorkbenchView({
                 })}
 
                 {visiblePty.map((session) => {
-                  const title = session.directory.split('/').pop() || session.id;
+                  const toolName =
+                    formatToolDisplayName(session.toolId, launchCatalog?.adapters) || session.toolId;
+                  const title = extractDirectoryBasename(
+                    session.directory,
+                    toolName || formatShortSessionId(session.id) || session.id,
+                  );
                   const resolvedHost = resolvePtyHost(session);
+                  const hostDisplay = resolvedHost.isRemote
+                    ? formatRemoteHostChipLabel(resolvedHost.hostLabel, resolvedHost.targetId)
+                    : t('common.local');
+                  const statusTone = session.running ? 'ok' : 'off';
                   const compactDir = formatCompactPath(session.directory);
                   return (
                     <button
@@ -480,20 +526,21 @@ export function WorkbenchView({
                       onClick={() => onOpenPty(session.id)}
                       data-testid={`pty-session-card-${session.id}`}
                     >
-                      <div className="card__top">
-                        <span className="pill pill--dark">{t('wb.kind.pty')}</span>
-                        <span className="pill pill--neutral">
-                          {resolvedHost.isRemote
-                            ? `SSH · ${resolvedHost.hostLabel}`
-                            : t('common.local')}
-                        </span>
-                        <span className={`pill ${session.running ? 'pill--ok' : 'pill--neutral'}`}>
-                          {session.running ? t('wb.state.running') : t('wb.state.exited')}
+                      <div className="session-card__meta-row">
+                        <div className="session-card__tags">
+                          <span className="kind-tag kind-tag--pty">{t('wb.kind.pty')}</span>
+                          <span className="session-card__host">{hostDisplay}</span>
+                        </div>
+                        <span className={`status-inline status-inline--${statusTone}`}>
+                          <span className={`status-dot status-dot--${statusTone}`} />
+                          <span>
+                            {session.running ? t('wb.state.running') : t('wb.state.exited')}
+                          </span>
                         </span>
                       </div>
                       <div className="card__title">{title}</div>
                       <div className="meta-text" title={session.directory}>
-                        {session.toolId}
+                        {toolName}
                         {compactDir ? ` · ${compactDir}` : ''}
                       </div>
                     </button>
@@ -507,11 +554,25 @@ export function WorkbenchView({
           {visibleUnattached.length > 0 && (
             <section className="section" data-testid="unattached-ssh-section">
               <div className="section__header">
-                <h2 className="section__title">{t('wb.unattachedTitle')}</h2>
+                <h2 className="section__title">
+                  {t('wb.unattachedTitle')}
+                  <span className="section__count">{visibleUnattached.length}</span>
+                </h2>
               </div>
               <div className="card-list">
                 {visibleUnattached.map((entry) => {
                   const resolvedHost = resolveUnattachedHost(entry);
+                  const hostDisplay = formatRemoteHostChipLabel(
+                    resolvedHost.hostLabel,
+                    resolvedHost.targetId,
+                  );
+                  const toolName =
+                    formatToolDisplayName(entry.toolId, launchCatalog?.adapters) || entry.toolId;
+                  const shortId = formatShortSessionId(entry.remoteSessionId);
+                  const title = extractDirectoryBasename(
+                    entry.directory,
+                    toolName || shortId || entry.remoteSessionId,
+                  );
                   const compactDir = formatCompactPath(entry.directory);
                   return (
                     <div
@@ -519,21 +580,33 @@ export function WorkbenchView({
                       className="card"
                       data-testid={`unattached-ssh-${entry.remoteSessionId}`}
                     >
-                      <div className="card__top">
-                        <span className="pill pill--neutral">SSH · {resolvedHost.hostLabel}</span>
-                        <span className="pill pill--accent">
-                          {entry.interaction === 'acp' ? t('wb.kind.acp') : t('wb.kind.pty')}
-                        </span>
+                      <div className="session-card__meta-row">
+                        <div className="session-card__tags">
+                          <span
+                            className={`kind-tag ${
+                              entry.interaction === 'acp' ? 'kind-tag--acp' : 'kind-tag--pty'
+                            }`}
+                          >
+                            {entry.interaction === 'acp' ? t('wb.kind.acp') : t('wb.kind.pty')}
+                          </span>
+                          <span className="session-card__host">{hostDisplay}</span>
+                        </div>
+                        {shortId && <span className="meta-text mono-wrap">{shortId}</span>}
                       </div>
-                      <div className="card__title">{entry.toolId}</div>
-                      <div className="meta-text" title={entry.directory}>
-                        {compactDir}
-                      </div>
+                      <div className="card__title">{title}</div>
+                      {compactDir && (
+                        <div className="meta-text" title={entry.directory}>
+                          {compactDir}
+                        </div>
+                      )}
                       <div className="card__footer">
-                        <span className="meta-text mono-wrap">{entry.remoteSessionId}</span>
+                        <span className="meta-text">
+                          {toolName}
+                          {shortId ? ` · ${shortId}` : ''}
+                        </span>
                         <button
                           type="button"
-                          className="btn btn--sm btn--primary"
+                          className="btn btn--sm btn--secondary"
                           disabled={
                             !capabilities.canAttachRemoteSession ||
                             attachingId === entry.remoteSessionId

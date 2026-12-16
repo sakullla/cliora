@@ -100,16 +100,21 @@ export function HostsView({
                   className={`card ${isActive ? 'card--selected' : ''}`}
                   data-testid={`host-card-${host.hostId}`}
                 >
-                  <div className="card__top">
-                    <span className="card__title">{host.hostName}</span>
-                    {isActive && <span className="pill pill--accent">{t('hosts.activeBadge')}</span>}
-                    <span
-                      className={`pill ${
-                        host.permission === 'control' ? 'pill--ok' : 'pill--neutral'
-                      }`}
-                    >
-                      {host.permission === 'control' ? t('perm.control') : t('perm.readonly')}
-                    </span>
+                  <div className="session-card__meta-row">
+                    <div className="host-card__identity">
+                      <span
+                        className={`status-dot status-dot--${
+                          isConnected ? 'ok' : isActive ? 'warn' : 'muted'
+                        }`}
+                      />
+                      <span className="card__title">{host.hostName}</span>
+                    </div>
+                    <div className="host-card__badges">
+                      {isActive && <span className="kind-tag kind-tag--acp">{t('hosts.activeBadge')}</span>}
+                      <span className="meta-text">
+                        {host.permission === 'control' ? t('perm.control') : t('perm.readonly')}
+                      </span>
+                    </div>
                   </div>
 
                   <div className="meta-text">
@@ -228,37 +233,43 @@ export function HostsView({
 
       {/* Device Identity, Theme & Language */}
       <section className="section">
-        <div className="card">
-          <div className="card__label">{t('hosts.deviceTitle')}</div>
+        <div className="section__header">
+          <h2 className="section__title">{t('hosts.deviceTitle')}</h2>
+        </div>
+        <div className="card settings-group">
           {identity && (
             <>
-              <div className="kv-line mono-wrap">
-                {t('hosts.fingerprint')}: {identity.fingerprint}
+              <div className="settings-row settings-row--stacked">
+                <span className="field__label">{t('hosts.deviceName')}</span>
+                <div className="inline-input-row">
+                  <input
+                    type="text"
+                    className="field__input"
+                    value={deviceNameDraft}
+                    onChange={(e) => setDeviceNameDraft(e.target.value)}
+                    aria-label={t('hosts.deviceName')}
+                    data-testid="hosts-device-name-input"
+                  />
+                  <button
+                    type="button"
+                    className="btn btn--sm btn--secondary"
+                    disabled={savingName || !deviceNameDraft.trim()}
+                    onClick={() => void handleSaveName()}
+                    data-testid="hosts-device-name-save"
+                  >
+                    {t('common.save')}
+                  </button>
+                </div>
               </div>
-              <div className="inline-input-row">
-                <input
-                  type="text"
-                  className="field__input"
-                  value={deviceNameDraft}
-                  onChange={(e) => setDeviceNameDraft(e.target.value)}
-                  aria-label={t('hosts.deviceName')}
-                  data-testid="hosts-device-name-input"
-                />
-                <button
-                  type="button"
-                  className="btn btn--sm btn--secondary"
-                  disabled={savingName || !deviceNameDraft.trim()}
-                  onClick={() => void handleSaveName()}
-                  data-testid="hosts-device-name-save"
-                >
-                  {t('common.save')}
-                </button>
+              <div className="settings-row settings-row--stacked">
+                <span className="field__label">{t('hosts.fingerprint')}</span>
+                <div className="kv-line mono-wrap">{identity.fingerprint}</div>
               </div>
             </>
           )}
 
-          <div className="kv-split" style={{ marginTop: 8 }}>
-            <span>{t('common.theme')}</span>
+          <div className="settings-row">
+            <span className="settings-row__label">{t('common.theme')}</span>
             <div className="segmented segmented--inline" data-testid="theme-selector">
               <button
                 type="button"
@@ -287,8 +298,8 @@ export function HostsView({
             </div>
           </div>
 
-          <div className="kv-split">
-            <span>{t('common.language')}</span>
+          <div className="settings-row">
+            <span className="settings-row__label">{t('common.language')}</span>
             <div className="segmented segmented--inline">
               <button
                 type="button"
