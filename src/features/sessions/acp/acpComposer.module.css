@@ -256,7 +256,8 @@
 .settingSelect:focus:not(:focus-visible), .usage:focus:not(:focus-visible) { outline: none; box-shadow: none; }
 .settingSelect:focus-visible { outline: 1px solid var(--accent); outline-offset: -1px; box-shadow: none; }
 
-/* Context usage ring (R4): single sleek 16px circular indicator with click popover for details & actions. */
+/* Context usage ring & live output-speed indicator (R6): circular indicator + fused
+   live tok/s with hover/click-to-pin detail popover and hover grace bridge. */
 .contextRingWrap {
   position: relative;
   display: inline-flex; flex: none; align-items: center;
@@ -271,8 +272,14 @@
   font-variant-numeric: tabular-nums; white-space: nowrap; cursor: pointer;
   transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease);
 }
+.contextRingBtn[data-compact] { padding: 0 var(--space-1_5); }
 .contextRingBtn:hover, .contextRingBtn[aria-expanded='true'] {
   border-color: var(--line); background: var(--row-hover); color: var(--text);
+}
+.contextRingWrap[data-pinned] .contextRingBtn {
+  border-color: color-mix(in srgb, var(--accent) 45%, var(--line));
+  background: color-mix(in srgb, var(--accent) 9%, var(--row-hover));
+  color: var(--text);
 }
 .contextRingBtn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .contextRingBtn[data-level='high'] {
@@ -281,6 +288,27 @@
   color: var(--warning);
 }
 .contextRingBtn[data-level='high'] .usageFill { stroke: var(--warning); }
+.rateBadge {
+  display: inline-flex; flex: none; align-items: center; gap: var(--space-1);
+  color: var(--accent); font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.rateDot {
+  display: inline-block; flex: none; width: 6px; height: 6px;
+  border-radius: 50%; background: var(--accent);
+  animation: acpRatePulse 1.6s var(--ease) infinite;
+}
+@keyframes acpRatePulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: .35; transform: scale(.78); }
+}
+.rateText {
+  font-family: var(--font-mono); font-size: var(--fs-micro); font-weight: var(--fw-medium);
+  font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.contextRingSep {
+  display: inline-block; flex: none; width: 1px; height: 12px;
+  background: var(--line);
+}
 .usageRing { flex: none; }
 .usageTrack { fill: none; stroke: var(--line); stroke-width: 2; }
 .usageFill { fill: none; stroke: var(--accent); stroke-width: 2; stroke-linecap: round; }
@@ -288,16 +316,41 @@
 .contextRingPopover {
   position: absolute; right: 0; bottom: calc(100% + var(--space-2)); z-index: 6;
   display: flex; flex-direction: column; gap: var(--space-2);
-  width: max-content; min-width: 224px; max-width: min(320px, 78vw); padding: var(--space-3);
+  width: max-content; min-width: 240px; max-width: min(336px, 82vw); padding: var(--space-3);
   border: 1px solid var(--line-strong); border-radius: var(--radius-lg);
   background: var(--surface-raised); color: var(--text);
   box-shadow: var(--shadow-lg);
   font-size: var(--fs-micro); line-height: 1.45; white-space: normal; cursor: default;
 }
+/* Invisible hover bridge spanning the gap between trigger and popover so pointer
+   movement into /compact or "New with summary" never drops hover. */
+.contextRingPopover::after {
+  content: ''; position: absolute; right: 0; left: 0; top: 100%; height: var(--space-3);
+}
 .contextRingStats { display: flex; flex-direction: column; gap: var(--space-1); }
+.contextRingRateSection { display: flex; flex-direction: column; gap: var(--space-1); }
+.contextRingStats + .contextRingRateSection {
+  padding-top: var(--space-2); border-top: 1px solid var(--line);
+}
+.telemetryTipHead { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
+.telemetryTipRow { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-1) var(--space-2); }
 .telemetryTipHeading { color: var(--text-3); font-size: var(--fs-micro); font-weight: var(--fw-semibold); line-height: 1.3; }
 .telemetryTipLine { color: var(--text); font-size: var(--fs-micro); font-variant-numeric: tabular-nums; line-height: 1.4; }
 .telemetryTipMeta { color: var(--text-3); font-size: var(--fs-micro); font-variant-numeric: tabular-nums; }
+.telemetryTipWarning { color: var(--warning); font-size: var(--fs-micro); line-height: 1.4; }
+.telemetryHighBadge {
+  display: inline-flex; flex: none; align-items: center; padding: 0 var(--space-1_5);
+  border: 1px solid var(--warning-line); border-radius: var(--radius-pill);
+  background: var(--warning-soft); color: var(--warning);
+  font-size: var(--fs-micro); font-weight: var(--fw-semibold); line-height: 1.45; white-space: nowrap;
+}
+.telemetryLivePill {
+  display: inline-flex; flex: none; align-items: center; padding: 0 var(--space-1_5);
+  border-radius: var(--radius-pill);
+  background: var(--accent-soft); color: var(--accent);
+  font-family: var(--font-mono); font-size: var(--fs-micro); font-weight: var(--fw-semibold);
+  font-variant-numeric: tabular-nums; line-height: 1.45; white-space: nowrap;
+}
 .telemetryBar {
   position: relative; display: block; width: 100%; min-width: 140px; height: 4px; margin-top: var(--space-0_5);
   overflow: hidden; border-radius: var(--radius-pill);
@@ -1930,5 +1983,5 @@
 
 @media (prefers-reduced-motion: reduce) {
   .composerCard, .button, .toolButton, .contextMenuItem, .contextMenuIcon, .iconButton, .settingsTrigger, .settingsMoreButton, .settingPill, .settingTrigger, .settingsInline .setting[data-type='boolean'], .pickerClose, .pickerFilterBox, .pickerFilterClear, .pickerOption, .menuOption, .menuTab, .historyFilterBox, .historyRow, .trayPreviewButton, .trayInsertRef, .trayRemove, .contextRingBtn, .contextRingAction, .telemetryBarFill, .queueItem, .queueActions, .fieldInput, .askNoteTextarea, .choiceCard, .askHeadAction, .askExpandButton, .askIconAction, .askTab, .askSectionBtn, .askStepChip, .customSwitchRow, .customSegmentOption, .customChoiceCard, .endedErrorChevron, .suggestionChip, .customSwitchRow input[type='checkbox'][role='switch'].settingSwitch, .customSwitchRow input[type='checkbox'][role='switch'].settingSwitch::after, .setting input[type='checkbox'][role='switch'].settingSwitch, .setting input[type='checkbox'][role='switch'].settingSwitch::after, .form input[type='checkbox'][role='switch'], .form input[type='checkbox'][role='switch']::after { transition: none; }
-  .trayReading::after, .trayItem[data-arrived], .actionDockPulse, .buttonSpinner, .queuePendingSpinner, .queuePendingBar::after { animation: none; }
+  .trayReading::after, .trayItem[data-arrived], .actionDockPulse, .buttonSpinner, .queuePendingSpinner, .queuePendingBar::after, .rateDot { animation: none; }
 }

@@ -2264,7 +2264,7 @@ test('R4 chat/ACP redesign contracts: 3-layer bottomDock, AcpContextRing, inline
     'src/features/sessions/AcpAdvancedConfig.tsx',
     'src/features/sessions/acp/AcpCollapseRail.tsx',
     'src/features/sessions/acp/AcpTelemetryMeter.tsx',
-    'src/features/sessions/acp/acpRate.ts',
+    // acpRate.ts restored as the shared cross-platform pure TPS model for Desktop + Mobile/Web (2026-12-17 R6).
     'src/features/sessions/acp/AcpContextNotice.tsx',
     'src/features/sessions/acp/AcpGrantBadges.tsx',
   ]) {

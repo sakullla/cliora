@@ -45,9 +45,13 @@ function changeAcpQueue(sessionId: string, op: AcpQueueOp): Promise<AcpQueueChan
 import {
   ACP_IMAGE_BYTES, ACP_IMAGE_LIMIT, ACP_IMAGE_TYPES, attachmentPayload, availableMentionCategories, baseName, buildMultiCategoryMentions, composePromptWithContexts, composerAttachmentsFromDraft, composerPlaceholder, draftAttachmentsOf, draftReferences, expandTextBlock, expandTextBlocks, filesUnavailableKey, foldsPastedText,
   formatGitDiffContextContent, formatTerminalContextContent, submittedImageText, imageAttachmentLabel, imageDataUrl, imageReferenceTag, insertImageReference, insertMention, insertTextBlock, isImagePath, matchCommands,
-  mentionHeadKey, mentionLabelMono, mentionQuery, nextImageIndex, pastedFirstLine, promptHistory, readBase64, removeImageReference, removeMentionToken, removeReference, removeTextBlock, slashQuery, stripImageReferences, withImageDataUrl,
+  mentionHeadKey, mentionLabelMono, mentionQuery, nextImageIndex, nextRateFits, pastedFirstLine, promptHistory, readBase64, removeImageReference, removeMentionToken, removeReference, removeTextBlock, slashQuery, stripImageReferences, withImageDataUrl,
   type ComposerAttachment, type MentionCategory, type MentionOption, type PastedTextBlock, type TextBlockLabels,
 } from './composerModel';
+import {
+  createAcpRateTracker, observeAcpRate, RATE_TICK_MS, tickAcpRate,
+  type AcpRateReading,
+} from './acpRate';
 import { acpRunPhase } from './acpView';
 import styles from './acpComposer.module.css';
 
@@ -73,6 +77,33 @@ function actionRowOverflows(row: HTMLElement): boolean {
   const settings = row.querySelector('[data-acp-settings]');
   if (settings) parts.push(settings, ...Array.from(settings.children));
   return parts.some((part) => part.scrollWidth > part.clientWidth + 1);
+}
+
+/**
+ * Measures the rate-free horizontal slack (px) inside `.actionsRow` available to show
+ * the inline `≈XX tok/s` figure without squeezing selectors or primary controls.
+ */
+function actionsRowRateSlack(row: HTMLElement): number {
+  const rowRect = row.getBoundingClientRect();
+  if (!(rowRect.width > 0)) return Number.NaN;
+  const tools = row.children[0] as HTMLElement | undefined;
+  const right = row.children[1] as HTMLElement | undefined;
+  if (!tools || !right) return Number.NaN;
+
+  let leftEdge = rowRect.left;
+  for (const child of Array.from(tools.children)) {
+    const rect = child.getBoundingClientRect();
+    if (rect.width > 0 && rect.right > leftEdge) leftEdge = rect.right;
+  }
+  const leftUsed = Math.max(0, leftEdge - rowRect.left, tools.scrollWidth > tools.clientWidth ? tools.scrollWidth : 0);
+
+  const rightRect = right.getBoundingClientRect();
+  const rateText = right.querySelector<HTMLElement>('[data-acp-rate-text]');
+  const rateTextWidth = rateText ? rateText.getBoundingClientRect().width + 6 : 0;
+  const rightBaseWidth = Math.max(0, Math.max(rightRect.width, right.scrollWidth) - rateTextWidth);
+  const rowGap = Number.parseFloat(getComputedStyle(row).columnGap || getComputedStyle(row).gap || '0') || 0;
+
+  return rowRect.width - leftUsed - rightBaseWidth - rowGap;
 }
 
 /** Grace period (ms) before a stuck `stopping` button upgrades in place to
@@ -2155,6 +2186,55 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     : <button type="button" className={styles.button} data-variant="stop" disabled={stopDisabled} aria-label={isStopping ? t('sessions.acpStopping') : t('sessions.acpStop')} title={t('sessions.acpStopHint')} onClick={stopTurn}><Icon name="square" size={12} />{isStopping ? t('sessions.acpStopping') : t('sessions.acpStop')}</button>;
   const sendHint = t('sessions.acpSendHint', { mod: modLabel });
   const queueing = live && phase.action === 'stop' && hasDraft && canSend;
+  const rateTrackerRef = useRef(createAcpRateTracker(snapshot.id));
+  const [rateReading, setRateReading] = useState<AcpRateReading>(() => {
+    const initial = observeAcpRate(rateTrackerRef.current, snapshot, Date.now());
+    rateTrackerRef.current = initial.tracker;
+    return initial.reading;
+  });
+  const lastRateSnapshotRef = useRef<{
+    id: string;
+    state: AcpSessionSnapshot['state'];
+    seq: number;
+    timeline: AcpSessionSnapshot['timeline'];
+  }>({
+    id: snapshot.id,
+    state: snapshot.state,
+    seq: snapshot.seq,
+    timeline: snapshot.timeline,
+  });
+
+  useEffect(() => {
+    const last = lastRateSnapshotRef.current;
+    if (
+      last.id === snapshot.id
+      && last.state === snapshot.state
+      && last.seq === snapshot.seq
+      && last.timeline === snapshot.timeline
+    ) {
+      return;
+    }
+    lastRateSnapshotRef.current = {
+      id: snapshot.id,
+      state: snapshot.state,
+      seq: snapshot.seq,
+      timeline: snapshot.timeline,
+    };
+    const next = observeAcpRate(rateTrackerRef.current, snapshot, Date.now());
+    rateTrackerRef.current = next.tracker;
+    setRateReading(next.reading);
+  }, [snapshot]);
+
+  useEffect(() => {
+    if (!rateReading.streaming) return undefined;
+    const timer = window.setInterval(() => {
+      const next = tickAcpRate(rateTrackerRef.current, Date.now());
+      rateTrackerRef.current = next.tracker;
+      setRateReading(next.reading);
+    }, RATE_TICK_MS);
+    return () => window.clearInterval(timer);
+  }, [rateReading.streaming]);
+
   // The fold is measured for one width and one set of buttons; a new width, phase or
   // setting (a longer model or mode name) starts again from the unfolded row, and the
   // layout effect folds it before paint.
@@ -2163,9 +2243,19 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   const actionsRowRef = useRef<HTMLDivElement | null>(null);
   const [fit, setFit] = useState({ key: '', fold: 0 });
   const fold = fit.key === fitKey ? fit.fold : 0;
+  const [rateFits, setRateFits] = useState(true);
+  const rateFitsRef = useRef(rateFits);
+  rateFitsRef.current = rateFits;
   useLayoutEffect(() => {
     const row = actionsRowRef.current;
     if (!row) return;
+    const slack = actionsRowRateSlack(row);
+    const fits = fold > 0 ? false : nextRateFits(slack, rateFitsRef.current);
+    if (fits !== rateFitsRef.current) {
+      rateFitsRef.current = fits;
+      setRateFits(fits);
+      if (!fits) return;
+    }
     if (fold < FOLD_WRAP && actionRowOverflows(row)) {
       // A pane already folded to the menu skips the steps that fold pickers.
       setFit({ key: fitKey, fold: compact && fold < FOLD_MENU ? FOLD_MENU_ICON : fold + 1 });
@@ -2763,6 +2853,8 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
             {live && (
               <AcpContextRing
                 usage={snapshot.info?.usage}
+                rate={rateReading}
+                rateFits={rateFits}
                 compact={compact}
                 canCompact={canCompact}
                 busy={busy}

@@ -264,7 +264,7 @@ test('core controls update mode, model, auto-approve, and context usage ring ope
   await installAcpMock(page, { conversations: [conv] });
   await openWorkbench(page);
 
-  // Removed legacy telemetry rate meter and standalone AcpContextNotice.
+  // When idle, zero inline rate badge is shown and standalone AcpContextNotice stays removed.
   await expect(page.locator('[data-acp-rate]')).toHaveCount(0);
   await expect(page.locator('[data-acp-context-notice]')).toHaveCount(0);
 
@@ -285,17 +285,169 @@ test('core controls update mode, model, auto-approve, and context usage ring ope
   await page.getByRole('option', { name: 'GPT-5 Mini' }).click();
   await expect.poll(() => page.evaluate(() => (window as any).__acpTest.configs.length)).toBeGreaterThan(0);
 
-  // Compact context usage ring shows high level (85%) and opens popover with /compact and summary.
+  // Compact context usage ring shows high level (85%) with no native title tooltip and opens popover with remaining tokens, /compact and summary.
   const ring = page.locator('[data-acp-context-ring]');
+  const trigger = page.locator('[data-acp-context-trigger]');
   await expect(ring).toHaveAttribute('data-level', 'high');
   await expect(ring).toContainText('85%');
-  await page.locator('[data-acp-context-trigger]').click();
+  await expect(trigger).not.toHaveAttribute('title', /.*/);
+  await trigger.click();
   const popover = page.locator('[data-acp-context-popover]');
   await expect(popover).toBeVisible();
+  await expect(popover).toContainText('30,000');
   await expect(popover).toContainText('0.42');
   await expect(popover.locator('[data-acp-context-summary]')).toBeVisible();
   await popover.locator('[data-acp-context-compact]').click();
   await expect.poll(() => page.evaluate(() => (window as any).__acpTest.prompts.at(-1))).toEqual(['a1', '/compact']);
+});
+
+test('context ring opens on hover with grace bridge, supports click-to-pin, Esc, outside-click, and removes native title tooltip', async ({ page }) => {
+  const conv = snapshot({
+    id: 'a1',
+    commands: [{ name: 'compact', description: '压缩上下文', inputHint: null }],
+    info: { title: '上下文悬浮', updatedAt: null, usage: { used: 84_000, size: 200_000, cost: { amount: 0.18, currency: 'USD' } } },
+    timeline: [agentMessage('m1', 'Context hover check.')],
+  });
+  await installAcpMock(page, { conversations: [conv] });
+  await openWorkbench(page);
+
+  const trigger = page.locator('[data-acp-context-trigger]');
+  const popover = page.locator('[data-acp-context-popover]');
+  await expect(trigger).toBeVisible();
+  await expect(trigger).toContainText('42%');
+  await expect(trigger).not.toHaveAttribute('title', /.*/);
+
+  // Hover opens the custom detail popover automatically with exact used/size/remaining/cost.
+  await trigger.hover();
+  await expect(popover).toBeVisible();
+  await expect(popover).toContainText('84,000');
+  await expect(popover).toContainText('200,000');
+  await expect(popover.locator('[data-acp-context-remaining]')).toContainText('116,000');
+  await expect(popover.locator('[data-acp-context-cost]')).toContainText('0.18');
+
+  // Moving pointer from trigger into the popover keeps it open so /compact is directly clickable.
+  const compactBtn = popover.locator('[data-acp-context-compact]');
+  await compactBtn.hover();
+  await expect(popover).toBeVisible();
+  await compactBtn.click();
+  await expect(popover).toHaveCount(0);
+  await expect.poll(() => page.evaluate(() => (window as any).__acpTest.prompts.at(-1))).toEqual(['a1', '/compact']);
+
+  // Hover opens and leaving closes smoothly when not pinned.
+  await trigger.hover();
+  await expect(popover).toBeVisible();
+  await page.mouse.move(10, 10);
+  await expect(popover).toHaveCount(0);
+
+  // Click pins the popover open even after the pointer leaves; Esc closes it.
+  await trigger.click();
+  await expect(popover).toBeVisible();
+  await expect(popover).toHaveAttribute('data-pinned', 'true');
+  await page.mouse.move(10, 10);
+  await expect(popover).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(popover).toHaveCount(0);
+
+  // Outside click also closes a pinned popover.
+  await trigger.click();
+  await expect(popover).toBeVisible();
+  await page.locator('[data-acp-input-wrap] textarea').click();
+  await expect(popover).toHaveCount(0);
+});
+
+test('streaming output displays live ≈tok/s inline with width hysteresis, hides when idle, and preserves turn average in popover', freshPage('page.clock'), async ({ page }) => {
+  await page.clock.install();
+  await page.setViewportSize({ width: 1360, height: 900 });
+  await installAcpMock(page, {
+    conversations: [
+      snapshot({
+        id: 'a1',
+        state: 'running',
+        info: { title: '流式速率', updatedAt: null, usage: { used: 84_000, size: 200_000, cost: null } },
+        config: {
+          modes: { currentModeId: 'code', availableModes: [{ id: 'code', name: '编码模式', description: '' }] },
+          models: { currentModelId: 'opus', availableModels: [{ modelId: 'opus', name: 'Claude Opus 4.5', description: null }] },
+          options: [],
+        },
+        timeline: [{ kind: 'message', id: 'u1', role: 'user', text: '生成一段代码', truncated: false, turnId: 'turn-1', subagent: null }],
+      }),
+      snapshot({
+        id: 'a2',
+        state: 'running',
+        info: { title: '无用量流式', updatedAt: null, usage: null },
+        timeline: [{ kind: 'message', id: 'u2', role: 'user', text: '仅流式测试', truncated: false, turnId: 'turn-1', subagent: null }],
+      }),
+    ],
+  });
+  await openWorkbench(page);
+
+  const bodyA1 = page.locator('[data-acp-body="a1"]');
+  const triggerA1 = bodyA1.locator('[data-acp-context-trigger]');
+  const popoverA1 = bodyA1.locator('[data-acp-context-popover]');
+  await expect(triggerA1).toBeVisible();
+  await expect(bodyA1.locator('[data-acp-rate]')).toHaveCount(0);
+
+  // Stream two chunks 500ms apart (40 tokens each => ~80 tok/s).
+  await page.evaluate(() => {
+    (window as any).__acpEvent({ sessionId: 'a1', seq: 2, kind: 'chunk', messageId: 'm1', role: 'agent', text: 'a'.repeat(160), turnId: 'turn-1' });
+  });
+  await page.clock.fastForward(500);
+  await page.evaluate(() => {
+    (window as any).__acpEvent({ sessionId: 'a1', seq: 3, kind: 'chunk', messageId: 'm1', role: 'agent', text: 'a'.repeat(160), turnId: 'turn-1' });
+  });
+
+  const rateA1 = bodyA1.locator('[data-acp-rate]');
+  await expect(rateA1).toHaveAttribute('data-acp-rate', 'inline');
+  await expect(rateA1).toContainText(/≈\d+ tok\/s/);
+
+  // Popover shows live rate and current turn average.
+  await triggerA1.click();
+  await expect(popoverA1).toBeVisible();
+  await expect(popoverA1.locator('[data-acp-popover-live-rate]')).toContainText(/≈\d+ tok\/s/);
+  await expect(popoverA1.locator('[data-acp-rate-average="turn"]')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(popoverA1).toHaveCount(0);
+
+  // Tightening the composer collapses inline tok/s to a pulse dot without clipping Stop.
+  await page.setViewportSize({ width: 520, height: 900 });
+  await bodyA1.locator('[data-acp-input-wrap] textarea').fill('跟进任务');
+  await expect(rateA1).toHaveAttribute('data-acp-rate', 'dot');
+  await expect(bodyA1.locator('[data-acp-rate-text]')).toHaveCount(0);
+  const rowFit = await bodyA1.locator('[data-acp-actions-row]').evaluate((el) => ({ scroll: el.scrollWidth, client: el.clientWidth }));
+  expect(rowFit.scroll).toBeLessThanOrEqual(rowFit.client + 1);
+
+  // Stall decay hides live rate after inactivity.
+  await page.setViewportSize({ width: 1360, height: 900 });
+  await bodyA1.locator('[data-acp-input-wrap] textarea').fill('');
+  await page.clock.fastForward(3000);
+  await expect(bodyA1.locator('[data-acp-rate]')).toHaveCount(0);
+
+  // Turn settles to idle: inline rate stays absent while popover preserves previous turn average.
+  await page.evaluate(() => {
+    (window as any).__acpSessionState('a1', { state: 'ready', seq: 4 });
+  });
+  await expect(bodyA1.locator('[data-acp-rate]')).toHaveCount(0);
+  await triggerA1.click();
+  await expect(popoverA1.locator('[data-acp-rate-average="previous"]')).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  // Conversation without reported usage renders nothing when not streaming, shows live TPS while streaming, and hides cleanly when idle.
+  await page.locator('[role="tab"][data-session-id="a2"]').click();
+  const bodyA2 = page.locator('[data-acp-body="a2"]');
+  await expect(bodyA2.locator('[data-acp-context-ring]')).toHaveCount(0);
+  await page.evaluate(() => {
+    (window as any).__acpEvent({ sessionId: 'a2', seq: 2, kind: 'chunk', messageId: 'm2', role: 'agent', text: 'b'.repeat(80), turnId: 'turn-1' });
+  });
+  await page.clock.fastForward(500);
+  await page.evaluate(() => {
+    (window as any).__acpEvent({ sessionId: 'a2', seq: 3, kind: 'chunk', messageId: 'm2', role: 'agent', text: 'b'.repeat(80), turnId: 'turn-1' });
+  });
+  await expect(bodyA2.locator('[data-acp-context-ring]')).toBeVisible();
+  await expect(bodyA2.locator('[data-acp-rate]')).toContainText(/≈\d+ tok\/s/);
+  await page.evaluate(() => {
+    (window as any).__acpSessionState('a2', { state: 'ready', seq: 4 });
+  });
+  await expect(bodyA2.locator('[data-acp-context-ring]')).toHaveCount(0);
 });
 
 test('running turn supports queueing follow-ups, Stop, and 6-second Force-Stop escalation', freshPage('page.clock'), async ({ page }) => {
