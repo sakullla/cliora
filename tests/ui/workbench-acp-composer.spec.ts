@@ -353,6 +353,35 @@ test('context ring opens on hover with grace bridge, supports click-to-pin, Esc,
   await expect(popover).toBeVisible();
   await page.locator('[data-acp-input-wrap] textarea').click();
   await expect(popover).toHaveCount(0);
+
+  // Keyboard Tab focus opens the popover; pressing Esc while trigger holds focus closes it
+  // without breaking subsequent Tab focus reopen after blurring away.
+  const addContextBtn = page.locator('[data-acp-add-context]');
+  await addContextBtn.focus();
+  await page.keyboard.press('Tab');
+  await expect(trigger).toBeFocused();
+  await expect(popover).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(popover).toHaveCount(0);
+  await expect(trigger).toBeFocused();
+
+  await page.keyboard.press('Shift+Tab');
+  await expect(addContextBtn).toBeFocused();
+  await page.keyboard.press('Tab');
+  await expect(trigger).toBeFocused();
+  await expect(popover).toBeVisible();
+
+  // Tabbing into the popover and pressing Esc closes it and returns focus to trigger without reopening.
+  await page.keyboard.press('Tab');
+  await expect(compactBtn).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(popover).toHaveCount(0);
+  await expect(trigger).toBeFocused();
+  await page.keyboard.press('Shift+Tab');
+  await page.keyboard.press('Tab');
+  await expect(popover).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(popover).toHaveCount(0);
 });
 
 test('streaming output displays live ≈tok/s inline with width hysteresis, hides when idle, and preserves turn average in popover', freshPage('page.clock'), async ({ page }) => {

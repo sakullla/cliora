@@ -95,10 +95,11 @@ export function AcpContextRing({
       event.preventDefault();
       event.stopPropagation();
       const focusInside = Boolean(rootRef.current?.contains(document.activeElement));
+      const triggerFocused = document.activeElement === triggerRef.current;
       closePopover();
-      if (focusInside) {
+      if (focusInside && !triggerFocused && triggerRef.current) {
         suppressFocusOpenRef.current = true;
-        triggerRef.current?.focus();
+        triggerRef.current.focus();
       }
     };
     document.addEventListener('pointerdown', onPointerDown, true);
@@ -197,6 +198,7 @@ export function AcpContextRing({
 
   const handleBlur = (event: ReactFocusEvent<HTMLSpanElement>) => {
     if (!rootRef.current?.contains(event.relatedTarget as Node | null)) {
+      suppressFocusOpenRef.current = false;
       setFocusOpen(false);
     }
   };
