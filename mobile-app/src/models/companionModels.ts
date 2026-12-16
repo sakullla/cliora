@@ -1568,7 +1568,7 @@ export function formatRemoteHostChipLabel(
   targetId?: string | null,
 ): string {
   const cleanCandidate = (raw: string | null | undefined): string => {
-    const trimmed = (raw ?? '').trim().replace(/^ssh\s*·\s*/i, '').trim();
+    const trimmed = (raw ?? '').trim().replace(/^ssh\s*[:·]\s*/i, '').trim();
     if (!trimmed || trimmed.toLowerCase() === 'local' || trimmed.toLowerCase() === 'ssh') {
       return '';
     }
@@ -1592,20 +1592,15 @@ export function formatRemoteHostChipLabel(
 }
 
 /**
- * Compresses verbose remote session IDs (e.g. `cliora-codex-956c20be-...-123456801be3`)
- * into a concise hash suffix (`#801be3`) while preserving short readable IDs (`#rem-ssh-01`).
+ * Compresses verbose remote session IDs (e.g. `cliora-<project_uuid>-<32_hex_suffix>` or
+ * `cliora-codex-956c20be-...-123456801be3`) into a concise 6-char tail hash (`#801be3`)
+ * so multiple sessions sharing a project UUID stay distinct, while preserving short IDs (`#rem-ssh-01`).
  */
 export function formatShortSessionId(remoteSessionId: string | null | undefined): string {
   const trimmed = (remoteSessionId ?? '').trim();
   if (!trimmed) return '';
   if (trimmed.startsWith('#') && trimmed.length <= 13) {
     return trimmed;
-  }
-
-  const uuidMatch = UUID_PATTERN.exec(trimmed);
-  if (uuidMatch) {
-    const hexOnly = uuidMatch[0].replace(/-/g, '').toLowerCase();
-    return `#${hexOnly.slice(-6)}`;
   }
 
   if (trimmed.length <= 12) {

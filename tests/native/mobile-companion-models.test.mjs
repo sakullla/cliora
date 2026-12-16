@@ -968,6 +968,8 @@ test('Cross-platform path basename extraction, SSH host/UUID noise reduction, an
     'SSH · Prod GPU',
   );
   assert.equal(formatRemoteHostChipLabel('SSH · Prod GPU', 'prod-gpu'), 'SSH · Prod GPU');
+  assert.equal(formatRemoteHostChipLabel('ssh:prod-gpu', 'prod-gpu'), 'SSH · prod-gpu');
+  assert.equal(formatRemoteHostChipLabel('SSH: Prod GPU', 'prod-gpu'), 'SSH · Prod GPU');
   assert.equal(formatRemoteHostChipLabel('10.0.0.9', 'prod-gpu'), 'SSH · 10.0.0.9');
   assert.equal(
     formatRemoteHostChipLabel('956c20be-68fc-4a1d-9b2c-123456801be3'),
@@ -988,7 +990,16 @@ test('Cross-platform path basename extraction, SSH host/UUID noise reduction, an
   assert.equal(formatRemoteHostChipLabel('956c20be68fc4a1d9b2c1234'), 'SSH · #956c');
   assert.equal(formatRemoteHostChipLabel('', null), 'SSH');
 
-  // Concise remote session tail tags
+  // Concise remote session tail tags (distinct tails even when sharing a project UUID)
+  const sameProjectSessionA = formatShortSessionId(
+    'cliora-956c20be-68fc-4a1d-9b2c-123456801be3-a1b2c3d4e5f60718293a4b5c6d11aa22',
+  );
+  const sameProjectSessionB = formatShortSessionId(
+    'cliora-956c20be-68fc-4a1d-9b2c-123456801be3-ff00112233445566778899aabb99ee77',
+  );
+  assert.equal(sameProjectSessionA, '#11aa22');
+  assert.equal(sameProjectSessionB, '#99ee77');
+  assert.notEqual(sameProjectSessionA, sameProjectSessionB);
   assert.equal(
     formatShortSessionId('cliora-codex-956c20be-68fc-4a1d-9b2c-123456801be3'),
     '#801be3',
