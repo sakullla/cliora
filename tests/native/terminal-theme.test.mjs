@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { contrastFloor, generateExtendedAnsi, terminalTheme } from '../../src/features/sessions/terminalTheme.ts';
 
 function luminance(hex) {
@@ -33,8 +34,8 @@ function apca(text, background) {
   return Math.abs(s) < 0.1 ? 0 : Math.abs(s) * 100 - 2.7;
 }
 
-/** OKLCH lightness of a hex colour. */
-function oklchL(hex) {
+/** OKLCH [L, C, H] of a hex colour. */
+function oklch(hex) {
   const n = Number.parseInt(hex.slice(1, 7), 16);
   const [r, g, b] = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((c) => {
     const v = c / 255;
@@ -43,7 +44,21 @@ function oklchL(hex) {
   const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
   const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
   const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
-  return 0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s;
+  const L = 0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s;
+  const a = 1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s;
+  const bCh = 0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s;
+  const C = Math.hypot(a, bCh);
+  const H = (Math.atan2(bCh, a) * 180 / Math.PI + 360) % 360;
+  return [L, C, H];
+}
+
+function oklchL(hex) {
+  return oklch(hex)[0];
+}
+
+function parseRgb(hex) {
+  const n = Number.parseInt(hex.slice(1, 7), 16);
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
 }
 
 for (const mode of ['dark', 'light']) {
@@ -107,4 +122,64 @@ test('palette generation is deterministic for an arbitrary theme', () => {
   assert.deepEqual(generateExtendedAnsi(hues, '#000000', '#ffffff'), generateExtendedAnsi(hues, '#000000', '#ffffff'));
   assert.equal(generateExtendedAnsi(hues, '#000000', '#ffffff')[0], '#000000');
   assert.equal(generateExtendedAnsi(hues, '#000000', '#ffffff')[215], '#ffffff');
+});
+
+test('light theme uses soft paper canvas, warm amber yellow, crisp red, and distinct greyscale steps while keeping dark theme unchanged', () => {
+  const light = terminalTheme('light');
+  const dark = terminalTheme('dark');
+
+  // Soft low-glare paper canvas and charcoal ink aligned with Cliora's light surface system.
+  assert.equal(light.background, '#f7f8fa');
+  assert.equal(light.foreground, '#1a1e24');
+  assert.equal(light.black, '#1a1e24');
+  assert.equal(light.cursor, '#177d58');
+  assert.ok(luminance(light.background) > 0.9 && luminance(light.background) < 0.96, `soft paper luminance ${luminance(light.background).toFixed(3)}`);
+
+  // DARK_THEME baseline stays unchanged.
+  assert.equal(dark.background, '#1a1b1f');
+  assert.equal(dark.foreground, '#e6e8ec');
+  assert.equal(dark.cursor, '#45b083');
+  assert.equal(dark.yellow, '#e6b557');
+  assert.equal(dark.red, '#ffa098');
+
+  // Warm amber yellow (not muddy olive) and crisp crimson red on light paper.
+  for (const slot of ['yellow', 'brightYellow']) {
+    const [, chroma, hue] = oklch(light[slot]);
+    const [r, g, b] = parseRgb(light[slot]);
+    assert.ok(hue >= 58 && hue <= 75, `light.${slot} hue ${hue.toFixed(1)} should stay warm amber`);
+    assert.ok(chroma >= 0.1, `light.${slot} chroma ${chroma.toFixed(3)} should stay clear`);
+    assert.ok(r - g >= 45 && g - b >= 60, `light.${slot} rgb(${r},${g},${b}) should stay amber rather than olive`);
+  }
+  for (const slot of ['red', 'brightRed']) {
+    const [, chroma, hue] = oklch(light[slot]);
+    const [r, g, b] = parseRgb(light[slot]);
+    assert.ok(hue >= 16 && hue <= 34, `light.${slot} hue ${hue.toFixed(1)} should stay crisp red`);
+    assert.ok(chroma >= 0.15, `light.${slot} chroma ${chroma.toFixed(3)} should stay vivid`);
+    assert.ok(r - g >= 115 && r - b >= 115, `light.${slot} rgb(${r},${g},${b}) should stay clean red`);
+  }
+
+  // Distinct greyscale steps: black < brightBlack < white < brightWhite < background.
+  const neutralL = ['black', 'brightBlack', 'white', 'brightWhite', 'background'].map((slot) => oklchL(light[slot]));
+  for (let i = 1; i < neutralL.length; i += 1) {
+    assert.ok(neutralL[i] - neutralL[i - 1] >= 0.1, `light neutral step ${i} gap ${(neutralL[i] - neutralL[i - 1]).toFixed(3)} is too narrow`);
+  }
+});
+
+test('workbench light terminal and preview CSS variables stay synced with terminalTheme("light")', () => {
+  const light = terminalTheme('light');
+  const css = readFileSync(new URL('../../src/features/sessions/SessionWorkbench.module.css', import.meta.url), 'utf8');
+  const lightBlockMatch = css.match(/\.root\s+\[data-term-theme='light'\]\s*\{([^}]*)\}/);
+  assert.ok(lightBlockMatch, 'light terminal CSS block must exist');
+  const lightBlock = lightBlockMatch[1];
+  const readVar = (source, name) => {
+    const match = source.match(new RegExp(`${name}\\s*:\\s*([^;]+);`));
+    assert.ok(match, `${name} must be declared`);
+    return match[1].trim().toLowerCase();
+  };
+
+  assert.equal(readVar(lightBlock, '--term-bg'), light.background);
+  assert.equal(readVar(lightBlock, '--term-cursor'), light.cursor);
+  assert.equal(readVar(lightBlock, '--term-accent'), light.cursor);
+  assert.equal(readVar(css, '--wb-preview-light-bg'), light.background);
+  assert.equal(readVar(css, '--wb-preview-light-accent'), light.cursor);
 });

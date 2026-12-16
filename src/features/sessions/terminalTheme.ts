@@ -140,15 +140,18 @@ export function oklchHex(color: Oklch): string {
 }
 
 const HUE_ANGLES = [25, 152, 82, 260, 316, 200] as const;
+type HueAngles = readonly [number, number, number, number, number, number];
 const BRIGHT_HUE_TURN = 6;
 // Cool graphite neutrals in both modes, matching the app's neutral tokens: a warm cast reads
-// muddy under night-time colour filters, and the white canvas stays free of yellow/khaki.
+// muddy under night-time colour filters, and the paper canvas stays free of yellow/khaki.
 const DARK_NEUTRAL_HUE = 265;
-const LIGHT_NEUTRAL_HUE = 250;
+const LIGHT_NEUTRAL_HUE = 255;
 
 type PaletteSpec = {
   /** Canvas and cursor are the app's own `--term-bg` and `--accent`, so the chrome matches. */
   canvas: string;
+  /** Optional per-mode ANSI 1..6 hue angles (red, green, yellow, blue, magenta, cyan). */
+  hueAngles?: HueAngles;
   ink: Oklch;
   /** `black`: a raised surface on dark, the ink on light. */
   black: Oklch;
@@ -164,8 +167,9 @@ type PaletteSpec = {
 };
 
 function generateTheme(spec: PaletteSpec): ITheme {
+  const angles = spec.hueAngles ?? HUE_ANGLES;
   const tier = ({ l, c }: { l: number; c: number }, turn: number) =>
-    HUE_ANGLES.map((h) => oklchHex([l, c, (h + turn) % 360])) as unknown as AnsiHues;
+    angles.map((h) => oklchHex([l, c, (h + turn) % 360])) as unknown as AnsiHues;
   const hues = tier(spec.normal, 0);
   const bright = tier(spec.bright, BRIGHT_HUE_TURN);
   const background = spec.canvas;
@@ -203,21 +207,23 @@ const DARK_THEME = generateTheme({
 });
 
 /**
- * Light palette on a crisp neutral white canvas (matching VS Code Light Modern, GitHub Light,
- * Cursor and Cliora's own `--surface: #ffffff`). Neutral charcoal inks keep muted logs and
- * 256-colour TUI bars clean instead of khaki/sepia; `white` and `brightWhite` stay readable
- * greys (GitHub Light convention) while `black` is the primary ink.
+ * Light palette on a soft, low-glare paper canvas (`#f7f8fa`, harmonised with Cliora's `--bg`
+ * and `--surface`). Deep cool-charcoal ink (`#1a1e24`) keeps long CLI sessions comfortable,
+ * tuned light-mode hue angles replace muddy olive yellow with warm amber and crisp crimson red,
+ * and `brightBlack` / `white` / `brightWhite` step cleanly apart while 256-colour TUI bars
+ * remain faint tints on paper.
  */
 const LIGHT_THEME = generateTheme({
-  canvas: '#ffffff',
-  ink: [0.22, 0.004, LIGHT_NEUTRAL_HUE],
-  black: [0.22, 0.004, LIGHT_NEUTRAL_HUE],
-  white: [0.54, 0.005, LIGHT_NEUTRAL_HUE],
-  brightWhite: [0.66, 0.004, LIGHT_NEUTRAL_HUE],
-  hint: [0.49, 0.006, LIGHT_NEUTRAL_HUE],
-  normal: { l: 0.49, c: 0.155 },
-  bright: { l: 0.535, c: 0.175 },
-  cursor: '#1d7a57',
+  canvas: '#f7f8fa',
+  hueAngles: [22, 152, 65, 258, 316, 206],
+  ink: [0.235, 0.012, LIGHT_NEUTRAL_HUE],
+  black: [0.235, 0.012, LIGHT_NEUTRAL_HUE],
+  white: [0.62, 0.009, LIGHT_NEUTRAL_HUE],
+  brightWhite: [0.74, 0.007, LIGHT_NEUTRAL_HUE],
+  hint: [0.485, 0.014, LIGHT_NEUTRAL_HUE],
+  normal: { l: 0.48, c: 0.165 },
+  bright: { l: 0.52, c: 0.185 },
+  cursor: '#177d58',
   selection: ['2e', '16'],
 });
 

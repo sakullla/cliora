@@ -64,10 +64,10 @@
   --wb-preview-dark-bg: #1a1b1f;
   --wb-preview-dark-line: #33353c;
   --wb-preview-dark-accent: #45b083;
-  --wb-preview-light-bg: #ffffff;
+  --wb-preview-light-bg: #f7f8fa;
   --wb-preview-light-frame: #d6dbe2;
-  --wb-preview-light-line: #e7eaee;
-  --wb-preview-light-accent: #1d7a57;
+  --wb-preview-light-line: #e2e6ec;
+  --wb-preview-light-accent: #177d58;
   --wb-preview-auto-line: #737a87;
   --wb-preview-auto-accent: #3c9a74;
   --wb-glyph-top: #23252b;
@@ -163,8 +163,8 @@
 }
 
 .root [data-term-theme='light'] {
-  /* Crisp white canvas; matches LIGHT_THEME background in terminalTheme.ts and Cliora's --surface. */
-  --term-bg: #ffffff;
+  /* Soft low-glare paper canvas; matches LIGHT_THEME background in terminalTheme.ts. */
+  --term-bg: #f7f8fa;
   /* Chrome tint around the session card; harmonized with the light app sidebar. */
   --term-chrome: #eff1f4;
   --term-bar: #f8f9fb;
@@ -177,17 +177,17 @@
   --term-text-3: #5d6574;
   --term-line: #eaedf1;
   --term-frame: #dce1e8;
-  --term-cursor: #1d7a57;
+  --term-cursor: #177d58;
   --term-hover: rgb(22 26 34 / 4.5%);
   --term-press: rgb(22 26 34 / 8%);
   --term-thumb: rgb(22 26 34 / 17%);
   --term-float: #ffffff;
   --term-float-line: #d9dde4;
-  --term-accent: #1d7a57;
+  --term-accent: #177d58;
   --term-accent-2: #0b6e8a;
   --term-on-accent: #ffffff;
-  --term-inspector-active-bg: rgb(29 122 87 / 12%);
-  --term-inspector-active-line: rgb(29 122 87 / 28%);
+  --term-inspector-active-bg: rgb(23 125 88 / 12%);
+  --term-inspector-active-line: rgb(23 125 88 / 28%);
   --term-success: #3b7d1e;
   --term-warning: #b45309;
   --term-danger: #dc2626;
@@ -203,7 +203,7 @@
   --term-syn-fn: #1f5fa8;
   --term-syn-prop: #3c4350;
   --term-shadow: rgb(22 26 34 / 10%);
-  --term-glow: rgb(29 122 87 / 14%);
+  --term-glow: rgb(23 125 88 / 14%);
   --term-card-shadow: 0 1px 2px rgb(22 26 34 / 3.5%), 0 12px 28px -18px rgb(22 26 34 / 12%);
 }
 
