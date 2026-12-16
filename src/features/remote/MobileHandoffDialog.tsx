@@ -16,6 +16,7 @@ export function MobileHandoffDialog({
   target = null,
   status: initialStatus,
   onStatusChange,
+  onRestartingChange,
   onClose,
   onOpenSettings,
 }: {
@@ -23,6 +24,7 @@ export function MobileHandoffDialog({
   target?: MobileHandoffTarget | null;
   status: MobileRemoteStatus | null;
   onStatusChange?: (status: MobileRemoteStatus) => void;
+  onRestartingChange?: (restarting: boolean) => void;
   onClose: () => void;
   onOpenSettings: (anchor?: string) => void;
 }) {
@@ -38,6 +40,9 @@ export function MobileHandoffDialog({
   const [pairedDevice, setPairedDevice] = useState<PairedEventSummary | null>(null);
 
   const mountedRef = useRef(true);
+  const restartingRef = useRef(false);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
   useEffect(() => {
     mountedRef.current = true;
     return () => { mountedRef.current = false; };
@@ -76,7 +81,11 @@ export function MobileHandoffDialog({
       if (!mountedRef.current) return;
       setStatus(fresh);
       onStatusChange?.(fresh);
-      if (shouldIssue && fresh.config.enabled && fresh.running && !fresh.listenError) {
+      if (!fresh.config.enabled) {
+        onCloseRef.current();
+        return;
+      }
+      if (shouldIssue && fresh.running && !fresh.listenError) {
         await issueForTarget(target);
       }
     } catch (error) {
@@ -104,7 +113,7 @@ export function MobileHandoffDialog({
     let active = true;
     let dispose: (() => void) | null = null;
     void onMobileRemoteChanged((event) => {
-      if (!active || !mountedRef.current) return;
+      if (!active || !mountedRef.current || restartingRef.current) return;
       if (event.kind === 'device_paired') {
         setPairedDevice({
           deviceName: event.deviceName?.trim() || event.deviceId || t('settings.mobileRemote.platformUnknown'),
@@ -112,9 +121,12 @@ export function MobileHandoffDialog({
         });
       }
       void mobileRemote.status().then((fresh) => {
-        if (!active || !mountedRef.current) return;
+        if (!active || !mountedRef.current || restartingRef.current) return;
         setStatus(fresh);
         onStatusChange?.(fresh);
+        if (!fresh.config.enabled) {
+          onCloseRef.current();
+        }
       }).catch(() => {});
     }).then((unlisten) => {
       if (!active) unlisten();
@@ -153,6 +165,8 @@ export function MobileHandoffDialog({
     setEnabling(true);
     setActionError('');
     setTicketError('');
+    restartingRef.current = true;
+    onRestartingChange?.(true);
     try {
       if (status?.config.enabled) {
         await mobileRemote.updateConfig({ enabled: false });
@@ -170,6 +184,8 @@ export function MobileHandoffDialog({
         setActionError(readMobileRemoteError(error, t('settings.mobileRemote.saveFailed')));
       }
     } finally {
+      restartingRef.current = false;
+      onRestartingChange?.(false);
       if (mountedRef.current) setEnabling(false);
     }
   };
@@ -184,6 +200,9 @@ export function MobileHandoffDialog({
       setTicket(null);
       setPairedDevice(null);
       onStatusChange?.(next);
+      if (!next.config.enabled) {
+        onClose();
+      }
     } catch (error) {
       if (mountedRef.current) {
         setActionError(readMobileRemoteError(error, t('settings.mobileRemote.saveFailed')));

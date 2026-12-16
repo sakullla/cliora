@@ -235,10 +235,23 @@ export default function App() {
   const [mobileRemoteAvailable, setMobileRemoteAvailable] = useState(false);
   const [mobileHandoffOpen, setMobileHandoffOpen] = useState(false);
   const [mobileHandoffTarget, setMobileHandoffTarget] = useState<MobileHandoffTarget | null>(null);
+  const [mobileHandoffRestarting, setMobileHandoffRestarting] = useState(false);
+  const mobileRemoteEnabled = nativeAvailable && mobileRemoteAvailable && Boolean(mobileRemoteStatus?.config.enabled);
   const openMobileHandoff = useCallback((target?: MobileHandoffTarget) => {
+    if (!mobileRemoteEnabled) return;
     setMobileHandoffTarget(target ?? null);
     setMobileHandoffOpen(true);
+  }, [mobileRemoteEnabled]);
+  const closeMobileHandoff = useCallback(() => {
+    setMobileHandoffOpen(false);
+    setMobileHandoffTarget(null);
   }, []);
+  useEffect(() => {
+    if (!mobileRemoteEnabled && mobileHandoffOpen && !mobileHandoffRestarting) {
+      setMobileHandoffOpen(false);
+      setMobileHandoffTarget(null);
+    }
+  }, [mobileRemoteEnabled, mobileHandoffOpen, mobileHandoffRestarting]);
   useEffect(() => {
     if (!nativeAvailable) return;
     let active = true;
@@ -1112,7 +1125,9 @@ export default function App() {
     launch: 'launch terminal yolo font cursor sound 启动 终端 模式 字号 光标 提示音',
     worktrees: 'worktree git branch 工作树 分支 仓库 清理',
     hosts: 'remote ssh host server 远程 主机 服务器 连接',
-    mobile: 'mobile phone remote control qr pair relay webhook ntfy bark audit 手机 远程控制 配对 二维码 中继 离线提醒 审计',
+    mobile: mobileRemoteEnabled
+      ? 'mobile phone remote control qr pair relay webhook ntfy bark audit 手机 远程控制 配对 二维码 中继 离线提醒 审计'
+      : 'mobile phone remote control 手机 远程控制',
     migration: 'migration sync webdav backup bundle export import 迁移 同步 备份 导出 恢复 云端',
   };
   const settingsSectionCommands: CommandItem[] = settingsCategories.map((category) => ({
@@ -1333,7 +1348,7 @@ export default function App() {
         {updateOffer && <button type="button" className="sidebar-update" title={t('common.shell.updateTitle', { version: updateOffer.version })} aria-label={t('common.shell.updateTitle', { version: updateOffer.version })} onClick={openAppUpdate}><span className="sidebar-update-glyph" aria-hidden="true"><Icon name="download" size={14} /></span><span className="sidebar-update-text">{t('common.shell.updateAvailable', { version: updateOffer.version })}</span><span className="sidebar-update-action" aria-hidden="true">{t('common.shell.updateAction')}</span></button>}
         {(() => {
           const showHost = bootstrap.preferences.remote_ssh_enabled;
-          const showMobileRemote = nativeAvailable && mobileRemoteAvailable && Boolean(mobileRemoteStatus?.config.enabled);
+          const showMobileRemote = mobileRemoteEnabled;
           const capsuleState = getMobileRemoteCapsuleState(mobileRemoteStatus);
           const activeCount = mobileRemoteStatus?.activeDeviceCount ?? 0;
           const pairedCount = mobileRemoteStatus?.pairedDeviceCount ?? 0;
@@ -1425,7 +1440,7 @@ export default function App() {
         </HostPage>
         <HostPage key={`library:${remoteIdentity}`} active={page === 'library'}><Suspense fallback={<PageSkeleton />}><LibraryPage managedTools={visibleDescriptors} remoteTargetId={remoteTargetId} active={page === 'library'} spotlight={page === 'library' && spotlight?.target === 'library' ? spotlight : null} mcpSpotlight={page === 'library' && spotlight?.target === 'mcp' ? spotlight : null} skillSpotlight={page === 'library' && spotlight?.target === 'skill' ? spotlight : null} sectionIntent={page === 'library' ? librarySectionIntent : null} onOpenConnections={() => { setSpotlight(null); void go('connections'); }} onOpenToolSkills={() => { void openToolSkills(); }} onWorkbenchSession={openWorkbenchSession} onWorkbenchFailure={openWorkbenchFailure} /></Suspense></HostPage>
         <HostPage key={`records:${remoteIdentity}`} className="records-shell" active={page === 'records'}><Suspense fallback={<PageSkeleton />}><RecordsPage active={page === 'records'} remoteTargetId={remoteTargetId} tools={visibleDescriptors} tabIntent={page === 'records' ? recordsTabIntent : null} onOpenProjects={() => go('home')} onOpenConnections={() => { void go('connections'); }} onWorkbenchSession={openWorkbenchSession} onWorkbenchFailure={openWorkbenchFailure} /></Suspense></HostPage>
-        <div className={sessionStyles.shell} hidden={page !== 'sessions'}>{(page === 'sessions' || hasVisited('sessions')) && <Suspense fallback={<PageSkeleton />}><SessionWorkbench remoteIntent={remoteWorkbenchIntent} active={page === 'sessions'} tools={visibleDescriptors} remoteSshEnabled={bootstrap.preferences.remote_ssh_enabled} remoteTargetId={remoteTargetId} syncedRemoteTargets={remoteTargets} onRemoteTargetChange={changeRemoteTarget} focusSessionId={workbenchFocus} focusToken={workbenchToken} reviewSignal={reviewSignal} feedback={feedbackPreview} onFeedbackChange={setFeedbackPreview} failure={workbenchFailure} onFailure={setWorkbenchFailure} onOpenHome={() => { void go('home'); }} onOpenRecords={() => { void go('records'); }} onOpenMobileHandoff={mobileRemoteAvailable ? openMobileHandoff : undefined} railHost={page === 'sessions' && wideShell ? railHost : null} railSlim={navCollapsed.workbench} onToggleRailSlim={toggleNavCollapsed} onRailLayout={onRailLayout} onLiveCountChange={setLiveSessionCount} railToggleRef={workbenchRailToggle} windowChrome={windowChrome} captionSlotRef={windowChrome && wideShell ? setCaptionSlot : undefined} notifications={bootstrap.preferences.notifications} /></Suspense>}</div>
+        <div className={sessionStyles.shell} hidden={page !== 'sessions'}>{(page === 'sessions' || hasVisited('sessions')) && <Suspense fallback={<PageSkeleton />}><SessionWorkbench remoteIntent={remoteWorkbenchIntent} active={page === 'sessions'} tools={visibleDescriptors} remoteSshEnabled={bootstrap.preferences.remote_ssh_enabled} remoteTargetId={remoteTargetId} syncedRemoteTargets={remoteTargets} onRemoteTargetChange={changeRemoteTarget} focusSessionId={workbenchFocus} focusToken={workbenchToken} reviewSignal={reviewSignal} feedback={feedbackPreview} onFeedbackChange={setFeedbackPreview} failure={workbenchFailure} onFailure={setWorkbenchFailure} onOpenHome={() => { void go('home'); }} onOpenRecords={() => { void go('records'); }} onOpenMobileHandoff={mobileRemoteEnabled ? openMobileHandoff : undefined} railHost={page === 'sessions' && wideShell ? railHost : null} railSlim={navCollapsed.workbench} onToggleRailSlim={toggleNavCollapsed} onRailLayout={onRailLayout} onLiveCountChange={setLiveSessionCount} railToggleRef={workbenchRailToggle} windowChrome={windowChrome} captionSlotRef={windowChrome && wideShell ? setCaptionSlot : undefined} notifications={bootstrap.preferences.notifications} /></Suspense>}</div>
       </>}
     </div></main>
   </div>
@@ -1435,7 +1450,7 @@ export default function App() {
     value={settingsTab}
     onChange={setSettingsTab}
     items={settingsCategories}
-    searchEntries={settingsOpen ? buildSettingsSearchEntries(t, nativeAvailable ? catalog?.registered ?? [] : bootstrap.tools, nativeAvailable) : []}
+    searchEntries={settingsOpen ? buildSettingsSearchEntries(t, nativeAvailable ? catalog?.registered ?? [] : bootstrap.tools, nativeAvailable, mobileRemoteEnabled) : []}
     onSelectSearchResult={(entry: SettingsSearchEntry) => {
       openSettings({ tab: entry.category, anchor: entry.anchorId, toolQuery: entry.toolQuery ?? '' });
     }}
@@ -1472,5 +1487,5 @@ export default function App() {
   </SettingsModal>
   {savedReview && <TwiglaneReviewResult key={savedReview.intent} sessionId={savedReview.sessionId} reviewId={savedReview.reviewId}
     host={remoteTargets.find(target => target.id === savedReview.targetId)?.name ?? savedReview.targetId} onClose={() => setSavedReview(null)} />}
-  {nativeAvailable && bootstrap.preferences.remote_ssh_enabled && <RemoteWriteRecovery target={remoteTargets.find(item => item.id === remoteTargetId) ?? null} />}<MobileHandoffDialog open={mobileHandoffOpen} target={mobileHandoffTarget} status={mobileRemoteStatus} onStatusChange={setMobileRemoteStatus} onClose={() => setMobileHandoffOpen(false)} onOpenSettings={(anchor) => openSettings({ tab: 'mobile', ...(anchor ? { anchor } : {}) })} /><CommandPalette open={paletteOpen} commands={commands} sourceFailed={paletteSourceFailed} onRetrySources={() => setPaletteReload((value) => value + 1)} onClose={() => setPaletteOpen(false)} /><ShortcutHelp open={helpOpen} onClose={() => setHelpOpen(false)} /><ConfirmationHost /></ToolIconsContext></ToastScope>;
+  {nativeAvailable && bootstrap.preferences.remote_ssh_enabled && <RemoteWriteRecovery target={remoteTargets.find(item => item.id === remoteTargetId) ?? null} />}<MobileHandoffDialog open={mobileHandoffOpen} target={mobileHandoffTarget} status={mobileRemoteStatus} onStatusChange={setMobileRemoteStatus} onRestartingChange={setMobileHandoffRestarting} onClose={closeMobileHandoff} onOpenSettings={(anchor) => openSettings({ tab: 'mobile', ...(anchor ? { anchor } : {}) })} /><CommandPalette open={paletteOpen} commands={commands} sourceFailed={paletteSourceFailed} onRetrySources={() => setPaletteReload((value) => value + 1)} onClose={() => setPaletteOpen(false)} /><ShortcutHelp open={helpOpen} onClose={() => setHelpOpen(false)} /><ConfirmationHost /></ToolIconsContext></ToastScope>;
 }

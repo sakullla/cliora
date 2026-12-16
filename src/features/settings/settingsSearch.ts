@@ -30,6 +30,7 @@ export function buildSettingsSearchEntries(
   t: TFunction,
   tools: ReadonlyArray<{ id: string; name: string }>,
   nativeAvailable: boolean,
+  mobileRemoteEnabled = true,
 ): SettingsSearchEntry[] {
   const catLabel = (id: SettingsTab) => t(`settings.categories.${id}`);
   const item = (
@@ -188,42 +189,48 @@ export function buildSettingsSearchEntries(
         'mobile-remote-service',
         'mobile',
         t('settings.mobileRemote.title'),
-        `${t('settings.mobileRemote.description')} ${t('settings.mobileRemote.keepAwakeLabel')}`,
+        mobileRemoteEnabled
+          ? `${t('settings.mobileRemote.description')} ${t('settings.mobileRemote.keepAwakeLabel')}`
+          : t('settings.mobileRemote.description'),
         'settings-mobile-service',
-        'mobile phone remote control companion ios android keep awake 手机 远程控制 伴侣 防休眠 休眠',
+        mobileRemoteEnabled
+          ? 'mobile phone remote control companion ios android keep awake 手机 远程控制 伴侣 防休眠 休眠'
+          : 'mobile phone remote control companion ios android 手机 远程控制 伴侣',
       ),
-      item(
-        'mobile-remote-devices',
-        'mobile',
-        t('settings.mobileRemote.devicesTitle'),
-        t('settings.mobileRemote.devicesDescription'),
-        'settings-mobile-devices',
-        'mobile pair qr code device revoke readonly control 配对 二维码 文本码 设备 吊销 只读 控制',
-      ),
-      item(
-        'mobile-remote-security',
-        'mobile',
-        t('settings.mobileRemote.securityTitle'),
-        `${t('settings.mobileRemote.persistentRulesLabel')} ${t('settings.mobileRemote.secretRedlineTitle')}`,
-        'settings-mobile-security',
-        'mobile security autoapprove yolo persistent rules secrets redline audit 安全 持久规则 密钥 红线 审计 日志',
-      ),
-      item(
-        'mobile-remote-network',
-        'mobile',
-        t('settings.mobileRemote.networkTitle'),
-        t('settings.mobileRemote.networkDescription'),
-        'settings-mobile-network',
-        'mobile lan tailscale tunnel cloudflare relay e2ee ws 局域网 隧道 中继 端到端加密',
-      ),
-      item(
-        'mobile-remote-notify',
-        'mobile',
-        t('settings.mobileRemote.notifyTitle'),
-        t('settings.mobileRemote.notifyDescription'),
-        'settings-mobile-notify',
-        'mobile offline notify notification webhook ntfy bark push alert 离线 通知 提醒 推送 脱敏',
-      ),
+      ...(mobileRemoteEnabled ? [
+        item(
+          'mobile-remote-devices',
+          'mobile',
+          t('settings.mobileRemote.devicesTitle'),
+          t('settings.mobileRemote.devicesDescription'),
+          'settings-mobile-devices',
+          'mobile pair qr code device revoke readonly control 配对 二维码 文本码 设备 吊销 只读 控制',
+        ),
+        item(
+          'mobile-remote-security',
+          'mobile',
+          t('settings.mobileRemote.securityTitle'),
+          `${t('settings.mobileRemote.persistentRulesLabel')} ${t('settings.mobileRemote.secretRedlineTitle')}`,
+          'settings-mobile-security',
+          'mobile security autoapprove yolo persistent rules secrets redline audit 安全 持久规则 密钥 红线 审计 日志',
+        ),
+        item(
+          'mobile-remote-network',
+          'mobile',
+          t('settings.mobileRemote.networkTitle'),
+          t('settings.mobileRemote.networkDescription'),
+          'settings-mobile-network',
+          'mobile lan tailscale tunnel cloudflare relay e2ee ws 局域网 隧道 中继 端到端加密',
+        ),
+        item(
+          'mobile-remote-notify',
+          'mobile',
+          t('settings.mobileRemote.notifyTitle'),
+          t('settings.mobileRemote.notifyDescription'),
+          'settings-mobile-notify',
+          'mobile offline notify notification webhook ntfy bark push alert 离线 通知 提醒 推送 脱敏',
+        ),
+      ] : []),
     ] : []),
     item(
       'migration-webdav',

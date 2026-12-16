@@ -164,6 +164,7 @@ export function RemoteControlSettings({
   const [auditError, setAuditError] = useState('');
 
   const mountedRef = useRef(true);
+  const restartingRef = useRef(false);
   useEffect(() => {
     mountedRef.current = true;
     return () => { mountedRef.current = false; };
@@ -183,8 +184,13 @@ export function RemoteControlSettings({
     setStatus(next);
     onStatusChange?.(next);
     if (syncDrafts) syncDraftsFromStatus(next);
-    if (next.listenError) setSecurityOpen(true);
-    if (!autoExpandedRef.current) {
+    if (!next.config.enabled) {
+      setSubView((current) => (current.kind === 'main' ? current : { kind: 'main' }));
+      setPairedDeviceNotice(null);
+      setDiagnosis(null);
+    }
+    if (next.config.enabled && next.listenError) setSecurityOpen(true);
+    if (next.config.enabled && !autoExpandedRef.current) {
       autoExpandedRef.current = true;
       const hasPublicPath = Boolean(
         next.config.tunnelUrl.trim()
@@ -232,7 +238,7 @@ export function RemoteControlSettings({
     let active = true;
     let dispose: (() => void) | null = null;
     void onMobileRemoteChanged((event) => {
-      if (!active || !mountedRef.current) return;
+      if (!active || !mountedRef.current || restartingRef.current) return;
       if (event.kind === 'device_paired') {
         setPairedDeviceNotice({
           deviceName: event.deviceName?.trim() || event.deviceId || t('settings.mobileRemote.platformUnknown'),
@@ -243,7 +249,7 @@ export function RemoteControlSettings({
         mobileRemote.status(),
         mobileRemote.listDevices(false),
       ]).then(([freshStatus, freshDevices]) => {
-        if (!active || !mountedRef.current) return;
+        if (!active || !mountedRef.current || restartingRef.current) return;
         applyFreshStatus(freshStatus, false);
         if (Array.isArray(freshDevices)) setDevices(freshDevices);
       }).catch(() => {});
@@ -368,6 +374,7 @@ export function RemoteControlSettings({
   const handleRetryListener = useCallback(async () => {
     setSavingKey('retry-listener');
     setBanner(null);
+    restartingRef.current = true;
     try {
       if (status?.config.enabled) {
         await mobileRemote.updateConfig({ enabled: false });
@@ -384,6 +391,7 @@ export function RemoteControlSettings({
         setBanner({ tone: 'error', text: readMobileRemoteError(error, t('settings.mobileRemote.saveFailed')) });
       }
     } finally {
+      restartingRef.current = false;
       if (mountedRef.current) {
         setSavingKey((current) => (current === 'retry-listener' ? null : current));
       }
@@ -766,7 +774,7 @@ export function RemoteControlSettings({
   }
 
   // --- Sub-view 1: Dual-Track QR & Text-Code Pairing ---
-  if (subView.kind === 'pair') {
+  if (status?.config.enabled && subView.kind === 'pair') {
     return (
       <SettingsSubView
         title={t('settings.mobileRemote.pairViewTitle')}
@@ -796,7 +804,7 @@ export function RemoteControlSettings({
   }
 
   // --- Sub-view 2: Notification Channel Create / Edit (with preset templates) ---
-  if (subView.kind === 'channel') {
+  if (status?.config.enabled && subView.kind === 'channel') {
     const isEdit = Boolean(channelForm.channelId);
     const urlPlaceholder = channelForm.kind === 'ntfy'
       ? t('settings.mobileRemote.channelUrlPlaceholderNtfy')
@@ -985,7 +993,7 @@ export function RemoteControlSettings({
   }
 
   // --- Sub-view 3: Remote Audit Log Viewer ---
-  if (subView.kind === 'audit') {
+  if (status?.config.enabled && subView.kind === 'audit') {
     return (
       <SettingsSubView
         title={t('settings.mobileRemote.auditViewTitle')}
@@ -1063,6 +1071,7 @@ export function RemoteControlSettings({
   if (!status) return null;
 
   const { config } = status;
+  const isEnabled = config.enabled;
   const lanEndpoints = status.endpoints.filter((ep) => ep.kind === 'lan');
   const tailscaleEndpoints = status.endpoints.filter((ep) => ep.kind === 'tailscale');
   const quickTunnel = status.quickTunnel ?? {
@@ -1108,7 +1117,7 @@ export function RemoteControlSettings({
           {banner.text}
         </StatusBanner>
       )}
-      {status.listenError && (
+      {isEnabled && status.listenError && (
         <StatusBanner
           tone="error"
           action={
@@ -1139,7 +1148,7 @@ export function RemoteControlSettings({
           {t('settings.mobileRemote.statusListenError', { error: status.listenError })}
         </StatusBanner>
       )}
-      {elevateRedline && redlineNoticeCard}
+      {isEnabled && elevateRedline && redlineNoticeCard}
 
       {/* 1. First-screen Core: Service Switch, Keep-Awake & Quick Pair */}
       <section className={styles.section} id="settings-mobile-service">
@@ -1147,47 +1156,53 @@ export function RemoteControlSettings({
           <div className={styles.sectionCopy}>
             <div className={styles.sectionTitleRow}>
               <h2>{t('settings.mobileRemote.title')}</h2>
-              <Badge tone={status.listenError ? 'danger' : status.running ? 'success' : 'neutral'} dot>
-                {status.listenError
-                  ? t('settings.mobileRemote.statusError')
-                  : status.running
-                    ? t('settings.mobileRemote.statusRunning')
-                    : t('settings.mobileRemote.statusStopped')}
+              <Badge tone={isEnabled ? (status.listenError ? 'danger' : status.running ? 'success' : 'neutral') : 'neutral'} dot>
+                {!isEnabled
+                  ? t('settings.mobileRemote.statusStopped')
+                  : status.listenError
+                    ? t('settings.mobileRemote.statusError')
+                    : status.running
+                      ? t('settings.mobileRemote.statusRunning')
+                      : t('settings.mobileRemote.statusStopped')}
               </Badge>
-              <Badge tone="neutral">
-                {t('settings.mobileRemote.activeDevicesCount', {
-                  active: status.activeDeviceCount,
-                  paired: status.pairedDeviceCount,
-                })}
-              </Badge>
+              {isEnabled && (
+                <Badge tone="neutral">
+                  {t('settings.mobileRemote.activeDevicesCount', {
+                    active: status.activeDeviceCount,
+                    paired: status.pairedDeviceCount,
+                  })}
+                </Badge>
+              )}
             </div>
             <p>{t('settings.mobileRemote.description')}</p>
           </div>
-          <div className={styles.sectionActions}>
-            <Button
-              variant="secondary"
-              size="sm"
-              disabled={loading || savingKey !== null}
-              icon={<Icon name="refresh" size={14} />}
-              onClick={() => void reloadAll()}
-            >
-              {t('settings.mobileRemote.refresh')}
-            </Button>
-            <Button
-              variant="primary"
-              size="sm"
-              disabled={!config.enabled || !status.running || Boolean(status.listenError)}
-              title={status.listenError
-                ? t('settings.mobileRemote.statusListenError', { error: status.listenError })
-                : !config.enabled
-                  ? t('settings.mobileRemote.pairDisabledHint')
-                  : undefined}
-              icon={<Icon name="plus" size={14} />}
-              onClick={openPairSubView}
-            >
-              {t('settings.mobileRemote.pairNewButton')}
-            </Button>
-          </div>
+          {isEnabled && (
+            <div className={styles.sectionActions}>
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={loading || savingKey !== null}
+                icon={<Icon name="refresh" size={14} />}
+                onClick={() => void reloadAll()}
+              >
+                {t('settings.mobileRemote.refresh')}
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
+                disabled={!config.enabled || !status.running || Boolean(status.listenError)}
+                title={status.listenError
+                  ? t('settings.mobileRemote.statusListenError', { error: status.listenError })
+                  : !config.enabled
+                    ? t('settings.mobileRemote.pairDisabledHint')
+                    : undefined}
+                icon={<Icon name="plus" size={14} />}
+                onClick={openPairSubView}
+              >
+                {t('settings.mobileRemote.pairNewButton')}
+              </Button>
+            </div>
+          )}
         </div>
 
         <div className={styles.card}>
@@ -1210,27 +1225,31 @@ export function RemoteControlSettings({
             </div>
           </div>
 
-          <div className={styles.row}>
-            <div className={styles.rowCopy}>
-              <strong>{t('settings.mobileRemote.keepAwakeLabel')}</strong>
-              <p>{t('settings.mobileRemote.keepAwakeHint')}</p>
+          {isEnabled && (
+            <div className={styles.row}>
+              <div className={styles.rowCopy}>
+                <strong>{t('settings.mobileRemote.keepAwakeLabel')}</strong>
+                <p>{t('settings.mobileRemote.keepAwakeHint')}</p>
+              </div>
+              <div className={styles.rowControl}>
+                <Switch
+                  aria-label={t('settings.mobileRemote.keepAwakeLabel')}
+                  checked={config.keepAwake}
+                  disabled={savingKey !== null}
+                  onChange={(keepAwake) => void applyConfigUpdate(
+                    'keepAwake',
+                    { keepAwake },
+                    t('settings.mobileRemote.keepAwakeSaved'),
+                  )}
+                />
+              </div>
             </div>
-            <div className={styles.rowControl}>
-              <Switch
-                aria-label={t('settings.mobileRemote.keepAwakeLabel')}
-                checked={config.keepAwake}
-                disabled={savingKey !== null}
-                onChange={(keepAwake) => void applyConfigUpdate(
-                  'keepAwake',
-                  { keepAwake },
-                  t('settings.mobileRemote.keepAwakeSaved'),
-                )}
-              />
-            </div>
-          </div>
+          )}
         </div>
       </section>
 
+      {isEnabled && (
+        <>
       {/* 2. Paired Devices */}
       <section className={styles.section} id="settings-mobile-devices">
         <div className={styles.sectionHead}>
@@ -1925,6 +1944,8 @@ export function RemoteControlSettings({
           )}
         </div>
       </section>
+        </>
+      )}
     </div>
   );
 }

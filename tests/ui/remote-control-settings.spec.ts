@@ -608,6 +608,21 @@ async function installMobileRemoteHarness(page: Page, options: MobileMockOptions
       setPortConflict: (err: string | null) => {
         portConflictError = err;
       },
+      setEnabled: (enabled: boolean) => {
+        config.enabled = enabled;
+        if (!enabled) {
+          quickTunnel.state = 'idle';
+          quickTunnel.publicUrl = null;
+          listenError = null;
+        } else {
+          listenError = portConflictError;
+        }
+        config.updatedAt = Math.floor(Date.now() / 1000);
+        emitEvent('cliora:mobile-remote-changed', {
+          kind: 'status_changed',
+          timestamp: Math.floor(Date.now() / 1000),
+        });
+      },
       emitMobileRemoteChanged: (event: Record<string, any>) => {
         if (event.kind === 'device_paired') {
           const newId = event.deviceId ?? `dev-paired-${devices.length + 1}`;
@@ -665,7 +680,7 @@ async function openMobileRemoteSettings(page: Page) {
 
 const getCalls = (page: Page) => page.evaluate(() => (window as any).__mobileRemoteTest.calls);
 
-test('sidebar capsule is hidden when off, appears fused when enabled, and supports one-step handoff + live pairing', async ({ page }) => {
+test('sidebar capsule & workbench handoff entries are hidden when off, appear when enabled, support live pairing, and auto-close on disable', async ({ page }) => {
   const pageErrors: string[] = [];
   page.on('pageerror', (err) => pageErrors.push(err.message));
 
@@ -676,22 +691,27 @@ test('sidebar capsule is hidden when off, appears fused when enabled, and suppor
   await page.goto('/');
   await openWorkbench(page);
 
-  // Sidebar remote indicator stays hidden while mobile remote control is disabled.
+  // All mobile remote desktop entries stay hidden while mobile remote control is disabled,
+  // while SSH remote host switcher remains visible and unaffected.
   const capsule = page.locator('[data-mobile-remote-capsule]');
+  const stageBtn = page.locator('[data-tool="mobile-handoff"]');
   await expect(capsule).toHaveCount(0);
+  await expect(stageBtn).toHaveCount(0);
   await expect(page.locator('.sidebar-host')).toBeVisible();
 
-  // Clicking the workbench handoff action opens the lightweight dialog with one-step enable.
-  await page.locator('[data-tool="mobile-handoff"]').click();
-  const dialog = page.locator('[data-mobile-handoff-dialog]');
-  await expect(dialog).toBeVisible();
-  await expect(dialog.locator('[data-mobile-handoff-off]')).toBeVisible();
+  const sessionTab = page.locator('[role="tab"][data-session-id="a1"]');
+  await expect(sessionTab).toBeVisible();
+  await sessionTab.click({ button: 'right' });
+  await expect(page.locator('[data-session-menu-mobile]')).toHaveCount(0);
+  await expect(page.getByRole('menuitem', { name: '在手机上继续' })).toHaveCount(0);
+  await page.keyboard.press('Escape');
 
-  // One click enables the service and immediately displays Web/PWA QR code + short code.
-  await dialog.getByRole('button', { name: '开启并生成二维码' }).click();
-  await expect(dialog.locator('[data-mobile-pair-qr]')).toBeVisible();
-  await expect(dialog.locator('[data-mobile-pair-web-url]')).toContainText('http://192.168.1.42:37219/#pair=MOCK_WEB_1');
-  await expect(dialog.locator('[data-mobile-pair-short-code]')).toHaveText('ABCD-1001');
+  // Enable mobile remote control from Settings -> desktop entries & fused sidebar capsule appear immediately.
+  const settingsModal = await openMobileRemoteSettings(page);
+  await settingsModal.getByRole('switch', { name: '开启手机远程控制' }).click();
+  await expect(settingsModal.getByText('服务运行中', { exact: true })).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(settingsModal).toBeHidden();
 
   // Sidebar remote button appears fused with the host switcher on the exact same footer row as theme switch.
   await expect(capsule).toBeVisible();
@@ -709,6 +729,15 @@ test('sidebar capsule is hidden when off, appears fused when enabled, and suppor
   expect(Math.abs(hostMidY - capsuleMidY)).toBeLessThanOrEqual(4);
   expect(Math.abs(hostMidY - themeMidY)).toBeLessThanOrEqual(4);
 
+  // Clicking the workbench handoff action opens the dialog and immediately displays Web/PWA QR code + short code.
+  await expect(stageBtn).toBeVisible();
+  await stageBtn.click();
+  const dialog = page.locator('[data-mobile-handoff-dialog]');
+  await expect(dialog).toBeVisible();
+  await expect(dialog.locator('[data-mobile-pair-qr]')).toBeVisible();
+  await expect(dialog.locator('[data-mobile-pair-web-url]')).toContainText('http://192.168.1.42:37219/#pair=MOCK_WEB_1');
+  await expect(dialog.locator('[data-mobile-pair-short-code]')).toHaveText('ABCD-1001');
+
   // Real-time `device_paired` event shows immediate pairing success banner with device name & Web platform.
   await page.evaluate(() => {
     (window as any).__mobileRemoteTest.emitMobileRemoteChanged({
@@ -724,10 +753,16 @@ test('sidebar capsule is hidden when off, appears fused when enabled, and suppor
   await expect(success).toContainText('已配对成功：Safari on iPhone');
   await expect(success).toContainText('Web 浏览器');
 
-  // Turning off remote control from the dialog disconnects and hides the sidebar remote button again.
+  // Turning off remote control from the dialog auto-closes the dialog and hides all mobile remote desktop entries.
   await dialog.getByRole('button', { name: '关闭远程控制' }).click();
-  await expect(dialog.locator('[data-mobile-handoff-off]')).toBeVisible();
+  await expect(dialog).toHaveCount(0);
   await expect(capsule).toHaveCount(0);
+  await expect(stageBtn).toHaveCount(0);
+  await expect(page.locator('.sidebar-host')).toBeVisible();
+
+  await sessionTab.click({ button: 'right' });
+  await expect(page.locator('[data-session-menu-mobile]')).toHaveCount(0);
+  await page.keyboard.press('Escape');
   expect(pageErrors).toEqual([]);
 });
 
@@ -785,8 +820,9 @@ test('RemoteControlSettings enabling into a listenError suppresses green running
   const modal = await openMobileRemoteSettings(page);
   const panel = modal.locator('[data-mobile-remote-settings]');
 
-  // Security/port section starts collapsed when disabled.
-  await expect(panel.locator('[data-collapsible="security"] button[aria-expanded="false"]')).toBeVisible();
+  // Security/port section and other sub-sections stay hidden while disabled.
+  await expect(panel.locator('[data-collapsible="security"]')).toHaveCount(0);
+  await expect(panel.getByRole('button', { name: '配对新设备' })).toHaveCount(0);
 
   // Flip the service toggle ON into a port conflict (even with relay bridge running):
   await panel.getByRole('switch', { name: '开启手机远程控制' }).click();
@@ -911,11 +947,14 @@ test('desktop Remote Control settings: focused first screen, elevated red-line, 
   await installMobileRemoteHarness(page, { enabled: false, pendingSecretApprovals: 1 });
   await page.goto('/');
 
-  // Settings search discovers the mobile category and jumps directly to it.
+  // Settings search discovers the mobile master switch entry while hiding disabled sub-section anchors.
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '设置', exact: true }).click();
   const modal = page.getByRole('dialog', { name: '设置' });
   await expect(modal).toBeVisible();
-  await modal.getByLabel('搜索设置').fill('手机远程控制');
+  const searchInput = modal.getByLabel('搜索设置');
+  await searchInput.fill('中继');
+  await expect(modal.getByRole('region', { name: '设置搜索结果' }).getByRole('button', { name: /手机远程控制/ })).toHaveCount(0);
+  await searchInput.fill('手机远程控制');
   const searchHit = modal.getByRole('region', { name: '设置搜索结果' }).getByRole('button', { name: /手机远程控制/ }).first();
   await expect(searchHit).toBeVisible();
   await searchHit.click();
@@ -923,9 +962,25 @@ test('desktop Remote Control settings: focused first screen, elevated red-line, 
   const panel = modal.locator('[data-mobile-remote-settings]');
   await expect(panel).toBeVisible();
   await expect(panel.getByText('未开启', { exact: true })).toBeVisible();
-  await expect(panel.getByRole('button', { name: '配对新设备' })).toBeDisabled();
 
-  // Prompt Secrets desktop-only red-line notice is automatically elevated to top when pending > 0.
+  // While disabled, only the master switch & description remain; sub-sections, keep-awake, pair button, and redline notice are hidden.
+  await expect(panel.getByRole('button', { name: '配对新设备' })).toHaveCount(0);
+  await expect(panel.getByRole('button', { name: '刷新' })).toHaveCount(0);
+  await expect(panel.getByRole('switch', { name: '远程控制开启时阻止系统休眠' })).toHaveCount(0);
+  await expect(panel.locator('[data-secret-redline-notice]')).toHaveCount(0);
+  await expect(panel.locator('#settings-mobile-devices')).toHaveCount(0);
+  await expect(panel.locator('#settings-mobile-network')).toHaveCount(0);
+  await expect(panel.locator('#settings-mobile-security')).toHaveCount(0);
+  await expect(panel.locator('#settings-mobile-notify')).toHaveCount(0);
+
+  // Enable remote control service -> sub-sections, elevated redline notice, and LAN/Tailscale endpoints appear immediately.
+  const enableSwitch = panel.getByRole('switch', { name: '开启手机远程控制' });
+  await expect(enableSwitch).not.toBeChecked();
+  await enableSwitch.click();
+  await expect(enableSwitch).toBeChecked();
+  await expect(panel.getByText('服务运行中', { exact: true })).toBeVisible();
+
+  // Prompt Secrets desktop-only red-line notice is automatically elevated to top when enabled and pending > 0.
   const redline = panel.locator('[data-secret-redline-notice]');
   await expect(redline).toBeVisible();
   await expect(redline).toContainText('Prompt Secrets 仅限桌面端审批');
@@ -936,12 +991,6 @@ test('desktop Remote Control settings: focused first screen, elevated red-line, 
   await expect(panel.locator('[data-collapsible="security"] button[aria-expanded="false"]')).toBeVisible();
   await expect(panel.locator('[data-collapsible="notify"] button[aria-expanded="false"]')).toBeVisible();
 
-  // Enable remote control service & keep-awake switch -> LAN & Tailscale tiers show ready endpoints.
-  const enableSwitch = panel.getByRole('switch', { name: '开启手机远程控制' });
-  await expect(enableSwitch).not.toBeChecked();
-  await enableSwitch.click();
-  await expect(enableSwitch).toBeChecked();
-  await expect(panel.getByText('服务运行中', { exact: true })).toBeVisible();
   await expect(panel.locator('[data-network-tier="lan"]')).toContainText('ws://192.168.1.42:37219/ws');
   await expect(panel.locator('[data-network-tier="tailscale"]')).toContainText('已就绪，外出可用');
   await expect(panel.locator('[data-network-tier="tailscale"]')).toContainText('ws://100.88.12.5:37219/ws');
@@ -1441,5 +1490,126 @@ test('desktop AcpConversation live-refreshes worktree changes and checkpoints on
   await expect(worktreeRadio).toContainText('(1)');
   await expect(page.getByRole('button', { name: /metrics\.ts/ })).toBeHidden();
   await expect(page.getByRole('button', { name: /retry\.ts/ })).toBeVisible();
+  expect(pageErrors).toEqual([]);
+});
+
+test('R6 regression: disabling mobile remote auto-closes handoff dialog, resets settings subView, hides search sub-anchors, and restores persisted state on re-enable without affecting SSH hosts', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  const conv = snapshot({
+    id: 'a1',
+    state: 'running',
+    timeline: [agentMessage('m1', 'ready')],
+  });
+
+  await installAcpMock(page, { conversations: [conv] });
+  await installMobileRemoteHarness(page, {
+    enabled: true,
+    remoteSshEnabled: true,
+    relayUrl: 'wss://relay.example.com/ws',
+    pendingSecretApprovals: 1,
+  });
+  await page.goto('/');
+  await openWorkbench(page);
+
+  const capsule = page.locator('[data-mobile-remote-capsule]');
+  const stageBtn = page.locator('[data-tool="mobile-handoff"]');
+  const dialog = page.locator('[data-mobile-handoff-dialog]');
+  const sessionTab = page.locator('[role="tab"][data-session-id="a1"]');
+
+  // 1. Enabled state: all desktop mobile remote entries and SSH host switcher are visible.
+  await expect(capsule).toBeVisible();
+  await expect(stageBtn).toBeVisible();
+  await expect(page.locator('.sidebar-host')).toBeVisible();
+
+  // Open handoff dialog, then disable externally -> dialog auto-closes and entries disappear.
+  await stageBtn.click();
+  await expect(dialog).toBeVisible();
+  await page.evaluate(() => {
+    (window as any).__mobileRemoteTest.setEnabled(false);
+  });
+  await expect(dialog).toHaveCount(0);
+  await expect(capsule).toHaveCount(0);
+  await expect(stageBtn).toHaveCount(0);
+  await expect(page.locator('.sidebar-host')).toBeVisible();
+
+  await sessionTab.click({ button: 'right' });
+  await expect(page.locator('[data-session-menu-mobile]')).toHaveCount(0);
+  await expect(page.getByRole('menuitem', { name: '在手机上继续' })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+
+  // 2. Settings search while disabled: keeps master switch & SSH hosts, hides mobile sub-section anchors.
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '设置', exact: true }).click();
+  const modal = page.getByRole('dialog', { name: '设置' });
+  await expect(modal).toBeVisible();
+  const searchInput = modal.getByLabel('搜索设置');
+  const searchRegion = modal.getByRole('region', { name: '设置搜索结果' });
+
+  for (const hiddenQuery of ['中继', '审计', '离线通知', '防休眠']) {
+    await searchInput.fill(hiddenQuery);
+    await expect(searchRegion.getByRole('button', { name: /手机远程控制/ })).toHaveCount(0);
+  }
+
+  // SSH remote host settings search entry stays intact while mobile remote is disabled.
+  await searchInput.fill('远程主机');
+  await expect(searchRegion.getByRole('button', { name: /远程主机/ }).first()).toBeVisible();
+
+  await searchInput.fill('手机远程控制');
+  const mobileHit = searchRegion.getByRole('button', { name: /手机远程控制/ }).first();
+  await expect(mobileHit).toBeVisible();
+  await mobileHit.click();
+
+  const panel = modal.locator('[data-mobile-remote-settings]');
+  await expect(panel).toBeVisible();
+  await expect(panel.locator('#settings-mobile-devices')).toHaveCount(0);
+  await expect(panel.locator('#settings-mobile-network')).toHaveCount(0);
+  await expect(panel.locator('#settings-mobile-security')).toHaveCount(0);
+  await expect(panel.locator('#settings-mobile-notify')).toHaveCount(0);
+  await expect(panel.locator('[data-secret-redline-notice]')).toHaveCount(0);
+
+  // 3. Re-enable -> persisted devices, relay URL, redline notice, and search sub-anchors restore immediately.
+  const enableSwitch = panel.getByRole('switch', { name: '开启手机远程控制' });
+  await enableSwitch.click();
+  await expect(enableSwitch).toBeChecked();
+  await expect(panel.locator('[data-paired-device="dev-iphone"]')).toBeVisible();
+  await expect(panel.locator('[data-secret-redline-notice]')).toBeVisible();
+  await expect(panel.getByLabel('自托管 E2EE 中继 URL（可选）')).toHaveValue('wss://relay.example.com/ws');
+
+  // Toggle keepAwake ON so we can verify persistence across another disable/re-enable cycle.
+  const keepAwakeSwitch = panel.getByRole('switch', { name: '远程控制开启时阻止系统休眠' });
+  await keepAwakeSwitch.click();
+  await expect(keepAwakeSwitch).toBeChecked();
+
+  // Search sub-anchor now resolves again while enabled.
+  await searchInput.fill('中继');
+  await expect(searchRegion.getByRole('button', { name: /手机远程控制/ }).first()).toBeVisible();
+  await searchInput.fill('');
+
+  // 4. Enter pairing sub-view, then disable externally -> subView resets back to disabled main view.
+  await panel.getByRole('button', { name: '配对新设备' }).click();
+  await expect(modal.locator('[data-mobile-pair-view]')).toBeVisible();
+  await page.evaluate(() => {
+    (window as any).__mobileRemoteTest.setEnabled(false);
+  });
+  await expect(modal.locator('[data-mobile-pair-view]')).toHaveCount(0);
+  await expect(panel).toBeVisible();
+  await expect(panel.getByRole('switch', { name: '开启手机远程控制' })).not.toBeChecked();
+  await expect(panel.locator('#settings-mobile-devices')).toHaveCount(0);
+
+  // 5. Re-enable again -> keepAwake, paired devices, relay URL, and desktop workbench entries all restore.
+  await panel.getByRole('switch', { name: '开启手机远程控制' }).click();
+  await expect(panel.getByRole('switch', { name: '远程控制开启时阻止系统休眠' })).toBeChecked();
+  await expect(panel.locator('[data-paired-device="dev-iphone"]')).toBeVisible();
+  await expect(panel.getByLabel('自托管 E2EE 中继 URL（可选）')).toHaveValue('wss://relay.example.com/ws');
+
+  await page.keyboard.press('Escape');
+  await expect(modal).toBeHidden();
+  await expect(capsule).toBeVisible();
+  await expect(stageBtn).toBeVisible();
+  await sessionTab.click({ button: 'right' });
+  await expect(page.locator('[data-session-menu-mobile]')).toBeVisible();
+  await expect(page.locator('[data-session-menu-mobile]')).toContainText('在手机上继续');
+  await page.keyboard.press('Escape');
   expect(pageErrors).toEqual([]);
 });
