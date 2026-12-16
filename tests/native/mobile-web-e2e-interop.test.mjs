@@ -1091,6 +1091,12 @@ test('Real Rust cliora-mobile-relay serves mobile-app/dist and completes full We
       );
     }
 
+    // Relay origin rejects `POST /api/pair-code` with HTTP 405 -> `short_code_unsupported_origin`
+    await assert.rejects(
+      () => redeemPairingShortCode(baseHttp, 'ABCD-2345'),
+      (err) => err.code === 'short_code_unsupported_origin' && err.retryable === false,
+    );
+
     // 3. Real Rust relay rejects invalid HMAC room token with `RelayFrame::Error(auth_failed)`
     badWs = await openNodeWebSocket(relayWsUrl);
     const badReg = buildRelayRegister(
@@ -1849,7 +1855,7 @@ test('Single-port HTTP + POST /api/pair-code short code + Direct Binary /ws E2EE
       (err) => err.code === 'pairing_expired',
     );
 
-    // 8+ failed short-code attempts trigger HTTP 429 rate limiting (`pairing_invalid`, retryable)
+    // 8+ failed short-code attempts trigger HTTP 429 rate limiting (`rate_limited`, retryable)
     for (let i = 0; i < 7; i += 1) {
       await assert.rejects(
         () => redeemPairingShortCode(baseHttp, `BAD0-000${i}`),
@@ -1858,7 +1864,7 @@ test('Single-port HTTP + POST /api/pair-code short code + Direct Binary /ws E2EE
     }
     await assert.rejects(
       () => redeemPairingShortCode(baseHttp, 'BAD0-9999'),
-      (err) => err.code === 'pairing_invalid' && err.retryable === true,
+      (err) => err.code === 'rate_limited' && err.retryable === true,
     );
 
     // 3. Pair & connect over REAL loopback Direct Binary `/ws` on the exact same port
