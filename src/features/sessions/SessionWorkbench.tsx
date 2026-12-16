@@ -821,7 +821,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     }
     setNewDialogOpen(false);
     setNarrowRailOpen(false);
-    setWorktreeMenuOpen(false);
+    if (selectedIdRef.current !== id) setWorktreeMenuOpen(false);
     setSplit((current) => current && !current.includes(id) ? null : current);
     setRailSearch((current) => current ? '' : current);
     setCollapsedProjects((current) => {
@@ -1062,7 +1062,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       if (pendingSelectionId.current === focusSessionId) pendingSelectionId.current = null;
       setNewDialogOpen(false);
       setNarrowRailOpen(false);
-      setWorktreeMenuOpen(false);
+      if (selectedIdRef.current !== focusSessionId) setWorktreeMenuOpen(false);
       setSplit((current) => current && !current.includes(focusSessionId) ? null : current);
       const focusedRow = scopedSessions.find((item) => item.id === focusSessionId);
       if (focusedRow && isSessionArchived(focusedRow, archivedIds)) setArchivedCollapsed(false);

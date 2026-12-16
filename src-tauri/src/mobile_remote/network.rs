@@ -44,6 +44,7 @@ pub fn classify_ipv4(ip: Ipv4Addr) -> Option<TransportKind> {
     None
 }
 
+#[cfg_attr(not(any(windows, target_os = "macos", test)), allow(dead_code))]
 fn is_virtual_interface_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
     const VIRTUAL_MARKERS: &[&str] = &[

@@ -2976,19 +2976,19 @@ impl Session {
                 let mut turn = guard(&self.turn);
                 match turn.as_mut() {
                     Some(turn) if turn.force_stopping => None,
-                    Some(turn) if turn.phase == TurnPhase::Sent => Some(turn.id.clone()),
+                    Some(turn) if turn.phase == TurnPhase::Sent => Some((turn.id.clone(), true)),
                     // The prompt's write has not returned on the turn's own thread
                     // yet, but the agent already read it and ended the turn. The
                     // end is kept for that thread instead of being dropped, which
                     // would leave the turn running with nothing left to settle it.
                     Some(turn) if turn.phase == TurnPhase::Sending => {
                         turn.ended_while_sending = Some(reason);
-                        None
+                        Some((turn.id.clone(), false))
                     }
                     _ => None,
                 }
             };
-            if let Some(turn_id) = open {
+            if let Some((turn_id, finish_now)) = open {
                 if reason == "failed" {
                     if let Some(error) = update.get("error").filter(|value| value.is_object()) {
                         let code = error.get("code").and_then(Value::as_i64);
@@ -3000,7 +3000,9 @@ impl Session {
                         }
                     }
                 }
-                self.finish_turn(&turn_id, reason);
+                if finish_now {
+                    self.finish_turn(&turn_id, reason);
+                }
                 return;
             }
             // Even without an open turn (e.g. idle auto-compaction between turns), a terminal
