@@ -39,6 +39,9 @@ const MAX_HTTP_HEADER_BYTES: usize = 8 * 1024;
 /// Maximum time allowed for flushing a final error + close frame to a peer before dropping TCP.
 const FINAL_FLUSH_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// Maximum time allowed for writing a plain HTTP response (headers + optional body) to a peer.
+const HTTP_RESPONSE_WRITE_TIMEOUT: Duration = Duration::from_secs(15);
+
 /// JSON payload returned by `GET /healthz` (contains zero room IDs, client IDs, or payload data).
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct HealthzPayload {
@@ -242,18 +245,21 @@ async fn write_http_response(
         content_type,
         "no-store",
         extra_headers,
+        body.len() as u64,
         body,
         send_body,
     )
     .await;
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn write_http_response_with_cache(
     stream: &mut TcpStream,
     status_line: &str,
     content_type: Option<&str>,
     cache_control: &str,
     extra_headers: &str,
+    content_length: u64,
     body: &[u8],
     send_body: bool,
 ) {
@@ -266,14 +272,17 @@ async fn write_http_response_with_cache(
     if !extra_headers.is_empty() {
         response.push_str(extra_headers);
     }
-    response.push_str(&format!("Content-Length: {}\r\n\r\n", body.len()));
+    response.push_str(&format!("Content-Length: {content_length}\r\n\r\n"));
 
-    let _ = stream.write_all(response.as_bytes()).await;
-    if send_body && !body.is_empty() {
-        let _ = stream.write_all(body).await;
-    }
-    let _ = stream.flush().await;
-    let _ = stream.shutdown().await;
+    let _ = tokio::time::timeout(HTTP_RESPONSE_WRITE_TIMEOUT, async {
+        stream.write_all(response.as_bytes()).await?;
+        if send_body && !body.is_empty() {
+            stream.write_all(body).await?;
+        }
+        stream.flush().await?;
+        stream.shutdown().await
+    })
+    .await;
 }
 
 /// Async stream wrapper that replays already-read HTTP upgrade bytes before reading from `inner`.
@@ -456,10 +465,12 @@ async fn handle_tcp_connection(
                     .await;
                     return;
                 }
-                match web_dir.resolve_and_read(path).await {
+                let include_body = method == "GET";
+                match web_dir.resolve_and_read(path, include_body).await {
                     StaticAssetResult::Found {
                         content_type,
                         cache_control,
+                        content_length,
                         body,
                     } => {
                         write_http_response_with_cache(
@@ -468,8 +479,9 @@ async fn handle_tcp_connection(
                             Some(content_type),
                             cache_control,
                             "X-Content-Type-Options: nosniff\r\nReferrer-Policy: no-referrer\r\n",
+                            content_length,
                             &body,
-                            method == "GET",
+                            include_body,
                         )
                         .await;
                     }

@@ -26,6 +26,7 @@ pub(crate) enum StaticAssetResult {
     Found {
         content_type: &'static str,
         cache_control: &'static str,
+        content_length: u64,
         body: Vec<u8>,
     },
     NotFound,
@@ -49,10 +50,16 @@ impl StaticWebDir {
 
     /// Resolve `request_path` (already stripped of any `?query`) on a blocking thread pool
     /// so filesystem I/O never stalls Tokio WebSocket workers.
-    pub(crate) async fn resolve_and_read(&self, request_path: &str) -> StaticAssetResult {
+    /// When `include_body` is `false` (e.g. `HEAD`), skips reading file contents into memory
+    /// and reports metadata length as `content_length`.
+    pub(crate) async fn resolve_and_read(
+        &self,
+        request_path: &str,
+        include_body: bool,
+    ) -> StaticAssetResult {
         let root = Arc::clone(&self.canonical_root);
         let path = request_path.to_owned();
-        tokio::task::spawn_blocking(move || resolve_and_read_sync(&root, &path))
+        tokio::task::spawn_blocking(move || resolve_and_read_sync(&root, &path, include_body))
             .await
             .unwrap_or(StaticAssetResult::NotFound)
     }
@@ -86,7 +93,11 @@ pub(crate) fn validate_web_dir(dir: &Path) -> Result<PathBuf, RelayError> {
     })
 }
 
-fn resolve_and_read_sync(canonical_root: &Path, request_path: &str) -> StaticAssetResult {
+fn resolve_and_read_sync(
+    canonical_root: &Path,
+    request_path: &str,
+    include_body: bool,
+) -> StaticAssetResult {
     if !request_path.starts_with('/') {
         return StaticAssetResult::NotFound;
     }
@@ -124,6 +135,7 @@ fn resolve_and_read_sync(canonical_root: &Path, request_path: &str) -> StaticAss
             &canonical_root.join("index.html"),
             true,
             false,
+            include_body,
         );
     }
 
@@ -153,17 +165,19 @@ fn resolve_and_read_sync(canonical_root: &Path, request_path: &str) -> StaticAss
                     meta.len(),
                     is_index_html,
                     is_assets_prefix,
+                    include_body,
                 );
             }
             if meta.is_dir() {
                 // Check `<dir>/index.html` first; otherwise SPA fallback if allowed.
                 let nested_index = canonical_candidate.join("index.html");
-                match read_contained_file(canonical_root, &nested_index, true, false) {
+                match read_contained_file(canonical_root, &nested_index, true, false, include_body) {
                     StaticAssetResult::NotFound if allow_spa_fallback => read_contained_file(
                         canonical_root,
                         &canonical_root.join("index.html"),
                         true,
                         false,
+                        include_body,
                     ),
                     other => other,
                 }
@@ -182,6 +196,7 @@ fn resolve_and_read_sync(canonical_root: &Path, request_path: &str) -> StaticAss
                     &canonical_root.join("index.html"),
                     true,
                     false,
+                    include_body,
                 )
             } else {
                 StaticAssetResult::NotFound
@@ -196,6 +211,7 @@ fn read_contained_file(
     candidate: &Path,
     is_html_entry: bool,
     is_hashed_asset: bool,
+    include_body: bool,
 ) -> StaticAssetResult {
     let Ok(canonical_file) = std::fs::canonicalize(candidate) else {
         return StaticAssetResult::NotFound;
@@ -209,7 +225,13 @@ fn read_contained_file(
     if !meta.is_file() {
         return StaticAssetResult::NotFound;
     }
-    read_verified_file(&canonical_file, meta.len(), is_html_entry, is_hashed_asset)
+    read_verified_file(
+        &canonical_file,
+        meta.len(),
+        is_html_entry,
+        is_hashed_asset,
+        include_body,
+    )
 }
 
 fn read_verified_file(
@@ -217,16 +239,22 @@ fn read_verified_file(
     len: u64,
     is_html_entry: bool,
     is_hashed_asset: bool,
+    include_body: bool,
 ) -> StaticAssetResult {
     if len > MAX_STATIC_ASSET_BYTES as u64 {
         return StaticAssetResult::TooLarge;
     }
-    let Ok(body) = std::fs::read(canonical_file) else {
-        return StaticAssetResult::NotFound;
+    let (content_length, body) = if include_body {
+        let Ok(body) = std::fs::read(canonical_file) else {
+            return StaticAssetResult::NotFound;
+        };
+        if body.len() > MAX_STATIC_ASSET_BYTES {
+            return StaticAssetResult::TooLarge;
+        }
+        (body.len() as u64, body)
+    } else {
+        (len, Vec::new())
     };
-    if body.len() > MAX_STATIC_ASSET_BYTES {
-        return StaticAssetResult::TooLarge;
-    }
     let content_type = if is_html_entry {
         "text/html; charset=utf-8"
     } else {
@@ -244,6 +272,7 @@ fn read_verified_file(
     StaticAssetResult::Found {
         content_type,
         cache_control,
+        content_length,
         body,
     }
 }
@@ -371,5 +400,47 @@ mod tests {
             content_type_for_path(Path::new("unknown.bin")),
             "application/octet-stream"
         );
+    }
+
+    #[test]
+    fn head_resolution_reports_metadata_length_without_reading_body() {
+        let dir = std::env::temp_dir().join(format!(
+            "cliora-relay-web-head-test-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp web dir");
+        let payload = b"<!doctype html><html><body>hello</body></html>";
+        std::fs::write(dir.join("index.html"), payload).expect("write index.html");
+
+        let canonical = validate_web_dir(&dir).expect("validate web dir");
+        match resolve_and_read_sync(&canonical, "/", false) {
+            StaticAssetResult::Found {
+                content_type,
+                cache_control,
+                content_length,
+                body,
+            } => {
+                assert_eq!(content_type, "text/html; charset=utf-8");
+                assert_eq!(cache_control, "no-store");
+                assert_eq!(content_length, payload.len() as u64);
+                assert!(body.is_empty(), "HEAD must not load file bytes into memory");
+            }
+            other => panic!("expected Found for HEAD /, got {other:?}"),
+        }
+
+        match resolve_and_read_sync(&canonical, "/", true) {
+            StaticAssetResult::Found {
+                content_length,
+                body,
+                ..
+            } => {
+                assert_eq!(content_length, payload.len() as u64);
+                assert_eq!(body, payload);
+            }
+            other => panic!("expected Found for GET /, got {other:?}"),
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useMobileI18n } from '../i18n/mobileI18n';
+import { canRedeemSameOriginShortCode } from '../lib/mobileClient';
 import {
   buildPinnedAttentionList,
   buildRemoteHostLookup,
@@ -208,13 +209,16 @@ export function WorkbenchView({
   }
 
   if (!activeHost) {
+    const shortCodeAllowed = canRedeemSameOriginShortCode();
     return (
       <div className="empty-hero" data-testid="no-host-empty">
         <div className="empty-hero__emblem">
           <IconPhone size={30} />
         </div>
         <h2 className="empty-hero__title">{t('wb.noHostTitle')}</h2>
-        <p className="empty-hero__desc">{t('wb.noHostDesc')}</p>
+        <p className="empty-hero__desc">
+          {shortCodeAllowed ? t('wb.noHostDesc') : t('wb.noHostDescNative')}
+        </p>
         <ol className="empty-hero__steps">
           <li className="empty-hero__step">
             <span className="empty-hero__step-num">1</span>
@@ -222,7 +226,7 @@ export function WorkbenchView({
           </li>
           <li className="empty-hero__step">
             <span className="empty-hero__step-num">2</span>
-            <span>{t('wb.noHostStep2')}</span>
+            <span>{shortCodeAllowed ? t('wb.noHostStep2') : t('wb.noHostStep2Native')}</span>
           </li>
           <li className="empty-hero__step">
             <span className="empty-hero__step-num">3</span>

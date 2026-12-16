@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { useMobileI18n } from '../i18n/mobileI18n';
+import { canRedeemSameOriginShortCode } from '../lib/mobileClient';
 import { normalizeRouteOutcome } from '../models/companionModels';
 import type {
   ConnectionStatus,
@@ -77,7 +78,9 @@ export function HostsView({
         </div>
 
         {hosts.length === 0 ? (
-          <div className="card card--muted">{t('wb.noHostDesc')}</div>
+          <div className="card card--muted">
+            {canRedeemSameOriginShortCode() ? t('wb.noHostDesc') : t('wb.noHostDescNative')}
+          </div>
         ) : (
           <div className="card-list">
             {hosts.map((host) => {

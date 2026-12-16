@@ -2557,6 +2557,11 @@ test('Short-code pairing contract: desktop Web submit, unsupported-origin/rate-l
     scanQrResult: { status: 'denied', reason: 'camera_permission_denied' },
   });
   await page.goto(baseUrl);
+  // Unpaired empty-state welcome copy in Native App must NOT advertise 8-char short codes
+  await expect(page.getByTestId('no-host-empty')).toBeVisible();
+  await expect(page.getByTestId('no-host-empty')).toContainText('cliora-pair://');
+  await expect(page.getByTestId('no-host-empty')).not.toContainText('短码');
+  await expect(page.getByTestId('no-host-empty')).not.toContainText(/short code/i);
   await page.getByTestId('empty-pair-btn').click();
 
   // Trigger camera denied -> must NOT suggest 8-char short codes
