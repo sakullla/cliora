@@ -272,7 +272,7 @@ export function WorktreeCloseDialog({
                       {t('sessions.worktreeCloseActionCloseOnly')}
                     </Button>
                   )}
-                  {cleanupOnly && (
+                  {(cleanupOnly || !onCloseOnly) && (
                     <Button size="sm" variant="ghost" disabled={busy} onClick={onClose}>
                       {t('common.dialog.cancel')}
                     </Button>

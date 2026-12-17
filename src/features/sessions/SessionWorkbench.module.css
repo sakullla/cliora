@@ -2675,6 +2675,20 @@
 .root[data-tight] .terminalActions .stageChangesBtn[data-size] { width: auto; min-width: 28px; padding: 0 var(--space-1_5); }
 .root[data-tight] .statusButtonLabel { display: none; }
 
+/* Synchronously collapse interrupt label on first layout before ResizeObserver/rAF fires. */
+@media (max-width: 1008px) {
+  .root[data-rail-docked]:not([data-focus-mode]):not([data-rail-slim]):not([data-compact]) .interruptBtn[data-size] { width: 28px; padding: 0; }
+  .root[data-rail-docked]:not([data-focus-mode]):not([data-rail-slim]) .interruptBtn .toolLabel { display: none; }
+}
+@media (max-width: 820px) {
+  .root[data-rail-docked][data-rail-slim]:not([data-focus-mode]):not([data-compact]) .interruptBtn[data-size] { width: 28px; padding: 0; }
+  .root[data-rail-docked][data-rail-slim]:not([data-focus-mode]) .interruptBtn .toolLabel { display: none; }
+}
+@media (max-width: 760px) {
+  .root:not([data-compact]) .terminalActions .interruptBtn[data-size] { width: 28px; padding: 0; }
+  .root .interruptBtn .toolLabel { display: none; }
+}
+
 .root[data-compact] .stageBar { min-height: var(--chrome-h, 40px); gap: var(--space-1_5); padding: 0 var(--space-2); }
 .root[data-compact] .stageLead { gap: var(--space-1_5); }
 .root[data-compact] .stageIcon { display: none; }
