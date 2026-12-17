@@ -437,6 +437,28 @@ fn candidates(adapter: &dyn CliAdapter, home: &Path) -> Vec<PathBuf> {
     paths
 }
 
+/// Fast, non-spawning installation presence check used by launch catalog queries.
+/// Checks any user-selected custom binary path, desktop native installations for
+/// `LaunchForm::Desktop`, and PATH / standard install binary candidates without
+/// spawning `--version` subprocesses.
+pub fn has_installation_fast(
+    registry: &Registry,
+    id: &str,
+    custom_path: Option<&Path>,
+    home: &Path,
+) -> bool {
+    let Some(adapter) = registry.get(id) else {
+        return false;
+    };
+    if custom_path.is_some_and(Path::is_file) {
+        return true;
+    }
+    if adapter.launch_form() == adapters::LaunchForm::Desktop {
+        return !adapter.native_installations(home).is_empty();
+    }
+    !candidates(adapter, home).is_empty()
+}
+
 pub(crate) fn version_from_output(adapter: &dyn CliAdapter, path: &Path, output: &str) -> Option<String> {
     let basename = path.file_stem()?.to_str()?.to_ascii_lowercase();
     let lower = output.to_ascii_lowercase();

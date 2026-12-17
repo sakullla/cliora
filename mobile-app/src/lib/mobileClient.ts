@@ -20,6 +20,7 @@ import type {
   ConnectionState,
   ConnectionStatus,
   DeviceIdentitySummary,
+  DirectoryListingPayload,
   ElicitationAction,
   EndpointCandidate,
   HistoryDetail,
@@ -51,6 +52,8 @@ import type {
   RpcResponse,
   UsageReport,
   WorkbenchSnapshotPayload,
+  WorktreeBase,
+  WorktreeBasePreview,
 } from '../types/companion';
 import {
   consumeWindowHashPairing,
@@ -1015,6 +1018,38 @@ export const remoteRpc = {
 
   launchCatalog: async (): Promise<LaunchCatalogPayload> =>
     expectKind(await mobileApi.sendRpc({ method: 'launch_catalog' }), 'launch_catalog'),
+
+  listDirectories: async (params?: {
+    targetId?: string | null;
+    path?: string | null;
+  }): Promise<DirectoryListingPayload> =>
+    expectKind(
+      await mobileApi.sendRpc({
+        method: 'list_directories',
+        params: {
+          target_id: params?.targetId ?? null,
+          path: params?.path ?? null,
+        },
+      }),
+      'directories',
+    ),
+
+  worktreeBasePreview: async (params: {
+    directory: string;
+    base?: WorktreeBase | null;
+    taskText?: string | null;
+  }): Promise<WorktreeBasePreview> =>
+    expectKind(
+      await mobileApi.sendRpc({
+        method: 'worktree_base_preview',
+        params: {
+          directory: params.directory,
+          base: params.base ?? null,
+          task_text: params.taskText ?? null,
+        },
+      }),
+      'worktree_base_preview',
+    ).preview,
 
   launchSession: async (request: RemoteLaunchRequest): Promise<LaunchResult> =>
     expectKind(

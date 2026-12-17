@@ -258,7 +258,7 @@ pub enum RemoteLaunchMode {
 }
 
 /// Request payload to launch or resume a workbench session on desktop or a configured SSH target (R7).
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RemoteLaunchRequest {
     pub tool_id: String,
     pub interaction: RemoteLaunchInteraction,
@@ -272,6 +272,15 @@ pub struct RemoteLaunchRequest {
     pub directory: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree_path: Option<String>,
+    /// `"given"` (default) or `"create"` to create a new isolated local Git worktree.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_mode: Option<String>,
+    /// Optional `WorktreeBase` (`default` | `head` | `reference`) when `worktree_mode == "create"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_base: Option<serde_json::Value>,
+    /// Optional explicit branch name when `worktree_mode == "create"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worktree_branch: Option<String>,
     /// Configured SSH remote target ID, or `None` for local desktop.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_id: Option<String>,
@@ -282,6 +291,12 @@ pub struct RemoteLaunchRequest {
     pub mode: RemoteLaunchMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub initial_prompt: Option<String>,
+    /// Optional initial attachments submitted with the first ACP turn (refused for non-ACP / resume).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub initial_attachments: Vec<RemoteAcpAttachment>,
+    /// Optional pre-launch ACP config settings (`mode` / `model` / `thought_level`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub acp_initial_settings: Vec<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resume_native_id: Option<String>,
 }
@@ -289,6 +304,7 @@ pub struct RemoteLaunchRequest {
 /// All permitted mobile remote control RPC requests.
 ///
 /// Structurally excludes Prompt Secrets approval/read and desktop heavy-config writes (R10/R11).
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "method", content = "params", rename_all = "snake_case")]
 pub enum RpcRequest {
@@ -493,6 +509,21 @@ pub enum RpcRequest {
 
     // --- Quick launch, resume, and SSH session attach (R7) ---
     LaunchCatalog,
+    /// Read-only directory browser on local desktop (`target_id: None`) or configured SSH target.
+    ListDirectories {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target_id: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
+    },
+    /// Read-only preview of the Git worktree base commit and proposed branch for a local directory.
+    WorktreeBasePreview {
+        directory: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base: Option<serde_json::Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        task_text: Option<String>,
+    },
     LaunchSession {
         request: RemoteLaunchRequest,
     },
@@ -577,6 +608,8 @@ impl RpcRequest {
             Self::PtyResize { .. } => "pty_resize",
             Self::PtyClose { .. } => "pty_close",
             Self::LaunchCatalog => "launch_catalog",
+            Self::ListDirectories { .. } => "list_directories",
+            Self::WorktreeBasePreview { .. } => "worktree_base_preview",
             Self::LaunchSession { .. } => "launch_session",
             Self::AttachRemoteSession { .. } => "attach_remote_session",
             Self::OverviewSnapshot => "overview_snapshot",
@@ -607,6 +640,8 @@ impl RpcRequest {
             | Self::PtyListSessions
             | Self::PtyReplay { .. }
             | Self::LaunchCatalog
+            | Self::ListDirectories { .. }
+            | Self::WorktreeBasePreview { .. }
             | Self::OverviewSnapshot
             | Self::OverviewRefreshQuota { .. }
             | Self::OverviewHistoryList { .. }
@@ -783,6 +818,10 @@ pub struct LaunchCatalogPayload {
     pub presets: Vec<serde_json::Value>,
     pub adapters: Vec<serde_json::Value>,
     pub remote_targets: Vec<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub home_directory: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub acp_config_catalog: Vec<serde_json::Value>,
 }
 
 /// Read-only overview snapshot preserving desktop adapter capability metadata and errors (R9, ADR-7).
@@ -893,6 +932,16 @@ pub enum RpcResponse {
     PtyReplay(PtyReplayPayload),
     PtyGrid(PtyGridState),
     LaunchCatalog(LaunchCatalogPayload),
+    Directories {
+        parent: String,
+        items: Vec<String>,
+        truncated: bool,
+        #[serde(default)]
+        is_git_repo: bool,
+    },
+    WorktreeBasePreview {
+        preview: serde_json::Value,
+    },
     LaunchResult {
         result: serde_json::Value,
     },

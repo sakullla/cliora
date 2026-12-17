@@ -367,6 +367,59 @@ fn handle_mock_rpc(
                 failures: vec![],
             }),
         },
+        RpcRequest::LaunchCatalog => RpcResult::Ok {
+            data: RpcResponse::LaunchCatalog(mobile_protocol::LaunchCatalogPayload {
+                generated_at: now,
+                projects: vec![],
+                workspaces: vec![json!({ "id": "ws-1", "name": "Demo Workspace", "repositories": [] })],
+                presets: vec![],
+                adapters: vec![json!({
+                    "id": "claude_code",
+                    "name": "Claude Code",
+                    "installed": true,
+                    "acpSupported": true,
+                    "yoloSupported": true,
+                    "launchSupported": true
+                })],
+                remote_targets: vec![],
+                home_directory: Some("/Users/dev".to_owned()),
+                acp_config_catalog: vec![json!({
+                    "toolId": "claude_code",
+                    "protocol": "auto",
+                    "selectors": [{
+                        "selector": "model",
+                        "configId": "model",
+                        "options": [{ "value": "sonnet", "name": "Sonnet" }]
+                    }],
+                    "updatedAt": now
+                })],
+            }),
+        },
+        RpcRequest::ListDirectories { target_id, path } => RpcResult::Ok {
+            data: RpcResponse::Directories {
+                parent: path.unwrap_or_else(|| "/Users/dev".to_owned()),
+                items: vec!["/Users/dev/app".to_owned(), "/Users/dev/cliora".to_owned()],
+                truncated: false,
+                is_git_repo: target_id.is_none(),
+            },
+        },
+        RpcRequest::WorktreeBasePreview {
+            directory,
+            base: _,
+            task_text,
+        } => RpcResult::Ok {
+            data: RpcResponse::WorktreeBasePreview {
+                preview: json!({
+                    "kind": "default",
+                    "reference": "origin/main",
+                    "shortCommit": "abc1234",
+                    "proposedBranch": task_text.unwrap_or_else(|| "cliora/task".to_owned()),
+                    "candidates": ["origin/main", "main"],
+                    "available": !directory.is_empty(),
+                    "reason": null
+                }),
+            },
+        },
         _ => RpcResult::Err {
             error: RpcErrorPayload::new(ErrorCode::NotFound, "mock rpc not implemented"),
         },
@@ -1695,4 +1748,91 @@ async fn connect_host_does_not_deadlock_when_peer_closes_or_shuts_down_immediate
     let _ = srv_b.await;
 
     manager.disconnect().await;
+}
+
+#[tokio::test]
+async fn e2e_launcher_catalog_directories_and_worktree_preview_roundtrip() {
+    let host = MockHostState::new("LauncherDesktop", None);
+    let direct = MockDirectServer::start(Arc::clone(&host)).await;
+    host.set_endpoints(vec![EndpointCandidate::new(
+        TransportKind::Lan,
+        direct.ws_url(),
+    )]);
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(MobileStore::open(dir.path().to_path_buf()).unwrap());
+    let manager = MobileConnectionManager::new(
+        Arc::clone(&store),
+        Arc::new(RecordingNotificationDispatcher::new()),
+        fast_config(false),
+    );
+
+    let uri = host.issue_pairing_uri(None);
+    let paired = manager
+        .pair_with_uri(&uri, Some("LauncherPhone"))
+        .await
+        .expect("pair host");
+    assert_eq!(paired.transport, TransportKind::Lan);
+    manager
+        .connect_host(Some(&paired.host.host_id))
+        .await
+        .expect("connect host");
+
+    // 1. LaunchCatalog returns enriched home_directory, workspaces, adapters, and acp_config_catalog.
+    let catalog = manager
+        .send_rpc(RpcRequest::LaunchCatalog)
+        .await
+        .expect("launch_catalog over E2EE");
+    match catalog {
+        RpcResponse::LaunchCatalog(payload) => {
+            assert_eq!(payload.home_directory.as_deref(), Some("/Users/dev"));
+            assert_eq!(payload.acp_config_catalog.len(), 1);
+            assert_eq!(payload.adapters[0]["acpSupported"], true);
+            assert_eq!(payload.workspaces[0]["name"], "Demo Workspace");
+        }
+        other => panic!("expected LaunchCatalog, got {other:?}"),
+    }
+
+    // 2. ListDirectories roundtrips cleanly over E2EE.
+    let dirs = manager
+        .send_rpc(RpcRequest::ListDirectories {
+            target_id: None,
+            path: Some("/Users/dev".to_owned()),
+        })
+        .await
+        .expect("list_directories over E2EE");
+    match dirs {
+        RpcResponse::Directories {
+            parent,
+            items,
+            truncated,
+            is_git_repo,
+        } => {
+            assert_eq!(parent, "/Users/dev");
+            assert_eq!(items.len(), 2);
+            assert!(!truncated);
+            assert!(is_git_repo);
+        }
+        other => panic!("expected Directories, got {other:?}"),
+    }
+
+    // 3. WorktreeBasePreview roundtrips cleanly over E2EE.
+    let preview = manager
+        .send_rpc(RpcRequest::WorktreeBasePreview {
+            directory: "/Users/dev/cliora".to_owned(),
+            base: Some(json!({ "kind": "default" })),
+            task_text: Some("feat-preview".to_owned()),
+        })
+        .await
+        .expect("worktree_base_preview over E2EE");
+    match preview {
+        RpcResponse::WorktreeBasePreview { preview } => {
+            assert_eq!(preview["available"], true);
+            assert_eq!(preview["proposedBranch"], "feat-preview");
+        }
+        other => panic!("expected WorktreeBasePreview, got {other:?}"),
+    }
+
+    manager.disconnect().await;
+    direct.stop().await;
 }

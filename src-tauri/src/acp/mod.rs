@@ -61,6 +61,7 @@ pub mod access;
 pub mod capabilities;
 pub mod checkpoint;
 pub mod client_fs;
+pub mod config_catalog;
 pub mod drafts;
 pub mod elicitation;
 pub mod endpoints;
@@ -5442,11 +5443,52 @@ fn start_emit_pump(app: AppHandle) -> Arc<EmitPump> {
                 // as TurnEnd + Status: ready) on EVENT_BATCH.
                 if !batch.is_empty() {
                     let _ = app.emit(EVENT_BATCH, &batch);
+                    persist_observed_configs(&app, &batch);
                 }
             }
         })
         .ok();
     pump
+}
+
+/// Persist observed ACP session config selectors (`mode` / `model` / `thought_level`)
+/// into local SQLite `app_settings` off-lock whenever a session publishes a snapshot or
+/// config update with non-empty selectors.
+fn persist_observed_configs(app: &AppHandle, batch: &[AcpEvent]) {
+    let has_candidate = batch.iter().any(|event| match &event.update {
+        AcpUpdate::Snapshot { snapshot } => !config_catalog::selectors_from_config(&snapshot.config).is_empty(),
+        AcpUpdate::Config { config } => !config_catalog::selectors_from_config(config).is_empty(),
+        _ => false,
+    });
+    if !has_candidate {
+        return;
+    }
+    let Some(db) = crate::commands::app_database(app) else {
+        return;
+    };
+    for event in batch {
+        match &event.update {
+            AcpUpdate::Snapshot { snapshot } => {
+                let _ = config_catalog::record(
+                    &db,
+                    &snapshot.tool_id,
+                    snapshot.connection.preference,
+                    &snapshot.config,
+                );
+            }
+            AcpUpdate::Config { config } => {
+                let key = {
+                    let map = sessions();
+                    map.get(&event.session_id)
+                        .map(|session| (session.tool_id.clone(), guard(&session.connection).preference))
+                };
+                if let Some((tool_id, protocol)) = key {
+                    let _ = config_catalog::record(&db, &tool_id, protocol, config);
+                }
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Coalesce a batch of ordered events without changing the final state of any

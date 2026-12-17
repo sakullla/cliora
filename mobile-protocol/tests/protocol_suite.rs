@@ -780,10 +780,15 @@ fn layered_authz_and_structural_redline_exclusions() {
             repository_id: None,
             directory: None,
             worktree_path: None,
+            worktree_mode: None,
+            worktree_base: None,
+            worktree_branch: None,
             target_id: None,
             preset_id: None,
             mode: RemoteLaunchMode::Yolo,
             initial_prompt: None,
+            initial_attachments: vec![],
+            acp_initial_settings: vec![],
             resume_native_id: None,
         },
     };
@@ -796,12 +801,26 @@ fn layered_authz_and_structural_redline_exclusions() {
             repository_id: None,
             directory: None,
             worktree_path: None,
+            worktree_mode: None,
+            worktree_base: None,
+            worktree_branch: None,
             target_id: None,
             preset_id: None,
             mode: RemoteLaunchMode::Normal,
             initial_prompt: None,
+            initial_attachments: vec![],
+            acp_initial_settings: vec![],
             resume_native_id: None,
         },
+    };
+    let list_dirs_rpc = RpcRequest::ListDirectories {
+        target_id: None,
+        path: Some("~/projects".to_owned()),
+    };
+    let worktree_preview_rpc = RpcRequest::WorktreeBasePreview {
+        directory: "/tmp/repo".to_owned(),
+        base: Some(serde_json::json!({ "kind": "default" })),
+        task_text: Some("fix bug".to_owned()),
     };
 
     // Non-canonical whitespace-padded or arbitrary launch mode strings MUST fail deserialization.
@@ -840,6 +859,42 @@ fn layered_authz_and_structural_redline_exclusions() {
 
     // Readonly allows read, blocks control & high-risk.
     authorize(&readonly, read_rpc.authz_tier(), read_rpc.method_name()).unwrap();
+    assert_eq!(list_dirs_rpc.authz_tier(), AuthzTier::ReadOnly);
+    assert_eq!(worktree_preview_rpc.authz_tier(), AuthzTier::ReadOnly);
+    authorize(
+        &readonly,
+        list_dirs_rpc.authz_tier(),
+        list_dirs_rpc.method_name(),
+    )
+    .unwrap();
+    authorize(
+        &readonly,
+        worktree_preview_rpc.authz_tier(),
+        worktree_preview_rpc.method_name(),
+    )
+    .unwrap();
+    assert_eq!(
+        authorize(
+            &revoked,
+            list_dirs_rpc.authz_tier(),
+            list_dirs_rpc.method_name()
+        )
+        .unwrap_err()
+        .code,
+        ErrorCode::DeviceRevoked
+    );
+    assert_eq!(
+        authorize(
+            &disabled,
+            worktree_preview_rpc.authz_tier(),
+            worktree_preview_rpc.method_name()
+        )
+        .unwrap_err()
+        .code,
+        ErrorCode::ServiceDisabled
+    );
+    assert_eq!(classify_forbidden_raw_method("list_directories"), None);
+    assert_eq!(classify_forbidden_raw_method("worktree_base_preview"), None);
     assert_eq!(
         authorize(&readonly, write_rpc.authz_tier(), write_rpc.method_name())
             .unwrap_err()
@@ -1380,7 +1435,42 @@ fn rpc_event_attention_and_secret_notice_roundtrips() {
                     presets: vec![],
                     adapters: vec![],
                     remote_targets: vec![],
+                    home_directory: Some("/Users/dev".to_owned()),
+                    acp_config_catalog: vec![serde_json::json!({
+                        "toolId": "claude",
+                        "protocol": "auto",
+                        "selectors": [{
+                            "selector": "model",
+                            "configId": "model",
+                            "options": [{ "value": "sonnet", "name": "Sonnet" }]
+                        }],
+                        "updatedAt": 1_765_002_100
+                    })],
                 }),
+            },
+        },
+        WireMessage::Response {
+            id: 51,
+            result: RpcResult::Ok {
+                data: RpcResponse::Directories {
+                    parent: "/Users/dev".to_owned(),
+                    items: vec!["/Users/dev/app".to_owned(), "/Users/dev/docs".to_owned()],
+                    truncated: false,
+                    is_git_repo: true,
+                },
+            },
+        },
+        WireMessage::Response {
+            id: 52,
+            result: RpcResult::Ok {
+                data: RpcResponse::WorktreeBasePreview {
+                    preview: serde_json::json!({
+                        "kind": "default",
+                        "reference": "origin/main",
+                        "available": true,
+                        "candidates": ["origin/main", "main"]
+                    }),
+                },
             },
         },
         WireMessage::Response {
@@ -1484,10 +1574,15 @@ fn rpc_method_names_match_serde_tags_for_all_variants() {
         repository_id: None,
         directory: None,
         worktree_path: None,
+        worktree_mode: None,
+        worktree_base: None,
+        worktree_branch: None,
         target_id: None,
         preset_id: None,
         mode: RemoteLaunchMode::Normal,
         initial_prompt: None,
+        initial_attachments: vec![],
+        acp_initial_settings: vec![],
         resume_native_id: None,
     };
     let all_requests = vec![
@@ -1628,6 +1723,15 @@ fn rpc_method_names_match_serde_tags_for_all_variants() {
             session_id: "p".to_owned(),
         },
         RpcRequest::LaunchCatalog,
+        RpcRequest::ListDirectories {
+            target_id: None,
+            path: Some("/tmp".to_owned()),
+        },
+        RpcRequest::WorktreeBasePreview {
+            directory: "/tmp/repo".to_owned(),
+            base: Some(serde_json::json!({ "kind": "head" })),
+            task_text: Some("add feature".to_owned()),
+        },
         RpcRequest::LaunchSession {
             request: sample_launch,
         },
@@ -1660,5 +1764,90 @@ fn rpc_method_names_match_serde_tags_for_all_variants() {
         let back: RpcRequest = serde_json::from_value(serialized).unwrap();
         assert_eq!(back, req);
     }
+}
+
+#[test]
+fn backward_compatible_launch_catalog_and_launch_request_serde() {
+    // Legacy LaunchCatalogPayload (pre-home_directory / pre-acp_config_catalog) deserializes cleanly.
+    let legacy_catalog_json = serde_json::json!({
+        "generated_at": 1_765_003_000u64,
+        "projects": [],
+        "workspaces": [],
+        "presets": [],
+        "adapters": [],
+        "remote_targets": []
+    });
+    let catalog: LaunchCatalogPayload = serde_json::from_value(legacy_catalog_json).unwrap();
+    assert_eq!(catalog.home_directory, None);
+    assert!(catalog.acp_config_catalog.is_empty());
+
+    // Legacy RemoteLaunchRequest (pre-worktree_mode / attachments / acp_initial_settings) deserializes cleanly.
+    let legacy_launch_json = serde_json::json!({
+        "tool_id": "claude",
+        "interaction": "acp",
+        "project_id": "p1",
+        "mode": "normal"
+    });
+    let launch: RemoteLaunchRequest = serde_json::from_value(legacy_launch_json).unwrap();
+    assert_eq!(launch.worktree_mode, None);
+    assert_eq!(launch.worktree_base, None);
+    assert_eq!(launch.worktree_branch, None);
+    assert!(launch.initial_attachments.is_empty());
+    assert!(launch.acp_initial_settings.is_empty());
+
+    // Extended RemoteLaunchRequest roundtrips cleanly and keeps YOLO authz tier.
+    let extended = RemoteLaunchRequest {
+        tool_id: "claude".to_owned(),
+        interaction: RemoteLaunchInteraction::Acp,
+        project_id: None,
+        workspace_id: Some("ws-1".to_owned()),
+        repository_id: Some("repo-1".to_owned()),
+        directory: Some("/tmp/repo".to_owned()),
+        worktree_path: None,
+        worktree_mode: Some("create".to_owned()),
+        worktree_base: Some(serde_json::json!({ "kind": "reference", "reference": "origin/main" })),
+        worktree_branch: Some("feat/mobile-launcher".to_owned()),
+        target_id: None,
+        preset_id: Some("preset-1".to_owned()),
+        mode: RemoteLaunchMode::Yolo,
+        initial_prompt: Some("inspect screenshot".to_owned()),
+        initial_attachments: vec![RemoteAcpAttachment::Image {
+            mime_type: "image/png".to_owned(),
+            data_base64: "iVBORw0KGgo=".to_owned(),
+        }],
+        acp_initial_settings: vec![serde_json::json!({
+            "selector": "model",
+            "configId": "model",
+            "value": "claude-sonnet-4-5"
+        })],
+        resume_native_id: None,
+    };
+    let req = RpcRequest::LaunchSession {
+        request: extended.clone(),
+    };
+    assert_eq!(req.authz_tier(), AuthzTier::HighRiskPersistent);
+    let wire = serde_json::to_value(&req).unwrap();
+    let roundtrip: RpcRequest = serde_json::from_value(wire).unwrap();
+    assert_eq!(roundtrip, req);
+
+    // Legacy Directories response without is_git_repo defaults to false.
+    let legacy_dirs = serde_json::json!({
+        "kind": "directories",
+        "payload": {
+            "parent": "/srv",
+            "items": ["/srv/app"],
+            "truncated": false
+        }
+    });
+    let dirs_resp: RpcResponse = serde_json::from_value(legacy_dirs).unwrap();
+    assert_eq!(
+        dirs_resp,
+        RpcResponse::Directories {
+            parent: "/srv".to_owned(),
+            items: vec!["/srv/app".to_owned()],
+            truncated: false,
+            is_git_repo: false,
+        }
+    );
 }
 

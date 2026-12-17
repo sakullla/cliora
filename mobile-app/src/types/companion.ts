@@ -6,16 +6,24 @@ import type {
   ConnectionState,
   DevicePermission,
   DevicePlatform,
+  DirectoryListingPayload,
   ElicitationAction,
   EndpointCandidate,
   MobileRemoteErrorCode,
   PtyGridState,
   PtyWidthOwner,
   RemoteAcpAttachment,
+  RemoteAcpCatalogChoice,
+  RemoteAcpCatalogSelector,
+  RemoteAcpConfigCatalogEntry,
+  RemoteAcpInitialSetting,
+  RemoteAcpInitialSettingSelector,
   RemoteHunkRange,
   RemoteLaunchInteraction,
   RemoteLaunchMode,
   RemoteLaunchRequest,
+  RemoteWorktreeBase,
+  RemoteWorktreeMode,
   RewindTarget,
   RpcErrorPayload,
   SecretApprovalReadonlyNotice,
@@ -29,10 +37,14 @@ import type {
   AcpEvent,
   AcpFileList,
   AcpHunkRevertResult,
+  AcpInitialSetting,
+  AcpInitialSettingSelector,
+  AcpProtocolPreference,
   AcpQueue,
   AcpRevertPreview,
   AcpRevertResult,
   AcpReviewFileDiff,
+  AcpSessionConfig,
   AcpSessionSnapshot,
   AcpTimelineItem,
   AcpToolCall,
@@ -46,11 +58,18 @@ import type {
   RemoteSessionIndexEntry,
   WorkbenchSession,
   WorkbenchWorktree,
+  WorktreeBase,
+  WorktreeBasePreview,
 } from '@cliora/types/launch';
 import type { HistoryDetail, HistorySession, UsageReport } from '@cliora/types/history';
 import type { UsageCache, UsageError, UsageMetric } from '@cliora/types/usage';
 import type { RemoteProject, RemoteTarget } from '@cliora/types/remote';
 import type { AcpLaunchPreset } from '@cliora/types/acpPresets';
+import type {
+  BusinessWorkspace,
+  WorkspaceLocation,
+  WorkspaceRepository,
+} from '@cliora/types/workspaces';
 
 export type {
   AccessDecision,
@@ -60,11 +79,15 @@ export type {
   AcpEvent,
   AcpFileList,
   AcpHunkRevertResult,
+  AcpInitialSetting,
+  AcpInitialSettingSelector,
   AcpLaunchPreset,
+  AcpProtocolPreference,
   AcpQueue,
   AcpRevertPreview,
   AcpRevertResult,
   AcpReviewFileDiff,
+  AcpSessionConfig,
   AcpSessionSnapshot,
   AcpTimelineItem,
   AcpToolCall,
@@ -74,9 +97,11 @@ export type {
   AttentionItem,
   AttentionKind,
   BatchPermissionDecision,
+  BusinessWorkspace,
   ConnectionState,
   DevicePermission,
   DevicePlatform,
+  DirectoryListingPayload,
   ElicitationAction,
   EndpointCandidate,
   HistoryDetail,
@@ -87,6 +112,11 @@ export type {
   PtyGridState,
   PtyWidthOwner,
   RemoteAcpAttachment,
+  RemoteAcpCatalogChoice,
+  RemoteAcpCatalogSelector,
+  RemoteAcpConfigCatalogEntry,
+  RemoteAcpInitialSetting,
+  RemoteAcpInitialSettingSelector,
   RemoteHunkRange,
   RemoteLaunchInteraction,
   RemoteLaunchMode,
@@ -94,6 +124,8 @@ export type {
   RemoteProject,
   RemoteSessionIndexEntry,
   RemoteTarget,
+  RemoteWorktreeBase,
+  RemoteWorktreeMode,
   RewindTarget,
   RpcErrorPayload,
   SecretApprovalReadonlyNotice,
@@ -105,6 +137,10 @@ export type {
   UsageReport,
   WorkbenchSession,
   WorkbenchWorktree,
+  WorkspaceLocation,
+  WorkspaceRepository,
+  WorktreeBase,
+  WorktreeBasePreview,
 };
 
 /** Mirrors `mobile-app/src-tauri/src/commands.rs::CommandError`. */
@@ -235,19 +271,37 @@ export type CatalogAdapter = {
   id?: string;
   name?: string;
   installed?: boolean;
-  acp?: boolean;
+  acp?:
+    | boolean
+    | {
+        state?: string;
+        reason?: string;
+        evidence?: string;
+        defaultProtocol?: AcpProtocolPreference;
+        remoteRefusal?: string | null;
+      };
   acpSupported?: boolean;
+  acpReason?: string | null;
+  yoloAvailable?: boolean;
   yoloSupported?: boolean;
+  launchForm?: string;
+  launch?: {
+    state?: string;
+    reason?: string;
+  };
+  launchSupported?: boolean;
 };
 
 /** Mirrors `mobile_protocol::LaunchCatalogPayload`. */
 export type LaunchCatalogPayload = {
   generated_at: number;
   projects: CatalogProject[];
-  workspaces: Array<Record<string, unknown>>;
+  workspaces: Array<BusinessWorkspace | Record<string, unknown>>;
   presets: AcpLaunchPreset[];
   adapters: CatalogAdapter[];
   remote_targets: CatalogRemoteTarget[];
+  home_directory?: string | null;
+  acp_config_catalog?: RemoteAcpConfigCatalogEntry[];
 };
 
 /** Mirrors one entry produced by `src-tauri/src/mobile_remote/rpc_handler.rs::build_quota_items`. */
@@ -458,6 +512,11 @@ export type RpcRequest =
   | { method: 'pty_resize'; params: { session_id: string; cols: number; rows: number } }
   | { method: 'pty_close'; params: { session_id: string } }
   | { method: 'launch_catalog' }
+  | { method: 'list_directories'; params: { target_id?: string | null; path?: string | null } }
+  | {
+      method: 'worktree_base_preview';
+      params: { directory: string; base?: WorktreeBase | null; task_text?: string | null };
+    }
   | { method: 'launch_session'; params: { request: RemoteLaunchRequest } }
   | { method: 'attach_remote_session'; params: { target_id: string; remote_session_id: string } }
   | { method: 'overview_snapshot' }
@@ -494,6 +553,8 @@ export type RpcResponse =
   | { kind: 'pty_replay'; payload: PtyReplayPayload }
   | { kind: 'pty_grid'; payload: PtyGridState }
   | { kind: 'launch_catalog'; payload: LaunchCatalogPayload }
+  | { kind: 'directories'; payload: DirectoryListingPayload }
+  | { kind: 'worktree_base_preview'; payload: { preview: WorktreeBasePreview } }
   | { kind: 'launch_result'; payload: { result: LaunchResult } }
   | { kind: 'overview_snapshot'; payload: OverviewSnapshotPayload }
   | { kind: 'overview_quota'; payload: { items: QuotaOverviewItem[]; synced_at: number } }

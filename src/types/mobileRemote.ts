@@ -197,6 +197,46 @@ export type RemoteLaunchInteraction = 'acp' | 'terminal';
 
 export type RemoteLaunchMode = 'normal' | 'yolo';
 
+export type RemoteWorktreeMode = 'given' | 'create';
+
+export type RemoteWorktreeBase =
+  | { kind: 'default' }
+  | { kind: 'head' }
+  | { kind: 'reference'; reference: string };
+
+export type RemoteAcpInitialSettingSelector = 'mode' | 'model' | 'thought_level';
+
+export type RemoteAcpInitialSetting = {
+  selector: RemoteAcpInitialSettingSelector;
+  configId?: string | null;
+  value: string;
+};
+
+export type RemoteAcpCatalogChoice = {
+  value: string;
+  name: string;
+};
+
+export type RemoteAcpCatalogSelector = {
+  selector: RemoteAcpInitialSettingSelector;
+  configId: string | null;
+  options: RemoteAcpCatalogChoice[];
+};
+
+export type RemoteAcpConfigCatalogEntry = {
+  toolId: string;
+  protocol: 'auto' | 'v1';
+  selectors: RemoteAcpCatalogSelector[];
+  updatedAt: number;
+};
+
+export type DirectoryListingPayload = {
+  parent: string;
+  items: string[];
+  truncated: boolean;
+  is_git_repo: boolean;
+};
+
 export type RemoteLaunchRequest = {
   tool_id: string;
   interaction: RemoteLaunchInteraction;
@@ -205,10 +245,15 @@ export type RemoteLaunchRequest = {
   repository_id?: string | null;
   directory?: string | null;
   worktree_path?: string | null;
+  worktree_mode?: RemoteWorktreeMode | null;
+  worktree_base?: RemoteWorktreeBase | null;
+  worktree_branch?: string | null;
   target_id?: string | null;
   preset_id?: string | null;
   mode?: RemoteLaunchMode;
   initial_prompt?: string | null;
+  initial_attachments?: RemoteAcpAttachment[];
+  acp_initial_settings?: RemoteAcpInitialSetting[];
   resume_native_id?: string | null;
 };
 

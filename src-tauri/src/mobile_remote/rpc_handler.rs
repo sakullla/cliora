@@ -693,6 +693,14 @@ fn dispatch_blocking(ctx: &RpcContext, request: RpcRequest) -> Result<RpcRespons
 
         // --- Quick Launch, Resume & SSH Attach (R7) ---
         RpcRequest::LaunchCatalog => handle_launch_catalog(ctx),
+        RpcRequest::ListDirectories { target_id, path } => {
+            handle_list_directories(ctx, target_id.as_deref(), path.as_deref())
+        }
+        RpcRequest::WorktreeBasePreview {
+            directory,
+            base,
+            task_text,
+        } => handle_worktree_base_preview(ctx, &directory, base, task_text.as_deref()),
         RpcRequest::LaunchSession { request } => handle_launch_session(ctx, request),
         RpcRequest::AttachRemoteSession {
             target_id,
@@ -859,7 +867,9 @@ fn handle_launch_catalog(ctx: &RpcContext) -> Result<RpcResponse, RpcErrorPayloa
         }
     }
 
-    let workspaces = crate::workspaces::session_contexts(&ctx.db)
+    let workspaces = crate::workspaces::local_host_id()
+        .ok()
+        .and_then(|host_id| crate::workspaces::list(&ctx.db, &host_id).ok())
         .unwrap_or_default()
         .into_iter()
         .filter_map(|w| serde_json::to_value(w).ok())
@@ -871,10 +881,55 @@ fn handle_launch_catalog(ctx: &RpcContext) -> Result<RpcResponse, RpcErrorPayloa
         .collect();
     let catalog = crate::commands::adapter_catalog_for_db(&ctx.db)
         .map_err(|err| RpcErrorPayload::new(ErrorCode::InternalError, err.message))?;
+    let custom_paths: std::collections::HashMap<String, std::path::PathBuf> = ctx
+        .db
+        .with_connection(|conn| {
+            let mut stmt = conn
+                .prepare("SELECT tool, path FROM installation_choices")
+                .map_err(|err| err.to_string())?;
+            let rows = stmt
+                .query_map([], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        std::path::PathBuf::from(row.get::<_, String>(1)?),
+                    ))
+                })
+                .map_err(|err| err.to_string())?;
+            Ok(rows.filter_map(Result::ok).collect())
+        })
+        .unwrap_or_default();
+    let registry = crate::adapters::Registry::builtins();
+    let home = dirs::home_dir();
     let adapters = catalog
         .registered
         .into_iter()
-        .filter_map(|d| serde_json::to_value(d).ok())
+        .filter_map(|d| {
+            let installed = home.as_deref().is_some_and(|h| {
+                crate::native::adapter::has_installation_fast(
+                    &registry,
+                    d.descriptor.id,
+                    custom_paths.get(d.descriptor.id).map(std::path::PathBuf::as_path),
+                    h,
+                )
+            });
+            let acp_supported = d.descriptor.acp.state == "supported";
+            let acp_reason = (!d.descriptor.acp.reason.trim().is_empty())
+                .then(|| d.descriptor.acp.reason.to_owned());
+            let yolo_supported = d.descriptor.yolo_available;
+            let launch_supported = d.descriptor.launch_form != crate::adapters::LaunchForm::Desktop
+                && d.descriptor.launch.state != "unsupported";
+            let mut val = serde_json::to_value(&d).ok()?;
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("installed".to_owned(), Value::Bool(installed));
+                obj.insert("acpSupported".to_owned(), Value::Bool(acp_supported));
+                if let Some(reason) = acp_reason {
+                    obj.insert("acpReason".to_owned(), Value::String(reason));
+                }
+                obj.insert("yoloSupported".to_owned(), Value::Bool(yolo_supported));
+                obj.insert("launchSupported".to_owned(), Value::Bool(launch_supported));
+            }
+            Some(val)
+        })
         .collect();
     let remote_targets = crate::remote::list_targets(&ctx.db)
         .unwrap_or_default()
@@ -901,6 +956,11 @@ fn handle_launch_catalog(ctx: &RpcContext) -> Result<RpcResponse, RpcErrorPayloa
             Some(val)
         })
         .collect();
+    let home_directory = home.map(|p| p.to_string_lossy().into_owned());
+    let acp_config_catalog = crate::acp::config_catalog::list(&ctx.db)
+        .into_iter()
+        .filter_map(|entry| serde_json::to_value(entry).ok())
+        .collect();
 
     Ok(RpcResponse::LaunchCatalog(LaunchCatalogPayload {
         generated_at: unix_now_secs(),
@@ -909,7 +969,182 @@ fn handle_launch_catalog(ctx: &RpcContext) -> Result<RpcResponse, RpcErrorPayloa
         presets,
         adapters,
         remote_targets,
+        home_directory,
+        acp_config_catalog,
     }))
+}
+
+fn expand_local_path(raw: &str) -> Result<std::path::PathBuf, RpcErrorPayload> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed == "~" {
+        return dirs::home_dir().ok_or_else(|| {
+            RpcErrorPayload::new(
+                ErrorCode::InternalError,
+                "Unable to resolve user home directory",
+            )
+        });
+    }
+    if let Some(tail) = trimmed
+        .strip_prefix("~/")
+        .or_else(|| trimmed.strip_prefix("~\\"))
+    {
+        let home = dirs::home_dir().ok_or_else(|| {
+            RpcErrorPayload::new(
+                ErrorCode::InternalError,
+                "Unable to resolve user home directory",
+            )
+        })?;
+        return Ok(home.join(tail));
+    }
+    Ok(std::path::PathBuf::from(trimmed))
+}
+
+fn handle_list_directories(
+    ctx: &RpcContext,
+    target_id: Option<&str>,
+    path: Option<&str>,
+) -> Result<RpcResponse, RpcErrorPayload> {
+    const MAX_LISTED_DIRS: usize = 200;
+
+    if let Some(tid) = target_id.map(str::trim).filter(|s| !s.is_empty()) {
+        let target = crate::remote::list_targets(&ctx.db)
+            .map_err(|err| RpcErrorPayload::new(ErrorCode::InternalError, err.to_string()))?
+            .into_iter()
+            .find(|item| item.id == tid)
+            .ok_or_else(|| {
+                RpcErrorPayload::new(
+                    ErrorCode::NotFound,
+                    format!("Remote SSH target '{tid}' not found"),
+                )
+            })?;
+        let parent = path
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .map(str::to_owned)
+            .or_else(|| {
+                target
+                    .default_path
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|p| !p.is_empty())
+                    .map(str::to_owned)
+            })
+            .unwrap_or_else(|| {
+                crate::remote::list_projects(&ctx.db, Some(&target.id))
+                    .ok()
+                    .and_then(|list| list.into_iter().next())
+                    .and_then(|first| {
+                        let norm = first.path.trim().trim_end_matches('/');
+                        norm.rsplit_once('/').map(|(p, _)| {
+                            if p.is_empty() {
+                                "/".to_owned()
+                            } else {
+                                p.to_owned()
+                            }
+                        })
+                    })
+                    .unwrap_or_else(|| "/".to_owned())
+            });
+        let listing = crate::remote::list_directories(&target, &parent)
+            .map_err(|err| RpcErrorPayload::new(ErrorCode::InvalidRequest, err.to_string()))?;
+        return Ok(RpcResponse::Directories {
+            parent: listing.parent,
+            items: listing.items,
+            truncated: listing.truncated,
+            is_git_repo: false,
+        });
+    }
+
+    let raw = path.unwrap_or("");
+    let candidate = expand_local_path(raw)?;
+    if !candidate.exists() {
+        return Err(RpcErrorPayload::new(
+            ErrorCode::NotFound,
+            format!("Directory does not exist: {}", candidate.display()),
+        ));
+    }
+    let resolved = candidate.canonicalize().map_err(|err| {
+        RpcErrorPayload::new(
+            ErrorCode::InvalidRequest,
+            format!("Cannot access directory {}: {err}", candidate.display()),
+        )
+    })?;
+    if !resolved.is_dir() {
+        return Err(RpcErrorPayload::new(
+            ErrorCode::InvalidRequest,
+            format!("Path is not a directory: {}", resolved.display()),
+        ));
+    }
+
+    let read_dir = std::fs::read_dir(&resolved).map_err(|err| {
+        RpcErrorPayload::new(
+            ErrorCode::InvalidRequest,
+            format!("Unable to read directory {}: {err}", resolved.display()),
+        )
+    })?;
+
+    let mut entries: Vec<(String, String, String)> = Vec::new();
+    for entry in read_dir.flatten() {
+        let entry_path = entry.path();
+        if !entry_path.is_dir() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with('.') {
+            continue;
+        }
+        let full = entry_path.to_string_lossy().into_owned();
+        entries.push((name.to_ascii_lowercase(), name, full));
+    }
+    entries.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    let truncated = entries.len() > MAX_LISTED_DIRS;
+    entries.truncate(MAX_LISTED_DIRS);
+    let items = entries.into_iter().map(|(_, _, full)| full).collect();
+    let is_git_repo = crate::git_context::main_checkout(&resolved).is_some();
+
+    Ok(RpcResponse::Directories {
+        parent: resolved.to_string_lossy().into_owned(),
+        items,
+        truncated,
+        is_git_repo,
+    })
+}
+
+fn handle_worktree_base_preview(
+    ctx: &RpcContext,
+    directory: &str,
+    base: Option<Value>,
+    task_text: Option<&str>,
+) -> Result<RpcResponse, RpcErrorPayload> {
+    let trimmed = directory.trim();
+    if trimmed.is_empty() {
+        return Err(RpcErrorPayload::new(
+            ErrorCode::InvalidRequest,
+            "Directory is required for worktree base preview",
+        ));
+    }
+    let dir_path = expand_local_path(trimmed)?;
+    let parsed_base: Option<crate::git_worktree::WorktreeBase> = match base {
+        Some(val) if !val.is_null() => Some(serde_json::from_value(val).map_err(|err| {
+            RpcErrorPayload::new(
+                ErrorCode::InvalidRequest,
+                format!("Invalid worktree base specification: {err}"),
+            )
+        })?),
+        _ => None,
+    };
+    let configured = crate::git_worktree::read_default_base(&ctx.db, &dir_path)
+        .map_err(|err| RpcErrorPayload::new(ErrorCode::InternalError, err))?;
+    let preview = crate::git_worktree::base_preview_for(
+        &dir_path,
+        parsed_base.as_ref(),
+        task_text,
+        configured.as_deref(),
+    )
+    .map_err(|err| RpcErrorPayload::new(ErrorCode::InvalidRequest, err))?;
+    Ok(RpcResponse::WorktreeBasePreview {
+        preview: to_json(&preview)?,
+    })
 }
 
 fn resolve_remote_project_key(
@@ -962,11 +1197,125 @@ fn resolve_remote_project_key(
     ))
 }
 
+/// Resolved workspace association metadata recorded after a workspace-backed launch.
+struct ResolvedWorkspaceBinding {
+    workspace_id: String,
+    repository_id: String,
+    host_id: String,
+    directory: String,
+    project_id: Option<String>,
+    target_id: Option<String>,
+}
+
+fn pick_workspace_location<'a>(
+    repo: &'a crate::workspaces::WorkspaceRepository,
+    target_id: Option<&str>,
+) -> Option<&'a crate::workspaces::WorkspaceLocation> {
+    if let Some(tid) = target_id {
+        repo.locations.iter().find(|loc| {
+            loc.target_id.as_deref() == Some(tid)
+                && loc.path.as_deref().is_some_and(|p| !p.trim().is_empty())
+        })
+    } else {
+        repo.locations
+            .iter()
+            .find(|loc| {
+                loc.target_id.is_none()
+                    && loc.available
+                    && loc.path.as_deref().is_some_and(|p| !p.trim().is_empty())
+            })
+            .or_else(|| {
+                repo.locations.iter().find(|loc| {
+                    loc.target_id.is_none()
+                        && loc.path.as_deref().is_some_and(|p| !p.trim().is_empty())
+                })
+            })
+            .or_else(|| {
+                repo.locations
+                    .iter()
+                    .find(|loc| loc.path.as_deref().is_some_and(|p| !p.trim().is_empty()))
+            })
+    }
+}
+
+fn resolve_workspace_binding(
+    db: &Database,
+    workspace_id: &str,
+    repository_id: Option<&str>,
+    target_id: Option<&str>,
+) -> Result<ResolvedWorkspaceBinding, RpcErrorPayload> {
+    let host_id = crate::workspaces::local_host_id()
+        .map_err(|err| RpcErrorPayload::new(ErrorCode::InternalError, err))?;
+    let workspace = crate::workspaces::get(db, &host_id, workspace_id)
+        .map_err(|err| RpcErrorPayload::new(ErrorCode::NotFound, err))?;
+
+    let (repo, location) = if let Some(rid) = repository_id.map(str::trim).filter(|s| !s.is_empty())
+    {
+        let repo = workspace
+            .repositories
+            .iter()
+            .find(|r| r.id == rid)
+            .ok_or_else(|| {
+                RpcErrorPayload::new(
+                    ErrorCode::NotFound,
+                    format!("Repository '{rid}' not found in workspace '{workspace_id}'"),
+                )
+            })?;
+        let loc = pick_workspace_location(repo, target_id).ok_or_else(|| {
+            RpcErrorPayload::new(
+                ErrorCode::NotFound,
+                format!("Repository '{rid}' has no available directory on this host"),
+            )
+        })?;
+        (repo, loc)
+    } else {
+        workspace
+            .repositories
+            .iter()
+            .find_map(|repo| pick_workspace_location(repo, target_id).map(|loc| (repo, loc)))
+            .ok_or_else(|| {
+                RpcErrorPayload::new(
+                    ErrorCode::NotFound,
+                    format!("Workspace '{workspace_id}' has no available repository directory"),
+                )
+            })?
+    };
+
+    let dir = location
+        .path
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .ok_or_else(|| {
+            RpcErrorPayload::new(
+                ErrorCode::NotFound,
+                "Selected workspace repository has no configured directory",
+            )
+        })?;
+
+    Ok(ResolvedWorkspaceBinding {
+        workspace_id: workspace.id.clone(),
+        repository_id: repo.id.clone(),
+        host_id: location.host_id.clone(),
+        directory: dir.to_owned(),
+        project_id: location.project_id.clone(),
+        target_id: location.target_id.clone(),
+    })
+}
+
 /// Build a validated desktop `LaunchEnvelope` from a mobile `RemoteLaunchRequest` (R7).
+#[cfg(test)]
 pub(crate) fn build_launch_envelope(
     db: &Database,
     request: RemoteLaunchRequest,
 ) -> Result<crate::launch::LaunchEnvelope, RpcErrorPayload> {
+    build_launch_envelope_with_workspace(db, request).map(|(envelope, _)| envelope)
+}
+
+fn build_launch_envelope_with_workspace(
+    db: &Database,
+    request: RemoteLaunchRequest,
+) -> Result<(crate::launch::LaunchEnvelope, Option<ResolvedWorkspaceBinding>), RpcErrorPayload> {
     let interaction = match request.interaction {
         RemoteLaunchInteraction::Acp => crate::launch::InteractionMode::Acp,
         RemoteLaunchInteraction::Terminal => crate::launch::InteractionMode::Terminal,
@@ -977,67 +1326,239 @@ pub(crate) fn build_launch_envelope(
     };
 
     // Resolve optional ACP preset configuration (never includes MCP secrets; ACP-only per launch.rs:1950-1960).
-    let (protocol, additional_directories, system_prompt, mcp_servers) =
-        if interaction == crate::launch::InteractionMode::Acp {
-            if let Some(preset_id) = request.preset_id.as_deref() {
-                let preset = crate::acp_presets::list(db)
-                    .map_err(|err| RpcErrorPayload::new(ErrorCode::InternalError, err))?
-                    .into_iter()
-                    .find(|p| p.id == preset_id)
-                    .ok_or_else(|| {
-                        RpcErrorPayload::new(
-                            ErrorCode::NotFound,
-                            format!("Preset '{preset_id}' not found"),
-                        )
-                    })?;
-                let mcp_specs = preset
-                    .mcp_servers
-                    .into_iter()
-                    .map(|m| crate::acp::protocol::McpServerSpec {
-                        name: m.name,
-                        transport: m.transport,
-                        command: m.command,
-                        args: m.args,
-                        environment: std::collections::BTreeMap::new(),
-                        url: m.url,
-                        headers: std::collections::BTreeMap::new(),
-                    })
-                    .collect();
-                (
-                    Some(preset.protocol),
-                    preset.additional_directories,
-                    preset.system_prompt,
-                    mcp_specs,
-                )
-            } else {
-                (None, Vec::new(), None, Vec::new())
-            }
+    let (
+        protocol,
+        additional_directories,
+        system_prompt,
+        mcp_servers,
+        preset_initial_settings,
+    ) = if interaction == crate::launch::InteractionMode::Acp {
+        if let Some(preset_id) = request.preset_id.as_deref() {
+            let preset = crate::acp_presets::list(db)
+                .map_err(|err| RpcErrorPayload::new(ErrorCode::InternalError, err))?
+                .into_iter()
+                .find(|p| p.id == preset_id)
+                .ok_or_else(|| {
+                    RpcErrorPayload::new(
+                        ErrorCode::NotFound,
+                        format!("Preset '{preset_id}' not found"),
+                    )
+                })?;
+            let mcp_specs = preset
+                .mcp_servers
+                .into_iter()
+                .map(|m| crate::acp::protocol::McpServerSpec {
+                    name: m.name,
+                    transport: m.transport,
+                    command: m.command,
+                    args: m.args,
+                    environment: std::collections::BTreeMap::new(),
+                    url: m.url,
+                    headers: std::collections::BTreeMap::new(),
+                })
+                .collect();
+            (
+                Some(preset.protocol),
+                preset.additional_directories,
+                preset.system_prompt,
+                mcp_specs,
+                preset.initial_settings,
+            )
         } else {
-            (None, Vec::new(), None, Vec::new())
-        };
+            (None, Vec::new(), None, Vec::new(), Vec::new())
+        }
+    } else {
+        (None, Vec::new(), None, Vec::new(), Vec::new())
+    };
 
-    let directory = request.worktree_path.or(request.directory);
-    let is_remote = request.target_id.is_some()
-        || request
-            .project_id
+    // Parse & merge pre-launch ACP initial settings (explicit request overrides preset per selector).
+    let acp_initial_settings = if interaction == crate::launch::InteractionMode::Acp {
+        let parsed_req: Vec<crate::acp::AcpInitialSetting> = request
+            .acp_initial_settings
+            .into_iter()
+            .map(|val| {
+                serde_json::from_value(val).map_err(|err| {
+                    RpcErrorPayload::new(
+                        ErrorCode::InvalidRequest,
+                        format!("Invalid acp_initial_settings entry: {err}"),
+                    )
+                })
+            })
+            .collect::<Result<_, _>>()?;
+        let clean_req = crate::acp::sanitize_initial_settings(&parsed_req)
+            .map_err(|err| RpcErrorPayload::new(ErrorCode::InvalidRequest, err))?;
+        let mut merged: Vec<crate::acp::AcpInitialSetting> = Vec::new();
+        for setting in preset_initial_settings {
+            if !clean_req.iter().any(|r| r.selector == setting.selector)
+                && !merged.iter().any(|m| m.selector == setting.selector)
+            {
+                merged.push(setting);
+            }
+        }
+        merged.extend(clean_req);
+        crate::acp::sanitize_initial_settings(&merged)
+            .map_err(|err| RpcErrorPayload::new(ErrorCode::InvalidRequest, err))?
+    } else if !request.acp_initial_settings.is_empty() {
+        return Err(RpcErrorPayload::new(
+            ErrorCode::InvalidRequest,
+            "acpInitialSettings：只有 ACP 对话可以预选模式、模型或思考强度",
+        ));
+    } else {
+        Vec::new()
+    };
+
+    // Map initial attachments (strictly ACP-only; never silently drop).
+    let initial_attachments = map_attachments(&request.initial_attachments);
+    if !initial_attachments.is_empty() && interaction != crate::launch::InteractionMode::Acp {
+        return Err(RpcErrorPayload::new(
+            ErrorCode::InvalidRequest,
+            "initialAttachments：只有 ACP 对话可以携带初始附件",
+        ));
+    }
+
+    let mut directory = request
+        .worktree_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            request
+                .directory
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .map(str::to_owned);
+    let mut target_id = request
+        .target_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    let mut req_project_id = request
+        .project_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+
+    let mut workspace_binding = None;
+    if let Some(ws_id) = request
+        .workspace_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let binding = resolve_workspace_binding(
+            db,
+            ws_id,
+            request.repository_id.as_deref(),
+            target_id.as_deref(),
+        )?;
+        if directory.is_none() {
+            directory = Some(binding.directory.clone());
+        }
+        if target_id.is_none() && binding.target_id.is_some() {
+            target_id = binding.target_id.clone();
+        }
+        if req_project_id.is_none() {
+            req_project_id = binding.project_id.clone();
+        }
+        workspace_binding = Some(binding);
+    }
+
+    let is_remote = target_id.is_some()
+        || req_project_id
             .as_deref()
             .is_some_and(|id| id.starts_with("remote:"));
+
+    if !is_remote {
+        if let Some(raw_dir) = directory.as_deref() {
+            if raw_dir == "~" || raw_dir.starts_with("~/") || raw_dir.starts_with("~\\") {
+                let expanded = expand_local_path(raw_dir)?;
+                directory = Some(expanded.to_string_lossy().into_owned());
+            }
+        }
+    }
 
     let project_id = if is_remote {
         Some(resolve_remote_project_key(
             db,
-            request.target_id.as_deref(),
-            request.project_id.as_deref(),
+            target_id.as_deref(),
+            req_project_id.as_deref(),
             directory.as_deref(),
         )?)
     } else {
-        request.project_id
+        req_project_id
     };
 
     let resume_id = request
         .resume_native_id
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty());
+
+    if !initial_attachments.is_empty() && resume_id.is_some() {
+        return Err(RpcErrorPayload::new(
+            ErrorCode::InvalidRequest,
+            "initialAttachments：恢复既有会话不能同时发送初始附件",
+        ));
+    }
+
+    let (worktree_intent, task_text, worktree) = match request
+        .worktree_mode
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        None | Some("given") => (
+            crate::launch::WorktreeIntent::Given,
+            None,
+            crate::launch::WorktreeLaunchOptions::default(),
+        ),
+        Some("create") => {
+            if resume_id.is_some() {
+                return Err(RpcErrorPayload::new(
+                    ErrorCode::InvalidRequest,
+                    "Cannot create a new Git worktree when resuming an existing session",
+                ));
+            }
+            if is_remote {
+                return Err(RpcErrorPayload::new(
+                    ErrorCode::InvalidRequest,
+                    "Creating a new Git worktree is only supported for local repositories",
+                ));
+            }
+            let base: Option<crate::git_worktree::WorktreeBase> = match request.worktree_base {
+                Some(val) if !val.is_null() => Some(serde_json::from_value(val).map_err(|err| {
+                    RpcErrorPayload::new(
+                        ErrorCode::InvalidRequest,
+                        format!("Invalid worktree_base specification: {err}"),
+                    )
+                })?),
+                _ => None,
+            };
+            let branch = request
+                .worktree_branch
+                .map(|b| b.trim().to_owned())
+                .filter(|b| !b.is_empty());
+            (
+                crate::launch::WorktreeIntent::Explicit,
+                request.initial_prompt.clone(),
+                crate::launch::WorktreeLaunchOptions {
+                    base,
+                    branch,
+                    operation_id: None,
+                    retry_directory: None,
+                },
+            )
+        }
+        Some(other) => {
+            return Err(RpcErrorPayload::new(
+                ErrorCode::InvalidRequest,
+                format!("Unsupported worktree_mode '{other}'"),
+            ));
+        }
+    };
 
     let (session_id, remote_intent, envelope_resume_native_id, initial_prompt) =
         match (interaction, is_remote, resume_id) {
@@ -1073,7 +1594,7 @@ pub(crate) fn build_launch_envelope(
             ),
         };
 
-    Ok(crate::launch::LaunchEnvelope {
+    let envelope = crate::launch::LaunchEnvelope {
         request: crate::launch::LaunchRequest {
             tool_id: request.tool_id,
             project_id,
@@ -1087,25 +1608,27 @@ pub(crate) fn build_launch_envelope(
             remote_intent,
             interaction: Some(interaction),
         },
-        worktree_intent: crate::launch::WorktreeIntent::Given,
-        task_text: None,
-        worktree: crate::launch::WorktreeLaunchOptions::default(),
+        worktree_intent,
+        task_text,
+        worktree,
         acp_terminal_login: false,
         resume_native_id: envelope_resume_native_id,
         protocol,
         additional_directories,
         system_prompt,
         mcp_servers,
-        acp_initial_settings: Vec::new(),
-        initial_attachments: Vec::new(),
-    })
+        acp_initial_settings,
+        initial_attachments,
+    };
+
+    Ok((envelope, workspace_binding))
 }
 
 fn handle_launch_session(
     ctx: &RpcContext,
     request: RemoteLaunchRequest,
 ) -> Result<RpcResponse, RpcErrorPayload> {
-    let envelope = build_launch_envelope(&ctx.db, request)?;
+    let (envelope, workspace_binding) = build_launch_envelope_with_workspace(&ctx.db, request)?;
     let Some(app) = &ctx.app else {
         return Err(RpcErrorPayload::new(
             ErrorCode::UnsupportedCapability,
@@ -1114,6 +1637,29 @@ fn handle_launch_session(
     };
     let result = crate::commands::launch_now(app, envelope)
         .map_err(|err| RpcErrorPayload::new(ErrorCode::InvalidRequest, err.message))?;
+    if let (Some(binding), Some(session_id)) = (workspace_binding, result.session_id.as_deref()) {
+        let resolved_dir = crate::acp::snapshot(session_id)
+            .ok()
+            .map(|snap| snap.directory)
+            .or_else(|| {
+                crate::session_host::list()
+                    .into_iter()
+                    .find(|s| s.id == session_id)
+                    .map(|s| s.directory)
+            })
+            .filter(|d| !d.trim().is_empty())
+            .unwrap_or(binding.directory);
+        let _ = crate::workspaces::remember_session(
+            &ctx.db,
+            &crate::workspaces::SessionContext {
+                session_id: session_id.to_owned(),
+                workspace_id: binding.workspace_id,
+                repository_id: binding.repository_id,
+                host_id: binding.host_id,
+                directory: resolved_dir,
+            },
+        );
+    }
     Ok(RpcResponse::LaunchResult {
         result: to_json(&result)?,
     })
@@ -2168,5 +2714,503 @@ mod tests {
             }
             other => panic!("expected ActionAck from acp_close, got {other:?}"),
         }
+    }
+
+    fn init_temp_git_repo() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().expect("git repo dir");
+        let run_git = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .current_dir(dir.path())
+                .args(args)
+                .status()
+                .expect("run git");
+            assert!(status.success(), "git {args:?} failed");
+        };
+        run_git(&["init", "-b", "main"]);
+        run_git(&["config", "user.email", "test@cliora.dev"]);
+        run_git(&["config", "user.name", "Cliora Test"]);
+        std::fs::write(dir.path().join("README.md"), "# demo\n").unwrap();
+        run_git(&["add", "README.md"]);
+        run_git(&["commit", "-m", "initial"]);
+        dir
+    }
+
+    #[tokio::test]
+    async fn launch_catalog_enriches_adapters_workspaces_home_and_acp_config_catalog() {
+        let db = setup_db_with_devices();
+
+        // Create a real business workspace with a local Git repository directory.
+        let repo_dir = init_temp_git_repo();
+        let host_id = crate::workspaces::local_host_id().expect("local host id");
+        let created_ws = crate::workspaces::create(&db, &host_id, "Payments Platform")
+            .expect("create business workspace");
+        let repo_str = repo_dir.path().to_string_lossy().to_string();
+        let added = crate::workspaces::add_paths(
+            &db,
+            &host_id,
+            &created_ws.id,
+            std::slice::from_ref(&repo_str),
+            created_ws.revision,
+        )
+        .expect("add workspace member");
+        assert!(added.iter().all(|m| m.error.is_none()), "member errors: {added:?}");
+
+        // Record an observed ACP config catalog entry.
+        let observed = AcpSessionConfig {
+            modes: None,
+            options: vec![crate::acp::capabilities::AcpConfigOption {
+                id: "model".into(),
+                name: "Model".into(),
+                description: None,
+                category: Some("model".into()),
+                kind: "select",
+                current_value: json!("claude-sonnet-4-5"),
+                options: vec![crate::acp::capabilities::AcpConfigChoice {
+                    value: "claude-sonnet-4-5".into(),
+                    name: "Claude Sonnet 4.5".into(),
+                    description: None,
+                    group: None,
+                }],
+            }],
+            models: None,
+        };
+        crate::acp::config_catalog::record_at(
+            &db,
+            "claude_code",
+            ProtocolPreference::Auto,
+            &observed,
+            1_765_009_000,
+        )
+        .expect("record acp config catalog");
+
+        let ctx = make_ctx(Arc::clone(&db));
+        match dispatch_rpc(ctx, RpcRequest::LaunchCatalog).await {
+            RpcResult::Ok {
+                data: RpcResponse::LaunchCatalog(catalog),
+            } => {
+                // Real business workspaces returned (not session contexts).
+                assert!(
+                    catalog.workspaces.iter().any(|w| {
+                        w["id"] == created_ws.id
+                            && w["name"] == "Payments Platform"
+                            && w["repositories"].is_array()
+                            && !w["repositories"].as_array().unwrap().is_empty()
+                    }),
+                    "expected real business workspace in launch catalog, got: {:?}",
+                    catalog.workspaces
+                );
+                // Adapters enriched with installed / acpSupported / yoloSupported / launchSupported.
+                assert!(!catalog.adapters.is_empty());
+                for adapter in &catalog.adapters {
+                    assert!(adapter["installed"].is_boolean(), "missing installed on {adapter}");
+                    assert!(
+                        adapter["acpSupported"].is_boolean(),
+                        "missing acpSupported on {adapter}"
+                    );
+                    assert!(
+                        adapter["yoloSupported"].is_boolean(),
+                        "missing yoloSupported on {adapter}"
+                    );
+                    assert!(
+                        adapter["launchSupported"].is_boolean(),
+                        "missing launchSupported on {adapter}"
+                    );
+                }
+                // Home directory & persisted ACP config catalog included.
+                assert_eq!(
+                    catalog.home_directory,
+                    dirs::home_dir().map(|p| p.to_string_lossy().into_owned())
+                );
+                assert_eq!(catalog.acp_config_catalog.len(), 1);
+                assert_eq!(catalog.acp_config_catalog[0]["toolId"], "claude_code");
+                assert_eq!(catalog.acp_config_catalog[0]["protocol"], "auto");
+            }
+            other => panic!("expected LaunchCatalog response, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn list_directories_and_worktree_base_preview_cover_local_git_errors_and_authz() {
+        let db = setup_db_with_devices();
+        let root = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir(root.path().join("beta")).unwrap();
+        std::fs::create_dir(root.path().join("Alpha")).unwrap();
+        std::fs::create_dir(root.path().join(".hidden")).unwrap();
+        let plain_file = root.path().join("readme.txt");
+        std::fs::write(&plain_file, "hello").unwrap();
+
+        // Both ListDirectories and WorktreeBasePreview are ReadOnly in authz.
+        let list_wire = serde_json::to_vec(&WireMessage::Request {
+            id: 201,
+            request: RpcRequest::ListDirectories {
+                target_id: None,
+                path: Some(root.path().to_string_lossy().into_owned()),
+            },
+        })
+        .unwrap();
+        assert!(matches!(
+            parse_and_authorize(&db, "dev-ro", TransportKind::Lan, &list_wire),
+            Ok(AuthorizedWireMessage::Request { id: 201, .. })
+        ));
+        let preview_wire = serde_json::to_vec(&WireMessage::Request {
+            id: 202,
+            request: RpcRequest::WorktreeBasePreview {
+                directory: root.path().to_string_lossy().into_owned(),
+                base: None,
+                task_text: Some("fix parser".into()),
+            },
+        })
+        .unwrap();
+        assert!(matches!(
+            parse_and_authorize(&db, "dev-ro", TransportKind::Lan, &preview_wire),
+            Ok(AuthorizedWireMessage::Request { id: 202, .. })
+        ));
+
+        let ctx = make_ctx(Arc::clone(&db));
+
+        // 1. Plain directory lists sorted visible child dirs and reports is_git_repo = false.
+        match dispatch_rpc(
+            ctx.clone(),
+            RpcRequest::ListDirectories {
+                target_id: None,
+                path: Some(root.path().to_string_lossy().into_owned()),
+            },
+        )
+        .await
+        {
+            RpcResult::Ok {
+                data:
+                    RpcResponse::Directories {
+                        parent,
+                        items,
+                        truncated,
+                        is_git_repo,
+                    },
+            } => {
+                let canon = root.path().canonicalize().unwrap();
+                assert_eq!(parent, canon.to_string_lossy());
+                assert!(!truncated);
+                assert!(!is_git_repo);
+                assert_eq!(items.len(), 2);
+                assert!(items[0].ends_with("Alpha"), "expected Alpha first: {items:?}");
+                assert!(items[1].ends_with("beta"), "expected beta second: {items:?}");
+            }
+            other => panic!("expected Directories, got {other:?}"),
+        }
+
+        // 2. Non-existent directory -> NotFound; file path -> InvalidRequest; unknown SSH target -> NotFound.
+        match dispatch_rpc(
+            ctx.clone(),
+            RpcRequest::ListDirectories {
+                target_id: None,
+                path: Some(root.path().join("does-not-exist").to_string_lossy().into_owned()),
+            },
+        )
+        .await
+        {
+            RpcResult::Err { error } => assert_eq!(error.code, ErrorCode::NotFound),
+            other => panic!("expected NotFound, got {other:?}"),
+        }
+        match dispatch_rpc(
+            ctx.clone(),
+            RpcRequest::ListDirectories {
+                target_id: None,
+                path: Some(plain_file.to_string_lossy().into_owned()),
+            },
+        )
+        .await
+        {
+            RpcResult::Err { error } => assert_eq!(error.code, ErrorCode::InvalidRequest),
+            other => panic!("expected InvalidRequest for file path, got {other:?}"),
+        }
+        match dispatch_rpc(
+            ctx.clone(),
+            RpcRequest::ListDirectories {
+                target_id: Some("missing-ssh-target".into()),
+                path: None,
+            },
+        )
+        .await
+        {
+            RpcResult::Err { error } => assert_eq!(error.code, ErrorCode::NotFound),
+            other => panic!("expected NotFound for missing remote target, got {other:?}"),
+        }
+
+        // 3. WorktreeBasePreview fails cleanly on non-Git dir, succeeds on real Git repo.
+        match dispatch_rpc(
+            ctx.clone(),
+            RpcRequest::WorktreeBasePreview {
+                directory: root.path().to_string_lossy().into_owned(),
+                base: None,
+                task_text: None,
+            },
+        )
+        .await
+        {
+            RpcResult::Err { error } => assert_eq!(error.code, ErrorCode::InvalidRequest),
+            other => panic!("expected InvalidRequest for non-git dir, got {other:?}"),
+        }
+
+        let git_dir = tempfile::tempdir().expect("git repo dir");
+        let run_git = |args: &[&str]| {
+            let status = std::process::Command::new("git")
+                .current_dir(git_dir.path())
+                .args(args)
+                .status()
+                .expect("run git");
+            assert!(status.success(), "git {args:?} failed");
+        };
+        run_git(&["init", "-b", "main"]);
+        run_git(&["config", "user.email", "test@cliora.dev"]);
+        run_git(&["config", "user.name", "Cliora Test"]);
+        std::fs::write(git_dir.path().join("README.md"), "# demo\n").unwrap();
+        run_git(&["add", "README.md"]);
+        run_git(&["commit", "-m", "initial"]);
+
+        match dispatch_rpc(
+            ctx.clone(),
+            RpcRequest::ListDirectories {
+                target_id: None,
+                path: Some(git_dir.path().to_string_lossy().into_owned()),
+            },
+        )
+        .await
+        {
+            RpcResult::Ok {
+                data: RpcResponse::Directories { is_git_repo, .. },
+            } => assert!(is_git_repo, "git repo must report is_git_repo=true"),
+            other => panic!("expected Directories for git repo, got {other:?}"),
+        }
+
+        match dispatch_rpc(
+            ctx,
+            RpcRequest::WorktreeBasePreview {
+                directory: git_dir.path().to_string_lossy().into_owned(),
+                base: Some(json!({ "kind": "head" })),
+                task_text: Some("mobile launcher worktree".into()),
+            },
+        )
+        .await
+        {
+            RpcResult::Ok {
+                data: RpcResponse::WorktreeBasePreview { preview },
+            } => {
+                assert_eq!(preview["available"], true, "preview: {preview}");
+                assert_eq!(preview["kind"], "head");
+                assert!(preview["shortCommit"].as_str().is_some());
+                assert!(preview["proposedBranch"].as_str().is_some());
+            }
+            other => panic!("expected WorktreeBasePreview, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn build_launch_envelope_maps_workspace_worktree_attachments_and_merged_initial_settings() {
+        use mobile_protocol::{
+            RemoteAcpAttachment, RemoteLaunchInteraction, RemoteLaunchMode, RemoteLaunchRequest,
+        };
+
+        let db = setup_db_with_devices();
+        let host_id = crate::workspaces::local_host_id().expect("local host id");
+        let repo_dir = init_temp_git_repo();
+        let repo_str = repo_dir.path().to_string_lossy().to_string();
+        let ws = crate::workspaces::create(&db, &host_id, "Core Suite").expect("create ws");
+        let added = crate::workspaces::add_paths(
+            &db,
+            &host_id,
+            &ws.id,
+            std::slice::from_ref(&repo_str),
+            ws.revision,
+        )
+        .expect("add member");
+        let repo_id = added[0].repository_id.clone().expect("repo id");
+
+        // Create an ACP preset with initial settings (mode + model).
+        let preset = crate::acp_presets::save(
+            &db,
+            crate::acp_presets::AcpLaunchPresetDraft {
+                id: None,
+                name: "Architect Preset".into(),
+                protocol: ProtocolPreference::Auto,
+                additional_directories: Vec::new(),
+                system_prompt: None,
+                mcp_servers: Vec::new(),
+                endpoint_id: None,
+                initial_settings: vec![
+                    crate::acp::AcpInitialSetting {
+                        selector: crate::acp::InitialSettingSelector::Mode,
+                        config_id: Some("mode".into()),
+                        value: "architect".into(),
+                    },
+                    crate::acp::AcpInitialSetting {
+                        selector: crate::acp::InitialSettingSelector::Model,
+                        config_id: Some("model".into()),
+                        value: "preset-model".into(),
+                    },
+                ],
+            },
+        )
+        .expect("save preset");
+
+        // 1. Workspace fallback + worktree create + attachments + merged settings (request overrides model, adds thought_level).
+        let envelope = super::build_launch_envelope(
+            &db,
+            RemoteLaunchRequest {
+                tool_id: "claude_code".into(),
+                interaction: RemoteLaunchInteraction::Acp,
+                project_id: None,
+                workspace_id: Some(ws.id.clone()),
+                repository_id: Some(repo_id.clone()),
+                directory: None,
+                worktree_path: None,
+                worktree_mode: Some("create".into()),
+                worktree_base: Some(json!({ "kind": "reference", "reference": "origin/main" })),
+                worktree_branch: Some("feat/mobile-ws".into()),
+                target_id: None,
+                preset_id: Some(preset.id.clone()),
+                mode: RemoteLaunchMode::Normal,
+                initial_prompt: Some("review design".into()),
+                initial_attachments: vec![RemoteAcpAttachment::Image {
+                    mime_type: "image/png".into(),
+                    data_base64: "iVBORw0KGgo=".into(),
+                }],
+                acp_initial_settings: vec![
+                    json!({ "selector": "model", "configId": "model", "value": "override-model" }),
+                    json!({ "selector": "thought_level", "configId": "effort", "value": "high" }),
+                ],
+                resume_native_id: None,
+            },
+        )
+        .expect("envelope builds cleanly");
+
+        let expected_dir = repo_dir.path().canonicalize().unwrap();
+        assert_eq!(
+            envelope
+                .request
+                .directory
+                .as_deref()
+                .and_then(|d| std::path::Path::new(d).canonicalize().ok()),
+            Some(expected_dir)
+        );
+        assert_eq!(envelope.worktree_intent, crate::launch::WorktreeIntent::Explicit);
+        assert_eq!(envelope.task_text.as_deref(), Some("review design"));
+        assert_eq!(
+            envelope.worktree.base,
+            Some(crate::git_worktree::WorktreeBase::Reference {
+                reference: "origin/main".into(),
+            })
+        );
+        assert_eq!(envelope.worktree.branch.as_deref(), Some("feat/mobile-ws"));
+        assert_eq!(envelope.initial_attachments.len(), 1);
+        assert_eq!(envelope.acp_initial_settings.len(), 3);
+        assert!(envelope.acp_initial_settings.iter().any(|s| {
+            s.selector == crate::acp::InitialSettingSelector::Mode && s.value == "architect"
+        }));
+        assert!(envelope.acp_initial_settings.iter().any(|s| {
+            s.selector == crate::acp::InitialSettingSelector::Model && s.value == "override-model"
+        }));
+        assert!(envelope.acp_initial_settings.iter().any(|s| {
+            s.selector == crate::acp::InitialSettingSelector::ThoughtLevel && s.value == "high"
+        }));
+
+        // 2. Refuse worktree_mode = "create" with resume_native_id.
+        let err_resume = super::build_launch_envelope(
+            &db,
+            RemoteLaunchRequest {
+                tool_id: "claude_code".into(),
+                interaction: RemoteLaunchInteraction::Acp,
+                project_id: None,
+                workspace_id: None,
+                repository_id: None,
+                directory: Some(repo_str.clone()),
+                worktree_path: None,
+                worktree_mode: Some("create".into()),
+                worktree_base: None,
+                worktree_branch: None,
+                target_id: None,
+                preset_id: None,
+                mode: RemoteLaunchMode::Normal,
+                initial_prompt: None,
+                initial_attachments: Vec::new(),
+                acp_initial_settings: Vec::new(),
+                resume_native_id: Some("native-123".into()),
+            },
+        )
+        .expect_err("worktree create + resume must fail");
+        assert_eq!(err_resume.code, ErrorCode::InvalidRequest);
+
+        // 3. Refuse worktree_mode = "create" on remote target.
+        db.with_connection(|conn| {
+            conn.execute(
+                "INSERT INTO remote_targets
+                   (id, name, host, port, user_name, auth_method, identity_file, ssh_config, default_path, enabled, created_at, updated_at)
+                 VALUES ('ssh-build', 'Build Box', '10.0.0.5', 22, 'dev', 'agent', NULL, NULL, '/srv', 1, 100, 100)",
+                [],
+            )
+            .map_err(|e| e.to_string())?;
+            conn.execute(
+                "INSERT INTO remote_projects
+                   (id, target_id, name, path, preferred_tool, updated_at)
+                 VALUES ('rp-build', 'ssh-build', 'RemoteApp', '/srv/app', NULL, 100)",
+                [],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(())
+        })
+        .expect("seed remote target");
+
+        let err_remote = super::build_launch_envelope(
+            &db,
+            RemoteLaunchRequest {
+                tool_id: "claude_code".into(),
+                interaction: RemoteLaunchInteraction::Acp,
+                project_id: None,
+                workspace_id: None,
+                repository_id: None,
+                directory: Some("/srv/app".into()),
+                worktree_path: None,
+                worktree_mode: Some("create".into()),
+                worktree_base: None,
+                worktree_branch: None,
+                target_id: Some("ssh-build".into()),
+                preset_id: None,
+                mode: RemoteLaunchMode::Normal,
+                initial_prompt: None,
+                initial_attachments: Vec::new(),
+                acp_initial_settings: Vec::new(),
+                resume_native_id: None,
+            },
+        )
+        .expect_err("worktree create on remote must fail");
+        assert_eq!(err_remote.code, ErrorCode::InvalidRequest);
+
+        // 4. Refuse initial_attachments on Terminal launch (never silently drop).
+        let err_pty_att = super::build_launch_envelope(
+            &db,
+            RemoteLaunchRequest {
+                tool_id: "claude_code".into(),
+                interaction: RemoteLaunchInteraction::Terminal,
+                project_id: None,
+                workspace_id: None,
+                repository_id: None,
+                directory: Some(repo_str),
+                worktree_path: None,
+                worktree_mode: None,
+                worktree_base: None,
+                worktree_branch: None,
+                target_id: None,
+                preset_id: None,
+                mode: RemoteLaunchMode::Normal,
+                initial_prompt: Some("hi".into()),
+                initial_attachments: vec![RemoteAcpAttachment::Image {
+                    mime_type: "image/png".into(),
+                    data_base64: "iVBORw0KGgo=".into(),
+                }],
+                acp_initial_settings: Vec::new(),
+                resume_native_id: None,
+            },
+        )
+        .expect_err("terminal launch with attachments must fail");
+        assert_eq!(err_pty_att.code, ErrorCode::InvalidRequest);
     }
 }
