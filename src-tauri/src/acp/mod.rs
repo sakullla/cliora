@@ -916,6 +916,18 @@ struct ProjectedToolState {
     suppressed: bool,
 }
 
+type ProjectedToolKey = (Option<String>, String);
+type PlanTaskList = Vec<(String, AcpPlanEntry)>;
+type PlanTasksMap = HashMap<ProjectedToolKey, PlanTaskList>;
+
+/// Completion state for an isolated v2 `session/resume` child history replay.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SubagentReplaySignal {
+    Pending,
+    Completed,
+    Disconnected,
+}
+
 /// Isolated, bounded read-only capture used while lazily loading one child
 /// subagent's history via `session/load` or `session/resume(replay=true)`.
 /// Never touches the parent session's `native_session_id` or `replaying`.
@@ -924,6 +936,13 @@ struct SubagentHistoryCapture {
     timeline: Timeline,
     item_limit: usize,
     truncated: bool,
+    /// Suppressed/projected tool calls tracked inside isolated child replay so
+    /// sparse updates and v2 `tool_call_content_chunk` never resurrect raw cards.
+    projected_tools: HashMap<String, ProjectedToolState>,
+    /// Accumulated `PlanTaskUpsert` entries scoped to this isolated replay.
+    plan_tasks: HashMap<String, Vec<(String, AcpPlanEntry)>>,
+    /// Wakes `load_subagent_history` when v2 `replay_complete` arrives or the session closes.
+    done: Arc<(Mutex<SubagentReplaySignal>, Condvar)>,
 }
 
 pub(crate) struct Session {
@@ -1088,10 +1107,10 @@ pub(crate) struct Session {
     logout_method: Mutex<Option<&'static str>>,
     /// Latest root-scope cursor anchor reported by `cursor_update`.
     last_cursor: Mutex<Option<String>>,
-    /// Suppressed/projected tool calls tracked by `toolCallId` across sparse updates.
-    projected_tools: Mutex<HashMap<String, ProjectedToolState>>,
-    /// Task items accumulated by adapter `PlanTaskUpsert` projections per `plan_id`.
-    plan_tasks: Mutex<HashMap<String, Vec<(String, AcpPlanEntry)>>>,
+    /// Suppressed/projected tool calls tracked by `(subagent, toolCallId)` across sparse updates.
+    projected_tools: Mutex<HashMap<ProjectedToolKey, ProjectedToolState>>,
+    /// Task items accumulated by adapter `PlanTaskUpsert` projections per `(subagent, plan_id)`.
+    plan_tasks: Mutex<PlanTasksMap>,
     /// Active isolated subagent history loader, if one is currently running.
     subagent_loader: Mutex<Option<SubagentHistoryCapture>>,
     /// Bounded in-memory cache of lazily loaded child subagent histories.
@@ -2306,7 +2325,12 @@ impl Session {
             // The v2 foreground: the only signal that settles a v2 turn.
             "state_update" => self.apply_state_update(&update, child),
             // The replay ended. It ends the replay only: no turn end, no idle.
-            "replay_complete" => self.replay_complete(),
+            // A child session's replay_complete must never close root replay.
+            "replay_complete" => {
+                if child.is_none() {
+                    self.replay_complete();
+                }
+            }
             "subagent_update" => self.register_subagent(&update, child),
             "plan_update" | "plan_removed" | "compaction_update" | "compaction_summary_chunk" => {
                 self.apply_plan_or_compaction(kind, &update, child)
@@ -2865,19 +2889,13 @@ impl Session {
         }
     }
 
-    /// Merge remembered tool identity onto a sparse follow-up `tool_call_update`
-    /// so adapter normalizers can still identify the tool when the agent omits
-    /// `name`/`title`/`_meta` on completion.
-    fn enrich_projected_tool_update(&self, call_id: Option<&str>, update: &Value) -> Value {
-        let Some(call_id) = call_id else {
-            return update.clone();
-        };
-        let remembered = guard(&self.projected_tools).get(call_id).cloned();
-        let Some(state) = remembered else {
-            return update.clone();
-        };
+    fn projected_tool_key(subagent: Option<&str>, call_id: &str) -> ProjectedToolKey {
+        (subagent.map(ToOwned::to_owned), call_id.to_owned())
+    }
+
+    fn merge_tool_identity(update: &Value, identity: &Value) -> Value {
         let mut merged = update.clone();
-        if let (Some(dst), Some(src)) = (merged.as_object_mut(), state.tool_identity.as_object()) {
+        if let (Some(dst), Some(src)) = (merged.as_object_mut(), identity.as_object()) {
             for key in ["name", "toolName", "title", "_meta"] {
                 if !dst.contains_key(key) {
                     if let Some(value) = src.get(key) {
@@ -2887,6 +2905,21 @@ impl Session {
             }
         }
         merged
+    }
+
+    /// Merge remembered tool identity onto a sparse follow-up `tool_call_update`
+    /// so adapter normalizers can still identify the tool when the agent omits
+    /// `name`/`title`/`_meta` on completion.
+    fn enrich_projected_tool_update(&self, subagent: Option<&str>, call_id: Option<&str>, update: &Value) -> Value {
+        let Some(call_id) = call_id else {
+            return update.clone();
+        };
+        let key = Self::projected_tool_key(subagent, call_id);
+        let remembered = guard(&self.projected_tools).get(&key).cloned();
+        let Some(state) = remembered else {
+            return update.clone();
+        };
+        Self::merge_tool_identity(update, &state.tool_identity)
     }
 
     fn extract_tool_identity(update: &Value) -> Value {
@@ -2899,8 +2932,42 @@ impl Session {
         Value::Object(map)
     }
 
+    fn record_projected_tool_in(
+        map: &mut HashMap<ProjectedToolKey, ProjectedToolState>,
+        subagent: Option<&str>,
+        call_id: &str,
+        update: &Value,
+        subagent_session_id: Option<String>,
+        suppressed: bool,
+    ) {
+        let key = Self::projected_tool_key(subagent, call_id);
+        if map.len() >= 1_024 && !map.contains_key(&key) {
+            map.clear();
+        }
+        let mut identity = map
+            .get(&key)
+            .and_then(|existing| existing.tool_identity.as_object().cloned())
+            .unwrap_or_default();
+        if let Some(fresh) = Self::extract_tool_identity(update).as_object() {
+            for (k, v) in fresh {
+                identity.entry(k.clone()).or_insert_with(|| v.clone());
+            }
+        }
+        let prev_subagent = map.get(&key).and_then(|existing| existing.subagent_session_id.clone());
+        let prev_suppressed = map.get(&key).is_some_and(|existing| existing.suppressed);
+        map.insert(
+            key,
+            ProjectedToolState {
+                tool_identity: Value::Object(identity),
+                subagent_session_id: subagent_session_id.or(prev_subagent),
+                suppressed: suppressed || prev_suppressed,
+            },
+        );
+    }
+
     fn record_projected_tool(
         &self,
+        subagent: Option<&str>,
         call_id: Option<&str>,
         update: &Value,
         subagent_session_id: Option<String>,
@@ -2910,27 +2977,44 @@ impl Session {
             return;
         };
         let mut map = guard(&self.projected_tools);
-        if map.len() >= 1_024 && !map.contains_key(call_id) {
-            map.clear();
+        Self::record_projected_tool_in(&mut map, subagent, call_id, update, subagent_session_id, suppressed);
+    }
+
+    fn upsert_plan_task_in(
+        tasks_map: &mut PlanTasksMap,
+        subagent: Option<&str>,
+        plan_id: &str,
+        task_id: String,
+        content: Option<String>,
+        status: Option<&'static str>,
+        priority: Option<&'static str>,
+    ) -> Vec<AcpPlanEntry> {
+        let key = (subagent.map(ToOwned::to_owned), plan_id.to_owned());
+        if tasks_map.len() >= 256 && !tasks_map.contains_key(&key) {
+            tasks_map.clear();
         }
-        let mut identity = map
-            .get(call_id)
-            .and_then(|existing| existing.tool_identity.as_object().cloned())
-            .unwrap_or_default();
-        if let Some(fresh) = Self::extract_tool_identity(update).as_object() {
-            for (k, v) in fresh {
-                identity.entry(k.clone()).or_insert_with(|| v.clone());
+        let list = tasks_map.entry(key).or_default();
+        if let Some((_, existing)) = list.iter_mut().find(|(id, _)| id == &task_id) {
+            if let Some(text) = content.filter(|t| !t.trim().is_empty()) {
+                existing.content = text;
             }
+            if let Some(next_status) = status {
+                existing.status = next_status;
+            }
+            if let Some(next_priority) = priority {
+                existing.priority = next_priority;
+            }
+        } else if list.len() < 200 {
+            list.push((
+                task_id,
+                AcpPlanEntry {
+                    content: content.unwrap_or_else(|| "任务".to_owned()),
+                    priority: priority.unwrap_or("medium"),
+                    status: status.unwrap_or("pending"),
+                },
+            ));
         }
-        let prev_subagent = map.get(call_id).and_then(|existing| existing.subagent_session_id.clone());
-        map.insert(
-            call_id.to_owned(),
-            ProjectedToolState {
-                tool_identity: Value::Object(identity),
-                subagent_session_id: subagent_session_id.or(prev_subagent),
-                suppressed,
-            },
-        );
+        list.iter().map(|(_, entry)| entry.clone()).collect()
     }
 
     /// Apply a shared domain projection returned by an adapter ACP hook.
@@ -2948,15 +3032,21 @@ impl Session {
                 let owner = subagent.and_then(|child| guard(&self.children).get(child).cloned().flatten());
                 let (item, child_item) = {
                     let mut timeline = guard(&self.timeline);
-                    let item = timeline.upsert_plan(subagent, &turn_id, &plan_id, entries.clone(), markdown.map(Some));
+                    let item = timeline.upsert_plan(subagent, &turn_id, &plan_id, entries, markdown.map(Some));
                     let child_item = subagent.map(|child| {
                         AcpTimelineItem::Subagent(timeline.sync_subagent_plan(child, owner.as_deref(), &turn_id))
                     });
                     (item, child_item)
                 };
                 if subagent.is_none() {
-                    *guard(&self.plan) = entries.clone();
-                    self.emit_update(AcpUpdate::Plan { entries });
+                    let aggregated: Vec<AcpPlanEntry> = guard(&self.timeline)
+                        .plans()
+                        .into_iter()
+                        .filter(|plan| plan.subagent.is_none())
+                        .flat_map(|plan| plan.entries)
+                        .collect();
+                    *guard(&self.plan) = aggregated.clone();
+                    self.emit_update(AcpUpdate::Plan { entries: aggregated });
                 }
                 self.emit_update(AcpUpdate::Item { item: AcpTimelineItem::Plan(item) });
                 if let Some(child_item) = child_item {
@@ -2968,28 +3058,7 @@ impl Session {
             AcpAdapterProjection::PlanTaskUpsert { plan_id, task_id, content, status, priority, suppress_tool } => {
                 let entries = {
                     let mut tasks_map = guard(&self.plan_tasks);
-                    let list = tasks_map.entry(plan_id.clone()).or_default();
-                    if let Some((_, existing)) = list.iter_mut().find(|(id, _)| id == &task_id) {
-                        if let Some(text) = content.filter(|t| !t.trim().is_empty()) {
-                            existing.content = text;
-                        }
-                        if let Some(next_status) = status {
-                            existing.status = next_status;
-                        }
-                        if let Some(next_priority) = priority {
-                            existing.priority = next_priority;
-                        }
-                    } else if list.len() < 200 {
-                        list.push((
-                            task_id,
-                            AcpPlanEntry {
-                                content: content.unwrap_or_else(|| "任务".to_owned()),
-                                priority: priority.unwrap_or("medium"),
-                                status: status.unwrap_or("pending"),
-                            },
-                        ));
-                    }
-                    list.iter().map(|(_, entry)| entry.clone()).collect::<Vec<_>>()
+                    Self::upsert_plan_task_in(&mut tasks_map, subagent, &plan_id, task_id, content, status, priority)
                 };
                 self.apply_adapter_projection(
                     AcpAdapterProjection::PlanSteps { plan_id, entries, markdown: None, suppress_tool },
@@ -3004,8 +3073,9 @@ impl Session {
                 // `call_id` and a later update revealed `reference_session_id`,
                 // migrate the card cleanly in place so there are zero duplicates.
                 let prev_id = call_id.and_then(|cid| {
+                    let key = Self::projected_tool_key(subagent, cid);
                     guard(&self.projected_tools)
-                        .get(cid)
+                        .get(&key)
                         .and_then(|state| state.subagent_session_id.clone())
                 });
                 let target_session_id = if !proj.session_id.trim().is_empty() {
@@ -3052,18 +3122,25 @@ impl Session {
                     patch.insert("summary".into(), Value::String(summary.to_owned()));
                 }
                 // Register child session ownership so live child updates and
-                // permission requests route to `Scope::Child(...)`.
+                // permission requests route to `Scope::Child(...)`. When migrating
+                // from a provisional `call_id`, drop the stale provisional entry.
                 {
                     let mut children = guard(&self.children);
-                    children.entry(target_session_id.clone()).or_insert_with(|| subagent.map(ToOwned::to_owned));
+                    let migrated_owner = prev_id
+                        .as_deref()
+                        .filter(|p| *p != target_session_id.as_str())
+                        .and_then(|p| children.remove(p))
+                        .unwrap_or_else(|| subagent.map(ToOwned::to_owned));
+                    children.entry(target_session_id.clone()).or_insert_with(|| migrated_owner.clone());
                     if let Some(ref_id) = proj.reference_session_id.as_deref().filter(|s| !s.trim().is_empty()) {
                         if native.as_deref() != Some(ref_id) {
-                            children.entry(ref_id.to_owned()).or_insert_with(|| subagent.map(ToOwned::to_owned));
+                            children.entry(ref_id.to_owned()).or_insert_with(|| migrated_owner.clone());
                         }
                     }
                 }
-                let entry = {
+                let (entry, migrated_provisional) = {
                     let mut timeline = guard(&self.timeline);
+                    let mut migrated = false;
                     // Carry forward earlier metadata if migrating from provisional call_id.
                     if let Some(prev) = prev_id.as_deref().filter(|p| *p != target_session_id.as_str()) {
                         let prev_item_id = timeline::subagent_item_id(prev);
@@ -3089,7 +3166,7 @@ impl Session {
                             if !patch.contains_key("summary") && !old.summary.is_empty() {
                                 patch.insert("summary".into(), Value::String(old.summary));
                             }
-                            timeline.remove(&prev_item_id);
+                            migrated = timeline.remove(&prev_item_id);
                         }
                     }
                     let existing_load_state = match timeline.get(&timeline::subagent_item_id(&target_session_id)) {
@@ -3100,13 +3177,20 @@ impl Session {
                         patch.insert("loadState".into(), Value::String("idle".into()));
                     }
                     let owner = guard(&self.children).get(&target_session_id).cloned().flatten();
-                    timeline.patch_subagent(&target_session_id, owner.as_deref(), &turn_id, &Value::Object(patch))
+                    let entry = timeline.patch_subagent(&target_session_id, owner.as_deref(), &turn_id, &Value::Object(patch));
+                    (entry, migrated)
                 };
                 if let Some(cid) = call_id {
-                    self.record_projected_tool(Some(cid), &Value::Null, Some(target_session_id), suppress_tool);
+                    self.record_projected_tool(subagent, Some(cid), &Value::Null, Some(target_session_id), suppress_tool);
                 }
-                self.emit_update(AcpUpdate::Item { item: AcpTimelineItem::Subagent(entry) });
-                self.trim_timeline();
+                if migrated_provisional {
+                    // The provisional item is gone; a snapshot is what removes it from live views.
+                    self.trim_timeline();
+                    self.publish();
+                } else {
+                    self.emit_update(AcpUpdate::Item { item: AcpTimelineItem::Subagent(entry) });
+                    self.trim_timeline();
+                }
                 suppress_tool
             }
             AcpAdapterProjection::CompactionSettled { compaction_id, status, summary } => {
@@ -3151,7 +3235,7 @@ impl Session {
     fn upsert_tool(&self, update: &Value, subagent: Option<&str>) {
         let turn_id = self.current_turn_id();
         let call_id = update.get("toolCallId").and_then(Value::as_str);
-        let enriched = self.enrich_projected_tool_update(call_id, update);
+        let enriched = self.enrich_projected_tool_update(subagent, call_id, update);
         let projection = crate::adapters::Registry::builtins()
             .get(&self.tool_id)
             .and_then(|adapter| adapter.acp_normalize_tool_call(&enriched));
@@ -3163,7 +3247,7 @@ impl Session {
             Some(other) => {
                 let suppress = self.apply_adapter_projection(other, subagent, call_id);
                 if suppress {
-                    self.record_projected_tool(call_id, &enriched, None, true);
+                    self.record_projected_tool(subagent, call_id, &enriched, None, true);
                     if !self.replaying.load(Ordering::SeqCst) {
                         self.settle_running_compactions(subagent, "completed");
                     }
@@ -3173,7 +3257,10 @@ impl Session {
             None => {
                 // Sparse completion update for a previously suppressed tool call:
                 // keep it suppressed (and settle its subagent state if any).
-                if let Some(state) = call_id.and_then(|cid| guard(&self.projected_tools).get(cid).cloned()) {
+                if let Some(state) = call_id.and_then(|cid| {
+                    let key = Self::projected_tool_key(subagent, cid);
+                    guard(&self.projected_tools).get(&key).cloned()
+                }) {
                     if state.suppressed {
                         if let (Some(sub_id), Some(raw_status)) = (
                             state.subagent_session_id.as_deref(),
@@ -3288,6 +3375,12 @@ impl Session {
     fn append_tool_content(&self, update: &Value, subagent: Option<&str>) {
         let turn_id = self.current_turn_id();
         let call_id = update.get("toolCallId").and_then(Value::as_str);
+        if let Some(cid) = call_id {
+            let key = Self::projected_tool_key(subagent, cid);
+            if guard(&self.projected_tools).get(&key).is_some_and(|state| state.suppressed) {
+                return;
+            }
+        }
         // The variant is v2's; a v1 peer that sends it gets the same handling but
         // no media budget, since a v1 tool result cannot address a record.
         let mut media = match self.version() {
@@ -5007,7 +5100,19 @@ impl Session {
         } else {
             self.diagnostic(&format!("agent 已退出{}", exit_code.map(|code| format!("（退出码 {code}）")).unwrap_or_default()));
         }
+        self.wake_subagent_loader_disconnected();
         self.publish();
+    }
+
+    fn wake_subagent_loader_disconnected(&self) {
+        if let Some(capture) = guard(&self.subagent_loader).as_ref() {
+            let (lock, cv) = &*capture.done;
+            let mut signal = guard(lock);
+            if *signal == SubagentReplaySignal::Pending {
+                *signal = SubagentReplaySignal::Disconnected;
+                cv.notify_all();
+            }
+        }
     }
 
     fn fail(&self, message: &str) {
@@ -5021,6 +5126,7 @@ impl Session {
         *guard(&self.compaction_baseline_used) = None;
         self.diagnostic(message);
         self.notice("error", "", message.to_owned());
+        self.wake_subagent_loader_disconnected();
         self.publish();
     }
 
@@ -7339,15 +7445,22 @@ impl Session {
         if capture.child_session_id != sent {
             return false;
         }
+        let update = params.get("update").cloned().unwrap_or(Value::Null);
+        let kind = update.get("sessionUpdate").and_then(Value::as_str).unwrap_or_default();
+        if kind == "replay_complete" {
+            let (lock, cv) = &*capture.done;
+            *guard(lock) = SubagentReplaySignal::Completed;
+            cv.notify_all();
+            return true;
+        }
         if capture.timeline.items().len() >= capture.item_limit
             || capture.timeline.weight() >= history::MAX_SUBAGENT_HISTORY_CHARS
         {
             capture.truncated = true;
             return true;
         }
-        let update = params.get("update").cloned().unwrap_or(Value::Null);
-        let kind = update.get("sessionUpdate").and_then(Value::as_str).unwrap_or_default();
         let child = Some(capture.child_session_id.as_str());
+        let version = self.version();
         match kind {
             "agent_message_chunk" => {
                 let (text, _) = chunk_parts(&update);
@@ -7393,18 +7506,98 @@ impl Session {
                 capture.timeline.set_message(role, &msg_id, child, "", text.as_deref(), None, None);
             }
             "tool_call" | "tool_call_update" => {
+                let call_id = update.get("toolCallId").and_then(Value::as_str);
+                let enriched = call_id
+                    .and_then(|cid| capture.projected_tools.get(cid))
+                    .map(|state| Self::merge_tool_identity(&update, &state.tool_identity))
+                    .unwrap_or_else(|| update.clone());
                 let adapter_proj = crate::adapters::Registry::builtins()
                     .get(&self.tool_id)
-                    .and_then(|adapter| adapter.acp_normalize_tool_call(&update));
+                    .and_then(|adapter| adapter.acp_normalize_tool_call(&enriched));
+                let mut record_suppressed = |cid: Option<&str>, src: &Value| {
+                    if let Some(cid) = cid {
+                        if capture.projected_tools.len() >= 1_024 && !capture.projected_tools.contains_key(cid) {
+                            capture.projected_tools.clear();
+                        }
+                        let mut identity = capture
+                            .projected_tools
+                            .get(cid)
+                            .and_then(|existing| existing.tool_identity.as_object().cloned())
+                            .unwrap_or_default();
+                        if let Some(fresh) = Self::extract_tool_identity(src).as_object() {
+                            for (k, v) in fresh {
+                                identity.entry(k.clone()).or_insert_with(|| v.clone());
+                            }
+                        }
+                        capture.projected_tools.insert(
+                            cid.to_owned(),
+                            ProjectedToolState {
+                                tool_identity: Value::Object(identity),
+                                subagent_session_id: None,
+                                suppressed: true,
+                            },
+                        );
+                    }
+                };
                 match adapter_proj {
                     Some(crate::adapters::AcpAdapterProjection::PlanSteps { plan_id, entries, markdown, suppress_tool }) => {
                         capture.timeline.upsert_plan(child, "", &plan_id, entries, markdown.map(Some));
                         if suppress_tool {
+                            record_suppressed(call_id, &enriched);
+                            return true;
+                        }
+                    }
+                    Some(crate::adapters::AcpAdapterProjection::PlanTaskUpsert {
+                        plan_id,
+                        task_id,
+                        content,
+                        status,
+                        priority,
+                        suppress_tool,
+                    }) => {
+                        let list = capture.plan_tasks.entry(plan_id.clone()).or_default();
+                        if let Some((_, existing)) = list.iter_mut().find(|(id, _)| id == &task_id) {
+                            if let Some(text) = content.filter(|t| !t.trim().is_empty()) {
+                                existing.content = text;
+                            }
+                            if let Some(next_status) = status {
+                                existing.status = next_status;
+                            }
+                            if let Some(next_priority) = priority {
+                                existing.priority = next_priority;
+                            }
+                        } else if list.len() < 200 {
+                            list.push((
+                                task_id,
+                                AcpPlanEntry {
+                                    content: content.unwrap_or_else(|| "任务".to_owned()),
+                                    priority: priority.unwrap_or("medium"),
+                                    status: status.unwrap_or("pending"),
+                                },
+                            ));
+                        }
+                        let entries: Vec<AcpPlanEntry> = list.iter().map(|(_, entry)| entry.clone()).collect();
+                        capture.timeline.upsert_plan(child, "", &plan_id, entries, None);
+                        if suppress_tool {
+                            record_suppressed(call_id, &enriched);
+                            return true;
+                        }
+                    }
+                    Some(
+                        crate::adapters::AcpAdapterProjection::SubagentRef { suppress_tool, .. }
+                        | crate::adapters::AcpAdapterProjection::SubagentPatch { suppress_tool, .. },
+                    ) => {
+                        if suppress_tool {
+                            record_suppressed(call_id, &enriched);
                             return true;
                         }
                     }
                     Some(crate::adapters::AcpAdapterProjection::ToolSummary { patch }) => {
-                        if let Some(call) = capture.timeline.upsert_tool(child, "", &update, "工具调用") {
+                        let call = match version {
+                            WireVersion::V2 => capture.timeline.upsert_tool_v2(child, "", &update, "工具调用", &mut |_, _| None),
+                            WireVersion::V1 => capture.timeline.upsert_tool(child, "", &update, "工具调用"),
+                        };
+                        if let Some(call) = call {
                             capture.timeline.apply_tool_patch(
                                 child,
                                 &call.call_id,
@@ -7415,9 +7608,28 @@ impl Session {
                         }
                         return true;
                     }
-                    _ => {}
+                    Some(crate::adapters::AcpAdapterProjection::CompactionSettled { .. }) => {}
+                    None => {
+                        if call_id.is_some_and(|cid| capture.projected_tools.get(cid).is_some_and(|s| s.suppressed)) {
+                            return true;
+                        }
+                    }
                 }
-                capture.timeline.upsert_tool(child, "", &update, "工具调用");
+                match version {
+                    WireVersion::V2 => {
+                        capture.timeline.upsert_tool_v2(child, "", &update, "工具调用", &mut |_, _| None);
+                    }
+                    WireVersion::V1 => {
+                        capture.timeline.upsert_tool(child, "", &update, "工具调用");
+                    }
+                }
+            }
+            "tool_call_content_chunk" => {
+                let call_id = update.get("toolCallId").and_then(Value::as_str);
+                if call_id.is_some_and(|cid| capture.projected_tools.get(cid).is_some_and(|s| s.suppressed)) {
+                    return true;
+                }
+                capture.timeline.append_tool_content(child, "", &update, &mut |_, _| None);
             }
             "plan" | "plan_update" => {
                 let entries = capabilities::parse_plan(&update);
@@ -7539,6 +7751,8 @@ impl Session {
                 }
             }
         };
+        let version = self.version();
+        let done = Arc::new((Mutex::new(SubagentReplaySignal::Pending), Condvar::new()));
         {
             let mut loader = guard(&self.subagent_loader);
             if loader.is_some() {
@@ -7549,6 +7763,9 @@ impl Session {
                 timeline: Timeline::new(history::MAX_SUBAGENT_HISTORY_CHARS),
                 item_limit: history::MAX_SUBAGENT_HISTORY_ITEMS,
                 truncated: false,
+                projected_tools: HashMap::new(),
+                plan_tasks: HashMap::new(),
+                done: Arc::clone(&done),
             });
         }
         struct LoaderGuard<'a>(&'a Session);
@@ -7560,13 +7777,40 @@ impl Session {
         let _guard = LoaderGuard(self);
         self.set_subagent_load_state(child_id, "loading", None);
         let timeout = self.timeout.min(Duration::from_secs(15));
+        let started = Instant::now();
         let rpc_result = self.request_raw(method, params, timeout);
+        let mut replay_error: Option<String> = None;
+        if rpc_result.is_ok() && version == WireVersion::V2 {
+            // ACP v2 `session/resume` with `replayFrom: { type: "start" }`
+            // answers the RPC first and streams child `session/update` frames
+            // afterwards until `replay_complete`. Keep `subagent_loader` active
+            // until that signal arrives so replayed frames remain isolated and
+            // bounded instead of leaking into the parent timeline.
+            let (lock, cv) = &*done;
+            let mut signal = guard(lock);
+            while *signal == SubagentReplaySignal::Pending {
+                let remaining = timeout.saturating_sub(started.elapsed());
+                if remaining.is_zero() {
+                    replay_error = Some("加载子会话历史超时，未收到回放完成信号".into());
+                    break;
+                }
+                let (next, wait_result) = cv.wait_timeout(signal, remaining).unwrap_or_else(|e| e.into_inner());
+                signal = next;
+                if wait_result.timed_out() && *signal == SubagentReplaySignal::Pending {
+                    replay_error = Some("加载子会话历史超时，未收到回放完成信号".into());
+                    break;
+                }
+            }
+            if *signal == SubagentReplaySignal::Disconnected {
+                replay_error = Some("加载子会话历史失败：与 agent 的连接已断开".into());
+            }
+        }
         let captured = guard(&self.subagent_loader).take();
         let (items, truncated) = captured
             .map(|cap| (cap.timeline.items().to_vec(), cap.truncated))
             .unwrap_or_default();
         match rpc_result {
-            Ok(_) => {
+            Ok(_) if replay_error.is_none() => {
                 let reply_summary = items.iter().rev().find_map(|item| match item {
                     AcpTimelineItem::Message(m) if m.role == "agent" && !m.text.trim().is_empty() => {
                         Some(m.text.clone())
@@ -7582,6 +7826,17 @@ impl Session {
                     cache.insert(child_id.to_owned(), (items.clone(), truncated));
                 }
                 Ok(history::page_subagent_history(child_id, &items, truncated, offset, limit, None))
+            }
+            Ok(_) => {
+                self.set_subagent_load_state(child_id, "error", None);
+                Ok(history::page_subagent_history(
+                    child_id,
+                    &items,
+                    truncated,
+                    offset,
+                    limit,
+                    replay_error,
+                ))
             }
             Err(error) => {
                 self.set_subagent_load_state(child_id, "error", None);
@@ -9922,10 +10177,17 @@ mod refinement_tests {
         use crate::adapters::CliAdapter;
         let fixture: Value = serde_json::from_str(include_str!("../../../tests/fixtures/acp/antigravity-v1.json")).unwrap();
         let agy = &crate::adapters::ANTIGRAVITY;
-        // Adapter launch flags & terminal login args.
+        // Adapter launch flags, AcpYolo::Args ownership, & terminal login args.
         assert_eq!(agy.acp_terminal_login_args(), Some(vec!["--login".to_owned()]));
         assert!(agy.acp_accepts_agent());
         assert!(agy.acp_accepts_session_options());
+        let agy_yolo = agy.acp().entry.expect("antigravity acp entry").yolo;
+        assert_eq!(
+            agy_yolo,
+            Some(crate::adapters::AcpYolo::Args { args: &["--dangerously-skip-permissions"] }),
+            "Antigravity must declare irreversible --dangerously-skip-permissions via AcpYolo::Args"
+        );
+        assert!(!agy_yolo.unwrap().toggles_at_runtime(), "AcpYolo::Args cannot toggle off at runtime");
         let mut opts = std::collections::BTreeMap::new();
         opts.insert("sandbox".into(), "workspace-write".into());
         let dyn_args = agy.acp_launch_args(&crate::adapters::AcpLaunchContext {
@@ -9940,14 +10202,14 @@ mod refinement_tests {
             dyn_args,
             vec![
                 "--stdio",
-                "--dangerously-skip-permissions",
                 "--add-dir",
                 "/extra/docs",
                 "--agent",
                 "architect",
                 "--sandbox",
                 "workspace-write"
-            ]
+            ],
+            "acp_launch_args must not duplicate --dangerously-skip-permissions owned by AcpYolo::Args"
         );
         assert!(agy.acp_user_question(&fixture["askQuestionTool"]));
 
@@ -10000,6 +10262,7 @@ mod refinement_tests {
             mode: SystemPromptMode::Append,
         });
         let snap = open(start, io).unwrap();
+        assert!(!snap.auto_approve_toggle, "Antigravity AcpYolo::Args must not advertise runtime YOLO toggle");
         assert!(snap.agent.logout, "nested v1 auth.logout must be recognized");
         assert!(snap.agent.system_prompt.append, "_meta.antigravity.systemPrompt.append");
         assert_eq!(
@@ -10053,6 +10316,44 @@ mod refinement_tests {
         assert_eq!(sub.model.as_deref(), Some("gemini-2.5-pro"));
         assert_eq!(sub.workspace.as_deref(), Some("/workspace/demo"));
         assert_eq!(sub.load_state.as_deref(), Some("idle"));
+
+        // Replay the incremental AcpEvent stream (matching live frontend consumption)
+        // to verify provisional subagent migration emits a Snapshot and leaves
+        // zero ghost subagent cards (`subagent:agy-sub-call-1`).
+        let mut live_items: HashMap<String, AcpTimelineItem> = HashMap::new();
+        let mut saw_migration_snapshot = false;
+        for ev in events_of(&snap.id) {
+            match ev.update {
+                AcpUpdate::Snapshot { snapshot } => {
+                    live_items.clear();
+                    for item in snapshot.timeline {
+                        live_items.insert(item.id().to_owned(), item);
+                    }
+                    if live_items.contains_key("subagent:agy-child-conv-42")
+                        && !live_items.contains_key("subagent:agy-sub-call-1")
+                    {
+                        saw_migration_snapshot = true;
+                    }
+                }
+                AcpUpdate::Item { item } => {
+                    live_items.insert(item.id().to_owned(), item);
+                }
+                AcpUpdate::Tool { call } => {
+                    live_items.insert(call.id.clone(), AcpTimelineItem::Tool(call));
+                }
+                _ => {}
+            }
+        }
+        assert!(saw_migration_snapshot, "migrating provisional subagent must publish a Snapshot event");
+        let live_subagents: Vec<&AcpSubagent> = live_items
+            .values()
+            .filter_map(|item| match item {
+                AcpTimelineItem::Subagent(s) => Some(s),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(live_subagents.len(), 1, "live incremental stream must not retain ghost provisional subagent");
+        assert_eq!(live_subagents[0].session_id, "agy-child-conv-42");
 
         // Usage meta extracted from _meta.antigravity.
         let usage_meta = after.info.usage.as_ref().and_then(|u| u.meta.as_ref()).expect("usage meta");
@@ -10178,7 +10479,32 @@ mod refinement_tests {
         assert_eq!(subagents.len(), 1);
         assert_eq!(subagents[0].session_id, "cc-sub-7");
         assert_eq!(subagents[0].agent_type.as_deref(), Some("Explore"));
-        // TaskCreate + TaskUpdate produced completed task entry.
+        // TodoWrite (plan_id="") and TaskCreate/TaskUpdate (plan_id="tasks")
+        // coexist cleanly without clobbering each other in both timeline & plan.
+        let root_plans: Vec<&timeline::AcpPlanItem> = after
+            .timeline
+            .iter()
+            .filter_map(|item| match item {
+                AcpTimelineItem::Plan(p) if p.subagent.is_none() => Some(p),
+                _ => None,
+            })
+            .collect();
+        let todo_plan = root_plans.iter().find(|p| p.plan_id.is_empty()).expect("TodoWrite plan item preserved");
+        assert_eq!(todo_plan.entries.len(), 3);
+        assert_eq!(todo_plan.entries[0].content, "Audit adapter contracts");
+        assert_eq!(todo_plan.entries[0].status, "completed");
+        assert_eq!(todo_plan.entries[1].content, "Wire compact RPC");
+        assert_eq!(todo_plan.entries[1].status, "in_progress");
+        assert_eq!(todo_plan.entries[2].content, "Skip legacy shim");
+        assert_eq!(todo_plan.entries[2].status, "skipped");
+        let tasks_plan = root_plans.iter().find(|p| p.plan_id == "tasks").expect("TaskCreate/TaskUpdate plan item present");
+        assert_eq!(tasks_plan.entries.len(), 1);
+        assert_eq!(tasks_plan.entries[0].content, "Verify fork permission mode");
+        assert_eq!(tasks_plan.entries[0].status, "completed");
+        assert_eq!(after.plan.len(), 4, "root snapshot.plan aggregates TodoWrite + tasks without loss");
+        assert!(after.plan.iter().any(|e| e.content == "Audit adapter contracts" && e.status == "completed"));
+        assert!(after.plan.iter().any(|e| e.content == "Wire compact RPC" && e.status == "in_progress"));
+        assert!(after.plan.iter().any(|e| e.content == "Skip legacy shim" && e.status == "skipped"));
         assert!(after.plan.iter().any(|e| e.content == "Verify fork permission mode" && e.status == "completed"));
         // Schema drift degraded cleanly to raw tool card.
         assert!(after.timeline.iter().any(|item| matches!(item, AcpTimelineItem::Tool(t) if t.call_id == "cc-drift-1")));
@@ -10344,6 +10670,403 @@ mod refinement_tests {
         assert_eq!(meta.model_usage[0].cached_tokens, Some(8000));
         // Schema drift degraded cleanly to raw tool card.
         assert!(after.timeline.iter().any(|item| matches!(item, AcpTimelineItem::Tool(t) if t.call_id == "cdx-drift-1")));
+
+        close(&snap.id).unwrap();
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn v2_load_subagent_history_awaits_replay_complete_bounds_and_isolates_parent_timeline() {
+        let directory = temp_dir();
+        let (io, mut agent) = pair();
+        let worker = std::thread::spawn(move || {
+            let init = agent.next_line();
+            assert_eq!(init["method"], "initialize");
+            reply(
+                &agent,
+                &init,
+                json!({
+                    "protocolVersion": 2,
+                    "info": { "name": "claude-agent-acp", "title": "Claude Code", "version": "0.112.0" },
+                    "capabilities": { "session": { "resume": {} } }
+                }),
+            );
+            let created = agent.next_line();
+            assert_eq!(created["method"], "session/new");
+            reply(&agent, &created, json!({ "sessionId": "v2-root-1" }));
+
+            // Turn 1 registers two reference-backed subagents in `self.children`.
+            let p1 = agent.next_line();
+            assert_eq!(p1["method"], "session/prompt");
+            reply(&agent, &p1, json!({ "messageId": "u-root-1" }));
+            update(
+                &agent,
+                "v2-root-1",
+                json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "call-sub-a",
+                    "title": "Agent",
+                    "status": "completed",
+                    "_meta": { "claudeCode": { "toolName": "Agent" } },
+                    "rawInput": { "description": "Inspect v2 replay", "subagent_type": "Explore" },
+                    "rawOutput": { "sessionId": "v2-child-1", "summary": "Initial summary" }
+                }),
+            );
+            update(
+                &agent,
+                "v2-root-1",
+                json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "call-sub-b",
+                    "title": "Agent",
+                    "status": "completed",
+                    "_meta": { "claudeCode": { "toolName": "Agent" } },
+                    "rawInput": { "description": "Truncated child replay", "subagent_type": "Explore" },
+                    "rawOutput": { "sessionId": "v2-child-overflow" }
+                }),
+            );
+            update(&agent, "v2-root-1", json!({ "sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn" }));
+
+            // First lazy load: v2 session/resume replies FIRST, then streams child
+            // frames asynchronously, then ends with `replay_complete`.
+            let resume1 = agent.next_line();
+            assert_eq!(resume1["method"], "session/resume");
+            assert_eq!(resume1["params"]["sessionId"], "v2-child-1");
+            assert_eq!(resume1["params"]["replayFrom"]["type"], "start");
+            reply(&agent, &resume1, json!({ "sessionId": "v2-child-1" }));
+            // Delay frames slightly so the RPC response is guaranteed processed first.
+            std::thread::sleep(Duration::from_millis(40));
+            update(
+                &agent,
+                "v2-child-1",
+                json!({ "sessionUpdate": "user_message", "messageId": "cu-1", "content": [{ "type": "text", "text": "Inspect protocol" }] }),
+            );
+            update(
+                &agent,
+                "v2-child-1",
+                json!({ "sessionUpdate": "agent_thought_chunk", "messageId": "ct-1", "content": { "type": "text", "text": "Checking v2 framing" } }),
+            );
+            // Suppressed TodoWrite + sparse completion update + tool_call_content_chunk
+            // must NOT resurrect a raw tool card inside the child history.
+            update(
+                &agent,
+                "v2-child-1",
+                json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "child-todo-1",
+                    "title": "TodoWrite",
+                    "status": "in_progress",
+                    "_meta": { "claudeCode": { "toolName": "TodoWrite" } },
+                    "rawInput": { "todos": [{ "content": "Child step 1", "status": "completed", "priority": "high" }] }
+                }),
+            );
+            update(
+                &agent,
+                "v2-child-1",
+                json!({ "sessionUpdate": "tool_call_update", "toolCallId": "child-todo-1", "status": "completed" }),
+            );
+            update(
+                &agent,
+                "v2-child-1",
+                json!({
+                    "sessionUpdate": "tool_call_content_chunk",
+                    "toolCallId": "child-todo-1",
+                    "content": { "type": "content", "content": { "type": "text", "text": "suppressed chunk" } }
+                }),
+            );
+            // Child TaskCreate + TaskUpdate inside replay.
+            update(
+                &agent,
+                "v2-child-1",
+                json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "child-tc-1",
+                    "title": "TaskCreate",
+                    "status": "completed",
+                    "_meta": { "claudeCode": { "toolName": "TaskCreate" } },
+                    "rawInput": { "subject": "Child task item" },
+                    "rawOutput": { "taskId": "ctask-1" }
+                }),
+            );
+            update(
+                &agent,
+                "v2-child-1",
+                json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "child-tu-1",
+                    "title": "TaskUpdate",
+                    "status": "completed",
+                    "_meta": { "claudeCode": { "toolName": "TaskUpdate" } },
+                    "rawInput": { "taskId": "ctask-1", "status": "completed" }
+                }),
+            );
+            // Normal child tool call + content chunk.
+            update(
+                &agent,
+                "v2-child-1",
+                json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "child-read-1",
+                    "title": "Read file",
+                    "kind": "read",
+                    "status": "in_progress"
+                }),
+            );
+            update(
+                &agent,
+                "v2-child-1",
+                json!({
+                    "sessionUpdate": "tool_call_content_chunk",
+                    "toolCallId": "child-read-1",
+                    "content": { "type": "content", "content": { "type": "text", "text": "line 1\n" } }
+                }),
+            );
+            update(
+                &agent,
+                "v2-child-1",
+                json!({ "sessionUpdate": "agent_message_chunk", "messageId": "ca-1", "content": { "type": "text", "text": "Child v2 replay done" } }),
+            );
+            update(&agent, "v2-child-1", json!({ "sessionUpdate": "replay_complete" }));
+
+            // Second lazy load: exceeds MAX_SUBAGENT_HISTORY_ITEMS; must bound cleanly
+            // and still consume `replay_complete` immediately without timing out.
+            let resume2 = agent.next_line();
+            assert_eq!(resume2["method"], "session/resume");
+            assert_eq!(resume2["params"]["sessionId"], "v2-child-overflow");
+            reply(&agent, &resume2, json!({ "sessionId": "v2-child-overflow" }));
+            for idx in 0..(history::MAX_SUBAGENT_HISTORY_ITEMS + 25) {
+                update(
+                    &agent,
+                    "v2-child-overflow",
+                    json!({
+                        "sessionUpdate": "agent_message",
+                        "messageId": format!("ov-{idx}"),
+                        "content": [{ "type": "text", "text": format!("msg {idx}") }]
+                    }),
+                );
+            }
+            update(&agent, "v2-child-overflow", json!({ "sessionUpdate": "replay_complete" }));
+            agent.stay_connected();
+        });
+
+        let mut start = v2_spec(directory.path());
+        start.tool_id = "claude_code".into();
+        let snap = open(start, io).unwrap();
+        prompt(&snap.id, "Start parent").unwrap();
+        wait_until_idle(&snap.id, Duration::from_secs(8)).unwrap();
+
+        let page = load_subagent_history(&snap.id, "v2-child-1", Some(0), Some(20)).unwrap();
+        assert!(page.error.is_none(), "unexpected error: {:?}", page.error);
+        assert!(!page.truncated);
+        // Expected items: cu-1 (user), ct-1 (thought), plan:"" (TodoWrite), plan:"tasks" (TaskCreate/Update),
+        // child-read-1 (tool), ca-1 (agent) = 6 items, with ZERO raw cards for suppressed tools.
+        assert_eq!(page.total_items, 6, "captured items: {:?}", page.items);
+        assert!(
+            !page.items.iter().any(|item| matches!(item, AcpTimelineItem::Tool(t) if matches!(t.call_id.as_str(), "child-todo-1" | "child-tc-1" | "child-tu-1"))),
+            "suppressed tools & sparse updates/chunks must not reappear in child history"
+        );
+        assert!(page.items.iter().any(|item| matches!(item, AcpTimelineItem::Message(m) if m.role == "agent" && m.text.contains("Child v2 replay done"))));
+        assert!(page.items.iter().any(|item| matches!(item, AcpTimelineItem::Plan(p) if p.plan_id == "tasks" && p.entries.len() == 1 && p.entries[0].status == "completed")));
+        assert!(page.items.iter().any(|item| matches!(item, AcpTimelineItem::Tool(t) if t.call_id == "child-read-1")));
+
+        // Verify zero leakage into the parent timeline & parent native_session_id untouched.
+        let parent_after = snapshot_of(&snap.id);
+        assert_eq!(parent_after.native_session_id.as_deref(), Some("v2-root-1"));
+        assert!(
+            !parent_after.timeline.iter().any(|item| match item {
+                AcpTimelineItem::Message(m) => m.subagent.as_deref() == Some("v2-child-1"),
+                AcpTimelineItem::Tool(t) => t.subagent.as_deref() == Some("v2-child-1"),
+                AcpTimelineItem::Plan(p) => p.subagent.as_deref() == Some("v2-child-1"),
+                _ => false,
+            }),
+            "v2 child replay frames must not leak into parent timeline"
+        );
+        let child_card = parent_after
+            .timeline
+            .iter()
+            .find_map(|item| match item {
+                AcpTimelineItem::Subagent(s) if s.session_id == "v2-child-1" => Some(s),
+                _ => None,
+            })
+            .expect("child subagent card present");
+        assert_eq!(child_card.load_state.as_deref(), Some("loaded"));
+        assert_eq!(child_card.summary, "Child v2 replay done");
+
+        // Second child hits MAX_SUBAGENT_HISTORY_ITEMS bound and still completes promptly.
+        let started = Instant::now();
+        let overflow = load_subagent_history(&snap.id, "v2-child-overflow", Some(0), Some(10)).unwrap();
+        assert!(started.elapsed() < Duration::from_secs(3), "truncated replay must wake on replay_complete");
+        assert!(overflow.error.is_none());
+        assert!(overflow.truncated);
+        assert_eq!(overflow.total_items, history::MAX_SUBAGENT_HISTORY_ITEMS);
+        let parent_final = snapshot_of(&snap.id);
+        assert!(
+            !parent_final.timeline.iter().any(|item| matches!(item, AcpTimelineItem::Message(m) if m.subagent.as_deref() == Some("v2-child-overflow"))),
+            "overflow child frames must not leak into parent timeline"
+        );
+
+        close(&snap.id).unwrap();
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn plan_tasks_and_suppressed_tool_chunks_are_scoped_per_subagent() {
+        let directory = temp_dir();
+        let (io, mut agent) = pair();
+        let worker = std::thread::spawn(move || {
+            let init = agent.next_line();
+            reply(
+                &agent,
+                &init,
+                json!({
+                    "protocolVersion": 2,
+                    "info": { "name": "claude-agent-acp", "title": "Claude Code", "version": "0.112.0" },
+                    "capabilities": { "session": {} }
+                }),
+            );
+            let created = agent.next_line();
+            reply(&agent, &created, json!({ "sessionId": "sc-root-1" }));
+
+            let p1 = agent.next_line();
+            reply(&agent, &p1, json!({ "messageId": "u-sc-1" }));
+
+            // Root creates a task and registers a provisional subagent -> migrated to real id.
+            update(
+                &agent,
+                "sc-root-1",
+                json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "shared-call-1",
+                    "title": "TaskCreate",
+                    "status": "completed",
+                    "_meta": { "claudeCode": { "toolName": "TaskCreate" } },
+                    "rawInput": { "subject": "Root task A" },
+                    "rawOutput": { "taskId": "t-1" }
+                }),
+            );
+            // v2 tool_call_content_chunk for suppressed root tool must NOT resurrect a raw tool card.
+            update(
+                &agent,
+                "sc-root-1",
+                json!({
+                    "sessionUpdate": "tool_call_content_chunk",
+                    "toolCallId": "shared-call-1",
+                    "content": { "type": "content", "content": { "type": "text", "text": "must be ignored" } }
+                }),
+            );
+            // Provisional subagent call without sessionId, then completion with sessionId="sc-child-1".
+            update(
+                &agent,
+                "sc-root-1",
+                json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "prov-call-9",
+                    "title": "Agent",
+                    "status": "in_progress",
+                    "_meta": { "claudeCode": { "toolName": "Agent" } },
+                    "rawInput": { "description": "Child worker", "subagent_type": "Explore" }
+                }),
+            );
+            update(
+                &agent,
+                "sc-root-1",
+                json!({
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "prov-call-9",
+                    "status": "completed",
+                    "rawOutput": { "sessionId": "sc-child-1" }
+                }),
+            );
+            // Stale provisional call_id must no longer be routed as Scope::Child.
+            update(
+                &agent,
+                "prov-call-9",
+                json!({ "sessionUpdate": "agent_message", "messageId": "stale-msg", "content": [{ "type": "text", "text": "should be ignored as foreign" }] }),
+            );
+            // Child creates its OWN task with the SAME taskId ("t-1") and uses the SAME toolCallId ("shared-call-1")
+            // for a regular non-suppressed tool call.
+            update(
+                &agent,
+                "sc-child-1",
+                json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "child-tc-1",
+                    "title": "TaskCreate",
+                    "status": "completed",
+                    "_meta": { "claudeCode": { "toolName": "TaskCreate" } },
+                    "rawInput": { "subject": "Child task B" },
+                    "rawOutput": { "taskId": "t-1" }
+                }),
+            );
+            update(
+                &agent,
+                "sc-child-1",
+                json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "shared-call-1",
+                    "title": "Read child file",
+                    "kind": "read",
+                    "status": "in_progress"
+                }),
+            );
+            update(
+                &agent,
+                "sc-child-1",
+                json!({
+                    "sessionUpdate": "tool_call_content_chunk",
+                    "toolCallId": "shared-call-1",
+                    "content": { "type": "content", "content": { "type": "text", "text": "child tool output" } }
+                }),
+            );
+            update(&agent, "sc-root-1", json!({ "sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn" }));
+            agent.stay_connected();
+        });
+
+        let mut start = v2_spec(directory.path());
+        start.tool_id = "claude_code".into();
+        let snap = open(start, io).unwrap();
+        prompt(&snap.id, "Test scoping").unwrap();
+        wait_until_idle(&snap.id, Duration::from_secs(8)).unwrap();
+
+        let after = snapshot_of(&snap.id);
+        // Root plan contains ONLY "Root task A", untouched by child's same taskId "t-1".
+        assert_eq!(after.plan.len(), 1);
+        assert_eq!(after.plan[0].content, "Root task A");
+        let child_plan = after
+            .timeline
+            .iter()
+            .find_map(|item| match item {
+                AcpTimelineItem::Plan(p) if p.subagent.as_deref() == Some("sc-child-1") && p.plan_id == "tasks" => Some(p),
+                _ => None,
+            })
+            .expect("child plan isolated under sc-child-1");
+        assert_eq!(child_plan.entries.len(), 1);
+        assert_eq!(child_plan.entries[0].content, "Child task B");
+
+        // Root suppressed `shared-call-1` has NO raw tool card even after tool_call_content_chunk,
+        // while child's same-named `shared-call-1` tool call + chunk is preserved!
+        assert!(
+            !after.timeline.iter().any(|item| matches!(item, AcpTimelineItem::Tool(t) if t.subagent.is_none() && t.call_id == "shared-call-1")),
+            "root suppressed tool must not be resurrected by tool_call_content_chunk"
+        );
+        let child_tool = after
+            .timeline
+            .iter()
+            .find_map(|item| match item {
+                AcpTimelineItem::Tool(t) if t.subagent.as_deref() == Some("sc-child-1") && t.call_id == "shared-call-1" => Some(t),
+                _ => None,
+            })
+            .expect("child tool call with same call_id must remain unaffected by root suppression");
+        assert!(
+            child_tool.content.iter().any(|c| matches!(c, timeline::AcpToolContent::Text { text, .. } if text.contains("child tool output"))),
+            "child tool content chunk must append cleanly"
+        );
+
+        // Stale provisional call_id was removed from `self.children` and ignored as foreign.
+        assert!(
+            !after.timeline.iter().any(|item| matches!(item, AcpTimelineItem::Message(m) if m.id == "stale-msg")),
+            "stale provisional call_id must not remain registered in self.children"
+        );
 
         close(&snap.id).unwrap();
         worker.join().unwrap();

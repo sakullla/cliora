@@ -241,7 +241,7 @@ impl CliAdapter for Antigravity {
                 version_range_reason: "Antigravity CLI 从 1.5 起提供原生 ACP，兼容范围为 1.5 及后续 1.x，请检查当前 CLI 版本",
                 capabilities: super::AcpCapabilities { session: true, authorization: true, cancel: true, resume: true },
                 rejects_system_program: false,
-                yolo: Some(super::AcpYolo::Client),
+                yolo: Some(super::AcpYolo::Args { args: &["--dangerously-skip-permissions"] }),
             },
         )
     }

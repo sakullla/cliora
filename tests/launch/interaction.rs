@@ -343,17 +343,30 @@ fn a_version_outside_the_line_is_refused_with_the_shared_wording() {
 
 #[test]
 fn every_registered_acp_entry_declares_the_client_yolo_form() {
-    // YOLO over ACP is the client form for every agent: Cliora approves through
-    // the protocol, so nothing depends on an unverified upstream switch.
+    // YOLO over ACP is the client form for every agent except Antigravity,
+    // which declares its verified native `--dangerously-skip-permissions`
+    // launch argument as `AcpYolo::Args` so `toggles_at_runtime()` stays false
+    // and `apply_acp_yolo` remains the single owner of the flag.
     let registry = Registry::builtins();
     let entries: Vec<(&str, crate::adapters::AcpEntry)> = registry
         .iter()
         .filter_map(|adapter| adapter.acp().entry.map(|entry| (adapter.id(), entry)))
         .collect();
     assert_eq!(entries.len(), 19, "{:?}", entries.iter().map(|(id, _)| *id).collect::<Vec<_>>());
+    let mut client_count = 0usize;
     for (id, entry) in &entries {
-        assert_eq!(entry.yolo, Some(crate::adapters::AcpYolo::Client), "{id} 必须声明 Client 型 YOLO");
+        if *id == "antigravity" {
+            assert_eq!(
+                entry.yolo,
+                Some(crate::adapters::AcpYolo::Args { args: &["--dangerously-skip-permissions"] }),
+                "antigravity 必须通过 AcpYolo::Args 声明原生 --dangerously-skip-permissions"
+            );
+        } else {
+            assert_eq!(entry.yolo, Some(crate::adapters::AcpYolo::Client), "{id} 必须声明 Client 型 YOLO");
+            client_count += 1;
+        }
     }
+    assert_eq!(client_count, 18);
     // The registry publishes the declaration, so the UI reads it instead of a CLI id.
     let descriptors = serde_json::to_value(registry.descriptors()).unwrap();
     let published = descriptors
@@ -361,7 +374,14 @@ fn every_registered_acp_entry_declares_the_client_yolo_form() {
         .unwrap()
         .iter()
         .filter(|descriptor| descriptor["acp"]["entry"].is_object())
-        .inspect(|descriptor| assert_eq!(descriptor["acp"]["entry"]["yolo"], serde_json::json!({ "kind": "client" })))
+        .inspect(|descriptor| {
+            let expected = if descriptor["id"].as_str() == Some("antigravity") {
+                serde_json::json!({ "kind": "args", "args": ["--dangerously-skip-permissions"] })
+            } else {
+                serde_json::json!({ "kind": "client" })
+            };
+            assert_eq!(descriptor["acp"]["entry"]["yolo"], expected);
+        })
         .count();
     assert_eq!(published, 19);
 }

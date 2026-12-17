@@ -14,7 +14,7 @@ use crate::acp::capabilities::{
 use crate::acp::protocol::{EnvironmentSupport, SystemPromptSupport};
 use crate::acp::timeline::{cap, AcpToolLocation};
 use crate::adapters::{
-    AcpAdapterProjection, AcpLaunchContext, AcpSubagentProjection, AcpToolPatch, LaunchMode,
+    AcpAdapterProjection, AcpLaunchContext, AcpSubagentProjection, AcpToolPatch,
 };
 
 const MAX_PLAN_ENTRIES: usize = 200;
@@ -128,10 +128,10 @@ fn extract_output_summary(update: &Value, output: Option<&Value>) -> Option<Stri
 }
 
 pub(crate) fn launch_args(ctx: &AcpLaunchContext) -> Vec<String> {
+    // YOLO (`--dangerously-skip-permissions`) is declared once on `AcpEntry.yolo`
+    // as `AcpYolo::Args` so `toggles_at_runtime()` accurately returns `false`
+    // and `apply_acp_yolo` stays the single owner across local/remote launches.
     let mut args = vec!["--stdio".to_owned()];
-    if matches!(ctx.mode, LaunchMode::Yolo) {
-        args.push("--dangerously-skip-permissions".to_owned());
-    }
     for dir in &ctx.additional_directories {
         let trimmed = dir.trim();
         if !trimmed.is_empty() {

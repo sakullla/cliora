@@ -123,7 +123,7 @@ fn normalize_task_create_or_update(
         return None;
     }
     Some(AcpAdapterProjection::PlanTaskUpsert {
-        plan_id: String::new(),
+        plan_id: "tasks".to_owned(),
         task_id: task_id.to_owned(),
         content,
         status,
