@@ -527,3 +527,21 @@ test('unmanaged system PATH ACP bridge explains uninstall boundary while still o
   await expect(bridge.getByRole('button', { name: '卸载桥接包' })).toHaveCount(0);
   await expect(bridge.getByRole('button', { name: '更新桥接包' })).toBeVisible();
 });
+
+test('up-to-date unmanaged system PATH ACP bridge hides Update button and avoids contradictory update copy', async ({ page }) => {
+  await setupAcpBridge(page, {
+    initialProbe: {
+      status: 'installed',
+      path: '/usr/local/bin/codex-acp',
+      version: '2.12.1',
+      managed: false,
+    },
+    latestVersion: '2.12.1',
+  });
+  const bridge = page.locator('[data-acp-bridge]');
+  await expect(bridge.getByText('已是最新版本', { exact: true })).toBeVisible();
+  await expect(bridge.getByText('不会卸载系统全局包')).toBeVisible();
+  await expect(bridge.getByText('点击「更新桥接包」')).toHaveCount(0);
+  await expect(bridge.getByRole('button', { name: '更新桥接包' })).toHaveCount(0);
+  await expect(bridge.getByRole('button', { name: '卸载桥接包' })).toHaveCount(0);
+});

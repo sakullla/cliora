@@ -150,7 +150,7 @@ export function AcpBridgeSection({
             : 'neutral';
 
   const statusLabel = remoteBlocked
-    ? t('tools.install.acpBridge.statusManual')
+    ? t('tools.install.acpBridge.statusRemoteUnsupported')
     : probeState.kind === 'error'
       ? t('tools.install.acpBridge.statusError')
       : probeState.kind === 'loading'
@@ -318,7 +318,7 @@ export function AcpBridgeSection({
           {probe.status === 'installed' && !probe.managed && dependency.installer === 'npm' && (
             <p className={styles.installNote}>
               <Icon name="info" size={14} />
-              <span>{t('tools.install.acpBridge.unmanagedNote')}</span>
+              <span>{t(canUpdate ? 'tools.install.acpBridge.unmanagedNote' : 'tools.install.acpBridge.unmanagedNoteUpToDate')}</span>
             </p>
           )}
 

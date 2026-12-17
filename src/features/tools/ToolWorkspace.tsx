@@ -328,11 +328,21 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
     if (active) void reload(toolId, scope, projectPath);
   }, [toolId, scope, projectPath, remoteTargetId, remoteReads.identity]);
   const wasActive = useRef(active);
+  const activeRef = useRef(active);
+  activeRef.current = active;
+  const pendingAcpRefresh = useRef(false);
+  useEffect(() => {
+    pendingAcpRefresh.current = false;
+  }, [toolId, remoteTargetId]);
   useEffect(() => {
     const resumed = active && !wasActive.current;
     wasActive.current = active;
     // The context effect owns the initial load; revisit triggers SWR revalidation for remote hosts.
     if (resumed && (!workspace || (isRemote && !currentDirty.current && !currentFrame.current))) void reload(toolId, scope, projectPath);
+    if (resumed && pendingAcpRefresh.current) {
+      pendingAcpRefresh.current = false;
+      setAcpRefreshToken(value => value + 1);
+    }
   }, [active]);
   useEffect(() => {
     if (!nativeAvailable || !active) return;
@@ -378,21 +388,22 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
     return () => { live = false; stop?.(); window.removeEventListener('focus', refresh); };
   }, [toolId, scope, projectPath, active, reload]);
   useEffect(() => {
-    if (!active || !nativeAvailable || !toolId) return;
+    if (!nativeAvailable || !toolId) return;
     let live = true;
     let stop: (() => void) | undefined;
     void onAcpDependencyChanged(event => {
       if (!live) return;
       const eventHost = event.targetId ?? 'local';
       if (event.toolId === toolId && eventHost === remoteTargetId) {
-        setAcpRefreshToken(value => value + 1);
+        if (activeRef.current) setAcpRefreshToken(value => value + 1);
+        else pendingAcpRefresh.current = true;
       }
     }).then(dispose => {
       if (live) stop = dispose;
       else dispose();
     }).catch(() => {});
     return () => { live = false; stop?.(); };
-  }, [active, toolId, remoteTargetId]);
+  }, [toolId, remoteTargetId]);
   async function mayLeave(message = t('tools.workspace.discardMessage')) {
     if (!currentDirty.current) return true;
     const identity = currentContext.current; const revision = epoch.current;
