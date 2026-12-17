@@ -944,6 +944,22 @@ test('Direct WS transport rejects unexpected plaintext text frames (no plaintext
 // 7. Native QR barcode scanner state machine (`runBarcodeScannerFlow`)
 // ---------------------------------------------------------------------------
 
+test('scanner startup failures stay retryable and never echo raw plugin diagnostics', async () => {
+  for (const [message, reason] of [
+    ['CAMERA_IN_USE', 'camera_busy'],
+    ['Camera initialization failed: sensitive details', 'scan_failed'],
+  ]) {
+    const doc = { dataset: {} };
+    const result = await runBarcodeScannerFlow({
+      Format: { QRCode: 'QR_CODE' },
+      checkPermissions: async () => 'granted',
+      scan: async () => { throw new Error(message); },
+    }, doc);
+    assert.deepEqual(result, { status: 'failed', reason });
+    assert.equal(doc.dataset.qrScanning, undefined);
+  }
+});
+
 test('runBarcodeScannerFlow handles scanned, prompt->denied, cancelled, unsupported, and data-qr-scanning cleanup', async () => {
   const makeDoc = () => ({ dataset: {} });
 

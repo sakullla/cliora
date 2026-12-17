@@ -772,6 +772,27 @@ jobs:
           apk_entries="$(unzip -Z1 "$raw_apk")"
           grep -F -x -q 'lib/arm64-v8a/libcliora_mobile_lib.so' <<< "$apk_entries"
 
+          dex_dir="$(mktemp -d)"
+          unzip -q "$raw_apk" 'classes*.dex' -d "$dex_dir"
+          for dex in "$dex_dir"/classes*.dex; do
+            "$ANDROID_BUILD_TOOLS/dexdump" -l xml "$dex" > "$dex.xml"
+          done
+          python3 - "$dex_dir"/*.dex.xml <<'PY'
+          import sys
+          import xml.etree.ElementTree as ET
+
+          required = {"CommonComponentRegistrar", "VisionCommonRegistrar", "BarcodeRegistrar"}
+          for path in sys.argv[1:]:
+              for package in ET.parse(path).findall("package"):
+                  if not package.get("name", "").startswith("com.google.mlkit."):
+                      continue
+                  for cls in package.findall("class"):
+                      if any(not ctor.findall("parameter") for ctor in cls.findall("constructor[@visibility='public'][@static='false']")):
+                          required.discard(cls.get("name"))
+          if required:
+              sys.exit(f"Missing public ML Kit constructors after R8: {sorted(required)}")
+          PY
+
           out_dir="$RUNNER_TEMP/mobile-android-dist"
           mkdir -p "$out_dir"
           aligned_apk="$out_dir/aligned.apk"

@@ -43,6 +43,7 @@ npm run build
 
 # Generate native Android project under mobile-app/src-tauri/gen/android (first time only)
 npx tauri android init
+node ../scripts/mobile-release.mjs patch-android --android-dir src-tauri/gen/android
 
 # Development on emulator / USB device
 npx tauri android dev
@@ -51,6 +52,9 @@ npx tauri android dev
 npx tauri android build --apk
 npx tauri android build --aab
 ```
+
+### Android release checks
+Run the patch command after every Android project initialization, as in CI. It adds manifest permissions and writes `app/cliora-mlkit.pro`. The generated release build includes app-level `.pro` files. ML Kit discovers its registrars by reflection; stripping their public constructors can crash the app when the camera opens even with permission granted. Test a minified release APK on Android: grant camera access, cancel a scan, reopen, and scan a test pairing QR. A debug build or mocked scanner cannot validate this.
 
 ### Required Android Manifest Permissions (for generated `gen/android`)
 Ensure the generated `AndroidManifest.xml` includes:

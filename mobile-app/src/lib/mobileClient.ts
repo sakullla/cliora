@@ -80,6 +80,7 @@ export type NativeQrScanResult =
   | { status: 'scanned'; value: string }
   | { status: 'cancelled' }
   | { status: 'denied'; reason?: string }
+  | { status: 'failed'; reason: 'camera_busy' | 'scan_failed' }
   | { status: 'unsupported'; reason?: string };
 
 export interface MobileCompanionBridge {
@@ -368,15 +369,23 @@ function classifyScannerError(err: unknown): NativeQrScanResult {
   ) {
     return { status: 'cancelled' };
   }
+  if (/not implemented|not supported|unsupported|plugin .*not found|no camera/.test(lower)) {
+    return { status: 'unsupported', reason: 'camera_scanner_unavailable' };
+  }
+  if (/camera.*(?:in[_ ]use|busy)/.test(lower)) {
+    return { status: 'failed', reason: 'camera_busy' };
+  }
   if (
-    lower.includes('permission') ||
-    lower.includes('denied') ||
-    lower.includes('authorized') ||
+    lower.includes('no permission') ||
+    lower.includes('permission denied') ||
+    lower.includes('permission_denied') ||
+    lower.includes('not authorized') ||
+    lower.includes('unauthorized') ||
     lower.includes('restricted')
   ) {
-    return { status: 'denied', reason: raw || 'camera_permission_denied' };
+    return { status: 'denied', reason: 'camera_permission_denied' };
   }
-  return { status: 'unsupported', reason: raw || 'camera_scanner_unavailable' };
+  return { status: 'failed', reason: 'scan_failed' };
 }
 
 /**
@@ -396,7 +405,7 @@ export async function runBarcodeScannerFlow(
       return { status: 'denied', reason: 'camera_permission_denied' };
     }
     if (permission !== 'granted') {
-      return { status: 'unsupported', reason: `unexpected_permission_state:${permission}` };
+      return { status: 'failed', reason: 'scan_failed' };
     }
   } catch (err) {
     return classifyScannerError(err);
@@ -440,7 +449,7 @@ function normalizeBridgeScanResult(
 
 /**
  * Invoke the native iOS/Android QR code scanner (`tauri-plugin-barcode-scanner`) and return
- * a structured status (`scanned` | `cancelled` | `denied` | `unsupported`).
+ * a structured status (`scanned` | `cancelled` | `denied` | `failed` | `unsupported`).
  */
 export async function triggerNativeQrScan(): Promise<NativeQrScanResult> {
   const bridge = getInjectedBridge();

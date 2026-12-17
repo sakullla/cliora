@@ -198,7 +198,8 @@ export function patchAndroidManifest(xml) {
 }
 
 export function patchAndroidProject(androidDir) {
-  const manifestPath = path.join(path.resolve(androidDir), 'app', 'src', 'main', 'AndroidManifest.xml');
+  const appDir = path.join(path.resolve(androidDir), 'app');
+  const manifestPath = path.join(appDir, 'src', 'main', 'AndroidManifest.xml');
   if (!fs.existsSync(manifestPath)) {
     throw new Error(`AndroidManifest.xml not found at ${manifestPath}`);
   }
@@ -207,7 +208,13 @@ export function patchAndroidProject(androidDir) {
   if (updated !== original) {
     fs.writeFileSync(manifestPath, updated, 'utf8');
   }
-  return { manifestPath, changed: updated !== original };
+  const rulesPath = path.join(appDir, 'cliora-mlkit.pro');
+  const rules = '-keep class com.google.mlkit.** implements com.google.firebase.components.ComponentRegistrar { public <init>(); }\n';
+  const rulesChanged = !fs.existsSync(rulesPath) || fs.readFileSync(rulesPath, 'utf8') !== rules;
+  if (rulesChanged) {
+    fs.writeFileSync(rulesPath, rules, 'utf8');
+  }
+  return { manifestPath, rulesPath, changed: updated !== original || rulesChanged };
 }
 
 function escapeXmlText(value) {

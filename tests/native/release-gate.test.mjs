@@ -43,6 +43,7 @@ import {
   mobileReleaseAssetNames,
   packMobileRelay,
   patchAndroidManifest,
+  patchAndroidProject,
   patchIosInfoPlist,
   verifyMobileRelayArchive,
   verifyMobileReleaseAssetNames,
@@ -548,6 +549,26 @@ test('packs and verifies static Linux mobile relay archives and rejects dynamic 
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test('Android release keeps reflectively instantiated ML Kit registrars across project regeneration', (context) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cliora-android-'));
+  context.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const app = path.join(root, 'app');
+  fs.mkdirSync(path.join(app, 'src', 'main'), { recursive: true });
+  fs.writeFileSync(path.join(app, 'src', 'main', 'AndroidManifest.xml'), '<manifest><application /></manifest>');
+  const existing = path.join(app, 'proguard-rules.pro');
+  fs.writeFileSync(existing, '-keep class example.Custom');
+  const result = patchAndroidProject(root);
+  assert.equal(result.changed, true);
+  assert.equal(result.rulesPath, path.join(app, 'cliora-mlkit.pro'));
+  const rules = fs.readFileSync(result.rulesPath, 'utf8');
+  assert.match(rules, /-keep class com\.google\.mlkit\.\*\* implements com\.google\.firebase\.components\.ComponentRegistrar \{ public <init>\(\); \}/);
+  assert.equal(patchAndroidProject(root).changed, false);
+  fs.unlinkSync(result.rulesPath);
+  assert.equal(patchAndroidProject(root).changed, true);
+  assert.equal(fs.readFileSync(result.rulesPath, 'utf8'), rules);
+  assert.equal(fs.readFileSync(existing, 'utf8'), '-keep class example.Custom');
 });
 
 test('mobile manifest/plist patchers are idempotent and add required permissions', () => {

@@ -129,6 +129,9 @@ export function PairingSheet({
           setCameraDenied(true);
           setScanNotice(shortCodeAllowed ? t('pair.scanDenied') : t('pair.scanDeniedNative'));
           break;
+        case 'failed':
+          setScanNotice(t(result.reason === 'camera_busy' ? 'pair.cameraBusy' : 'pair.scanFailed'));
+          break;
         case 'unsupported':
           setScanNotice(
             isWebCompanionRuntime() || capabilities?.platform === 'web'
@@ -258,7 +261,7 @@ export function PairingSheet({
             type="button"
             className="btn btn--ghost btn--sm"
             onClick={onClose}
-            disabled={submitting}
+            disabled={submitting || scanning}
           >
             {t('common.close')}
           </button>
