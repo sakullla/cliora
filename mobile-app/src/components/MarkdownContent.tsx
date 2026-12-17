@@ -1,4 +1,4 @@
-import { Fragment, useMemo, useState } from 'react';
+import { Fragment, memo, useMemo, useState } from 'react';
 import { useMobileI18n } from '../i18n/mobileI18n';
 import {
   parseInlineMarkdown,
@@ -144,7 +144,7 @@ function CodeBlock({
  * responsive GFM tables, inline code, bold/italic, headings, lists, blockquotes,
  * and http(s) links without dangerouslySetInnerHTML.
  */
-export function MarkdownContent({ text, onToast }: MarkdownContentProps) {
+export const MarkdownContent = memo(function MarkdownContent({ text, onToast }: MarkdownContentProps) {
   const blocks = useMemo(() => parseLightweightMarkdown(text), [text]);
 
   if (blocks.length === 0) {
@@ -255,4 +255,4 @@ export function MarkdownContent({ text, onToast }: MarkdownContentProps) {
       })}
     </div>
   );
-}
+});

@@ -40,6 +40,7 @@ type SessionCache = {
   settings: Map<string, unknown>;
   /** Highlighted runs by language and source, oldest first. */
   highlights: Map<string, HighlightRun[]>;
+  highlightRuns: number;
   anchor: TimelineAnchor | null;
   /** Measured segment heights by segment key, kept when the view unmounts (an ended
    *  conversation that is not on screen): mounting again places every row at its real
@@ -49,6 +50,7 @@ type SessionCache = {
 
 /** A long conversation keeps this many highlighted blocks; older ones highlight again. */
 export const HIGHLIGHT_CACHE_LIMIT = 160;
+export const HIGHLIGHT_RUN_LIMIT = 64_000;
 /** Skip caching huge source blobs as Map keys to keep JS heap bounded. */
 export const HIGHLIGHT_MAX_CODE_CHARS = 24_000;
 /** Bound per-session fold/open UI memory so long runs never leak unbounded keys. */
@@ -58,7 +60,7 @@ const sessions = new Map<string, SessionCache>();
 
 function cacheOf(sessionId: string): SessionCache {
   let cache = sessions.get(sessionId);
-  if (!cache) sessions.set(sessionId, cache = { memory: new Map(), settings: new Map(), highlights: new Map(), anchor: null, sizes: null });
+  if (!cache) sessions.set(sessionId, cache = { memory: new Map(), settings: new Map(), highlights: new Map(), highlightRuns: 0, anchor: null, sizes: null });
   return cache;
 }
 
@@ -119,15 +121,18 @@ export function readHighlight(sessionId: string, code: string, language: string)
 }
 
 export function writeHighlight(sessionId: string, code: string, language: string, runs: HighlightRun[]) {
-  if (code.length > HIGHLIGHT_MAX_CODE_CHARS) return;
-  const highlights = cacheOf(sessionId).highlights;
+  if (code.length > HIGHLIGHT_MAX_CODE_CHARS || runs.length > HIGHLIGHT_RUN_LIMIT) return;
+  const cache = cacheOf(sessionId);
+  const { highlights } = cache;
   const key = highlightKey(code, language);
+  cache.highlightRuns += runs.length - (highlights.get(key)?.length ?? 0);
   highlights.delete(key);
   highlights.set(key, runs);
-  while (highlights.size > HIGHLIGHT_CACHE_LIMIT) {
-    const oldest = highlights.keys().next().value;
-    if (oldest === undefined) break;
-    highlights.delete(oldest);
+  while (highlights.size > HIGHLIGHT_CACHE_LIMIT || cache.highlightRuns > HIGHLIGHT_RUN_LIMIT) {
+    const oldest = highlights.entries().next().value;
+    if (!oldest) break;
+    cache.highlightRuns -= oldest[1].length;
+    highlights.delete(oldest[0]);
   }
 }
 
@@ -149,7 +154,7 @@ export function readTimelineSizes(sessionId: string): ReadonlyMap<string, number
 export function writeTimelineSizes(sessionId: string, sizes: Iterable<[string, number]>) {
   const cache = sessions.get(sessionId);
   if (!cache) return;
-  const entries = [...sizes];
+  const entries = Array.isArray(sizes) ? sizes : [...sizes];
   cache.sizes = new Map(entries.length > TIMELINE_SIZES_LIMIT ? entries.slice(-TIMELINE_SIZES_LIMIT) : entries);
 }
 

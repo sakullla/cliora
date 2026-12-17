@@ -25,7 +25,7 @@ import { AcpToolGroup } from './AcpToolGroup';
 import { AcpSessionContext, AcpToolContext } from './acpImageCache';
 import { carriesInboundImage } from './acpMediaModel';
 import { onBeforeAcpDetailChange } from './acpDetailContext';
-import { readTimelineAnchor, readTimelineSizes, TimelineFollowContext, ViewMemoryEpochContext, writeTimelineAnchor, writeTimelineSizes, type AcpTimelineRowState, type TimelineAnchor } from './acpRenderCache';
+import { readTimelineAnchor, readTimelineSizes, TIMELINE_SIZES_LIMIT, TimelineFollowContext, ViewMemoryEpochContext, writeTimelineAnchor, writeTimelineSizes, type AcpTimelineRowState, type TimelineAnchor } from './acpRenderCache';
 import { splitMatchRuns } from './acpSearch';
 import { acpRegenerateTarget, acpRetryTarget, type AcpRegenerateTarget, type AcpRetryTarget } from './acpSummary';
 import type { AcpMessageEdit } from './AcpMessage';
@@ -1534,11 +1534,13 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
     const sizes = virtualRef.current.itemSizeCache;
     if (!sizes.size) return;
     const measured: [string, number][] = [];
-    for (const key of keysRef.current.keys) {
+    const { keys } = keysRef.current;
+    for (let index = keys.length - 1; index >= 0 && measured.length < TIMELINE_SIZES_LIMIT; index -= 1) {
+      const key = keys[index];
       const size = sizes.get(key);
       if (size !== undefined) measured.push([key, size]);
     }
-    writeTimelineSizes(sessionId, measured);
+    writeTimelineSizes(sessionId, measured.reverse());
   }, [sessionId]);
   virtualizer.shouldAdjustScrollPositionOnItemSizeChange ??= (item, _delta, instance) => {
     if (followRef.current || pinFrameRef.current !== 0 || performance.now() < jumpPinUntilRef.current) return false;

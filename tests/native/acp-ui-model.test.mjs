@@ -48,6 +48,7 @@ import {
 } from '../../src/features/sessions/acp/acpView.ts';
 import {
   HIGHLIGHT_MAX_CODE_CHARS,
+  HIGHLIGHT_RUN_LIMIT,
   TIMELINE_SIZES_LIMIT,
   VIEW_MEMORY_LIMIT,
   clearAcpRenderCache,
@@ -2044,6 +2045,20 @@ test('parseAutoApprovalNotice extracts structured parts and trailing yolo_allowe
     thought('th-after'),
   ];
   assert.deepEqual(shape(buildSegments(timeline, { turnOpen: true })), ['u1', 'process[tool:x1,n-yolo,th-after]']);
+});
+
+test('dense highlights evict by run count, respecting recent reads and replacement', () => {
+  const session = 'dense-highlights';
+  const runs = Array.from({ length: HIGHLIGHT_RUN_LIMIT / 4 }, () => ({ text: '+', className: 'operator' }));
+  for (const key of ['first', 'second', 'third', 'fourth', 'fourth']) {
+    writeHighlight(session, key, 'ts', runs);
+  }
+  assert.equal(readHighlight(session, 'first', 'ts'), runs);
+  writeHighlight(session, 'fifth', 'ts', runs);
+  assert.equal(readHighlight(session, 'second', 'ts'), null);
+  assert.equal(readHighlight(session, 'first', 'ts'), runs);
+  assert.equal(readHighlight(session, 'third', 'ts'), runs);
+  clearAcpRenderCache(session);
 });
 
 test('acpRenderCache bounds per-session view memory and skips oversized highlight keys', () => {

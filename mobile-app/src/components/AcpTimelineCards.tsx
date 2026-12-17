@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { buildNumberedDiffRows } from '@cliora/lib/textDiff';
 import {
   activityCommandTitle,
@@ -15,6 +15,7 @@ import {
 import {
   buildSegments,
   isAutoApprovalCode,
+  locateTimelineAnchor,
   parseAutoApprovalNotice,
   segmentOptions,
   type ProcessActivity,
@@ -58,13 +59,14 @@ import {
 import { MarkdownContent } from './MarkdownContent';
 
 const LONG_MESSAGE_LINE_THRESHOLD = 12;
+const HISTORY_PAGE_SIZE = 80;
 
 export type AcpTimelineCardsProps = {
   snapshot: AcpSessionSnapshot;
   capabilities: CapabilitySet;
   canFork: boolean;
   busyAction: string | null;
-  searchQuery?: string;
+  jumpItemId: string | null;
   activeSearchItemId?: string | null;
   searchMatchedItemIds?: ReadonlySet<string>;
   forceExpandedSegments?: ReadonlySet<string>;
@@ -289,6 +291,7 @@ export function AcpTimelineCards({
   capabilities,
   canFork,
   busyAction,
+  jumpItemId,
   activeSearchItemId = null,
   searchMatchedItemIds,
   forceExpandedSegments,
@@ -308,8 +311,24 @@ export function AcpTimelineCards({
 
   const segments = useMemo(
     () => buildSegments(snapshot.timeline ?? [], segmentOptions(snapshot)),
-    [snapshot],
+    [snapshot.timeline, snapshot.state, snapshot.pending],
   );
+  const [historyStart, setHistoryStart] = useState(() => Math.max(0, segments.length - HISTORY_PAGE_SIZE));
+  const firstVisible = Math.min(historyStart, Math.max(0, segments.length - HISTORY_PAGE_SIZE));
+  const prependAnchor = useRef<{ element: Element; top: number } | null>(null);
+  useLayoutEffect(() => {
+    const anchor = prependAnchor.current;
+    prependAnchor.current = null;
+    if (!anchor?.element.isConnected) return;
+    const container = anchor.element.closest('.session-scroll');
+    if (container) container.scrollTop += anchor.element.getBoundingClientRect().top - anchor.top;
+  }, [firstVisible]);
+
+  useLayoutEffect(() => {
+    if (!jumpItemId || !firstVisible) return;
+    const { index } = locateTimelineAnchor(segments, { key: jumpItemId, itemId: jumpItemId });
+    if (index >= 0 && index < firstVisible) setHistoryStart(Math.max(0, index - 1));
+  }, [jumpItemId, segments, firstVisible]);
 
   const terminalsById = useMemo(() => {
     const map = new Map<string, AcpTerminal>();
@@ -1183,7 +1202,21 @@ export function AcpTimelineCards({
 
   return (
     <>
-      {segments.map((seg) => renderSegment(seg))}
+      {firstVisible > 0 && (
+        <button
+          type="button"
+          className="btn btn--ghost btn--sm"
+          data-testid="acp-load-earlier"
+          onClick={(event) => {
+            const element = event.currentTarget.nextElementSibling;
+            if (element) prependAnchor.current = { element, top: element.getBoundingClientRect().top };
+            setHistoryStart(Math.max(0, firstVisible - HISTORY_PAGE_SIZE));
+          }}
+        >
+          {t('acp.loadEarlier')}
+        </button>
+      )}
+      {segments.slice(firstVisible).map(renderSegment)}
 
       {lightbox && (
         <div

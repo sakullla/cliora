@@ -289,6 +289,7 @@ export function AcpSessionView({
   // Search, Outline, Export & Fork sheets (R4)
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [jumpItemId, setJumpItemId] = useState<string | null>(null);
   const [searchIndex, setSearchIndex] = useState(0);
   const [forceExpandedSegments, setForceExpandedSegments] = useState<Set<string>>(() => new Set());
   const [forceExpandedItems, setForceExpandedItems] = useState<Set<string>>(() => new Set());
@@ -329,11 +330,13 @@ export function AcpSessionView({
     saveSessionDraft(draftHostKey, snapshot.id, draftText);
   }, [draftHostKey, snapshot.id, draftText]);
 
-  // Periodic 1s clock for countdowns, waited duration, and force-stop unlock
+  const needsClock = turnActive || snapshot.state === 'waiting_permission' || secretNotices.length > 0;
   useEffect(() => {
+    if (!needsClock) return;
+    setNowMs(Date.now());
     const id = window.setInterval(() => setNowMs(Date.now()), 1000);
     return () => window.clearInterval(id);
-  }, []);
+  }, [needsClock]);
 
   // Track last activity timestamp when snapshot advances
   useEffect(() => {
@@ -428,18 +431,23 @@ export function AcpSessionView({
   }, [showChatPane, snapshot.timeline.length, snapshot.seq]);
 
   const scrollToTimelineItem = useCallback((itemId: string) => {
-    window.requestAnimationFrame(() => {
+    nearBottomRef.current = false;
+    setJumpItemId(itemId);
+  }, []);
+
+  useEffect(() => {
+    if (!jumpItemId || !showChatPane) return;
+    const frame = window.requestAnimationFrame(() => {
       const container = scrollRef.current;
       if (!container) return;
       const target = container.querySelector<HTMLElement>(
-        `[data-item-id="${CSS.escape(itemId)}"]`,
+        `[data-item-id="${CSS.escape(jumpItemId)}"]`,
       );
-      if (target) {
-        nearBottomRef.current = false;
-        target.scrollIntoView({ behavior: 'smooth', block: 'center' });
-      }
+      target?.scrollIntoView({ behavior: 'instant', block: 'center' });
+      setJumpItemId(null);
     });
-  }, []);
+    return () => window.cancelAnimationFrame(frame);
+  }, [jumpItemId, showChatPane]);
 
   // Search matches (R4)
   const searchMatches = useMemo<AcpFindMatch[]>(
@@ -1582,7 +1590,7 @@ export function AcpSessionView({
                 capabilities={capabilities}
                 canFork={canFork}
                 busyAction={busyAction}
-                searchQuery={searchQuery}
+                jumpItemId={jumpItemId}
                 activeSearchItemId={activeSearchMatch?.itemId ?? null}
                 searchMatchedItemIds={searchMatchedItemIds}
                 forceExpandedSegments={forceExpandedSegments}

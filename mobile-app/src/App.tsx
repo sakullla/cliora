@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { applyAcpEvent, acpIsLive } from '@cliora/features/sessions/acpSession';
+import { applyAcpEvent, applyAcpEvents, acpIsLive } from '@cliora/features/sessions/acpSession';
 import { MobileI18nProvider, useMobileI18n } from './i18n/mobileI18n';
 import {
   consumePendingHashPairing,
@@ -569,14 +569,9 @@ function CompanionAppInner() {
               }));
             } else if (catchup.mode === 'delta') {
               setAcpSessions((prev) => {
-                let current = prev[catchup.session_id]
-                  ? { snapshot: prev[catchup.session_id] }
-                  : undefined;
-                for (const ev of catchup.events) {
-                  const next = applyAcpEvent(current, ev);
-                  if (next) current = next;
-                }
-                if (!current) return prev;
+                const snapshot = prev[catchup.session_id];
+                const current = applyAcpEvents(snapshot ? { snapshot } : undefined, catchup.events);
+                if (!current || current.snapshot === snapshot) return prev;
                 return { ...prev, [catchup.session_id]: current.snapshot };
               });
             }
@@ -622,7 +617,7 @@ function CompanionAppInner() {
                   existing ? { snapshot: existing } : undefined,
                   ev.data.payload,
                 );
-                if (!folded) return prev;
+                if (!folded || folded.snapshot === existing) return prev;
                 if (acpIsLive(folded.snapshot)) {
                   liveRestoredId = ev.data.session_id;
                 }

@@ -3347,6 +3347,38 @@ test('Workbench Windows path titles, UUID noise reduction, compact clear-attenti
   expect(pageErrors).toEqual([]);
 });
 
+test('long mobile ACP history mounts recent messages and reveals older search hits without losing drafts', async ({ page }) => {
+  const timeline = Array.from({ length: 400 }, (_, index) => ({
+    kind: 'message',
+    id: `history-${index}`,
+    role: index % 2 ? 'agent' : 'user',
+    text: index === 0 ? 'unique_old_prompt' : `**Message** ${index}`,
+    turnId: `turn-${Math.floor(index / 2)}`,
+    truncated: false,
+    subagent: null,
+    protocolBound: true,
+  }));
+  await installMobileCompanionBridge(page, {
+    paired: true,
+    emptyAttention: true,
+    acpMainOverride: { state: 'ready', pending: [], timeline },
+  });
+  await page.goto(baseUrl);
+  await page.getByTestId('acp-session-card-acp-main').click();
+  await expect(page.getByTestId('acp-msg-history-399')).toBeInViewport();
+  await expect(page.getByTestId('acp-msg-history-0')).toHaveCount(0);
+  const messages = page.locator('[data-item-id^="history-"]');
+  const initial = await messages.count();
+  await page.getByTestId('acp-load-earlier').click();
+  await expect.poll(() => messages.count()).toBeGreaterThan(initial);
+  await expect(page.getByTestId('acp-msg-history-0')).toHaveCount(0);
+  await page.getByTestId('acp-composer-input').fill('unfinished');
+  await page.getByTestId('acp-search-toggle-btn').click();
+  await page.getByTestId('acp-search-input').fill('unique_old_prompt');
+  await expect(page.getByTestId('acp-msg-history-0')).toBeInViewport();
+  await expect(page.getByTestId('acp-composer-input')).toHaveValue('unfinished');
+});
+
 test('390x844 mobile ACP full chat features: process folding, Markdown tables/code wrap, terminal/media/diff, slash/@/suggestions/config, AskUser, Layer-2, fork, search/outline/export, TPS & recovery', async ({ page }) => {
   const pageErrors: string[] = [];
   page.on('pageerror', (err) => pageErrors.push(err.message));
