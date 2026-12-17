@@ -47,7 +47,7 @@ import { notificationPreferences, type NotificationPreferences } from '../../typ
 import { reviewEvidenceVerified, taskBucketFor, taskStateFor, taskStateHintKey, taskStateLabelKey, type TaskEvidence, type TaskState } from './sessionTaskState';
 import { commandHint, type TerminalCommandState } from './terminalCommandState';
 import { archiveRemoteKey, disambiguateDirectoryLabels, isSessionArchived, lookupGitRoot, migrateCollapsedProjectKeys, normalizeRailDirectoryKey, placeParts, projectForSessionDirectory, railPlace, railTaskTitle, remapArchivedIds, reorderSubsetInPlace, resolveLocalRepoGroup } from './railTitle';
-import { GlobalInboxPopover, type GlobalInboxItem } from './GlobalInboxPopover';
+import { GlobalInboxPanel, GlobalInboxTrigger, type GlobalInboxItem } from './GlobalInboxPopover';
 import { CompanionTerminalDrawer } from './CompanionTerminalDrawer';
 import { OpenInIdeMenu, openSessionWithPreferredIde } from './OpenInIdeMenu';
 import { TwiglaneDeliveryBanner } from './TwiglaneDeliveryBanner';
@@ -886,11 +886,50 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   const [statusFilterState, setStatusFilterState] = useState<{ scope: string; filter: SessionStatusFilter }>({ scope: activeTargetId, filter: 'all' });
   const [gitRoots, setGitRoots] = useState<Record<string, GitRootInfo>>({});
   const [inboxOpen, setInboxOpen] = useState(false);
+  const inboxAnchorRef = useRef<HTMLElement | null>(null);
+  const toggleInbox = useCallback((anchor?: HTMLElement | null) => {
+    if (anchor) inboxAnchorRef.current = anchor;
+    setInboxOpen((v) => !v);
+  }, []);
+  const inboxWaitSinceRef = useRef<Map<string, number>>(new Map());
+  const pendingCrossActionRef = useRef<
+    | { kind: 'locatePending'; sessionId: string }
+    | { kind: 'revealMatch'; sessionId: string; hit: CrossSessionAcpMatch }
+    | null
+  >(null);
+  const [stageReviewFallback, setStageReviewFallback] = useState<{ sessionId: string; message: string } | null>(null);
   const [companionOpen, setCompanionOpen] = useState(false);
+  const companionIdsByOwner = useRef<Map<string, Set<string>>>(new Map());
   const companionTerminalIds = useRef<Set<string>>(new Set());
-  const registerCompanionId = useCallback((terminalId: string, present: boolean) => {
-    if (present) companionTerminalIds.current.add(terminalId);
-    else companionTerminalIds.current.delete(terminalId);
+  const registerCompanionId = useCallback((ownerId: string, terminalId: string, present: boolean) => {
+    if (present) {
+      let bucket = companionIdsByOwner.current.get(ownerId);
+      if (!bucket) {
+        bucket = new Set();
+        companionIdsByOwner.current.set(ownerId, bucket);
+      }
+      bucket.add(terminalId);
+      companionTerminalIds.current.add(terminalId);
+    } else {
+      const bucket = companionIdsByOwner.current.get(ownerId);
+      if (bucket) {
+        bucket.delete(terminalId);
+        if (bucket.size === 0) companionIdsByOwner.current.delete(ownerId);
+      }
+      let stillTracked = false;
+      for (const set of companionIdsByOwner.current.values()) {
+        if (set.has(terminalId)) { stillTracked = true; break; }
+      }
+      if (!stillTracked) companionTerminalIds.current.delete(terminalId);
+    }
+  }, []);
+  const clearCompanionsForOwner = useCallback((ownerId: string) => {
+    const bucket = companionIdsByOwner.current.get(ownerId);
+    if (!bucket) return;
+    for (const terminalId of bucket) {
+      companionTerminalIds.current.delete(terminalId);
+    }
+    companionIdsByOwner.current.delete(ownerId);
   }, []);
   const [findMode, setFindMode] = useState<'current' | 'all'>('current');
   const [initialAttachments, setInitialAttachments] = useState<ComposerAttachment[]>([]);
@@ -2083,7 +2122,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           error: payload.stage === 'failed' ? payload.error ?? operation.error : operation.error,
           failedAt: payload.stage === 'failed' && operation.stage !== 'failed' ? operation.stage : operation.failedAt,
           logs: nextLogs,
-          copySummary: payload.copySummary !== undefined ? payload.copySummary : operation.copySummary,
+          copySummary: payload.copySummary ?? operation.copySummary,
         };
         return copy;
       });
@@ -3318,6 +3357,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     remoteReplacements.current.delete(id);
     pendingRestored.current.delete(id);
     liveSessionIds.current.delete(id);
+    clearCompanionsForOwner(id);
     acpEnvironmentsRef.current.delete(id);
     sessionStateUpdates.current.delete(id);
     firstSeenAt.current.delete(id);
@@ -3507,6 +3547,31 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     await endSessionDirectly(session);
   }
 
+  async function findUnsafeManagedWorktree(session: WorkbenchSession): Promise<{
+    worktreePath: string;
+    branch: string | null;
+    inspection: WorktreeCleanupInspection;
+  } | null> {
+    const isLocal = !session.projectId?.startsWith('remote:') && session.toolId !== 'endpoint';
+    if (!nativeAvailable || !isLocal || !session.directory) return null;
+    const ledgerRow = managedLedgerForDirectory(session.directory);
+    const gitRoot = lookupGitRoot(session.directory, gitRoots);
+    if (!ledgerRow && !gitRoot?.isWorktree) return null;
+    const worktreePath = ledgerRow?.worktreePath ?? session.directory;
+    const branch = ledgerRow?.branch ?? gitRoot?.branch ?? null;
+    const inspection = await native.inspectWorktreeCleanup(worktreePath, session.id).catch(() => null);
+    if (
+      inspection?.managed
+      && (!inspection.cleanAndMerged
+        || inspection.dirtyFiles.length > 0
+        || inspection.unmergedCommits.length > 0
+        || inspection.otherRunningSessions.length > 0)
+    ) {
+      return { worktreePath, branch, inspection };
+    }
+    return null;
+  }
+
   async function clearArchivedSessions() {
     const archivedList = scopedSessions.filter((session) => isSessionArchived(session, archivedIds));
     if (!archivedList.length || busy) return;
@@ -3517,25 +3582,19 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     );
     if (!confirmed) return;
     for (const session of archivedList) {
-      const isLocal = !session.projectId?.startsWith('remote:') && session.toolId !== 'endpoint';
-      if (nativeAvailable && isLocal && session.directory) {
-        const ledgerRow = managedLedgerForDirectory(session.directory);
-        if (ledgerRow) {
-          const inspection = await native.inspectWorktreeCleanup(ledgerRow.worktreePath, session.id).catch(() => null);
-          if (inspection?.managed && (!inspection.cleanAndMerged || inspection.dirtyFiles.length > 0 || inspection.unmergedCommits.length > 0 || inspection.otherRunningSessions.length > 0)) {
-            setWorktreeCloseState({
-              session,
-              worktreePath: ledgerRow.worktreePath,
-              branch: ledgerRow.branch,
-              cleanupOnly: false,
-              inspection,
-              loading: false,
-              busy: false,
-              error: '',
-            });
-            return;
-          }
-        }
+      const unsafeWorktree = await findUnsafeManagedWorktree(session);
+      if (unsafeWorktree) {
+        setWorktreeCloseState({
+          session,
+          worktreePath: unsafeWorktree.worktreePath,
+          branch: unsafeWorktree.branch,
+          cleanupOnly: false,
+          inspection: unsafeWorktree.inspection,
+          loading: false,
+          busy: false,
+          error: '',
+        });
+        return;
       }
       await performCloseSessionNow(session);
       setArchivedIds((current) => {
@@ -3565,26 +3624,36 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
 
   async function clearEndedSessions() {
     const all = scopedSessions.filter((session) => sessionConfirmedEnded(session) && !isSessionArchived(session, archivedIds));
-    const ended = all.filter((session) => !conversationOf(session.id));
-    const endedConversations = all.filter((session) => !!conversationOf(session.id));
     if (!all.length || busy) return;
-    if (!ended.length) {
-      // Only conversations are left: each is closed on its own host session.
-      setBusy('__clear_ended');
-      try {
-        for (const session of endedConversations) await closeConversationNow(session.id).catch((value) => { setActionError(formatFailure(value, t('sessions.closeFailed'), t('sessions.closeNext'))); });
-      } finally { setBusy(''); }
-      return;
-    }
     setBusy('__clear_ended');
     setActionError('');
     const order = arrangedSessions.map((item) => item.id);
     const closedIds = new Set<string>();
     try {
-      for (const session of ended) {
-        await native.closeWorkbenchSession(session.id);
-        closedIds.add(session.id);
-        forgetSession(session.id);
+      for (const session of all) {
+        const unsafeWorktree = await findUnsafeManagedWorktree(session);
+        if (unsafeWorktree) {
+          setWorktreeCloseState({
+            session,
+            worktreePath: unsafeWorktree.worktreePath,
+            branch: unsafeWorktree.branch,
+            cleanupOnly: false,
+            inspection: unsafeWorktree.inspection,
+            loading: false,
+            busy: false,
+            error: '',
+          });
+          break;
+        }
+        if (conversationOf(session.id)) {
+          await closeConversationNow(session.id).catch((value) => {
+            setActionError(formatFailure(value, t('sessions.closeFailed'), t('sessions.closeNext')));
+          });
+        } else {
+          await native.closeWorkbenchSession(session.id);
+          closedIds.add(session.id);
+          forgetSession(session.id);
+        }
       }
     } catch (value) {
       setActionError(formatFailure(value, t('sessions.closeFailed'), t('sessions.closeNext')));
@@ -3595,10 +3664,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         const rest = scopedSessions.filter((item) => !closedIds.has(item.id));
         setSessions((current) => current.filter((item) => !closedIds.has(item.id)));
         setSelectedId((current) => selectionAfterClose(current, closedIds, order, rest));
-      }
-      // Ended conversations share the same action; each is closed on its own host session.
-      for (const session of endedConversations) {
-        await closeConversationNow(session.id).catch((value) => { setActionError(formatFailure(value, t('sessions.closeFailed'), t('sessions.closeNext'))); });
       }
       setBusy('');
     }
@@ -4850,6 +4915,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
 
   async function startReview(session: WorkbenchSession, rethrow = false) {
     setReviewError('');
+    setStageReviewFallback((cur) => (cur?.sessionId === session.id ? null : cur));
     setReviewBusy(session.id);
     try {
       const state = await native.twiglaneStartReview(session.id);
@@ -4861,6 +4927,17 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       if (rethrow) throw new Error(message);
     } finally {
       setReviewBusy(null);
+    }
+  }
+
+  /** Stage-level Twiglane launch wrapper: never rejects unhandled; surfaces visible Companion Terminal / Open in IDE recovery actions. */
+  async function startStageReview(session: WorkbenchSession) {
+    setStageReviewFallback(null);
+    try {
+      await startReview(session, true);
+    } catch (error) {
+      const message = error instanceof Error && error.message ? error.message : t('sessions.reviewFailed');
+      setStageReviewFallback({ sessionId: session.id, message });
     }
   }
 
@@ -5534,10 +5611,10 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                 {user && scopedSessions.some((item) => item.id === user.id) && <Button size="sm" variant="ghost" className={styles.setupJump} title={t('sessions.worktreeGoToSessionHint', { tool: toolName(user) })} icon={<Icon name="arrowUpRight" size={13} />} onClick={() => { setWorktreeSetup(null); setSelectedId(user.id); requestAnimationFrame(() => { if (selectedIdRef.current === user.id) focusSession(user.id); }); }}>{t('sessions.worktreeGoToSession')}</Button>}
                 {!missing && user && (
                   <>
-                    <Button size="sm" variant="ghost" icon={<Icon name="gitCompare" size={13} />} onClick={() => { setWorktreeSetup(null); selectSession(user.id, false); void startReview(user, true); }}>
+                    <Button size="sm" variant="ghost" icon={<Icon name="gitCompare" size={13} />} onClick={() => { setWorktreeSetup(null); selectSession(user.id, false); void startStageReview(user); }}>
                       {t('sessions.worktreeSetupOpenTwiglane')}
                     </Button>
-                    <Button size="sm" variant="ghost" icon={<Icon name="arrowUpRight" size={13} />} onClick={() => { void openSessionWithPreferredIde(user.id, row.worktreePath); }}>
+                    <Button size="sm" variant="ghost" icon={<Icon name="arrowUpRight" size={13} />} onClick={() => { void openSessionWithPreferredIde(user.id, row.worktreePath).then((res) => { if (!res.ok) setCleanupError(res.error || t('sessions.openInIdeNone')); }); }}>
                       {t('sessions.worktreeSetupOpenIde')}
                     </Button>
                     <Button size="sm" variant="ghost" data-worktree-end-clean={row.worktreePath} disabled={!!cleanupBusy} icon={<Icon name="trash" size={13} />} onClick={() => { setWorktreeSetup(null); void openWorktreeCloseFlow({ session: user, worktreePath: row.worktreePath, branch: row.branch, cleanupOnly: false }); }}>
@@ -5781,6 +5858,20 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   }, [activeTargetId, loadedRemoteTargets, remoteTargets, syncedRemoteTargets]);
 
   useEffect(() => {
+    if (!active) return;
+    const onInboxKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.repeat) return;
+      const mod = MAC ? event.metaKey : event.ctrlKey;
+      if (mod && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'i') {
+        event.preventDefault();
+        setInboxOpen((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onInboxKeyDown);
+    return () => window.removeEventListener('keydown', onInboxKeyDown);
+  }, [active]);
+
+  useEffect(() => {
     if (!active || launcherOpen) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.repeat) return;
@@ -5836,11 +5927,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       if (mod && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'b') {
         event.preventDefault();
         toggleRail();
-        return;
-      }
-      if (mod && event.shiftKey && !event.altKey && event.key.toLowerCase() === 'i') {
-        event.preventDefault();
-        setInboxOpen((v) => !v);
         return;
       }
       if (event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey && (event.key === '`' || event.code === 'Backquote')) {
@@ -6141,6 +6227,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       allLoaded.push(s);
     }
     const items: GlobalInboxItem[] = [];
+    const activeKeys = new Set<string>();
+    const now = Math.max(clock, Date.now());
     for (const session of allLoaded) {
       const evidence = taskEvidenceOf(session);
       const task = taskStateFor(evidence);
@@ -6164,14 +6252,29 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       else if (isDoneUnread) section = 'done';
       if (!section) continue;
 
+      const itemKey = `${section}:${session.id}`;
+      activeKeys.add(itemKey);
+      let since = inboxWaitSinceRef.current.get(itemKey);
+      if (since == null) {
+        since = attentionSince.current[session.id] ?? now;
+        inboxWaitSinceRef.current.set(itemKey, since);
+      }
+      const waitingElapsed = formatDuration(since, Math.max(now, since)) || '0s';
+      const git = gitContexts.get(session.id);
+      const gitRoot = session.directory ? lookupGitRoot(session.directory, gitRoots) : null;
+      const ledgerRow = session.directory ? managedLedgerForDirectory(session.directory) : null;
+      const branch = git?.branch ?? ledgerRow?.branch ?? gitRoot?.branch ?? null;
+
       const labelTitle = taskTitle(session) || railPlaceOf(session) || toolName(session);
       items.push({
-        id: `${section}:${session.id}`,
+        id: itemKey,
         sessionId: session.id,
         toolId: session.toolId,
         toolName: toolName(session),
         title: stableTitle(labelTitle),
         place: railPlaceOf(session),
+        branch,
+        waitingElapsed,
         targetId,
         hostLabel,
         section,
@@ -6180,8 +6283,11 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         isCurrentHost: targetId === activeTargetId,
       });
     }
+    for (const key of [...inboxWaitSinceRef.current.keys()]) {
+      if (!activeKeys.has(key)) inboxWaitSinceRef.current.delete(key);
+    }
     return items;
-  }, [sessions, conversationRows, remoteProjects, remoteTargets, activeTargetId, reviewStates, dismissedDeliveryKeys, feedback, unreadIds, attentionIds, activeOutputIds, codeStatusReviews, commandById, conversations, customSessionNames, gitContexts, projects, semanticsById, t, titles, tools]);
+  }, [sessions, conversationRows, remoteProjects, remoteTargets, activeTargetId, reviewStates, dismissedDeliveryKeys, feedback, unreadIds, attentionIds, activeOutputIds, clock, codeStatusReviews, commandById, conversations, customSessionNames, gitContexts, gitRoots, ledger, projects, semanticsById, t, titles, tools]);
 
   const markInboxDoneRead = useCallback((sessionId: string) => {
     setUnreadIds((current) => {
@@ -6205,20 +6311,90 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     });
   }, [globalInboxItems]);
 
-  const selectInboxItem = useCallback((item: GlobalInboxItem) => {
-    if (item.targetId !== activeTargetId) {
-      setActiveTargetId(item.targetId);
-      onRemoteTargetChange?.(item.targetId);
+  const jumpToSessionAcrossHosts = useCallback((options: {
+    sessionId: string;
+    targetId: string;
+    focusTerminal: boolean;
+    afterMount?: { kind: 'locatePending' } | { kind: 'revealMatch'; hit: CrossSessionAcpMatch };
+  }) => {
+    const { sessionId, targetId, focusTerminal, afterMount } = options;
+    rememberSelection(targetId, sessionId);
+    if (targetId !== activeTargetId) {
+      selectionTarget.current = targetId;
+      setActiveTargetId(targetId);
+      onRemoteTargetChange?.(targetId);
     }
     setNewDialogOpen(false);
+    setNarrowRailOpen(false);
+    setWorktreeMenuOpen(false);
+    setSplit((current) => (current && !current.includes(sessionId) ? null : current));
+    setRailSearch((current) => (current ? '' : current));
+    setKindFilterState({ scope: targetId, filter: 'all' });
+    setStatusFilterState({ scope: targetId, filter: 'all' });
     setArchivedCollapsed(false);
-    selectSession(item.sessionId, !item.isAcp);
-    if (item.isAcp && item.section === 'blocking') {
+    setCollapsedProjects((current) => (current.size ? new Set() : current));
+    pendingSelectionId.current = sessionId;
+    pendingCrossActionRef.current = afterMount
+      ? (afterMount.kind === 'locatePending'
+        ? { kind: 'locatePending', sessionId }
+        : { kind: 'revealMatch', sessionId, hit: afterMount.hit })
+      : null;
+    setSelectedId(sessionId);
+    if (focusTerminal) {
+      const origin = document.activeElement;
       requestAnimationFrame(() => {
-        acpHandles.current.get(item.sessionId)?.locatePendingOrAsk();
+        if (selectedIdRef.current === sessionId && !popupOwnsFocus() && !keyboardMovedToField(origin)) focusSession(sessionId);
       });
     }
   }, [activeTargetId, onRemoteTargetChange]);
+
+  useEffect(() => {
+    const pendingAction = pendingCrossActionRef.current;
+    if (!pendingAction || selectedId !== pendingAction.sessionId) return;
+    let cancelled = false;
+    let attempts = 0;
+    const run = () => {
+      if (cancelled) return;
+      const handle = acpHandles.current.get(pendingAction.sessionId);
+      if (handle) {
+        pendingCrossActionRef.current = null;
+        if (pendingAction.kind === 'locatePending') {
+          handle.locatePendingOrAsk();
+        } else {
+          handle.revealMatch(
+            {
+              itemId: pendingAction.hit.itemId,
+              occurrence: pendingAction.hit.occurrence,
+              ...(pendingAction.hit.groupId ? { groupId: pendingAction.hit.groupId } : {}),
+            },
+            { repeat: true },
+          );
+        }
+        return;
+      }
+      if (++attempts < 10) {
+        requestAnimationFrame(run);
+      }
+    };
+    const frame = requestAnimationFrame(run);
+    return () => {
+      cancelled = true;
+      cancelAnimationFrame(frame);
+    };
+  }, [selectedId, activeTargetId, conversations]);
+
+  useEffect(() => {
+    setStageReviewFallback((cur) => (cur && cur.sessionId !== selectedId ? null : cur));
+  }, [selectedId]);
+
+  const selectInboxItem = useCallback((item: GlobalInboxItem) => {
+    jumpToSessionAcrossHosts({
+      sessionId: item.sessionId,
+      targetId: item.targetId,
+      focusTerminal: !item.isAcp,
+      afterMount: item.isAcp && item.section === 'blocking' ? { kind: 'locatePending' } : undefined,
+    });
+  }, [jumpToSessionAcrossHosts]);
 
   // Cross-session in-memory ACP search across all open conversations (R2).
   const crossSessionSearch = useMemo(() => {
@@ -6244,21 +6420,14 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
 
   const jumpToCrossSessionMatch = useCallback((hit: CrossSessionAcpMatch) => {
     const row = acpSessionRow(hit.sessionId);
-    if (row) {
-      const host = libraryHostId(row.projectId, remoteProjects) ?? 'local';
-      if (host !== activeTargetId) {
-        setActiveTargetId(host);
-        onRemoteTargetChange?.(host);
-      }
-    }
-    selectSession(hit.sessionId, false);
-    requestAnimationFrame(() => {
-      acpHandles.current.get(hit.sessionId)?.revealMatch(
-        { itemId: hit.itemId, occurrence: hit.occurrence, ...(hit.groupId ? { groupId: hit.groupId } : {}) },
-        { repeat: true },
-      );
+    const host = row ? (libraryHostId(row.projectId, remoteProjects) ?? 'local') : activeTargetId;
+    jumpToSessionAcrossHosts({
+      sessionId: hit.sessionId,
+      targetId: host,
+      focusTerminal: false,
+      afterMount: { kind: 'revealMatch', hit },
     });
-  }, [activeTargetId, onRemoteTargetChange, remoteProjects]);
+  }, [activeTargetId, jumpToSessionAcrossHosts, remoteProjects]);
 
   /**
    * The display-only projection the native attention hub consumes. It carries no
@@ -6700,15 +6869,11 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     selectedId,
   }).renderedIds, [railSessions, effectiveKindFilter, effectiveStatusFilter, endedCollapsed, archivedCollapsed, collapsedProjects, railSearch, selectedId]);
   switchableSessionIdsRef.current = switchableSessionIds;
-  const railInboxSlot = <GlobalInboxPopover
+  const railInboxSlot = <GlobalInboxTrigger
     open={inboxOpen}
     compact
     items={globalInboxItems}
-    onToggle={() => setInboxOpen((v) => !v)}
-    onClose={() => setInboxOpen(false)}
-    onSelectItem={selectInboxItem}
-    onMarkDoneRead={markInboxDoneRead}
-    onMarkAllDoneRead={markAllInboxDoneRead}
+    onToggle={toggleInbox}
   />;
   const rail = <SessionRail sessions={railSessions} total={scopedSessions.length} hasMixedKinds={scopedHasMixedKinds} scopeKey={activeTargetId} kindFilter={effectiveKindFilter} onKindFilterChange={railKindFilterChange} statusFilter={effectiveStatusFilter} onStatusFilterChange={railStatusFilterChange} inboxSlot={railInboxSlot} collapsedProjects={collapsedProjects} onToggleProjectGroup={railToggleProjectGroup} onNewSessionForProject={railNewSessionForProject} renamingSessionId={renamingSessionId} onCommitRename={railCommitRename} onCancelRename={railCancelRename} running={runningCount} ended={endedCount} search={railSearch} selectedId={selectedId} narrow={false} slim={railDocked && railSlim} docked={railDocked} drawer={!railDocked} busy={!!busy} canLaunch={terminalTools.length > 0}
     endedCollapsed={endedCollapsed} archivedCollapsed={archivedCollapsed}
@@ -6803,14 +6968,43 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                 <p>{failed && operation.error ? operation.error : worktreeStageText(operation)}</p>
                 {operation.worktreePath && operation.stage !== 'succeeded' && <span className={styles.worktreeOpPath} title={displayPath(operation.worktreePath)}>{shortPath(displayPath(operation.worktreePath))}</span>}
               </div>
-              {operation.copySummary && (operation.copySummary.copied.length > 0 || operation.copySummary.skipped.length > 0) && (
-                <div className={styles.worktreeCopySummary} data-worktree-copy-summary="">
-                  <span>{t('sessions.worktreeCopySummary', { copied: operation.copySummary.copied.length })}</span>
-                  {operation.copySummary.skipped.length > 0 && (
-                    <span> · {t('sessions.worktreeCopySkipped', { skipped: operation.copySummary.skipped.length })}</span>
-                  )}
-                </div>
-              )}
+              {operation.copySummary && (operation.copySummary.copied.length > 0 || operation.copySummary.skipped.length > 0) && (() => {
+                const copyStatusLabel = (status: string) => {
+                  switch (status) {
+                    case 'copied': return t('sessions.worktreeCopyStatusCopied');
+                    case 'skipped_missing': return t('sessions.worktreeCopyStatusMissing');
+                    case 'skipped_tracked': return t('sessions.worktreeCopyStatusTracked');
+                    case 'skipped_unsafe': return t('sessions.worktreeCopyStatusUnsafe');
+                    case 'failed': return t('sessions.worktreeCopyStatusFailed');
+                    default: return status;
+                  }
+                };
+                return (
+                  <div className={styles.worktreeCopySummary} data-worktree-copy-summary="">
+                    <div>
+                      <span>{t('sessions.worktreeCopySummary', { copied: operation.copySummary.copied.length })}</span>
+                      {operation.copySummary.skipped.length > 0 && (
+                        <span> · {t('sessions.worktreeCopySkipped', { skipped: operation.copySummary.skipped.length })}</span>
+                      )}
+                    </div>
+                    <ul className={styles.worktreeCopyDetails} data-worktree-copy-details="">
+                      {operation.copySummary.copied.map((path) => (
+                        <li key={`copied:${path}`} className={styles.worktreeCopyItem} data-copy-status="copied">
+                          <code>{path}</code>
+                          <span>{t('sessions.worktreeCopyStatusCopied')}</span>
+                        </li>
+                      ))}
+                      {operation.copySummary.skipped.map((entry, idx) => (
+                        <li key={`skipped:${entry.path}:${idx}`} className={styles.worktreeCopyItem} data-copy-status={entry.status}>
+                          <code>{entry.path}</code>
+                          <span>{copyStatusLabel(entry.status)}</span>
+                          {entry.reason && <em className={styles.worktreeCopyReason}>{entry.reason}</em>}
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                );
+              })()}
               {(operation.logs?.length ?? 0) > 0 && (
                 <div className={styles.worktreeLogsBlock} data-worktree-logs="">
                   <button
@@ -7112,22 +7306,18 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                   {current.running && writeRecoveryNeeded && <span className={styles.actionGroup}><Button variant="ghost" size="sm" className={`${styles.toolButton} ${styles.reattachBtn}`} aria-label={t('common.remoteWrite.open')} title={t('common.remoteWrite.unknown')} disabled={!!busy} onClick={() => requestWriteRecovery(remoteTargetId)} icon={<Icon name="alert" size={14} />}><span className={styles.toolLabel}>{t('common.remoteWrite.open')}</span></Button></span>}
                   <span className={styles.actionGroup}>
                     {(!railDocked || railSlim || focusMode) && (
-                      <GlobalInboxPopover
+                      <GlobalInboxTrigger
                         open={inboxOpen}
                         compact={tightFrame || compactFrame}
                         items={globalInboxItems}
-                        onToggle={() => setInboxOpen((v) => !v)}
-                        onClose={() => setInboxOpen(false)}
-                        onSelectItem={selectInboxItem}
-                        onMarkDoneRead={markInboxDoneRead}
-                        onMarkAllDoneRead={markAllInboxDoneRead}
+                        onToggle={toggleInbox}
                       />
                     )}
                     {currentIsLocal && current.directory && (
                       <OpenInIdeMenu
                         sessionId={current.id}
                         directory={current.directory}
-                        compact={tightFrame || compactFrame}
+                        compact={tightFrame || compactFrame || stageWindowChrome === 'windows'}
                         onFallbackFolder={() => {
                           if (current.directory) void native.openWorkbenchPath(current.id, current.directory).catch(() => {});
                         }}
@@ -7213,10 +7403,10 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                         disabled={!!reviewBusy || !!busy}
                         aria-label={t('sessions.stageTwiglaneDirect')}
                         title={t('sessions.reviewHint')}
-                        onClick={() => void startReview(current, true)}
+                        onClick={() => void startStageReview(current)}
                         icon={<Icon name="branch" size={14} />}
                       >
-                        <span className={styles.stageActionLabel}>{t('sessions.stageTwiglaneDirect')}</span>
+                        {stageWindowChrome !== 'windows' && <span className={styles.stageActionLabel}>Twiglane</span>}
                       </Button>
                     )}
                     {splitRoom && <IconButton size="sm" className={styles.toolButton} data-tool="split" aria-label={t('sessions.splitView')} aria-pressed={!!split} disabled={!split && !canSplit} title={splitLabel + ` (${modLabel}+Shift+D)`} onClick={toggleSplit} icon={<Icon name="columns" size={15} />} />}
@@ -7252,9 +7442,55 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                     handle?.focus();
                     setNotice(t('sessions.acpTwiglaneFilledDraft'));
                   } : undefined}
-                  onOpenTwiglane={() => void startReview(current, true)}
+                  onOpenTwiglane={() => void startStageReview(current)}
                   onDismiss={() => setDismissedDeliveryKeys((cur) => toggleInSet(cur, reviewResultKey(review), true))}
                 />
+              )}
+              {stageReviewFallback && current && stageReviewFallback.sessionId === current.id && (
+                <div className={styles.stageReviewFallback} role="alert" data-stage-twiglane-fallback="">
+                  <div className={styles.stageReviewFallbackCopy}>
+                    <Icon name="alert" size={14} />
+                    <span>{stageReviewFallback.message}</span>
+                  </div>
+                  <div className={styles.stageReviewFallbackActions}>
+                    {currentIsLocal && (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        data-stage-twiglane-fallback-terminal=""
+                        icon={<Icon name="terminal" size={13} />}
+                        onClick={() => {
+                          setCompanionOpen(true);
+                          setStageReviewFallback(null);
+                        }}
+                      >
+                        {t('sessions.acpDiffFallbackTerminal')}
+                      </Button>
+                    )}
+                    {currentIsLocal && current.directory && (
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        data-stage-twiglane-fallback-ide=""
+                        icon={<Icon name="arrowUpRight" size={13} />}
+                        onClick={() => {
+                          void openSessionWithPreferredIde(current.id, current.directory).then((res) => {
+                            if (res.ok) setStageReviewFallback(null);
+                            else setActionError(res.error || t('sessions.openInIdeNone'));
+                          });
+                        }}
+                      >
+                        {t('sessions.acpDiffFallbackIde')}
+                      </Button>
+                    )}
+                    <IconButton
+                      size="sm"
+                      aria-label={t('common.dismissError')}
+                      icon={<Icon name="close" size={13} />}
+                      onClick={() => setStageReviewFallback(null)}
+                    />
+                  </div>
+                </div>
               )}
               {/* 收到的一批审阅意见先只读展示；写入终端必须由用户在目标会话里再次确认。
                   面板绑定批次所属的会话：恢复换了会话 id 后面板跟着新会话；原会话已经不在工作台时
@@ -7365,6 +7601,11 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                                 <header className={styles.findCrossGroupHead}>
                                   <ToolIcon toolId={group.toolId} size={13} />
                                   <strong>{group.title}</strong>
+                                  {group.directory && (
+                                    <span className={styles.findCrossGroupSub} title={displayPath(group.directory)}>
+                                      {folderName(group.directory) || shortPath(displayPath(group.directory))}
+                                    </span>
+                                  )}
                                   <em>{group.totalMatches}</em>
                                 </header>
                                 <ul className={styles.findCrossList}>
@@ -7568,6 +7809,14 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           }}
           windowChrome={stageWindowChrome}
           captionSlotRef={launcherOpen && wideShell ? captionSlotRef : undefined}
+          inboxSlot={(!showRail || !railDocked || railSlim || focusMode) ? (
+            <GlobalInboxTrigger
+              open={inboxOpen}
+              compact={tightFrame || compactFrame}
+              items={globalInboxItems}
+              onToggle={toggleInbox}
+            />
+          ) : undefined}
           remoteEnabled={remoteSshEnabled}
           showHostSwitcher={!wideShell || railSlim || focusMode}
           remoteTargets={remoteTargets.filter((target) => target.enabled)}
@@ -8286,7 +8535,32 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
             }
             const report = await native.cleanupWorktree(currentClose.worktreePath, force);
             if (report?.needsConfirmation && !force) {
-              setWorktreeCloseState((prev) => (prev ? { ...prev, busy: false, error: report.detail || t('sessions.worktreeCloseDirtySummary') } : prev));
+              const refreshed = await native.inspectWorktreeCleanup(currentClose.worktreePath, null).catch(() => null);
+              setWorktreeCloseState((prev) => {
+                if (!prev) return prev;
+                const nextInspection: WorktreeCleanupInspection = refreshed
+                  ? { ...refreshed, cleanAndMerged: false, detail: refreshed.detail || report.detail || null }
+                  : {
+                    managed: true,
+                    worktreePath: currentClose.worktreePath,
+                    mainCheckout: prev.inspection?.mainCheckout ?? null,
+                    branch: prev.inspection?.branch ?? prev.branch ?? null,
+                    missing: false,
+                    otherRunningSessions: [],
+                    dirtyFiles: prev.inspection?.dirtyFiles ?? [],
+                    unmergedCommits: prev.inspection?.unmergedCommits ?? [],
+                    cleanAndMerged: false,
+                    detail: report.detail || t('sessions.worktreeCloseDirtySummary'),
+                  };
+                return {
+                  ...prev,
+                  session: null,
+                  cleanupOnly: true,
+                  inspection: nextInspection,
+                  busy: false,
+                  error: report.detail || t('sessions.worktreeCloseDirtySummary'),
+                };
+              });
               return;
             }
             refreshLedger();
@@ -8299,19 +8573,36 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       onOpenTwiglane={worktreeCloseState?.session ? () => {
         const targetSession = worktreeCloseState.session!;
         selectSession(targetSession.id, false);
-        void startReview(targetSession, true);
+        void startStageReview(targetSession);
       } : undefined}
       onOpenTerminal={worktreeCloseState?.session ? () => {
         selectSession(worktreeCloseState.session!.id, false);
         setCompanionOpen(true);
       } : undefined}
       onOpenIde={worktreeCloseState ? () => {
-        const targetId = worktreeCloseState.session?.id ?? selectedId ?? '';
-        if (targetId) void openSessionWithPreferredIde(targetId, worktreeCloseState.worktreePath);
+        const currentClose = worktreeCloseState;
+        const targetSessionId = currentClose.session?.id ?? '';
+        setWorktreeCloseState((prev) => (prev ? { ...prev, busy: true, error: '' } : prev));
+        void openSessionWithPreferredIde(targetSessionId, currentClose.worktreePath).then((res) => {
+          if (res.ok) {
+            setWorktreeCloseState(null);
+          } else {
+            setWorktreeCloseState((prev) => (prev ? { ...prev, busy: false, error: res.error || t('sessions.openInIdeNone') } : prev));
+          }
+        });
       } : undefined}
       onJumpSession={(sessionId) => {
         selectSession(sessionId, false);
       }}
+    />
+    <GlobalInboxPanel
+      open={inboxOpen}
+      anchorEl={inboxAnchorRef.current}
+      items={globalInboxItems}
+      onClose={() => setInboxOpen(false)}
+      onSelectItem={selectInboxItem}
+      onMarkDoneRead={markInboxDoneRead}
+      onMarkAllDoneRead={markAllInboxDoneRead}
     />
     {remotePicker.element}
     <GuideDialog open={hostManagerOpen} title={t('sessions.manageHosts')} hint={t('settings.remoteSsh.description')} onClose={() => { setHostManagerOpen(false); setReload((value) => value + 1); }}>{hostManagerOpen && <Suspense fallback={null}><RemoteSshSettings enabled={remoteSshEnabled} busy={false} onChange={() => {}} showHosts showToggle={false} /></Suspense>}</GuideDialog>

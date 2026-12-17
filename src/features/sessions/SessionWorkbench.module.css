@@ -296,7 +296,7 @@
   -webkit-user-select: none;
   background: transparent;
 }
-.railHead { display: grid; flex: none; gap: var(--space-2); padding: var(--space-3) var(--space-3) var(--space-1_5) var(--space-3); }
+.railHead { display: grid; grid-template-columns: minmax(0, 1fr); flex: none; gap: var(--space-2); min-width: 0; padding: var(--space-3) var(--space-3) var(--space-1_5) var(--space-3); }
 .railTitleRow { display: flex; align-items: center; gap: var(--space-2); min-width: 0; min-height: 28px; pointer-events: none; }
 .railTitleRow > * { pointer-events: auto; }
 .railTitle {
@@ -381,9 +381,12 @@
   box-shadow: none;
 }
 
+.railPrimaryRow { display: flex; align-items: center; gap: var(--space-1_5); min-width: 0; max-width: 100%; }
+.railPrimaryRow > .railNewBtn { flex: 1 1 0%; min-width: 0; width: auto; }
+
 /* Search and new session share one row once the list is long enough to search. */
-.railTools { display: flex; align-items: center; gap: var(--space-1_5); min-width: 0; }
-.railTools > .railSearchField { flex: 1 1 auto; min-width: 0; }
+.railTools { display: flex; align-items: center; gap: var(--space-1); min-width: 0; max-width: 100%; }
+.railTools > .railSearchField { flex: 1 1 0%; min-width: 0; }
 .rail .railNewSquare[data-size] { flex: none; width: 32px; height: 32px; min-height: 32px; padding: 0; border-radius: var(--radius); box-shadow: none; }
 
 /* Segmented kind filter capsule: All / Chat / Terminal. */
@@ -507,9 +510,10 @@
 .railSearchField {
   display: flex;
   align-items: center;
-  gap: var(--space-2);
+  gap: var(--space-1_5);
+  min-width: 0;
   height: 32px;
-  padding: 0 var(--space-2_5);
+  padding: 0 var(--space-2);
   border: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
   border-radius: var(--radius);
   background: var(--surface);
@@ -529,7 +533,8 @@
 .findField input[type='search'],
 .findField input[type='search']:focus,
 .findField input[type='search']:focus-visible {
-  flex: 1 1 auto;
+  flex: 1 1 0%;
+  width: 0;
   min-width: 0;
   min-height: 0;
   height: 100%;
@@ -1390,7 +1395,16 @@
 .toolLabel { color: inherit; font-size: var(--fs-caption); font-weight: var(--fw-semibold); white-space: nowrap; }
 .terminalActions .interruptBtn[data-variant] { gap: var(--space-1); padding: 0 var(--space-2); }
 .terminalActions .interruptBtn[data-variant]:hover:not(:disabled) { background: var(--danger-soft); color: var(--danger); }
-.terminalActions .toolButton[data-size]:not(.composerTrigger):not(.interruptBtn):not(.reattachBtn):not(.inspectorToggle) { width: 30px; padding: 0; }
+.terminalActions .toolButton[data-size]:not(.composerTrigger):not(.interruptBtn):not(.reattachBtn):not(.inspectorToggle):not(.stageChangesBtn):not(.stageTwiglaneBtn) { width: 30px; padding: 0; }
+.terminalActions .inspectorToggle[data-size],
+.terminalActions .stageChangesBtn[data-size],
+.terminalActions .stageTwiglaneBtn[data-size] {
+  width: auto;
+  min-width: 28px;
+  gap: var(--space-1);
+  padding: 0 var(--space-1_5);
+  white-space: nowrap;
+}
 .toolButton:focus-visible,
 .inspectorToggle:focus-visible,
 .iconBtn:focus-visible,
@@ -2502,6 +2516,8 @@
 .root[data-narrow] .reattachBtn[data-size] { width: 28px; padding: 0; }
 .root[data-narrow] .reattachBtn .toolLabel { display: none; }
 .root[data-narrow] .inspectorToggle .toolLabel { display: none; }
+.root[data-narrow] .terminalActions .inspectorToggle[data-size],
+.root[data-narrow] .terminalActions .stageChangesBtn[data-size] { width: auto; min-width: 28px; padding: 0 var(--space-1_5); }
 .root[data-narrow] .statusButtonLabel { display: none; }
 
 .root[data-narrow] .empty { padding: var(--space-6) var(--space-5) var(--space-8); }
@@ -2654,8 +2670,9 @@
 .root[data-tight] .statusChip:not([data-salient]) { padding: 0 var(--space-1_5); }
 .root[data-tight] .statusChip:not([data-salient]) .statusLabel { display: none; }
 .root[data-tight] .statusChip[data-salient] .statusLabel > span[aria-hidden='true'] { display: none; }
-.root[data-tight] .terminalActions .toolButton[data-size] { width: 28px; }
-.root[data-tight] .terminalActions .inspectorToggle[data-size] { width: auto; min-width: 28px; padding: 0 var(--space-1_5); }
+.root[data-tight] .terminalActions .toolButton[data-size]:not(.inspectorToggle):not(.stageChangesBtn):not(.stageTwiglaneBtn) { width: 28px; }
+.root[data-tight] .terminalActions .inspectorToggle[data-size],
+.root[data-tight] .terminalActions .stageChangesBtn[data-size] { width: auto; min-width: 28px; padding: 0 var(--space-1_5); }
 .root[data-tight] .statusButtonLabel { display: none; }
 
 .root[data-compact] .stageBar { min-height: var(--chrome-h, 40px); gap: var(--space-1_5); padding: 0 var(--space-2); }
@@ -2682,8 +2699,9 @@
 .root[data-compact] .actionGroup { gap: 0; }
 .root[data-compact] .actionGroup + .actionGroup { --group-space: var(--space-1); }
 .root[data-compact] .stageTail .endBtn[data-variant] { margin-left: var(--space-1_5); }
-.root[data-compact] .terminalActions .toolButton[data-size] { width: 26px; }
-.root[data-compact] .terminalActions .inspectorToggle[data-size] { width: auto; min-width: 26px; padding: 0 var(--space-1); }
+.root[data-compact] .terminalActions .toolButton[data-size]:not(.inspectorToggle):not(.stageChangesBtn):not(.stageTwiglaneBtn) { width: 26px; }
+.root[data-compact] .terminalActions .inspectorToggle[data-size],
+.root[data-compact] .terminalActions .stageChangesBtn[data-size] { width: auto; min-width: 26px; padding: 0 var(--space-1); }
 .root[data-compact] .composerTrigger[data-size] { width: 26px; padding: 0; }
 .root[data-compact] .composerTrigger .toolLabel { display: none; }
 .root[data-compact] .interruptBtn[data-size] { width: 26px; padding: 0; }
@@ -2913,26 +2931,24 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-1);
+  min-width: 0;
+  max-width: 100%;
   padding: var(--space-0_5) 0 0;
 }
 
 .railFilterGroup {
   display: flex;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-0_75);
-  overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.railFilterGroup::-webkit-scrollbar {
-  display: none;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .railFilterChip {
   flex: none;
   height: 22px;
-  padding: 0 var(--space-1_75);
+  padding: 0 var(--space-1_5);
   border: 1px solid transparent;
   border-radius: var(--radius-pill);
   background: var(--wb-pill-bg);
@@ -2979,9 +2995,85 @@
 }
 
 .worktreeCopySummary {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0_75);
   font-size: var(--fs-micro);
   color: var(--text-2);
   margin-top: var(--space-0_5);
+}
+
+.worktreeCopyDetails {
+  list-style: none;
+  margin: 0;
+  padding: var(--space-1) var(--space-1_5);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-xs);
+  background: color-mix(in srgb, var(--surface) 75%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0_5);
+  max-height: 120px;
+  overflow-y: auto;
+}
+
+.worktreeCopyItem {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  font-size: var(--fs-micro);
+  line-height: 1.4;
+}
+
+.worktreeCopyItem code {
+  font-family: var(--font-mono);
+  color: var(--text);
+}
+
+.worktreeCopyItem[data-copy-status='copied'] span {
+  color: var(--success);
+}
+
+.worktreeCopyItem[data-copy-status^='skipped'] span,
+.worktreeCopyItem[data-copy-status='failed'] span {
+  color: var(--warning);
+}
+
+.worktreeCopyReason {
+  color: var(--text-3);
+}
+
+.stageReviewFallback {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: var(--space-2);
+  margin: var(--space-2) var(--space-3) 0;
+  padding: var(--space-2) var(--space-2_5);
+  border: 1px solid var(--danger-line, var(--warning-line));
+  border-radius: var(--radius);
+  background: var(--danger-soft, var(--warning-soft));
+  color: var(--text);
+  font-size: var(--fs-caption);
+}
+
+.stageReviewFallbackCopy {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1_5);
+  min-width: 0;
+  flex: 1 1 200px;
+  color: var(--danger, var(--warning));
+}
+
+.stageReviewFallbackActions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-1_5);
+  flex: none;
 }
 
 .worktreeLogsBlock {
@@ -3135,6 +3227,17 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.findCrossGroupSub {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-3);
+  font-size: var(--fs-micro);
 }
 
 .findCrossGroupHead em {

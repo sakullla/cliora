@@ -47,7 +47,7 @@ type Props = {
   onClose: () => void;
   onShortcut?: (action: ShortcutAction) => void;
   onFillAcpDraft?: (text: string) => void;
-  onRegisterCompanionId?: (terminalId: string, present: boolean) => void;
+  onRegisterCompanionId?: (ownerId: string, terminalId: string, present: boolean) => void;
 };
 
 export function CompanionTerminalDrawer({
@@ -76,7 +76,9 @@ export function CompanionTerminalDrawer({
   const writers = useRef<Map<string, (chunk: OutputChunk) => void>>(new Map());
   const pending = useRef(new PendingTerminalOutput());
   const handles = useRef<Map<string, TerminalHandle>>(new Map());
-  const terminalIdsRef = useRef<Set<string>>(new Set());
+  const displayedIdsRef = useRef<Set<string>>(new Set());
+  const activeOwnerRef = useRef<string>(ownerSessionId);
+  activeOwnerRef.current = ownerSessionId;
   const openingOwnerRef = useRef<string | null>(null);
   const onShortcutRef = useRef(onShortcut);
   onShortcutRef.current = onShortcut;
@@ -102,27 +104,19 @@ export function CompanionTerminalDrawer({
     directory: () => {},
   });
 
-  const registerIds = useCallback((rows: readonly CompanionTerminalSnapshot[]) => {
+  // Register listed companion PTYs under their owner without unregistering still-running
+  // companion PTYs belonging to other owners (they stay isolated in SessionWorkbench until closed).
+  const registerDisplayedIds = useCallback((ownerId: string, rows: readonly CompanionTerminalSnapshot[]) => {
     const nextIds = new Set(rows.map((item) => item.id));
     for (const id of nextIds) {
-      if (!terminalIdsRef.current.has(id)) {
-        onRegisterRef.current?.(id, true);
-      }
+      onRegisterRef.current?.(ownerId, id, true);
     }
-    for (const oldId of terminalIdsRef.current) {
-      if (!nextIds.has(oldId)) {
-        onRegisterRef.current?.(oldId, false);
-      }
-    }
-    terminalIdsRef.current = nextIds;
+    displayedIdsRef.current = nextIds;
   }, []);
 
   useEffect(() => {
     return () => {
-      for (const id of terminalIdsRef.current) {
-        onRegisterRef.current?.(id, false);
-      }
-      terminalIdsRef.current.clear();
+      displayedIdsRef.current.clear();
       pending.current.clear();
     };
   }, []);
@@ -136,7 +130,7 @@ export function CompanionTerminalDrawer({
     void listen<WorkbenchOutput>('cliora:session-output', (event) => {
       if (!alive || !event.payload?.sessionId) return;
       const id = event.payload.sessionId;
-      if (!terminalIdsRef.current.has(id)) return;
+      if (!displayedIdsRef.current.has(id)) return;
       const chunk: OutputChunk = {
         data: event.payload.dataBase64,
         offset: typeof event.payload.offset === 'number' ? event.payload.offset : undefined,
@@ -149,7 +143,7 @@ export function CompanionTerminalDrawer({
     void listen<WorkbenchExit>('cliora:session-exit', (event) => {
       if (!alive || !event.payload?.sessionId) return;
       const id = event.payload.sessionId;
-      if (!terminalIdsRef.current.has(id)) return;
+      if (!displayedIdsRef.current.has(id)) return;
       setTerminals((current) => current.map((item) => (
         item.id === id ? { ...item, running: false, exitCode: event.payload.exitCode ?? null } : item
       )));
@@ -168,20 +162,24 @@ export function CompanionTerminalDrawer({
     try {
       const created = await native.openCompanionTerminal(ownerId);
       if (!created?.id) return;
-      // Register ID synchronously before state update so early PTY output is captured and isolated.
-      if (!terminalIdsRef.current.has(created.id)) {
-        terminalIdsRef.current.add(created.id);
-        onRegisterRef.current?.(created.id, true);
-      }
+      // Always register under its true ownerId synchronously so early PTY output stays isolated
+      // even if the user switched to another session while openCompanionTerminal was in flight.
+      onRegisterRef.current?.(ownerId, created.id, true);
+      if (activeOwnerRef.current !== ownerId) return;
+      displayedIdsRef.current.add(created.id);
       setTerminals((current) => {
         if (current.some((item) => item.id === created.id)) return current;
         return [...current, created];
       });
       setActiveId(created.id);
     } catch (err) {
-      setError(formatFailure(err, t('sessions.launchFailed'), ''));
+      if (activeOwnerRef.current === ownerId) {
+        setError(formatFailure(err, t('sessions.launchFailed'), ''));
+      }
     } finally {
-      setLoading(false);
+      if (activeOwnerRef.current === ownerId) {
+        setLoading(false);
+      }
     }
   }, [t]);
 
@@ -189,36 +187,40 @@ export function CompanionTerminalDrawer({
   useEffect(() => {
     if (!open || !nativeAvailable || !ownerSessionId) return;
     let alive = true;
+    const targetOwner = ownerSessionId;
+    displayedIdsRef.current.clear();
+    setTerminals([]);
+    setActiveId(null);
     setError('');
     setLoading(true);
-    void native.listCompanionTerminals(ownerSessionId).then(async (listed) => {
-      if (!alive) return;
+    void native.listCompanionTerminals(targetOwner).then(async (listed) => {
+      if (!alive || activeOwnerRef.current !== targetOwner) return;
       const rows = Array.isArray(listed) ? listed : [];
-      registerIds(rows);
+      registerDisplayedIds(targetOwner, rows);
       setTerminals(rows);
       if (rows.length > 0) {
         setActiveId((prev) => (prev && rows.some((item) => item.id === prev) ? prev : rows[0].id));
         setLoading(false);
         return;
       }
-      if (openingOwnerRef.current === ownerSessionId) {
+      if (openingOwnerRef.current === targetOwner) {
         setLoading(false);
         return;
       }
-      openingOwnerRef.current = ownerSessionId;
+      openingOwnerRef.current = targetOwner;
       try {
-        await createTab(ownerSessionId);
+        await createTab(targetOwner);
       } finally {
-        if (openingOwnerRef.current === ownerSessionId) openingOwnerRef.current = null;
+        if (openingOwnerRef.current === targetOwner) openingOwnerRef.current = null;
       }
     }).catch((err) => {
-      if (alive) {
+      if (alive && activeOwnerRef.current === targetOwner) {
         setError(formatFailure(err, t('sessions.listFailed'), ''));
         setLoading(false);
       }
     });
     return () => { alive = false; };
-  }, [open, ownerSessionId, registerIds, createTab, t]);
+  }, [open, ownerSessionId, registerDisplayedIds, createTab, t]);
 
   // Keep selection button state fresh when user selects text inside the companion terminal.
   useEffect(() => {
@@ -244,13 +246,14 @@ export function CompanionTerminalDrawer({
   }, [statusNote]);
 
   const closeTab = async (terminalId: string) => {
+    const tabOwner = terminals.find((item) => item.id === terminalId)?.ownerSessionId ?? activeOwnerRef.current;
     setError('');
     try {
       await native.closeCompanionTerminal(terminalId);
       handles.current.delete(terminalId);
       writers.current.delete(terminalId);
-      onRegisterRef.current?.(terminalId, false);
-      terminalIdsRef.current.delete(terminalId);
+      onRegisterRef.current?.(tabOwner, terminalId, false);
+      displayedIdsRef.current.delete(terminalId);
       setTerminals((current) => {
         const next = current.filter((item) => item.id !== terminalId);
         setActiveId((prev) => (prev === terminalId ? (next[0]?.id ?? null) : prev));

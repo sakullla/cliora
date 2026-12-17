@@ -1844,6 +1844,11 @@ export default {
   worktreeLogsToggle: '准备日志（{{count}} 行）',
   worktreeCopySummary: '已复制 {{copied}} 个忽略文件',
   worktreeCopySkipped: '跳过 {{skipped}} 个',
+  worktreeCopyStatusCopied: '已复制',
+  worktreeCopyStatusMissing: '源文件不存在',
+  worktreeCopyStatusTracked: '已由 Git 跟踪（跳过）',
+  worktreeCopyStatusUnsafe: '路径不安全（已拒绝）',
+  worktreeCopyStatusFailed: '复制失败',
   worktreeSkipPrepareOpen: '跳过准备并打开线程',
   worktreeCleanFailed: '清理该工作树',
   // R2: 侧栏筛选、Worktree 徽标、跨会话搜索与已归档批量清理

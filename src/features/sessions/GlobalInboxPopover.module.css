@@ -1,5 +1,6 @@
 .wrap {
   display: inline-flex;
+  flex: none;
   align-items: center;
 }
 
@@ -20,7 +21,9 @@
 }
 
 .trigger[data-compact] {
-  padding: 0 var(--space-1_5);
+  min-width: 28px;
+  justify-content: center;
+  padding: 0 var(--space-1_25);
 }
 
 .trigger:hover {
@@ -308,6 +311,35 @@
 
 .rowDetail[data-section='review'] {
   color: var(--accent);
+}
+
+.rowElapsed {
+  flex: none;
+  font-size: var(--fs-micro);
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.rowBranch {
+  flex: 0 1 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-0_5);
+  min-width: 0;
+  max-width: 110px;
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-xs);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  color: var(--accent);
+  font-size: var(--fs-micro);
+  line-height: 16px;
+}
+
+.rowBranch > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .rowPlace {

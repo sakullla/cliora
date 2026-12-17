@@ -45,7 +45,7 @@ export async function openSessionWithPreferredIde(
     saveRememberedIde(preferred.id);
     return { ok: true, ide: preferred };
   } catch (err) {
-    return { ok: false, ide: preferred, error: err instanceof Error ? err.message : String(err) };
+    return { ok: false, ide: preferred, error: formatFailure(err, preferred.label, '') };
   }
 }
 

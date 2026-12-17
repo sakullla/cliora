@@ -403,11 +403,12 @@ async function installWorkbenchFixture(page, { theme, empty = false, acpMode = n
             }
             return null;
           }
-          if (['write_workbench_session', 'close_workbench_session', 'close_companion_terminal', 'open_session_in_ide', 'save_worktree_copy_files'].includes(command)) return null;
+          if (['write_workbench_session', 'close_workbench_session', 'close_companion_terminal', 'open_session_in_ide'].includes(command)) return null;
+          if (command === 'save_worktree_copy_files') return { mainCheckout: String(args.directory ?? ''), paths: Array.isArray(args.paths) ? args.paths : [] };
           if (command === 'resolve_git_roots') return {};
-          if (command === 'detect_external_ides') return [{ id: 'vscode', label: 'VS Code', executable: 'code', available: true }];
+          if (command === 'detect_external_ides') return [{ id: 'vscode', label: 'VS Code', kind: 'ide', path: '/usr/local/bin/code', available: true }];
           if (command === 'list_companion_terminals') return [];
-          if (command === 'worktree_copy_files') return { patterns: [], source: 'default' };
+          if (command === 'worktree_copy_files') return [];
           if (command === 'workspace_list_files') return { files: acpFiles, truncated: false, source: 'git' };
           if (command === 'workspace_git_changes') return { available: true, reason: null, branch: 'feat/workbench-redesign', files: [], truncated: false };
           if (command === 'inspect_worktree_cleanup') {

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ClipboardEvent as ReactClipboardEvent, type DragEvent as ReactDragEvent } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ClipboardEvent as ReactClipboardEvent, type DragEvent as ReactDragEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { open as openNativeDialog } from '@tauri-apps/plugin-dialog';
@@ -92,6 +92,7 @@ export type WorkbenchLauncherProps = {
   // Native window chrome support when the launcher occupies the top edge
   windowChrome?: WindowChrome | null;
   captionSlotRef?: (node: HTMLElement | null) => void;
+  inboxSlot?: ReactNode;
 
   // Host switcher & empty no-tools guidance
   remoteEnabled?: boolean;
@@ -239,6 +240,7 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
     onClose,
     windowChrome = null,
     captionSlotRef,
+    inboxSlot,
     remoteEnabled = false,
     showHostSwitcher = true,
     remoteTargets = [],
@@ -746,11 +748,34 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
     onChangeInitialAttachments(next);
   }, [initialAttachments, onChangeInitialAttachments, t]);
 
+  const [copyFilesDraft, setCopyFilesDraft] = useState(() => worktreeCopyFiles.join('\n'));
+  const prevCopyFilesDirRef = useRef<string | null>(prepareDirectory);
+  useEffect(() => {
+    const extJoined = worktreeCopyFiles.join('\n');
+    const dirChanged = prevCopyFilesDirRef.current !== prepareDirectory;
+    prevCopyFilesDirRef.current = prepareDirectory;
+    setCopyFilesDraft((currentDraft) => {
+      if (dirChanged) return extJoined;
+      const currentNormalized = currentDraft.split(/\r?\n/).map((line) => line.trim()).filter(Boolean).join('\n');
+      return currentNormalized === extJoined ? currentDraft : extJoined;
+    });
+  }, [prepareDirectory, worktreeCopyFiles]);
+
+  const handleCopyFilesDraftChange = useCallback((raw: string) => {
+    setCopyFilesDraft(raw);
+    if (prepareDirectory && onChangeWorktreeCopyFiles) {
+      const parsed = raw.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+      onChangeWorktreeCopyFiles(prepareDirectory, parsed);
+    }
+  }, [prepareDirectory, onChangeWorktreeCopyFiles]);
+
+  const handleCopyFilesDraftBlur = useCallback(() => {
+    setCopyFilesDraft((raw) => raw.split(/\r?\n/).map((line) => line.trim()).filter(Boolean).join('\n'));
+  }, []);
+
   const handleComposerPaste = useCallback((event: ReactClipboardEvent<HTMLTextAreaElement>) => {
     const items = event.clipboardData?.files;
     if (!items || items.length === 0) return;
-    const hasImages = Array.from(items).some((file) => file.type.startsWith('image/'));
-    if (!hasImages) return;
     event.preventDefault();
     void addBrowserFiles(items);
   }, [addBrowserFiles]);
@@ -833,6 +858,7 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
           )}
         </div>
         <div className={styles.chromeTail}>
+          {inboxSlot}
           {remoteEnabled && showHostSwitcher && onTargetChange && (
             <HostSwitcher
               variant="chip"
@@ -1508,13 +1534,11 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                         rows={2}
                         data-launcher-inline-copy-input=""
                         aria-label={t('sessions.launcherInlineCopyFiles')}
-                        value={worktreeCopyFiles.join('\n')}
+                        value={copyFilesDraft}
                         placeholder={t('sessions.launcherInlineCopyFilesPlaceholder')}
                         spellCheck={false}
-                        onChange={(event) => {
-                          const parsed = event.target.value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-                          onChangeWorktreeCopyFiles(prepareDirectory, parsed);
-                        }}
+                        onChange={(event) => handleCopyFilesDraftChange(event.target.value)}
+                        onBlur={handleCopyFilesDraftBlur}
                       />
                       <small className={styles.inlineCopyHint}>{t('sessions.launcherInlineCopyFilesHint')}</small>
                       {worktreeCopyFilesError && <small className={styles.advancedError}>{worktreeCopyFilesError}</small>}
@@ -1867,6 +1891,31 @@ function LauncherAdvancedModal({
 
   const [branchFocused, setBranchFocused] = useState(false);
   const [branchLocal, setBranchLocal] = useState('');
+
+  const [copyFilesDraft, setCopyFilesDraft] = useState(() => worktreeCopyFiles.join('\n'));
+  const prevCopyFilesDirRef = useRef<string | null>(prepareDirectory);
+  useEffect(() => {
+    const extJoined = worktreeCopyFiles.join('\n');
+    const dirChanged = prevCopyFilesDirRef.current !== prepareDirectory;
+    prevCopyFilesDirRef.current = prepareDirectory;
+    setCopyFilesDraft((currentDraft) => {
+      if (dirChanged) return extJoined;
+      const currentNormalized = currentDraft.split(/\r?\n/).map((line) => line.trim()).filter(Boolean).join('\n');
+      return currentNormalized === extJoined ? currentDraft : extJoined;
+    });
+  }, [prepareDirectory, worktreeCopyFiles]);
+
+  const handleCopyFilesDraftChange = useCallback((raw: string) => {
+    setCopyFilesDraft(raw);
+    if (prepareDirectory && onChangeWorktreeCopyFiles) {
+      const parsed = raw.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+      onChangeWorktreeCopyFiles(prepareDirectory, parsed);
+    }
+  }, [prepareDirectory, onChangeWorktreeCopyFiles]);
+
+  const handleCopyFilesDraftBlur = useCallback(() => {
+    setCopyFilesDraft((raw) => raw.split(/\r?\n/).map((line) => line.trim()).filter(Boolean).join('\n'));
+  }, []);
 
   const effectiveDefaultRef = baseDefaultRef ?? (basePreview?.kind === 'default' && basePreview.available ? basePreview.reference : null);
   const committedBase = baseChoice?.kind === 'reference'
@@ -2400,13 +2449,11 @@ function LauncherAdvancedModal({
                 className={styles.advancedTextarea}
                 data-launcher-copy-files=""
                 rows={2}
-                value={worktreeCopyFiles.join('\n')}
+                value={copyFilesDraft}
                 placeholder={t('sessions.launcherInlineCopyFilesPlaceholder')}
                 spellCheck={false}
-                onChange={(event) => {
-                  const parsed = event.target.value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-                  onChangeWorktreeCopyFiles(prepareDirectory, parsed);
-                }}
+                onChange={(event) => handleCopyFilesDraftChange(event.target.value)}
+                onBlur={handleCopyFilesDraftBlur}
               />
               <small className={styles.inlineCopyHint}>{t('sessions.launcherInlineCopyFilesHint')}</small>
               {worktreeCopyFilesError && <small className={styles.advancedError}>{worktreeCopyFilesError}</small>}

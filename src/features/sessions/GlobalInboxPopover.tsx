@@ -16,12 +16,31 @@ export type GlobalInboxItem = {
   toolName: string;
   title: string;
   place: string;
+  branch?: string | null;
+  waitingElapsed?: string | null;
   targetId: string;
   hostLabel: string;
   section: InboxSectionKind;
   detail: string;
   isAcp: boolean;
   isCurrentHost: boolean;
+};
+
+type TriggerProps = {
+  open: boolean;
+  items: readonly GlobalInboxItem[];
+  onToggle: (anchor: HTMLButtonElement) => void;
+  compact?: boolean;
+};
+
+type PanelProps = {
+  open: boolean;
+  anchorEl: HTMLElement | null;
+  items: readonly GlobalInboxItem[];
+  onClose: () => void;
+  onSelectItem: (item: GlobalInboxItem) => void;
+  onMarkDoneRead: (sessionId: string) => void;
+  onMarkAllDoneRead: () => void;
 };
 
 type Props = {
@@ -37,18 +56,72 @@ type Props = {
 
 const SECTION_ORDER: InboxSectionKind[] = ['blocking', 'failed', 'review', 'done'];
 
-export function GlobalInboxPopover({
+function findVisibleInboxTrigger(preferred: HTMLElement | null): HTMLElement | null {
+  if (preferred && preferred.isConnected) {
+    const rect = preferred.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) return preferred;
+  }
+  const triggers = document.querySelectorAll<HTMLElement>('[data-inbox-trigger]');
+  for (const el of triggers) {
+    const rect = el.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) return el;
+  }
+  return null;
+}
+
+export function GlobalInboxTrigger({
   open,
   items,
   onToggle,
+  compact = false,
+}: TriggerProps) {
+  const { t } = useTranslation();
+  const urgentCount = useMemo(
+    () => items.filter((item) => item.section === 'blocking' || item.section === 'failed').length,
+    [items],
+  );
+  const totalCount = items.length;
+  const triggerAria = totalCount > 0
+    ? t('sessions.inboxTriggerLabel', { count: totalCount })
+    : t('sessions.inboxTriggerEmpty');
+
+  return (
+    <span className={styles.wrap}>
+      <button
+        type="button"
+        className={styles.trigger}
+        data-inbox-trigger=""
+        data-urgent={urgentCount > 0 || undefined}
+        data-has-items={totalCount > 0 || undefined}
+        data-compact={compact || undefined}
+        aria-haspopup="dialog"
+        aria-expanded={open}
+        aria-label={triggerAria}
+        title={`${triggerAria} (${modLabel}+Shift+I)`}
+        onClick={(event) => onToggle(event.currentTarget)}
+      >
+        <Icon name="bell" size={14} />
+        {!compact && <span className={styles.triggerText}>{t('sessions.inboxTitle')}</span>}
+        {totalCount > 0 && (
+          <span className={styles.badge} data-inbox-count={totalCount} data-urgent={urgentCount > 0 || undefined}>
+            {totalCount}
+          </span>
+        )}
+      </button>
+    </span>
+  );
+}
+
+export function GlobalInboxPanel({
+  open,
+  anchorEl,
+  items,
   onClose,
   onSelectItem,
   onMarkDoneRead,
   onMarkAllDoneRead,
-  compact = false,
-}: Props) {
+}: PanelProps) {
   const { t } = useTranslation();
-  const triggerRef = useRef<HTMLButtonElement>(null);
   const panelRef = useRef<HTMLDivElement>(null);
   const [box, setBox] = useState<{ top: number; left: number; maxHeight: number } | null>(null);
 
@@ -65,7 +138,6 @@ export function GlobalInboxPopover({
     return map;
   }, [items]);
 
-  const urgentCount = grouped.blocking.length + grouped.failed.length;
   const totalCount = items.length;
 
   useLayoutEffect(() => {
@@ -74,7 +146,8 @@ export function GlobalInboxPopover({
       return;
     }
     const updatePosition = () => {
-      const rect = triggerRef.current?.getBoundingClientRect();
+      const anchor = findVisibleInboxTrigger(anchorEl);
+      const rect = anchor?.getBoundingClientRect();
       const vw = window.innerWidth;
       const vh = window.innerHeight;
       const panelWidth = Math.min(360, vw - 16);
@@ -95,14 +168,14 @@ export function GlobalInboxPopover({
       window.removeEventListener('resize', updatePosition);
       window.removeEventListener('scroll', updatePosition, true);
     };
-  }, [open]);
+  }, [open, anchorEl]);
 
   useEffect(() => {
     if (!open) return;
     const onPointerDown = (event: PointerEvent) => {
-      const target = event.target as Node | null;
+      const target = event.target as HTMLElement | null;
       if (!target) return;
-      if (triggerRef.current?.contains(target) || panelRef.current?.contains(target)) return;
+      if (panelRef.current?.contains(target) || target.closest('[data-inbox-trigger]')) return;
       onClose();
     };
     const onKeyDown = (event: KeyboardEvent) => {
@@ -110,7 +183,7 @@ export function GlobalInboxPopover({
       event.preventDefault();
       event.stopPropagation();
       onClose();
-      triggerRef.current?.focus();
+      findVisibleInboxTrigger(anchorEl)?.focus();
     };
     document.addEventListener('pointerdown', onPointerDown, true);
     document.addEventListener('keydown', onKeyDown, true);
@@ -118,7 +191,7 @@ export function GlobalInboxPopover({
       document.removeEventListener('pointerdown', onPointerDown, true);
       document.removeEventListener('keydown', onKeyDown, true);
     };
-  }, [open, onClose]);
+  }, [open, anchorEl, onClose]);
 
   const sectionLabel = (kind: InboxSectionKind) => {
     switch (kind) {
@@ -129,147 +202,164 @@ export function GlobalInboxPopover({
     }
   };
 
-  const triggerAria = totalCount > 0
-    ? t('sessions.inboxTriggerLabel', { count: totalCount })
-    : t('sessions.inboxTriggerEmpty');
+  if (!open) return null;
 
-  return (
-    <span className={styles.wrap}>
-      <button
-        ref={triggerRef}
-        type="button"
-        className={styles.trigger}
-        data-inbox-trigger=""
-        data-urgent={urgentCount > 0 || undefined}
-        data-has-items={totalCount > 0 || undefined}
-        data-compact={compact || undefined}
-        aria-haspopup="dialog"
-        aria-expanded={open}
-        aria-label={triggerAria}
-        title={`${triggerAria} (${modLabel}+Shift+I)`}
-        onClick={onToggle}
-      >
-        <Icon name="bell" size={14} />
-        {!compact && <span className={styles.triggerText}>{t('sessions.inboxTitle')}</span>}
-        {totalCount > 0 && (
-          <span className={styles.badge} data-inbox-count={totalCount} data-urgent={urgentCount > 0 || undefined}>
-            {totalCount}
-          </span>
-        )}
-      </button>
+  return createPortal(
+    <div
+      ref={panelRef}
+      className={styles.popover}
+      role="dialog"
+      aria-label={t('sessions.inboxTitle')}
+      data-global-inbox=""
+      data-workbench-popover="open"
+      style={box ? { top: box.top, left: box.left, maxHeight: box.maxHeight } : { top: 48, right: 12 }}
+    >
+      <header className={styles.head}>
+        <div className={styles.headTitle}>
+          <Icon name="bell" size={14} />
+          <strong>{t('sessions.inboxTitle')}</strong>
+          {totalCount > 0 && <span className={styles.headCount}>{totalCount}</span>}
+        </div>
+        <div className={styles.headActions}>
+          {grouped.done.length > 0 && (
+            <Button
+              size="sm"
+              variant="ghost"
+              className={styles.markAllBtn}
+              data-inbox-mark-all=""
+              onClick={onMarkAllDoneRead}
+            >
+              {t('sessions.inboxMarkAllRead')}
+            </Button>
+          )}
+          <IconButton
+            size="sm"
+            aria-label={t('common.dialog.close')}
+            icon={<Icon name="close" size={13} />}
+            onClick={onClose}
+          />
+        </div>
+      </header>
 
-      {open && createPortal(
-        <div
-          ref={panelRef}
-          className={styles.popover}
-          role="dialog"
-          aria-label={t('sessions.inboxTitle')}
-          data-global-inbox=""
-          data-workbench-popover="open"
-          style={box ? { top: box.top, left: box.left, maxHeight: box.maxHeight } : { top: 48, right: 12 }}
-        >
-          <header className={styles.head}>
-            <div className={styles.headTitle}>
-              <Icon name="bell" size={14} />
-              <strong>{t('sessions.inboxTitle')}</strong>
-              {totalCount > 0 && <span className={styles.headCount}>{totalCount}</span>}
-            </div>
-            <div className={styles.headActions}>
-              {grouped.done.length > 0 && (
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  className={styles.markAllBtn}
-                  data-inbox-mark-all=""
-                  onClick={onMarkAllDoneRead}
-                >
-                  {t('sessions.inboxMarkAllRead')}
-                </Button>
-              )}
-              <IconButton
-                size="sm"
-                aria-label={t('common.dialog.close')}
-                icon={<Icon name="close" size={13} />}
-                onClick={onClose}
-              />
-            </div>
-          </header>
-
-          <div className={styles.body}>
-            {totalCount === 0 ? (
-              <div className={styles.empty} data-inbox-empty="">
-                <Icon name="check" size={18} />
-                <strong>{t('sessions.inboxEmptyTitle')}</strong>
-                <p>{t('sessions.inboxEmptyDetail')}</p>
-              </div>
-            ) : (
-              SECTION_ORDER.map((section) => {
-                const list = grouped[section];
-                if (!list.length) return null;
-                return (
-                  <section key={section} className={styles.section} data-inbox-section={section}>
-                    <header className={styles.sectionHead}>
-                      <span className={styles.sectionDot} data-section={section} aria-hidden="true" />
-                      <h3>{sectionLabel(section)}</h3>
-                      <em>{list.length}</em>
-                    </header>
-                    <ul className={styles.list}>
-                      {list.map((item) => (
-                        <li key={item.id} className={styles.row} data-inbox-item={item.sessionId} data-section={section}>
-                          <button
-                            type="button"
-                            className={styles.rowBtn}
-                            title={`${item.title} · ${item.hostLabel}\n${t('sessions.inboxJumpHint')}`}
-                            onClick={() => {
-                              onSelectItem(item);
-                              onClose();
-                            }}
-                          >
-                            <span className={styles.rowIcon} aria-hidden="true">
-                              <ToolIcon toolId={item.toolId} size={16} />
-                            </span>
-                            <span className={styles.rowCopy}>
-                              <span className={styles.rowTop}>
-                                <strong className={styles.rowTitle}>{item.title}</strong>
-                                <span
-                                  className={styles.hostTag}
-                                  data-remote={item.targetId !== 'local' || undefined}
-                                >
-                                  {item.targetId !== 'local' && <Icon name="server" size={10} />}
-                                  <span>{item.hostLabel}</span>
-                                </span>
-                              </span>
-                              <span className={styles.rowSub}>
-                                <span className={styles.rowDetail} data-section={section}>{item.detail}</span>
-                                {item.place && <span className={styles.rowPlace}>{item.place}</span>}
-                              </span>
-                            </span>
-                          </button>
-                          {section === 'done' && (
-                            <IconButton
-                              size="sm"
-                              className={styles.markReadBtn}
-                              data-inbox-mark-read={item.sessionId}
-                              aria-label={t('sessions.inboxMarkRead')}
-                              title={t('sessions.inboxMarkRead')}
-                              icon={<Icon name="check" size={12} />}
-                              onClick={(event) => {
-                                event.stopPropagation();
-                                onMarkDoneRead(item.sessionId);
-                              }}
-                            />
-                          )}
-                        </li>
-                      ))}
-                    </ul>
-                  </section>
-                );
-              })
-            )}
+      <div className={styles.body}>
+        {totalCount === 0 ? (
+          <div className={styles.empty} data-inbox-empty="">
+            <Icon name="check" size={18} />
+            <strong>{t('sessions.inboxEmptyTitle')}</strong>
+            <p>{t('sessions.inboxEmptyDetail')}</p>
           </div>
-        </div>,
-        document.body,
-      )}
-    </span>
+        ) : (
+          SECTION_ORDER.map((section) => {
+            const list = grouped[section];
+            if (!list.length) return null;
+            return (
+              <section key={section} className={styles.section} data-inbox-section={section}>
+                <header className={styles.sectionHead}>
+                  <span className={styles.sectionDot} data-section={section} aria-hidden="true" />
+                  <h3>{sectionLabel(section)}</h3>
+                  <em>{list.length}</em>
+                </header>
+                <ul className={styles.list}>
+                  {list.map((item) => (
+                    <li key={item.id} className={styles.row} data-inbox-item={item.sessionId} data-section={section}>
+                      <button
+                        type="button"
+                        className={styles.rowBtn}
+                        title={`${item.title} · ${item.hostLabel}${item.branch ? ` · ${item.branch}` : ''}\n${t('sessions.inboxJumpHint')}`}
+                        onClick={() => {
+                          onSelectItem(item);
+                          onClose();
+                        }}
+                      >
+                        <span className={styles.rowIcon} aria-hidden="true">
+                          <ToolIcon toolId={item.toolId} size={16} />
+                        </span>
+                        <span className={styles.rowCopy}>
+                          <span className={styles.rowTop}>
+                            <strong className={styles.rowTitle}>{item.title}</strong>
+                            {item.waitingElapsed && (
+                              <span className={styles.rowElapsed} data-inbox-elapsed="">
+                                {item.waitingElapsed}
+                              </span>
+                            )}
+                            <span
+                              className={styles.hostTag}
+                              data-remote={item.targetId !== 'local' || undefined}
+                            >
+                              {item.targetId !== 'local' && <Icon name="server" size={10} />}
+                              <span>{item.hostLabel}</span>
+                            </span>
+                          </span>
+                          <span className={styles.rowSub}>
+                            <span className={styles.rowDetail} data-section={section}>{item.detail}</span>
+                            {item.branch && (
+                              <span className={styles.rowBranch} data-inbox-branch="" title={item.branch}>
+                                <Icon name="branch" size={10} />
+                                <span>{item.branch}</span>
+                              </span>
+                            )}
+                            {item.place && <span className={styles.rowPlace}>{item.place}</span>}
+                          </span>
+                        </span>
+                      </button>
+                      {section === 'done' && (
+                        <IconButton
+                          size="sm"
+                          className={styles.markReadBtn}
+                          data-inbox-mark-read={item.sessionId}
+                          aria-label={t('sessions.inboxMarkRead')}
+                          title={t('sessions.inboxMarkRead')}
+                          icon={<Icon name="check" size={12} />}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            onMarkDoneRead(item.sessionId);
+                          }}
+                        />
+                      )}
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            );
+          })
+        )}
+      </div>
+    </div>,
+    document.body,
+  );
+}
+
+export function GlobalInboxPopover({
+  open,
+  items,
+  onToggle,
+  onClose,
+  onSelectItem,
+  onMarkDoneRead,
+  onMarkAllDoneRead,
+  compact = false,
+}: Props) {
+  const [anchorEl, setAnchorEl] = useState<HTMLElement | null>(null);
+  return (
+    <>
+      <GlobalInboxTrigger
+        open={open}
+        items={items}
+        compact={compact}
+        onToggle={(el) => {
+          setAnchorEl(el);
+          onToggle();
+        }}
+      />
+      <GlobalInboxPanel
+        open={open}
+        anchorEl={anchorEl}
+        items={items}
+        onClose={onClose}
+        onSelectItem={onSelectItem}
+        onMarkDoneRead={onMarkDoneRead}
+        onMarkAllDoneRead={onMarkAllDoneRead}
+      />
+    </>
   );
 }

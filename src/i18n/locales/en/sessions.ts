@@ -1844,6 +1844,11 @@ export default {
   worktreeLogsToggle: 'Prepare logs ({{count}} lines)',
   worktreeCopySummary: 'Copied {{copied}} ignored files',
   worktreeCopySkipped: '{{skipped}} skipped',
+  worktreeCopyStatusCopied: 'Copied',
+  worktreeCopyStatusMissing: 'Missing in main checkout',
+  worktreeCopyStatusTracked: 'Git-tracked (skipped)',
+  worktreeCopyStatusUnsafe: 'Unsafe path (rejected)',
+  worktreeCopyStatusFailed: 'Copy failed',
   worktreeSkipPrepareOpen: 'Skip prepare & open thread',
   worktreeCleanFailed: 'Clean up this worktree',
   // R2: Rail filters, Worktree badge, cross-session search & archived batch cleanup

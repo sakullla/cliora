@@ -35,9 +35,9 @@ test('R1: Home project card prefills Worktree launcher with inline controls, @/s
       __prepareCommand: 'npm ci',
       __worktreeScript: [
         { event: { stage: 'creating', worktreePath: 'C:/repos/.worktrees/shop-feat', branch: 'feat-shop' } },
-        { event: { stage: 'preparing', worktreePath: 'C:/repos/.worktrees/shop-feat', branch: 'feat-shop', copySummary: { copied: ['.env.local'], skipped: [{ path: 'tracked.env', status: 'skipped_tracked' }] }, logLine: 'npm warn deprecated pkg@1.0.0' } },
-        { event: { stage: 'preparing', worktreePath: 'C:/repos/.worktrees/shop-feat', branch: 'feat-shop', logLine: 'ERR! prepare script exited with code 1' } },
-        { event: { stage: 'failed', worktreePath: 'C:/repos/.worktrees/shop-feat', branch: 'feat-shop', error: '准备命令执行失败（exit 1）' }, fail: '准备命令执行失败（exit 1）' },
+        { event: { stage: 'preparing', worktreePath: 'C:/repos/.worktrees/shop-feat', branch: 'feat-shop', copySummary: { copied: ['.env.local'], skipped: [{ path: '../outside', status: 'skipped_unsafe', reason: 'Path escapes main checkout' }] }, logLine: 'npm warn deprecated pkg@1.0.0' } },
+        { event: { stage: 'preparing', worktreePath: 'C:/repos/.worktrees/shop-feat', branch: 'feat-shop', copySummary: null, logLine: 'ERR! prepare script exited with code 1' } },
+        { event: { stage: 'failed', worktreePath: 'C:/repos/.worktrees/shop-feat', branch: 'feat-shop', copySummary: null, error: '准备命令执行失败（exit 1）' }, fail: '准备命令执行失败（exit 1）' },
       ],
     });
   });
@@ -57,10 +57,17 @@ test('R1: Home project card prefills Worktree launcher with inline controls, @/s
   await expect(launcher.locator('[data-launcher-inline-worktree]')).toBeVisible();
   await expect(launcher.locator('[data-launcher-inline-base]')).toHaveValue('origin/main');
 
-  // Edit inline copy-files list and branch draft directly on main canvas.
+  // Edit inline copy-files list interactively with Enter key (must NOT strip trailing newline!).
   await launcher.locator('[data-launcher-inline-branch]').fill('feat-shop');
   await launcher.locator('[data-launcher-inline-copy-toggle]').click();
-  await launcher.locator('[data-launcher-inline-copy-input]').fill('.env.local\n.env.test');
+  const copyInput = launcher.locator('[data-launcher-inline-copy-input]');
+  await copyInput.click();
+  await copyInput.fill('');
+  await copyInput.pressSequentially('.env.local');
+  await copyInput.press('Enter');
+  await expect(copyInput).toHaveValue('.env.local\n');
+  await copyInput.pressSequentially('.env.test');
+  await expect(copyInput).toHaveValue('.env.local\n.env.test');
 
   // Test `/` slash hints in launcher textarea.
   const input = launcher.locator('[data-launcher-input]');
@@ -100,6 +107,12 @@ test('R1: Home project card prefills Worktree launcher with inline controls, @/s
   await expect(opBanner).toHaveAttribute('data-stage', 'failed');
   await expect(opBanner.locator('[data-worktree-copy-summary]')).toContainText('已复制 1 个忽略文件');
   await expect(opBanner.locator('[data-worktree-copy-summary]')).toContainText('跳过 1 个');
+  // Per-file copy/skip details and rejection reasons stay visible even after later events carry copySummary: null.
+  const copyDetails = opBanner.locator('[data-worktree-copy-details]');
+  await expect(copyDetails).toBeVisible();
+  await expect(copyDetails.locator('[data-copy-status="copied"]')).toContainText('.env.local');
+  await expect(copyDetails.locator('[data-copy-status="skipped_unsafe"]')).toContainText('../outside');
+  await expect(copyDetails.locator('[data-copy-status="skipped_unsafe"]')).toContainText('Path escapes main checkout');
 
   // Expand streaming prepare logs.
   await opBanner.locator('[data-worktree-logs] button').click();
@@ -243,6 +256,15 @@ test('R3: Global Inbox aggregates local + SSH remote attention/done items, jumps
   await page.addInitScript(() => {
     const origInvoke = (window as unknown as { __TAURI_INTERNALS__: { invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> } }).__TAURI_INTERNALS__.invoke;
     (window as unknown as { __TAURI_INTERNALS__: { invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> } }).__TAURI_INTERNALS__.invoke = async (cmd, args) => {
+      if (cmd === 'replay_workbench_session') {
+        const replayed = ((window as unknown as { __replayedIds?: string[] }).__replayedIds ??= []);
+        if (typeof args?.sessionId === 'string' && !replayed.includes(args.sessionId)) replayed.push(args.sessionId);
+        return origInvoke(cmd, args);
+      }
+      if (cmd === 'workbench_git_context') {
+        if (args?.sessionId === 'acp-remote-1') return { branch: 'release/v2', commit: null, worktree: null, repository: 'prod-api' };
+        return { branch: 'main', commit: null, worktree: null, repository: 'local' };
+      }
       if (cmd === 'list_remote_projects') {
         return [{ id: 'rp1', targetId: 'ssh-prod', name: 'prod-api', path: '/srv/app', preferredTool: 'codex', updatedAt: 1 }];
       }
@@ -261,8 +283,8 @@ test('R3: Global Inbox aggregates local + SSH remote attention/done items, jumps
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
   await expect(page.locator('[data-session-id="s1"]')).toBeVisible();
   await expect(page.locator('[data-session-id="s-bg"]')).toBeVisible();
-  // Wait for background terminal s-bg to mount and settle its initial replay before emitting new output.
-  await page.waitForTimeout(300);
+  // Deterministically wait for background terminal s-bg to finish its initial replay before emitting new output.
+  await expect.poll(async () => page.evaluate(() => (window as unknown as { __replayedIds?: string[] }).__replayedIds ?? [])).toContain('s-bg');
   await page.evaluate(() => {
     const w = window as unknown as { __output: (text: string, sessionId?: string) => void };
     w.__output('background done\r\n', 's-bg');
@@ -276,11 +298,12 @@ test('R3: Global Inbox aggregates local + SSH remote attention/done items, jumps
   const popover = page.locator('[data-global-inbox]');
   await expect(popover).toBeVisible();
 
-  // Remote blocking ACP item appears even while viewing local host!
+  // Remote blocking ACP item appears with host tag, Git branch, and waiting elapsed time even while viewing local host!
   const blockingSection = popover.locator('[data-inbox-section="blocking"]');
   await expect(blockingSection).toBeVisible();
   await expect(blockingSection).toContainText('Prod Box');
   await expect(blockingSection).toContainText('Prod deploy approval');
+  await expect(blockingSection.locator('[data-inbox-elapsed]').first()).toContainText(/^\d+[smh]/);
 
   // Local unread item appears in "done" section and can be cleared via "Mark all read" without clearing blocking item.
   const doneSection = popover.locator('[data-inbox-section="done"]');
@@ -533,4 +556,257 @@ test('R6 & R7: Twiglane verified delivery banner triggers clean Worktree close, 
     { path: 'C:/repos/.worktrees/app-clean', confirm: false },
     { path: 'C:/repos/.worktrees/app-dirty', confirm: true },
   ]);
+});
+
+test('Regression: Cross-host Global Inbox jump selects exact session on multi-session host, works with 0 sessions on active host, and renders only one portal in narrow drawer', async ({ page }) => {
+  const localSnapA = snapshot({
+    id: 'acp-local-a',
+    toolId: 'codex',
+    directory: 'C:/repos/alpha',
+    info: { title: 'Local Alpha First' },
+    timeline: [userMessage('u-a', 'First local thread'), agentMessage('a-a', 'Idle.')],
+  });
+  const localSnapB = snapshot({
+    id: 'acp-local-b',
+    toolId: 'codex',
+    directory: 'C:/repos/beta',
+    state: 'waiting_permission',
+    pending: ['perm-local-b'],
+    info: { title: 'Local Beta Blocking' },
+    timeline: [
+      userMessage('u-b', 'Needs approval on beta'),
+      toolItem('tool-b', {
+        title: 'Run migration',
+        status: 'pending',
+        permission: {
+          requestId: 'perm-local-b',
+          options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }],
+        },
+      }),
+    ],
+  });
+
+  await installAcpMock(page, {
+    conversations: [localSnapA, localSnapB],
+    remoteHost: true,
+  });
+  await page.addInitScript(() => {
+    const origInvoke = (window as unknown as { __TAURI_INTERNALS__: { invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> } }).__TAURI_INTERNALS__.invoke;
+    (window as unknown as { __TAURI_INTERNALS__: { invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> } }).__TAURI_INTERNALS__.invoke = async (cmd, args) => {
+      if (cmd === 'resolve_git_roots') {
+        return {
+          'C:/repos/beta': { mainCheckout: 'C:/repos/beta', repository: 'beta', branch: 'fix/beta-migration', isWorktree: false },
+        };
+      }
+      return origInvoke(cmd, args);
+    };
+  });
+
+  await openAcpWorkbench(page);
+  // acpMock with remoteHost: true opens on the SSH host; switch to Local first so acp-local-a is remembered as local's active session.
+  const hostSwitcher = page.getByRole('button', { name: /运行位置/ }).first();
+  await hostSwitcher.click();
+  await page.getByRole('menuitemradio', { name: /本机/ }).first().click();
+  await page.locator('[data-session-id="acp-local-a"]').click();
+  await expect(page.locator('[data-session-id="acp-local-a"]')).toHaveAttribute('aria-selected', 'true');
+
+  // Switch back to the SSH host which has 0 sessions -> Global Inbox trigger & shortcut must STILL work!
+  await page.getByRole('button', { name: /运行位置/ }).first().click();
+  await page.getByRole('menuitemradio', { name: /SSH fixture/i }).first().click();
+  await expect(page.locator('[data-workbench-launcher]')).toBeVisible();
+
+  // Trigger button is visible on the 0-session launcher chrome, and Mod+Shift+I opens the single Inbox panel.
+  const triggerAtZero = page.locator('[data-inbox-trigger]').first();
+  await expect(triggerAtZero).toBeVisible();
+  await page.keyboard.press('Control+Shift+I');
+  const inbox = page.locator('[data-global-inbox]');
+  await expect(inbox).toHaveCount(1);
+  await expect(inbox).toBeVisible();
+  const betaRow = inbox.locator('[data-inbox-item="acp-local-b"]');
+  await expect(betaRow).toBeVisible();
+  await expect(betaRow.locator('[data-inbox-branch]')).toContainText('fix/beta-migration');
+  await expect(betaRow.locator('[data-inbox-elapsed]')).toContainText(/^\d+[smh]/);
+
+  // Jump from 0-session SSH host to acp-local-b (NOT the previously selected acp-local-a!).
+  await betaRow.locator('button').first().click();
+  await expect(inbox).toHaveCount(0);
+  await expect(page.locator('[data-session-id="acp-local-b"]')).toHaveAttribute('aria-selected', 'true');
+  await expect(page.locator('[data-session-id="acp-local-a"]')).toHaveAttribute('aria-selected', 'false');
+
+  // Narrow 720px viewport with undocked rail drawer open alongside stage header: opening Inbox mounts ONLY 1 portal!
+  await page.setViewportSize({ width: 720, height: 800 });
+  await page.locator('[data-narrow-session-trigger]').click();
+  await expect(page.locator('[data-narrow-session-popover]')).toBeVisible();
+  await page.locator('[data-narrow-session-popover] [data-inbox-trigger]').click();
+  await expect(page.locator('[data-global-inbox]')).toHaveCount(1);
+});
+
+test('Regression: Stage Twiglane launch failure shows inline Companion Terminal / Open in IDE fallback with zero pageerror', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  const snap = snapshot({
+    id: 'acp-tw-fail',
+    directory: 'C:/repos/demo',
+    info: { title: 'Twiglane fallback test' },
+    timeline: [userMessage('u1', 'Check changes'), agentMessage('a1', 'Done.')],
+  });
+  await installAcpMock(page, { conversations: [snap] });
+  await page.addInitScript(() => {
+    const origInvoke = (window as unknown as { __TAURI_INTERNALS__: { invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> } }).__TAURI_INTERNALS__.invoke;
+    (window as unknown as { __TAURI_INTERNALS__: { invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> } }).__TAURI_INTERNALS__.invoke = async (cmd, args) => {
+      if (cmd === 'twiglane_start_review') {
+        throw { code: 'twiglane_not_installed', message: 'Twiglane not installed' };
+      }
+      return origInvoke(cmd, args);
+    };
+  });
+
+  await openAcpWorkbench(page);
+  await page.locator('[data-stage-twiglane]').click();
+
+  const fallback = page.locator('[data-stage-twiglane-fallback]');
+  await expect(fallback).toBeVisible();
+  await expect(fallback.locator('[data-stage-twiglane-fallback-terminal]')).toBeVisible();
+  await expect(fallback.locator('[data-stage-twiglane-fallback-ide]')).toBeVisible();
+  expect(pageErrors).toEqual([]);
+
+  // Clicking Companion Terminal fallback opens the drawer cleanly.
+  await fallback.locator('[data-stage-twiglane-fallback-terminal]').click();
+  await expect(page.locator('[data-companion-drawer]')).toBeVisible();
+  expect(pageErrors).toEqual([]);
+});
+
+test('Regression: Idle WorktreeCloseDialog Open-in-IDE targets worktree directory, needsConfirmation transitions to dirty 4-way flow, and clearEndedSessions inspects managed worktrees', async ({ page }) => {
+  await page.addInitScript(() => {
+    Object.assign(window, {
+      __ledger: [
+        { mainCheckout: 'C:/repos/app', worktreePath: 'C:/repos/.worktrees/app-idle', branch: 'feat/idle', environment: 'prepared' },
+        { mainCheckout: 'C:/repos/app', worktreePath: 'C:/repos/.worktrees/app-ended', branch: 'feat/ended', environment: 'prepared' },
+      ],
+      __moreSessions: [
+        { id: 's-ended', toolId: 'claude_code', projectId: null, directory: 'C:/repos/.worktrees/app-ended', mode: 'normal', running: false, exitCode: 0, startedAt: Date.now() - 8000 },
+      ],
+      __worktreeInspections: {
+        'C:/repos/.worktrees/app-idle': {
+          managed: true,
+          worktreePath: 'C:/repos/.worktrees/app-idle',
+          mainCheckout: 'C:/repos/app',
+          branch: 'feat/idle',
+          missing: false,
+          otherRunningSessions: [],
+          dirtyFiles: [],
+          unmergedCommits: [],
+          cleanAndMerged: true,
+          detail: null,
+        },
+        'C:/repos/.worktrees/app-ended': {
+          managed: true,
+          worktreePath: 'C:/repos/.worktrees/app-ended',
+          mainCheckout: 'C:/repos/app',
+          branch: 'feat/ended',
+          missing: false,
+          otherRunningSessions: [],
+          dirtyFiles: ['src/uncommitted.ts'],
+          unmergedCommits: [],
+          cleanAndMerged: false,
+          detail: null,
+        },
+      },
+    });
+  });
+
+  await installWorkbenchMock(page);
+  await page.addInitScript(() => {
+    const ideCalls: Array<{ sessionId: string; ideId: string; directory?: string | null }> = [];
+    Object.assign(window, { __ideCalls: ideCalls, __cleanupCalls: 0 });
+    const origInvoke = (window as unknown as { __TAURI_INTERNALS__: { invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> } }).__TAURI_INTERNALS__.invoke;
+    (window as unknown as { __TAURI_INTERNALS__: { invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> } }).__TAURI_INTERNALS__.invoke = async (cmd, args) => {
+      if (cmd === 'cleanup_worktree' && args?.path === 'C:/repos/.worktrees/app-idle' && !args?.confirm) {
+        return { removed: false, needsConfirmation: true, detail: 'Dirty files appeared before removal' };
+      }
+      if (cmd === 'open_session_in_ide') {
+        ideCalls.push({ sessionId: String(args?.sessionId ?? ''), ideId: String(args?.ideId ?? ''), directory: (args?.directory as string | null | undefined) ?? null });
+        if ((window as unknown as { __failIdeOnce?: boolean }).__failIdeOnce) {
+          (window as unknown as { __failIdeOnce?: boolean }).__failIdeOnce = false;
+          throw new Error('IDE binary missing');
+        }
+        return null;
+      }
+      return origInvoke(cmd, args);
+    };
+  });
+
+  await page.goto('/');
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
+  await expect(page.locator('[data-session-id="s1"]')).toBeVisible();
+
+  // 1. Open Manage Worktrees via stage menu, switch scope to All projects, and click Clean on idle worktree app-idle -> initially clean, then cleanup returns needsConfirmation!
+  await page.locator('[data-tool="more"]').click();
+  await page.getByRole('menuitem', { name: /更多/ }).hover();
+  await page.getByRole('menuitem', { name: /Worktree|工作树/ }).click();
+  await page.getByRole('radio', { name: /全部项目/ }).click();
+  await page.getByRole('button', { name: /清理工作树 feat\/idle|Clean up.*feat\/idle|feat\/idle/i }).click();
+
+  const closeDialog = page.locator('[data-worktree-close-dialog]');
+  await expect(closeDialog).toBeVisible();
+  await expect(closeDialog).toHaveAttribute('data-state', 'clean');
+  await closeDialog.locator('[data-worktree-close-and-clean]').click();
+
+  // Transitions cleanly into dirty 4-way flow with force confirmation & Open in IDE!
+  await expect(closeDialog).toHaveAttribute('data-state', 'dirty');
+  await expect(closeDialog.locator('[data-worktree-force-check]')).toBeVisible();
+
+  // First IDE open fails -> dialog stays open and surfaces the error.
+  await page.evaluate(() => { (window as unknown as { __failIdeOnce?: boolean }).__failIdeOnce = true; });
+  await closeDialog.locator('[data-worktree-route="ide"]').click();
+  await expect(closeDialog).toBeVisible();
+  await expect(closeDialog).toContainText('IDE binary missing');
+
+  // Second IDE open succeeds -> passes sessionId='' and exact worktree directory (NOT selectedId 's1'!).
+  await closeDialog.locator('[data-worktree-route="ide"]').click();
+  await expect(closeDialog).toHaveCount(0);
+  const ideCalls = await page.evaluate(() => (window as unknown as { __ideCalls?: Array<{ sessionId: string; directory: string | null }> }).__ideCalls ?? []);
+  expect(ideCalls.at(-1)).toMatchObject({ sessionId: '', directory: 'C:/repos/.worktrees/app-idle' });
+
+  // 2. Clear ended sessions must inspect s-ended's managed worktree instead of silently closing it!
+  await page.getByRole('button', { name: '清理已结束' }).click();
+  await expect(closeDialog).toBeVisible();
+  await expect(closeDialog).toHaveAttribute('data-state', 'dirty');
+  await expect(closeDialog.locator('[data-worktree-dirty-list]')).toContainText('src/uncommitted.ts');
+  await expect(page.locator('[data-session-id="s-ended"]')).toBeVisible();
+});
+
+test('Regression: CompanionTerminalDrawer keeps previous owner companion PTY isolated when switching sessions', async ({ page }) => {
+  const snapA = snapshot({ id: 'acp-a', directory: 'C:/repos/a', info: { title: 'Session A' }, timeline: [userMessage('u1', 'A')] });
+  const snapB = snapshot({ id: 'acp-b', directory: 'C:/repos/b', info: { title: 'Session B' }, timeline: [userMessage('u2', 'B')] });
+  await installAcpMock(page, { conversations: [snapA, snapB] });
+  await openAcpWorkbench(page);
+
+  // Open Companion Terminal on Session A -> creates companion-1.
+  await page.locator('[data-session-id="acp-a"]').click();
+  await page.locator('[data-tool="companion-terminal"]').click();
+  const drawer = page.locator('[data-companion-drawer]');
+  await expect(drawer).toBeVisible();
+  const tabA = drawer.locator('[data-companion-tab]').first();
+  await expect(tabA).toBeVisible();
+  const compAId = await tabA.getAttribute('data-companion-tab');
+  expect(compAId).toBeTruthy();
+
+  // Switch to Session B while drawer remains open -> creates companion-2 for Session B without showing Session A's tab.
+  await page.locator('[data-session-id="acp-b"]').click();
+  await expect(drawer).toHaveAttribute('data-owner-session', 'acp-b');
+  await expect(drawer.locator(`[data-companion-tab="${compAId}"]`)).toHaveCount(0);
+  await expect(drawer.locator('[data-companion-tab]')).toHaveCount(1);
+
+  // Emit output & exit for Session A's still-running companion PTY while viewing Session B -> must stay isolated from main rail!
+  await page.evaluate((id) => {
+    const w = window as unknown as { __acpTest?: { emit?: (event: string, payload: unknown) => void } };
+    w.__acpTest?.emit?.('cliora:session-output', { sessionId: id, dataBase64: btoa('leaked companion output\r\n') });
+    w.__acpTest?.emit?.('cliora:session-exit', { sessionId: id, exitCode: 1 });
+  }, compAId);
+
+  // Main rail still has ONLY acp-a and acp-b (no leaked companion row or error state on main sessions).
+  await expect(page.locator('[role="tablist"][aria-label="会话列表"] [role="tab"]')).toHaveCount(2);
+  await expect(page.locator(`[data-session-id="${compAId}"]`)).toHaveCount(0);
 });

@@ -255,7 +255,6 @@ export function WorktreeCloseDialog({
                       disabled={busy}
                       icon={<Icon name="arrowUpRight" size={13} />}
                       onClick={() => {
-                        onClose();
                         onOpenIde();
                       }}
                     >
