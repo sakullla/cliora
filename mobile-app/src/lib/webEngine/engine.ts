@@ -1483,12 +1483,17 @@ export class WebCompanionEngine {
     secretNotices: readonly SecretApprovalReadonlyNotice[] | undefined,
   ): void {
     const seenIds = new Set<string>();
+    const seenSecrets = new Set<string>();
     for (const item of items ?? []) {
       if (item.item_id) seenIds.add(item.item_id);
+      if (item.kind === 'secret_desktop_only') {
+        seenSecrets.add(
+          `${item.session_id ?? ''}|${(item.secret_aliases ?? []).join(',')}|${item.expires_at ?? 0}`,
+        );
+      }
     }
     this.seenAttentionIdsByHost.set(hostId, seenIds);
 
-    const seenSecrets = new Set<string>();
     for (const notice of secretNotices ?? []) {
       seenSecrets.add(buildSecretNoticeKey(notice));
     }
@@ -1535,16 +1540,23 @@ export class WebCompanionEngine {
   ): void {
     const prevSeenIds = this.seenAttentionIdsByHost.get(hostId) ?? new Set<string>();
     const nextSeenIds = new Set<string>();
+    const prevSeenSecrets = this.seenSecretKeysByHost.get(hostId) ?? new Set<string>();
+    const nextSeenSecrets = new Set<string>();
     const notifiedSecretKeys = new Set<string>();
 
     for (const item of items) {
       if (!item.item_id) continue;
       nextSeenIds.add(item.item_id);
-      if (prevSeenIds.has(item.item_id)) continue;
 
       if (item.kind === 'secret_desktop_only') {
         const key = `${item.session_id ?? ''}|${(item.secret_aliases ?? []).join(',')}|${item.expires_at ?? 0}`;
+        nextSeenSecrets.add(key);
+        if (prevSeenIds.has(item.item_id) || prevSeenSecrets.has(key) || notifiedSecretKeys.has(key)) {
+          continue;
+        }
         notifiedSecretKeys.add(key);
+      } else if (prevSeenIds.has(item.item_id)) {
+        continue;
       }
 
       this.dispatchAttentionNotificationIfAllowed(hostId, {
@@ -1557,8 +1569,6 @@ export class WebCompanionEngine {
     }
     this.seenAttentionIdsByHost.set(hostId, nextSeenIds);
 
-    const prevSeenSecrets = this.seenSecretKeysByHost.get(hostId) ?? new Set<string>();
-    const nextSeenSecrets = new Set<string>();
     for (const notice of secretNotices) {
       const key = buildSecretNoticeKey(notice);
       nextSeenSecrets.add(key);

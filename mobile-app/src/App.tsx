@@ -488,14 +488,17 @@ function CompanionAppInner() {
     return () => window.removeEventListener('hashchange', onHashChange);
   }, []);
 
-  // Close floating host popover on Escape
+  // Close floating host popover on Escape (capture phase so lower overlays stay intact)
   useEffect(() => {
     if (!hostMenuOpen) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setHostMenuOpen(false);
+      if (e.defaultPrevented || e.key !== 'Escape' || isImeEventComposing(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      setHostMenuOpen(false);
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [hostMenuOpen]);
 
   // Foreground resume hook for mobile OS wake-ups (R2)
@@ -1305,10 +1308,12 @@ function CompanionAppInner() {
     });
   }, [quickSwitcherOpen]);
 
-  // Global Web keyboard shortcuts: Cmd/Ctrl+K quick session switcher & Esc close (R5)
+  // Global Web keyboard shortcuts: Cmd/Ctrl+K quick session switcher & capture-phase Esc close (R5)
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (isImeEventComposing(event, quickSwitcherComposingRef.current)) return;
+      if (event.defaultPrevented || isImeEventComposing(event, quickSwitcherComposingRef.current)) {
+        return;
+      }
       if (
         (event.metaKey || event.ctrlKey) &&
         !event.shiftKey &&
@@ -1316,6 +1321,7 @@ function CompanionAppInner() {
         event.key.toLowerCase() === 'k'
       ) {
         event.preventDefault();
+        event.stopPropagation();
         setHostMenuOpen(false);
         setQuickSwitcherOpen((prev) => {
           if (!prev) {
@@ -1328,11 +1334,12 @@ function CompanionAppInner() {
       }
       if (event.key === 'Escape' && quickSwitcherOpen) {
         event.preventDefault();
+        event.stopPropagation();
         setQuickSwitcherOpen(false);
       }
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [quickSwitcherOpen]);
 
   const transportLabel =
@@ -1736,13 +1743,18 @@ function CompanionAppInner() {
                   onClick={() => setTab('workbench')}
                   data-testid="nav-workbench"
                 >
-                  <IconBolt size={14} />
-                  <span>{t('tab.workbench')}</span>
-                  {pinnedAttentionCount > 0 && (
-                    <span className="pill pill--danger" data-testid="nav-attention-badge">
-                      {pinnedAttentionCount}
-                    </span>
-                  )}
+                  <span className="wide-rail__nav-icon-row">
+                    <IconBolt size={14} />
+                    {pinnedAttentionCount > 0 && (
+                      <span
+                        className="wide-rail__nav-badge"
+                        data-testid="nav-attention-badge"
+                      >
+                        {pinnedAttentionCount > 99 ? '99+' : pinnedAttentionCount}
+                      </span>
+                    )}
+                  </span>
+                  <span className="wide-rail__nav-label">{t('tab.workbench')}</span>
                 </button>
                 <button
                   type="button"
@@ -1750,8 +1762,10 @@ function CompanionAppInner() {
                   onClick={() => setTab('overview')}
                   data-testid="nav-overview"
                 >
-                  <IconChart size={14} />
-                  <span>{t('tab.overview')}</span>
+                  <span className="wide-rail__nav-icon-row">
+                    <IconChart size={14} />
+                  </span>
+                  <span className="wide-rail__nav-label">{t('tab.overview')}</span>
                 </button>
                 <button
                   type="button"
@@ -1759,8 +1773,10 @@ function CompanionAppInner() {
                   onClick={() => setTab('hosts')}
                   data-testid="nav-hosts"
                 >
-                  <IconDesktop size={14} />
-                  <span>{t('tab.hosts')}</span>
+                  <span className="wide-rail__nav-icon-row">
+                    <IconDesktop size={14} />
+                  </span>
+                  <span className="wide-rail__nav-label">{t('tab.hosts')}</span>
                 </button>
               </nav>
             </div>
@@ -1977,7 +1993,7 @@ function CompanionAppInner() {
                   quickSwitcherComposingRef.current = false;
                 }}
                 onKeyDown={(e) => {
-                  if (isImeEventComposing(e, quickSwitcherComposingRef.current)) return;
+                  if (e.defaultPrevented || isImeEventComposing(e, quickSwitcherComposingRef.current)) return;
                   if (e.key === 'ArrowDown') {
                     e.preventDefault();
                     setQuickSwitcherIndex((prev) =>
@@ -2002,6 +2018,7 @@ function CompanionAppInner() {
                     }
                   } else if (e.key === 'Escape') {
                     e.preventDefault();
+                    e.stopPropagation();
                     setQuickSwitcherOpen(false);
                   }
                 }}

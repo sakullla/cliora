@@ -156,6 +156,29 @@ type BrowserSpeechRecognition = {
 };
 
 const FORCE_STOP_UNLOCK_MS = 3000;
+const SEND_SHORTCUT_STORAGE_KEY = 'cliora.mobile.sendShortcut';
+type SendShortcutMode = 'enter' | 'mod_enter';
+
+function loadSendShortcutPreference(): SendShortcutMode | null {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return null;
+    const raw = window.localStorage.getItem(SEND_SHORTCUT_STORAGE_KEY);
+    if (raw === 'enter' || raw === 'mod_enter') return raw;
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
+function saveSendShortcutPreference(mode: SendShortcutMode): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(SEND_SHORTCUT_STORAGE_KEY, mode);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
 
 function isImeEventComposing(
   event: KeyboardEvent | React.KeyboardEvent,
@@ -231,6 +254,9 @@ export function AcpSessionView({
   const [subTab, setSubTab] = useState<AcpSubTab>('chat');
   const [inspectorOpen, setInspectorOpen] = useState(true);
   const [inspectorTab, setInspectorTab] = useState<'diff' | 'queue'>('diff');
+  const [sendShortcutOverride, setSendShortcutOverride] = useState<SendShortcutMode | null>(() =>
+    loadSendShortcutPreference(),
+  );
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [planExpanded, setPlanExpanded] = useState(false);
@@ -528,14 +554,22 @@ export function AcpSessionView({
   useEffect(() => {
     if (activeSlash === null && activeMention === null && !searchOpen) return undefined;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || isImeEventComposing(event, composingRef.current)) return;
+      if (
+        event.defaultPrevented ||
+        event.key !== 'Escape' ||
+        isImeEventComposing(event, composingRef.current)
+      ) {
+        return;
+      }
       if (activeSlash !== null || activeMention !== null) {
         event.preventDefault();
+        event.stopPropagation();
         setMenuDismissedAt(draftText);
         return;
       }
       if (searchOpen && !switcherOpen && !menuOpen && !outlineOpen && !exportOpen && !forkEditMessage) {
         event.preventDefault();
+        event.stopPropagation();
         closeSearch();
       }
     };
@@ -1220,6 +1254,15 @@ export function AcpSessionView({
     Boolean(snapshot.config?.models?.availableModels?.length) ||
     Boolean(snapshot.info?.usage) ||
     rateReading.streaming;
+
+  const effectiveSendShortcut: SendShortcutMode =
+    sendShortcutOverride ?? (isWide ? 'enter' : 'mod_enter');
+
+  const handleToggleSendShortcut = () => {
+    const next: SendShortcutMode = effectiveSendShortcut === 'enter' ? 'mod_enter' : 'enter';
+    setSendShortcutOverride(next);
+    saveSendShortcutPreference(next);
+  };
 
   return (
     <div
@@ -2178,16 +2221,16 @@ export function AcpSessionView({
                 composingRef.current = false;
               }}
               onKeyDown={(e) => {
-                if (isImeEventComposing(e, composingRef.current)) return;
+                if (e.defaultPrevented || isImeEventComposing(e, composingRef.current)) return;
                 if (e.key === 'Escape') {
+                  e.preventDefault();
+                  e.stopPropagation();
                   if (activeSlash !== null || activeMention !== null) {
-                    e.preventDefault();
-                    e.stopPropagation();
                     setMenuDismissedAt(draftText);
                   } else if (searchOpen) {
-                    e.preventDefault();
-                    e.stopPropagation();
                     closeSearch();
+                  } else {
+                    e.currentTarget.blur();
                   }
                   return;
                 }
@@ -2195,7 +2238,7 @@ export function AcpSessionView({
                   const isMod = e.metaKey || e.ctrlKey;
                   const shouldSend =
                     isMod ||
-                    (isWide &&
+                    (effectiveSendShortcut === 'enter' &&
                       !e.shiftKey &&
                       !e.altKey &&
                       activeSlash === null &&
@@ -2452,6 +2495,26 @@ export function AcpSessionView({
                   <IconAutoTheme size={14} />
                 )}
                 <span>{t(`theme.${themePreference}`)}</span>
+              </button>
+            </div>
+            <div className="settings-row">
+              <span className="settings-row__label">
+                {locale === 'zh' ? '发送快捷键' : 'Send shortcut'}
+              </span>
+              <button
+                type="button"
+                className="btn btn--xs btn--secondary"
+                onClick={handleToggleSendShortcut}
+                data-send-shortcut={effectiveSendShortcut}
+                data-testid="session-send-shortcut-toggle"
+              >
+                {effectiveSendShortcut === 'enter'
+                  ? locale === 'zh'
+                    ? 'Enter 发送'
+                    : 'Enter to send'
+                  : locale === 'zh'
+                    ? 'Ctrl/⌘+Enter 发送'
+                    : 'Ctrl/⌘+Enter to send'}
               </button>
             </div>
             <div className="settings-row">

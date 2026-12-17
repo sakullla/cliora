@@ -3837,7 +3837,7 @@ test('1280x800 Web wide-screen 3-pane workbench, collapsible Diff/Queue inspecto
   );
   expect(sendCountAfterIme).toBe(sendCountBeforeIme);
 
-  // Plain Enter outside IME sends prompt on wide Web
+  // Plain Enter outside IME sends prompt on wide Web (default 'enter' shortcut mode)
   await composer.press('Enter');
   await expect.poll(async () =>
     page.evaluate(
@@ -3845,8 +3845,53 @@ test('1280x800 Web wide-screen 3-pane workbench, collapsible Diff/Queue inspecto
     ),
   ).toBe(sendCountBeforeIme + 1);
 
-  // Esc closes search bar cleanly
+  // Stop the turn so composer returns to direct send mode for shortcut toggle check
+  await page.getByTestId('acp-stop-btn').click();
+  await expect(page.getByTestId('acp-send-btn')).toBeVisible();
+
+  // Configurable send-shortcut preference: switch to Ctrl/Cmd+Enter mode, verify Enter inserts newline & Ctrl+Enter sends
+  await page.getByTestId('session-more-btn').click();
+  await expect(page.getByTestId('acp-settings-menu')).toBeVisible();
+  const shortcutToggle = page.getByTestId('session-send-shortcut-toggle');
+  await expect(shortcutToggle).toHaveAttribute('data-send-shortcut', 'enter');
+  await shortcutToggle.click();
+  await expect(shortcutToggle).toHaveAttribute('data-send-shortcut', 'mod_enter');
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('acp-settings-menu')).toHaveCount(0);
+
+  const sendCountBeforeMod = await page.evaluate(
+    () => (window as any).__MOBILE_TEST_CONTROL__.rpcLog.filter((r: any) => r.method === 'acp_send_prompt').length,
+  );
+  await composer.click();
+  await composer.fill('Mod enter line 1');
+  await composer.press('Enter');
+  await composer.type('Mod enter line 2');
+  await expect(composer).toHaveValue('Mod enter line 1\nMod enter line 2');
+  const sendCountAfterPlainEnter = await page.evaluate(
+    () => (window as any).__MOBILE_TEST_CONTROL__.rpcLog.filter((r: any) => r.method === 'acp_send_prompt').length,
+  );
+  expect(sendCountAfterPlainEnter).toBe(sendCountBeforeMod);
+
+  await composer.press('Control+Enter');
+  await expect.poll(async () =>
+    page.evaluate(
+      () => (window as any).__MOBILE_TEST_CONTROL__.rpcLog.filter((r: any) => r.method === 'acp_send_prompt').length,
+    ),
+  ).toBe(sendCountBeforeMod + 1);
+
+  // Pressing Escape while composer is focused with no menu/search open blurs composer focus
+  await composer.click();
+  await expect(composer).toBeFocused();
+  await composer.press('Escape');
+  await expect(composer).not.toBeFocused();
+
+  // Layered Escape: opening Ctrl+K quick switcher on top of session search bar closes ONLY quick switcher on first Esc, then search bar on second Esc
   await page.getByTestId('acp-search-toggle-btn').click();
+  await expect(page.getByTestId('acp-search-bar')).toBeVisible();
+  await page.keyboard.press('Control+k');
+  await expect(page.getByTestId('quick-session-switcher')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('quick-session-switcher')).toHaveCount(0);
   await expect(page.getByTestId('acp-search-bar')).toBeVisible();
   await page.keyboard.press('Escape');
   await expect(page.getByTestId('acp-search-bar')).toHaveCount(0);
@@ -3884,17 +3929,54 @@ test('1280x800 Web wide-screen 3-pane workbench, collapsible Diff/Queue inspecto
   await expect(page.getByTestId('local-notification-banner')).toContainText('Main session needs approval');
   await page.getByTestId('local-notification-dismiss-btn').click();
 
-  // 7. Clearing attention updates browser document.title back to clean 'Cliora'
+  // 7. English locale with pending attention > 0: verify left-rail nav buttons never clip across 960x800, 1280x800 & 1440x900
+  await page.getByTestId('header-theme-toggle').click();
+  await page.getByTestId('header-theme-toggle').click();
+  await page.getByTestId('header-lang-toggle').click();
+  await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+  await expect(page.getByTestId('nav-attention-badge')).toHaveText('4');
+
+  for (const vp of [
+    { width: 960, height: 800 },
+    { width: 1280, height: 800 },
+    { width: 1440, height: 900 },
+  ]) {
+    await page.setViewportSize(vp);
+    await expect(page.getByTestId('mobile-app-shell')).toHaveAttribute('data-wide-layout', 'true');
+    const navMetrics = await page.evaluate(() => {
+      const buttons = Array.from(document.querySelectorAll<HTMLElement>('.wide-rail__nav-btn'));
+      return buttons.map((btn) => {
+        const label = btn.querySelector<HTMLElement>('.wide-rail__nav-label');
+        return {
+          testId: btn.dataset.testid ?? '',
+          btnScrollWidth: btn.scrollWidth,
+          btnClientWidth: btn.clientWidth,
+          labelScrollWidth: label ? label.scrollWidth : 0,
+          labelClientWidth: label ? label.clientWidth : 0,
+        };
+      });
+    });
+    expect(navMetrics.length).toBe(3);
+    for (const m of navMetrics) {
+      expect(
+        m.btnScrollWidth,
+        `Left-rail nav button ${m.testId} overflowed at ${vp.width}x${vp.height}: scrollWidth=${m.btnScrollWidth} > clientWidth=${m.btnClientWidth}`,
+      ).toBeLessThanOrEqual(m.btnClientWidth);
+      expect(
+        m.labelScrollWidth,
+        `Left-rail nav label ${m.testId} clipped at ${vp.width}x${vp.height}: scrollWidth=${m.labelScrollWidth} > clientWidth=${m.labelClientWidth}`,
+      ).toBeLessThanOrEqual(m.labelClientWidth);
+    }
+    await assertNoHorizontalOverflow(page, `wide-${vp.width}x${vp.height}-en-attention`);
+  }
+  await page.setViewportSize({ width: 1280, height: 800 });
+
+  // 8. Clearing attention updates browser document.title back to clean 'Cliora'
   await page.evaluate(() => {
     (window as any).__MOBILE_TEST_CONTROL__.emitAttentionUpdate([], []);
   });
   await expect.poll(() => page.title()).toBe('Cliora');
 
-  // 8. Dark theme + English locale + Overview/Hosts tabs on wide with zero overflow
-  await page.getByTestId('header-theme-toggle').click();
-  await page.getByTestId('header-theme-toggle').click();
-  await page.getByTestId('header-lang-toggle').click();
-  await expect(page.locator('html')).toHaveAttribute('lang', 'en');
   await assertNoHorizontalOverflow(page, 'wide-1280-acp-en');
 
   await page.getByTestId('nav-overview').click();
