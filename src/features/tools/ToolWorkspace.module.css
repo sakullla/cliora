@@ -247,6 +247,112 @@ div > .feedback { margin-bottom: var(--space-3); }
 .pathCustomRow input { flex: 1 1 220px; min-width: 0; font-family: var(--font-mono); }
 .pathCustomRow button { min-height: var(--control-h); }
 
+/* ---------- ACP bridge package lifecycle section inside InstallPanel ---------- */
+.acpBridge {
+  display: grid;
+  gap: var(--space-2_5);
+  min-width: 0;
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--line);
+}
+.acpBridgeHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1_5) var(--space-2);
+  min-width: 0;
+}
+.acpBridgeTitle {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1_5) var(--space-2);
+  min-width: 0;
+}
+.acpBridgeTitle > svg { flex: none; color: var(--text-3); }
+.acpBridgeTitle > strong { color: var(--text); font-size: var(--fs-control); font-weight: var(--fw-semibold); }
+.acpBridgePackage {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  padding: 1px var(--space-1_5);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text-2);
+  font-family: var(--font-mono);
+  font-size: var(--fs-caption);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.acpBridgeBadges {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1_5);
+  min-width: 0;
+}
+.acpBridgeStatusRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-width: 0;
+  padding: var(--space-2_5) var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.acpBridgeStatusRow[data-tone="warning"] {
+  border-color: var(--warning-line);
+  background: var(--warning-soft);
+}
+.acpBridgeStatusRow[data-tone="danger"] {
+  border-color: var(--danger-line);
+  background: var(--danger-soft);
+}
+.acpBridgeStatusCopy {
+  display: grid;
+  gap: var(--space-0_5);
+  flex: 1 1 220px;
+  min-width: 0;
+}
+.acpBridgeStatusCopy > strong { color: var(--text); font-size: var(--fs-control); font-weight: var(--fw-semibold); }
+.acpBridgeStatusCopy > span { color: var(--text-2); font-size: var(--fs-caption); line-height: 1.5; overflow-wrap: anywhere; }
+.acpBridgeStatusCopy > code {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-3);
+  font-family: var(--font-mono);
+  font-size: var(--fs-caption);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.acpBridgeLatestMeta {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1_5);
+  color: var(--text-2);
+  font-size: var(--fs-caption);
+}
+.acpBridgeActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.acpBridgeDanger { color: var(--danger); }
+.acpBridgeDanger:hover:not(:disabled) { background: var(--danger-soft); }
+.acpBridgeLoading {
+  margin: 0;
+  color: var(--text-3);
+  font-size: var(--fs-caption);
+}
+
 /* ---------- Profiles: flat hairline cards with inline divided quota ---------- */
 .profileList { display: flex; flex-direction: column; min-width: 0; overflow: visible; border: 0; border-radius: 0; background: transparent; box-shadow: none; }
 .listHeading { flex: none; padding: 0 var(--space-0_5) var(--space-2_5); border-bottom: 0; }

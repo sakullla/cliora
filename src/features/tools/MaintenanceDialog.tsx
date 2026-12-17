@@ -4,10 +4,11 @@ import { GuideDialog } from '../../components/GuideDialog';
 import { Icon } from '../../components/Icon';
 import { ToolIcon } from '../../components/ToolIcon';
 import { writeClipboard } from '../../lib/clipboard';
+import type { CliMaintenanceAction } from '../../types/native';
 import styles from './MaintenanceDialog.module.css';
 import { Badge, Button, IconButton } from '../../components/ui';
 
-export type MaintenanceAction = 'install' | 'upgrade' | 'install_native' | 'uninstall_npm' | 'upgrade_major';
+export type MaintenanceAction = CliMaintenanceAction;
 
 export type MaintenanceState = {
   tool: string;
@@ -75,7 +76,8 @@ export function MaintenanceDialog({ state, busy, canRetry, onCancel, onRetry, on
   const logRef = useRef<HTMLPreElement>(null);
   // An update command can exit 0 without changing anything (a package manager kept the old
   // range); the same version before and after is not reported as a success.
-  const unchanged = !!state && !state.running && !state.error && (state.action === 'upgrade' || state.action === 'upgrade_major')
+  const isAcpAction = !!state && (state.action === 'install_acp' || state.action === 'upgrade_acp' || state.action === 'uninstall_acp' || state.action === 'migrate_acp');
+  const unchanged = !!state && !state.running && !state.error && (state.action === 'upgrade' || state.action === 'upgrade_major' || state.action === 'upgrade_acp')
     && !!state.from && !!state.version && sameVersion(state.from, state.version);
   const phase: Phase = !state || state.running ? 'running' : state.error || unchanged ? 'error' : 'done';
   const text = plain(state?.output ?? '');
@@ -105,9 +107,15 @@ export function MaintenanceDialog({ state, busy, canRetry, onCancel, onRetry, on
     ? (state.cancelling ? t('tools.workspace.maintenanceCancelling') : t('tools.workspace.maintenanceRunning'))
     : phase === 'error'
       ? state.error || t('tools.workspace.maintenanceUnchanged', { version: state.version })
-      : state.version ? t('tools.workspace.maintenanceDone', { version: state.version }) : t('tools.workspace.maintenanceDoneNoVersion');
+      : state.action === 'uninstall_acp'
+        ? t('tools.workspace.maintenanceDoneAcpUninstalled')
+        : state.version
+          ? t('tools.workspace.maintenanceDone', { version: state.version })
+          : isAcpAction
+            ? t('tools.workspace.maintenanceDoneAcp')
+            : t('tools.workspace.maintenanceDoneNoVersion');
   const to = phase === 'done' ? state.version ?? state.target : state.target;
-  const showFlow = state.action !== 'uninstall_npm' && (state.from || to);
+  const showFlow = state.action !== 'uninstall_npm' && state.action !== 'uninstall_acp' && (state.from || to);
   const badge = phase === 'running' ? <span className={styles.spinner} /> : <Icon name={phase === 'error' ? 'alert' : 'check'} size={phase === 'error' ? 13 : 14} strokeWidth={2.6} />;
 
   async function copy() {

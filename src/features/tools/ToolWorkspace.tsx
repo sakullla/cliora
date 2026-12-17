@@ -3,7 +3,7 @@ import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import { useTranslation } from 'react-i18next';
 import { listen } from '@tauri-apps/api/event';
 import { open } from '@tauri-apps/plugin-dialog';
-import { nativeAvailable } from '../../lib/native';
+import { ACP_DEPENDENCY_CHANGED_EVENT, nativeAvailable, onAcpDependencyChanged } from '../../lib/native';
 import { BoundedCache } from '../../lib/boundedCache';
 import { configurationApplicationState, configurationLiveState, configurationRowState, type ConfigurationLiveState, type ConfigurationNativeFileState } from '../../lib/configurationDraft';
 import { confirmAction } from '../../lib/confirm';
@@ -97,6 +97,7 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
   const { setError, setNotice } = useFeedback();
   const [busy, setBusy] = useState(false);
   const [maintenance, setMaintenance] = useState<MaintenanceState | null>(null);
+  const [acpRefreshToken, setAcpRefreshToken] = useState(0);
   const [applying, setApplying] = useState<string | null>(null);
   const [resource, setResource] = useState<ResourceView>(repair?.resourceView ?? readStoredContexts()[tool]?.resource ?? 'config');
   const [frame, setFrame] = useState<EditFrame | null>(null);
@@ -376,6 +377,22 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
     void listen('cliora:bindings-changed', refresh).then(value => { if (live) stop = value; else value(); }).catch(() => {});
     return () => { live = false; stop?.(); window.removeEventListener('focus', refresh); };
   }, [toolId, scope, projectPath, active, reload]);
+  useEffect(() => {
+    if (!active || !nativeAvailable || !toolId) return;
+    let live = true;
+    let stop: (() => void) | undefined;
+    void onAcpDependencyChanged(event => {
+      if (!live) return;
+      const eventHost = event.targetId ?? 'local';
+      if (event.toolId === toolId && eventHost === remoteTargetId) {
+        setAcpRefreshToken(value => value + 1);
+      }
+    }).then(dispose => {
+      if (live) stop = dispose;
+      else dispose();
+    }).catch(() => {});
+    return () => { live = false; stop?.(); };
+  }, [active, toolId, remoteTargetId]);
   async function mayLeave(message = t('tools.workspace.discardMessage')) {
     if (!currentDirty.current) return true;
     const identity = currentContext.current; const revision = epoch.current;
@@ -553,13 +570,54 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
     setMaintenance({ ...maintenance, cancelling: true });
     void native.cancelCliMaintenance(maintenance.tool).catch(failure => setMaintenance(previous => previous ? { ...previous, cancelling: false, error: errorText(failure) } : previous));
   }
-  async function maintain(action: MaintenanceAction, source?: string, retry = false, lineVersion?: string, target?: string) {
+  function isAcpMaintenanceAction(action: MaintenanceAction) {
+    return action === 'install_acp' || action === 'upgrade_acp' || action === 'uninstall_acp' || action === 'migrate_acp';
+  }
+  function confirmMaintenance(action: MaintenanceAction) {
+    const dep = descriptor?.acp?.entry?.dependency;
+    const pkg = dep?.name ?? '';
+    const obsolete = dep?.obsoletePackage ?? '';
+    if (action === 'install_acp') {
+      return confirmAction(t('tools.workspace.maintainAcpInstallConfirm', { pkg }), () => alive.current, {
+        title: t('tools.workspace.maintainAcpInstallTitle'),
+        confirmLabel: t('tools.plugins.action.install'),
+      });
+    }
+    if (action === 'upgrade_acp') {
+      return confirmAction(t('tools.workspace.maintainAcpUpgradeConfirm', { pkg }), () => alive.current, {
+        title: t('tools.workspace.maintainAcpUpgradeTitle'),
+        confirmLabel: t('tools.plugins.action.update'),
+      });
+    }
+    if (action === 'migrate_acp') {
+      return confirmAction(t('tools.workspace.maintainAcpMigrateConfirm', { pkg, obsolete }), () => alive.current, {
+        title: t('tools.workspace.maintainAcpMigrateTitle'),
+        confirmLabel: t('tools.workspace.maintainAcpMigrateAction'),
+      });
+    }
+    if (action === 'uninstall_acp') {
+      return confirmAction(t('tools.workspace.maintainAcpUninstallConfirm', { pkg }), () => alive.current, {
+        title: t('tools.workspace.maintainAcpUninstallTitle'),
+        confirmLabel: t('tools.plugins.action.uninstall'),
+        destructive: true,
+      });
+    }
+    return confirmAction(action === 'upgrade_major' ? t('tools.workspace.maintainMajorConfirm') : t('tools.workspace.maintainConfirm'), () => alive.current, {
+      title: action === 'uninstall_npm' ? t('tools.workspace.maintainUninstallTitle') : action === 'install' || action === 'install_native' ? t('tools.workspace.maintainInstallTitle') : action === 'upgrade_major' ? t('tools.workspace.maintainMajorTitle') : t('tools.workspace.maintainUpgradeTitle'),
+      confirmLabel: action === 'uninstall_npm' ? t('tools.plugins.action.uninstall') : action === 'install' || action === 'install_native' ? t('tools.plugins.action.install') : action === 'upgrade_major' ? t('tools.workspace.maintainMajorAction') : t('tools.plugins.action.update'),
+    });
+  }
+  async function maintain(action: MaintenanceAction, source?: string, retry = false, lineVersion?: string, target?: string, fromOverride?: string | null) {
     if (busy) return;
-    if (!retry && (!await mayLeave() || !await confirmAction(action === 'upgrade_major' ? t('tools.workspace.maintainMajorConfirm') : t('tools.workspace.maintainConfirm'), () => alive.current, { title: action === 'uninstall_npm' ? t('tools.workspace.maintainUninstallTitle') : action === 'install' || action === 'install_native' ? t('tools.workspace.maintainInstallTitle') : action === 'upgrade_major' ? t('tools.workspace.maintainMajorTitle') : t('tools.workspace.maintainUpgradeTitle'), confirmLabel: action === 'uninstall_npm' ? t('tools.plugins.action.uninstall') : action === 'install' || action === 'install_native' ? t('tools.plugins.action.install') : action === 'upgrade_major' ? t('tools.workspace.maintainMajorAction') : t('tools.plugins.action.update') }))) return;
+    if (!retry && (!await mayLeave() || !await confirmMaintenance(action))) return;
+    const acpAction = isAcpMaintenanceAction(action);
     const startedContext = currentContext.current;
     setBusy(true);
     const installed = workspace?.probe.installations.find(item => item.status === 'available' && item.path === workspace.probe.selectedPath) ?? workspace?.probe.installations.find(item => item.status === 'available');
-    setMaintenance({ tool: toolId, name: descriptor.name, running: true, action, source, lineVersion, target, from: action.startsWith('install') ? null : installed?.version?.trim() || null, output: '', error: '', startedAt: Date.now() });
+    const from = acpAction
+      ? (action === 'install_acp' ? null : (fromOverride ?? null))
+      : (action.startsWith('install') ? null : installed?.version?.trim() || null);
+    setMaintenance({ tool: toolId, name: descriptor.name, running: true, action, source, lineVersion, target, from, output: '', error: '', startedAt: Date.now() });
     let stop: (() => void) | undefined;
     try {
       stop = await listen<MaintenanceProgress>('cliora:maintenance-progress', event => {
@@ -568,6 +626,11 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
       const result = isRemote
         ? await native.maintainRemoteCli(remoteTargetId, toolId, action, source, lineVersion)
         : await native.maintainRegisteredCli(toolId, action, source, lineVersion);
+      if (acpAction) {
+        window.dispatchEvent(new CustomEvent(ACP_DEPENDENCY_CHANGED_EVENT, {
+          detail: { toolId, targetId: isRemote ? remoteTargetId : null, action, version: result.version ?? null },
+        }));
+      }
       if (alive.current) setMaintenance(previous => previous ? { ...previous, running: false, cancelling: false, output: result.output, version: result.version, finishedAt: Date.now() } : previous);
     } catch (failure) {
       if (alive.current) {
@@ -579,7 +642,12 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
       if (alive.current) {
         setBusy(false);
         if (currentContext.current === startedContext) {
-          await reload(toolId, scope, projectPath, true);
+          if (acpAction) {
+            setAcpRefreshToken(value => value + 1);
+          } else {
+            await reload(toolId, scope, projectPath, true);
+            setAcpRefreshToken(value => value + 1);
+          }
         }
       }
     }
@@ -695,7 +763,7 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
     <div className={styles.chrome} data-workspace-chrome>
     <div className={styles.chromeHead} data-tools-chrome-head>
       {toolHeading}
-      {workspace && <div className={styles.chromeInstall}><InstallPanel toolName={descriptor.name} heading={false} collapsed={resource !== 'config'} probe={workspace.probe} customPath={customPath} busy={busy} loading={loading} onCustomPath={setCustomPath} onSavePath={() => void savePath()} onMaintain={(action, source, lineVersion, target) => void maintain(action, source, false, lineVersion, target)} onUsePath={path => void usePath(path)} /></div>}
+      {workspace && <div className={styles.chromeInstall}><InstallPanel toolName={descriptor.name} heading={false} collapsed={resource !== 'config'} probe={workspace.probe} acp={descriptor.acp} remoteTargetId={isRemote ? remoteTargetId : null} acpRefreshToken={acpRefreshToken} customPath={customPath} busy={busy} loading={loading} onCustomPath={setCustomPath} onSavePath={() => void savePath()} onMaintain={(action, source, lineVersion, target) => void maintain(action, source, false, lineVersion, target)} onMaintainAcp={(action, options) => void maintain(action, undefined, false, undefined, options?.target, options?.from)} onUsePath={path => void usePath(path)} /></div>}
     </div>
     <div className={styles.taskBar} data-tools-taskbar><div className={styles.views} role="tablist" aria-label={t('tools.workspace.tasksAria')} onKeyDown={navigateChoices}>{resourceViews.filter((id) => supported[id]).map((id) => { const label = t(`tools.workspace.view.${id}`); const shortcutIndex = resourceViews.findIndex((view) => view === id) + 1; return <button role="tab" key={id} id={`tools-${id}-tab`} aria-controls={`tools-${id}-panel`} aria-selected={resource === id} aria-keyshortcuts={`Alt+${shortcutIndex}`} tabIndex={resource === id ? 0 : -1} title={t('tools.workspace.viewTitle', { label, index: shortcutIndex })} className={resource === id ? styles.selected : ''} onClick={() => void switchResource(id)}>{label}</button>; })}</div><div className={styles.scopeBar} data-tools-scope hidden={resource === 'memory'}><FilterSelect className={styles.projectSelect} label={t('tools.workspace.scopeLabel')} value={scope === 'global' ? '__global__' : projectPath} forceSearch searchLabel={t('home.launcher.searchLabel')} options={scopeOptions} onChange={value => void switchScope(value === '__global__' ? 'global' : 'project', value === '__global__' ? '' : value)} onPickFolder={() => void pickProject()} pickFolderLabel={t('common.filterSelect.pickFolder')} /></div></div>
     </div>
@@ -743,7 +811,7 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
       ? <MemoryWorkspace key={toolId} toolId={toolId} toolName={descriptor.name} memory={management.memory} active={active} remoteTargetId={isRemote ? remoteTargetId : null} suggestedProjectPath={scope === 'project' && projectPath ? projectPath : readStoredContexts()[toolId]?.projectPath ?? null} projects={memoryProjects} onDirtyChange={memoryDirty} />
       : management?.memoryReason && <EmptyState icon="alert" title={t('tools.workspace.memoryUnavailable')} detail={management.memoryReason} />)}</div>}
     </Suspense>
-    <MaintenanceDialog state={maintenance} busy={busy} canRetry={maintenance?.tool === toolId} onCancel={cancelMaintenance} onRetry={() => { if (maintenance) void maintain(maintenance.action, maintenance.source, true, maintenance.lineVersion, maintenance.target); }} onClose={() => setMaintenance(null)} onMinimize={() => setMaintenance(previous => previous ? { ...previous, minimized: true } : previous)} onRestore={() => setMaintenance(previous => previous ? { ...previous, minimized: false } : previous)} />
+    <MaintenanceDialog state={maintenance} busy={busy} canRetry={maintenance?.tool === toolId} onCancel={cancelMaintenance} onRetry={() => { if (maintenance) void maintain(maintenance.action, maintenance.source, true, maintenance.lineVersion, maintenance.target, maintenance.from); }} onClose={() => setMaintenance(null)} onMinimize={() => setMaintenance(previous => previous ? { ...previous, minimized: true } : previous)} onRestore={() => setMaintenance(previous => previous ? { ...previous, minimized: false } : previous)} />
     </div>
   {remotePicker.element}</section></RemoteReadVisibility.Provider>;
 }

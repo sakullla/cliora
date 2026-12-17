@@ -7,8 +7,9 @@ import { Icon } from '../../components/Icon';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { native } from '../../lib/native';
-import type { ToolProbe } from '../../types/native';
+import type { AcpCapability, ToolProbe } from '../../types/native';
 import i18n from '../../i18n';
+import { AcpBridgeSection, type AcpBridgeMaintenanceAction } from './AcpBridgeSection';
 import styles from './ToolWorkspace.module.css';
 
 function sourceLabel(source: string) {
@@ -53,7 +54,7 @@ function latestVersion(tool: string, version: string, fresh: boolean) {
 }
 
 /** Negative when current is older than latest. */
-function compareVersions(current: string, latest: string) {
+export function compareVersions(current: string, latest: string) {
   const left = versionParts(current);
   const right = versionParts(latest);
   const length = Math.max(left.length, right.length);
@@ -80,19 +81,23 @@ function compareVersions(current: string, latest: string) {
   return 0;
 }
 
-export function InstallPanel({ toolName, heading, probe, customPath, busy, loading, collapsed = false, onCustomPath, onSavePath, onMaintain, onUsePath }: {
+export function InstallPanel({ toolName, heading, probe, acp, remoteTargetId = null, acpRefreshToken = 0, customPath, busy, loading, collapsed = false, onCustomPath, onSavePath, onMaintain, onMaintainAcp, onUsePath }: {
   toolName: string;
   /** Keeps the panel to its one-line summary (the page shows another task); closes it if open. */
   collapsed?: boolean;
   /** The CLI header (h2) shown in the summary in place of the plain name. */
   heading?: ReactNode;
   probe: Omit<ToolProbe, 'tool'> & { tool: string };
+  acp?: AcpCapability;
+  remoteTargetId?: string | null;
+  acpRefreshToken?: number;
   customPath: string;
   busy: boolean;
   loading: boolean;
   onCustomPath: (value: string) => void;
   onSavePath: () => void;
   onMaintain: (action: 'install' | 'upgrade' | 'install_native' | 'uninstall_npm' | 'upgrade_major', source?: string, version?: string, target?: string) => void;
+  onMaintainAcp?: (action: AcpBridgeMaintenanceAction, options?: { from?: string | null; target?: string }) => void;
   onUsePath: (path: string) => void;
 }) {
   const { t } = useTranslation();
@@ -209,6 +214,19 @@ export function InstallPanel({ toolName, heading, probe, customPath, busy, loadi
           </div>
         </details>
       </div>
+      {acp && acp.state !== 'unsupported' && acp.entry?.dependency && onMaintainAcp && (
+        <AcpBridgeSection
+          key={`${probe.tool}:${remoteTargetId ?? 'local'}`}
+          toolId={probe.tool}
+          dependency={acp.entry.dependency}
+          executable={acp.entry.executable}
+          remoteTargetId={remoteTargetId}
+          remoteRefusal={acp.remoteRefusal}
+          busy={busy}
+          refreshToken={acpRefreshToken}
+          onMaintain={onMaintainAcp}
+        />
+      )}
     </div>
   </details>;
 }
