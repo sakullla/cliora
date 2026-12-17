@@ -292,6 +292,10 @@ pub struct LaunchEnvelope {
     /// ACP launch may carry them.
     #[serde(default)]
     pub acp_initial_settings: Vec<crate::acp::AcpInitialSetting>,
+    /// Attachments submitted with the first ACP turn alongside `initial_prompt`.
+    /// Refused on non-ACP launches so attachments are never silently dropped.
+    #[serde(default)]
+    pub initial_attachments: Vec<crate::acp::AcpAttachment>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -318,10 +322,11 @@ impl WorktreeLaunch {
     }
 }
 
-/// The worktree part of one plan: what the launch asked for and where its
+/// The worktree and ACP-directory part of one plan: what the launch asked for and where its
 /// progress goes. Bundled so the planner keeps a readable argument list.
 struct WorktreePlan<'a> {
     launch: WorktreeLaunch,
+    additional_directories: &'a [String],
     progress: &'a mut dyn FnMut(crate::git_worktree::WorktreeProgress),
 }
 
@@ -339,6 +344,7 @@ impl From<LaunchRequest> for LaunchEnvelope {
             system_prompt: None,
             mcp_servers: Vec::new(),
             acp_initial_settings: Vec::new(),
+            initial_attachments: Vec::new(),
         }
     }
 }
@@ -462,6 +468,8 @@ pub struct LaunchPlan {
     /// The first prompt, kept apart from `cli_args`: an ACP launch submits it
     /// through the protocol instead of the command line.
     pub initial_prompt: Option<String>,
+    /// Attachments submitted with the first ACP turn alongside `initial_prompt`.
+    pub initial_attachments: Vec<crate::acp::AcpAttachment>,
     pub account_version: Option<u32>,
     pub account_context: Option<(String, crate::accounts::NativeContext)>,
     pub tool_id: String,
@@ -874,6 +882,7 @@ fn remote_launch_plan(
     registry: &Registry,
     request: &LaunchRequest,
     login: Option<Vec<String>>,
+    additional_directories: &[String],
 ) -> Result<Option<LaunchPlan>, LaunchPlanError> {
     let Some(project_key) = remote_project_key(request.project_id.as_deref()) else {
         return Ok(None);
@@ -890,7 +899,7 @@ fn remote_launch_plan(
         .into_iter()
         .find(|item| item.id == project.target_id && item.enabled)
         .ok_or_else(|| LaunchPlanError::new(LaunchStage::ProjectDirectory, "远程目标不可用".into()))?;
-    remote_terminal_plan(db, registry, request, login, project, target).map(Some)
+    remote_terminal_plan(db, registry, request, login, project, target, additional_directories).map(Some)
 }
 
 /// One remote launch on a resolved project and host. A history resume plans
@@ -903,6 +912,7 @@ fn remote_terminal_plan(
     login: Option<Vec<String>>,
     project: crate::remote::RemoteProject,
     target: crate::remote::RemoteTarget,
+    additional_directories: &[String],
 ) -> Result<LaunchPlan, LaunchPlanError> {
     let project_key = project.id.as_str();
     if let Some(context) = crate::remote::operations::current() {
@@ -952,7 +962,7 @@ fn remote_terminal_plan(
                     "该工具的 ACP 对话不支持恢复历史会话，请改用终端继续".into(),
                 ));
             }
-            let mut plan = remote_acp_plan(adapter, &target, directory, request)?;
+            let mut plan = remote_acp_plan_with_dirs(adapter, &target, directory, request, additional_directories)?;
             plan.resume_native_id = Some(native_id.to_owned());
             return Ok(plan);
         }
@@ -965,7 +975,7 @@ fn remote_terminal_plan(
                 .into_iter().find(|row|row.entry.remote_session_id == *remote_session_id && row.entry.project_id == project_key
                     && row.entry.tool_id == request.tool_id && row.interaction == InteractionMode::Acp)
                 .ok_or_else(||LaunchPlanError::new(LaunchStage::Tool,"远端对话已结束或不属于当前项目".into()))?.entry;
-            let mut plan = remote_acp_plan(adapter,&target,&entry.directory,request)?;
+            let mut plan = remote_acp_plan_with_dirs(adapter,&target,&entry.directory,request, additional_directories)?;
             plan.remote_session_id = Some(entry.remote_session_id);
             plan.resume_native_id = Some(entry.native_id.ok_or_else(|| LaunchPlanError::new(LaunchStage::Tool,"远端对话缺少原生编号".into()))?);
             plan.mode = entry.mode;
@@ -978,7 +988,7 @@ fn remote_terminal_plan(
         interaction_preference(db).map_err(|e| LaunchPlanError::new(LaunchStage::Tool, e))?.0
     };
     if interaction == InteractionMode::Acp {
-        return remote_acp_plan(adapter, &target, &project.path, request);
+        return remote_acp_plan_with_dirs(adapter, &target, &project.path, request, additional_directories);
     }
     let mut agent_args = Vec::new();
     // An agent selection only applies to a brand-new remote session; the
@@ -1102,6 +1112,7 @@ fn remote_terminal_plan(
         interaction: InteractionMode::Terminal,
         acp: None,
         initial_prompt: None,
+        initial_attachments: Vec::new(),
         account_version: None,
         account_context: None,
         tool_id: request.tool_id.clone(),
@@ -1263,23 +1274,77 @@ pub(crate) fn plan_remote_history(
 ) -> Result<LaunchPlan, LaunchPlanError> {
     crate::remote::ensure_enabled(db)
         .map_err(|error| LaunchPlanError::new(LaunchStage::ProjectDirectory, error.to_string()))?;
-    remote_terminal_plan(db, registry, &request, None, project, target)
+    remote_terminal_plan(db, registry, &request, None, project, target, &[])
 }
 
 /// ACP frames travel on SSH stdin/stdout. The agent runs in the project and
 /// authenticates with that host's own CLI installation.
+#[cfg_attr(not(test), allow(dead_code))]
 fn remote_acp_plan(
     adapter: &dyn CliAdapter,
     target: &crate::remote::RemoteTarget,
     directory: &str,
     request: &LaunchRequest,
 ) -> Result<LaunchPlan, LaunchPlanError> {
+    remote_acp_plan_with_dirs(adapter, target, directory, request, &[])
+}
+
+fn validate_acp_session_options(
+    adapter: &dyn CliAdapter,
+    version: Option<&str>,
+    options: &std::collections::BTreeMap<String, String>,
+) -> Result<(), LaunchPlanError> {
+    let published = adapter.launch_session_options(version);
+    for (id, value) in options {
+        let key = id.trim();
+        let val = value.trim();
+        if key.is_empty()
+            || key.len() > 100
+            || key.chars().any(char::is_control)
+            || val.is_empty()
+            || val.len() > 200
+            || val.chars().any(char::is_control)
+        {
+            return Err(LaunchPlanError::new(
+                LaunchStage::Tool,
+                format!("会话参数 {id} 的取值无效：{value}"),
+            ));
+        }
+        if let Some(option) = published.iter().find(|option| option.id == key) {
+            if !option.choices.contains(&val) {
+                return Err(LaunchPlanError::new(
+                    LaunchStage::Tool,
+                    format!("会话参数 {id} 的取值无效：{value}"),
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn remote_acp_plan_with_dirs(
+    adapter: &dyn CliAdapter,
+    target: &crate::remote::RemoteTarget,
+    directory: &str,
+    request: &LaunchRequest,
+    additional_directories: &[String],
+) -> Result<LaunchPlan, LaunchPlanError> {
     let issue = |message: String| LaunchPlanError::new(LaunchStage::Tool, message);
     if !directory.starts_with('/') || directory.chars().any(char::is_control) {
         return Err(issue("远程 ACP 需要 POSIX 主机上的绝对工作目录".into()));
     }
-    if request.agent.is_some() || request.session_options.as_ref().is_some_and(|options| !options.is_empty()) {
+    if request.agent.is_some() && !adapter.acp_accepts_agent() {
         return Err(issue("ACP 对话不接受终端启动参数".into()));
+    }
+    if request.session_options.as_ref().is_some_and(|options| !options.is_empty())
+        && !adapter.acp_accepts_session_options()
+    {
+        return Err(issue("ACP 对话不接受终端启动参数".into()));
+    }
+    if let Some(agent) = request.agent.as_deref() {
+        if agent.trim().is_empty() || agent.len() > 200 || agent.chars().any(char::is_control) {
+            return Err(issue("Agent 名称无效".into()));
+        }
     }
     let capability = adapter.acp();
     let entry = capability.entry.filter(|_| capability.state != "unsupported").ok_or_else(|| issue(capability.reason.into()))?;
@@ -1289,6 +1354,7 @@ fn remote_acp_plan(
     if let Some(refusal) = adapter.acp_remote_refusal() {
         return Err(issue(refusal.into()));
     }
+    let mut detected_version: Option<String> = None;
     if entry.version_range.is_some() {
         let remote_os = crate::adapters::RemoteOs::Linux;
         let executable = adapter.remote_command(remote_os);
@@ -1302,10 +1368,28 @@ fn remote_acp_plan(
         );
         let checked = adapter.acp_for_version(version.as_deref());
         if checked.state == "unsupported" { return Err(issue(checked.reason.into())); }
+        detected_version = version;
+    }
+    if let Some(options) = request.session_options.as_ref().filter(|options| !options.is_empty()) {
+        validate_acp_session_options(adapter, detected_version.as_deref(), options)?;
     }
     let ssh = std::env::var_os("CLIORA_SSH_BINARY").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("ssh"));
+    let mut entry_args: Vec<String> = entry.args.iter().map(|arg| arg.to_string()).collect();
+    let launch_ctx = crate::adapters::AcpLaunchContext {
+        mode: request.mode,
+        agent: request.agent.clone(),
+        additional_directories: additional_directories.to_vec(),
+        sandbox: request
+            .session_options
+            .as_ref()
+            .and_then(|opts| opts.get("sandbox"))
+            .cloned(),
+        session_options: request.session_options.clone().unwrap_or_default(),
+        version: detected_version,
+    };
+    entry_args.extend(adapter.acp_launch_args(&launch_ctx));
     let mut command = apply_acp_yolo(AcpCommand {
-        program: ssh.clone(), args: entry.args.iter().map(|arg| arg.to_string()).collect(),
+        program: ssh.clone(), args: entry_args,
         origin: entry.origin.as_str(), environment: Vec::new(), remove_environment: Vec::new(),
         yolo: entry.yolo, yolo_mode: None,
     }, request.mode)?;
@@ -1316,7 +1400,7 @@ fn remote_acp_plan(
     Ok(LaunchPlan {
         tool_id: request.tool_id.clone(), project_id: request.project_id.clone(), mode: request.mode,
         directory: PathBuf::from(directory), terminal: TerminalId::Workbench, interaction: InteractionMode::Acp,
-        acp: Some(command), initial_prompt: request.initial_prompt.clone(), resume_native_id: None,
+        acp: Some(command), initial_prompt: request.initial_prompt.clone(), initial_attachments: Vec::new(), resume_native_id: None,
         executable: ssh, cli_args: Vec::new(), environment: crate::remote::password::askpass_environment(target),
         account_context: None, account_version: None, credential: None, session_markers: &[],
         remote_session_id: Some(uuid::Uuid::new_v4().to_string()), remote_end_args: None,
@@ -1700,7 +1784,7 @@ fn session_directory_for_launch(
                 // tolerance for a directory that is not a repository.
                 match crate::git_worktree::prepare_worktree(db, directory, task_text)? {
                     Some(created) => {
-                        finish_prepare_reported(db, &created, progress)?;
+                        crate::git_worktree::finish_prepare(db, &created)?;
                         Ok(created.directory)
                     }
                     None => Ok(directory.to_path_buf()),
@@ -1743,7 +1827,7 @@ fn finish_prepare_reported(
     created: &crate::git_worktree::PreparedWorktree,
     progress: &mut dyn FnMut(crate::git_worktree::WorktreeProgress),
 ) -> Result<(), String> {
-    match crate::git_worktree::finish_prepare(db, created) {
+    match crate::git_worktree::finish_prepare_with_progress(db, created, progress) {
         Ok(()) => Ok(()),
         Err(error) => {
             progress(crate::git_worktree::WorktreeProgress::PrepareFailed {
@@ -1947,7 +2031,7 @@ pub fn plan_with_stage(
     home: &Path,
     request: LaunchRequest,
 ) -> Result<LaunchPlan, LaunchPlanError> {
-    plan_with_stage_for(db, registry, home, request, WorktreeLaunch::given(), &mut |_| {})
+    plan_with_stage_for(db, registry, home, request, WorktreeLaunch::given(), &[], &mut |_| {})
 }
 
 pub fn plan_envelope(
@@ -2009,6 +2093,7 @@ pub fn plan_envelope_with_progress(
     // This launch's ACP session options are read before the request is moved:
     // the plan keeps them for the host and for the restore record.
     let requested_protocol = envelope.protocol;
+    let initial_attachments = std::mem::take(&mut envelope.initial_attachments);
     let initial_settings = crate::acp::sanitize_initial_settings(&envelope.acp_initial_settings)
         .map_err(|message| LaunchPlanError::new(LaunchStage::Tool, message))?;
     let session_environment = crate::acp::SessionEnvironment {
@@ -2040,14 +2125,14 @@ pub fn plan_envelope_with_progress(
         let request = &envelope.request;
         if request.interaction != Some(InteractionMode::Terminal) || request.mode != LaunchMode::Normal
             || request.session_id.is_some() || request.resume_latest || request.agent.is_some()
-            || request.session_options.is_some() || request.initial_prompt.is_some() || resume.is_some()
+            || request.session_options.is_some() || request.initial_prompt.is_some() || !initial_attachments.is_empty() || resume.is_some()
             || envelope.worktree_intent != WorktreeIntent::Given
             || matches!(request.remote_intent, Some(RemoteLaunchIntent::Reattach { .. } | RemoteLaunchIntent::Resume { .. } | RemoteLaunchIntent::Conversation { .. })) {
             return Err(LaunchPlanError::new(LaunchStage::Tool, "登录需要在原目录新开普通终端".into()));
         }
         let adapter = registry.get(&request.tool_id).ok_or_else(|| LaunchPlanError::new(LaunchStage::Tool, "未注册的 CLI".into()))?;
         let args = adapter.acp_terminal_login_args();
-        if let Some(mut plan) = remote_launch_plan(db, registry, request, args.clone())? {
+        if let Some(mut plan) = remote_launch_plan(db, registry, request, args.clone(), &[])? {
             plan.terminal = TerminalId::Workbench;
             return Ok(plan);
         }
@@ -2058,7 +2143,15 @@ pub fn plan_envelope_with_progress(
         task_text: envelope.task_text,
         options: envelope.worktree,
     };
-    let mut plan = plan_with_stage_for(db, registry, home, envelope.request, worktree, progress)?;
+    let mut plan = plan_with_stage_for(
+        db,
+        registry,
+        home,
+        envelope.request,
+        worktree,
+        &session_environment.additional_directories,
+        progress,
+    )?;
     if envelope.acp_terminal_login {
         plan.terminal = TerminalId::Workbench;
         if let Some(args) = login {
@@ -2072,12 +2165,21 @@ pub fn plan_envelope_with_progress(
         if plan.interaction != InteractionMode::Acp {
             return Err(LaunchPlanError::new(LaunchStage::Tool, "此启动不是 ACP 对话，不能恢复原生会话".into()));
         }
+        if !initial_attachments.is_empty() {
+            return Err(LaunchPlanError::new(LaunchStage::Tool, "initialAttachments：恢复既有会话不能同时发送初始附件".into()));
+        }
         plan.resume_native_id = Some(native);
     }
     // A protocol preference or a session environment only means something to a
     // conversation. A terminal launch refuses them by field instead of
     // silently dropping what the user typed.
     if plan.interaction != InteractionMode::Acp {
+        if !initial_attachments.is_empty() {
+            return Err(LaunchPlanError::new(
+                LaunchStage::Tool,
+                "initialAttachments：只有 ACP 对话可以携带初始附件".into(),
+            ));
+        }
         if matches!(requested_protocol, Some(value) if value != crate::acp::ProtocolPreference::V1Only) {
             return Err(LaunchPlanError::new(LaunchStage::Tool, "protocol：只有 ACP 对话可以选择协议版本".into()));
         }
@@ -2098,6 +2200,7 @@ pub fn plan_envelope_with_progress(
         plan.protocol = protocol;
     }
     plan.session_environment = session_environment;
+    plan.initial_attachments = initial_attachments;
     Ok(plan)
 }
 
@@ -2107,6 +2210,7 @@ fn plan_with_stage_for(
     home: &Path,
     request: LaunchRequest,
     worktree: WorktreeLaunch,
+    additional_directories: &[String],
     progress: &mut dyn FnMut(crate::git_worktree::WorktreeProgress),
 ) -> Result<LaunchPlan, LaunchPlanError> {
     if request.resume_latest && request.session_id.is_some() {
@@ -2125,7 +2229,7 @@ fn plan_with_stage_for(
             request,
             None,
             None,
-            WorktreePlan { launch: worktree, progress },
+            WorktreePlan { launch: worktree, additional_directories, progress },
         );
     }
     if let Some(native_id)=&request.session_id {
@@ -2160,7 +2264,7 @@ fn plan_with_stage_for(
         request,
         directory.as_deref(),
         None,
-        WorktreePlan { launch: worktree, progress },
+        WorktreePlan { launch: worktree, additional_directories, progress },
     )
 }
 
@@ -2178,7 +2282,7 @@ pub fn plan_history(
         request,
         Some(cwd),
         None,
-        WorktreePlan { launch: WorktreeLaunch::given(), progress: &mut |_| {} },
+        WorktreePlan { launch: WorktreeLaunch::given(), additional_directories: &[], progress: &mut |_| {} },
     )
 }
 
@@ -2190,7 +2294,7 @@ pub fn plan_history_context(db: &Database, registry: &Registry, home: &Path, req
         request,
         Some(cwd),
         Some(context),
-        WorktreePlan { launch: WorktreeLaunch::given(), progress: &mut |_| {} },
+        WorktreePlan { launch: WorktreeLaunch::given(), additional_directories: &[], progress: &mut |_| {} },
     )
 }
 
@@ -2212,6 +2316,7 @@ fn executable_directory(executable: &Path) -> PathBuf {
 /// a permission mode the entry cannot express. Only a local *new* session can
 /// become a conversation; an existing record and a history resume stay
 /// terminals whatever the stored preference says.
+#[cfg_attr(not(test), allow(dead_code))]
 fn resolve_interaction(
     db: &Database,
     request: &LaunchRequest,
@@ -2221,6 +2326,19 @@ fn resolve_interaction(
     installation: &crate::native::adapter::Installation,
     version: Option<&str>,
 ) -> Result<(InteractionMode, Option<AcpCommand>), LaunchPlanError> {
+    resolve_interaction_with_dirs(db, request, launch_form, adapter, home, (installation, version), &[])
+}
+
+fn resolve_interaction_with_dirs(
+    db: &Database,
+    request: &LaunchRequest,
+    launch_form: LaunchForm,
+    adapter: &dyn CliAdapter,
+    home: &Path,
+    resolved: (&crate::native::adapter::Installation, Option<&str>),
+    additional_directories: &[String],
+) -> Result<(InteractionMode, Option<AcpCommand>), LaunchPlanError> {
+    let (installation, version) = resolved;
     let stored = || {
         interaction_preference(db)
             .map(|(mode, _)| mode)
@@ -2248,13 +2366,21 @@ fn resolve_interaction(
     if request.session_id.is_some() || request.resume_latest {
         return Ok((InteractionMode::Terminal, None));
     }
-    if request.agent.is_some() || request.session_options.as_ref().is_some_and(|options| !options.is_empty()) {
+    if request.agent.is_some() && !adapter.acp_accepts_agent() {
         return Err(LaunchPlanError::new(
             LaunchStage::Tool,
             "ACP 对话不接受 Agent 或会话参数，请在设置中改用终端启动".into(),
         ));
     }
-    let command = adapter
+    if request.session_options.as_ref().is_some_and(|options| !options.is_empty())
+        && !adapter.acp_accepts_session_options()
+    {
+        return Err(LaunchPlanError::new(
+            LaunchStage::Tool,
+            "ACP 对话不接受 Agent 或会话参数，请在设置中改用终端启动".into(),
+        ));
+    }
+    let mut command = adapter
         .acp_command(home, Some(Path::new(&installation.path)), version)
         .map_err(|issue| {
             let reason = if issue.help.is_empty() {
@@ -2264,6 +2390,19 @@ fn resolve_interaction(
             };
             LaunchPlanError::new(LaunchStage::Tool, format!("无法以 ACP 对话启动：{reason}"))
         })?;
+    let launch_ctx = crate::adapters::AcpLaunchContext {
+        mode: request.mode,
+        agent: request.agent.clone(),
+        additional_directories: additional_directories.to_vec(),
+        sandbox: request
+            .session_options
+            .as_ref()
+            .and_then(|opts| opts.get("sandbox"))
+            .cloned(),
+        session_options: request.session_options.clone().unwrap_or_default(),
+        version: version.map(str::to_owned),
+    };
+    command.args.extend(adapter.acp_launch_args(&launch_ctx));
     let command = apply_acp_yolo(command, request.mode)?;
     Ok((InteractionMode::Acp, Some(command)))
 }
@@ -2311,8 +2450,8 @@ fn plan_with_stage_at(
     resume_context: Option<Option<(String, crate::accounts::NativeContext)>>,
     worktree: WorktreePlan<'_>,
 ) -> Result<LaunchPlan, LaunchPlanError> {
-    let WorktreePlan { launch: worktree, progress } = worktree;
-    if let Some(plan) = remote_launch_plan(db, registry, &request, None)? {
+    let WorktreePlan { launch: worktree, additional_directories, progress } = worktree;
+    if let Some(plan) = remote_launch_plan(db, registry, &request, None, additional_directories)? {
         return Ok(plan);
     }
     if request.remote_intent.is_some() {
@@ -2443,14 +2582,14 @@ fn plan_with_stage_at(
     // session on the workbench can become a conversation. A remote project, a
     // native login, a desktop application and a resumed record keep their own
     // path.
-    let (interaction, acp) = resolve_interaction(
+    let (interaction, acp) = resolve_interaction_with_dirs(
         db,
         &request,
         launch_form,
         adapter,
         home,
-        &installation,
-        installation_version,
+        (&installation, installation_version),
+        additional_directories,
     )?;
     if let (InteractionMode::Acp, Some(project)) = (interaction, project.as_ref()) {
         // A project model override travels as a CLI argument; the ACP entry has
@@ -2514,19 +2653,23 @@ fn plan_with_stage_at(
                 "桌面应用启动不接受会话参数".into(),
             ));
         }
-        let published = adapter.launch_session_options(Some(version));
-        for (id, value) in options {
-            let Some(option) = published.iter().find(|option| option.id == id) else {
-                return Err(LaunchPlanError::new(
-                    LaunchStage::Tool,
-                    format!("此 CLI 或安装版本未发布会话参数：{id}"),
-                ));
-            };
-            if value.is_empty() || !option.choices.contains(&value.as_str()) {
-                return Err(LaunchPlanError::new(
-                    LaunchStage::Tool,
-                    format!("会话参数 {id} 的取值无效：{value}"),
-                ));
+        if interaction == InteractionMode::Acp {
+            validate_acp_session_options(adapter, Some(version), options)?;
+        } else {
+            let published = adapter.launch_session_options(Some(version));
+            for (id, value) in options {
+                let Some(option) = published.iter().find(|option| option.id == id) else {
+                    return Err(LaunchPlanError::new(
+                        LaunchStage::Tool,
+                        format!("此 CLI 或安装版本未发布会话参数：{id}"),
+                    ));
+                };
+                if value.is_empty() || !option.choices.contains(&value.as_str()) {
+                    return Err(LaunchPlanError::new(
+                        LaunchStage::Tool,
+                        format!("会话参数 {id} 的取值无效：{value}"),
+                    ));
+                }
             }
         }
     }
@@ -2641,19 +2784,21 @@ fn plan_with_stage_at(
                 .map_err(|message| LaunchPlanError::new(LaunchStage::Tool, message))?,
         );
     }
-    if let Some(options) = session_options {
-        cli_args.extend(
-            adapter
-                .launch_session_args(Some(version), options)
-                .map_err(|message| LaunchPlanError::new(LaunchStage::Tool, message))?,
-        );
-    }
-    if request.agent.is_some() {
-        cli_args.extend(
-            adapter
-                .launch_agent_args_for_version(version, request.agent.as_deref())
-                .map_err(|message| LaunchPlanError::new(LaunchStage::Tool, message))?,
-        );
+    if interaction == InteractionMode::Terminal {
+        if let Some(options) = session_options {
+            cli_args.extend(
+                adapter
+                    .launch_session_args(Some(version), options)
+                    .map_err(|message| LaunchPlanError::new(LaunchStage::Tool, message))?,
+            );
+        }
+        if request.agent.is_some() {
+            cli_args.extend(
+                adapter
+                    .launch_agent_args_for_version(version, request.agent.as_deref())
+                    .map_err(|message| LaunchPlanError::new(LaunchStage::Tool, message))?,
+            );
+        }
     }
     let mut plan_prompt: Option<String> = None;
     if let Some(prompt) = request.initial_prompt.as_deref().map(str::trim).filter(|text| !text.is_empty()) {
@@ -2688,6 +2833,7 @@ fn plan_with_stage_at(
         interaction,
         acp,
         initial_prompt: plan_prompt,
+        initial_attachments: Vec::new(),
         account_version: account_context.as_ref().map(|(id,_)|crate::accounts::get(db,id).map(|account|account.version)).transpose().map_err(|message|LaunchPlanError::new(LaunchStage::Configuration,message))?,
         account_context,
         tool_id: request.tool_id,
@@ -2724,7 +2870,7 @@ pub fn login_plan(db: &Database, registry: &Registry, home: &Path, tool: &str, c
     let cli_args = adapter.login_args().ok_or("此 CLI 没有原生交互登录入口，请配置 API 连接")?;
     let probe = adapter::probe_registered(registry, tool, custom, home, None, Scope::Global)?;
     let selected = probe.selected_path.ok_or("未找到可验证的 CLI，先安装或重新检测")?;
-    Ok(LaunchPlan {resume_native_id:None,interaction:InteractionMode::Terminal,acp:None,initial_prompt:None,account_version:None,account_context:None,tool_id:tool.into(),project_id:None,mode:LaunchMode::Normal,executable:PathBuf::from(selected),cli_args,
+    Ok(LaunchPlan {resume_native_id:None,interaction:InteractionMode::Terminal,acp:None,initial_prompt:None,initial_attachments:Vec::new(),account_version:None,account_context:None,tool_id:tool.into(),project_id:None,mode:LaunchMode::Normal,executable:PathBuf::from(selected),cli_args,
         directory:projects::checked_directory(&home.display().to_string())?,session_markers:adapter.session_env_markers(),terminal:selected_terminal(db)?,credential:None,remote_session_id:None,remote_end_args:None,environment:Vec::new(),protocol:crate::acp::ProtocolPreference::V1Only,session_environment:crate::acp::SessionEnvironment::default(),remote_target:None})
 }
 
@@ -3336,7 +3482,11 @@ pub(crate) fn spawn_with_baseline(db: &Database, plan: LaunchPlan, restored: Opt
             spec.ssh_owner = Some((uuid::Uuid::parse_str(key).map_err(|_| "远端进程编号无效")?, restored.is_some()));
         }
         let reattaching = spec.ssh_owner.is_some_and(|(_, attaching)| attaching);
-        let snapshot = crate::acp::start(spec, credential, restored)?;
+        let snapshot = if plan.initial_attachments.is_empty() {
+            crate::acp::start(spec, credential, restored)?
+        } else {
+            crate::acp::start_with_attachments(spec, plan.initial_attachments.clone(), credential, restored)?
+        };
         if let Some(mut saved) = saved {
             saved.id = snapshot.id.clone();
             saved.native_id = snapshot.native_session_id.clone();
@@ -3693,6 +3843,7 @@ mod desktop_launch {
             interaction: InteractionMode::Terminal,
             acp: None,
             initial_prompt: None,
+            initial_attachments: Vec::new(),
             protocol: crate::acp::ProtocolPreference::V1Only,
             session_environment: crate::acp::SessionEnvironment::default(),
             remote_target: None,
@@ -4065,6 +4216,7 @@ mod installed_desktop_launch {
             system_prompt: None,
             mcp_servers: Vec::new(),
             acp_initial_settings: Vec::new(),
+            initial_attachments: Vec::new(),
         };
         let isolated = plan_envelope(&db, &registry, temp.path(), base(false)).unwrap();
         assert_ne!(isolated.directory, canonical);
@@ -4094,6 +4246,7 @@ mod installed_desktop_launch {
             system_prompt: None,
             mcp_servers: Vec::new(),
             acp_initial_settings: Vec::new(),
+            initial_attachments: Vec::new(),
         }).unwrap();
         assert_eq!(resumed.directory, canonical);
         assert!(resumed.cli_args.iter().any(|arg| arg == "--continue"));
@@ -4172,6 +4325,7 @@ mod installed_desktop_launch {
             system_prompt: None,
             mcp_servers: Vec::new(),
             acp_initial_settings: Vec::new(),
+            initial_attachments: Vec::new(),
         };
         let bare = plan_envelope(&db, &registry, temp.path(), envelope(WorktreeIntent::Preference, false)).unwrap();
         assert_ne!(bare.directory, canonical);
@@ -4228,6 +4382,7 @@ mod installed_desktop_launch {
             system_prompt: None,
             mcp_servers: Vec::new(),
             acp_initial_settings: Vec::new(),
+            initial_attachments: Vec::new(),
         }).unwrap();
         assert_eq!(resumed.directory, canonical);
         assert!(resumed.cli_args.iter().any(|arg| arg == "--continue"));
@@ -4284,6 +4439,7 @@ mod installed_desktop_launch {
             system_prompt: None,
             mcp_servers: Vec::new(),
             acp_initial_settings: Vec::new(),
+            initial_attachments: Vec::new(),
         };
         let stayed = plan_envelope(&db, &registry, temp.path(), envelope.clone()).unwrap();
         assert_eq!(stayed.directory, canonical);
@@ -4448,6 +4604,7 @@ mod installed_desktop_launch {
             system_prompt: None,
             mcp_servers: Vec::new(),
             acp_initial_settings: Vec::new(),
+            initial_attachments: Vec::new(),
         }
     }
 
@@ -4615,6 +4772,7 @@ mod conversation_resume_tests {
             system_prompt: None,
             mcp_servers: Vec::new(),
             acp_initial_settings: Vec::new(),
+            initial_attachments: Vec::new(),
         }
     }
 
@@ -4956,5 +5114,111 @@ b".into()),
         )
         .unwrap()
         .is_some());
+    }
+
+    #[test]
+    fn initial_attachments_propagate_for_acp_and_refuse_terminal_or_resume() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = Database::open(&temp.path().join("app.db")).unwrap();
+        let opencode_bin = temp.path().join(".opencode").join("bin");
+        std::fs::create_dir_all(&opencode_bin).unwrap();
+        std::fs::write(
+            opencode_bin.join(if cfg!(windows) { "opencode.exe" } else { "opencode" }),
+            "#!/bin/sh\n",
+        )
+        .unwrap();
+        let registry = Registry::builtins().with_fixture_installation("open_code", "1.18.33");
+        let work = temp.path().join("work");
+        std::fs::create_dir(&work).unwrap();
+
+        let parsed: LaunchEnvelope = serde_json::from_value(serde_json::json!({
+            "toolId": "open_code",
+            "projectId": null,
+            "sessionId": null,
+            "mode": "normal",
+            "interaction": "acp",
+            "initialAttachments": [
+                { "type": "file", "path": "src/main.rs" }
+            ],
+        }))
+        .unwrap();
+        assert_eq!(parsed.initial_attachments.len(), 1);
+
+        let mut req = envelope();
+        req.request.tool_id = "open_code".into();
+        req.request.directory = Some(work.display().to_string());
+        req.request.interaction = Some(InteractionMode::Acp);
+        req.initial_attachments = vec![crate::acp::AcpAttachment::File { path: "src/main.rs".into() }];
+        let plan = plan_envelope(&db, &registry, temp.path(), req.clone()).unwrap();
+        assert_eq!(plan.initial_attachments.len(), 1);
+
+        // Terminal launches refuse initial_attachments instead of silently dropping them.
+        let mut terminal = req.clone();
+        terminal.request.interaction = Some(InteractionMode::Terminal);
+        let err = plan_envelope(&db, &registry, temp.path(), terminal).unwrap_err();
+        assert!(err.message.contains("initialAttachments"), "{}", err.message);
+
+        // Resuming an existing native session also refuses initial_attachments.
+        let mut resumed = req;
+        resumed.resume_native_id = Some("native-1".into());
+        let err = plan_envelope(&db, &registry, temp.path(), resumed).unwrap_err();
+        assert!(err.message.contains("initialAttachments"), "{}", err.message);
+    }
+
+    #[test]
+    fn adapter_declared_acp_launch_options_and_args_honor_adapter_capability() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = Database::open(&temp.path().join("app.db")).unwrap();
+        let work = temp.path().join("work");
+        let extra = temp.path().join("extra");
+        std::fs::create_dir(&work).unwrap();
+        std::fs::create_dir(&extra).unwrap();
+
+        // Install a fake `agy` binary in the adapter's search path.
+        let agy_dir = temp.path().join(".local").join("bin");
+        std::fs::create_dir_all(&agy_dir).unwrap();
+        let agy_bin = agy_dir.join(format!("agy{}", std::env::consts::EXE_SUFFIX));
+        std::fs::write(&agy_bin, "#!/bin/sh\n").unwrap();
+        let registry = Registry::builtins()
+            .with_fixture_installation_at(
+                "antigravity",
+                "1.5.31",
+                format!(".local/bin/agy{}", std::env::consts::EXE_SUFFIX),
+            )
+            .with_fixture_installation("open_code", "1.18.33");
+
+        let mut req = envelope();
+        req.request.tool_id = "antigravity".into();
+        req.request.directory = Some(work.display().to_string());
+        req.request.interaction = Some(InteractionMode::Acp);
+        req.request.agent = Some("reviewer".into());
+        req.request.session_options = Some(std::collections::BTreeMap::from([
+            ("sandbox".to_owned(), "workspace-write".to_owned()),
+        ]));
+        req.additional_directories = vec![extra.display().to_string()];
+
+        let plan = plan_envelope(&db, &registry, temp.path(), req).unwrap();
+        assert_eq!(plan.interaction, InteractionMode::Acp);
+        let args = &plan.acp.as_ref().unwrap().args;
+        assert!(args.contains(&"acp".to_owned()), "{args:?}");
+        assert!(args.contains(&"--stdio".to_owned()), "{args:?}");
+        assert!(args.contains(&"--agent".to_owned()) && args.contains(&"reviewer".to_owned()), "{args:?}");
+        assert!(args.contains(&"--sandbox".to_owned()) && args.contains(&"workspace-write".to_owned()), "{args:?}");
+        assert!(args.contains(&"--add-dir".to_owned()) && args.contains(&extra.display().to_string()), "{args:?}");
+
+        // Adapters that do not declare `acp_accepts_agent` / `acp_accepts_session_options` still refuse them.
+        let opencode_bin = temp.path().join(".opencode").join("bin");
+        std::fs::create_dir_all(&opencode_bin).unwrap();
+        std::fs::write(
+            opencode_bin.join(if cfg!(windows) { "opencode.exe" } else { "opencode" }),
+            "#!/bin/sh\n",
+        )
+        .unwrap();
+        let mut refused = envelope();
+        refused.request.tool_id = "open_code".into();
+        refused.request.directory = Some(work.display().to_string());
+        refused.request.interaction = Some(InteractionMode::Acp);
+        refused.request.agent = Some("reviewer".into());
+        assert!(plan_envelope(&db, &registry, temp.path(), refused).is_err());
     }
 }

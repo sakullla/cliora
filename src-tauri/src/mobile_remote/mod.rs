@@ -1903,6 +1903,7 @@ mod tests {
             interaction: crate::launch::InteractionMode::Terminal,
             acp: None,
             initial_prompt: None,
+            initial_attachments: Vec::new(),
             account_version: None,
             account_context: None,
             tool_id: "codex".into(),

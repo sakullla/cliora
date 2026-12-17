@@ -6149,6 +6149,7 @@ pub(crate) fn fork_session_prepare(
         mcp_servers: session.environment.mcp_servers.clone(),
         // Inherit the active permission mode (e.g. `plan` / `acceptEdits`) on fork.
         acp_initial_settings: inherited_settings,
+        initial_attachments: Vec::new(),
     };
     Ok(ForkTarget::Launch(Box::new(envelope)))
 }
@@ -6548,10 +6549,22 @@ type Connector<'a> = dyn FnMut(u64) -> Result<Connected, String> + 'a;
 
 /// Start a real conversation: spawn the agent, then run the shared handshake.
 pub(crate) fn start(spec: AcpStart, credential: Option<(String, String)>, restored: Option<Option<crate::session_baseline::SessionBaseline>>) -> Result<AcpSessionSnapshot, String> {
+    start_with_attachments(spec, Vec::new(), credential, restored)
+}
+
+/// Start a real conversation carrying optional launcher `initial_attachments`
+/// into the shared first-turn pipeline (survives `auth_required` and v2->v1
+/// protocol retry without changing `AcpStart`).
+pub(crate) fn start_with_attachments(
+    spec: AcpStart,
+    initial_attachments: Vec<AcpAttachment>,
+    credential: Option<(String, String)>,
+    restored: Option<Option<crate::session_baseline::SessionBaseline>>,
+) -> Result<AcpSessionSnapshot, String> {
     let mut spec = spec;
     spec.credential = credential;
     let mut connect = |generation: u64| spawn_connected(&spec, generation);
-    open_negotiating(&spec, &mut connect, restored)
+    open_negotiating_attachments(&spec, &initial_attachments, &mut connect, restored)
 }
 
 /// Start a conversation over a configured HTTP or WebSocket endpoint. Nothing
@@ -6633,12 +6646,21 @@ fn open_negotiating(
     connect: &mut Connector<'_>,
     restored: Option<Option<crate::session_baseline::SessionBaseline>>,
 ) -> Result<AcpSessionSnapshot, String> {
+    open_negotiating_attachments(spec, &[], connect, restored)
+}
+
+fn open_negotiating_attachments(
+    spec: &AcpStart,
+    initial_attachments: &[AcpAttachment],
+    connect: &mut Connector<'_>,
+    restored: Option<Option<crate::session_baseline::SessionBaseline>>,
+) -> Result<AcpSessionSnapshot, String> {
     let requested = WireVersion::requested(spec.protocol);
     // The attempt's session takes a fork's staged attachments; a retried attempt
     // gets them again (ADR-4).
     let staged = spec.resume_native_id.as_deref().and_then(|native| guard(&FORK_ATTACHMENTS).get(native).cloned());
     let first = connect(1)?;
-    match open_attempt(spec, first, restored.clone(), requested, 1, None) {
+    match open_attempt(spec, initial_attachments, first, restored.clone(), requested, 1, None) {
         Ok(snapshot) => Ok(snapshot),
         Err(OpenFailure::Retry(rejection)) => {
             if spec.protocol != ProtocolPreference::Auto || requested != WireVersion::V2 || !may_retry_v1(&rejection) {
@@ -6650,7 +6672,7 @@ fn open_negotiating(
             // A fresh transport and process: the failed attempt is gone and
             // nothing was created on it.
             let second = connect(2)?;
-            match open_attempt(spec, second, restored, WireVersion::V1, 2, Some(rejection.reason())) {
+            match open_attempt(spec, initial_attachments, second, restored, WireVersion::V1, 2, Some(rejection.reason())) {
                 Ok(snapshot) => Ok(snapshot),
                 Err(OpenFailure::Retry(rejection)) => Err(no_common_version_message(&rejection)),
                 Err(OpenFailure::Failed(message)) => Err(message),
@@ -6685,6 +6707,7 @@ fn no_common_version_message(rejection: &protocol::VersionRejection) -> String {
 /// retry must not leave a failed tab from the attempt it replaced.
 fn open_attempt(
     spec: &AcpStart,
+    initial_attachments: &[AcpAttachment],
     connected: Connected,
     restored: Option<Option<crate::session_baseline::SessionBaseline>>,
     requested: WireVersion,
@@ -6727,6 +6750,9 @@ fn open_attempt(
         secret_session,
         session_transport,
     ));
+    if !initial_attachments.is_empty() {
+        *guard(&session.initial_attachments) = initial_attachments.to_vec();
+    }
     // Keep startup updates in order, but don't create a tab before workbench
     // actions can actually reach this session.
     session.opening.store(true, Ordering::SeqCst);
@@ -7159,12 +7185,15 @@ impl Session {
             self.apply_initial_settings(&settings);
         }
         let attachments = std::mem::take(&mut *guard(&self.initial_attachments));
-        let Some(prompt) = guard(&self.initial_prompt).take() else { return Ok(()) };
+        let prompt = guard(&self.initial_prompt).take();
+        if prompt.is_none() && attachments.is_empty() {
+            return Ok(());
+        }
         if self.resume_target.is_some() && !resumed {
             self.notice("info", "prompt_not_sent", "原会话没有恢复，首条提示没有发送");
             return Ok(());
         }
-        self.begin_turn(&prompt, &attachments, None)
+        self.begin_turn(prompt.as_deref().unwrap_or(""), &attachments, None)
     }
 
     /// Where one initial setting goes in the configuration the agent declared

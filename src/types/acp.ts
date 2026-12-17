@@ -27,6 +27,8 @@ export type AcpMessage = {
   /** A root user message whose id the agent itself named (sent or confirmed), so it can
    *  be handed back as a `session/fork` point; absent for a host-made id (ADR-4). */
   protocolBound?: boolean;
+  /** Optional protocol cursor anchored to this message via `cursor_update` for precise `session/fork`. */
+  cursor?: string | null;
 };
 
 /** One attachment of a user prompt as the timeline shows it. Image and audio data
@@ -293,6 +295,28 @@ export type AcpSubagent = {
   /** The child's own usage, as far as it reported one. */
   usage: AcpUsage | null;
   turnId: string;
+  /** Role label reported by a reference-backed subagent tool. */
+  role?: string | null;
+  /** Agent type / category (e.g. `TypeName` or `subagent_type`). */
+  agentType?: string | null;
+  /** Model selected for this child agent, when reported. */
+  model?: string | null;
+  /** Workspace directory reported for this child agent. */
+  workspace?: string | null;
+  /** Child session/conversation identifier usable with lazy `session/load`. */
+  referenceSessionId?: string | null;
+  /** Lazy history load state: `idle`, `loading`, `loaded`, `error`. */
+  loadState?: string | null;
+};
+
+/** Bounded read-only history loaded on demand for a reference-backed subagent. */
+export type AcpSubagentHistory = {
+  sessionId: string;
+  items: AcpTimelineItem[];
+  truncated: boolean;
+  totalItems: number;
+  nextOffset: number | null;
+  error: string | null;
 };
 
 /** One plan, keyed by its planId inside its session. Its place is fixed when it
@@ -432,7 +456,7 @@ export type AcpTerminal = {
 export type AcpPlanEntry = {
   content: string;
   priority: 'high' | 'medium' | 'low';
-  status: 'pending' | 'in_progress' | 'completed';
+  status: 'pending' | 'in_progress' | 'completed' | 'skipped' | 'failed';
 };
 
 export type AcpAvailableCommand = {
@@ -496,10 +520,30 @@ export type AcpCost = {
   currency: string;
 };
 
+/** Per-model token/cost attribution reported inside `usage_update._meta`. */
+export type AcpModelUsage = {
+  model: string;
+  inputTokens?: number | null;
+  outputTokens?: number | null;
+  cachedTokens?: number | null;
+  totalTokens?: number | null;
+  cost?: AcpCost | null;
+};
+
+/** Optional extended quota / turn / subagent usage metadata attached to `AcpUsage`. */
+export type AcpUsageMeta = {
+  tier?: string | null;
+  modelUsage?: AcpModelUsage[];
+  turnInputTokens?: number | null;
+  turnOutputTokens?: number | null;
+  subagentTokens?: number | null;
+};
+
 export type AcpUsage = {
   used: number;
   size: number;
   cost: AcpCost | null;
+  meta?: AcpUsageMeta | null;
 };
 
 export type AcpSessionInfo = {
@@ -527,6 +571,7 @@ export type AcpSessionCapabilities = {
   delete: boolean;
   close: boolean;
   fork: boolean;
+  compact?: boolean;
 };
 
 /** One follow-up prompt suggestion published by `prompt_suggestions_update`. */
@@ -560,6 +605,8 @@ export type AcpAgentDescriptor = {
   systemPrompt: AcpSystemPromptSupport;
   /** The agent published a sign-out method (v1 `logout`, v2 `auth/logout`). */
   logout: boolean;
+  /** Optional adapter-parsed vendor extension flags from `initialize._meta`. */
+  extensions?: Record<string, unknown> | null;
 };
 
 /** Which versions a launch may negotiate: v1 only, or the v2 Preview first. */

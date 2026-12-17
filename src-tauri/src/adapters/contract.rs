@@ -3917,7 +3917,7 @@ mod association_facet_tests {
         // 1. Missing when nothing exists in search directories.
         let empty_dir = home.join("empty");
         std::fs::create_dir_all(&empty_dir).unwrap();
-        let missing = entry.probe_local(home, &[empty_dir.clone()]);
+        let missing = entry.probe_local(home, std::slice::from_ref(&empty_dir));
         assert_eq!(missing.status, "missing");
         assert_eq!(missing.package_name, "@agentclientprotocol/codex-acp");
         assert_eq!(missing.obsolete_package.as_deref(), Some("@zed-industries/codex-acp"));

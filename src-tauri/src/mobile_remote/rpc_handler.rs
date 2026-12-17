@@ -1097,6 +1097,7 @@ pub(crate) fn build_launch_envelope(
         system_prompt,
         mcp_servers,
         acp_initial_settings: Vec::new(),
+        initial_attachments: Vec::new(),
     })
 }
 
@@ -1181,6 +1182,7 @@ pub(crate) fn build_attach_remote_envelope(
         system_prompt: None,
         mcp_servers: Vec::new(),
         acp_initial_settings: Vec::new(),
+        initial_attachments: Vec::new(),
     })
 }
 
@@ -2079,6 +2081,7 @@ mod tests {
             system_prompt: None,
             mcp_servers: Vec::new(),
             acp_initial_settings: Vec::new(),
+            initial_attachments: Vec::new(),
         };
         let err = finalize_fork_target(&ctx, ForkTarget::Launch(Box::new(envelope)))
             .expect_err("headless Launch fork must return UnsupportedCapability");

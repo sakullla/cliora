@@ -1981,6 +1981,7 @@ fn local_process_exit_closes_conpty_and_preserves_the_tail() {
         interaction: crate::launch::InteractionMode::Terminal,
         acp: None,
         initial_prompt: None,
+        initial_attachments: Vec::new(),
     };
     let id = start(plan, None).unwrap().session_id.unwrap();
     struct Cleanup(String);
@@ -2026,6 +2027,7 @@ fn local_shim_handoff_stays_live_until_its_descendant_exits() {
         interaction: crate::launch::InteractionMode::Terminal,
         acp: None,
         initial_prompt: None,
+        initial_attachments: Vec::new(),
     };
     let id = start(plan, None).unwrap().session_id.unwrap();
     struct Cleanup(String);
@@ -2080,6 +2082,7 @@ fn ending_a_session_terminates_the_process_tree() {
         interaction: crate::launch::InteractionMode::Terminal,
         acp: None,
         initial_prompt: None,
+        initial_attachments: Vec::new(),
     };
     let result = start(plan, None).expect("session started");
     let id = result.session_id.expect("session id");
@@ -2150,6 +2153,7 @@ fn ending_a_session_leaves_its_directory_in_place() {
         interaction: crate::launch::InteractionMode::Terminal,
         acp: None,
         initial_prompt: None,
+        initial_attachments: Vec::new(),
     };
     let id = start(plan, None).expect("session started").session_id.expect("session id");
     close(&id).expect("session closed");
@@ -2285,6 +2289,7 @@ exit 255
             interaction: crate::launch::InteractionMode::Terminal,
             acp: None,
             initial_prompt: None,
+        initial_attachments: Vec::new(),
         };
         let id = start(plan, None).unwrap().session_id.unwrap();
         struct Cleanup(String);
@@ -2356,6 +2361,7 @@ exit 255
             interaction: crate::launch::InteractionMode::Terminal,
             acp: None,
             initial_prompt: None,
+        initial_attachments: Vec::new(),
         };
         struct Cleanup(String);
         impl Drop for Cleanup { fn drop(&mut self) { detach_for_tests(&self.0); } }
@@ -2418,6 +2424,7 @@ exit 255
                 interaction: crate::launch::InteractionMode::Terminal,
                 acp: None,
                 initial_prompt: None,
+        initial_attachments: Vec::new(),
             };
             let id = start(plan, None).unwrap().session_id.unwrap();
             struct Cleanup(String);
@@ -2483,6 +2490,7 @@ while ($null -ne [Console]::ReadLine()) {}
             interaction: crate::launch::InteractionMode::Terminal,
             acp: None,
             initial_prompt: None,
+        initial_attachments: Vec::new(),
         };
         let id = start(plan, None).unwrap().session_id.unwrap();
         wait_for_replay(&id, "QUIT_WAITING").unwrap();
@@ -2521,6 +2529,7 @@ while ($null -ne [Console]::ReadLine()) {}
             interaction: crate::launch::InteractionMode::Terminal,
             acp: None,
             initial_prompt: None,
+        initial_attachments: Vec::new(),
         };
         let id = start(plan, None).unwrap().session_id.unwrap();
         struct Cleanup(String);

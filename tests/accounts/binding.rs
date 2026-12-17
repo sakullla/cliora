@@ -304,6 +304,7 @@ fn spawn_rejects_logout_or_reauthentication_since_plan_before_terminal_side_effe
         interaction: crate::launch::InteractionMode::Terminal,
         acp: None,
         initial_prompt: None,
+        initial_attachments: Vec::new(),
     };
     let command = crate::launch::native_command(&plan).unwrap();
     assert!(command.contains("CODEX_HOME"));

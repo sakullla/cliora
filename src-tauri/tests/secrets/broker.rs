@@ -1161,7 +1161,7 @@ fn macos_environmentless_helper_recovers_only_its_live_workbench_scope() {
             echo BOTH_READS_COMPLETED"#;
         let plan = LaunchPlan {
             resume_native_id: None, interaction: InteractionMode::Terminal, acp: None,
-            initial_prompt: None, account_version: None, account_context: None,
+            initial_prompt: None, initial_attachments: Vec::new(), account_version: None, account_context: None,
             tool_id: "fixture".into(), project_id: None, mode: LaunchMode::Normal,
             executable: "/bin/sh".into(), directory: directory.path().into(),
             cli_args: vec!["-c".into(), script.into(), "fixture-cli".into(),

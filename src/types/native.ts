@@ -141,9 +141,45 @@ export type AcpDependency = {
   name: string;
   program?: string;
   installer?: 'npm' | 'pipx' | null;
+  /** Retired npm package that shipped the same executable name, when applicable. */
+  obsoletePackage?: string;
   installHint: string;
   helpUrl: string;
 };
+
+export type AcpDependencyProbeStatus = 'missing' | 'installed' | 'obsolete' | 'manual';
+
+/** Structured status of one adapter's external ACP bridge package on a local or remote target. */
+export type AcpDependencyProbe = {
+  status: AcpDependencyProbeStatus;
+  packageName: string;
+  executable: string;
+  path: string | null;
+  version: string | null;
+  managed: boolean;
+  obsoletePackage: string | null;
+  obsoletePath: string | null;
+  detail: string | null;
+};
+
+/** `cliora:acp-dependency-changed` payload emitted after ACP bridge install/upgrade/uninstall/migrate. */
+export type AcpDependencyChangedEvent = {
+  toolId: string;
+  targetId: string | null;
+  action: string;
+  version: string | null;
+};
+
+export type CliMaintenanceAction =
+  | 'install_acp'
+  | 'upgrade_acp'
+  | 'uninstall_acp'
+  | 'migrate_acp'
+  | 'install'
+  | 'upgrade'
+  | 'install_native'
+  | 'uninstall_npm'
+  | 'upgrade_major';
 
 /** Environment contract for one ACP entry, applied before the first frame. */
 export type AcpEnvironmentPolicy = {

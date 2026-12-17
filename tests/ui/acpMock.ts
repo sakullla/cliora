@@ -634,6 +634,21 @@ export async function installAcpMock(page: Page, config: Config = {}) {
           if (command === 'list_remote_projects') return config.remoteHost ? [{ id: 'folder', targetId: 'ssh-fixture', name: 'repo', path: '/srv/repo', updatedAt: 1 }] : [];
           if (command === 'list_remote_targets') return config.remoteHost ? [{ id: 'ssh-fixture', name: 'SSH fixture', host: 'example.test', user: 'fixture', port: 22, authMethod: 'key', enabled: true, defaultPath: '/srv/repo', updatedAt: 1 }] : [];
           if (command === 'acp_dependency_installed') return state.installedOn.includes(args.targetId ?? 'local');
+          if (command === 'acp_dependency_probe') {
+            const installed = state.installedOn.includes(args.targetId ?? 'local');
+            return {
+              status: installed ? 'installed' : 'missing',
+              packageName: '',
+              executable: String(args.toolId ?? ''),
+              path: installed ? '/usr/local/bin/acp-bridge' : null,
+              version: installed ? '1.0.0' : null,
+              managed: installed,
+              obsoletePackage: null,
+              obsoletePath: null,
+              detail: null,
+            };
+          }
+          if (command === 'acp_dependency_latest_version') return '1.0.0';
           if ((command === 'maintain_registered_cli' || command === 'maintain_remote_cli') && args.action === 'install_acp') {
             state.installedOn.push(command === 'maintain_remote_cli' ? args.targetId : 'local');
             return { output: 'installed', version: null };
@@ -678,6 +693,17 @@ export async function installAcpMock(page: Page, config: Config = {}) {
           if (command === 'acp_logout') { state.logouts.push([args.sessionId, args.methodId ?? null]); return null; }
           if (command === 'acp_cancel_work_item') { state.workItemCancels.push([args.sessionId, args.kind, args.target, args.subagent ?? null]); return null; }
           if (command === 'acp_cancel_request') { state.requestCancels.push([args.sessionId, args.requestId]); return null; }
+          if (command === 'acp_compact') return null;
+          if (command === 'acp_load_subagent_history') {
+            return {
+              sessionId: String(args.childSessionId ?? ''),
+              items: [],
+              truncated: false,
+              totalItems: 0,
+              nextOffset: null,
+              error: null,
+            };
+          }
           if (command === 'acp_outgoing_requests') return state.outgoing;
           if (command === 'preview_launch') {
             const request = (args.request ?? {}) as Record<string, unknown>;

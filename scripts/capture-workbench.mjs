@@ -307,6 +307,8 @@ async function installWorkbenchFixture(page, { theme, empty = false, acpMode = n
           if (command === 'list_acp_sessions') return acpFixture ? acpFixture.map((item) => ({ ...item })) : [];
           if (command === 'acp_session') return acpFixture?.find((item) => item.id === args.sessionId) ?? null;
           if (command === 'acp_dependency_installed') return true;
+          if (command === 'acp_dependency_probe') return { status: 'installed', packageName: '', executable: String(args.toolId ?? ''), path: '/usr/local/bin/acp-bridge', version: '1.0.0', managed: true, obsoletePackage: null, obsoletePath: null, detail: null };
+          if (command === 'acp_dependency_latest_version') return '1.0.0';
           if (command === 'acp_close') return null;
           if (command === 'acp_queue') return { queue: acpQueueObj, taken: null };
           if (command === 'acp_prompt') return null;
@@ -326,6 +328,8 @@ async function installWorkbenchFixture(page, { theme, empty = false, acpMode = n
           if (command === 'acp_logout') return null;
           if (command === 'acp_cancel_work_item') return null;
           if (command === 'acp_cancel_request') return null;
+          if (command === 'acp_compact') return null;
+          if (command === 'acp_load_subagent_history') return { sessionId: String(args.childSessionId ?? ''), items: [], truncated: false, totalItems: 0, nextOffset: null, error: null };
           if (command === 'acp_outgoing_requests') return [];
           if (command === 'acp_read_image') return { name: 'shot.png', mimeType: 'image/png', dataBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', size: 70 };
           if (command === 'acp_read_workspace_image') return { name: 'shot.png', mimeType: 'image/png', dataBase64: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', size: 70 };

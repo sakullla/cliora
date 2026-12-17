@@ -237,6 +237,7 @@ fn sample(terminal: TerminalId) -> LaunchPlan {
         interaction: InteractionMode::Terminal,
         acp: None,
         initial_prompt: None,
+        initial_attachments: Vec::new(),
         account_version: None,
         account_context: None,
         tool_id: "grok".into(),
@@ -1181,6 +1182,7 @@ fn workbench_session_accepts_input_resize_and_close_without_leaking_credentials(
         interaction: crate::launch::InteractionMode::Terminal,
         acp: None,
         initial_prompt: None,
+        initial_attachments: Vec::new(),
     };
     let started = spawn(&db, plan).unwrap();
     assert_eq!(started.status, "session_started");

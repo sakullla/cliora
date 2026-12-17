@@ -826,6 +826,7 @@ fn plan(interaction: InteractionMode, protocol: ProtocolPreference, environment:
             yolo_mode: None,
         }),
         initial_prompt: None,
+        initial_attachments: Vec::new(),
         account_version: None,
         account_context: None,
         tool_id: "fixture-agent".into(),

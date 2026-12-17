@@ -3750,6 +3750,60 @@ pub async fn cli_latest_version(
     .await
 }
 
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AcpDependencyChangedEvent {
+    tool_id: String,
+    target_id: Option<String>,
+    action: String,
+    version: Option<String>,
+}
+
+const ACP_DEPENDENCY_CHANGED_EVENT: &str = "cliora:acp-dependency-changed";
+
+fn is_acp_maintenance_action(action: &str) -> bool {
+    matches!(action, "install_acp" | "upgrade_acp" | "uninstall_acp" | "migrate_acp")
+}
+
+#[tauri::command]
+pub async fn acp_dependency_probe(
+    window: tauri::WebviewWindow,
+    operation: Option<crate::remote::operations::Request>,
+    tool_id: String,
+    target_id: Option<String>,
+) -> Result<crate::adapters::AcpDependencyProbe, ApiError> {
+    let app = window.app_handle().clone();
+    remote_or_local_blocking(target_id.is_some(), window, operation, crate::remote::operations::Kind::Read, move || {
+        let registry = adapters::Registry::builtins();
+        let adapter = registry.get(&tool_id).ok_or_else(|| native_error("未注册的 CLI".into()))?;
+        let entry = adapter.acp().entry.ok_or_else(|| native_error("此 CLI 没有 ACP 入口".into()))?;
+        if let Some(id) = target_id {
+            let db = app.state::<AppState>().database(&app)?;
+            let target = enabled_target(&db, &id)?;
+            bind_remote_target(&target)?;
+            return entry.remote_probe(adapter, &target).map_err(native_error);
+        }
+        let user_home = home()?;
+        let mut dirs = adapter.acp_search_directories(&user_home);
+        let db = app.state::<AppState>().database(&app)?;
+        let selected = registered_tool_path(&db, &tool_id).map_err(native_error)?;
+        if let Some(parent) = selected.as_deref().and_then(std::path::Path::parent) {
+            dirs.insert(0, parent.to_path_buf());
+        }
+        Ok(entry.probe_local(&user_home, &dirs))
+    }).await
+}
+
+#[tauri::command]
+pub async fn acp_dependency_latest_version(tool_id: String) -> Result<String, ApiError> {
+    blocking(move || {
+        let registry = adapters::Registry::builtins();
+        let adapter = registry.get(&tool_id).ok_or_else(|| native_error("未注册的 CLI".into()))?;
+        crate::native::releases::latest_for_acp_dependency(adapter).map_err(native_error)
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn acp_dependency_installed(
     window: tauri::WebviewWindow,
@@ -3791,7 +3845,7 @@ pub async fn maintain_registered_cli(
     version: Option<String>,
 ) -> Result<crate::native::maintenance::MaintenanceResult, ApiError> {
     blocking(move || {
-        crate::native::maintenance::maintain(
+        let result = crate::native::maintenance::maintain(
             &adapters::Registry::builtins(),
             &tool_id,
             &action,
@@ -3802,7 +3856,19 @@ pub async fn maintain_registered_cli(
                 let _ = app.emit("cliora:maintenance-progress", progress);
             },
         )
-        .map_err(native_error)
+        .map_err(native_error)?;
+        if is_acp_maintenance_action(&action) {
+            let _ = app.emit(
+                ACP_DEPENDENCY_CHANGED_EVENT,
+                AcpDependencyChangedEvent {
+                    tool_id,
+                    target_id: None,
+                    action,
+                    version: result.version.clone(),
+                },
+            );
+        }
+        Ok(result)
     })
     .await
 }
@@ -3832,13 +3898,23 @@ pub async fn maintain_remote_cli(
         let adapter = adapters::Registry::builtins()
             .get(&tool_id)
             .ok_or_else(|| native_error("此 CLI 适配器未注册".into()))?;
+        let is_acp = is_acp_maintenance_action(&action);
+        let mut probed_acp_version: Option<String> = None;
         let result = match action.as_str() {
-            "install_acp" => (|| {
+            "install_acp" | "upgrade_acp" | "uninstall_acp" | "migrate_acp" => (|| {
                 let entry = adapter.acp().entry.ok_or("此 CLI 没有 ACP 入口")?;
                 let os = crate::remote::target_os(&target).map_err(|e| e.to_string())?;
-                let script = entry.dependency.and_then(|d| d.install_command_for(true, os)).ok_or("此 ACP 入口没有自动安装命令")?;
+                let script = crate::native::maintenance::remote_acp_action_command(adapter, &action, os)?;
                 let result = adapter.dispatch_remote_owned_command_for_os(&target, os, &script)?;
-                if !entry.remote_installed(adapter, &target)? { return Err("安装完成后找不到远程 ACP 入口".to_owned()); }
+                if action != "uninstall_acp" {
+                    let probe = entry.remote_probe(adapter, &target)?;
+                    if probe.status != "installed" {
+                        return Err(probe
+                            .detail
+                            .unwrap_or_else(|| "操作完成后找不到可用的远程 ACP 入口".to_owned()));
+                    }
+                    probed_acp_version = probe.version;
+                }
                 Ok(result)
             })(),
             "install" | "install_native" => adapter.remote_install(&target),
@@ -3849,7 +3925,25 @@ pub async fn maintain_remote_cli(
         crate::remote::read_cache::invalidate_domain(&target.id, &crate::remote::read_cache::CacheDomain::CliProbes);
         let stdout = result.stdout;
         let output = if result.stderr.trim().is_empty() { stdout.clone() } else { format!("{}\n{}", stdout, result.stderr) };
-        Ok(crate::native::maintenance::MaintenanceResult { output, version: version.or_else(|| stdout.lines().find(|line| !line.trim().is_empty()).map(ToOwned::to_owned)) })
+        let final_version = if action == "uninstall_acp" {
+            None
+        } else if is_acp {
+            probed_acp_version
+        } else {
+            version.or_else(|| stdout.lines().find(|line| !line.trim().is_empty()).map(ToOwned::to_owned))
+        };
+        if is_acp {
+            let _ = app.emit(
+                ACP_DEPENDENCY_CHANGED_EVENT,
+                AcpDependencyChangedEvent {
+                    tool_id,
+                    target_id: Some(target.id.clone()),
+                    action,
+                    version: final_version.clone(),
+                },
+            );
+        }
+        Ok(crate::native::maintenance::MaintenanceResult { output, version: final_version })
     }).await
 }
 
@@ -3975,6 +4069,28 @@ pub async fn acp_cancel_work_item(session_id: String, kind: String, target: Stri
 #[tauri::command]
 pub async fn acp_cancel_request(session_id: String, request_id: serde_json::Value) -> Result<(), ApiError> {
     blocking(move || crate::acp::cancel_request(&session_id, &request_id).map_err(native_error)).await
+}
+
+/// Request native context compaction (`session/compact`), strictly gated on
+/// `sessionCapabilities.compact`.
+#[tauri::command]
+pub async fn acp_compact(session_id: String) -> Result<(), ApiError> {
+    blocking(move || crate::acp::compact(&session_id).map_err(native_error)).await
+}
+
+/// Lazily load bounded read-only history for a reference-backed subagent
+/// session without mutating the parent session's native id or replay state.
+#[tauri::command]
+pub async fn acp_load_subagent_history(
+    session_id: String,
+    child_session_id: String,
+    offset: Option<usize>,
+    limit: Option<usize>,
+) -> Result<crate::acp::AcpSubagentHistory, ApiError> {
+    blocking(move || {
+        crate::acp::load_subagent_history(&session_id, &child_session_id, offset, limit).map_err(native_error)
+    })
+    .await
 }
 
 /// The requests this conversation is still waiting on: a caller that wants to
@@ -4181,11 +4297,13 @@ pub async fn acp_permission_rule_delete(app: AppHandle, id: String) -> Result<()
     .await
 }
 
-/// Close a conversation for good: the agent ends and its restore record is
-/// forgotten, so a restart does not bring back a tab the user closed.
+/// Close a conversation for good: the agent ends, any companion terminals bound
+/// to it are cascade-closed, and its restore record is forgotten so a restart
+/// does not bring back a tab the user closed.
 #[tauri::command]
 pub async fn acp_close(app: AppHandle, session_id: String) -> Result<(), ApiError> {
     blocking(move || {
+        let _ = crate::session_host::close_for_owner(&session_id);
         let db = app.state::<AppState>().database(&app)?;
         crate::workbench_restore::close_conversation(&db, &session_id).map_err(native_error)
     })
@@ -4855,6 +4973,99 @@ pub async fn git_worktrees(directory: String) -> Result<Vec<crate::git_context::
     }).await
 }
 
+/// Resolve local directories (main checkouts and linked worktrees) to their
+/// canonical repository main checkout and branch without spawning `git`.
+#[tauri::command]
+pub async fn resolve_git_roots(
+    directories: Vec<String>,
+) -> Result<std::collections::HashMap<String, crate::git_context::GitRootInfo>, ApiError> {
+    blocking(move || Ok(crate::git_context::resolve_git_roots(&directories))).await
+}
+
+/// Safe directory-scoped file listing for pre-session launcher `@` mentions.
+#[tauri::command]
+pub async fn workspace_list_files(
+    directory: String,
+    query: Option<String>,
+    limit: Option<usize>,
+) -> Result<crate::acp::AcpFileList, ApiError> {
+    blocking(move || {
+        crate::acp::files::list_directory_files(
+            Path::new(&directory),
+            query.as_deref().unwrap_or(""),
+            limit.unwrap_or(50),
+        )
+        .map_err(native_error)
+    })
+    .await
+}
+
+/// Safe directory-scoped read-only Git worktree changes for pre-session launcher `@` mentions.
+#[tauri::command]
+pub async fn workspace_git_changes(directory: String) -> Result<crate::acp::AcpWorktreeChanges, ApiError> {
+    blocking(move || {
+        crate::acp::worktree_diff::directory_worktree_changes(Path::new(&directory)).map_err(native_error)
+    })
+    .await
+}
+
+/// Open an isolated local companion PTY terminal bound to a live local session.
+#[tauri::command]
+pub async fn open_companion_terminal(
+    owner_session_id: String,
+) -> Result<crate::session_host::CompanionTerminalSnapshot, ApiError> {
+    blocking(move || {
+        let directory = workbench_local_directory(&owner_session_id)
+            .map_err(native_error)?
+            .ok_or_else(|| native_error("仅本地会话支持打开伴随终端".into()))?;
+        crate::session_host::open_companion(&owner_session_id, &directory).map_err(native_error)
+    })
+    .await
+}
+
+/// List isolated companion terminals currently bound to `owner_session_id`.
+#[tauri::command]
+pub fn list_companion_terminals(
+    owner_session_id: String,
+) -> Result<Vec<crate::session_host::CompanionTerminalSnapshot>, ApiError> {
+    Ok(crate::session_host::list_companions(&owner_session_id))
+}
+
+/// Close one companion terminal by id. Refuses non-companion sessions.
+#[tauri::command]
+pub async fn close_companion_terminal(terminal_id: String) -> Result<(), ApiError> {
+    blocking(move || crate::session_host::close_companion(&terminal_id).map_err(native_error)).await
+}
+
+/// Detect available local external IDEs, system terminal, and file manager.
+#[tauri::command]
+pub async fn detect_external_ides() -> Result<Vec<crate::ide::ExternalIde>, ApiError> {
+    blocking(move || Ok(crate::ide::detect_external_ides())).await
+}
+
+/// Open a local session directory (or validated worktree directory when no
+/// session id is given) in an external IDE or system tool without shell interpolation.
+#[tauri::command]
+pub async fn open_session_in_ide(
+    session_id: String,
+    ide_id: String,
+    directory: Option<String>,
+) -> Result<(), ApiError> {
+    blocking(move || {
+        let dir = if !session_id.trim().is_empty() {
+            workbench_local_directory(&session_id)
+                .map_err(native_error)?
+                .ok_or_else(|| native_error("远端或端点会话不支持在本地 IDE 打开".into()))?
+        } else if let Some(raw) = directory.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            PathBuf::from(raw)
+        } else {
+            return Err(native_error("缺少会话或目录信息，无法在外部 IDE 打开".into()));
+        };
+        crate::ide::open_directory_in_ide(&dir, &ide_id).map_err(native_error)
+    })
+    .await
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LiveRemoteKind {
     Terminal,
@@ -5275,6 +5486,30 @@ pub async fn save_worktree_prepare(app: AppHandle, directory: String, command: S
 }
 
 #[tauri::command]
+pub async fn worktree_copy_files(app: AppHandle, directory: String) -> Result<Vec<String>, ApiError> {
+    blocking(move || {
+        app.state::<AppState>().with_database(&app, |db| {
+            crate::git_worktree::read_copy_files(db, Path::new(&directory)).map_err(native_error)
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn save_worktree_copy_files(
+    app: AppHandle,
+    directory: String,
+    paths: Vec<String>,
+) -> Result<crate::git_worktree::WorktreeCopyFiles, ApiError> {
+    blocking(move || {
+        app.state::<AppState>().with_database(&app, |db| {
+            crate::git_worktree::write_copy_files(db, Path::new(&directory), &paths).map_err(native_error)
+        })
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn worktree_default_base(app: AppHandle, directory: String) -> Result<Option<String>, ApiError> {
     blocking(move || {
         app.state::<AppState>().with_database(&app, |db| {
@@ -5356,6 +5591,21 @@ pub async fn list_worktree_ledger(app: AppHandle) -> Result<Vec<crate::git_workt
 }
 
 #[tauri::command]
+pub async fn inspect_worktree_cleanup(
+    app: AppHandle,
+    path: String,
+    exclude_session_id: Option<String>,
+) -> Result<crate::git_worktree::WorktreeCleanupInspection, ApiError> {
+    blocking(move || {
+        app.state::<AppState>().with_database(&app, |db| {
+            crate::git_worktree::inspect_worktree_cleanup(db, Path::new(&path), exclude_session_id.as_deref())
+                .map_err(native_error)
+        })
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn cleanup_worktree(app: AppHandle, path: String, confirm: bool) -> Result<crate::git_worktree::CleanupReport, ApiError> {
     blocking(move || {
         app.state::<AppState>().with_database(&app, |db| {
@@ -5406,6 +5656,9 @@ pub async fn close_workbench_session(window: tauri::WebviewWindow, operation: Op
             if let Some(context) = crate::remote::operations::current() {
                 context.bind(&target).map_err(|error| native_error(error.to_string()))?;
             }
+        }
+        if remote_target_id.is_none() {
+            let _ = crate::session_host::close_for_owner(&session_id);
         }
         crate::session_host::close_with_cleanup(&session_id, || {
             if let (Some(remote_id), Some(target_id)) = (remote_id, remote_target_id) {
@@ -6024,6 +6277,7 @@ fn launch_now_reported(
                     system_prompt: envelope.system_prompt,
                     mcp_servers: envelope.mcp_servers,
                     acp_initial_settings: envelope.acp_initial_settings,
+                    initial_attachments: envelope.initial_attachments,
                 },
                 &mut progress,
             ))

@@ -270,6 +270,7 @@ function update(snapshot: AcpSessionSnapshot, event: AcpEvent, draft: Draft | nu
         pending: status.pending,
         lastTurnReason: status.lastTurnReason,
         endReason: status.endReason,
+        ...(status.stoppingSince !== undefined ? { stoppingSince: status.stoppingSince } : {}),
       };
     }
     case 'pending': {

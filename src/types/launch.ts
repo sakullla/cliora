@@ -1,4 +1,4 @@
-import type { AcpInitialSetting, AcpMcpServer, AcpProtocolPreference, AcpSessionSnapshot, AcpSystemPrompt } from './acp';
+import type { AcpAttachment, AcpInitialSetting, AcpMcpServer, AcpProtocolPreference, AcpSessionSnapshot, AcpSystemPrompt } from './acp';
 
 export type LaunchMode = 'normal' | 'yolo';
 export type TerminalId = 'auto' | 'workbench' | 'windows_terminal' | 'pwsh' | 'power_shell' | 'cmd' | 'mac_terminal' | 'custom' | 'gnome_terminal' | 'konsole' | 'xterm' | 'desktop';
@@ -57,6 +57,35 @@ export type WorktreeMenuStatus = {
   reason: string | null;
 };
 
+export type WorktreeCopyOutcome = {
+  path: string;
+  status: 'copied' | 'skipped_missing' | 'skipped_tracked' | 'skipped_unsafe' | 'failed' | string;
+  reason?: string | null;
+};
+
+export type WorktreeCopySummary = {
+  copied: string[];
+  skipped: WorktreeCopyOutcome[];
+};
+
+export type WorktreeCopyFiles = {
+  mainCheckout: string;
+  paths: string[];
+};
+
+export type WorktreeCleanupInspection = {
+  managed: boolean;
+  worktreePath: string;
+  mainCheckout: string | null;
+  branch: string | null;
+  missing: boolean;
+  otherRunningSessions: string[];
+  dirtyFiles: string[];
+  unmergedCommits: string[];
+  cleanAndMerged: boolean;
+  detail: string | null;
+};
+
 export type WorktreeLaunchStage = 'creating' | 'preparing' | 'starting' | 'succeeded' | 'failed';
 
 /** `cliora:worktree-launch` payload: only an explicit creation or a prepare retry sends it. */
@@ -68,6 +97,10 @@ export type WorktreeLaunchEvent = {
   branch: string | null;
   sessionId: string | null;
   error: string | null;
+  /** One bounded stdout/stderr line streamed from the prepare command. */
+  logLine?: string | null;
+  /** Summary of declarative ignored files copied before running the prepare command. */
+  copySummary?: WorktreeCopySummary | null;
 };
 
 /** Options only an explicit creation or a prepare retry carries. */
@@ -125,7 +158,7 @@ export type Project = {
 };
 
 export type RemoteLaunchIntent = { kind: 'new' } | { kind: 'reattach' | 'resume'; remoteSessionId: string } | { kind: 'conversation'; nativeId: string };
-export type LaunchRequest = { workspaceId?: string; repositoryId?: string; toolId: string; projectId: string | null; sessionId: string | null; mode: LaunchMode; directory?: string | null; initialPrompt?: string | null; resumeLatest?: boolean; remoteIntent?: RemoteLaunchIntent; worktreeIntent?: WorktreeLaunchIntent; taskText?: string | null; worktree?: WorktreeLaunchOptions; /** Native agent roster selection for a new session; only CLIs that publish `agentLaunchAvailable` honor it. */ agent?: string | null; /** Session-only parameter values validated against the adapter's published options for the resolved installation; absent adds no arguments. */ sessionOptions?: Record<string, string> | null; /** Explicit interaction for this launch only. Absent follows the stored preference; 'terminal' is how a failed ACP start retries in the same directory. */ interaction?: InteractionMode | null; /** The agent's own session (an acp_native_sessions entry) a new ACP conversation continues: session/resume when declared, else session/load. Implies interaction 'acp'; never with sessionId, resumeLatest or a new worktree. A resume that does not happen fails with the agent's reason and keeps the record and its environment; a new conversation is only opened when the user explicitly asks for one, and initialPrompt is never resent. */ resumeNativeId?: string | null; acpTerminalLogin?: boolean; /** Protocol preference of this ACP launch: 'v1' keeps the historical handshake, 'auto' asks for the v2 Preview first and keeps v1 available. Absent is v1 only, like every older record. */ protocol?: AcpProtocolPreference | null; /** Additional working directories of this ACP session, absolute on the target host. */ additionalDirectories?: string[]; /** The system prompt the session starts with; only a declared mode is sent. */ systemPrompt?: AcpSystemPrompt | null; /** The MCP servers this session offers; the whole set is resent on every new or resumed session. */ mcpServers?: AcpMcpServer[]; /** Mode, model and thought level this ACP launch chose before the session existed. Applied once the session is ready and before the first prompt; an undeclared or refused value keeps the agent's default with one notice. Only an ACP launch may carry them; a terminal launch is refused by field. Absent keeps the historical launch. */ acpInitialSettings?: AcpInitialSetting[] };
+export type LaunchRequest = { workspaceId?: string; repositoryId?: string; toolId: string; projectId: string | null; sessionId: string | null; mode: LaunchMode; directory?: string | null; initialPrompt?: string | null; /** Attachments submitted with the first ACP turn alongside `initialPrompt`. */ initialAttachments?: AcpAttachment[]; resumeLatest?: boolean; remoteIntent?: RemoteLaunchIntent; worktreeIntent?: WorktreeLaunchIntent; taskText?: string | null; worktree?: WorktreeLaunchOptions; /** Native agent roster selection for a new session; only CLIs that publish `agentLaunchAvailable` honor it. */ agent?: string | null; /** Session-only parameter values validated against the adapter's published options for the resolved installation; absent adds no arguments. */ sessionOptions?: Record<string, string> | null; /** Explicit interaction for this launch only. Absent follows the stored preference; 'terminal' is how a failed ACP start retries in the same directory. */ interaction?: InteractionMode | null; /** The agent's own session (an acp_native_sessions entry) a new ACP conversation continues: session/resume when declared, else session/load. Implies interaction 'acp'; never with sessionId, resumeLatest or a new worktree. A resume that does not happen fails with the agent's reason and keeps the record and its environment; a new conversation is only opened when the user explicitly asks for one, and initialPrompt is never resent. */ resumeNativeId?: string | null; acpTerminalLogin?: boolean; /** Protocol preference of this ACP launch: 'v1' keeps the historical handshake, 'auto' asks for the v2 Preview first and keeps v1 available. Absent is v1 only, like every older record. */ protocol?: AcpProtocolPreference | null; /** Additional working directories of this ACP session, absolute on the target host. */ additionalDirectories?: string[]; /** The system prompt the session starts with; only a declared mode is sent. */ systemPrompt?: AcpSystemPrompt | null; /** The MCP servers this session offers; the whole set is resent on every new or resumed session. */ mcpServers?: AcpMcpServer[]; /** Mode, model and thought level this ACP launch chose before the session existed. Applied once the session is ready and before the first prompt; an undeclared or refused value keeps the agent's default with one notice. Only an ACP launch may carry them; a terminal launch is refused by field. Absent keeps the historical launch. */ acpInitialSettings?: AcpInitialSetting[] };
 /** Which host actually owns the session: the terminal PTY or the shared ACP host. */
 export type LaunchResult = { toolId: string; projectId: string | null; mode: LaunchMode; terminal: TerminalId; interaction: InteractionMode; status: 'terminal_requested' | 'desktop_requested' | 'session_started' | 'acp_started'; sessionId?: string | null; remoteSessionId?: string | null; warnings?: string[] };
 /** What a launch will run, resolved by the same planner without starting it. Used
@@ -149,7 +182,34 @@ export type WorkbenchTerminalSize = { cols: number; rows: number };
 export type WorkbenchOutput = { sessionId: string; dataBase64: string; offset?: number };
 export type WorkbenchExit = { sessionId: string; exitCode: number | null; stateRevision?: number };
 /** Best-effort Git hint for a local session directory. */
-export type WorkbenchGitContext = { branch: string | null; commit: string | null; worktree: string | null; repository: string | null };
+export type WorkbenchGitContext = { branch: string | null; commit: string | null; worktree: string | null; repository: string | null; mainCheckout?: string | null };
+/** Canonical Git repository root and branch resolved for one local directory. */
+export type GitRootInfo = {
+  mainCheckout: string;
+  repository: string | null;
+  branch: string | null;
+  commit: string | null;
+  worktree: string | null;
+  isWorktree: boolean;
+};
+/** Isolated local companion PTY terminal bound to a workbench owner session. */
+export type CompanionTerminalSnapshot = {
+  id: string;
+  ownerSessionId: string;
+  directory: string;
+  shell: string;
+  running: boolean;
+  exitCode: number | null;
+  startedAt: number;
+};
+/** Detected local external IDE, system terminal, or file manager. */
+export type ExternalIde = {
+  id: string;
+  label: string;
+  kind: 'ide' | 'terminal' | 'file_manager' | string;
+  path: string;
+  available: boolean;
+};
 /** One checkout of the repository a local session sits in (main or linked worktree). */
 export type WorkbenchWorktree = { name: string; branch: string | null; path: string; current: boolean };
 /** `missing`: the directory is gone (usually removed by another tool); removing only forgets it. */

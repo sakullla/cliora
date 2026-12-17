@@ -12,9 +12,9 @@ import type { AccountCapability, AccountImpact, AccountReapplyRequest, AuthAccou
 import type { AgentSnapshot, AgentRequest, AgentResult, PluginTarget, PluginRequest, PluginSnapshot, PluginResult, PluginContents, PluginFile } from '../types/resources';
 import type { Bootstrap, CliId, Theme } from '../types/domain';
 import type { AttentionSnapshot, NotificationPreferences, NotificationStatus } from '../types/attention';
-import type { AdapterCatalog, ApplyComparison, ApplyOutcome, CommonConfig, CommonSaveResult, Connection, ConnectionCheck, MemoryAggregate, MemoryReadRequest, MemoryReadResult, MemoryDelete, MemoryDocument, MemoryEnable, MemoryList, MemorySave, MemoryTarget, ModelDirectory, NativeImport, NativeInspection, NativePreview, NativeProfile, PreservedProfile, RegisteredCommon, RegisteredCommonSaveResult, RegisteredProfile, RegisteredToolWorkspace, Scope, ToolWorkspace } from '../types/native';
-import type { InteractionMode, LaunchMode, LaunchPreview, LaunchRequest, LaunchResult, LaunchSettings, Project, SavedWorkbenchSession, TerminalId, TrayStatus, TwiglaneFeedbackPreview, TwiglaneFeedbackSendOutcome, TwiglaneLinkOutcome, TwiglaneReviewState, WorkbenchCodeStatus, WorkbenchGitContext, WorkbenchWorktree, WorkbenchReplay, WorkbenchSession, WorkbenchTerminalSize, RemoteSessionIndexEntry, WorktreeBase, WorktreeBasePreview, WorktreeCleanupReport, WorktreeLedgerEntry, WorktreeMenuStatus, WorktreePrepareCommand, WorktreeDefaultBase } from '../types/launch';
-import type { AcpAccessKind, AcpAttachment, AcpDraftAttachment, AcpPermissionRule, AcpForkPrompt, AcpCheckpointList, AcpQueueChange, AcpQueueOp, AcpRevertPreview, AcpRevertResult, AcpHunkRange, AcpHunkRevertResult, AcpReviewFileDiff, AcpReviewScope, AcpUndoResult, AcpWorktreeChanges, AcpWorktreeFileDiff, AcpEndpointSettings, AcpEndpointSummary, EndpointLaunchOptions, EndpointTest, AcpEvent, AcpFileList, AcpImageFile, AcpMediaBlob, AcpNativeSessionPage, AcpOutgoingRequest, AcpSessionSnapshot } from '../types/acp';
+import type { AcpDependencyChangedEvent, AcpDependencyProbe, AdapterCatalog, ApplyComparison, ApplyOutcome, CliMaintenanceAction, CommonConfig, CommonSaveResult, Connection, ConnectionCheck, MemoryAggregate, MemoryReadRequest, MemoryReadResult, MemoryDelete, MemoryDocument, MemoryEnable, MemoryList, MemorySave, MemoryTarget, ModelDirectory, NativeImport, NativeInspection, NativePreview, NativeProfile, PreservedProfile, RegisteredCommon, RegisteredCommonSaveResult, RegisteredProfile, RegisteredToolWorkspace, Scope, ToolWorkspace } from '../types/native';
+import type { CompanionTerminalSnapshot, ExternalIde, GitRootInfo, InteractionMode, LaunchMode, LaunchPreview, LaunchRequest, LaunchResult, LaunchSettings, Project, SavedWorkbenchSession, TerminalId, TrayStatus, TwiglaneFeedbackPreview, TwiglaneFeedbackSendOutcome, TwiglaneLinkOutcome, TwiglaneReviewState, WorkbenchCodeStatus, WorkbenchGitContext, WorkbenchWorktree, WorkbenchReplay, WorkbenchSession, WorkbenchTerminalSize, RemoteSessionIndexEntry, WorktreeBase, WorktreeBasePreview, WorktreeCleanupInspection, WorktreeCleanupReport, WorktreeCopyFiles, WorktreeLedgerEntry, WorktreeMenuStatus, WorktreePrepareCommand, WorktreeDefaultBase } from '../types/launch';
+import type { AcpAccessKind, AcpAttachment, AcpDraftAttachment, AcpPermissionRule, AcpForkPrompt, AcpCheckpointList, AcpQueueChange, AcpQueueOp, AcpRevertPreview, AcpRevertResult, AcpHunkRange, AcpHunkRevertResult, AcpReviewFileDiff, AcpReviewScope, AcpSubagentHistory, AcpUndoResult, AcpWorktreeChanges, AcpWorktreeFileDiff, AcpEndpointSettings, AcpEndpointSummary, EndpointLaunchOptions, EndpointTest, AcpEvent, AcpFileList, AcpImageFile, AcpMediaBlob, AcpNativeSessionPage, AcpOutgoingRequest, AcpSessionSnapshot } from '../types/acp';
 import type { AcpLaunchPreset, AcpLaunchPresetDraft } from '../types/acpPresets';
 import type { LibraryDraft, LibraryItem, LibraryTitle, LibraryKind } from '../types/library';
 import type { ScriptAccessOptions, NewSecretExecutor, PromptSecret, PromptSecretPage, PromptSecretReference, SecretAuditEntry, SecretBrokerStatus, SecretCliContext, SecretExecutor, SecretGrant, SecretInstallation, SecretInstallationKind, SecretMcpState, SecretMcpTarget } from '../types/secrets';
@@ -40,6 +40,7 @@ export const SECRET_APPROVAL_EVENT = 'cliora:secret-approval-request';
 export const SESSION_CREATED_EVENT = 'cliora:session-created';
 export const SESSION_GRID_EVENT = 'cliora:session-grid';
 export const ACP_WORKTREE_CHANGED_EVENT = 'cliora:acp-worktree-changed';
+export const ACP_DEPENDENCY_CHANGED_EVENT = 'cliora:acp-dependency-changed';
 export const MOBILE_REMOTE_CHANGED_EVENT = 'cliora:mobile-remote-changed';
 function notifyLaunchSettings(settings: LaunchSettings) {
   window.dispatchEvent(new CustomEvent<LaunchSettings>(LAUNCH_SETTINGS_EVENT, { detail: settings }));
@@ -173,7 +174,7 @@ function rememberRemoteTarget(target: RemoteTarget, authenticationMayHaveChanged
   for (const listener of remoteIdentityListeners) listener();
   return target;
 }
-const cachedRemoteReads = new Set(['query_prompts', 'list_remote_rule_placements', 'list_remote_library_items', 'list_remote_directories', 'probe_remote_cli', 'probe_remote_clis', 'get_remote_tool_store', 'get_remote_resource_store', 'list_remote_resource_stores', 'list_remote_native_history', 'list_remote_native_history_snapshot', 'get_remote_native_history']);
+const cachedRemoteReads = new Set(['query_prompts', 'list_remote_rule_placements', 'list_remote_library_items', 'list_remote_directories', 'probe_remote_cli', 'probe_remote_clis', 'acp_dependency_probe', 'get_remote_tool_store', 'get_remote_resource_store', 'list_remote_resource_stores', 'list_remote_native_history', 'list_remote_native_history_snapshot', 'get_remote_native_history']);
 const remoteRevisions = new Map<string, number>();
 
 function readDomainsFor(name: string, args: Record<string, unknown>): RemoteCacheDomain[] {
@@ -182,6 +183,7 @@ function readDomainsFor(name: string, args: Record<string, unknown>): RemoteCach
       return [remoteCacheDomain.directories];
     case 'probe_remote_cli':
     case 'probe_remote_clis':
+    case 'acp_dependency_probe':
       return [remoteCacheDomain.cliProbes];
     case 'get_remote_tool_store':
     case 'begin_configuration_draft': {
@@ -755,6 +757,23 @@ export const native = {
   workbenchGitContext: (sessionId: string) => command<WorkbenchGitContext | null>('workbench_git_context', { sessionId }),
   /** Outside a repository this is an empty list; a repository that cannot be read rejects. */
   gitWorktrees: (directory: string) => command<WorkbenchWorktree[]>('git_worktrees', { directory }),
+  /** Resolve local directories (main checkouts and linked worktrees) to their canonical repository main checkout. */
+  resolveGitRoots: (directories: string[]) => command<Record<string, GitRootInfo>>('resolve_git_roots', { directories }),
+  /** Directory-scoped file listing for pre-session launcher `@` mentions (local only). */
+  workspaceListFiles: (directory: string, query = '', limit = 50) => command<AcpFileList>('workspace_list_files', { directory, query, limit }),
+  /** Directory-scoped read-only Git worktree changes for pre-session launcher `@` mentions (local only). */
+  workspaceGitChanges: (directory: string) => command<AcpWorktreeChanges>('workspace_git_changes', { directory }),
+  /** Open an isolated local companion PTY terminal bound to a live local owner session. */
+  openCompanionTerminal: (ownerSessionId: string) => command<CompanionTerminalSnapshot>('open_companion_terminal', { ownerSessionId }),
+  /** List companion terminals currently bound to `ownerSessionId`. */
+  listCompanionTerminals: (ownerSessionId: string) => command<CompanionTerminalSnapshot[]>('list_companion_terminals', { ownerSessionId }),
+  /** Close one companion terminal by id. */
+  closeCompanionTerminal: (terminalId: string) => command<void>('close_companion_terminal', { terminalId }),
+  /** Detect available local external IDEs, system terminal, and file manager. */
+  detectExternalIdes: () => command<ExternalIde[]>('detect_external_ides'),
+  /** Open a local session directory (or worktree directory) in an external IDE or system tool without shell interpolation. */
+  openSessionInIde: (sessionId: string, ideId: string, directory?: string | null) =>
+    command<void>('open_session_in_ide', directory ? { sessionId, ideId, directory } : { sessionId, ideId }),
   /** The base a creation would really use, with its short commit and the branch the
    *  creation would allocate for `taskText`; `base` absent means the repository default. */
   worktreeBasePreview: (directory: string, base?: WorktreeBase | null, taskText?: string | null) => command<WorktreeBasePreview>('worktree_base_preview', { directory, base: base ?? null, taskText: taskText ?? null }),
@@ -779,9 +798,12 @@ export const native = {
   twiglaneFeedbackDismiss: (feedbackId: string) => command<boolean>('twiglane_feedback_dismiss', { feedbackId }),
   worktreePrepare: (directory: string) => command<string | null>('worktree_prepare', { directory }),
   saveWorktreePrepare: (directory: string, commandText: string) => command<WorktreePrepareCommand>('save_worktree_prepare', { directory, command: commandText }),
+  worktreeCopyFiles: (directory: string) => command<string[]>('worktree_copy_files', { directory }),
+  saveWorktreeCopyFiles: (directory: string, paths: string[]) => command<WorktreeCopyFiles>('save_worktree_copy_files', { directory, paths }),
   worktreeDefaultBase: (directory: string) => command<string | null>('worktree_default_base', { directory }),
   saveWorktreeDefaultBase: (directory: string, reference: string) => command<WorktreeDefaultBase>('save_worktree_default_base', { directory, reference }),
   listWorktreeLedger: () => command<WorktreeLedgerEntry[]>('list_worktree_ledger'),
+  inspectWorktreeCleanup: (path: string, excludeSessionId: string | null = null) => command<WorktreeCleanupInspection>('inspect_worktree_cleanup', { path, excludeSessionId }),
   cleanupWorktree: (path: string, confirm: boolean) => command<WorktreeCleanupReport>('cleanup_worktree', { path, confirm }),
   setWorkbenchDirectory: (sessionId: string, directory: string) => command<string>('set_workbench_directory', { sessionId, directory }),
   writeWorkbenchSession,
@@ -811,8 +833,8 @@ export const native = {
   reattachWorkbenchSession: (sessionId: string, size?: WorkbenchTerminalSize) => command<void>('reattach_workbench_session', { sessionId, ...size }),
   cliLatestVersion: (toolId: string, version?: string) => command<string>('cli_latest_version', { toolId, version: version || null }),
   cancelCliMaintenance: (toolId: string) => command<void>('cancel_cli_maintenance', { toolId }),
-  maintainRegisteredCli: (toolId: string, action: 'install_acp' | 'install' | 'upgrade' | 'install_native' | 'uninstall_npm' | 'upgrade_major', source?: string, version?: string) => command<MaintenanceResult>('maintain_registered_cli', { toolId, action, source: source ?? null, version: version || null }),
-  maintainRemoteCli: (targetId: string, toolId: string, action: 'install_acp' | 'install' | 'upgrade' | 'install_native' | 'uninstall_npm' | 'upgrade_major', source?: string, version?: string, options?: RemoteOperationOptions) => remoteCommand<MaintenanceResult>('maintain_remote_cli', { targetId, toolId, action, source: source ?? null, version: version || null }, 'write', options),
+  maintainRegisteredCli: (toolId: string, action: CliMaintenanceAction, source?: string, version?: string) => command<MaintenanceResult>('maintain_registered_cli', { toolId, action, source: source ?? null, version: version || null }),
+  maintainRemoteCli: (targetId: string, toolId: string, action: CliMaintenanceAction, source?: string, version?: string, options?: RemoteOperationOptions) => remoteCommand<MaintenanceResult>('maintain_remote_cli', { targetId, toolId, action, source: source ?? null, version: version || null }, 'write', options),
   getTrayStatus: () => command<TrayStatus>('get_tray_status'),
   quitApp: () => command<void>('quit_app'),
   startWindowDragging: () => command<void>('window_start_dragging'),
@@ -890,6 +912,10 @@ export const acpEventName = 'cliora:acp-event';
 export const acpEventBatchName = 'cliora:acp-events';
 
 export const acp = {
+  dependencyProbe: (toolId: string, targetId: string | null = null, options?: RemoteOperationOptions<AcpDependencyProbe>) => targetId
+    ? remoteCommand<AcpDependencyProbe>('acp_dependency_probe', { toolId, targetId }, 'read', options)
+    : command<AcpDependencyProbe>('acp_dependency_probe', { toolId, targetId: null }),
+  dependencyLatestVersion: (toolId: string) => command<string>('acp_dependency_latest_version', { toolId }),
   dependencyInstalled: (toolId: string, targetId: string | null) => targetId
     ? remoteCommand<boolean>('acp_dependency_installed', { toolId, targetId }, 'read', { fresh: true })
     : command<boolean>('acp_dependency_installed', { toolId, targetId: null }),
@@ -934,6 +960,11 @@ export const acp = {
    *  with that id and the caller waiting on it resolves as cancelled. */
   cancelRequest: (sessionId: string, requestId: number | string) =>
     command<void>('acp_cancel_request', { sessionId, requestId }),
+  /** Request native context compaction (`session/compact`), strictly gated on `sessionCapabilities.compact`. */
+  compact: (sessionId: string) => command<void>('acp_compact', { sessionId }),
+  /** Lazily load bounded read-only history for a reference-backed subagent session. */
+  loadSubagentHistory: (sessionId: string, childSessionId: string, offset: number | null = null, limit: number | null = null) =>
+    command<AcpSubagentHistory>('acp_load_subagent_history', { sessionId, childSessionId, offset, limit }),
   /** The requests this conversation is still waiting on, so a caller can name the
    *  one it withdraws (a history list the user closed). */
   outgoingRequests: (sessionId: string) =>
@@ -1074,6 +1105,21 @@ export async function onAcpWorktreeChanged(listener: (event: AcpWorktreeChangedE
   const { listen } = await import('@tauri-apps/api/event');
   const dispose = await listen<AcpWorktreeChangedEvent>(ACP_WORKTREE_CHANGED_EVENT, event => {
     if (event.payload && typeof event.payload.sessionId === 'string') listener(event.payload);
+  });
+  return () => { dispose(); };
+}
+
+/** Subscribe to ACP bridge package lifecycle changes (`install_acp`, `upgrade_acp`, `uninstall_acp`, `migrate_acp`). */
+export async function onAcpDependencyChanged(listener: (event: AcpDependencyChangedEvent) => void): Promise<() => void> {
+  if (!isTauri()) return () => {};
+  const { listen } = await import('@tauri-apps/api/event');
+  const dispose = await listen<AcpDependencyChangedEvent>(ACP_DEPENDENCY_CHANGED_EVENT, event => {
+    const payload = event.payload;
+    if (!payload || typeof payload.toolId !== 'string') return;
+    if (payload.targetId) {
+      remoteOperations.invalidateDomains(payload.targetId, [remoteCacheDomain.cliProbes]);
+    }
+    listener(payload);
   });
   return () => { dispose(); };
 }
