@@ -1451,7 +1451,7 @@ test('desktop AcpConversation live-refreshes worktree changes and checkpoints on
   await expect(page.locator('[data-acp-body="a1"]')).toBeVisible();
 
   // Open Changes / Inspector drawer and switch to the Git worktree view.
-  const inspectorToggle = page.getByRole('button', { name: /打开控制台/ }).first();
+  const inspectorToggle = page.locator('[data-stage-changes]').first();
   await expect(inspectorToggle).toBeVisible();
   await inspectorToggle.click();
   const worktreeRadio = page.getByRole('radio', { name: /Git 工作树/ });

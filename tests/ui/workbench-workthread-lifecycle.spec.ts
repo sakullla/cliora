@@ -763,21 +763,18 @@ test('Regression: Idle WorktreeCloseDialog Open-in-IDE targets worktree director
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
   await expect(page.locator('[data-session-id="s1"]')).toBeVisible();
 
-  // 1. Open Manage Worktrees via stage menu, switch scope to All projects, and click Clean on idle worktree app-idle -> initially clean, then cleanup returns needsConfirmation!
+  // 1. Open Manage Worktrees via stage menu, switch scope to All projects, and click Clean on idle worktree app-idle -> cleanup returns needsConfirmation and opens dirty WorktreeCloseDialog!
   await page.locator('[data-tool="more"]').click();
   await page.getByRole('menuitem', { name: /更多/ }).hover();
   await page.getByRole('menuitem', { name: /Worktree|工作树/ }).click();
   await page.getByRole('radio', { name: /全部项目/ }).click();
-  await page.getByRole('button', { name: /清理工作树 feat\/idle|Clean up.*feat\/idle|feat\/idle/i }).click();
+  await page.getByRole('button', { name: /清理 feat\/idle/i }).click();
 
   const closeDialog = page.locator('[data-worktree-close-dialog]');
   await expect(closeDialog).toBeVisible();
-  await expect(closeDialog).toHaveAttribute('data-state', 'clean');
-  await closeDialog.locator('[data-worktree-close-and-clean]').click();
-
-  // Transitions cleanly into dirty 4-way flow with force confirmation & Open in IDE!
   await expect(closeDialog).toHaveAttribute('data-state', 'dirty');
-  await expect(closeDialog.locator('[data-worktree-force-check]')).toBeVisible();
+  await expect(closeDialog).toContainText('Dirty files appeared before removal');
+  await expect(closeDialog.locator('[data-worktree-force-clean]')).toBeVisible();
 
   // First IDE open fails -> dialog stays open and surfaces the error.
   await page.evaluate(() => { (window as unknown as { __failIdeOnce?: boolean }).__failIdeOnce = true; });

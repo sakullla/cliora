@@ -68,7 +68,7 @@ export function WorktreeCloseDialog({
   return (
     <GuideDialog
       open={open}
-      title={t('sessions.worktreeCloseTitle')}
+      title={cleanupOnly ? t('sessions.worktreeCleanupConfirmTitle') : t('sessions.worktreeCloseTitle')}
       closeDisabled={busy}
       onClose={onClose}
     >
@@ -272,30 +272,51 @@ export function WorktreeCloseDialog({
                       {t('sessions.worktreeCloseActionCloseOnly')}
                     </Button>
                   )}
+                  {cleanupOnly && (
+                    <Button size="sm" variant="ghost" disabled={busy} onClick={onClose}>
+                      {t('common.dialog.cancel')}
+                    </Button>
+                  )}
                 </div>
 
                 <div className={styles.forceBox}>
-                  <label className={styles.forceCheck}>
-                    <input
-                      type="checkbox"
-                      data-worktree-force-check=""
-                      checked={forceConfirmed}
+                  {cleanupOnly ? (
+                    <Button
+                      size="sm"
+                      variant="danger"
+                      className={styles.forceBtn}
+                      data-worktree-force-clean=""
                       disabled={busy}
-                      onChange={(event) => setForceConfirmed(event.target.checked)}
-                    />
-                    <span>{t('sessions.worktreeCloseForceConfirmLabel')}</span>
-                  </label>
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    className={styles.forceBtn}
-                    data-worktree-force-clean=""
-                    disabled={busy || !forceConfirmed}
-                    icon={<Icon name="trash" size={13} />}
-                    onClick={() => onCloseAndClean(true)}
-                  >
-                    {t('sessions.worktreeCloseActionForce')}
-                  </Button>
+                      icon={<Icon name="trash" size={13} />}
+                      onClick={() => onCloseAndClean(true)}
+                    >
+                      {t('sessions.worktreeCleanupConfirm')}
+                    </Button>
+                  ) : (
+                    <>
+                      <label className={styles.forceCheck}>
+                        <input
+                          type="checkbox"
+                          data-worktree-force-check=""
+                          checked={forceConfirmed}
+                          disabled={busy}
+                          onChange={(event) => setForceConfirmed(event.target.checked)}
+                        />
+                        <span>{t('sessions.worktreeCloseForceConfirmLabel')}</span>
+                      </label>
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        className={styles.forceBtn}
+                        data-worktree-force-clean=""
+                        disabled={busy || !forceConfirmed}
+                        icon={<Icon name="trash" size={13} />}
+                        onClick={() => onCloseAndClean(true)}
+                      >
+                        {t('sessions.worktreeCloseActionForce')}
+                      </Button>
+                    </>
+                  )}
                 </div>
               </div>
             )}

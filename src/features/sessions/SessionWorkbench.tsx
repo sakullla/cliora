@@ -1817,11 +1817,17 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       const stageWidth = stageRef.current?.clientWidth ?? width;
       const captionReserve = stageWindowChrome === 'windows' ? 146 : stageWindowChrome === 'linux' ? 120 : 0;
       const barWidth = Math.max(0, stageWidth - captionReserve);
-      setNarrowFrame((current) => current === width <= 720 ? current : width <= 720);
-      setCompactFrame((current) => current === width <= 620 ? current : width <= 620);
+      const nextNarrow = width <= 720;
+      const nextCompact = width <= 620;
+      const nextTight = barWidth <= 760;
+      node.toggleAttribute('data-narrow', nextNarrow);
+      node.toggleAttribute('data-compact', nextCompact);
+      node.toggleAttribute('data-tight', nextTight);
+      setNarrowFrame((current) => current === nextNarrow ? current : nextNarrow);
+      setCompactFrame((current) => current === nextCompact ? current : nextCompact);
       // The header lives in the stage column, so its room depends on the usable stage bar width
       // after subtracting desktop caption buttons, not the outer window width.
-      setTightFrame((current) => current === barWidth <= 760 ? current : barWidth <= 760);
+      setTightFrame((current) => current === nextTight ? current : nextTight);
       setSplitRoom((current) => current === width >= 860 ? current : width >= 860);
       const nextCanvasWidth = canvasRef.current?.clientWidth || stageWidth;
       setCanvasWidth((current) => current === nextCanvasWidth ? current : nextCanvasWidth);
@@ -1831,7 +1837,11 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     observer.observe(node);
     if (stageRef.current) observer.observe(stageRef.current);
     if (sidebar) observer.observe(sidebar);
-    return () => observer.disconnect();
+    window.addEventListener('resize', update);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', update);
+    };
   }, [railHost, stageWindowChrome]);
 
   // An empty list is the real empty state only once the saved records are known to be empty:
@@ -5485,7 +5495,41 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     setCleanupBusy(row.worktreePath);
     setCleanupError('');
     try {
-      await removeLedgerRow(row);
+      const preview = await native.cleanupWorktree(row.worktreePath, false);
+      if (preview.needsConfirmation) {
+        const refreshed = await native.inspectWorktreeCleanup(row.worktreePath, null).catch(() => null);
+        const inspection: WorktreeCleanupInspection = refreshed
+          ? {
+            ...refreshed,
+            managed: true,
+            branch: refreshed.branch || row.branch || null,
+            cleanAndMerged: false,
+            detail: preview.detail || refreshed.detail || null,
+          }
+          : {
+            managed: true,
+            worktreePath: row.worktreePath,
+            mainCheckout: row.mainCheckout,
+            branch: row.branch,
+            missing: false,
+            otherRunningSessions: [],
+            dirtyFiles: [],
+            unmergedCommits: [],
+            cleanAndMerged: false,
+            detail: preview.detail || t('sessions.worktreeCloseDirtySummary'),
+          };
+        setWorktreeCloseState({
+          session: null,
+          worktreePath: row.worktreePath,
+          branch: row.branch,
+          inspection,
+          loading: false,
+          busy: false,
+          error: '',
+          cleanupOnly: true,
+        });
+        return;
+      }
       refreshLedger();
     } catch (value) {
       setCleanupError(formatFailure(value, t('sessions.worktreeCleanupFailed'), t('sessions.failureHint')));
@@ -5624,11 +5668,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                     </Button>
                   </>
                 )}
-                {!user && <Button size="sm" variant="ghost" className={styles.setupRemove} aria-label={t('sessions.worktreeCleanupAction', { branch: row.branch })} title={missing ? t('sessions.worktreeMissingHint') : undefined} disabled={!!cleanupBusy} icon={<Icon name={removing ? 'refresh' : missing ? 'close' : 'trash'} size={13} />} onClick={() => {
-                  if (missing) { void cleanWorktree(row); return; }
-                  setWorktreeSetup(null);
-                  void openWorktreeCloseFlow({ session: null, worktreePath: row.worktreePath, branch: row.branch, cleanupOnly: true });
-                }}>{removing ? t('sessions.worktreeCleaning') : missing ? t('sessions.worktreeForgetButton') : t('sessions.worktreeCleanupButton')}</Button>}
+                <Button size="sm" variant="ghost" className={styles.setupRemove} aria-label={t('sessions.worktreeCleanupAction', { branch: row.branch })} title={missing ? t('sessions.worktreeMissingHint') : undefined} disabled={!!cleanupBusy} icon={<Icon name={removing ? 'refresh' : missing ? 'close' : 'trash'} size={13} />} onClick={() => void cleanWorktree(row)}>{removing ? t('sessions.worktreeCleaning') : missing ? t('sessions.worktreeForgetButton') : t('sessions.worktreeCleanupButton')}</Button>
               </li>;
             })}
             </Fragment>)}
@@ -8586,7 +8626,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                 return {
                   ...prev,
                   session: null,
-                  cleanupOnly: true,
+                  cleanupOnly: prev.cleanupOnly,
                   inspection: nextInspection,
                   busy: false,
                   error: report.detail || t('sessions.worktreeCloseDirtySummary'),
@@ -8617,6 +8657,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         void openSessionWithPreferredIde(targetSessionId, currentClose.worktreePath).then((res) => {
           if (res.ok) {
             setWorktreeCloseState(null);
+            setWorktreeSetup(null);
           } else {
             setWorktreeCloseState((prev) => (prev ? { ...prev, busy: false, error: res.error || t('sessions.openInIdeNone') } : prev));
           }
