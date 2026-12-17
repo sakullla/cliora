@@ -343,7 +343,7 @@ export function AcpSessionView({
     const strip = row.querySelector<HTMLElement>('.config-pill-strip');
     if (strip) ro.observe(strip);
     return () => ro.disconnect();
-  }, [snapshot.config, rateReading.streaming, snapshot.info?.usage]);
+  }, [subTab, snapshot.config, rateReading.streaming, snapshot.info?.usage]);
 
   useEffect(() => {
     return () => {

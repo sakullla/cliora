@@ -287,7 +287,6 @@ export function needsEndpointPostReconnectResume(snapshot: AcpSessionSnapshot): 
   if (snapshot.transport?.target !== 'endpoint') return false;
   if (snapshot.transport.phase !== 'ready') return false;
   if (!snapshot.nativeSessionId) return false;
-  if (snapshot.resume !== 'none') return false;
   const timeline = snapshot.timeline ?? [];
   let lastReconnectedIdx = -1;
   let lastResumedIdx = -1;
@@ -328,9 +327,14 @@ export function AcpEndedRecoveryBar({
   const canControl = capabilities.canControl;
   const canEndpointReconnect = isEndpoint && snapshot.transport?.phase !== 'ready';
   const canEndpointResume = isEndpoint && Boolean(snapshot.nativeSessionId);
+  const supportsResume = Boolean(
+    snapshot.agent?.sessionCapabilities?.resume ||
+      (snapshot.connection?.version !== 2 && snapshot.agent?.loadSession),
+  );
   const canLocalResume =
     !isEndpoint &&
     !isRemote &&
+    supportsResume &&
     Boolean(snapshot.nativeSessionId) &&
     Boolean(snapshot.toolId) &&
     Boolean(snapshot.directory);
