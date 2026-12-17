@@ -342,6 +342,12 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
 
   const { t, i18n } = useTranslation();
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const pendingCaretRef = useRef<{ value: string; pos: number } | null>(null);
+  const [caretTick, setCaretTick] = useState(0);
+  const scheduleCaret = useCallback((value: string, pos: number) => {
+    pendingCaretRef.current = { value, pos };
+    setCaretTick((tick) => tick + 1);
+  }, []);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const attachmentSeqRef = useRef(0);
   const [caret, setCaret] = useState(0);
@@ -614,6 +620,16 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
     setSlashActiveIdx(0);
   }, [activeSlash]);
 
+  useLayoutEffect(() => {
+    const pending = pendingCaretRef.current;
+    if (!pending) return;
+    const el = textareaRef.current;
+    if (!el || el.value !== pending.value) return;
+    pendingCaretRef.current = null;
+    el.focus();
+    el.setSelectionRange(pending.pos, pending.pos);
+  }, [initialPrompt, caretTick]);
+
   const applyMentionEntry = useCallback((entry: LauncherMentionEntry) => {
     if (!activeMention) return;
     if (entry.kind === 'file') {
@@ -621,10 +637,7 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
       onChangeInitialPrompt(next.text);
       setCaret(next.caret);
       setMentionDismissedAt(null);
-      requestAnimationFrame(() => {
-        textareaRef.current?.focus();
-        textareaRef.current?.setSelectionRange(next.caret, next.caret);
-      });
+      scheduleCaret(next.text, next.caret);
       return;
     }
     if (entry.kind === 'git') {
@@ -652,10 +665,7 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
           nextChip,
         ]);
       }
-      requestAnimationFrame(() => {
-        textareaRef.current?.focus();
-        textareaRef.current?.setSelectionRange(stripped.caret, stripped.caret);
-      });
+      scheduleCaret(stripped.text, stripped.caret);
       return;
     }
     if (entry.kind === 'prompt') {
@@ -665,10 +675,7 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
         const inserted = stripped.text ? `${stripped.text}\n${body}` : body;
         onChangeInitialPrompt(inserted);
         setCaret(inserted.length);
-        requestAnimationFrame(() => {
-          textareaRef.current?.focus();
-          textareaRef.current?.setSelectionRange(inserted.length, inserted.length);
-        });
+        scheduleCaret(inserted, inserted.length);
       };
       if (promptContext && nativeAvailable) {
         void native.getPrompt(promptContext, entry.prompt.id)
@@ -678,18 +685,15 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
         applyBody(entry.prompt.preview || entry.prompt.title);
       }
     }
-  }, [activeMention, initialPrompt, caret, onChangeInitialPrompt, onChangeInitialAttachments, initialAttachments, mentionGit, promptContext]);
+  }, [activeMention, initialPrompt, caret, onChangeInitialPrompt, onChangeInitialAttachments, initialAttachments, mentionGit, promptContext, scheduleCaret]);
 
   const applySlashStarter = useCallback((starter: { name: string; description: string }) => {
     const nextText = `/${starter.name} ${starter.description}`;
     onChangeInitialPrompt(nextText);
     setCaret(nextText.length);
     setSlashDismissed(true);
-    requestAnimationFrame(() => {
-      textareaRef.current?.focus();
-      textareaRef.current?.setSelectionRange(nextText.length, nextText.length);
-    });
-  }, [onChangeInitialPrompt]);
+    scheduleCaret(nextText, nextText.length);
+  }, [onChangeInitialPrompt, scheduleCaret]);
 
   const addBrowserFiles = useCallback(async (files: FileList | File[]) => {
     if (!onChangeInitialAttachments) return;
@@ -1036,6 +1040,7 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                   placeholder={t('sessions.launcherPromptPlaceholder')}
                   aria-label={t('sessions.initialPromptLabel')}
                   onChange={(event) => {
+                    pendingCaretRef.current = null;
                     onChangeInitialPrompt(event.target.value);
                     setCaret(event.target.selectionStart ?? event.target.value.length);
                     setSlashDismissed(false);

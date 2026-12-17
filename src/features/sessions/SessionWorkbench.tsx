@@ -849,6 +849,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       return next;
     });
     pendingSelectionId.current = id;
+    pendingCrossActionRef.current = null;
     setSelectedId(id);
   }
   const [loading, setLoading] = useState(nativeAvailable);
@@ -897,6 +898,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     | { kind: 'revealMatch'; sessionId: string; hit: CrossSessionAcpMatch }
     | null
   >(null);
+  const [crossActionTick, setCrossActionTick] = useState(0);
   const [stageReviewFallback, setStageReviewFallback] = useState<{ sessionId: string; message: string } | null>(null);
   const [companionOpen, setCompanionOpen] = useState(false);
   const companionIdsByOwner = useRef<Map<string, Set<string>>>(new Map());
@@ -6339,6 +6341,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         ? { kind: 'locatePending', sessionId }
         : { kind: 'revealMatch', sessionId, hit: afterMount.hit })
       : null;
+    if (afterMount) setCrossActionTick((tick) => tick + 1);
     setSelectedId(sessionId);
     if (focusTerminal) {
       const origin = document.activeElement;
@@ -6350,17 +6353,42 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
 
   useEffect(() => {
     const pendingAction = pendingCrossActionRef.current;
-    if (!pendingAction || selectedId !== pendingAction.sessionId) return;
+    if (!pendingAction) return;
+    if (selectedId !== pendingAction.sessionId) {
+      if (pendingSelectionId.current !== pendingAction.sessionId) {
+        pendingCrossActionRef.current = null;
+      }
+      return;
+    }
     let cancelled = false;
     let attempts = 0;
+    let frame = 0;
     const run = () => {
       if (cancelled) return;
       const handle = acpHandles.current.get(pendingAction.sessionId);
       if (handle) {
-        pendingCrossActionRef.current = null;
+        if (pendingCrossActionRef.current === pendingAction) {
+          pendingCrossActionRef.current = null;
+        }
         if (pendingAction.kind === 'locatePending') {
           handle.locatePendingOrAsk();
         } else {
+          if (findOpen && findQuery.trim()) {
+            const matches = handle.findMatches(findQuery, findCase);
+            const hit = pendingAction.hit;
+            const matchIdx = matches.findIndex(
+              (m) => m.itemId === hit.itemId
+                && m.occurrence === hit.occurrence
+                && (m.groupId ?? undefined) === (hit.groupId ?? undefined),
+            );
+            if (matchIdx >= 0) {
+              findKeyRef.current = `${pendingAction.sessionId}\n${findQuery}\n${findCase}`;
+              findIndexRef.current = matchIdx;
+              findMatchesCountRef.current = matches.length;
+              setFindMatches(matches.map((match) => ({ kind: 'acp', match })));
+              setFindIndex(matchIdx);
+            }
+          }
           handle.revealMatch(
             {
               itemId: pendingAction.hit.itemId,
@@ -6373,15 +6401,17 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         return;
       }
       if (++attempts < 10) {
-        requestAnimationFrame(run);
+        frame = requestAnimationFrame(run);
+      } else if (pendingCrossActionRef.current === pendingAction) {
+        pendingCrossActionRef.current = null;
       }
     };
-    const frame = requestAnimationFrame(run);
+    frame = requestAnimationFrame(run);
     return () => {
       cancelled = true;
       cancelAnimationFrame(frame);
     };
-  }, [selectedId, activeTargetId, conversations]);
+  }, [selectedId, activeTargetId, conversations, crossActionTick, findOpen, findQuery, findCase]);
 
   useEffect(() => {
     setStageReviewFallback((cur) => (cur && cur.sessionId !== selectedId ? null : cur));
@@ -6570,6 +6600,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     : railSessions.filter((item) => item.bucket === 'attention' && item.session.id !== selectedId);
   const stageAttentionTarget = stageAttention[0];
   function selectSession(id: string, focusTerminal = true) {
+    pendingCrossActionRef.current = null;
     if (focusTerminal) setNarrowRailOpen(false);
     setWorktreeMenuOpen(false);
     setNewDialogOpen(false);

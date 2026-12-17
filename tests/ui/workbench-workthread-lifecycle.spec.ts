@@ -212,9 +212,19 @@ test('R2: Sidebar groups linked worktrees under canonical main checkout, exposes
   // Secret placeholder is preserved verbatim in the excerpt (never expanded or sliced).
   await expect(crossResults.locator('[data-cross-group="acp-main"]')).toContainText(secretToken);
 
-  // Clicking a hit from the other session switches to that session.
+  // Clicking a hit from the other session switches to that session and activates that hit.
   await crossResults.locator('[data-cross-hit="acp-wt:u2"]').click();
   await expect(page.locator('[data-session-id="acp-wt"]')).toHaveAttribute('aria-selected', 'true');
+  const activePane = page.locator('[data-pane-session="acp-wt"]');
+  await expect(activePane.locator('[data-find-hit="active"]')).toContainText('Investigate canary-alpha regression in worker');
+
+  // Clicking a second hit in the ALREADY-ACTIVE session must still invoke revealMatch()!
+  await crossResults.locator('[data-cross-hit="acp-wt:a2"]').click();
+  await expect(activePane.locator('[data-find-hit="active"]')).toContainText('Found stale canary-alpha flag.');
+
+  // Clicking back to the first hit in the same active session moves the active highlight back.
+  await crossResults.locator('[data-cross-hit="acp-wt:u2"]').click();
+  await expect(activePane.locator('[data-find-hit="active"]')).toContainText('Investigate canary-alpha regression in worker');
 });
 
 test('R3: Global Inbox aggregates local + SSH remote attention/done items, jumps across hosts, and marks only completed-unread read without altering Dock badge rules', async ({ page }) => {
@@ -632,6 +642,18 @@ test('Regression: Cross-host Global Inbox jump selects exact session on multi-se
   await expect(inbox).toHaveCount(0);
   await expect(page.locator('[data-session-id="acp-local-b"]')).toHaveAttribute('aria-selected', 'true');
   await expect(page.locator('[data-session-id="acp-local-a"]')).toHaveAttribute('aria-selected', 'false');
+
+  // Minimize the ask/approval dock on the ALREADY-ACTIVE session, then click its blocking Inbox item again -> must still call locatePendingOrAsk() and re-expand the dock!
+  const betaPane = page.locator('[data-pane-session="acp-local-b"]');
+  const askDock = betaPane.locator('[data-acp-ask-dock]');
+  await expect(askDock).toHaveAttribute('data-acp-ask-dock', 'expanded');
+  await askDock.locator('[data-acp-ask-minimize]').click();
+  await expect(askDock).toHaveAttribute('data-acp-ask-dock', 'minimized');
+  await page.keyboard.press('Control+Shift+I');
+  await expect(inbox).toBeVisible();
+  await inbox.locator('[data-inbox-item="acp-local-b"] button').first().click();
+  await expect(inbox).toHaveCount(0);
+  await expect(askDock).toHaveAttribute('data-acp-ask-dock', 'expanded');
 
   // Narrow 720px viewport with undocked rail drawer open alongside stage header: opening Inbox mounts ONLY 1 portal!
   await page.setViewportSize({ width: 720, height: 800 });
