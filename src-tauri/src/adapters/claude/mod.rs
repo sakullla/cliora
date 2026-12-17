@@ -1,3 +1,4 @@
+mod acp;
 pub mod accounts;
 pub(crate) mod memory;
 pub(crate) mod agents;
@@ -101,6 +102,12 @@ impl CliAdapter for Claude {
     }
     fn acp_user_question(&self, tool: &Value) -> bool {
         is_ask_user_question(tool)
+    }
+    fn acp_normalize_tool_call(&self, update: &Value) -> Option<super::AcpAdapterProjection> {
+        acp::normalize_tool_call(update)
+    }
+    fn acp_extract_usage_meta(&self, update: &Value) -> Option<crate::acp::AcpUsageMeta> {
+        acp::extract_usage_meta(update)
     }
     fn id(&self) -> &'static str {
         "claude_code"

@@ -196,6 +196,16 @@ impl Action {
     }
 }
 
+fn property_kind(property: &Value) -> &str {
+    if let Some(kind) = property.get("type").and_then(Value::as_str) {
+        return kind;
+    }
+    if property.get("enum").is_some() || property.get("oneOf").is_some() || property.get("anyOf").is_some() {
+        return "string";
+    }
+    ""
+}
+
 /// A requested schema this client can render: a flat object whose properties
 /// are strings, numbers, integers, booleans or arrays of enumerated strings.
 fn check_schema(schema: &Value) -> Result<(), String> {
@@ -216,7 +226,7 @@ fn check_schema(schema: &Value) -> Result<(), String> {
         return Err("表单字段过多".into());
     }
     for (name, property) in properties {
-        let kind = property.get("type").and_then(Value::as_str).unwrap_or_default();
+        let kind = property_kind(property);
         if !matches!(kind, "string" | "number" | "integer" | "boolean" | "array") {
             return Err(format!("表单字段 {name} 的类型不受支持"));
         }
@@ -234,13 +244,29 @@ fn check_schema(schema: &Value) -> Result<(), String> {
 }
 
 /// The string choices a property declares: `enum`, or `oneOf`/`anyOf` items
-/// with a `const` (titled choices). None when the property is free text.
+/// with a `const` (titled choices). Returns `None` when the property is free
+/// text or explicitly allows custom "Other" free-text input.
 fn choices(property: &Value) -> Option<Vec<&str>> {
+    if property.get("allowOther").and_then(Value::as_bool) == Some(true)
+        || property.get("x-allow-other").and_then(Value::as_bool) == Some(true)
+    {
+        return None;
+    }
     if let Some(values) = property.get("enum").and_then(Value::as_array) {
         return Some(values.iter().filter_map(Value::as_str).collect());
     }
     for key in ["oneOf", "anyOf"] {
         if let Some(options) = property.get(key).and_then(Value::as_array) {
+            // A `oneOf`/`anyOf` containing a free-text `{ "type": "string" }`
+            // branch (without `const`) permits custom "Other" text.
+            let allows_free_text = options.iter().any(|option| {
+                option.get("const").is_none()
+                    && option.get("enum").is_none()
+                    && option.get("type").and_then(Value::as_str) == Some("string")
+            });
+            if allows_free_text {
+                return None;
+            }
             return Some(options.iter().filter_map(|option| option.get("const").and_then(Value::as_str)).collect());
         }
     }
@@ -253,7 +279,7 @@ fn bound(property: &Value, key: &str) -> Option<f64> {
 
 /// Check one submitted value against its property.
 fn check_value(name: &str, property: &Value, value: &Value) -> Result<(), String> {
-    let kind = property.get("type").and_then(Value::as_str).unwrap_or_default();
+    let kind = property_kind(property);
     match kind {
         "string" => {
             let text = value.as_str().ok_or_else(|| format!("字段 {name} 需要文本"))?;
@@ -377,11 +403,15 @@ impl Session {
                 return;
             }
         };
-        // The mode must be stated and must be form. ACP v1 differs from MCP
-        // here: "ACP also requires mode explicitly. It does not apply MCP's
-        // omitted-mode form default" (ACP elicitation documentation), so a
-        // request without a mode is invalid params, not a form.
-        if params.get("mode").and_then(Value::as_str) != Some("form") {
+        // ACP v1 requires `mode: "form"` explicitly. On v2 (and MCP-bridged
+        // servers such as codex-acp), an omitted `mode` carrying a valid
+        // `requestedSchema` object is tolerated as form mode.
+        let mode = params.get("mode").and_then(Value::as_str);
+        let form_ok = mode == Some("form")
+            || (mode.is_none()
+                && self.version() == super::WireVersion::V2
+                && params.get("requestedSchema").is_some_and(Value::is_object));
+        if !form_ok {
             self.answer_error(&id, -32602, "客户端只支持表单形式的结构化提问");
             self.diagnostic("agent 请求了未声明的结构化提问形式，已拒绝");
             return;
@@ -511,7 +541,7 @@ impl Session {
             let turn = guard(&self.turn);
             let turn_id = turn.as_ref().map(|turn| turn.id.clone()).unwrap_or_default();
             let cancelled = turn.as_ref().is_some_and(|turn| turn.cancel_requested);
-            if cancelled || guard(&self.writer).is_none() || turn_id.is_empty() {
+            if cancelled || guard(&self.writer).is_none() || (turn_id.is_empty() && subagent.is_none()) {
                 drop(turn);
                 self.answer_result(&id, json!({ "action": "cancel" }));
                 self.notice("warning", "elicitation_cancelled", "该链接提问不对应进行中的轮次，已取消");

@@ -31,6 +31,24 @@ pub fn cancel(tool: &str) {
     }
 }
 
+/// Resolve an adapter-declared ACP bridge maintenance command for a remote host.
+pub fn remote_acp_action_command(
+    adapter: &dyn CliAdapter,
+    action: &str,
+    os: crate::adapters::RemoteOs,
+) -> Result<String, String> {
+    let entry = adapter.acp().entry.ok_or("此 CLI 没有 ACP 入口")?;
+    let dep = entry.dependency.ok_or("此 ACP 入口无需外部桥接包维护")?;
+    let command = match action {
+        "install_acp" => dep.install_command_for(true, os),
+        "upgrade_acp" => dep.upgrade_command_for(true, os),
+        "uninstall_acp" => dep.uninstall_command_for(true, os),
+        "migrate_acp" => dep.migrate_command_for(true, os),
+        _ => None,
+    };
+    command.ok_or_else(|| "此 ACP 入口没有对应的自动维护命令".into())
+}
+
 /// Resolve one adapter-owned lifecycle command. `expected` is the source the
 /// post-run probe must verify; `None` accepts any identified channel (used by an
 /// install whose source the adapter chose). No CLI-id or source whitelist lives
@@ -39,6 +57,12 @@ fn script(adapter: &dyn CliAdapter, action: &str, source: &str, version: Option<
     let resolved = match action {
         "install_acp" => adapter.acp().entry.and_then(|e| e.dependency)
             .and_then(|d| d.install_command(false)).map(|line| (line, None)),
+        "upgrade_acp" => adapter.acp().entry.and_then(|e| e.dependency)
+            .and_then(|d| d.upgrade_command(false)).map(|line| (line, None)),
+        "uninstall_acp" => adapter.acp().entry.and_then(|e| e.dependency)
+            .and_then(|d| d.uninstall_command(false)).map(|line| (line, None)),
+        "migrate_acp" => adapter.acp().entry.and_then(|e| e.dependency)
+            .and_then(|d| d.migrate_command(false)).map(|line| (line, None)),
         "install" => {
             let requested = (source != "unknown").then_some(source);
             adapter.source_install_command(requested).map(|command| (command, requested.map(str::to_owned)))
@@ -395,12 +419,17 @@ pub fn maintain(registry: &Registry, tool: &str, action: &str, source: &str, ver
     // Failures can also modify shims: never keep pre-install probe evidence.
     adapter::invalidate_probe_cache(tool);
     let output = output?;
-    if action == "install_acp" {
+    if matches!(action, "install_acp" | "upgrade_acp" | "migrate_acp") {
         let entry = adapter.acp().entry.ok_or("此 CLI 没有 ACP 入口")?;
-        entry.locate(&adapter.acp_search_directories(home)).map_err(|issue| issue.reason)?;
+        let probe = entry.probe_local(home, &adapter.acp_search_directories(home));
+        if probe.status != "installed" {
+            return Err(probe.detail.unwrap_or_else(|| "操作完成后未找到可用的 ACP 入口".into()));
+        }
+        return Ok(MaintenanceResult { output, version: probe.version });
+    }
+    if action == "uninstall_acp" || action.starts_with("uninstall") {
         return Ok(MaintenanceResult { output, version: None });
     }
-    if action.starts_with("uninstall") { return Ok(MaintenanceResult { output, version: None }); }
     // Verification follows the real source contract instead of guessing from a
     // command prefix: a Bun command must verify a Bun source on every platform.
     let installation = adapter::verify_installation(registry, tool, home, expected_source.as_deref(), &|| cancelled.load(Ordering::Relaxed))
@@ -536,6 +565,28 @@ mod tests {
         let (uninstall, _) = script(omp, "uninstall", "bun", Some("18.20.2")).unwrap();
         assert_eq!(uninstall, "bun remove -g @oh-my-pi/pi-coding-agent");
         assert!(script(omp, "uninstall", "native", Some("18.20.2")).is_err());
+    }
+
+    #[test]
+    fn acp_bridge_lifecycle_scripts_support_install_upgrade_uninstall_and_migrate() {
+        let codex = &crate::adapters::CODEX;
+        let claude = &crate::adapters::CLAUDE;
+        let agy = &crate::adapters::ANTIGRAVITY;
+
+        assert!(script(codex, "install_acp", "unknown", None).unwrap().0.contains("@agentclientprotocol/codex-acp"));
+        assert!(script(codex, "upgrade_acp", "unknown", None).unwrap().0.contains("@agentclientprotocol/codex-acp@latest"));
+        assert!(script(codex, "uninstall_acp", "unknown", None).unwrap().0.contains("npm uninstall -g --prefix .cliora/acp @agentclientprotocol/codex-acp"));
+        assert!(script(codex, "migrate_acp", "unknown", None).unwrap().0.contains("@zed-industries/codex-acp"));
+
+        assert!(script(claude, "install_acp", "unknown", None).is_ok());
+        assert!(script(claude, "upgrade_acp", "unknown", None).is_ok());
+        assert!(script(claude, "uninstall_acp", "unknown", None).is_ok());
+        assert!(script(claude, "migrate_acp", "unknown", None).is_err(), "Claude has no obsolete package");
+
+        assert!(script(agy, "install_acp", "unknown", None).is_err(), "Antigravity is native ACP with no bridge dependency");
+
+        assert!(remote_acp_action_command(codex, "migrate_acp", crate::adapters::RemoteOs::Linux).unwrap().contains("$HOME/.cliora/acp"));
+        assert!(remote_acp_action_command(codex, "migrate_acp", crate::adapters::RemoteOs::Windows).unwrap().contains("$env:USERPROFILE\\.cliora\\acp"));
     }
 
     #[test]

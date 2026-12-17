@@ -9,11 +9,54 @@
 use serde::Serialize;
 use serde_json::Value;
 
-use super::timeline::cap;
+use super::timeline::{cap, AcpTimelineItem};
 use super::{guard, protocol, Session, WireVersion};
 
 /// The most sessions one page keeps.
 const MAX_SESSIONS: usize = 200;
+/// Maximum timeline items retained when lazily loading a subagent session.
+pub(crate) const MAX_SUBAGENT_HISTORY_ITEMS: usize = 200;
+/// Maximum retained characters when lazily loading a subagent session.
+pub(crate) const MAX_SUBAGENT_HISTORY_CHARS: usize = 256_000;
+/// Default page size returned to the view on each lazy history request.
+pub(crate) const DEFAULT_SUBAGENT_HISTORY_PAGE: usize = 50;
+/// Maximum distinct child sessions cached in memory per parent session.
+pub(crate) const MAX_CACHED_SUBAGENTS: usize = 16;
+
+/// Bounded read-only history loaded on demand for a reference-backed subagent.
+#[derive(Clone, Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpSubagentHistory {
+    pub session_id: String,
+    pub items: Vec<AcpTimelineItem>,
+    pub truncated: bool,
+    pub total_items: usize,
+    pub next_offset: Option<usize>,
+    pub error: Option<String>,
+}
+
+pub(crate) fn page_subagent_history(
+    session_id: &str,
+    all_items: &[AcpTimelineItem],
+    truncated: bool,
+    offset: Option<usize>,
+    limit: Option<usize>,
+    error: Option<String>,
+) -> AcpSubagentHistory {
+    let total_items = all_items.len();
+    let start = offset.unwrap_or(0).min(total_items);
+    let page_size = limit.unwrap_or(DEFAULT_SUBAGENT_HISTORY_PAGE).clamp(1, MAX_SUBAGENT_HISTORY_ITEMS);
+    let end = start.saturating_add(page_size).min(total_items);
+    let next_offset = (end < total_items).then_some(end);
+    AcpSubagentHistory {
+        session_id: session_id.to_owned(),
+        items: all_items[start..end].to_vec(),
+        truncated,
+        total_items,
+        next_offset,
+        error,
+    }
+}
 
 /// One session the agent knows about.
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -137,9 +180,13 @@ impl Session {
                 .join("；");
             return Err(format!("会话环境无法发送：{message}"));
         }
+        let cursor = match message_id.map(str::trim).filter(|id| !id.is_empty()) {
+            Some(id) => guard(&self.timeline).message_cursor(id),
+            None => guard(&self.last_cursor).clone(),
+        };
         let params = match self.version() {
-            WireVersion::V1 => protocol::v1::session_fork(&target_native, &cwd, &plan.wire, message_id),
-            WireVersion::V2 => protocol::v2::session_fork(&target_native, &cwd, &plan.wire, message_id),
+            WireVersion::V1 => protocol::v1::session_fork(&target_native, &cwd, &plan.wire, message_id, cursor.as_deref()),
+            WireVersion::V2 => protocol::v2::session_fork(&target_native, &cwd, &plan.wire, message_id, cursor.as_deref()),
         };
         let result = self
             .request("session/fork", params)

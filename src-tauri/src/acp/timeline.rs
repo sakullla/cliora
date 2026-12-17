@@ -112,6 +112,10 @@ pub struct AcpMessage {
     /// never one the agent knows. Omitted when false.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub protocol_bound: bool,
+    /// Upstream cursor anchor attached via `cursor_update`, sent back on
+    /// `session/fork` when available for exact history branching.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
 }
 
 /// One attachment of a user prompt, as the timeline shows it.
@@ -339,6 +343,24 @@ pub struct AcpSubagent {
     /// The child's own usage, as far as it reported one.
     pub usage: Option<AcpUsage>,
     pub turn_id: String,
+    /// Role label reported by a reference-backed subagent tool (e.g. `Role`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    /// Agent type / category (e.g. `TypeName` or `subagent_type`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_type: Option<String>,
+    /// Model selected for this child agent, when reported.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// Workspace directory reported for this child agent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workspace: Option<String>,
+    /// Child session/conversation identifier usable with lazy `session/load`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reference_session_id: Option<String>,
+    /// Lazy history load state: `idle`, `loading`, `loaded`, `error`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub load_state: Option<String>,
 }
 
 /// One plan of a conversation or a child session, keyed by its `planId` inside
@@ -479,7 +501,9 @@ impl AcpTimelineItem {
     fn weight(&self) -> usize {
         match self {
             Self::Message(item) => {
-                chars(&item.text) + item.attachments.iter().map(|label| chars(&label.name)).sum::<usize>()
+                chars(&item.text)
+                    + item.attachments.iter().map(|label| chars(&label.name)).sum::<usize>()
+                    + item.cursor.as_deref().map(chars).unwrap_or(0)
             }
             Self::Elicitation(item) => {
                 chars(&item.message)
@@ -520,6 +544,11 @@ impl AcpTimelineItem {
                     + item.additional_directories.as_ref().map(|list| list.iter().map(|item| chars(item)).sum()).unwrap_or(0)
                     + item.capabilities.iter().map(|item| chars(item)).sum::<usize>()
                     + item.plan.iter().map(|entry| chars(&entry.content)).sum::<usize>()
+                    + item.role.as_deref().map(chars).unwrap_or(0)
+                    + item.agent_type.as_deref().map(chars).unwrap_or(0)
+                    + item.model.as_deref().map(chars).unwrap_or(0)
+                    + item.workspace.as_deref().map(chars).unwrap_or(0)
+                    + item.reference_session_id.as_deref().map(chars).unwrap_or(0)
             }
             Self::Plan(item) => {
                 item.entries.iter().map(|entry| chars(&entry.content)).sum::<usize>() + item.markdown.as_deref().map(chars).unwrap_or(0)
@@ -1477,6 +1506,7 @@ impl Timeline {
             sender: None,
             recipient: None,
             protocol_bound: false,
+            cursor: None,
         }));
         ChunkOutcome {
             id,
@@ -1537,6 +1567,7 @@ impl Timeline {
                     sender: clipped(sender),
                     recipient: clipped(recipient),
                     protocol_bound: false,
+                    cursor: None,
                 })
             }
         };
@@ -1632,6 +1663,7 @@ impl Timeline {
             recipient: local.recipient.or(echo.recipient),
             // `to` is the id the agent confirmed.
             protocol_bound: true,
+            cursor: local.cursor.or(echo.cursor),
         });
         let removed = self.items.remove(to_index);
         self.weight = self.weight.saturating_sub(removed.weight());
@@ -1642,6 +1674,104 @@ impl Timeline {
         self.weight = self.weight.saturating_sub(old_weight) + merged.weight();
         self.items[from_index] = merged;
         (to.to_owned(), true)
+    }
+
+    /// Bind an upstream cursor anchor from `cursor_update` onto the referenced
+    /// root message (or the latest root user message of the active/latest turn).
+    /// Returns the updated item when the cursor actually changed.
+    pub fn attach_cursor(
+        &mut self,
+        message_id: Option<&str>,
+        turn_id: &str,
+        cursor: &str,
+    ) -> Option<AcpTimelineItem> {
+        let bounded = cap(cursor.trim(), 500).0;
+        if bounded.is_empty() {
+            return None;
+        }
+        let target_index = if let Some(id) = message_id.map(str::trim).filter(|id| !id.is_empty()) {
+            self.position(id)
+        } else {
+            self.items
+                .iter()
+                .rposition(|item| {
+                    matches!(
+                        item,
+                        AcpTimelineItem::Message(message)
+                            if message.role == "user"
+                                && message.subagent.is_none()
+                                && (turn_id.is_empty() || message.turn_id == turn_id)
+                    )
+                })
+                .or_else(|| {
+                    self.items.iter().rposition(|item| {
+                        matches!(
+                            item,
+                            AcpTimelineItem::Message(message)
+                                if message.role == "user" && message.subagent.is_none()
+                        )
+                    })
+                })
+        }?;
+        let AcpTimelineItem::Message(message) = &mut self.items[target_index] else {
+            return None;
+        };
+        if message.subagent.is_some() || message.cursor.as_deref() == Some(bounded.as_str()) {
+            return None;
+        }
+        let old_weight = message.cursor.as_deref().map(chars).unwrap_or(0);
+        self.weight = self.weight.saturating_sub(old_weight) + chars(&bounded);
+        message.cursor = Some(bounded);
+        Some(self.items[target_index].clone())
+    }
+
+    /// Look up the cursor anchor retained for one root message id.
+    pub fn message_cursor(&self, message_id: &str) -> Option<String> {
+        match self.get(message_id) {
+            Some(AcpTimelineItem::Message(message)) if message.subagent.is_none() => message.cursor.clone(),
+            _ => None,
+        }
+    }
+
+    /// Apply adapter-normalized tool metadata (such as `toolSummary` title or
+    /// inferred file locations) onto an existing tool call in place.
+    pub fn apply_tool_patch(
+        &mut self,
+        subagent: Option<&str>,
+        call_id: &str,
+        title: Option<&str>,
+        tool_kind_override: Option<&'static str>,
+        locations: &[AcpToolLocation],
+    ) -> Option<AcpToolCall> {
+        let id = tool_item_id(subagent, call_id);
+        let AcpTimelineItem::Tool(existing) = self.get(&id)? else {
+            return None;
+        };
+        let mut call = existing.clone();
+        let mut changed = false;
+        if let Some(next_title) = title.map(str::trim).filter(|t| !t.is_empty()) {
+            let capped = cap(next_title, 1_000).0;
+            if call.title != capped {
+                call.title = capped;
+                changed = true;
+            }
+        }
+        if let Some(kind) = tool_kind_override {
+            if call.tool_kind != kind {
+                call.tool_kind = kind;
+                changed = true;
+            }
+        }
+        if call.locations.is_empty() && !locations.is_empty() {
+            call.locations = locations.iter().take(MAX_TOOL_ENTRIES).cloned().collect();
+            changed = true;
+        }
+        if changed {
+            self.upsert(AcpTimelineItem::Tool(call.clone()));
+            Some(call)
+        } else {
+            None
+        }
     }
 
     /// Create or merge one tool call. A call first seen through an update (or
@@ -1936,6 +2066,12 @@ impl Timeline {
                 config: Vec::new(),
                 usage: None,
                 turn_id: turn_id.to_owned(),
+                role: None,
+                agent_type: None,
+                model: None,
+                workspace: None,
+                reference_session_id: None,
+                load_state: None,
             },
         };
         let text = |value: &Value| value.as_str().map(|text| cap(text, 1_000).0);
@@ -1948,6 +2084,45 @@ impl Timeline {
             Patch::Missing => {}
             Patch::Clear => entry.description = None,
             Patch::Value(value) => entry.description = text(value),
+        }
+        match patch(update, "role") {
+            Patch::Missing => {}
+            Patch::Clear => entry.role = None,
+            Patch::Value(value) => entry.role = value.as_str().map(|s| cap(s, 200).0),
+        }
+        match patch(update, "agentType") {
+            Patch::Missing => {}
+            Patch::Clear => entry.agent_type = None,
+            Patch::Value(value) => entry.agent_type = value.as_str().map(|s| cap(s, 200).0),
+        }
+        match patch(update, "model") {
+            Patch::Missing => {}
+            Patch::Clear => entry.model = None,
+            Patch::Value(value) => entry.model = value.as_str().map(|s| cap(s, 200).0),
+        }
+        match patch(update, "workspace") {
+            Patch::Missing => {}
+            Patch::Clear => entry.workspace = None,
+            Patch::Value(value) => entry.workspace = value.as_str().map(|s| cap(s, 4_096).0),
+        }
+        match patch(update, "referenceSessionId") {
+            Patch::Missing => {}
+            Patch::Clear => entry.reference_session_id = None,
+            Patch::Value(value) => entry.reference_session_id = value.as_str().map(|s| cap(s, 500).0),
+        }
+        match patch(update, "loadState") {
+            Patch::Missing => {}
+            Patch::Clear => entry.load_state = None,
+            Patch::Value(value) => entry.load_state = value.as_str().map(|s| cap(s, 64).0),
+        }
+        match patch(update, "summary") {
+            Patch::Missing => {}
+            Patch::Clear => entry.summary.clear(),
+            Patch::Value(value) => {
+                if let Some(raw) = value.as_str() {
+                    entry.summary = Self::clip_summary(raw);
+                }
+            }
         }
         match patch(update, "state") {
             Patch::Missing => {}
@@ -2025,7 +2200,10 @@ impl Timeline {
             Patch::Clear => entry.usage = None,
             Patch::Value(value) => entry.usage = super::capabilities::parse_usage(value),
         }
-        entry.summary = self.subagent_summary_for(session_id, entry.state.as_deref());
+        let derived_summary = self.subagent_summary_for(session_id, entry.state.as_deref());
+        if !derived_summary.is_empty() {
+            entry.summary = derived_summary;
+        }
         self.upsert(AcpTimelineItem::Subagent(entry.clone()));
         entry
     }
@@ -2040,7 +2218,7 @@ impl Timeline {
             _ => return None,
         };
         let summary = self.subagent_summary_for(session_id, existing.state.as_deref());
-        if summary == existing.summary {
+        if summary.is_empty() || summary == existing.summary {
             return None;
         }
         let mut updated = existing;
@@ -2423,6 +2601,7 @@ mod tests {
             sender: None,
             recipient: None,
             protocol_bound: false,
+            cursor: None,
         }));
         timeline.append_chunk("user", Some("u-1"), None, "turn-1", "请看图（回显）");
         assert_eq!(timeline.items().len(), 2);
@@ -2450,6 +2629,7 @@ mod tests {
             sender: None,
             recipient: None,
             protocol_bound: false,
+            cursor: None,
         }));
         let (kept, changed) = timeline.rekey_user_message("turn-2-user", "a-1");
         assert_eq!(kept, "turn-2-user");

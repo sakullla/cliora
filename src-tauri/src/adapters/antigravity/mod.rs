@@ -116,6 +116,7 @@
 //! * Quota: no verified contract (`/usage` is a TUI subscription panel, not
 //!   a local statistic) — that port stays absent by design.
 
+mod acp;
 pub(crate) mod agents;
 pub(crate) mod configuration;
 pub(crate) mod history;
@@ -243,6 +244,43 @@ impl CliAdapter for Antigravity {
                 yolo: Some(super::AcpYolo::Client),
             },
         )
+    }
+
+    fn acp_terminal_login_args(&self) -> Option<Vec<String>> {
+        Some(vec!["--login".into()])
+    }
+
+    fn acp_accepts_agent(&self) -> bool {
+        true
+    }
+
+    fn acp_accepts_session_options(&self) -> bool {
+        true
+    }
+
+    fn acp_launch_args(&self, ctx: &super::AcpLaunchContext) -> Vec<String> {
+        acp::launch_args(ctx)
+    }
+
+    fn acp_augment_capabilities(
+        &self,
+        init_result: &Value,
+        descriptor: &mut crate::acp::AcpAgentDescriptor,
+        env: &mut crate::acp::protocol::EnvironmentSupport,
+    ) {
+        acp::augment_capabilities(init_result, descriptor, env);
+    }
+
+    fn acp_user_question(&self, tool: &Value) -> bool {
+        acp::is_user_question(tool)
+    }
+
+    fn acp_normalize_tool_call(&self, update: &Value) -> Option<super::AcpAdapterProjection> {
+        acp::normalize_tool_call(update)
+    }
+
+    fn acp_extract_usage_meta(&self, update: &Value) -> Option<crate::acp::AcpUsageMeta> {
+        acp::extract_usage_meta(update)
     }
 
     fn npm_package(&self) -> &'static str {

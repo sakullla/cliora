@@ -98,13 +98,27 @@ pub fn session_close(native: &str) -> Value {
 }
 
 /// `session/fork`: branch an existing session into a new native session id.
-pub fn session_fork(native: &str, cwd: &str, wire: &WireEnvironment, message_id: Option<&str>) -> Value {
+pub fn session_fork(
+    native: &str,
+    cwd: &str,
+    wire: &WireEnvironment,
+    message_id: Option<&str>,
+    cursor: Option<&str>,
+) -> Value {
     let mut params = json!({ "sessionId": native, "cwd": cwd });
     environment(&mut params, wire);
     if let Some(message_id) = message_id.map(str::trim).filter(|id| !id.is_empty()) {
         params["messageId"] = Value::String(message_id.to_owned());
     }
+    if let Some(cursor) = cursor.map(str::trim).filter(|value| !value.is_empty()) {
+        params["cursor"] = Value::String(cursor.to_owned());
+    }
     params
+}
+
+/// `session/compact`: request native context compaction when declared.
+pub fn session_compact(native: &str) -> Value {
+    json!({ "sessionId": native })
 }
 
 pub fn session_delete(native: &str) -> Value {
@@ -201,6 +215,7 @@ pub fn agent_descriptor(result: &Value) -> (AcpAgentDescriptor, EnvironmentSuppo
             close: marker(&session, &[]) || marker(&session, &["close"]),
             delete: marker(&session, &["delete"]),
             fork: marker(&session, &["fork"]),
+            compact: marker(&session, &["compact"]),
         },
         // v2 removed session/load: a restore is always resume + replayFrom.
         load_session: false,
@@ -208,6 +223,7 @@ pub fn agent_descriptor(result: &Value) -> (AcpAgentDescriptor, EnvironmentSuppo
         auth_methods: auth_methods(result, &capabilities),
         // The sign-out method is published under the authentication capability.
         logout: marker(&capabilities, &["auth", "logout"]),
+        extensions: None,
     };
     let support = EnvironmentSupport {
         system_prompt: match (append, override_mode) {

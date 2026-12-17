@@ -540,7 +540,7 @@ pub fn plan_environment_with_resolver(
             plan.skipped.push(EnvironmentIssue::new(
                 "systemPrompt.mode",
                 match (version, support.system_prompt) {
-                    (WireVersion::V1, _) => "v1 没有标准系统提示通道，这项配置没有发送",
+                    (WireVersion::V1, SystemPromptSupport::None) => "v1 没有标准系统提示通道，这项配置没有发送",
                     (_, SystemPromptSupport::None) => "该 agent 未声明系统提示支持（capabilities.session.systemPrompt），这项配置没有发送",
                     _ => "该 agent 只声明了追加模式，覆盖模式没有发送",
                 },

@@ -25,10 +25,14 @@ pub fn initialize(services: &crate::acp::AcpClientServices) -> Value {
 }
 
 /// The session environment exactly as v1 encodes it: the extra directories only
-/// when there are any (an existing fixture sends none) and the whole MCP set.
+/// when there are any (an existing fixture sends none), optional adapter-gated
+/// systemPrompt, and the whole MCP set.
 fn environment(params: &mut Value, wire: &WireEnvironment) {
     if !wire.additional_directories.is_empty() {
         params["additionalDirectories"] = json!(wire.additional_directories);
+    }
+    if let Some(prompt) = &wire.system_prompt {
+        params["systemPrompt"] = prompt.clone();
     }
     params["mcpServers"] = json!(wire.mcp_servers);
 }
@@ -52,13 +56,27 @@ pub fn session_load(native: &str, cwd: &str, wire: &WireEnvironment) -> Value {
 }
 
 /// `session/fork`: branch an existing session into a new native session id.
-pub fn session_fork(native: &str, cwd: &str, wire: &WireEnvironment, message_id: Option<&str>) -> Value {
+pub fn session_fork(
+    native: &str,
+    cwd: &str,
+    wire: &WireEnvironment,
+    message_id: Option<&str>,
+    cursor: Option<&str>,
+) -> Value {
     let mut params = json!({ "sessionId": native, "cwd": cwd });
     environment(&mut params, wire);
     if let Some(message_id) = message_id.map(str::trim).filter(|id| !id.is_empty()) {
         params["messageId"] = Value::String(message_id.to_owned());
     }
+    if let Some(cursor) = cursor.map(str::trim).filter(|value| !value.is_empty()) {
+        params["cursor"] = Value::String(cursor.to_owned());
+    }
     params
+}
+
+/// `session/compact`: request native context compaction when declared.
+pub fn session_compact(native: &str) -> Value {
+    json!({ "sessionId": native })
 }
 
 pub fn session_close(native: &str) -> Value {

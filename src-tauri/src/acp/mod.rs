@@ -96,9 +96,9 @@ use crate::launch::LaunchPlan;
 
 pub use capabilities::{
     AcpAgentDescriptor, AcpAuthMethod, AcpAvailableCommand, AcpConfigChoice, AcpConfigOption, AcpCost,
-    AcpImplementation, AcpMode, AcpModel, AcpModels, AcpModes, AcpPlanEntry, AcpPromptCapabilities,
+    AcpImplementation, AcpMode, AcpModel, AcpModelUsage, AcpModels, AcpModes, AcpPlanEntry, AcpPromptCapabilities,
     AcpPromptSuggestion, AcpSessionCapabilities, AcpSessionConfig, AcpSessionInfo, AcpSystemPromptSupport, AcpUsage,
-    LEGACY_MODEL_CONFIG_ID,
+    AcpUsageMeta, LEGACY_MODEL_CONFIG_ID,
 };
 pub use checkpoint::{
     AcpCheckpointList, AcpCheckpointSummary, AcpHunkRange, AcpHunkRevertResult, AcpReviewFileDiff, AcpRevertFilePlan,
@@ -108,7 +108,7 @@ pub use worktree_diff::{AcpWorktreeChange, AcpWorktreeChanges, AcpWorktreeFileDi
 pub use access::{AccessAnswer, AccessKind};
 pub use drafts::AcpDraftAttachment;
 pub use files::AcpFileList;
-pub use history::{AcpNativeSession, AcpNativeSessionPage};
+pub use history::{AcpNativeSession, AcpNativeSessionPage, AcpSubagentHistory};
 pub use media::{AcpMediaBlob, AcpMediaRecord};
 pub use protocol::{
     sanitize_initial_settings, AcpConnectionDescriptor, AcpDowngradeReason, AcpInitialSetting, InitialSettingSelector, McpServerSpec,
@@ -907,6 +907,25 @@ enum Scope {
     Foreign,
 }
 
+/// Remembers a suppressed adapter-projected tool call so sparse follow-up
+/// `tool_call_update` frames preserve tool identity and never resurrect raw cards.
+#[derive(Clone, Debug)]
+struct ProjectedToolState {
+    tool_identity: Value,
+    subagent_session_id: Option<String>,
+    suppressed: bool,
+}
+
+/// Isolated, bounded read-only capture used while lazily loading one child
+/// subagent's history via `session/load` or `session/resume(replay=true)`.
+/// Never touches the parent session's `native_session_id` or `replaying`.
+struct SubagentHistoryCapture {
+    child_session_id: String,
+    timeline: Timeline,
+    item_limit: usize,
+    truncated: bool,
+}
+
 pub(crate) struct Session {
     ssh_owner: Option<(uuid::Uuid, bool)>,
     id: String,
@@ -1065,6 +1084,18 @@ pub(crate) struct Session {
     suggestions: Mutex<Vec<AcpPromptSuggestion>>,
     /// Local Git turn-level read-only checkpoints (empty for non-local/non-Git).
     checkpoints: Mutex<checkpoint::CheckpointStore>,
+    /// Logout JSON-RPC method negotiated during initialize (`"logout"` or `"auth/logout"`).
+    logout_method: Mutex<Option<&'static str>>,
+    /// Latest root-scope cursor anchor reported by `cursor_update`.
+    last_cursor: Mutex<Option<String>>,
+    /// Suppressed/projected tool calls tracked by `toolCallId` across sparse updates.
+    projected_tools: Mutex<HashMap<String, ProjectedToolState>>,
+    /// Task items accumulated by adapter `PlanTaskUpsert` projections per `plan_id`.
+    plan_tasks: Mutex<HashMap<String, Vec<(String, AcpPlanEntry)>>>,
+    /// Active isolated subagent history loader, if one is currently running.
+    subagent_loader: Mutex<Option<SubagentHistoryCapture>>,
+    /// Bounded in-memory cache of lazily loaded child subagent histories.
+    subagent_histories: Mutex<HashMap<String, (Vec<AcpTimelineItem>, bool)>>,
 }
 
 /// How one connection attempt starts: the version it asks for, its generation
@@ -1242,6 +1273,12 @@ impl Session {
             bind: Mutex::new(session_transport.bind),
             suggestions: Mutex::new(Vec::new()),
             checkpoints: Mutex::new(checkpoint::CheckpointStore::default()),
+            logout_method: Mutex::new(None),
+            last_cursor: Mutex::new(None),
+            projected_tools: Mutex::new(HashMap::new()),
+            plan_tasks: Mutex::new(HashMap::new()),
+            subagent_loader: Mutex::new(None),
+            subagent_histories: Mutex::new(HashMap::new()),
         }
     }
 
@@ -1783,6 +1820,28 @@ impl Session {
     }
 
     fn handle_request(self: &Arc<Self>, method: &str, id: Value, params: Value) {
+        if let Some(sent) = params.get("sessionId").and_then(Value::as_str) {
+            let is_loading_child = {
+                let native = guard(&self.native_session_id);
+                let loader = guard(&self.subagent_loader);
+                native.as_deref() != Some(sent)
+                    && loader.as_ref().is_some_and(|cap| cap.child_session_id == sent)
+            };
+            if is_loading_child {
+                match method {
+                    "session/request_permission" => {
+                        let _ = self.answer_permission(&id, json!({ "outcome": "cancelled" }));
+                    }
+                    "elicitation/create" => {
+                        self.answer_result(&id, json!({ "action": "cancel" }));
+                    }
+                    _ => {
+                        self.answer_error(&id, -32601, "子会话历史回放为只读模式");
+                    }
+                }
+                return;
+            }
+        }
         match method {
             "session/request_permission" => self.open_permission(id, params),
             "elicitation/create" => {
@@ -2129,7 +2188,17 @@ impl Session {
             "$/cancel_request" => self.cancel_client_request(&params),
             "auth/status_update" | "_auth/status_update" => self.apply_auth_status_update(&params),
             "$/progress" | "notifications/progress" | "session/status_update" => {}
-            _ => self.diagnostic(&format!("未处理的通知：{method}")),
+            _ => {
+                let projection = crate::adapters::Registry::builtins()
+                    .get(&self.tool_id)
+                    .and_then(|adapter| adapter.acp_normalize_notification(method, &params));
+                if let Some(projection) = projection {
+                    let _order = self.order();
+                    self.apply_adapter_projection(projection, None, None);
+                } else {
+                    self.diagnostic(&format!("未处理的通知：{method}"));
+                }
+            }
         }
     }
 
@@ -2204,6 +2273,9 @@ impl Session {
     }
 
     fn apply_update(&self, params: Value) {
+        if self.capture_subagent_history_update(&params) {
+            return;
+        }
         let subagent = match self.scope_of(&params) {
             Scope::Root => None,
             Scope::Child(child) => Some(child),
@@ -2304,10 +2376,14 @@ impl Session {
                 self.emit_update(AcpUpdate::Info { info });
             }
             "usage_update" => {
-                let Some(usage) = capabilities::parse_usage(&update) else {
+                let Some(mut usage) = capabilities::parse_usage(&update) else {
                     self.diagnostic("用量更新缺少字段，已忽略");
                     return;
                 };
+                let extra_meta = crate::adapters::Registry::builtins()
+                    .get(&self.tool_id)
+                    .and_then(|adapter| adapter.acp_extract_usage_meta(&update));
+                usage.meta = capabilities::merge_usage_meta(usage.meta, extra_meta);
                 let (info, prev_used) = {
                     let mut info = guard(&self.info);
                     let prev_used = info.usage.as_ref().map(|prev| prev.used);
@@ -2373,11 +2449,23 @@ impl Session {
                 *guard(&self.suggestions) = suggestions.clone();
                 self.emit_update(AcpUpdate::Suggestions { suggestions });
             }
-            // Cursors announce fork/rewind points; `_`-prefixed kinds are
-            // reserved implementation extensions.
-            "vcs_state_changed" | "heartbeat" | "ping" | "cursor_update" => {}
+            "cursor_update" => {
+                if child.is_none() {
+                    self.apply_cursor_update(&update);
+                }
+            }
+            "vcs_state_changed" | "heartbeat" | "ping" => {}
             other if other.starts_with('_') => {}
-            other => self.diagnostic_once(&format!("未处理的会话更新：{other}")),
+            other => {
+                let projection = crate::adapters::Registry::builtins()
+                    .get(&self.tool_id)
+                    .and_then(|adapter| adapter.acp_normalize_notification(other, &update));
+                if let Some(projection) = projection {
+                    self.apply_adapter_projection(projection, child, None);
+                } else {
+                    self.diagnostic_once(&format!("未处理的会话更新：{other}"));
+                }
+            }
         }
     }
 
@@ -2753,9 +2841,367 @@ impl Session {
         self.trim_timeline();
     }
 
+    fn apply_cursor_update(&self, update: &Value) {
+        let Some(cursor) = update
+            .get("cursorId")
+            .or_else(|| update.get("cursor"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        else {
+            return;
+        };
+        let bounded = timeline::cap(cursor, 500).0;
+        *guard(&self.last_cursor) = Some(bounded.clone());
+        let anchor_message_id = update
+            .get("anchor")
+            .and_then(|anchor| anchor.get("messageId"))
+            .or_else(|| update.get("messageId"))
+            .and_then(Value::as_str);
+        let turn_id = self.current_turn_id();
+        let updated = guard(&self.timeline).attach_cursor(anchor_message_id, &turn_id, &bounded);
+        if let Some(item) = updated {
+            self.emit_update(AcpUpdate::Item { item });
+        }
+    }
+
+    /// Merge remembered tool identity onto a sparse follow-up `tool_call_update`
+    /// so adapter normalizers can still identify the tool when the agent omits
+    /// `name`/`title`/`_meta` on completion.
+    fn enrich_projected_tool_update(&self, call_id: Option<&str>, update: &Value) -> Value {
+        let Some(call_id) = call_id else {
+            return update.clone();
+        };
+        let remembered = guard(&self.projected_tools).get(call_id).cloned();
+        let Some(state) = remembered else {
+            return update.clone();
+        };
+        let mut merged = update.clone();
+        if let (Some(dst), Some(src)) = (merged.as_object_mut(), state.tool_identity.as_object()) {
+            for key in ["name", "toolName", "title", "_meta"] {
+                if !dst.contains_key(key) {
+                    if let Some(value) = src.get(key) {
+                        dst.insert(key.to_owned(), value.clone());
+                    }
+                }
+            }
+        }
+        merged
+    }
+
+    fn extract_tool_identity(update: &Value) -> Value {
+        let mut map = serde_json::Map::new();
+        for key in ["name", "toolName", "title", "_meta"] {
+            if let Some(value) = update.get(key) {
+                map.insert(key.to_owned(), value.clone());
+            }
+        }
+        Value::Object(map)
+    }
+
+    fn record_projected_tool(
+        &self,
+        call_id: Option<&str>,
+        update: &Value,
+        subagent_session_id: Option<String>,
+        suppressed: bool,
+    ) {
+        let Some(call_id) = call_id else {
+            return;
+        };
+        let mut map = guard(&self.projected_tools);
+        if map.len() >= 1_024 && !map.contains_key(call_id) {
+            map.clear();
+        }
+        let mut identity = map
+            .get(call_id)
+            .and_then(|existing| existing.tool_identity.as_object().cloned())
+            .unwrap_or_default();
+        if let Some(fresh) = Self::extract_tool_identity(update).as_object() {
+            for (k, v) in fresh {
+                identity.entry(k.clone()).or_insert_with(|| v.clone());
+            }
+        }
+        let prev_subagent = map.get(call_id).and_then(|existing| existing.subagent_session_id.clone());
+        map.insert(
+            call_id.to_owned(),
+            ProjectedToolState {
+                tool_identity: Value::Object(identity),
+                subagent_session_id: subagent_session_id.or(prev_subagent),
+                suppressed,
+            },
+        );
+    }
+
+    /// Apply a shared domain projection returned by an adapter ACP hook.
+    /// Returns `true` when the raw tool call card should be suppressed.
+    fn apply_adapter_projection(
+        &self,
+        projection: crate::adapters::AcpAdapterProjection,
+        subagent: Option<&str>,
+        call_id: Option<&str>,
+    ) -> bool {
+        use crate::adapters::AcpAdapterProjection;
+        let turn_id = self.current_turn_id();
+        match projection {
+            AcpAdapterProjection::PlanSteps { plan_id, entries, markdown, suppress_tool } => {
+                let owner = subagent.and_then(|child| guard(&self.children).get(child).cloned().flatten());
+                let (item, child_item) = {
+                    let mut timeline = guard(&self.timeline);
+                    let item = timeline.upsert_plan(subagent, &turn_id, &plan_id, entries.clone(), markdown.map(Some));
+                    let child_item = subagent.map(|child| {
+                        AcpTimelineItem::Subagent(timeline.sync_subagent_plan(child, owner.as_deref(), &turn_id))
+                    });
+                    (item, child_item)
+                };
+                if subagent.is_none() {
+                    *guard(&self.plan) = entries.clone();
+                    self.emit_update(AcpUpdate::Plan { entries });
+                }
+                self.emit_update(AcpUpdate::Item { item: AcpTimelineItem::Plan(item) });
+                if let Some(child_item) = child_item {
+                    self.emit_update(AcpUpdate::Item { item: child_item });
+                }
+                self.trim_timeline();
+                suppress_tool
+            }
+            AcpAdapterProjection::PlanTaskUpsert { plan_id, task_id, content, status, priority, suppress_tool } => {
+                let entries = {
+                    let mut tasks_map = guard(&self.plan_tasks);
+                    let list = tasks_map.entry(plan_id.clone()).or_default();
+                    if let Some((_, existing)) = list.iter_mut().find(|(id, _)| id == &task_id) {
+                        if let Some(text) = content.filter(|t| !t.trim().is_empty()) {
+                            existing.content = text;
+                        }
+                        if let Some(next_status) = status {
+                            existing.status = next_status;
+                        }
+                        if let Some(next_priority) = priority {
+                            existing.priority = next_priority;
+                        }
+                    } else if list.len() < 200 {
+                        list.push((
+                            task_id,
+                            AcpPlanEntry {
+                                content: content.unwrap_or_else(|| "任务".to_owned()),
+                                priority: priority.unwrap_or("medium"),
+                                status: status.unwrap_or("pending"),
+                            },
+                        ));
+                    }
+                    list.iter().map(|(_, entry)| entry.clone()).collect::<Vec<_>>()
+                };
+                self.apply_adapter_projection(
+                    AcpAdapterProjection::PlanSteps { plan_id, entries, markdown: None, suppress_tool },
+                    subagent,
+                    call_id,
+                )
+            }
+            AcpAdapterProjection::SubagentRef { subagent: proj, suppress_tool }
+            | AcpAdapterProjection::SubagentPatch { subagent: proj, suppress_tool } => {
+                let native = guard(&self.native_session_id).clone();
+                // If an earlier call update created a provisional card under
+                // `call_id` and a later update revealed `reference_session_id`,
+                // migrate the card cleanly in place so there are zero duplicates.
+                let prev_id = call_id.and_then(|cid| {
+                    guard(&self.projected_tools)
+                        .get(cid)
+                        .and_then(|state| state.subagent_session_id.clone())
+                });
+                let target_session_id = if !proj.session_id.trim().is_empty() {
+                    proj.session_id.trim().to_owned()
+                } else if let Some(ref_id) = proj.reference_session_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    ref_id.to_owned()
+                } else if let Some(prev) = prev_id.clone() {
+                    prev
+                } else if let Some(cid) = call_id {
+                    cid.to_owned()
+                } else {
+                    return suppress_tool;
+                };
+                if native.as_deref() == Some(target_session_id.as_str()) {
+                    return suppress_tool;
+                }
+                let mut patch = serde_json::Map::new();
+                if let Some(title) = proj.title.as_deref().filter(|s| !s.trim().is_empty()) {
+                    patch.insert("title".into(), Value::String(title.to_owned()));
+                }
+                if let Some(description) = proj.description.as_deref().filter(|s| !s.trim().is_empty()) {
+                    patch.insert("description".into(), Value::String(description.to_owned()));
+                }
+                if let Some(role) = proj.role.as_deref().filter(|s| !s.trim().is_empty()) {
+                    patch.insert("role".into(), Value::String(role.to_owned()));
+                }
+                if let Some(agent_type) = proj.agent_type.as_deref().filter(|s| !s.trim().is_empty()) {
+                    patch.insert("agentType".into(), Value::String(agent_type.to_owned()));
+                }
+                if let Some(model) = proj.model.as_deref().filter(|s| !s.trim().is_empty()) {
+                    patch.insert("model".into(), Value::String(model.to_owned()));
+                }
+                if let Some(workspace) = proj.workspace.as_deref().filter(|s| !s.trim().is_empty()) {
+                    patch.insert("workspace".into(), Value::String(workspace.to_owned()));
+                    patch.insert("cwd".into(), Value::String(workspace.to_owned()));
+                }
+                if let Some(ref_id) = proj.reference_session_id.as_deref().filter(|s| !s.trim().is_empty()) {
+                    patch.insert("referenceSessionId".into(), Value::String(ref_id.to_owned()));
+                }
+                if let Some(state) = proj.state.as_deref().filter(|s| !s.trim().is_empty()) {
+                    patch.insert("state".into(), Value::String(state.to_owned()));
+                }
+                if let Some(summary) = proj.summary.as_deref().filter(|s| !s.trim().is_empty()) {
+                    patch.insert("summary".into(), Value::String(summary.to_owned()));
+                }
+                // Register child session ownership so live child updates and
+                // permission requests route to `Scope::Child(...)`.
+                {
+                    let mut children = guard(&self.children);
+                    children.entry(target_session_id.clone()).or_insert_with(|| subagent.map(ToOwned::to_owned));
+                    if let Some(ref_id) = proj.reference_session_id.as_deref().filter(|s| !s.trim().is_empty()) {
+                        if native.as_deref() != Some(ref_id) {
+                            children.entry(ref_id.to_owned()).or_insert_with(|| subagent.map(ToOwned::to_owned));
+                        }
+                    }
+                }
+                let entry = {
+                    let mut timeline = guard(&self.timeline);
+                    // Carry forward earlier metadata if migrating from provisional call_id.
+                    if let Some(prev) = prev_id.as_deref().filter(|p| *p != target_session_id.as_str()) {
+                        let prev_item_id = timeline::subagent_item_id(prev);
+                        if let Some(AcpTimelineItem::Subagent(old)) = timeline.get(&prev_item_id).cloned() {
+                            if !patch.contains_key("title") {
+                                if let Some(v) = old.title { patch.insert("title".into(), Value::String(v)); }
+                            }
+                            if !patch.contains_key("description") {
+                                if let Some(v) = old.description { patch.insert("description".into(), Value::String(v)); }
+                            }
+                            if !patch.contains_key("role") {
+                                if let Some(v) = old.role { patch.insert("role".into(), Value::String(v)); }
+                            }
+                            if !patch.contains_key("agentType") {
+                                if let Some(v) = old.agent_type { patch.insert("agentType".into(), Value::String(v)); }
+                            }
+                            if !patch.contains_key("model") {
+                                if let Some(v) = old.model { patch.insert("model".into(), Value::String(v)); }
+                            }
+                            if !patch.contains_key("workspace") {
+                                if let Some(v) = old.workspace { patch.insert("workspace".into(), Value::String(v)); }
+                            }
+                            if !patch.contains_key("summary") && !old.summary.is_empty() {
+                                patch.insert("summary".into(), Value::String(old.summary));
+                            }
+                            timeline.remove(&prev_item_id);
+                        }
+                    }
+                    let existing_load_state = match timeline.get(&timeline::subagent_item_id(&target_session_id)) {
+                        Some(AcpTimelineItem::Subagent(existing)) => existing.load_state.clone(),
+                        _ => None,
+                    };
+                    if existing_load_state.is_none() && patch.contains_key("referenceSessionId") {
+                        patch.insert("loadState".into(), Value::String("idle".into()));
+                    }
+                    let owner = guard(&self.children).get(&target_session_id).cloned().flatten();
+                    timeline.patch_subagent(&target_session_id, owner.as_deref(), &turn_id, &Value::Object(patch))
+                };
+                if let Some(cid) = call_id {
+                    self.record_projected_tool(Some(cid), &Value::Null, Some(target_session_id), suppress_tool);
+                }
+                self.emit_update(AcpUpdate::Item { item: AcpTimelineItem::Subagent(entry) });
+                self.trim_timeline();
+                suppress_tool
+            }
+            AcpAdapterProjection::CompactionSettled { compaction_id, status, summary } => {
+                if guard(&self.timeline).has_running_compaction(subagent) {
+                    let settled = guard(&self.timeline).settle_running_compactions(subagent, status);
+                    if subagent.is_none() {
+                        *guard(&self.compaction_baseline_used) = None;
+                    }
+                    for mut item in settled {
+                        if let Some(text) = summary.as_deref().filter(|s| !s.trim().is_empty()) {
+                            let updated = guard(&self.timeline).upsert_compaction(
+                                subagent,
+                                &turn_id,
+                                &item.compaction_id,
+                                Some(status),
+                                Some(text),
+                                item.progress,
+                            );
+                            item = updated;
+                        }
+                        self.emit_update(AcpUpdate::Item { item: AcpTimelineItem::Compaction(item) });
+                    }
+                } else {
+                    let cid = compaction_id.unwrap_or_else(|| format!("compaction-{turn_id}"));
+                    let item = guard(&self.timeline).upsert_compaction(
+                        subagent,
+                        &turn_id,
+                        &cid,
+                        Some(status),
+                        summary.as_deref(),
+                        None,
+                    );
+                    self.emit_update(AcpUpdate::Item { item: AcpTimelineItem::Compaction(item) });
+                }
+                self.trim_timeline();
+                false
+            }
+            AcpAdapterProjection::ToolSummary { .. } => false,
+        }
+    }
+
     fn upsert_tool(&self, update: &Value, subagent: Option<&str>) {
         let turn_id = self.current_turn_id();
         let call_id = update.get("toolCallId").and_then(Value::as_str);
+        let enriched = self.enrich_projected_tool_update(call_id, update);
+        let projection = crate::adapters::Registry::builtins()
+            .get(&self.tool_id)
+            .and_then(|adapter| adapter.acp_normalize_tool_call(&enriched));
+        let mut tool_patch: Option<crate::adapters::AcpToolPatch> = None;
+        match projection {
+            Some(crate::adapters::AcpAdapterProjection::ToolSummary { patch }) => {
+                tool_patch = Some(patch);
+            }
+            Some(other) => {
+                let suppress = self.apply_adapter_projection(other, subagent, call_id);
+                if suppress {
+                    self.record_projected_tool(call_id, &enriched, None, true);
+                    if !self.replaying.load(Ordering::SeqCst) {
+                        self.settle_running_compactions(subagent, "completed");
+                    }
+                    return;
+                }
+            }
+            None => {
+                // Sparse completion update for a previously suppressed tool call:
+                // keep it suppressed (and settle its subagent state if any).
+                if let Some(state) = call_id.and_then(|cid| guard(&self.projected_tools).get(cid).cloned()) {
+                    if state.suppressed {
+                        if let (Some(sub_id), Some(raw_status)) = (
+                            state.subagent_session_id.as_deref(),
+                            update.get("status").and_then(Value::as_str),
+                        ) {
+                            let mapped_state = match raw_status {
+                                "completed" => Some("idle"),
+                                "failed" => Some("failed"),
+                                "cancelled" | "canceled" => Some("cancelled"),
+                                "in_progress" | "pending" => Some("running"),
+                                _ => None,
+                            };
+                            if let Some(mapped) = mapped_state {
+                                let owner = guard(&self.children).get(sub_id).cloned().flatten();
+                                let entry = guard(&self.timeline).patch_subagent(
+                                    sub_id,
+                                    owner.as_deref(),
+                                    &turn_id,
+                                    &json!({ "state": mapped }),
+                                );
+                                self.emit_update(AcpUpdate::Item { item: AcpTimelineItem::Subagent(entry) });
+                            }
+                        }
+                        return;
+                    }
+                }
+            }
+        }
         // v2 tool results can address their images and audio by media id, so those
         // bytes are kept. A v1 result has no such address in the timeline: keeping
         // its bytes would spend the bounded media budget on something nothing can
@@ -2766,7 +3212,7 @@ impl Session {
         };
         let (call, refreshed_subagent) = {
             let mut timeline = guard(&self.timeline);
-            let call = match self.version() {
+            let mut call = match self.version() {
                 // v2 tool updates are upserts with three cases: omitted keeps,
                 // `null` clears, a value replaces.
                 WireVersion::V2 => {
@@ -2774,6 +3220,17 @@ impl Session {
                 }
                 WireVersion::V1 => timeline.upsert_tool(subagent, &turn_id, update, "工具调用"),
             };
+            if let (Some(ref current_call), Some(patch)) = (&call, tool_patch.as_ref()) {
+                if let Some(patched) = timeline.apply_tool_patch(
+                    subagent,
+                    &current_call.call_id,
+                    patch.title.as_deref(),
+                    patch.tool_kind,
+                    &patch.locations,
+                ) {
+                    call = Some(patched);
+                }
+            }
             let refreshed = call
                 .as_ref()
                 .and_then(|_| subagent.and_then(|child| timeline.refresh_subagent_summary(child)));
@@ -3597,10 +4054,14 @@ impl Session {
                 self.emit_update(AcpUpdate::Item { item: child_item });
             }
             "usage_update" => {
-                let Some(usage) = capabilities::parse_usage(update) else {
+                let Some(mut usage) = capabilities::parse_usage(update) else {
                     self.diagnostic("子会话用量更新缺少字段，已忽略");
                     return;
                 };
+                let extra_meta = crate::adapters::Registry::builtins()
+                    .get(&self.tool_id)
+                    .and_then(|adapter| adapter.acp_extract_usage_meta(update));
+                usage.meta = capabilities::merge_usage_meta(usage.meta, extra_meta);
                 let owner = guard(&self.children).get(child).cloned().flatten();
                 let turn_id = self.current_turn_id();
                 let item = {
@@ -3728,6 +4189,7 @@ impl Session {
                 sender: None,
                 recipient: None,
                 protocol_bound: false,
+                cursor: None,
             })
         };
         let provisional: Vec<AcpAttachmentLabel> = attachments
@@ -5295,6 +5757,24 @@ pub fn authenticate(id: &str, method_id: &str) -> Result<(), String> {
     lookup(id)?.authenticate(method_id)
 }
 
+/// Request native context compaction (`session/compact`), strictly gated on
+/// `sessionCapabilities.compact`.
+pub fn compact(id: &str) -> Result<(), String> {
+    lookup(id)?.compact_session()
+}
+
+/// Lazily load bounded read-only history for a reference-backed subagent
+/// session (e.g. `conversationId` from `invoke_subagent`) without modifying
+/// the parent session's `native_session_id` or `replaying` state.
+pub fn load_subagent_history(
+    id: &str,
+    child_session_id: &str,
+    offset: Option<usize>,
+    limit: Option<usize>,
+) -> Result<AcpSubagentHistory, String> {
+    lookup(id)?.load_subagent_history(child_session_id, offset, limit)
+}
+
 /// Sign out with a declared method (v1 `logout`, v2 `auth/logout`). The agent
 /// must publish the capability; only this conversation's login is affected.
 pub fn logout(id: &str, method_id: Option<&str>) -> Result<(), String> {
@@ -5516,6 +5996,7 @@ pub(crate) fn fork_session_prepare(
     if !attachments.is_empty() {
         guard(&FORK_ATTACHMENTS).insert(forked_native_id.clone(), attachments);
     }
+    let inherited_settings = session.fork_inherited_settings();
     let preference = guard(&session.connection).preference;
     if let Some(link) = session.endpoint.clone() {
         let mut spec = endpoint_spec();
@@ -5524,6 +6005,7 @@ pub(crate) fn fork_session_prepare(
         spec.mode = session.current_mode();
         spec.resume_native_id = Some(forked_native_id.clone());
         spec.session_environment = session.environment.clone();
+        spec.session_environment.initial_settings = inherited_settings;
         spec.initial_prompt = initial_prompt;
         let started = start_endpoint(spec, link, None);
         // Taken by the new conversation, or left by a start that failed.
@@ -5559,8 +6041,8 @@ pub(crate) fn fork_session_prepare(
         additional_directories: session.environment.additional_directories.clone(),
         system_prompt: session.environment.system_prompt.clone(),
         mcp_servers: session.environment.mcp_servers.clone(),
-        // A fork continues the source's current settings, not its launch choice.
-        acp_initial_settings: Vec::new(),
+        // Inherit the active permission mode (e.g. `plan` / `acceptEdits`) on fork.
+        acp_initial_settings: inherited_settings,
     };
     Ok(ForkTarget::Launch(Box::new(envelope)))
 }
@@ -6294,19 +6776,27 @@ impl Session {
     /// declaration. A v2 request answered with v1 keeps this connection and
     /// speaks v1 from here on; the descriptor records what really happened.
     fn adopt_version(&self, version: WireVersion, result: &Value) {
-        let declared = match version {
+        let (mut declared, mut support, logout_method) = match version {
             WireVersion::V1 => {
-                // v1 sends the historical session/new fields and has no
-                // standard system prompt channel.
-                *guard(&self.environment_support) = protocol::EnvironmentSupport::v1();
-                capabilities::agent_descriptor(result)
+                // v1 sends the historical session/new fields; adapters may
+                // augment system prompt or vendor extension capabilities via
+                // `acp_augment_capabilities`.
+                let support = protocol::EnvironmentSupport::v1();
+                let agent = capabilities::agent_descriptor(result);
+                let logout_method = capabilities::v1_logout_method(result);
+                (agent, support, logout_method)
             }
             WireVersion::V2 => {
                 let (agent, support) = protocol::v2::agent_descriptor(result);
-                *guard(&self.environment_support) = support;
-                agent
+                let logout_method = agent.logout.then_some("auth/logout");
+                (agent, support, logout_method)
             }
         };
+        if let Some(adapter) = crate::adapters::Registry::builtins().get(&self.tool_id) {
+            adapter.acp_augment_capabilities(result, &mut declared, &mut support);
+        }
+        *guard(&self.environment_support) = support;
+        *guard(&self.logout_method) = logout_method.or_else(|| declared.logout.then_some("auth/logout"));
         if !declared.auth_methods.is_empty() {
             let names: Vec<&str> = declared.auth_methods.iter().map(|method| method.id.as_str()).collect();
             self.diagnostic(&format!("该 agent 声明了认证方式：{}", names.join(", ")));
@@ -6728,9 +7218,6 @@ impl Session {
     /// guessed, and an agent that published no logout method is left alone.
     fn logout(self: &Arc<Self>, method_id: Option<&str>) -> Result<(), String> {
         let agent = guard(&self.agent).clone();
-        if agent.auth_methods.is_empty() {
-            return Err("该 agent 未声明任何登录方式，无法执行退出".into());
-        }
         if !agent.logout {
             return Err("该 agent 未声明退出登录能力".into());
         }
@@ -6741,7 +7228,10 @@ impl Session {
         }
         let timeout = self.timeout.max(AUTH_TIMEOUT_FLOOR);
         let (rpc_method, params) = match self.version() {
-            WireVersion::V1 => ("logout", protocol::v1::logout(method_id)),
+            WireVersion::V1 => (
+                guard(&self.logout_method).unwrap_or("logout"),
+                protocol::v1::logout(method_id),
+            ),
             WireVersion::V2 => ("auth/logout", protocol::v2::logout(method_id)),
         };
         if let Err(error) = self.request_raw(rpc_method, params, timeout) {
@@ -6760,6 +7250,351 @@ impl Session {
         self.notice("info", "logged_out", "已退出登录；只影响本次会话使用的登录");
         self.publish();
         Ok(())
+    }
+
+    /// Snapshot the active permission mode (`configOptions` category `"mode"` or
+    /// v1 `modes.currentModeId`) so a forked session inherits the parent's mode.
+    fn fork_inherited_settings(&self) -> Vec<AcpInitialSetting> {
+        let config = guard(&self.config);
+        if let Some(option) = config.options.iter().find(|opt| {
+            opt.kind != "boolean"
+                && (opt.category.as_deref() == Some("mode")
+                    || matches!(opt.id.as_str(), "mode" | "permission_mode" | "approval_mode"))
+        }) {
+            if let Some(value) = option.current_value.as_str().map(str::trim).filter(|v| !v.is_empty()) {
+                return vec![AcpInitialSetting {
+                    selector: InitialSettingSelector::Mode,
+                    config_id: Some(option.id.clone()),
+                    value: value.to_owned(),
+                }];
+            }
+        }
+        if let Some(modes) = config.modes.as_ref() {
+            let value = modes.current_mode_id.trim();
+            if !value.is_empty() {
+                return vec![AcpInitialSetting {
+                    selector: InitialSettingSelector::Mode,
+                    config_id: None,
+                    value: value.to_owned(),
+                }];
+            }
+        }
+        Vec::new()
+    }
+
+    /// Request native `session/compact` when the agent declared
+    /// `sessionCapabilities.compact`.
+    fn compact_session(&self) -> Result<(), String> {
+        if !guard(&self.agent).session_capabilities.compact {
+            return Err("该 agent 未声明原生上下文压缩能力（sessionCapabilities.compact）".into());
+        }
+        if matches!(*guard(&self.state), "closed" | "failed" | "starting" | "auth_required") {
+            return Err("当前会话状态不可执行上下文压缩".into());
+        }
+        let native = guard(&self.native_session_id)
+            .clone()
+            .ok_or_else(|| "当前会话尚未分配协议会话编号，无法压缩".to_string())?;
+        let params = match self.version() {
+            WireVersion::V1 => protocol::v1::session_compact(&native),
+            WireVersion::V2 => protocol::v2::session_compact(&native),
+        };
+        let result = self
+            .request("session/compact", params)
+            .map_err(|error| format!("上下文压缩失败：{error}"))?;
+        let _order = self.order();
+        if guard(&self.timeline).has_running_compaction(None) {
+            self.settle_running_compactions(None, "completed");
+        } else if let Some(summary) = result
+            .get("summary")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let turn_id = self.current_turn_id();
+            let cid = result
+                .get("compactionId")
+                .and_then(Value::as_str)
+                .unwrap_or("native-compact");
+            let item = guard(&self.timeline).upsert_compaction(None, &turn_id, cid, Some("completed"), Some(summary), None);
+            self.emit_update(AcpUpdate::Item { item: AcpTimelineItem::Compaction(item) });
+        }
+        Ok(())
+    }
+
+    /// Route `session/update` frames belonging to the child session currently
+    /// being loaded by `load_subagent_history` into an isolated bounded timeline
+    /// without touching the parent session's `native_session_id`, `replaying`,
+    /// or main timeline.
+    fn capture_subagent_history_update(&self, params: &Value) -> bool {
+        let Some(sent) = params.get("sessionId").and_then(Value::as_str) else {
+            return false;
+        };
+        if guard(&self.native_session_id).as_deref() == Some(sent) {
+            return false;
+        }
+        let mut slot = guard(&self.subagent_loader);
+        let Some(capture) = slot.as_mut() else {
+            return false;
+        };
+        if capture.child_session_id != sent {
+            return false;
+        }
+        if capture.timeline.items().len() >= capture.item_limit
+            || capture.timeline.weight() >= history::MAX_SUBAGENT_HISTORY_CHARS
+        {
+            capture.truncated = true;
+            return true;
+        }
+        let update = params.get("update").cloned().unwrap_or(Value::Null);
+        let kind = update.get("sessionUpdate").and_then(Value::as_str).unwrap_or_default();
+        let child = Some(capture.child_session_id.as_str());
+        match kind {
+            "agent_message_chunk" => {
+                let (text, _) = chunk_parts(&update);
+                if !text.is_empty() {
+                    let msg_id = update.get("messageId").and_then(Value::as_str);
+                    capture.timeline.append_chunk("agent", msg_id, child, "", &text);
+                }
+            }
+            "agent_thought_chunk" => {
+                let (text, _) = chunk_parts(&update);
+                if !text.is_empty() {
+                    let msg_id = update.get("messageId").and_then(Value::as_str);
+                    capture.timeline.append_chunk("thought", msg_id, child, "", &text);
+                }
+            }
+            "user_message_chunk" => {
+                let (text, _) = chunk_parts(&update);
+                if !text.is_empty() {
+                    let msg_id = update.get("messageId").and_then(Value::as_str);
+                    capture.timeline.append_chunk("user", msg_id, child, "", &text);
+                }
+            }
+            "agent_message" | "agent_thought" | "user_message" => {
+                let role = match kind {
+                    "agent_thought" => "thought",
+                    "user_message" => "user",
+                    _ => "agent",
+                };
+                let msg_id = update
+                    .get("messageId")
+                    .and_then(Value::as_str)
+                    .map(ToOwned::to_owned)
+                    .unwrap_or_else(|| capture.timeline.auto_id(&format!("replay-{role}")));
+                let text = update
+                    .get("content")
+                    .and_then(|c| match c {
+                        Value::Array(blocks) => {
+                            let joined: Vec<String> = blocks.iter().filter_map(timeline::block_text).collect();
+                            (!joined.is_empty()).then(|| joined.join("\n"))
+                        }
+                        other => timeline::block_text(other),
+                    });
+                capture.timeline.set_message(role, &msg_id, child, "", text.as_deref(), None, None);
+            }
+            "tool_call" | "tool_call_update" => {
+                let adapter_proj = crate::adapters::Registry::builtins()
+                    .get(&self.tool_id)
+                    .and_then(|adapter| adapter.acp_normalize_tool_call(&update));
+                match adapter_proj {
+                    Some(crate::adapters::AcpAdapterProjection::PlanSteps { plan_id, entries, markdown, suppress_tool }) => {
+                        capture.timeline.upsert_plan(child, "", &plan_id, entries, markdown.map(Some));
+                        if suppress_tool {
+                            return true;
+                        }
+                    }
+                    Some(crate::adapters::AcpAdapterProjection::ToolSummary { patch }) => {
+                        if let Some(call) = capture.timeline.upsert_tool(child, "", &update, "工具调用") {
+                            capture.timeline.apply_tool_patch(
+                                child,
+                                &call.call_id,
+                                patch.title.as_deref(),
+                                patch.tool_kind,
+                                &patch.locations,
+                            );
+                        }
+                        return true;
+                    }
+                    _ => {}
+                }
+                capture.timeline.upsert_tool(child, "", &update, "工具调用");
+            }
+            "plan" | "plan_update" => {
+                let entries = capabilities::parse_plan(&update);
+                let plan_id = update.get("planId").and_then(Value::as_str).unwrap_or_default();
+                capture.timeline.upsert_plan(child, "", plan_id, entries, None);
+            }
+            _ => {}
+        }
+        if capture.timeline.items().len() >= capture.item_limit
+            || capture.timeline.weight() >= history::MAX_SUBAGENT_HISTORY_CHARS
+        {
+            capture.truncated = true;
+        }
+        true
+    }
+
+    fn set_subagent_load_state(&self, child_session_id: &str, load_state: &str, summary: Option<&str>) {
+        let _order = self.order();
+        let updated = {
+            let mut timeline = guard(&self.timeline);
+            let target_key = timeline
+                .items()
+                .iter()
+                .find_map(|item| match item {
+                    AcpTimelineItem::Subagent(sub)
+                        if sub.session_id == child_session_id
+                            || sub.reference_session_id.as_deref() == Some(child_session_id) =>
+                    {
+                        Some(sub.session_id.clone())
+                    }
+                    _ => None,
+                });
+            let Some(key) = target_key else {
+                return;
+            };
+            let owner = guard(&self.children).get(&key).cloned().flatten();
+            let turn_id = self.current_turn_id();
+            let mut patch = json!({ "loadState": load_state });
+            if let Some(summary) = summary.filter(|s| !s.trim().is_empty()) {
+                patch["summary"] = Value::String(summary.to_owned());
+            }
+            timeline.patch_subagent(&key, owner.as_deref(), &turn_id, &patch)
+        };
+        self.emit_update(AcpUpdate::Item { item: AcpTimelineItem::Subagent(updated) });
+    }
+
+    /// Lazily load bounded, read-only history for a reference-backed subagent.
+    /// Never overwrites `self.native_session_id` or `self.replaying`.
+    fn load_subagent_history(
+        &self,
+        child_session_id: &str,
+        offset: Option<usize>,
+        limit: Option<usize>,
+    ) -> Result<AcpSubagentHistory, String> {
+        let child_id = child_session_id.trim();
+        if child_id.is_empty() {
+            return Err("缺少子会话编号".into());
+        }
+        if guard(&self.native_session_id).as_deref() == Some(child_id) {
+            return Err("不能将主会话作为子会话历史加载".into());
+        }
+        if let Some((cached, truncated)) = guard(&self.subagent_histories).get(child_id).cloned() {
+            return Ok(history::page_subagent_history(child_id, &cached, truncated, offset, limit, None));
+        }
+        // If inline child items already exist in the main timeline (e.g. from
+        // live `subagent_update` streaming), serve them directly without RPC.
+        let inline: Vec<AcpTimelineItem> = guard(&self.timeline)
+            .items()
+            .iter()
+            .filter(|item| match item {
+                AcpTimelineItem::Message(m) => m.subagent.as_deref() == Some(child_id),
+                AcpTimelineItem::Tool(t) => t.subagent.as_deref() == Some(child_id),
+                AcpTimelineItem::Notice(n) => n.subagent.as_deref() == Some(child_id),
+                AcpTimelineItem::Access(a) => a.subagent.as_deref() == Some(child_id),
+                AcpTimelineItem::Elicitation(e) => e.subagent.as_deref() == Some(child_id),
+                AcpTimelineItem::Plan(p) => p.subagent.as_deref() == Some(child_id),
+                AcpTimelineItem::Compaction(c) => c.subagent.as_deref() == Some(child_id),
+                AcpTimelineItem::Turn(_) | AcpTimelineItem::Subagent(_) => false,
+            })
+            .take(history::MAX_SUBAGENT_HISTORY_ITEMS)
+            .cloned()
+            .collect();
+        if !inline.is_empty() && !guard(&self.agent).load_session {
+            return Ok(history::page_subagent_history(child_id, &inline, false, offset, limit, None));
+        }
+        if matches!(*guard(&self.state), "closed" | "failed" | "starting" | "auth_required") {
+            return Err("当前会话已断开或未就绪，无法加载子会话历史".into());
+        }
+        let (method, params) = {
+            let cwd = crate::launch::terminal_path(&self.directory)?;
+            let wire = protocol::WireEnvironment::default();
+            let agent = guard(&self.agent).clone();
+            match self.version() {
+                WireVersion::V1 => {
+                    if !agent.load_session {
+                        return Ok(history::page_subagent_history(
+                            child_id,
+                            &inline,
+                            false,
+                            offset,
+                            limit,
+                            Some("该 agent 未声明 loadSession 能力，仅展示已有摘要".into()),
+                        ));
+                    }
+                    ("session/load", protocol::v1::session_load(child_id, &cwd, &wire))
+                }
+                WireVersion::V2 => {
+                    if !agent.session_capabilities.resume {
+                        return Ok(history::page_subagent_history(
+                            child_id,
+                            &inline,
+                            false,
+                            offset,
+                            limit,
+                            Some("该 agent 未声明会话恢复能力，仅展示已有摘要".into()),
+                        ));
+                    }
+                    ("session/resume", protocol::v2::session_resume(child_id, &cwd, &wire, true))
+                }
+            }
+        };
+        {
+            let mut loader = guard(&self.subagent_loader);
+            if loader.is_some() {
+                return Err("正在加载另一个子会话历史，请稍后再试".into());
+            }
+            *loader = Some(SubagentHistoryCapture {
+                child_session_id: child_id.to_owned(),
+                timeline: Timeline::new(history::MAX_SUBAGENT_HISTORY_CHARS),
+                item_limit: history::MAX_SUBAGENT_HISTORY_ITEMS,
+                truncated: false,
+            });
+        }
+        struct LoaderGuard<'a>(&'a Session);
+        impl Drop for LoaderGuard<'_> {
+            fn drop(&mut self) {
+                *guard(&self.0.subagent_loader) = None;
+            }
+        }
+        let _guard = LoaderGuard(self);
+        self.set_subagent_load_state(child_id, "loading", None);
+        let timeout = self.timeout.min(Duration::from_secs(15));
+        let rpc_result = self.request_raw(method, params, timeout);
+        let captured = guard(&self.subagent_loader).take();
+        let (items, truncated) = captured
+            .map(|cap| (cap.timeline.items().to_vec(), cap.truncated))
+            .unwrap_or_default();
+        match rpc_result {
+            Ok(_) => {
+                let reply_summary = items.iter().rev().find_map(|item| match item {
+                    AcpTimelineItem::Message(m) if m.role == "agent" && !m.text.trim().is_empty() => {
+                        Some(m.text.clone())
+                    }
+                    _ => None,
+                });
+                self.set_subagent_load_state(child_id, "loaded", reply_summary.as_deref());
+                {
+                    let mut cache = guard(&self.subagent_histories);
+                    if cache.len() >= history::MAX_CACHED_SUBAGENTS && !cache.contains_key(child_id) {
+                        cache.clear();
+                    }
+                    cache.insert(child_id.to_owned(), (items.clone(), truncated));
+                }
+                Ok(history::page_subagent_history(child_id, &items, truncated, offset, limit, None))
+            }
+            Err(error) => {
+                self.set_subagent_load_state(child_id, "error", None);
+                Ok(history::page_subagent_history(
+                    child_id,
+                    &items,
+                    truncated,
+                    offset,
+                    limit,
+                    Some(format!("加载子会话历史失败：{}", error.message)),
+                ))
+            }
+        }
     }
 
     /// Ask the agent to stop one of its own work items (v2 only). The object
@@ -9080,5 +9915,437 @@ mod refinement_tests {
             close(&snap.id).unwrap();
             worker.join().unwrap();
         });
+    }
+
+    #[test]
+    fn antigravity_v1_fixture_covers_auth_logout_meta_steps_subagent_lazy_load_and_drift() {
+        use crate::adapters::CliAdapter;
+        let fixture: Value = serde_json::from_str(include_str!("../../../tests/fixtures/acp/antigravity-v1.json")).unwrap();
+        let agy = &crate::adapters::ANTIGRAVITY;
+        // Adapter launch flags & terminal login args.
+        assert_eq!(agy.acp_terminal_login_args(), Some(vec!["--login".to_owned()]));
+        assert!(agy.acp_accepts_agent());
+        assert!(agy.acp_accepts_session_options());
+        let mut opts = std::collections::BTreeMap::new();
+        opts.insert("sandbox".into(), "workspace-write".into());
+        let dyn_args = agy.acp_launch_args(&crate::adapters::AcpLaunchContext {
+            mode: LaunchMode::Yolo,
+            agent: Some("architect".into()),
+            additional_directories: vec!["/extra/docs".into()],
+            sandbox: None,
+            session_options: opts,
+            version: Some("1.5.31".into()),
+        });
+        assert_eq!(
+            dyn_args,
+            vec![
+                "--stdio",
+                "--dangerously-skip-permissions",
+                "--add-dir",
+                "/extra/docs",
+                "--agent",
+                "architect",
+                "--sandbox",
+                "workspace-write"
+            ]
+        );
+        assert!(agy.acp_user_question(&fixture["askQuestionTool"]));
+
+        let directory = temp_dir();
+        let (io, mut agent) = pair();
+        let fx = fixture.clone();
+        let worker = std::thread::spawn(move || {
+            let init = agent.next_line();
+            assert_eq!(init["method"], "initialize");
+            reply(&agent, &init, fx["initializeResult"].clone());
+
+            let created = agent.next_line();
+            assert_eq!(created["method"], "session/new");
+            // Adapter-augmented v1 systemPrompt.append must flow onto session/new.
+            assert_eq!(created["params"]["systemPrompt"]["mode"], "append");
+            reply(&agent, &created, json!({ "sessionId": "agy-root-1" }));
+
+            let prompt_req = agent.next_line();
+            assert_eq!(prompt_req["method"], "session/prompt");
+            update(&agent, "agy-root-1", fx["updateStepsToolCall"].clone());
+            update(&agent, "agy-root-1", fx["invokeSubagentStart"].clone());
+            update(&agent, "agy-root-1", fx["invokeSubagentDone"].clone());
+            update(&agent, "agy-root-1", fx["manageSubagentsPatch"].clone());
+            update(&agent, "agy-root-1", fx["sendMessagePatch"].clone());
+            update(&agent, "agy-root-1", fx["toolWithSummary"].clone());
+            update(&agent, "agy-root-1", fx["usageUpdate"].clone());
+            update(&agent, "agy-root-1", fx["schemaDriftToolCall"].clone());
+            reply(&agent, &prompt_req, json!({ "stopReason": "end_turn" }));
+
+            // Isolated lazy session/load for child subagent.
+            let load_req = agent.next_line();
+            assert_eq!(load_req["method"], "session/load");
+            assert_eq!(load_req["params"]["sessionId"], "agy-child-conv-42");
+            for frame in fx["subagentReplay"].as_array().unwrap() {
+                update(&agent, "agy-child-conv-42", frame.clone());
+            }
+            reply(&agent, &load_req, json!({}));
+
+            // Nested v1 agentCapabilities.auth.logout dispatches `auth/logout`.
+            let logout_req = agent.next_line();
+            assert_eq!(logout_req["method"], "auth/logout");
+            reply(&agent, &logout_req, json!({}));
+            agent.stay_connected();
+        });
+
+        let mut start = spec(directory.path());
+        start.tool_id = "antigravity".into();
+        start.session_environment.system_prompt = Some(SystemPromptSpec {
+            text: "Prefer concise diffs".into(),
+            mode: SystemPromptMode::Append,
+        });
+        let snap = open(start, io).unwrap();
+        assert!(snap.agent.logout, "nested v1 auth.logout must be recognized");
+        assert!(snap.agent.system_prompt.append, "_meta.antigravity.systemPrompt.append");
+        assert_eq!(
+            snap.agent.extensions.as_ref().and_then(|e| e.pointer("/antigravity/tier")).and_then(Value::as_str),
+            Some("pro")
+        );
+
+        prompt(&snap.id, "Audit protocol").unwrap();
+        wait_until_idle(&snap.id, Duration::from_secs(8)).unwrap();
+        let after = snapshot_of(&snap.id);
+
+        // 5-state plan normalized from update_steps without raw tool card.
+        let statuses: Vec<&str> = after.plan.iter().map(|e| e.status).collect();
+        assert_eq!(statuses, vec!["completed", "in_progress", "skipped", "failed", "pending"]);
+        let tools: Vec<&AcpToolCall> = after
+            .timeline
+            .iter()
+            .filter_map(|item| match item {
+                AcpTimelineItem::Tool(t) => Some(t),
+                _ => None,
+            })
+            .collect();
+        assert!(!tools.iter().any(|t| t.call_id == "agy-steps-1"), "update_steps suppressed");
+        assert!(!tools.iter().any(|t| t.call_id == "agy-sub-call-1"), "invoke_subagent suppressed");
+        assert!(!tools.iter().any(|t| t.call_id == "agy-manage-1"), "manage_subagents suppressed");
+        assert!(!tools.iter().any(|t| t.call_id == "agy-send-1"), "send_message suppressed");
+        // toolSummary & inferred file locations applied to regular tool.
+        let edit_tool = tools.iter().find(|t| t.call_id == "agy-edit-1").expect("edit tool present");
+        assert_eq!(edit_tool.title, "Update ACP capabilities parser");
+        assert_eq!(edit_tool.locations.len(), 1);
+        assert_eq!(edit_tool.locations[0].path, "/workspace/demo/src/acp/capabilities.rs");
+        assert_eq!(edit_tool.locations[0].line, Some(160));
+        // Schema drift on malformed update_steps degrades to a readable tool card.
+        assert!(tools.iter().any(|t| t.call_id == "agy-drift-1"), "schema drift falls back to tool card");
+
+        // Single reference-backed subagent with conversationId and full metadata.
+        let subagents: Vec<&AcpSubagent> = after
+            .timeline
+            .iter()
+            .filter_map(|item| match item {
+                AcpTimelineItem::Subagent(s) => Some(s),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(subagents.len(), 1);
+        let sub = subagents[0];
+        assert_eq!(sub.session_id, "agy-child-conv-42");
+        assert_eq!(sub.reference_session_id.as_deref(), Some("agy-child-conv-42"));
+        assert_eq!(sub.role.as_deref(), Some("Protocol Auditor"));
+        assert_eq!(sub.agent_type.as_deref(), Some("researcher"));
+        assert_eq!(sub.model.as_deref(), Some("gemini-2.5-pro"));
+        assert_eq!(sub.workspace.as_deref(), Some("/workspace/demo"));
+        assert_eq!(sub.load_state.as_deref(), Some("idle"));
+
+        // Usage meta extracted from _meta.antigravity.
+        let usage_meta = after.info.usage.as_ref().and_then(|u| u.meta.as_ref()).expect("usage meta");
+        assert_eq!(usage_meta.tier.as_deref(), Some("pro"));
+        assert_eq!(usage_meta.turn_input_tokens, Some(3200));
+        assert_eq!(usage_meta.turn_output_tokens, Some(850));
+
+        // Isolated bounded load_subagent_history preserves parent native_session_id & Secret placeholders.
+        let page1 = load_subagent_history(&snap.id, "agy-child-conv-42", Some(0), Some(2)).unwrap();
+        assert!(page1.error.is_none());
+        assert_eq!(page1.total_items, 3);
+        assert_eq!(page1.items.len(), 2);
+        assert_eq!(page1.next_offset, Some(2));
+        let page2 = load_subagent_history(&snap.id, "agy-child-conv-42", page1.next_offset, Some(2)).unwrap();
+        assert_eq!(page2.items.len(), 1);
+        assert_eq!(page2.next_offset, None);
+        let serialized = serde_json::to_string(&page2.items).unwrap();
+        assert!(serialized.contains("{{cliora-secret:00000000-0000-0000-0000-000000000001}}"));
+        let post_load = snapshot_of(&snap.id);
+        assert_eq!(post_load.native_session_id.as_deref(), Some("agy-root-1"), "parent native_session_id untouched");
+
+        logout(&snap.id, None).unwrap();
+        close(&snap.id).unwrap();
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn claude_v1_v2_fixture_covers_todo_task_subagent_dedup_cursor_fork_compact_and_other() {
+        let fixture: Value = serde_json::from_str(include_str!("../../../tests/fixtures/acp/claude-v1-v2.json")).unwrap();
+        let directory = temp_dir();
+        let (io, mut agent) = pair();
+        let fx = fixture.clone();
+        let worker = std::thread::spawn(move || {
+            let init = agent.next_line();
+            assert_eq!(init["method"], "initialize");
+            reply(&agent, &init, fx["initializeResult"].clone());
+
+            let created = agent.next_line();
+            assert_eq!(created["method"], "session/new");
+            reply(
+                &agent,
+                &created,
+                json!({
+                    "sessionId": "cc-root-1",
+                    "configOptions": [{
+                        "configId": "permission_mode",
+                        "type": "select",
+                        "category": "mode",
+                        "name": "Permission Mode",
+                        "currentValue": "acceptEdits",
+                        "options": [
+                            { "value": "plan", "name": "Plan" },
+                            { "value": "acceptEdits", "name": "Accept Edits" }
+                        ]
+                    }]
+                }),
+            );
+
+            let p1 = agent.next_line();
+            assert_eq!(p1["method"], "session/prompt");
+            update(&agent, "cc-root-1", json!({ "sessionUpdate": "user_message", "messageId": "u-1", "content": [{ "type": "text", "text": "Review changes" }] }));
+            update(&agent, "cc-root-1", fx["cursorUpdate"].clone());
+            reply(&agent, &p1, json!({ "messageId": "u-1" }));
+            update(&agent, "cc-root-1", fx["todoWriteToolCall"].clone());
+            update(&agent, "cc-root-1", fx["taskCreateToolCall"].clone());
+            update(&agent, "cc-root-1", fx["taskUpdateToolCall"].clone());
+            update(&agent, "cc-root-1", fx["agentToolCall"].clone());
+            update(&agent, "cc-root-1", fx["v2SubagentUpdateSameId"].clone());
+            update(&agent, "cc-root-1", fx["usageUpdate"].clone());
+            update(&agent, "cc-root-1", fx["schemaDriftToolCall"].clone());
+            // AskUserQuestion / elicitation with custom Other text.
+            let mut ask_params = fx["askUserOtherElicitation"].clone();
+            ask_params["sessionId"] = json!("cc-root-1");
+            agent.send(json!({ "jsonrpc": "2.0", "id": 91, "method": "elicitation/create", "params": ask_params }));
+            let ans = agent.next_line();
+            assert_eq!(ans["id"], 91);
+            assert_eq!(ans["result"], json!({ "action": "accept", "content": { "target": "custom-canary-eu" } }));
+            update(&agent, "cc-root-1", json!({ "sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn" }));
+
+            // Native session/compact.
+            let compact_req = agent.next_line();
+            assert_eq!(compact_req["method"], "session/compact");
+            assert_eq!(compact_req["params"]["sessionId"], "cc-root-1");
+            reply(&agent, &compact_req, json!({ "summary": "Compacted Claude context" }));
+
+            // Fork carries cursor anchor from cursor_update.
+            let fork_req = agent.next_line();
+            assert_eq!(fork_req["method"], "session/fork");
+            assert_eq!(fork_req["params"]["messageId"], "u-1");
+            assert_eq!(fork_req["params"]["cursor"], "cursor:cc-u1");
+            reply(&agent, &fork_req, json!({ "sessionId": "cc-fork-2" }));
+            agent.stay_connected();
+        });
+
+        let mut start = v2_spec(directory.path());
+        start.tool_id = "claude_code".into();
+        let snap = open(start, io).unwrap();
+        assert!(snap.agent.session_capabilities.compact);
+
+        prompt(&snap.id, "Review changes").unwrap();
+        let req_id = wait_for(
+            || {
+                snapshot_of(&snap.id).timeline.into_iter().find_map(|item| match item {
+                    AcpTimelineItem::Elicitation(e) if e.decision == "pending" => e.request_id,
+                    _ => None,
+                })
+            },
+            "等待 AskUser Other 表单",
+        );
+        respond_elicitation(&snap.id, &req_id, "accept", Some(&json!({ "target": "custom-canary-eu" }))).unwrap();
+        wait_until_idle(&snap.id, Duration::from_secs(8)).unwrap();
+
+        let after = snapshot_of(&snap.id);
+        // Subagent from Agent tool + v2 subagent_update deduplicates into 1 card.
+        let subagents: Vec<&AcpSubagent> = after
+            .timeline
+            .iter()
+            .filter_map(|item| match item {
+                AcpTimelineItem::Subagent(s) => Some(s),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(subagents.len(), 1);
+        assert_eq!(subagents[0].session_id, "cc-sub-7");
+        assert_eq!(subagents[0].agent_type.as_deref(), Some("Explore"));
+        // TaskCreate + TaskUpdate produced completed task entry.
+        assert!(after.plan.iter().any(|e| e.content == "Verify fork permission mode" && e.status == "completed"));
+        // Schema drift degraded cleanly to raw tool card.
+        assert!(after.timeline.iter().any(|item| matches!(item, AcpTimelineItem::Tool(t) if t.call_id == "cc-drift-1")));
+        // Usage meta carries subagent tokens & model usage.
+        let meta = after.info.usage.as_ref().and_then(|u| u.meta.as_ref()).expect("claude usage meta");
+        assert_eq!(meta.subagent_tokens, Some(9200));
+        assert_eq!(meta.model_usage.len(), 1);
+        // Cursor bound to user message u-1.
+        let user_msg = messages(&after).into_iter().find(|m| m.id == "u-1").expect("u-1 message");
+        assert_eq!(user_msg.cursor.as_deref(), Some("cursor:cc-u1"));
+
+        // Native session/compact succeeds.
+        compact(&snap.id).unwrap();
+
+        // Fork passes cursor and inherits permission_mode = acceptEdits.
+        let target = fork_session_prepare(&snap.id, None, Some("u-1"), None).unwrap();
+        let ForkTarget::Launch(envelope) = target else { panic!("expected launch fork target") };
+        assert_eq!(envelope.resume_native_id.as_deref(), Some("cc-fork-2"));
+        assert_eq!(envelope.acp_initial_settings.len(), 1);
+        assert_eq!(envelope.acp_initial_settings[0].selector, InitialSettingSelector::Mode);
+        assert_eq!(envelope.acp_initial_settings[0].config_id.as_deref(), Some("permission_mode"));
+        assert_eq!(envelope.acp_initial_settings[0].value, "acceptEdits");
+
+        close(&snap.id).unwrap();
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn codex_v1_v2_fixture_covers_active_turn_elicitation_queue_subagent_compacted_and_quota() {
+        use crate::adapters::CliAdapter;
+        let fixture: Value = serde_json::from_str(include_str!("../../../tests/fixtures/acp/codex-v1-v2.json")).unwrap();
+        assert!(crate::adapters::CODEX.acp_user_question(&fixture["requestUserInputTool"]));
+
+        let directory = temp_dir();
+        let (io, mut agent) = pair();
+        let fx = fixture.clone();
+        let worker = std::thread::spawn(move || {
+            let init = agent.next_line();
+            reply(&agent, &init, fx["initializeResult"].clone());
+            let created = agent.next_line();
+            reply(&agent, &created, json!({ "sessionId": "cdx-root-1" }));
+
+            // Turn 1: active-turn elicitation (omitted mode on v2 + Other text) while follow-up is queued.
+            let p1 = agent.next_line();
+            assert_eq!(p1["method"], "session/prompt");
+            update(&agent, "cdx-root-1", json!({ "sessionUpdate": "user_message", "messageId": "u-cdx-1", "content": [{ "type": "text", "text": "Run turn 1" }] }));
+            update(&agent, "cdx-root-1", fx["cursorUpdate"].clone());
+            reply(&agent, &p1, json!({ "messageId": "u-cdx-1" }));
+
+            update(&agent, "cdx-root-1", fx["updatePlanToolCall"].clone());
+            update(&agent, "cdx-root-1", fx["codexSubagentToolCall"].clone());
+            update(&agent, "cdx-root-1", fx["usageUpdate"].clone());
+            update(&agent, "cdx-root-1", fx["schemaDriftToolCall"].clone());
+            // Start a running compaction, then settle it via `thread/compacted`.
+            update(&agent, "cdx-root-1", json!({ "sessionUpdate": "compaction_update", "compactionId": "cmp-1", "status": "running" }));
+            agent.send(json!({ "jsonrpc": "2.0", "method": "thread/compacted", "params": fx["threadCompactedNotification"].clone() }));
+
+            // Child subagent permission request attributed to cdx-child-9.
+            agent.send(json!({
+                "jsonrpc": "2.0",
+                "id": 77,
+                "method": "session/request_permission",
+                "params": {
+                    "sessionId": "cdx-child-9",
+                    "toolCall": { "toolCallId": "child-perm-1", "title": "Read Cargo.toml", "kind": "read" },
+                    "options": [{ "optionId": "allow", "name": "Allow", "kind": "allow_once" }]
+                }
+            }));
+            let perm_ans = agent.next_line();
+            assert_eq!(perm_ans["id"], 77);
+            assert_eq!(perm_ans["result"]["outcome"]["optionId"], "allow");
+
+            // Active-turn non-blocking elicitation (v2 omitted mode + Other custom value).
+            let mut el_params = fx["activeTurnElicitation"].clone();
+            el_params["sessionId"] = json!("cdx-root-1");
+            agent.send(json!({ "jsonrpc": "2.0", "id": 78, "method": "elicitation/create", "params": el_params }));
+            let el_ans = agent.next_line();
+            assert_eq!(el_ans["id"], 78);
+            assert_eq!(el_ans["result"], json!({ "action": "accept", "content": { "driver": "duckdb" } }));
+
+            // Finish turn 1 -> queued prompt must dispatch automatically without deadlock!
+            update(&agent, "cdx-root-1", json!({ "sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn" }));
+
+            let p2 = agent.next_line();
+            assert_eq!(p2["method"], "session/prompt");
+            assert_eq!(p2["params"]["prompt"][0]["text"], "Queued follow-up after elicitation");
+            reply(&agent, &p2, json!({ "messageId": "u-cdx-2" }));
+            update(&agent, "cdx-root-1", json!({ "sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn" }));
+            agent.stay_connected();
+        });
+
+        let mut start = v2_spec(directory.path());
+        start.tool_id = "codex".into();
+        let snap = open(start, io).unwrap();
+
+        prompt(&snap.id, "Run turn 1").unwrap();
+        // Queue a follow-up prompt while turn 1 is active (before elicitation arrives).
+        queue(
+            &snap.id,
+            queue::QueueOp::Add {
+                text: "Queued follow-up after elicitation".into(),
+                attachments: Vec::new(),
+                labels: Vec::new(),
+                immediate: false,
+            },
+        )
+        .unwrap();
+
+        // Approve child subagent permission request.
+        let child_perm_req = wait_for(
+            || {
+                snapshot_of(&snap.id).timeline.into_iter().find_map(|item| match item {
+                    AcpTimelineItem::Tool(t) if t.subagent.as_deref() == Some("cdx-child-9") => {
+                        t.permission.map(|p| p.request_id)
+                    }
+                    _ => None,
+                })
+            },
+            "等待 Codex 子会话权限请求",
+        );
+        respond_permission(&snap.id, &child_perm_req, Some("allow")).unwrap();
+
+        // Answer non-blocking active-turn elicitation with custom Other value.
+        let el_req = wait_for(
+            || {
+                snapshot_of(&snap.id).timeline.into_iter().find_map(|item| match item {
+                    AcpTimelineItem::Elicitation(e) if e.decision == "pending" => e.request_id,
+                    _ => None,
+                })
+            },
+            "等待 Codex 活跃轮次非阻塞 Elicitation",
+        );
+        respond_elicitation(&snap.id, &el_req, "accept", Some(&json!({ "driver": "duckdb" }))).unwrap();
+
+        // Both turn 1 AND the queued turn 2 must complete without deadlock!
+        wait_for(
+            || {
+                let s = snapshot_of(&snap.id);
+                (s.state == "ready"
+                    && s.queue.items.is_empty()
+                    && messages(&s).iter().any(|m| m.id == "u-cdx-2"))
+                .then_some(())
+            },
+            "等待排队消息在 Elicitation 后自动发送完成",
+        );
+
+        let after = snapshot_of(&snap.id);
+        assert_eq!(after.plan.len(), 3);
+        assert_eq!(after.plan[0].status, "completed");
+        // thread/compacted settled cmp-1 cleanly.
+        let compacted = after.timeline.iter().find_map(|item| match item {
+            AcpTimelineItem::Compaction(c) if c.compaction_id == "cmp-1" => Some(c),
+            _ => None,
+        }).expect("compaction entry present");
+        assert_eq!(compacted.status, "completed");
+        assert!(compacted.summary.contains("42 older turns"));
+        // _meta.quota.model_usage extracted.
+        let meta = after.info.usage.as_ref().and_then(|u| u.meta.as_ref()).expect("codex usage meta");
+        assert_eq!(meta.tier.as_deref(), Some("plus"));
+        assert_eq!(meta.model_usage.len(), 1);
+        assert_eq!(meta.model_usage[0].model, "gpt-5.3-codex");
+        assert_eq!(meta.model_usage[0].input_tokens, Some(24000));
+        assert_eq!(meta.model_usage[0].cached_tokens, Some(8000));
+        // Schema drift degraded cleanly to raw tool card.
+        assert!(after.timeline.iter().any(|item| matches!(item, AcpTimelineItem::Tool(t) if t.call_id == "cdx-drift-1")));
+
+        close(&snap.id).unwrap();
+        worker.join().unwrap();
     }
 }

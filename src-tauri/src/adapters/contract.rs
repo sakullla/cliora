@@ -231,7 +231,7 @@ pub struct AcpDependency {
     pub program: Option<&'static str>,
     pub installer: Option<AcpInstaller>,
     /// A retired npm package that ships the same executable name.
-    #[serde(skip)]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub obsolete_package: Option<&'static str>,
     pub install_hint: &'static str,
     pub help_url: &'static str,
@@ -242,6 +242,17 @@ pub struct AcpDependency {
 pub enum AcpInstaller { Npm, Pipx }
 
 impl AcpDependency {
+    fn npm_prefix(remote: bool, os: RemoteOs) -> &'static str {
+        // The local maintenance runner starts in the user's home directory.
+        if !remote {
+            ".cliora/acp"
+        } else if os.is_windows() {
+            "\"$env:USERPROFILE\\.cliora\\acp\""
+        } else {
+            "\"$HOME/.cliora/acp\""
+        }
+    }
+
     pub fn install_command(&self, remote: bool) -> Option<String> {
         self.install_command_for(remote, RemoteOs::Linux)
     }
@@ -249,19 +260,175 @@ impl AcpDependency {
     pub fn install_command_for(&self, remote: bool, os: RemoteOs) -> Option<String> {
         match self.installer? {
             AcpInstaller::Npm => {
-                // The local maintenance runner starts in the user's home directory.
-                let prefix = if !remote {
-                    ".cliora/acp"
-                } else if os.is_windows() {
-                    "\"$env:USERPROFILE\\.cliora\\acp\""
-                } else {
-                    "\"$HOME/.cliora/acp\""
-                };
+                let prefix = Self::npm_prefix(remote, os);
                 Some(format!("npm install -g --prefix {prefix} {} --no-audit --no-fund", self.name))
             }
             AcpInstaller::Pipx => Some(format!("pipx install {}", self.name)),
         }
     }
+
+    pub fn upgrade_command(&self, remote: bool) -> Option<String> {
+        self.upgrade_command_for(remote, RemoteOs::Linux)
+    }
+
+    pub fn upgrade_command_for(&self, remote: bool, os: RemoteOs) -> Option<String> {
+        match self.installer? {
+            AcpInstaller::Npm => {
+                let prefix = Self::npm_prefix(remote, os);
+                Some(format!("npm install -g --prefix {prefix} {}@latest --no-audit --no-fund", self.name))
+            }
+            AcpInstaller::Pipx => Some(format!("pipx upgrade {}", self.name)),
+        }
+    }
+
+    pub fn uninstall_command(&self, remote: bool) -> Option<String> {
+        self.uninstall_command_for(remote, RemoteOs::Linux)
+    }
+
+    pub fn uninstall_command_for(&self, remote: bool, os: RemoteOs) -> Option<String> {
+        match self.installer? {
+            AcpInstaller::Npm => {
+                let prefix = Self::npm_prefix(remote, os);
+                Some(format!("npm uninstall -g --prefix {prefix} {}", self.name))
+            }
+            AcpInstaller::Pipx => Some(format!("pipx uninstall {}", self.name)),
+        }
+    }
+
+    pub fn migrate_command(&self, remote: bool) -> Option<String> {
+        let os = if !remote && cfg!(windows) { RemoteOs::Windows } else { RemoteOs::Linux };
+        self.migrate_command_for(remote, os)
+    }
+
+    /// Safely install the current bridge package into Cliora's managed prefix
+    /// and remove ONLY the declared `obsolete_package` (never any unrelated
+    /// global package).
+    pub fn migrate_command_for(&self, remote: bool, os: RemoteOs) -> Option<String> {
+        let old = self.obsolete_package?;
+        match self.installer? {
+            AcpInstaller::Npm => {
+                let prefix = Self::npm_prefix(remote, os);
+                if os.is_windows() {
+                    Some(format!(
+                        "npm.cmd install -g --prefix {prefix} {}@latest --no-audit --no-fund; if ($LASTEXITCODE -ne 0) {{ exit $LASTEXITCODE }}; npm.cmd uninstall -g --prefix {prefix} {old}; npm.cmd uninstall -g {old}; exit 0",
+                        self.name
+                    ))
+                } else {
+                    Some(format!(
+                        "npm install -g --prefix {prefix} {}@latest --no-audit --no-fund && (npm uninstall -g --prefix {prefix} {old} || true) && (npm uninstall -g {old} || true)",
+                        self.name
+                    ))
+                }
+            }
+            AcpInstaller::Pipx => Some(format!("pipx install {} && (pipx uninstall {old} || true)", self.name)),
+        }
+    }
+
+    /// Public release-check URL for this ACP dependency when backed by a
+    /// supported package registry.
+    pub fn latest_version_url(&self) -> Option<String> {
+        match self.installer? {
+            AcpInstaller::Npm => npm_registry_url(self.name),
+            AcpInstaller::Pipx => None,
+        }
+    }
+}
+
+/// Structured status of one adapter's external ACP bridge package on a local or
+/// remote target.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpDependencyProbe {
+    /// "missing" | "installed" | "obsolete" | "manual"
+    pub status: &'static str,
+    pub package_name: String,
+    pub executable: String,
+    pub path: Option<String>,
+    pub version: Option<String>,
+    pub managed: bool,
+    pub obsolete_package: Option<String>,
+    pub obsolete_path: Option<String>,
+    pub detail: Option<String>,
+}
+
+/// Context passed to `CliAdapter::acp_launch_args` when building dynamic ACP
+/// launch flags from session options without hardcoding CLI IDs in `launch.rs`.
+#[derive(Clone, Debug, Default)]
+pub struct AcpLaunchContext {
+    pub mode: LaunchMode,
+    pub agent: Option<String>,
+    pub additional_directories: Vec<String>,
+    pub sandbox: Option<String>,
+    pub session_options: std::collections::BTreeMap<String, String>,
+    pub version: Option<String>,
+}
+
+/// Normalized subagent metadata projected from an adapter-specific tool call or
+/// `_meta` payload into the shared `AcpSubagent` timeline entity.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AcpSubagentProjection {
+    pub session_id: String,
+    pub reference_session_id: Option<String>,
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub role: Option<String>,
+    pub agent_type: Option<String>,
+    pub model: Option<String>,
+    pub workspace: Option<String>,
+    pub state: Option<String>,
+    pub summary: Option<String>,
+}
+
+/// Enriched display metadata projected onto a regular tool call (e.g.
+/// Antigravity `toolSummary` and inferred file `locations`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct AcpToolPatch {
+    pub title: Option<String>,
+    pub tool_kind: Option<&'static str>,
+    pub locations: Vec<crate::acp::timeline::AcpToolLocation>,
+}
+
+/// Shared domain projection returned by adapter ACP normalization hooks.
+#[derive(Clone, Debug, PartialEq)]
+pub enum AcpAdapterProjection {
+    /// Replace a plan's structured 5-state entries.
+    PlanSteps {
+        plan_id: String,
+        entries: Vec<crate::acp::AcpPlanEntry>,
+        markdown: Option<String>,
+        suppress_tool: bool,
+    },
+    /// Create or update one task item inside a structured plan (e.g. Claude
+    /// v1 `TaskCreate` / `TaskUpdate`).
+    PlanTaskUpsert {
+        plan_id: String,
+        task_id: String,
+        content: Option<String>,
+        status: Option<&'static str>,
+        priority: Option<&'static str>,
+        suppress_tool: bool,
+    },
+    /// Register or replace a reference-backed subagent card.
+    SubagentRef {
+        subagent: AcpSubagentProjection,
+        suppress_tool: bool,
+    },
+    /// Patch fields on an existing (or newly referenced) subagent card.
+    SubagentPatch {
+        subagent: AcpSubagentProjection,
+        suppress_tool: bool,
+    },
+    /// Settle an active compaction (or record a completed one), e.g. Codex
+    /// `thread/compacted`.
+    CompactionSettled {
+        compaction_id: Option<String>,
+        status: &'static str,
+        summary: Option<String>,
+    },
+    /// Enrich a regular tool call's title/kind/locations without suppressing it.
+    ToolSummary {
+        patch: AcpToolPatch,
+    },
 }
 
 /// Environment contract for one ACP entry. The shared host applies this before
@@ -598,6 +765,204 @@ impl AcpEntry {
             help: self.dependency.map(|item| item.help_url).unwrap_or(""),
         })
     }
+
+    /// Structured local probe of this ACP entry and its bridge dependency:
+    /// distinguishes installed / missing / obsolete / manual, reports whether
+    /// it lives in Cliora's managed prefix, and extracts its installed version.
+    pub fn probe_local(&self, home: &Path, directories: &[PathBuf]) -> AcpDependencyProbe {
+        let package_name = self.dependency.map(|d| d.name).unwrap_or("").to_owned();
+        let obsolete_decl = self.dependency.and_then(|d| d.obsolete_package).map(str::to_owned);
+        let managed_prefix = home.join(".cliora").join("acp");
+        let is_managed = |candidate: &Path| {
+            candidate.starts_with(&managed_prefix)
+                || candidate
+                    .canonicalize()
+                    .ok()
+                    .zip(managed_prefix.canonicalize().ok())
+                    .is_some_and(|(a, b)| a.starts_with(&b))
+        };
+        let mut rejected_system_program = false;
+        let mut obsolete_found: Option<(&'static str, PathBuf)> = None;
+        for directory in directories {
+            for suffix in acp_program_suffixes() {
+                let candidate = directory.join(format!("{}{suffix}", self.executable));
+                if !candidate.is_file() {
+                    continue;
+                }
+                match self.candidate_rejection(&candidate) {
+                    None => {
+                        let managed = is_managed(&candidate);
+                        let version = read_local_acp_version(
+                            &candidate,
+                            &managed_prefix,
+                            self.dependency.map(|d| d.name),
+                            managed,
+                        );
+                        return AcpDependencyProbe {
+                            status: "installed",
+                            package_name,
+                            executable: self.executable.to_owned(),
+                            path: Some(candidate.display().to_string()),
+                            version,
+                            managed,
+                            obsolete_package: obsolete_decl,
+                            obsolete_path: None,
+                            detail: None,
+                        };
+                    }
+                    Some(CandidateRejection::SystemProgram) => rejected_system_program = true,
+                    Some(CandidateRejection::ObsoletePackage(package)) => {
+                        obsolete_found.get_or_insert((package, candidate));
+                    }
+                }
+            }
+        }
+        if let Some((package, found)) = obsolete_found {
+            let managed = is_managed(&found);
+            let version = read_local_acp_version(&found, &managed_prefix, Some(package), managed);
+            let install = self.dependency.map(|item| item.install_hint).unwrap_or("");
+            return AcpDependencyProbe {
+                status: "obsolete",
+                package_name,
+                executable: self.executable.to_owned(),
+                path: None,
+                version,
+                managed,
+                obsolete_package: Some(package.to_owned()),
+                obsolete_path: Some(found.display().to_string()),
+                detail: Some(format!(
+                    "检测到已停用的旧包 {package}（{}），建议迁移替换为新桥接包（{install}）",
+                    found.display()
+                )),
+            };
+        }
+        let detail = if rejected_system_program {
+            Some(format!("只找到同名的系统程序，不是该 CLI 的 ACP 入口（{}）", self.command_line()))
+        } else {
+            self.dependency.map(|d| d.install_hint.to_owned())
+        };
+        let status = match self.dependency {
+            Some(dep) if dep.installer.is_none() => "manual",
+            _ => "missing",
+        };
+        AcpDependencyProbe {
+            status,
+            package_name,
+            executable: self.executable.to_owned(),
+            path: None,
+            version: None,
+            managed: false,
+            obsolete_package: obsolete_decl,
+            obsolete_path: None,
+            detail,
+        }
+    }
+}
+
+/// Extract the first valid semver token from a version string or `--version` output.
+pub(crate) fn extract_acp_semver(text: &str) -> Option<String> {
+    for raw in text.split(|ch: char| ch.is_whitespace() || matches!(ch, ',' | ';' | '(' | ')' | '[' | ']' | '"' | '\'')) {
+        let candidate = raw.trim().trim_start_matches('v').trim_end_matches('.');
+        if candidate.is_empty() || !candidate.as_bytes()[0].is_ascii_digit() {
+            continue;
+        }
+        if semver::Version::parse(candidate).is_ok() {
+            return Some(candidate.to_owned());
+        }
+    }
+    None
+}
+
+fn read_package_json_version(path: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let json: Value = serde_json::from_str(&text).ok()?;
+    let raw = json.get("version").and_then(Value::as_str)?.trim();
+    extract_acp_semver(raw)
+}
+
+fn package_json_from_node_modules(candidate: &Path, package_name: &str) -> Option<PathBuf> {
+    let canonical = candidate.canonicalize().ok()?;
+    let normalized = canonical.to_string_lossy().replace('\\', "/");
+    let marker = format!("/node_modules/{package_name}/");
+    let idx = normalized.find(&marker)?;
+    let root = &normalized[..idx + marker.len()];
+    Some(PathBuf::from(root).join("package.json"))
+}
+
+fn read_local_acp_version(
+    candidate: &Path,
+    managed_prefix: &Path,
+    package_name: Option<&str>,
+    managed: bool,
+) -> Option<String> {
+    if let Some(pkg) = package_name.filter(|name| !name.is_empty()) {
+        if managed {
+            let pkg_json = if cfg!(windows) {
+                managed_prefix.join("node_modules").join(pkg).join("package.json")
+            } else {
+                managed_prefix.join("lib").join("node_modules").join(pkg).join("package.json")
+            };
+            if let Some(version) = read_package_json_version(&pkg_json) {
+                return Some(version);
+            }
+        }
+        if let Some(pkg_json) = package_json_from_node_modules(candidate, pkg) {
+            if let Some(version) = read_package_json_version(&pkg_json) {
+                return Some(version);
+            }
+        }
+    }
+    // Fallback for system PATH installs: run `<executable> --version` with a
+    // short bounded timeout so a hanging or non-executable file never stalls UI.
+    probe_executable_version(candidate)
+}
+
+fn probe_executable_version(candidate: &Path) -> Option<String> {
+    use std::io::Read;
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    #[cfg(windows)]
+    let mut command = if acp_needs_command_interpreter(candidate) {
+        let mut cmd = crate::background_process::command("cmd.exe");
+        cmd.args(["/D", "/V:OFF", "/S", "/C"]);
+        cmd.arg(format!("\"{}\" --version", candidate.display()));
+        cmd
+    } else {
+        let mut cmd = crate::background_process::command(candidate);
+        cmd.arg("--version");
+        cmd
+    };
+    #[cfg(not(windows))]
+    let mut command = {
+        let mut cmd = crate::background_process::command(candidate);
+        cmd.arg("--version");
+        cmd
+    };
+    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = command.spawn().ok()?;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+            _ => {
+                crate::background_process::terminate(&mut child);
+                return None;
+            }
+        }
+    }
+    let mut buf = Vec::new();
+    if let Some(stdout) = child.stdout.take() {
+        let _ = stdout.take(4096).read_to_end(&mut buf);
+    }
+    if buf.is_empty() {
+        if let Some(stderr) = child.stderr.take() {
+            let _ = stderr.take(4096).read_to_end(&mut buf);
+        }
+    }
+    let text = String::from_utf8_lossy(&buf);
+    extract_acp_semver(&text)
 }
 
 /// What an adapter publishes about its ACP conversation route. `state` is the
@@ -1982,6 +2347,39 @@ pub trait CliAdapter: Sync {
     /// Some bridges use an ACP permission request to ask a question. Its
     /// answer always belongs to the user, including in YOLO mode.
     fn acp_user_question(&self, _tool: &Value) -> bool { false }
+
+    /// Optional adapter hook to augment handshake capabilities and session
+    /// environment support from vendor `_meta` fields (e.g. `_meta.antigravity`).
+    fn acp_augment_capabilities(
+        &self,
+        _init_result: &Value,
+        _descriptor: &mut crate::acp::AcpAgentDescriptor,
+        _env: &mut crate::acp::protocol::EnvironmentSupport,
+    ) {}
+
+    /// Whether this adapter's ACP entry supports launching with a named agent.
+    fn acp_accepts_agent(&self) -> bool { false }
+
+    /// Whether this adapter's ACP entry supports launching with session options.
+    fn acp_accepts_session_options(&self) -> bool { false }
+
+    /// Optional adapter hook to append dynamic ACP launch flags derived from
+    /// session context (e.g. `--stdio`, `--dangerously-skip-permissions`,
+    /// `--add-dir`, `--agent`, `--sandbox`).
+    fn acp_launch_args(&self, _ctx: &AcpLaunchContext) -> Vec<String> { Vec::new() }
+
+    /// Optional adapter hook to project CLI-specific tool call payloads onto
+    /// shared ACP domain items (5-state plans, reference-backed subagents,
+    /// tool summaries/locations).
+    fn acp_normalize_tool_call(&self, _update: &Value) -> Option<AcpAdapterProjection> { None }
+
+    /// Optional adapter hook to project vendor-specific JSON-RPC notifications
+    /// or session updates (e.g. `thread/compacted`) onto shared ACP events.
+    fn acp_normalize_notification(&self, _method: &str, _params: &Value) -> Option<AcpAdapterProjection> { None }
+
+    /// Optional adapter hook to extract extended quota/turn/model usage
+    /// metadata from `usage_update._meta`.
+    fn acp_extract_usage_meta(&self, _update: &Value) -> Option<crate::acp::AcpUsageMeta> { None }
 
     fn acp_terminal_login_args(&self) -> Option<Vec<String>> { self.login_args() }
 
@@ -3486,6 +3884,78 @@ mod association_facet_tests {
             let error = result.expect_err("undeclared remote port must fail before SSH");
             assert!(error.contains(&format!("远程{capability}不可用")), "{error}");
             assert!(error.contains("未声明"), "{error}");
+        }
+    }
+
+    #[test]
+    fn acp_dependency_serializes_obsolete_package_and_plans_lifecycle_commands() {
+        let codex_dep = crate::adapters::CODEX.acp().entry.unwrap().dependency.unwrap();
+        let json = serde_json::to_value(codex_dep).unwrap();
+        assert_eq!(json["obsoletePackage"], "@zed-industries/codex-acp");
+
+        let claude_dep = crate::adapters::CLAUDE.acp().entry.unwrap().dependency.unwrap();
+        assert!(serde_json::to_value(claude_dep).unwrap().get("obsoletePackage").is_none());
+
+        assert!(codex_dep.upgrade_command(false).unwrap().contains("@agentclientprotocol/codex-acp@latest"));
+        assert!(codex_dep.uninstall_command(false).unwrap().contains("npm uninstall -g --prefix .cliora/acp @agentclientprotocol/codex-acp"));
+        let migrate_local = codex_dep.migrate_command_for(false, RemoteOs::Linux).unwrap();
+        assert!(migrate_local.contains("@agentclientprotocol/codex-acp@latest"));
+        assert!(migrate_local.contains("npm uninstall -g --prefix .cliora/acp @zed-industries/codex-acp"));
+        assert!(migrate_local.contains("npm uninstall -g @zed-industries/codex-acp"));
+        let migrate_win = codex_dep.migrate_command_for(true, RemoteOs::Windows).unwrap();
+        assert!(migrate_win.contains("$env:USERPROFILE\\.cliora\\acp"));
+        assert!(migrate_win.contains("@zed-industries/codex-acp"));
+        assert!(claude_dep.migrate_command(false).is_none());
+    }
+
+    #[test]
+    fn acp_entry_probe_local_distinguishes_missing_installed_managed_and_obsolete() {
+        let temp = tempfile::tempdir().unwrap();
+        let home = temp.path();
+        let entry = crate::adapters::CODEX.acp().entry.unwrap();
+
+        // 1. Missing when nothing exists in search directories.
+        let empty_dir = home.join("empty");
+        std::fs::create_dir_all(&empty_dir).unwrap();
+        let missing = entry.probe_local(home, &[empty_dir.clone()]);
+        assert_eq!(missing.status, "missing");
+        assert_eq!(missing.package_name, "@agentclientprotocol/codex-acp");
+        assert_eq!(missing.obsolete_package.as_deref(), Some("@zed-industries/codex-acp"));
+
+        // 2. Installed in managed npm prefix reads package.json version without spawning.
+        let prefix = home.join(".cliora").join("acp");
+        let bin_dir = if cfg!(windows) { prefix.clone() } else { prefix.join("bin") };
+        let pkg_dir = if cfg!(windows) {
+            prefix.join("node_modules").join("@agentclientprotocol").join("codex-acp")
+        } else {
+            prefix.join("lib").join("node_modules").join("@agentclientprotocol").join("codex-acp")
+        };
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        std::fs::create_dir_all(&pkg_dir).unwrap();
+        std::fs::write(pkg_dir.join("package.json"), r#"{"name":"@agentclientprotocol/codex-acp","version":"2.14.0"}"#).unwrap();
+        let exe_name = if cfg!(windows) { "codex-acp.cmd" } else { "codex-acp" };
+        std::fs::write(bin_dir.join(exe_name), "stub").unwrap();
+        let installed = entry.probe_local(home, &[bin_dir]);
+        assert_eq!(installed.status, "installed");
+        assert!(installed.managed);
+        assert_eq!(installed.version.as_deref(), Some("2.14.0"));
+
+        // 3. Obsolete package detected cleanly.
+        #[cfg(unix)]
+        {
+            let old_pkg = home.join("global").join("node_modules").join("@zed-industries").join("codex-acp");
+            let old_bin_dir = home.join("global").join("bin");
+            std::fs::create_dir_all(&old_pkg).unwrap();
+            std::fs::create_dir_all(&old_bin_dir).unwrap();
+            std::fs::write(old_pkg.join("package.json"), r#"{"name":"@zed-industries/codex-acp","version":"0.9.1"}"#).unwrap();
+            let target = old_pkg.join("index.js");
+            std::fs::write(&target, "#!/usr/bin/env node\n").unwrap();
+            std::os::unix::fs::symlink(&target, old_bin_dir.join("codex-acp")).unwrap();
+            let obsolete = entry.probe_local(home, &[old_bin_dir]);
+            assert_eq!(obsolete.status, "obsolete");
+            assert_eq!(obsolete.obsolete_package.as_deref(), Some("@zed-industries/codex-acp"));
+            assert!(obsolete.obsolete_path.is_some());
+            assert_eq!(obsolete.version.as_deref(), Some("0.9.1"));
         }
     }
 }

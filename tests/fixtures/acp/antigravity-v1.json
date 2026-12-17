@@ -1,0 +1,167 @@
+{
+  "//": "Sanitized Antigravity (agy 1.5.31) v1 ACP wire fixture: nested auth.logout, _meta.antigravity, 5-state update_steps, invoke_subagent/manage_subagents/send_message with lazy session/load replay, ask_question, toolSummary/locations, turnUsage, and schema-drift degradation.",
+  "initializeResult": {
+    "protocolVersion": 1,
+    "agentInfo": { "name": "antigravity", "title": "Antigravity CLI", "version": "1.5.31" },
+    "agentCapabilities": {
+      "loadSession": true,
+      "promptCapabilities": { "image": true, "audio": false, "embeddedContext": true },
+      "sessionCapabilities": {
+        "list": {},
+        "resume": {},
+        "close": {},
+        "fork": {},
+        "additionalDirectories": {}
+      },
+      "auth": { "logout": {} }
+    },
+    "authMethods": [
+      { "id": "terminal-login", "name": "Antigravity CLI 登录", "type": "terminal" }
+    ],
+    "_meta": {
+      "antigravity": {
+        "tier": "pro",
+        "systemPrompt": { "append": true },
+        "autoReview": true,
+        "turnUsage": true
+      }
+    }
+  },
+  "updateStepsToolCall": {
+    "sessionUpdate": "tool_call",
+    "toolCallId": "agy-steps-1",
+    "title": "Run update_steps",
+    "kind": "other",
+    "status": "completed",
+    "rawInput": {
+      "steps": [
+        { "title": "Inspect ACP handshake", "status": "done", "priority": "high" },
+        { "title": "Normalize subagent cards", "status": "in_progress" },
+        { "title": "Skip deprecated hook", "status": "skipped", "priority": "low" },
+        { "title": "Retry flaky probe", "status": "failed" },
+        { "title": "Finalize report", "status": "pending" }
+      ]
+    }
+  },
+  "invokeSubagentStart": {
+    "sessionUpdate": "tool_call",
+    "toolCallId": "agy-sub-call-1",
+    "title": "Run invoke_subagent",
+    "kind": "other",
+    "status": "in_progress",
+    "rawInput": {
+      "Role": "Protocol Auditor",
+      "TypeName": "researcher",
+      "Prompt": "Verify ACP fixture using {{cliora-secret:00000000-0000-0000-0000-000000000001}}",
+      "Model": "gemini-2.5-pro",
+      "Workspace": "/workspace/demo"
+    }
+  },
+  "invokeSubagentDone": {
+    "sessionUpdate": "tool_call_update",
+    "toolCallId": "agy-sub-call-1",
+    "status": "completed",
+    "rawOutput": {
+      "conversationId": "agy-child-conv-42",
+      "summary": "Verified 5 states and kept {{cliora-secret:00000000-0000-0000-0000-000000000001}} masked"
+    }
+  },
+  "manageSubagentsPatch": {
+    "sessionUpdate": "tool_call",
+    "toolCallId": "agy-manage-1",
+    "title": "Run manage_subagents",
+    "kind": "other",
+    "status": "completed",
+    "rawInput": {
+      "Action": "status",
+      "conversationId": "agy-child-conv-42"
+    },
+    "rawOutput": {
+      "conversationId": "agy-child-conv-42",
+      "state": "idle",
+      "summary": "Audit settled cleanly"
+    }
+  },
+  "sendMessagePatch": {
+    "sessionUpdate": "tool_call",
+    "toolCallId": "agy-send-1",
+    "title": "Run send_message",
+    "kind": "other",
+    "status": "completed",
+    "rawInput": {
+      "conversationId": "agy-child-conv-42",
+      "Message": "Please include line numbers"
+    }
+  },
+  "subagentReplay": [
+    {
+      "sessionUpdate": "agent_thought_chunk",
+      "messageId": "child-t1",
+      "content": { "type": "text", "text": "Checking child conversation replay bounds." }
+    },
+    {
+      "sessionUpdate": "tool_call",
+      "toolCallId": "child-tool-1",
+      "title": "Run view_file",
+      "kind": "read",
+      "status": "completed",
+      "rawInput": {
+        "toolSummary": "Inspect src/acp/mod.rs",
+        "TargetFile": "/workspace/demo/src/acp/mod.rs",
+        "StartLine": 42
+      }
+    },
+    {
+      "sessionUpdate": "agent_message_chunk",
+      "messageId": "child-a1",
+      "content": { "type": "text", "text": "Subagent conclusion referencing {{cliora-secret:00000000-0000-0000-0000-000000000001}}." }
+    }
+  ],
+  "askQuestionTool": {
+    "toolCallId": "agy-ask-1",
+    "title": "Run ask_question",
+    "kind": "other",
+    "rawInput": {
+      "questions": [
+        {
+          "question": "Select deployment mode",
+          "options": ["canary", "full"],
+          "is_multi_select": false
+        }
+      ]
+    }
+  },
+  "toolWithSummary": {
+    "sessionUpdate": "tool_call",
+    "toolCallId": "agy-edit-1",
+    "title": "Run replace_file_content",
+    "kind": "edit",
+    "status": "completed",
+    "rawInput": {
+      "toolSummary": "Update ACP capabilities parser",
+      "TargetFile": "/workspace/demo/src/acp/capabilities.rs",
+      "StartLine": 160
+    }
+  },
+  "usageUpdate": {
+    "sessionUpdate": "usage_update",
+    "used": 14200,
+    "size": 200000,
+    "_meta": {
+      "antigravity": {
+        "tier": "pro",
+        "turnUsage": { "inputTokens": 3200, "outputTokens": 850 }
+      }
+    }
+  },
+  "schemaDriftToolCall": {
+    "sessionUpdate": "tool_call",
+    "toolCallId": "agy-drift-1",
+    "title": "Run update_steps",
+    "kind": "other",
+    "status": "completed",
+    "rawInput": {
+      "steps": "unexpected-non-array-payload"
+    }
+  }
+}

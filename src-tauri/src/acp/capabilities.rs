@@ -87,6 +87,7 @@ pub struct AcpSessionCapabilities {
     pub delete: bool,
     pub close: bool,
     pub fork: bool,
+    pub compact: bool,
 }
 
 /// The system prompt modes the agent declared. v2 publishes them under
@@ -126,10 +127,27 @@ pub struct AcpAgentDescriptor {
     /// offered: this host never claims an agent can be signed out because its
     /// name suggests it.
     pub logout: bool,
+    /// Optional adapter-parsed vendor extension flags from `initialize._meta`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub extensions: Option<Value>,
 }
 
 fn present(value: Option<&Value>) -> bool {
     value.is_some_and(|value| !value.is_null() && value.as_bool() != Some(false))
+}
+
+/// Which JSON-RPC logout method a v1 initialize answer declared: nested
+/// `agentCapabilities.auth.logout` uses `auth/logout`; top-level
+/// `agentCapabilities.logout` uses legacy `logout`.
+pub fn v1_logout_method(result: &Value) -> Option<&'static str> {
+    let capabilities = result.get("agentCapabilities")?;
+    if present(capabilities.get("auth").and_then(|auth| auth.get("logout"))) {
+        Some("auth/logout")
+    } else if present(capabilities.get("logout")) {
+        Some("logout")
+    } else {
+        None
+    }
 }
 
 pub fn agent_descriptor(result: &Value) -> AcpAgentDescriptor {
@@ -157,12 +175,15 @@ pub fn agent_descriptor(result: &Value) -> AcpAgentDescriptor {
             delete: present(session.get("delete")),
             close: present(session.get("close")),
             fork: present(session.get("fork")),
+            compact: present(session.get("compact")) || present(capabilities.get("compact")),
         },
         load_session: flag(&capabilities, "loadSession"),
-        // v1 has no standard system prompt channel: never advertise one.
+        // v1 has no standard system prompt channel: never advertise one unless
+        // an adapter explicitly augments it from vendor `_meta`.
         system_prompt: AcpSystemPromptSupport::default(),
-        // v1 publishes the sign-out method under its authentication marker.
-        logout: present(capabilities.get("logout")),
+        // v1 publishes sign-out either as top-level `logout` or nested `auth.logout`.
+        logout: v1_logout_method(result).is_some(),
+        extensions: None,
         auth_methods: result
             .get("authMethods")
             .and_then(Value::as_array)
@@ -371,8 +392,28 @@ pub struct AcpPlanEntry {
     pub content: String,
     /// high, medium or low.
     pub priority: &'static str,
-    /// pending, in_progress or completed.
+    /// pending, in_progress, completed, skipped or failed.
     pub status: &'static str,
+}
+
+/// Normalize upstream plan/step statuses onto the closed 5-state set:
+/// `pending`, `in_progress`, `completed`, `skipped`, `failed`.
+pub fn normalize_plan_status(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "in_progress" | "in-progress" | "running" | "active" => "in_progress",
+        "completed" | "complete" | "done" => "completed",
+        "skipped" | "skip" | "cancelled" | "canceled" => "skipped",
+        "failed" | "fail" | "error" => "failed",
+        _ => "pending",
+    }
+}
+
+pub fn normalize_plan_priority(raw: Option<&str>) -> &'static str {
+    match raw.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+        Some("high") => "high",
+        Some("low") => "low",
+        _ => "medium",
+    }
 }
 
 pub fn parse_plan(update: &Value) -> Vec<AcpPlanEntry> {
@@ -384,18 +425,20 @@ pub fn parse_plan(update: &Value) -> Vec<AcpPlanEntry> {
                 .iter()
                 .take(MAX_ENTRIES)
                 .filter_map(|entry| {
+                    let content = description(
+                        entry
+                            .get("content")
+                            .or_else(|| entry.get("title"))
+                            .or_else(|| entry.get("step")),
+                    )?;
                     Some(AcpPlanEntry {
-                        content: description(entry.get("content"))?,
-                        priority: match entry.get("priority").and_then(Value::as_str) {
-                            Some("high") => "high",
-                            Some("low") => "low",
-                            _ => "medium",
-                        },
-                        status: match entry.get("status").and_then(Value::as_str) {
-                            Some("in_progress") => "in_progress",
-                            Some("completed") => "completed",
-                            _ => "pending",
-                        },
+                        content,
+                        priority: normalize_plan_priority(entry.get("priority").and_then(Value::as_str)),
+                        status: entry
+                            .get("status")
+                            .and_then(Value::as_str)
+                            .map(normalize_plan_status)
+                            .unwrap_or("pending"),
                     })
                 })
                 .collect()
@@ -439,12 +482,57 @@ pub struct AcpCost {
     pub currency: String,
 }
 
+/// Per-model token/cost attribution reported inside `usage_update._meta`.
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpModelUsage {
+    pub model: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cached_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub total_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cost: Option<AcpCost>,
+}
+
+/// Optional extended quota / turn / subagent usage metadata attached to `AcpUsage`.
+#[derive(Clone, Debug, Default, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AcpUsageMeta {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tier: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub model_usage: Vec<AcpModelUsage>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turn_input_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turn_output_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subagent_tokens: Option<u64>,
+}
+
+impl AcpUsageMeta {
+    pub fn is_empty(&self) -> bool {
+        self.tier.is_none()
+            && self.model_usage.is_empty()
+            && self.turn_input_tokens.is_none()
+            && self.turn_output_tokens.is_none()
+            && self.subagent_tokens.is_none()
+    }
+}
+
 #[derive(Clone, Debug, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AcpUsage {
     pub used: u64,
     pub size: u64,
     pub cost: Option<AcpCost>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub meta: Option<AcpUsageMeta>,
 }
 
 /// Title and usage. Usage stays empty until the agent actually reports it.
@@ -466,16 +554,139 @@ pub fn apply_session_info(info: &mut AcpSessionInfo, update: &Value) {
     }
 }
 
+fn parse_cost(value: Option<&Value>) -> Option<AcpCost> {
+    let cost = value?;
+    Some(AcpCost {
+        amount: cost.get("amount")?.as_f64()?,
+        currency: label(cost.get("currency"))?,
+    })
+}
+
+fn u64_any(obj: &Value, keys: &[&str]) -> Option<u64> {
+    keys.iter().find_map(|key| obj.get(*key).and_then(Value::as_u64))
+}
+
+/// Parse a `model_usage` map (`{ "<model>": { ... } }`) or array (`[{ "model": ... }]`).
+pub fn parse_model_usage_list(value: &Value) -> Vec<AcpModelUsage> {
+    let mut out = Vec::new();
+    match value {
+        Value::Object(map) => {
+            for (model, entry) in map.iter().take(MAX_ENTRIES) {
+                if model.trim().is_empty() || !entry.is_object() {
+                    continue;
+                }
+                let input_tokens = u64_any(entry, &["inputTokens", "input_tokens", "promptTokens", "prompt_tokens"]);
+                let output_tokens = u64_any(entry, &["outputTokens", "output_tokens", "completionTokens", "completion_tokens"]);
+                let cached_tokens = u64_any(entry, &["cachedTokens", "cached_tokens", "cacheReadInputTokens", "cache_read_input_tokens"]);
+                let total_tokens = u64_any(entry, &["totalTokens", "total_tokens", "used"])
+                    .or_else(|| match (input_tokens, output_tokens) {
+                        (Some(i), Some(o)) => Some(i.saturating_add(o)),
+                        _ => None,
+                    });
+                out.push(AcpModelUsage {
+                    model: bounded(model.trim(), MAX_LABEL_CHARS),
+                    input_tokens,
+                    output_tokens,
+                    cached_tokens,
+                    total_tokens,
+                    cost: parse_cost(entry.get("cost")),
+                });
+            }
+        }
+        Value::Array(items) => {
+            for entry in items.iter().take(MAX_ENTRIES) {
+                let Some(model) = entry
+                    .get("model")
+                    .or_else(|| entry.get("modelId"))
+                    .or_else(|| entry.get("name"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|m| !m.is_empty())
+                else {
+                    continue;
+                };
+                let input_tokens = u64_any(entry, &["inputTokens", "input_tokens", "promptTokens", "prompt_tokens"]);
+                let output_tokens = u64_any(entry, &["outputTokens", "output_tokens", "completionTokens", "completion_tokens"]);
+                let cached_tokens = u64_any(entry, &["cachedTokens", "cached_tokens", "cacheReadInputTokens", "cache_read_input_tokens"]);
+                let total_tokens = u64_any(entry, &["totalTokens", "total_tokens", "used"])
+                    .or_else(|| match (input_tokens, output_tokens) {
+                        (Some(i), Some(o)) => Some(i.saturating_add(o)),
+                        _ => None,
+                    });
+                out.push(AcpModelUsage {
+                    model: bounded(model, MAX_LABEL_CHARS),
+                    input_tokens,
+                    output_tokens,
+                    cached_tokens,
+                    total_tokens,
+                    cost: parse_cost(entry.get("cost")),
+                });
+            }
+        }
+        _ => {}
+    }
+    out
+}
+
+/// Extract generic `_meta.quota.model_usage` / `_meta.turnUsage` / `_meta.subagentTokens`
+/// metadata from a `usage_update` frame.
+pub fn parse_usage_meta(update: &Value) -> Option<AcpUsageMeta> {
+    let meta_obj = update.get("_meta")?;
+    let mut parsed = AcpUsageMeta::default();
+    if let Some(quota) = meta_obj.get("quota") {
+        if let Some(tier) = label(quota.get("tier")) {
+            parsed.tier = Some(tier);
+        }
+        if let Some(model_usage) = quota.get("model_usage").or_else(|| quota.get("modelUsage")) {
+            parsed.model_usage = parse_model_usage_list(model_usage);
+        }
+    }
+    if parsed.model_usage.is_empty() {
+        if let Some(model_usage) = meta_obj.get("model_usage").or_else(|| meta_obj.get("modelUsage")) {
+            parsed.model_usage = parse_model_usage_list(model_usage);
+        }
+    }
+    if let Some(turn_usage) = meta_obj.get("turnUsage").or_else(|| meta_obj.get("turn_usage")) {
+        parsed.turn_input_tokens = u64_any(turn_usage, &["inputTokens", "input_tokens"]);
+        parsed.turn_output_tokens = u64_any(turn_usage, &["outputTokens", "output_tokens"]);
+    }
+    parsed.subagent_tokens = u64_any(meta_obj, &["subagentTokens", "subagent_tokens"]);
+    (!parsed.is_empty()).then_some(parsed)
+}
+
+/// Merge adapter-extracted usage metadata on top of shared `_meta` usage metadata.
+pub fn merge_usage_meta(base: Option<AcpUsageMeta>, extra: Option<AcpUsageMeta>) -> Option<AcpUsageMeta> {
+    match (base, extra) {
+        (None, None) => None,
+        (Some(a), None) => (!a.is_empty()).then_some(a),
+        (None, Some(b)) => (!b.is_empty()).then_some(b),
+        (Some(mut a), Some(b)) => {
+            if b.tier.is_some() {
+                a.tier = b.tier;
+            }
+            if !b.model_usage.is_empty() {
+                a.model_usage = b.model_usage;
+            }
+            if b.turn_input_tokens.is_some() {
+                a.turn_input_tokens = b.turn_input_tokens;
+            }
+            if b.turn_output_tokens.is_some() {
+                a.turn_output_tokens = b.turn_output_tokens;
+            }
+            if b.subagent_tokens.is_some() {
+                a.subagent_tokens = b.subagent_tokens;
+            }
+            (!a.is_empty()).then_some(a)
+        }
+    }
+}
+
 pub fn parse_usage(update: &Value) -> Option<AcpUsage> {
     Some(AcpUsage {
         used: update.get("used")?.as_u64()?,
         size: update.get("size")?.as_u64()?,
-        cost: update.get("cost").and_then(|cost| {
-            Some(AcpCost {
-                amount: cost.get("amount")?.as_f64()?,
-                currency: label(cost.get("currency"))?,
-            })
-        }),
+        cost: parse_cost(update.get("cost")),
+        meta: parse_usage_meta(update),
     })
 }
 

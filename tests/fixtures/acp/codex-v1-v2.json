@@ -1,0 +1,121 @@
+{
+  "//": "Sanitized Codex (codex-acp) v1/v2 ACP wire fixture: request_user_input, active-turn non-blocking elicitation/create with Other & queued follow-up, _meta.codex.subagent + child permission, update_plan, cursor_update, thread/compacted, _meta.quota.model_usage, and schema-drift fallback.",
+  "initializeResult": {
+    "protocolVersion": 2,
+    "info": { "name": "codex-acp", "title": "Codex", "version": "2.12.1" },
+    "capabilities": {
+      "session": {
+        "prompt": { "image": {}, "embeddedContext": {} },
+        "list": {},
+        "resume": {},
+        "close": {},
+        "fork": {},
+        "compact": {},
+        "additionalDirectories": {},
+        "mcp": { "stdio": {}, "http": {} }
+      },
+      "auth": {
+        "methods": [{ "methodId": "chatgpt", "name": "ChatGPT 登录", "type": "agent" }],
+        "logout": {}
+      }
+    }
+  },
+  "requestUserInputTool": {
+    "toolCallId": "cdx-q-1",
+    "title": "request_user_input",
+    "kind": "other",
+    "_meta": { "codex": { "toolName": "request_user_input" } },
+    "rawInput": {
+      "questions": [
+        { "question": "Confirm migration strategy", "options": ["migrate", "keep"] }
+      ]
+    }
+  },
+  "activeTurnElicitation": {
+    "message": "Pick a database driver or type another",
+    "requestedSchema": {
+      "type": "object",
+      "properties": {
+        "driver": {
+          "type": "string",
+          "anyOf": [
+            { "const": "postgres", "title": "PostgreSQL" },
+            { "const": "sqlite", "title": "SQLite" },
+            { "type": "string", "title": "Other" }
+          ]
+        }
+      },
+      "required": ["driver"]
+    }
+  },
+  "updatePlanToolCall": {
+    "sessionUpdate": "tool_call",
+    "toolCallId": "cdx-plan-1",
+    "title": "update_plan",
+    "kind": "other",
+    "status": "completed",
+    "rawInput": {
+      "explanation": "Execution plan for ACP upgrade",
+      "plan": [
+        { "step": "Parse quota metadata", "status": "completed" },
+        { "step": "Verify non-blocking elicitation", "status": "in_progress" },
+        { "step": "Run regression tests", "status": "pending" }
+      ]
+    }
+  },
+  "codexSubagentToolCall": {
+    "sessionUpdate": "tool_call",
+    "toolCallId": "cdx-sub-1",
+    "title": "spawn_agent",
+    "kind": "other",
+    "status": "in_progress",
+    "_meta": {
+      "codex": {
+        "toolName": "spawn_agent",
+        "subagent": {
+          "sessionId": "cdx-child-9",
+          "role": "Reviewer",
+          "agentType": "code-review",
+          "model": "gpt-5.3-codex",
+          "workspace": "/workspace/demo",
+          "state": "running",
+          "summary": "Inspecting diff without expanding {{cliora-secret:00000000-0000-0000-0000-000000000003}}"
+        }
+      }
+    }
+  },
+  "cursorUpdate": {
+    "sessionUpdate": "cursor_update",
+    "cursorId": "cdx-cursor-001",
+    "anchor": { "type": "user_message", "messageId": "u-cdx-1", "position": "before" }
+  },
+  "threadCompactedNotification": {
+    "threadId": "cdx-thread-1",
+    "summary": "Compacted 42 older turns into concise context"
+  },
+  "usageUpdate": {
+    "sessionUpdate": "usage_update",
+    "used": 36500,
+    "size": 128000,
+    "_meta": {
+      "quota": {
+        "tier": "plus",
+        "model_usage": {
+          "gpt-5.3-codex": {
+            "input_tokens": 24000,
+            "output_tokens": 12500,
+            "cached_tokens": 8000
+          }
+        }
+      }
+    }
+  },
+  "schemaDriftToolCall": {
+    "sessionUpdate": "tool_call",
+    "toolCallId": "cdx-drift-1",
+    "title": "update_plan",
+    "kind": "other",
+    "status": "completed",
+    "rawInput": { "plan": 12345 }
+  }
+}
