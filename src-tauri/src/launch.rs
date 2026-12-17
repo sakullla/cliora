@@ -877,6 +877,11 @@ fn resolve_remote_resume(
     remote_resume_identity(origin, index, &history, now)
 }
 
+/// Suffix on a `remote:<target_id>:dir` synthetic project key for launching
+/// directly in a validated custom directory on an enabled SSH target without
+/// requiring a pre-saved `remote_projects` entry.
+pub(crate) const REMOTE_TARGET_DIR_SUFFIX: &str = ":dir";
+
 fn remote_launch_plan(
     db: &Database,
     registry: &Registry,
@@ -889,16 +894,61 @@ fn remote_launch_plan(
     };
     crate::remote::ensure_enabled(db)
         .map_err(|error| LaunchPlanError::new(LaunchStage::ProjectDirectory, error.to_string()))?;
-    let project = crate::remote::list_projects(db, None)
+    let targets = crate::remote::list_targets(db)
+        .map_err(|error| LaunchPlanError::new(LaunchStage::ProjectDirectory, error.to_string()))?;
+    let saved_project = crate::remote::list_projects(db, None)
         .map_err(|error| LaunchPlanError::new(LaunchStage::ProjectDirectory, error.to_string()))?
         .into_iter()
-        .find(|item| item.id == project_key)
-        .ok_or_else(|| LaunchPlanError::new(LaunchStage::ProjectDirectory, "远程项目不存在".into()))?;
-    let target = crate::remote::list_targets(db)
-        .map_err(|error| LaunchPlanError::new(LaunchStage::ProjectDirectory, error.to_string()))?
-        .into_iter()
-        .find(|item| item.id == project.target_id && item.enabled)
-        .ok_or_else(|| LaunchPlanError::new(LaunchStage::ProjectDirectory, "远程目标不可用".into()))?;
+        .find(|item| item.id == project_key);
+    let (project, target) = if let Some(project) = saved_project {
+        let target = targets
+            .into_iter()
+            .find(|item| item.id == project.target_id && item.enabled)
+            .ok_or_else(|| {
+                LaunchPlanError::new(LaunchStage::ProjectDirectory, "远程目标不可用".into())
+            })?;
+        (project, target)
+    } else if let Some(target_id) = project_key.strip_suffix(REMOTE_TARGET_DIR_SUFFIX) {
+        let target = targets
+            .into_iter()
+            .find(|item| item.id == target_id && item.enabled)
+            .ok_or_else(|| {
+                LaunchPlanError::new(LaunchStage::ProjectDirectory, "远程目标不可用".into())
+            })?;
+        let directory = request
+            .directory
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| {
+                LaunchPlanError::new(LaunchStage::ProjectDirectory, "远程路径无效".into())
+            })?;
+        if !crate::remote::valid_remote_project_path(directory) {
+            return Err(LaunchPlanError::new(
+                LaunchStage::ProjectDirectory,
+                "远程路径无效".into(),
+            ));
+        }
+        let segments = directory.replace('\\', "/");
+        let name = segments
+            .rsplit('/')
+            .find(|segment| !segment.is_empty())
+            .unwrap_or(directory);
+        let ad_hoc = crate::remote::RemoteProject {
+            id: project_key.to_owned(),
+            target_id: target.id.clone(),
+            name: name.chars().take(120).collect(),
+            path: directory.to_owned(),
+            preferred_tool: None,
+            updated_at: 0,
+        };
+        (ad_hoc, target)
+    } else {
+        return Err(LaunchPlanError::new(
+            LaunchStage::ProjectDirectory,
+            "远程项目不存在".into(),
+        ));
+    };
     remote_terminal_plan(db, registry, request, login, project, target, additional_directories).map(Some)
 }
 
@@ -988,7 +1038,30 @@ fn remote_terminal_plan(
         interaction_preference(db).map_err(|e| LaunchPlanError::new(LaunchStage::Tool, e))?.0
     };
     if interaction == InteractionMode::Acp {
-        return remote_acp_plan_with_dirs(adapter, &target, &project.path, request, additional_directories);
+        let acp_directory = match request
+            .directory
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            Some(override_dir) => {
+                if !crate::remote::valid_remote_project_path(override_dir) {
+                    return Err(LaunchPlanError::new(
+                        LaunchStage::ProjectDirectory,
+                        "远程路径无效".into(),
+                    ));
+                }
+                override_dir
+            }
+            None => project.path.as_str(),
+        };
+        return remote_acp_plan_with_dirs(
+            adapter,
+            &target,
+            acp_directory,
+            request,
+            additional_directories,
+        );
     }
     let mut agent_args = Vec::new();
     // An agent selection only applies to a brand-new remote session; the
@@ -1071,7 +1144,24 @@ fn remote_terminal_plan(
             return Err(LaunchPlanError::new(LaunchStage::ProjectDirectory, "原会话的远端目录无效".into()));
         }
     } else {
-        (new_session(), path.to_owned(), request.mode, None)
+        let directory = match request
+            .directory
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            Some(override_dir) => {
+                if !crate::remote::valid_remote_project_path(override_dir) {
+                    return Err(LaunchPlanError::new(
+                        LaunchStage::ProjectDirectory,
+                        "远程路径无效".into(),
+                    ));
+                }
+                override_dir
+            }
+            None => path,
+        };
+        (new_session(), directory.to_owned(), request.mode, None)
     };
     let mut launch_args = if recover && !resume {
         Vec::new()
@@ -2315,9 +2405,20 @@ fn plan_with_stage_for(
             WorktreePlan { launch: worktree, additional_directories, progress },
         );
     }
-    if let Some(native_id)=&request.session_id {
-        if let Some(id)=crate::history::unique_session_id(db,&request.tool_id,native_id).map_err(|message|LaunchPlanError::new(LaunchStage::Configuration,message))? {
-            return crate::history::resume_plan_with_directory(db,registry,home,&id,request.mode,request.directory.as_deref()).map_err(|message|LaunchPlanError::new(LaunchStage::Configuration,message));
+    if let Some(native_id) = &request.session_id {
+        if let Some(id) = crate::history::unique_session_id(db, &request.tool_id, native_id)
+            .map_err(|message| LaunchPlanError::new(LaunchStage::Configuration, message))?
+        {
+            return crate::history::resume_plan_with_options(
+                db,
+                registry,
+                home,
+                &id,
+                request.mode,
+                request.directory.as_deref(),
+                request.initial_prompt.as_deref(),
+            )
+            .map_err(|message| LaunchPlanError::new(LaunchStage::Configuration, message));
         }
     }
     let original = request

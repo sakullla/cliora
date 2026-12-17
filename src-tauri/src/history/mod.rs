@@ -1940,6 +1940,18 @@ pub fn resume_plan_with_directory(
     mode: crate::adapters::LaunchMode,
     directory_override: Option<&str>,
 ) -> Result<crate::launch::LaunchPlan, String> {
+    resume_plan_with_options(db, registry, home, id, mode, directory_override, None)
+}
+
+pub fn resume_plan_with_options(
+    db: &Database,
+    registry: &Registry,
+    home: &Path,
+    id: &str,
+    mode: crate::adapters::LaunchMode,
+    directory_override: Option<&str>,
+    initial_prompt: Option<&str>,
+) -> Result<crate::launch::LaunchPlan, String> {
     // Rendering the resume button needs launch metadata only. The transcript
     // and its usage report have already been loaded by the session reader.
     let (tool_id, native_id, project_id, session_cwd, project_path, stale, source_path) = db.with_read_connection(|conn| {
@@ -1975,6 +1987,10 @@ pub fn resume_plan_with_directory(
             }
         }
     }
+    let clean_prompt = initial_prompt
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned);
     crate::launch::plan_history_context(
         db,
         registry,
@@ -1984,7 +2000,7 @@ pub fn resume_plan_with_directory(
             project_id,
             session_id: native_id,
             directory: None,
-            initial_prompt: None,
+            initial_prompt: clean_prompt,
             mode,
             resume_latest: false, remote_intent: None, agent: None,
             session_options: None,

@@ -827,6 +827,30 @@ fn serialize_pty_session(
     Some(val)
 }
 
+fn enrich_catalog_adapter(
+    descriptor: &crate::adapters::PublishedDescriptor,
+    installed: bool,
+) -> Option<Value> {
+    let acp_supported = descriptor.descriptor.acp.state != "unsupported"
+        && descriptor.descriptor.acp.entry.is_some();
+    let acp_reason = (!descriptor.descriptor.acp.reason.trim().is_empty())
+        .then(|| descriptor.descriptor.acp.reason.to_owned());
+    let yolo_supported = descriptor.descriptor.yolo_available;
+    let launch_supported = descriptor.descriptor.launch_form != crate::adapters::LaunchForm::Desktop
+        && descriptor.descriptor.launch.state != "unsupported";
+    let mut val = serde_json::to_value(descriptor).ok()?;
+    if let Some(obj) = val.as_object_mut() {
+        obj.insert("installed".to_owned(), Value::Bool(installed));
+        obj.insert("acpSupported".to_owned(), Value::Bool(acp_supported));
+        if let Some(reason) = acp_reason {
+            obj.insert("acpReason".to_owned(), Value::String(reason));
+        }
+        obj.insert("yoloSupported".to_owned(), Value::Bool(yolo_supported));
+        obj.insert("launchSupported".to_owned(), Value::Bool(launch_supported));
+    }
+    Some(val)
+}
+
 fn handle_launch_catalog(ctx: &RpcContext) -> Result<RpcResponse, RpcErrorPayload> {
     let mut projects = Vec::new();
     for project in crate::projects::list(&ctx.db).unwrap_or_default() {
@@ -912,23 +936,7 @@ fn handle_launch_catalog(ctx: &RpcContext) -> Result<RpcResponse, RpcErrorPayloa
                     h,
                 )
             });
-            let acp_supported = d.descriptor.acp.state == "supported";
-            let acp_reason = (!d.descriptor.acp.reason.trim().is_empty())
-                .then(|| d.descriptor.acp.reason.to_owned());
-            let yolo_supported = d.descriptor.yolo_available;
-            let launch_supported = d.descriptor.launch_form != crate::adapters::LaunchForm::Desktop
-                && d.descriptor.launch.state != "unsupported";
-            let mut val = serde_json::to_value(&d).ok()?;
-            if let Some(obj) = val.as_object_mut() {
-                obj.insert("installed".to_owned(), Value::Bool(installed));
-                obj.insert("acpSupported".to_owned(), Value::Bool(acp_supported));
-                if let Some(reason) = acp_reason {
-                    obj.insert("acpReason".to_owned(), Value::String(reason));
-                }
-                obj.insert("yoloSupported".to_owned(), Value::Bool(yolo_supported));
-                obj.insert("launchSupported".to_owned(), Value::Bool(launch_supported));
-            }
-            Some(val)
+            enrich_catalog_adapter(&d, installed)
         })
         .collect();
     let remote_targets = crate::remote::list_targets(&ctx.db)
@@ -1007,14 +1015,16 @@ fn handle_list_directories(
     const MAX_LISTED_DIRS: usize = 200;
 
     if let Some(tid) = target_id.map(str::trim).filter(|s| !s.is_empty()) {
+        crate::remote::ensure_enabled(&ctx.db)
+            .map_err(|err| RpcErrorPayload::new(ErrorCode::UnsupportedCapability, err.to_string()))?;
         let target = crate::remote::list_targets(&ctx.db)
             .map_err(|err| RpcErrorPayload::new(ErrorCode::InternalError, err.to_string()))?
             .into_iter()
-            .find(|item| item.id == tid)
+            .find(|item| item.id == tid && item.enabled)
             .ok_or_else(|| {
                 RpcErrorPayload::new(
                     ErrorCode::NotFound,
-                    format!("Remote SSH target '{tid}' not found"),
+                    format!("Remote SSH target '{tid}' not found or disabled"),
                 )
             })?;
         let parent = path
@@ -1185,6 +1195,32 @@ fn resolve_remote_project_key(
         {
             return Ok(format!("remote:{}", best.id));
         }
+
+        // Custom remote directory outside registered remote projects (or on a target with no
+        // saved remote projects): validate the target is enabled and the path syntax is valid,
+        // then route via `remote:<target_id>:dir` so `launch::remote_launch_plan` launches there.
+        if let Some(tid) = target_id.map(str::trim).filter(|id| !id.is_empty()) {
+            let target_enabled = crate::remote::list_targets(db)
+                .map_err(|err| RpcErrorPayload::new(ErrorCode::InternalError, err.to_string()))?
+                .into_iter()
+                .any(|item| item.id == tid && item.enabled);
+            if !target_enabled {
+                return Err(RpcErrorPayload::new(
+                    ErrorCode::NotFound,
+                    format!("Remote SSH target '{tid}' not found or disabled"),
+                ));
+            }
+            if !crate::remote::valid_remote_project_path(dir) {
+                return Err(RpcErrorPayload::new(
+                    ErrorCode::InvalidRequest,
+                    format!("Invalid remote directory path: {dir}"),
+                ));
+            }
+            return Ok(format!(
+                "remote:{tid}{}",
+                crate::launch::REMOTE_TARGET_DIR_SUFFIX
+            ));
+        }
     }
 
     if let Some(first) = remote_projects.first() {
@@ -1193,7 +1229,7 @@ fn resolve_remote_project_key(
 
     Err(RpcErrorPayload::new(
         ErrorCode::NotFound,
-        "No remote project is configured on this SSH target; add a remote project on desktop first",
+        "No remote project is configured on this SSH target; provide a valid remote directory or add a remote project on desktop",
     ))
 }
 
@@ -1563,12 +1599,25 @@ fn build_launch_envelope_with_workspace(
     let (session_id, remote_intent, envelope_resume_native_id, initial_prompt) =
         match (interaction, is_remote, resume_id) {
             // Remote Terminal history resume uses `RemoteLaunchIntent::Conversation { native_id }`.
-            (crate::launch::InteractionMode::Terminal, true, Some(native_id)) => (
-                None,
-                Some(crate::launch::RemoteLaunchIntent::Conversation { native_id }),
-                None,
-                None,
-            ),
+            // Remote PTY resume does not support an initial follow-up prompt (R7); reject explicitly.
+            (crate::launch::InteractionMode::Terminal, true, Some(native_id)) => {
+                if request
+                    .initial_prompt
+                    .as_deref()
+                    .is_some_and(|p| !p.trim().is_empty())
+                {
+                    return Err(RpcErrorPayload::new(
+                        ErrorCode::InvalidRequest,
+                        "Remote PTY history resume does not support an initial follow-up prompt",
+                    ));
+                }
+                (
+                    None,
+                    Some(crate::launch::RemoteLaunchIntent::Conversation { native_id }),
+                    None,
+                    None,
+                )
+            }
             // Local Terminal history resume passes the CLI's `native_id` directly in `LaunchRequest.session_id`
             // so `launch::plan_with_stage_for` resolves it once via `history::unique_session_id` -> `history::resume_plan`
             // (preserving retained account context and surfacing multi-account ambiguity errors).
@@ -2800,7 +2849,15 @@ mod tests {
                     catalog.workspaces
                 );
                 // Adapters enriched with installed / acpSupported / yoloSupported / launchSupported.
+                let registry = crate::adapters::Registry::builtins();
                 assert!(!catalog.adapters.is_empty());
+                let find_adapter = |id: &str| {
+                    catalog
+                        .adapters
+                        .iter()
+                        .find(|a| a["id"] == id)
+                        .unwrap_or_else(|| panic!("missing adapter '{id}' in LaunchCatalog"))
+                };
                 for adapter in &catalog.adapters {
                     assert!(adapter["installed"].is_boolean(), "missing installed on {adapter}");
                     assert!(
@@ -2815,7 +2872,33 @@ mod tests {
                         adapter["launchSupported"].is_boolean(),
                         "missing launchSupported on {adapter}"
                     );
+                    let id = adapter["id"].as_str().expect("adapter id string");
+                    let registered = registry.get(id).expect("registered adapter");
+                    let expected_acp = registered.acp().state != "unsupported"
+                        && registered.acp().entry.is_some();
+                    assert_eq!(
+                        adapter["acpSupported"],
+                        expected_acp,
+                        "acpSupported mismatch for adapter '{id}'"
+                    );
                 }
+                assert_eq!(find_adapter("claude_code")["acpSupported"], true);
+                assert_eq!(find_adapter("codex")["acpSupported"], true);
+                assert_eq!(find_adapter("open_code")["acpSupported"], true);
+
+                // Verify an ACP-unsupported adapter descriptor reports `acpSupported == false` + `acpReason`.
+                let mut unsupported_desc = crate::adapters::PublishedDescriptor::from_adapter(
+                    registry.get("claude_code").expect("claude_code adapter"),
+                );
+                unsupported_desc.descriptor.acp =
+                    crate::adapters::AcpCapability::unsupported("no ACP bridge available");
+                let enriched_unsupported = super::enrich_catalog_adapter(&unsupported_desc, true)
+                    .expect("serialize unsupported adapter");
+                assert_eq!(enriched_unsupported["acpSupported"], false);
+                assert_eq!(
+                    enriched_unsupported["acpReason"],
+                    "no ACP bridge available"
+                );
                 // Home directory & persisted ACP config catalog included.
                 assert_eq!(
                     catalog.home_directory,
@@ -2898,7 +2981,8 @@ mod tests {
             other => panic!("expected Directories, got {other:?}"),
         }
 
-        // 2. Non-existent directory -> NotFound; file path -> InvalidRequest; unknown SSH target -> NotFound.
+        // 2. Non-existent directory -> NotFound; file path -> InvalidRequest.
+        // Remote SSH directory browsing enforces global `remote_ssh_enabled` AND `target.enabled`.
         match dispatch_rpc(
             ctx.clone(),
             RpcRequest::ListDirectories {
@@ -2922,6 +3006,55 @@ mod tests {
         {
             RpcResult::Err { error } => assert_eq!(error.code, ErrorCode::InvalidRequest),
             other => panic!("expected InvalidRequest for file path, got {other:?}"),
+        }
+
+        // Seed both an enabled and a disabled SSH target.
+        db.with_connection(|conn| {
+            conn.execute(
+                "INSERT INTO remote_targets
+                   (id, name, host, port, user_name, auth_method, identity_file, ssh_config, default_path, enabled, created_at, updated_at)
+                 VALUES
+                   ('ssh-enabled', 'EnabledBox', '10.0.0.10', 22, 'dev', 'agent', NULL, NULL, '/srv', 1, 100, 100),
+                   ('ssh-disabled', 'DisabledBox', '10.0.0.11', 22, 'dev', 'agent', NULL, NULL, '/srv', 0, 100, 100)",
+                [],
+            )
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+        })
+        .expect("seed ssh targets");
+
+        // Globally disabled Remote SSH must reject remote ListDirectories before any SSH call.
+        db.update_preferences(|prefs| prefs.remote_ssh_enabled = false)
+            .expect("disable remote ssh");
+        match dispatch_rpc(
+            ctx.clone(),
+            RpcRequest::ListDirectories {
+                target_id: Some("ssh-enabled".into()),
+                path: Some("/srv".into()),
+            },
+        )
+        .await
+        {
+            RpcResult::Err { error } => {
+                assert_eq!(error.code, ErrorCode::UnsupportedCapability);
+            }
+            other => panic!("expected UnsupportedCapability when remote SSH disabled, got {other:?}"),
+        }
+
+        // With Remote SSH enabled, disabled target and missing target are both rejected as NotFound.
+        db.update_preferences(|prefs| prefs.remote_ssh_enabled = true)
+            .expect("enable remote ssh");
+        match dispatch_rpc(
+            ctx.clone(),
+            RpcRequest::ListDirectories {
+                target_id: Some("ssh-disabled".into()),
+                path: Some("/srv".into()),
+            },
+        )
+        .await
+        {
+            RpcResult::Err { error } => assert_eq!(error.code, ErrorCode::NotFound),
+            other => panic!("expected NotFound for disabled remote target, got {other:?}"),
         }
         match dispatch_rpc(
             ctx.clone(),
@@ -3212,5 +3345,333 @@ mod tests {
         )
         .expect_err("terminal launch with attachments must fail");
         assert_eq!(err_pty_att.code, ErrorCode::InvalidRequest);
+    }
+
+    #[test]
+    fn remote_custom_directory_and_acp_resume_preserve_requested_directory() {
+        use mobile_protocol::{
+            RemoteLaunchInteraction, RemoteLaunchMode, RemoteLaunchRequest,
+        };
+
+        let db = setup_db_with_devices();
+        db.update_preferences(|prefs| prefs.remote_ssh_enabled = true)
+            .expect("enable remote ssh");
+
+        // Seed two enabled SSH targets: one WITHOUT any saved remote_projects, one WITH `/srv/app`.
+        db.with_connection(|conn| {
+            conn.execute(
+                "INSERT INTO remote_targets
+                   (id, name, host, port, user_name, auth_method, identity_file, ssh_config, default_path, enabled, created_at, updated_at)
+                 VALUES
+                   ('ssh-bare', 'BareBox', '10.0.0.20', 22, 'dev', 'agent', NULL, NULL, '/opt', 1, 100, 100),
+                   ('ssh-proj', 'ProjBox', '10.0.0.21', 22, 'dev', 'agent', NULL, NULL, '/srv', 1, 100, 100)",
+                [],
+            )
+            .map_err(|e| e.to_string())?;
+            conn.execute(
+                "INSERT INTO remote_projects
+                   (id, target_id, name, path, preferred_tool, updated_at)
+                 VALUES ('rp-main', 'ssh-proj', 'MainApp', '/srv/app', NULL, 100)",
+                [],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(())
+        })
+        .expect("seed targets");
+
+        let home = tempfile::tempdir().expect("home");
+        let registry = crate::adapters::Registry::builtins();
+
+        // 1. Target with zero saved remote_projects: new remote ACP in custom directory.
+        let acp_custom_env = super::build_launch_envelope(
+            &db,
+            RemoteLaunchRequest {
+                tool_id: "claude_code".into(),
+                interaction: RemoteLaunchInteraction::Acp,
+                project_id: None,
+                workspace_id: None,
+                repository_id: None,
+                directory: Some("/opt/custom-acp".into()),
+                worktree_path: None,
+                worktree_mode: None,
+                worktree_base: None,
+                worktree_branch: None,
+                target_id: Some("ssh-bare".into()),
+                preset_id: None,
+                mode: RemoteLaunchMode::Normal,
+                initial_prompt: Some("inspect repo".into()),
+                initial_attachments: Vec::new(),
+                acp_initial_settings: Vec::new(),
+                resume_native_id: None,
+            },
+        )
+        .expect("build bare remote ACP envelope");
+        let acp_custom_plan =
+            crate::launch::plan_envelope(&db, &registry, home.path(), acp_custom_env)
+                .expect("plan bare remote ACP");
+        assert_eq!(acp_custom_plan.directory, Path::new("/opt/custom-acp"));
+        assert_eq!(acp_custom_plan.interaction, crate::launch::InteractionMode::Acp);
+
+        // 2. Target with zero saved remote_projects: remote ACP native resume in custom directory + follow-up prompt.
+        let acp_resume_env = super::build_launch_envelope(
+            &db,
+            RemoteLaunchRequest {
+                tool_id: "claude_code".into(),
+                interaction: RemoteLaunchInteraction::Acp,
+                project_id: None,
+                workspace_id: None,
+                repository_id: None,
+                directory: Some("/opt/old-chat".into()),
+                worktree_path: None,
+                worktree_mode: None,
+                worktree_base: None,
+                worktree_branch: None,
+                target_id: Some("ssh-bare".into()),
+                preset_id: None,
+                mode: RemoteLaunchMode::Normal,
+                initial_prompt: Some("follow up question".into()),
+                initial_attachments: Vec::new(),
+                acp_initial_settings: Vec::new(),
+                resume_native_id: Some("native-acp-9".into()),
+            },
+        )
+        .expect("build bare remote ACP resume envelope");
+        let acp_resume_plan =
+            crate::launch::plan_envelope(&db, &registry, home.path(), acp_resume_env)
+                .expect("plan bare remote ACP resume");
+        assert_eq!(acp_resume_plan.directory, Path::new("/opt/old-chat"));
+        assert_eq!(acp_resume_plan.resume_native_id.as_deref(), Some("native-acp-9"));
+        assert_eq!(acp_resume_plan.initial_prompt.as_deref(), Some("follow up question"));
+
+        // 3. Target with zero saved remote_projects: new remote Terminal in custom directory.
+        let term_custom_env = super::build_launch_envelope(
+            &db,
+            RemoteLaunchRequest {
+                tool_id: "codex".into(),
+                interaction: RemoteLaunchInteraction::Terminal,
+                project_id: None,
+                workspace_id: None,
+                repository_id: None,
+                directory: Some("/opt/custom-term".into()),
+                worktree_path: None,
+                worktree_mode: None,
+                worktree_base: None,
+                worktree_branch: None,
+                target_id: Some("ssh-bare".into()),
+                preset_id: None,
+                mode: RemoteLaunchMode::Normal,
+                initial_prompt: None,
+                initial_attachments: Vec::new(),
+                acp_initial_settings: Vec::new(),
+                resume_native_id: None,
+            },
+        )
+        .expect("build bare remote Terminal envelope");
+        let term_custom_plan =
+            crate::launch::plan_envelope(&db, &registry, home.path(), term_custom_env)
+                .expect("plan bare remote Terminal");
+        assert_eq!(term_custom_plan.directory, Path::new("/opt/custom-term"));
+        assert_eq!(term_custom_plan.interaction, crate::launch::InteractionMode::Terminal);
+
+        // 4. Target WITH registered remote_projects (`/srv/app`): subdirectory override must NOT collapse back to `/srv/app`.
+        for interaction in [
+            RemoteLaunchInteraction::Acp,
+            RemoteLaunchInteraction::Terminal,
+        ] {
+            let sub_env = super::build_launch_envelope(
+                &db,
+                RemoteLaunchRequest {
+                    tool_id: "claude_code".into(),
+                    interaction,
+                    project_id: None,
+                    workspace_id: None,
+                    repository_id: None,
+                    directory: Some("/srv/app/services/billing".into()),
+                    worktree_path: None,
+                    worktree_mode: None,
+                    worktree_base: None,
+                    worktree_branch: None,
+                    target_id: Some("ssh-proj".into()),
+                    preset_id: None,
+                    mode: RemoteLaunchMode::Normal,
+                    initial_prompt: None,
+                    initial_attachments: Vec::new(),
+                    acp_initial_settings: Vec::new(),
+                    resume_native_id: None,
+                },
+            )
+            .expect("build remote subdir envelope");
+            assert_eq!(sub_env.request.project_id.as_deref(), Some("remote:rp-main"));
+            let sub_plan = crate::launch::plan_envelope(&db, &registry, home.path(), sub_env)
+                .expect("plan remote subdir launch");
+            assert_eq!(
+                sub_plan.directory,
+                Path::new("/srv/app/services/billing"),
+                "remote {interaction:?} launch must honor requested subdirectory override"
+            );
+        }
+
+        // 5. Target WITH registered remote_projects (`/srv/app`): ACP resume in directory outside `/srv/app`.
+        let outside_env = super::build_launch_envelope(
+            &db,
+            RemoteLaunchRequest {
+                tool_id: "claude_code".into(),
+                interaction: RemoteLaunchInteraction::Acp,
+                project_id: None,
+                workspace_id: None,
+                repository_id: None,
+                directory: Some("/var/work/external-session".into()),
+                worktree_path: None,
+                worktree_mode: None,
+                worktree_base: None,
+                worktree_branch: None,
+                target_id: Some("ssh-proj".into()),
+                preset_id: None,
+                mode: RemoteLaunchMode::Normal,
+                initial_prompt: None,
+                initial_attachments: Vec::new(),
+                acp_initial_settings: Vec::new(),
+                resume_native_id: Some("native-ext-1".into()),
+            },
+        )
+        .expect("build remote outside dir resume envelope");
+        let outside_plan =
+            crate::launch::plan_envelope(&db, &registry, home.path(), outside_env)
+                .expect("plan remote outside dir resume");
+        assert_eq!(
+            outside_plan.directory,
+            Path::new("/var/work/external-session")
+        );
+        assert_eq!(outside_plan.resume_native_id.as_deref(), Some("native-ext-1"));
+    }
+
+    #[test]
+    fn local_and_remote_pty_history_resume_initial_prompt_behavior() {
+        use mobile_protocol::{
+            RemoteLaunchInteraction, RemoteLaunchMode, RemoteLaunchRequest,
+        };
+
+        let temp = tempfile::tempdir().expect("temp home");
+        let home = temp.path();
+        let workspace_dir = home.join("codex-workspace");
+        std::fs::create_dir_all(&workspace_dir).unwrap();
+
+        let db = Arc::new(Database::open(&home.join("app.db")).expect("db"));
+        let registry = crate::adapters::Registry::builtins()
+            .with_fixture_installation("codex", "0.165.0");
+
+        // Index a real local Codex history session so `history::unique_session_id` intercepts it.
+        const NATIVE_ID: &str = "33333333-3333-4333-8333-333333333333";
+        let sessions_dir = home.join(".codex").join("sessions");
+        std::fs::create_dir_all(&sessions_dir).unwrap();
+        let rollout = sessions_dir.join("rollout-local-pty-prompt.jsonl");
+        let content = format!(
+            "{}\n{}\n",
+            json!({
+                "timestamp": "2026-10-01T08:00:00Z",
+                "type": "session_meta",
+                "payload": {
+                    "id": NATIVE_ID,
+                    "cwd": workspace_dir.to_string_lossy(),
+                    "cli_version": "0.165.0"
+                }
+            }),
+            json!({
+                "timestamp": "2026-10-01T08:00:00Z",
+                "type": "response_item",
+                "payload": {
+                    "type": "message",
+                    "role": "user",
+                    "content": [{ "type": "input_text", "text": "Initial turn" }]
+                }
+            })
+        );
+        std::fs::write(&rollout, content).unwrap();
+        crate::history::refresh(&db, &registry, home).expect("refresh history");
+        assert!(crate::history::unique_session_id(&db, "codex", NATIVE_ID)
+            .unwrap()
+            .is_some());
+
+        // 1. Local PTY history resume MUST carry `initial_prompt` into the planned CLI command args.
+        let local_env = super::build_launch_envelope(
+            &db,
+            RemoteLaunchRequest {
+                tool_id: "codex".into(),
+                interaction: RemoteLaunchInteraction::Terminal,
+                project_id: None,
+                workspace_id: None,
+                repository_id: None,
+                directory: Some(workspace_dir.to_string_lossy().into_owned()),
+                worktree_path: None,
+                worktree_mode: None,
+                worktree_base: None,
+                worktree_branch: None,
+                target_id: None,
+                preset_id: None,
+                mode: RemoteLaunchMode::Normal,
+                initial_prompt: Some("continue fixing unit tests".into()),
+                initial_attachments: Vec::new(),
+                acp_initial_settings: Vec::new(),
+                resume_native_id: Some(NATIVE_ID.into()),
+            },
+        )
+        .expect("build local PTY resume envelope");
+        let local_plan = crate::launch::plan_envelope(&db, &registry, home, local_env)
+            .expect("plan local PTY resume");
+        assert_eq!(local_plan.interaction, crate::launch::InteractionMode::Terminal);
+        assert_eq!(local_plan.resume_native_id.as_deref(), Some(NATIVE_ID));
+        assert!(
+            local_plan
+                .cli_args
+                .iter()
+                .any(|arg| arg == "continue fixing unit tests"),
+            "expected follow-up prompt in local PTY resume cli_args, got: {:?}",
+            local_plan.cli_args
+        );
+
+        // 2. Remote PTY history resume with non-empty `initial_prompt` MUST be rejected with InvalidRequest.
+        db.with_connection(|conn| {
+            conn.execute(
+                "INSERT INTO remote_targets
+                   (id, name, host, port, user_name, auth_method, identity_file, ssh_config, default_path, enabled, created_at, updated_at)
+                 VALUES ('ssh-pty', 'PtyBox', '10.0.0.30', 22, 'dev', 'agent', NULL, NULL, '/srv', 1, 100, 100)",
+                [],
+            )
+            .map_err(|e| e.to_string())?;
+            conn.execute(
+                "INSERT INTO remote_projects
+                   (id, target_id, name, path, preferred_tool, updated_at)
+                 VALUES ('rp-pty', 'ssh-pty', 'PtyApp', '/srv/app', NULL, 100)",
+                [],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(())
+        })
+        .expect("seed remote pty target");
+
+        let remote_err = super::build_launch_envelope(
+            &db,
+            RemoteLaunchRequest {
+                tool_id: "codex".into(),
+                interaction: RemoteLaunchInteraction::Terminal,
+                project_id: None,
+                workspace_id: None,
+                repository_id: None,
+                directory: Some("/srv/app".into()),
+                worktree_path: None,
+                worktree_mode: None,
+                worktree_base: None,
+                worktree_branch: None,
+                target_id: Some("ssh-pty".into()),
+                preset_id: None,
+                mode: RemoteLaunchMode::Normal,
+                initial_prompt: Some("unsupported remote pty follow-up".into()),
+                initial_attachments: Vec::new(),
+                acp_initial_settings: Vec::new(),
+                resume_native_id: Some("thread-remote-1".into()),
+            },
+        )
+        .expect_err("remote PTY resume with non-empty initial_prompt must fail");
+        assert_eq!(remote_err.code, ErrorCode::InvalidRequest);
     }
 }
