@@ -127,6 +127,7 @@ export type AcpSessionViewProps = {
   sessionSwitchItems?: AcpSessionSwitchItem[];
   adapterCatalog?: AdapterCatalogLookupInput;
   diffBadgeCount?: number;
+  isWide?: boolean;
   onSwitchSession?: (kind: 'acp' | 'pty', sessionId: string) => void;
   onSessionForked?: (snapshot: AcpSessionSnapshot) => void;
   onSessionClosed?: (sessionId: string) => void;
@@ -155,6 +156,15 @@ type BrowserSpeechRecognition = {
 };
 
 const FORCE_STOP_UNLOCK_MS = 3000;
+
+function isImeEventComposing(
+  event: KeyboardEvent | React.KeyboardEvent,
+  composingFlag = false,
+): boolean {
+  if (composingFlag) return true;
+  const native = 'nativeEvent' in event ? event.nativeEvent : event;
+  return Boolean(native.isComposing || (native as { keyCode?: number }).keyCode === 229);
+}
 
 /**
  * Measures the true rate-free horizontal slack (px) inside `.composer-utility-row`,
@@ -206,6 +216,7 @@ export function AcpSessionView({
   sessionSwitchItems = [],
   adapterCatalog,
   diffBadgeCount,
+  isWide = false,
   onSwitchSession,
   onSessionForked,
   onSessionClosed,
@@ -218,6 +229,8 @@ export function AcpSessionView({
   const draftHostKey = hostId || hostName || 'default';
 
   const [subTab, setSubTab] = useState<AcpSubTab>('chat');
+  const [inspectorOpen, setInspectorOpen] = useState(true);
+  const [inspectorTab, setInspectorTab] = useState<'diff' | 'queue'>('diff');
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [planExpanded, setPlanExpanded] = useState(false);
@@ -269,6 +282,7 @@ export function AcpSessionView({
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const utilityRowRef = useRef<HTMLDivElement | null>(null);
   const nearBottomRef = useRef(true);
+  const composingRef = useRef(false);
 
   const nowSecs = Math.floor(nowMs / 1000);
   const sessionLive = acpIsLive(snapshot);
@@ -343,7 +357,7 @@ export function AcpSessionView({
     const strip = row.querySelector<HTMLElement>('.config-pill-strip');
     if (strip) ro.observe(strip);
     return () => ro.disconnect();
-  }, [subTab, snapshot.config, rateReading.streaming, snapshot.info?.usage]);
+  }, [subTab, isWide, inspectorOpen, snapshot.config, rateReading.streaming, snapshot.info?.usage]);
 
   useEffect(() => {
     return () => {
@@ -372,8 +386,10 @@ export function AcpSessionView({
     setShowScrollToBottom(!isNear && el.scrollHeight > el.clientHeight + 120);
   };
 
+  const showChatPane = isWide || subTab === 'chat';
+
   useEffect(() => {
-    if (subTab !== 'chat') {
+    if (!showChatPane) {
       setShowScrollToBottom(false);
       return;
     }
@@ -383,7 +399,7 @@ export function AcpSessionView({
       el.scrollTop = el.scrollHeight;
       setShowScrollToBottom(false);
     }
-  }, [subTab, snapshot.timeline.length, snapshot.seq]);
+  }, [showChatPane, snapshot.timeline.length, snapshot.seq]);
 
   const scrollToTimelineItem = useCallback((itemId: string) => {
     window.requestAnimationFrame(() => {
@@ -439,9 +455,9 @@ export function AcpSessionView({
       next.add(activeSearchMatch.itemId);
       return next;
     });
-    if (subTab !== 'chat') setSubTab('chat');
+    if (!isWide && subTab !== 'chat') setSubTab('chat');
     scrollToTimelineItem(activeSearchMatch.itemId);
-  }, [activeSearchMatch, scrollToTimelineItem, subTab]);
+  }, [activeSearchMatch, scrollToTimelineItem, subTab, isWide]);
 
   // Pending Action Dock Partitioning (R3): Prompt Secrets + AskUserQuestion + Standard Approvals/Access/Elicitations
   const pendingSet = useMemo(() => new Set(snapshot.pending ?? []), [snapshot.pending]);
@@ -500,6 +516,43 @@ export function AcpSessionView({
     if (!canCompose || menuDismissed || activeSlash !== null) return null;
     return mentionQuery(draftText, caretPos);
   }, [canCompose, menuDismissed, activeSlash, draftText, caretPos]);
+
+  const closeSearch = useCallback(() => {
+    setSearchOpen(false);
+    setSearchQuery('');
+    setForceExpandedSegments(new Set());
+    setForceExpandedItems(new Set());
+  }, []);
+
+  // Esc closes open slash/mention menus or search bar cleanly without interfering with IME
+  useEffect(() => {
+    if (activeSlash === null && activeMention === null && !searchOpen) return undefined;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || isImeEventComposing(event, composingRef.current)) return;
+      if (activeSlash !== null || activeMention !== null) {
+        event.preventDefault();
+        setMenuDismissedAt(draftText);
+        return;
+      }
+      if (searchOpen && !switcherOpen && !menuOpen && !outlineOpen && !exportOpen && !forkEditMessage) {
+        event.preventDefault();
+        closeSearch();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    activeSlash,
+    activeMention,
+    searchOpen,
+    draftText,
+    switcherOpen,
+    menuOpen,
+    outlineOpen,
+    exportOpen,
+    forkEditMessage,
+    closeSearch,
+  ]);
 
   const handleSelectSlashCommand = (cmd: AcpAvailableCommand) => {
     const rest = draftText.slice(caretPos).replace(/^\S*/, '').trimStart();
@@ -1170,9 +1223,10 @@ export function AcpSessionView({
 
   return (
     <div
-      className="session-screen"
+      className={`session-screen ${isWide ? 'session-screen--wide' : ''}`}
       data-testid="acp-session-view"
       data-host-name={hostName ?? ''}
+      data-wide-layout={isWide ? 'true' : 'false'}
     >
       {/* Immersive Single-Row Session Header + Compact Sub-Tabs & Tools */}
       <header className="session-header session-header--immersive" data-testid="acp-session-header">
@@ -1233,40 +1287,93 @@ export function AcpSessionView({
         </div>
 
         <div className="session-subbar">
-          <div className="segmented segmented--compact">
-            <button
-              type="button"
-              className={`segmented__btn ${subTab === 'chat' ? 'is-active' : ''}`}
-              onClick={() => setSubTab('chat')}
-              data-testid="acp-subtab-chat"
-            >
-              {t('acp.tab.chat')}
-            </button>
-            <button
-              type="button"
-              className={`segmented__btn ${subTab === 'diff' ? 'is-active' : ''}`}
-              onClick={() => setSubTab('diff')}
-              data-testid="acp-subtab-diff"
-            >
-              {t('acp.tab.diff')}
-              {typeof diffBadgeCount === 'number' && diffBadgeCount > 0 && (
-                <span className="pill pill--accent" data-testid="acp-diff-badge">
-                  {diffBadgeCount}
-                </span>
-              )}
-            </button>
-            <button
-              type="button"
-              className={`segmented__btn ${subTab === 'queue' ? 'is-active' : ''}`}
-              onClick={() => setSubTab('queue')}
-              data-testid="acp-subtab-queue"
-            >
-              {t('acp.tab.queue')}
-              {snapshot.queue?.items.length > 0 && (
-                <span className="pill pill--accent">{snapshot.queue.items.length}</span>
-              )}
-            </button>
-          </div>
+          {isWide ? (
+            <div className="segmented segmented--compact segmented--inspector">
+              <button
+                type="button"
+                className={`segmented__btn ${inspectorOpen && inspectorTab === 'diff' ? 'is-active' : ''}`}
+                onClick={() => {
+                  if (inspectorOpen && inspectorTab === 'diff') {
+                    setInspectorOpen(false);
+                  } else {
+                    setInspectorTab('diff');
+                    setInspectorOpen(true);
+                  }
+                }}
+                data-testid="acp-subtab-diff"
+              >
+                {t('acp.tab.diff')}
+                {typeof diffBadgeCount === 'number' && diffBadgeCount > 0 && (
+                  <span className="pill pill--accent" data-testid="acp-diff-badge">
+                    {diffBadgeCount}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                className={`segmented__btn ${inspectorOpen && inspectorTab === 'queue' ? 'is-active' : ''}`}
+                onClick={() => {
+                  if (inspectorOpen && inspectorTab === 'queue') {
+                    setInspectorOpen(false);
+                  } else {
+                    setInspectorTab('queue');
+                    setInspectorOpen(true);
+                  }
+                }}
+                data-testid="acp-subtab-queue"
+              >
+                {t('acp.tab.queue')}
+                {snapshot.queue?.items.length > 0 && (
+                  <span className="pill pill--accent">{snapshot.queue.items.length}</span>
+                )}
+              </button>
+              <button
+                type="button"
+                className={`segmented__btn segmented__btn--toggle ${inspectorOpen ? 'is-active' : ''}`}
+                onClick={() => setInspectorOpen((prev) => !prev)}
+                aria-expanded={inspectorOpen}
+                aria-label={inspectorOpen ? t('common.collapse') : t('common.expand')}
+                data-testid="acp-inspector-toggle-btn"
+              >
+                {inspectorOpen ? t('common.collapse') : t('common.expand')}
+              </button>
+            </div>
+          ) : (
+            <div className="segmented segmented--compact">
+              <button
+                type="button"
+                className={`segmented__btn ${subTab === 'chat' ? 'is-active' : ''}`}
+                onClick={() => setSubTab('chat')}
+                data-testid="acp-subtab-chat"
+              >
+                {t('acp.tab.chat')}
+              </button>
+              <button
+                type="button"
+                className={`segmented__btn ${subTab === 'diff' ? 'is-active' : ''}`}
+                onClick={() => setSubTab('diff')}
+                data-testid="acp-subtab-diff"
+              >
+                {t('acp.tab.diff')}
+                {typeof diffBadgeCount === 'number' && diffBadgeCount > 0 && (
+                  <span className="pill pill--accent" data-testid="acp-diff-badge">
+                    {diffBadgeCount}
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                className={`segmented__btn ${subTab === 'queue' ? 'is-active' : ''}`}
+                onClick={() => setSubTab('queue')}
+                data-testid="acp-subtab-queue"
+              >
+                {t('acp.tab.queue')}
+                {snapshot.queue?.items.length > 0 && (
+                  <span className="pill pill--accent">{snapshot.queue.items.length}</span>
+                )}
+              </button>
+            </div>
+          )}
 
           <div className="session-tools-cluster">
             <button
@@ -1327,22 +1434,20 @@ export function AcpSessionView({
                 searchMatches.length === 0 ? 0 : (prev + 1) % searchMatches.length,
               )
             }
-            onClose={() => {
-              setSearchOpen(false);
-              setSearchQuery('');
-              setForceExpandedSegments(new Set());
-              setForceExpandedItems(new Set());
-            }}
+            onClose={closeSearch}
           />
         )}
       </header>
 
+      {/* Main Content Area (single-column on mobile; Chat + collapsible Inspector Drawer on wide) */}
+      <div className={`acp-workspace-body ${isWide ? 'acp-workspace-body--wide' : ''}`}>
+        <div className="acp-chat-pane">
       {/* Main Scrollable Area */}
       <div className="session-scroll-wrap">
         <div
           ref={scrollRef}
           className="session-scroll"
-          onScroll={subTab === 'chat' ? handleTimelineScroll : undefined}
+          onScroll={showChatPane ? handleTimelineScroll : undefined}
         >
           {capabilities.isReadOnly && (
             <div className="notice-box notice-box--info" data-testid="acp-readonly-notice">
@@ -1377,14 +1482,14 @@ export function AcpSessionView({
             />
           )}
 
-          {subTab === 'diff' ? (
+          {!isWide && subTab === 'diff' ? (
             <AcpDiffRewindPanel
               sessionId={snapshot.id}
               capabilities={capabilities}
               refreshToken={worktreeRefreshToken}
               onToast={onToast}
             />
-          ) : subTab === 'queue' ? (
+          ) : !isWide && subTab === 'queue' ? (
             <AcpQueuePanel
               sessionId={snapshot.id}
               queue={snapshot.queue ?? { items: [], paused: false, error: '' }}
@@ -1455,7 +1560,7 @@ export function AcpSessionView({
           )}
         </div>
 
-        {subTab === 'chat' && showScrollToBottom && (
+        {showChatPane && showScrollToBottom && (
           <button
             type="button"
             className="scroll-bottom-fab"
@@ -1469,7 +1574,7 @@ export function AcpSessionView({
       </div>
 
       {/* Authoritative Sticky Layer-1 Action Dock (R3, R4, R10) */}
-      {subTab === 'chat' && dockItemCount > 0 && (
+      {showChatPane && dockItemCount > 0 && (
         <div
           className={`sticky-dock ${dockCollapsed ? 'sticky-dock--collapsed' : ''}`}
           data-testid="acp-action-dock"
@@ -1874,8 +1979,8 @@ export function AcpSessionView({
         </div>
       )}
 
-      {/* Mobile & Web Composer Bar (Chat sub-tab) */}
-      {subTab === 'chat' && (
+      {/* Mobile & Web Composer Bar (Chat sub-tab / wide always visible) */}
+      {showChatPane && (
         <div className="composer-bar" data-testid="acp-composer">
           {/* Layer-2 Run Status & Queue Peek/Steer Bar (R3) */}
           <AcpLayer2Bar
@@ -1888,7 +1993,14 @@ export function AcpSessionView({
             onQueueUpdate={(id, text) => handleQueueUpdate(id, text)}
             onQueueTogglePause={() => void handleQueueTogglePause()}
             onQueueRemove={(id) => void handleQueueRemove(id)}
-            onOpenQueueTab={() => setSubTab('queue')}
+            onOpenQueueTab={() => {
+              if (isWide) {
+                setInspectorTab('queue');
+                setInspectorOpen(true);
+              } else {
+                setSubTab('queue');
+              }
+            }}
           />
 
           {/* Slash Command or @ Mention Completion Overlay (R2) */}
@@ -2059,6 +2171,43 @@ export function AcpSessionView({
               onKeyUp={(e) =>
                 setCaretPos(e.currentTarget.selectionStart ?? draftText.length)
               }
+              onCompositionStart={() => {
+                composingRef.current = true;
+              }}
+              onCompositionEnd={() => {
+                composingRef.current = false;
+              }}
+              onKeyDown={(e) => {
+                if (isImeEventComposing(e, composingRef.current)) return;
+                if (e.key === 'Escape') {
+                  if (activeSlash !== null || activeMention !== null) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setMenuDismissedAt(draftText);
+                  } else if (searchOpen) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    closeSearch();
+                  }
+                  return;
+                }
+                if (e.key === 'Enter') {
+                  const isMod = e.metaKey || e.ctrlKey;
+                  const shouldSend =
+                    isMod ||
+                    (isWide &&
+                      !e.shiftKey &&
+                      !e.altKey &&
+                      activeSlash === null &&
+                      activeMention === null);
+                  if (shouldSend) {
+                    e.preventDefault();
+                    if (canCompose && busyAction === null && hasDraftPayload) {
+                      void handleSend(turnActive);
+                    }
+                  }
+                }
+              }}
               disabled={!canCompose}
               placeholder={
                 listening ? t('acp.voiceListening') : t('acp.composerPlaceholder')
@@ -2117,6 +2266,72 @@ export function AcpSessionView({
           </div>
         </div>
       )}
+        </div>
+
+        {/* Collapsible Right Diff / Queue Inspector Drawer on Wide Web (>=960px) */}
+        {isWide && inspectorOpen && (
+          <aside
+            className="acp-inspector-drawer"
+            aria-label={inspectorTab === 'diff' ? t('acp.tab.diff') : t('acp.tab.queue')}
+            data-testid="acp-inspector-drawer"
+          >
+            <div className="acp-inspector-drawer__header">
+              <div className="segmented segmented--compact">
+                <button
+                  type="button"
+                  className={`segmented__btn ${inspectorTab === 'diff' ? 'is-active' : ''}`}
+                  onClick={() => setInspectorTab('diff')}
+                  data-testid="acp-inspector-tab-diff"
+                >
+                  {t('acp.tab.diff')}
+                  {typeof diffBadgeCount === 'number' && diffBadgeCount > 0 && (
+                    <span className="pill pill--accent" data-testid="acp-inspector-diff-count">
+                      {diffBadgeCount}
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
+                  className={`segmented__btn ${inspectorTab === 'queue' ? 'is-active' : ''}`}
+                  onClick={() => setInspectorTab('queue')}
+                  data-testid="acp-inspector-tab-queue"
+                >
+                  {t('acp.tab.queue')}
+                  {snapshot.queue?.items.length > 0 && (
+                    <span className="pill pill--accent">{snapshot.queue.items.length}</span>
+                  )}
+                </button>
+              </div>
+              <button
+                type="button"
+                className="btn btn--xs btn--ghost"
+                onClick={() => setInspectorOpen(false)}
+                aria-label={t('common.collapse')}
+                data-testid="acp-inspector-close-btn"
+              >
+                ×
+              </button>
+            </div>
+            <div className="acp-inspector-drawer__body">
+              {inspectorTab === 'diff' ? (
+                <AcpDiffRewindPanel
+                  sessionId={snapshot.id}
+                  capabilities={capabilities}
+                  refreshToken={worktreeRefreshToken}
+                  onToast={onToast}
+                />
+              ) : (
+                <AcpQueuePanel
+                  sessionId={snapshot.id}
+                  queue={snapshot.queue ?? { items: [], paused: false, error: '' }}
+                  capabilities={capabilities}
+                  onMutated={() => void onRefreshSnapshot(snapshot.id)}
+                />
+              )}
+            </div>
+          </aside>
+        )}
+      </div>
 
       {/* Same-Host Active Session Quick Switcher Sheet */}
       <MobileSheet
@@ -2277,7 +2492,7 @@ export function AcpSessionView({
         snapshot={snapshot}
         onClose={() => setOutlineOpen(false)}
         onJumpToItem={(itemId) => {
-          if (subTab !== 'chat') setSubTab('chat');
+          if (!isWide && subTab !== 'chat') setSubTab('chat');
           scrollToTimelineItem(itemId);
         }}
       />

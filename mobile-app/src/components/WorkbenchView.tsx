@@ -29,6 +29,9 @@ type WorkbenchViewProps = {
   capabilities: CapabilitySet;
   loading?: boolean;
   refreshing?: boolean;
+  compactRail?: boolean;
+  activeSessionId?: string | null;
+  activeSessionKind?: 'acp' | 'pty' | null;
   attention: AttentionItem[];
   secretNotices: SecretApprovalReadonlyNotice[];
   acpSessions: AcpSessionSnapshot[];
@@ -49,6 +52,9 @@ export function WorkbenchView({
   capabilities,
   loading = false,
   refreshing = false,
+  compactRail = false,
+  activeSessionId = null,
+  activeSessionKind = null,
   attention,
   secretNotices,
   acpSessions,
@@ -265,7 +271,11 @@ export function WorkbenchView({
     ptySessions.length === 0;
 
   return (
-    <div className="view-stack" data-testid="workbench-view">
+    <div
+      className={`view-stack ${compactRail ? 'view-stack--rail' : ''}`}
+      data-testid="workbench-view"
+      data-rail-mode={compactRail ? 'true' : 'false'}
+    >
       {capabilities.isReadOnly && (
         <div className="notice-box notice-box--info" data-testid="workbench-readonly-banner">
           {t('wb.readonlyHint')}
@@ -478,12 +488,15 @@ export function WorkbenchView({
                         ? 'off'
                         : 'ok';
                   const compactDir = formatCompactPath(session.directory);
+                  const isSelected = activeSessionKind === 'acp' && activeSessionId === session.id;
                   return (
                     <button
                       key={session.id}
                       type="button"
-                      className="card session-card"
+                      className={`card session-card ${isSelected ? 'is-selected' : ''}`}
                       onClick={() => onOpenAcp(session.id)}
+                      aria-current={isSelected ? 'true' : undefined}
+                      data-selected={isSelected ? 'true' : 'false'}
                       data-testid={`acp-session-card-${session.id}`}
                     >
                       <div className="session-card__meta-row">
@@ -518,12 +531,15 @@ export function WorkbenchView({
                     : t('common.local');
                   const statusTone = session.running ? 'ok' : 'off';
                   const compactDir = formatCompactPath(session.directory);
+                  const isSelected = activeSessionKind === 'pty' && activeSessionId === session.id;
                   return (
                     <button
                       key={session.id}
                       type="button"
-                      className="card session-card"
+                      className={`card session-card ${isSelected ? 'is-selected' : ''}`}
                       onClick={() => onOpenPty(session.id)}
+                      aria-current={isSelected ? 'true' : undefined}
+                      data-selected={isSelected ? 'true' : 'false'}
                       data-testid={`pty-session-card-${session.id}`}
                     >
                       <div className="session-card__meta-row">

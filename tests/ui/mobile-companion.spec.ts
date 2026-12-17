@@ -92,8 +92,11 @@ type HarnessOptions = {
   canRedeemSameOriginShortCode?: boolean;
   emptyAttention?: boolean;
   extraPtySessions?: Array<Record<string, any>>;
+  extraAcpSessions?: Array<Record<string, any>>;
+  acpMainOverride?: Record<string, any>;
   extraUnattachedRemote?: Array<Record<string, any>>;
   usageReportOverride?: Record<string, any>;
+  unsupportedMethods?: string[];
   mockVisualViewport?: boolean;
   redeemShortCodeOutcome?:
     | {
@@ -433,6 +436,7 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
       suggestions: [],
       autoApprove: false,
       autoApproveToggle: true,
+      ...(opts.acpMainOverride ?? {}),
     };
 
     const acpSessionHostB: any = {
@@ -728,6 +732,11 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
     };
 
     const extraAcpSessions: Record<string, any> = {};
+    for (const extraAcp of opts.extraAcpSessions ?? []) {
+      if (extraAcp?.id) {
+        extraAcpSessions[extraAcp.id] = extraAcp;
+      }
+    }
     const extraPtySessions: Record<string, any> = {};
     for (const extraPty of opts.extraPtySessions ?? []) {
       if (extraPty?.id) {
@@ -743,9 +752,18 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
       return extraAcpSessions[id];
     };
 
+    let forkCounter = 0;
+
     const handleRpc = async (request: { method: string; params?: any }) => {
       rpcLog.push(request);
       const { method, params } = request;
+      if (opts.unsupportedMethods?.includes(method)) {
+        throw {
+          code: 'invalid_request',
+          message: `Invalid wire request payload: unknown variant \`${method}\``,
+          retryable: false,
+        };
+      }
       switch (method) {
         case 'workbench_snapshot': {
           if (activeHostId === hostB.hostId) {
@@ -804,26 +822,142 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
           return { kind: 'action_ack', payload: { settled: true, already_settled: false } };
         }
         case 'acp_send_prompt': {
-          acpSessionA.state = 'running';
-          acpSessionA.timeline.push({
+          const target = findAcp(params.session_id) ?? acpSessionA;
+          target.state = 'running';
+          target.timeline.push({
             kind: 'message',
-            id: `m-user-${Date.now()}`,
+            id: `m-user-${Date.now()}-${rpcLog.length}`,
             role: 'user',
             text: params.text,
             truncated: false,
-            turnId: 'turn-2',
+            turnId: `turn-${rpcLog.length}`,
             subagent: null,
             attachments: (params.attachments ?? []).map((a: any) => ({
               type: a.type,
-              name: a.mime_type || 'attachment',
+              name: a.path || a.mime_type || 'attachment',
               delivery: null,
             })),
           });
           return { kind: 'action_ack', payload: { settled: true, already_settled: false } };
         }
         case 'acp_stop_turn': {
-          acpSessionA.state = 'ready';
+          const target = findAcp(params.session_id) ?? acpSessionA;
+          target.state = 'ready';
           return { kind: 'action_ack', payload: { settled: true, already_settled: false } };
+        }
+        case 'acp_force_stop': {
+          const target = findAcp(params.session_id) ?? acpSessionA;
+          target.state = 'ready';
+          return { kind: 'action_ack', payload: { settled: true, already_settled: false } };
+        }
+        case 'acp_list_files': {
+          const allFiles = [
+            'src/authz.rs',
+            'src/notify.rs',
+            'mobile-app/src/App.tsx',
+            'mobile-app/src/components/AcpSessionView.tsx',
+          ];
+          const q = String(params?.query ?? '').toLowerCase();
+          const files = allFiles.filter((f) => !q || f.toLowerCase().includes(q));
+          return {
+            kind: 'acp_files',
+            payload: { files: { files, truncated: false, source: 'local' } },
+          };
+        }
+        case 'acp_get_media': {
+          const isAudio = String(params?.media_id ?? '').startsWith('aud');
+          return {
+            kind: 'acp_media',
+            payload: isAudio
+              ? { mime_type: 'audio/wav', data_base64: 'UklGRiQAAABXQVZFZm10IBAAAAABAAEARKwAAIhYAQACABAAZGF0YQAAAAA=' }
+              : {
+                  mime_type: 'image/png',
+                  data_base64:
+                    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+                },
+          };
+        }
+        case 'acp_set_mode': {
+          const target = findAcp(params.session_id) ?? acpSessionA;
+          if (target.config?.modes) {
+            target.config.modes.currentModeId = params.mode_id;
+          }
+          return { kind: 'action_ack', payload: { settled: true, already_settled: false } };
+        }
+        case 'acp_set_config': {
+          const target = findAcp(params.session_id) ?? acpSessionA;
+          if (Array.isArray(target.config?.options) && target.config.options.length > 0) {
+            target.config.options = target.config.options.map((opt: any) =>
+              opt.id === params.config_id ? { ...opt, currentValue: params.value } : opt,
+            );
+          } else if (target.config?.models) {
+            target.config.models.currentModelId = params.value;
+          }
+          return { kind: 'action_ack', payload: { settled: true, already_settled: false } };
+        }
+        case 'acp_cancel_work_item': {
+          const target = findAcp(params.session_id) ?? acpSessionA;
+          target.timeline = target.timeline.map((item: any) =>
+            item.id === params.target || item.callId === params.target
+              ? { ...item, status: 'cancelled' }
+              : item,
+          );
+          return { kind: 'action_ack', payload: { settled: true, already_settled: false } };
+        }
+        case 'acp_kill_terminal': {
+          const target = findAcp(params.session_id) ?? acpSessionA;
+          target.terminals = (target.terminals ?? []).map((term: any) =>
+            term.terminalId === params.terminal_id
+              ? { ...term, released: true, exitStatus: { exitCode: 137, signal: 'SIGKILL' } }
+              : term,
+          );
+          return { kind: 'action_ack', payload: { settled: true, already_settled: false } };
+        }
+        case 'acp_reconnect': {
+          const target = findAcp(params.session_id) ?? acpSessionA;
+          target.state = 'ready';
+          target.endReason = '';
+          return { kind: 'acp_snapshot', payload: { session: structuredClone(target) } };
+        }
+        case 'acp_resume_session': {
+          const target = findAcp(params.session_id) ?? acpSessionA;
+          target.state = 'ready';
+          target.endReason = '';
+          target.resume = 'resumed';
+          return { kind: 'acp_snapshot', payload: { session: structuredClone(target) } };
+        }
+        case 'acp_close': {
+          delete extraAcpSessions[params.session_id];
+          if (params.session_id === acpSessionA.id) {
+            acpSessionA.state = 'closed';
+          }
+          return { kind: 'action_ack', payload: { settled: true, already_settled: false } };
+        }
+        case 'acp_fork_session': {
+          const source = findAcp(params.session_id) ?? acpSessionA;
+          forkCounter += 1;
+          const forkedId = `acp-fork-${forkCounter}`;
+          const forked = structuredClone(source);
+          forked.id = forkedId;
+          forked.state = 'ready';
+          forked.pending = [];
+          forked.info = {
+            ...(forked.info ?? { updatedAt: null, usage: null }),
+            title: `${source.info?.title || 'Forked'} (Fork ${forkCounter})`,
+          };
+          if (params.initial_prompt?.text) {
+            forked.timeline.push({
+              kind: 'message',
+              id: `m-fork-prompt-${forkCounter}`,
+              role: 'user',
+              text: params.initial_prompt.text,
+              truncated: false,
+              turnId: `turn-fork-${forkCounter}`,
+              subagent: null,
+            });
+          }
+          extraAcpSessions[forkedId] = forked;
+          return { kind: 'acp_snapshot', payload: { session: structuredClone(forked) } };
         }
         case 'acp_queue_add': {
           acpSessionA.queue.items.push({
@@ -1258,6 +1392,46 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
         connStatus.attemptCount = state === 'reconnecting' ? 2 : 0;
         connStatus.activeTransport = state === 'connected' ? 'lan' : null;
         emit({ kind: 'connection_status_changed', payload: { ...connStatus } });
+      },
+      emitAttentionUpdate: (items: any[], nextSecretNotices: any[] = []) => {
+        attentionHostA.length = 0;
+        attentionHostA.push(...items);
+        secretNotices.length = 0;
+        secretNotices.push(...nextSecretNotices);
+        emit({
+          kind: 'remote_event',
+          payload: {
+            host_id: activeHostId,
+            seq: 120,
+            event: {
+              event: 'attention_updated',
+              data: { items, secret_notices: nextSecretNotices },
+            },
+          },
+        });
+      },
+      emitAcpEvent: (sessionId: string, payload: any) => {
+        emit({
+          kind: 'remote_event',
+          payload: {
+            host_id: activeHostId,
+            seq: payload?.seq ?? 125,
+            event: {
+              event: 'acp_event',
+              data: {
+                session_id: sessionId,
+                seq: payload?.seq ?? 125,
+                payload: { sessionId, ...payload },
+              },
+            },
+          },
+        });
+      },
+      mutateAcpSession: (sessionId: string, patch: Record<string, any>) => {
+        const target = findAcp(sessionId);
+        if (target) {
+          Object.assign(target, patch);
+        }
       },
       setDevicePolicy: (permission: 'readonly' | 'control', allowPersistentRules: boolean) => {
         connStatus.permission = permission;
@@ -2095,7 +2269,7 @@ test('Local notification banner & OS notification action navigate to target host
   await expect(page.getByTestId('local-notification-banner')).toHaveCount(0);
   await expect(page.getByTestId('header-host-switcher')).toContainText('Studio-Linux');
 
-  // (d) Direct same-host ACP Session A -> Session B switch via notification clears composer draft (no leaked state)
+  // (d) Direct same-host ACP Session A -> Session B switch isolates per-session drafts and restores Session A's draft when switching back (R2)
   await page.evaluate(() => {
     (window as any).__MOBILE_TEST_CONTROL__.addExtraAcpSession(
       'acp-secondary',
@@ -2125,7 +2299,18 @@ test('Local notification banner & OS notification action navigate to target host
   await expect(page.getByTestId('acp-session-view')).toBeVisible();
   await expect(page.getByTestId('acp-timeline')).toContainText('Secondary ACP Session B ready');
   await expect(page.getByTestId('acp-composer-input')).toHaveValue('');
-  await assertNoHorizontalOverflow(page, 'notif-direct-acp-switch-clean-draft');
+  await page.getByTestId('acp-composer-input').fill('Draft only for Session B');
+
+  // Switching back to Session A restores Session A's persisted draft without leaking Session B's draft
+  await page.getByTestId('session-switcher-btn').click();
+  await page.getByTestId('session-switch-item-acp-acp-main').click();
+  await expect(page.getByTestId('acp-composer-input')).toHaveValue('Draft only for Session A');
+
+  // Switch back to Session B and confirm its own persisted draft is still intact
+  await page.getByTestId('session-switcher-btn').click();
+  await page.getByTestId('session-switch-item-acp-acp-secondary').click();
+  await expect(page.getByTestId('acp-composer-input')).toHaveValue('Draft only for Session B');
+  await assertNoHorizontalOverflow(page, 'notif-direct-acp-switch-isolated-draft');
 
   // (e) Tapping a notification for a missing ACP or PTY session falls back cleanly to Workbench with bottom-nav visible
   await page.evaluate(() => {
@@ -3158,6 +3343,576 @@ test('Workbench Windows path titles, UUID noise reduction, compact clear-attenti
   expect(lightCanvas.stageBg).toBe('rgb(247, 248, 250)');
   expect(lightCanvas.xtermBg).toBe('rgb(247, 248, 250)');
   await assertNoHorizontalOverflow(page, 'pty-win-light-canvas');
+
+  expect(pageErrors).toEqual([]);
+});
+
+test('390x844 mobile ACP full chat features: process folding, Markdown tables/code wrap, terminal/media/diff, slash/@/suggestions/config, AskUser, Layer-2, fork, search/outline/export, TPS & recovery', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  await installMobileCompanionBridge(page, {
+    paired: true,
+    emptyAttention: true,
+    acpMainOverride: {
+      state: 'ready',
+      pending: ['req-ask-1'],
+      commands: [
+        { name: 'compact', description: 'Compact conversation context', inputHint: null },
+        { name: 'review', description: 'Review current diff', inputHint: '[scope]' },
+      ],
+      suggestions: [
+        { label: 'Summarize test failures', prompt: 'Summarize test failures' },
+        { label: 'Add regression coverage', prompt: 'Add regression coverage' },
+      ],
+      config: {
+        modes: {
+          currentModeId: 'architect',
+          availableModes: [
+            { id: 'architect', name: 'Architect', description: 'Plan carefully' },
+            { id: 'code', name: 'Code', description: 'Edit files directly' },
+          ],
+        },
+        options: [],
+        models: {
+          currentModelId: 'claude-sonnet-4',
+          availableModels: [
+            { modelId: 'claude-sonnet-4', name: 'Claude Sonnet 4', description: null },
+            { modelId: 'claude-opus-4', name: 'Claude Opus 4', description: null },
+          ],
+        },
+      },
+      info: {
+        title: 'Full ACP Feature Showcase',
+        updatedAt: null,
+        usage: { used: 42000, size: 200000, cost: { amount: 0.42, currency: 'USD' } },
+      },
+      terminals: [
+        {
+          terminalId: 'term-live-1',
+          command: 'cargo test --lib',
+          args: [],
+          cwd: '/srv/project/cliora',
+          output: 'running 18 tests\ntest authz::ok ... ok\n',
+          truncated: false,
+          released: false,
+          exitStatus: null,
+          agentOwned: false,
+          cancel: true,
+          subagent: null,
+        },
+      ],
+      media: [
+        {
+          id: 'img-1',
+          kind: 'image',
+          mimeType: 'image/png',
+          bytes: 128,
+          title: 'Architecture Diagram',
+          available: true,
+          reason: null,
+        },
+      ],
+      timeline: [
+        {
+          kind: 'message',
+          id: 'm-user-rich-1',
+          role: 'user',
+          text: 'Inspect authz, run tests, and explain the metrics table.',
+          truncated: false,
+          turnId: 'turn-1',
+          subagent: null,
+          protocolBound: true,
+        },
+        {
+          kind: 'message',
+          id: 'th-1',
+          role: 'thought',
+          text: 'Analyzing hidden_keyword_inside_folded_step before running tests.',
+          truncated: false,
+          turnId: 'turn-1',
+          subagent: null,
+        },
+        {
+          kind: 'tool',
+          id: 'tool-exec-1',
+          callId: 'call-exec-1',
+          title: 'Run cargo test',
+          toolKind: 'execute',
+          status: 'completed',
+          content: [
+            { type: 'terminal', terminalId: 'term-live-1' },
+            {
+              type: 'diff',
+              path: 'src/authz.rs',
+              oldText: 'let allowed = false;\n',
+              newText: 'let allowed = true;\n',
+            },
+            { type: 'image', mediaId: 'img-1', mimeType: 'image/png', title: 'Architecture Diagram' },
+          ],
+          locations: [{ path: 'src/authz.rs', line: 10 }],
+          rawInput: '{"cmd":"cargo test"}',
+          output: { text: '18 passed', error: false, truncated: false },
+          capabilities: [],
+          turnId: 'turn-1',
+          subagent: null,
+        },
+        {
+          kind: 'tool',
+          id: 'tool-fail-1',
+          callId: 'call-fail-1',
+          title: 'Lint check',
+          toolKind: 'execute',
+          status: 'failed',
+          content: [{ type: 'text', text: 'lint warning on line 42' }],
+          locations: [],
+          rawInput: '{"cmd":"cargo clippy"}',
+          output: { text: 'clippy failed', error: true, truncated: false },
+          capabilities: [],
+          turnId: 'turn-1',
+          subagent: null,
+        },
+        {
+          kind: 'subagent',
+          id: 'sub-1',
+          sessionId: 'sub-session-1',
+          title: 'Security Reviewer',
+          status: 'completed',
+          summary: 'Verified zero secret leakage.',
+          turnId: 'turn-1',
+          subagent: null,
+        },
+        {
+          kind: 'compaction',
+          id: 'cmp-1',
+          status: 'completed',
+          summary: 'Compacted earlier 12 turns.',
+          progress: null,
+          turnId: 'turn-1',
+          subagent: null,
+        },
+        {
+          kind: 'message',
+          id: 'm-agent-rich-1',
+          role: 'agent',
+          text: [
+            '| Module | Status |',
+            '| --- | --- |',
+            '| authz | pass |',
+            '| relay | pass |',
+            '',
+            '```ts',
+            'const longLineExampleForSoftWrapToggle = "abcdefghijklmnopqrstuvwxyz0123456789abcdefghijklmnopqrstuvwxyz";',
+            '```',
+          ].join('\n'),
+          truncated: false,
+          turnId: 'turn-1',
+          subagent: null,
+        },
+        {
+          kind: 'turn',
+          id: 'turn-end-1',
+          turnId: 'turn-1',
+          reason: 'end_turn',
+          subagent: null,
+        },
+        {
+          kind: 'tool',
+          id: 'tool-ask-1',
+          callId: 'call-ask-1',
+          title: 'AskUserQuestion',
+          toolKind: 'other',
+          status: 'pending',
+          content: [],
+          locations: [],
+          rawInput: null,
+          capabilities: [],
+          turnId: 'turn-2',
+          subagent: null,
+          permission: {
+            requestId: 'req-ask-1',
+            turnId: 'turn-2',
+            description: 'Which test profile should we run next?',
+            options: [
+              { optionId: 'fast', name: 'Fast unit tests', kind: 'allow_once' },
+              { optionId: 'full', name: 'Full E2E suite', kind: 'allow_once' },
+            ],
+            userQuestion: {
+              question: 'Which test profile should we run next?',
+              header: 'Test Profile',
+              multiSelect: false,
+            },
+          },
+        },
+      ],
+    },
+  });
+
+  await page.goto(baseUrl);
+  await page.getByTestId('acp-session-card-acp-main').click();
+  await expect(page.getByTestId('acp-session-view')).toBeVisible();
+  await expect(page.getByTestId('acp-diff-badge')).toHaveText('2');
+
+  // 1. Markdown table & code block soft-wrap/scroll toggle
+  await expect(page.getByTestId('md-table')).toBeVisible();
+  await expect(page.getByTestId('md-table')).toContainText('authz');
+  const codeWrapBtn = page.getByTestId('md-code-wrap-toggle').first();
+  await expect(codeWrapBtn).toHaveAttribute('aria-pressed', 'true');
+  await codeWrapBtn.click();
+  await expect(codeWrapBtn).toHaveAttribute('aria-pressed', 'false');
+
+  // 2. Process folding, failed highlight, terminal kill, inline diff & lazy media lightbox
+  const processCard = page.locator('[data-testid^="acp-process-"]').first();
+  await expect(processCard).toBeVisible();
+  await expect(page.locator('[data-testid^="process-failed-"]').first()).toBeVisible();
+  // Expand the exec tool inside the process card to check terminal, inline diff, and lazy media
+  const execToggle = page.getByTestId('tool-toggle-tool-exec-1');
+  if (!(await execToggle.isVisible())) {
+    await page.locator('[data-testid^="process-toggle-"]').first().click();
+  }
+  await execToggle.click();
+  await expect(page.getByTestId('tool-terminal-term-live-1')).toContainText('running 18 tests');
+  await page.getByTestId('tool-terminal-kill-term-live-1').click();
+  await expect(page.getByTestId('tool-terminal-term-live-1')).toContainText('137');
+
+  const inlineDiffToggle = page.locator('[data-testid^="tool-diff-tool-exec-1-"][data-testid$="-toggle"]').first();
+  await inlineDiffToggle.click();
+  await expect(page.locator('[data-testid^="tool-diff-tool-exec-1-"][data-testid$="-lines"]').first()).toContainText(
+    'let allowed = true;',
+  );
+
+  const mediaImgBtn = page.getByTestId('tool-media-img-1-img-btn');
+  await expect(mediaImgBtn).toBeVisible();
+  await mediaImgBtn.click();
+  await expect(page.getByTestId('acp-media-lightbox')).toBeVisible();
+  await page.getByTestId('acp-media-lightbox-close').click();
+  await expect(page.getByTestId('acp-media-lightbox')).toHaveCount(0);
+
+  // Subagent & compaction cards visible
+  await expect(page.getByTestId('acp-subagent-sub-1')).toContainText('Security Reviewer');
+  await expect(page.getByTestId('acp-compaction-cmp-1')).toBeVisible();
+
+  // 3. Dedicated AskUserQuestion card in action dock
+  await expect(page.getByTestId('acp-ask-user-card')).toBeVisible();
+  await page.getByTestId('ask-user-opt-req-ask-1-fast').click();
+  await page.getByTestId('ask-user-submit-btn').click();
+  await expect(page.getByTestId('acp-ask-user-card')).toHaveCount(0);
+
+  // 4. Context chip + hover/tap popover + /compact trigger
+  await expect(page.getByTestId('acp-context-chip')).toBeVisible();
+  await page.getByTestId('acp-context-trigger').click();
+  await expect(page.getByTestId('acp-context-popover')).toBeVisible();
+  await expect(page.getByTestId('acp-context-popover')).toContainText('21%');
+  await page.getByTestId('acp-context-trigger').click();
+  await expect(page.getByTestId('acp-context-popover')).toHaveCount(0);
+
+  // 5. Slash menu, @ file mention attachment, suggestions, and mode/model switching
+  await expect(page.getByTestId('acp-suggestions-bar')).toBeVisible();
+  await page.getByTestId('acp-suggestion-chip-0').click();
+  await expect(page.getByTestId('acp-composer-input')).toHaveValue('Summarize test failures');
+
+  await page.getByTestId('acp-composer-input').fill('/com');
+  await expect(page.getByTestId('acp-slash-menu')).toBeVisible();
+  await page.getByTestId('slash-cmd-compact').click();
+  await expect(page.getByTestId('acp-composer-input')).toHaveValue('/compact ');
+
+  await page.getByTestId('acp-composer-input').fill('Check @authz');
+  await expect(page.getByTestId('acp-mention-menu')).toBeVisible();
+  await page.getByTestId('mention-file-src/authz.rs').click();
+  await expect(page.getByTestId('draft-file-src/authz.rs')).toBeVisible();
+
+  await page.getByTestId('acp-setting-mode').click();
+  await page.getByTestId('acp-setting-opt-code').click();
+  await expect(page.getByTestId('acp-setting-mode')).toContainText('Code');
+
+  await page.getByTestId('acp-setting-model').click();
+  await page.getByTestId('acp-setting-opt-claude-opus-4').click();
+  await expect(page.getByTestId('acp-setting-model')).toContainText('Opus 4');
+
+  // 6. Search (auto-expands hidden step), Outline, Export
+  await page.getByTestId('acp-search-toggle-btn').click();
+  await expect(page.getByTestId('acp-search-bar')).toBeVisible();
+  await page.getByTestId('acp-search-input').fill('hidden_keyword_inside_folded_step');
+  await expect(page.getByTestId('acp-search-counter')).toContainText('1/1');
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('acp-search-bar')).toHaveCount(0);
+
+  await page.getByTestId('acp-outline-btn').click();
+  await expect(page.getByTestId('acp-outline-sheet')).toBeVisible();
+  await page.getByTestId('outline-turn-1').click();
+  await expect(page.getByTestId('acp-outline-sheet')).toHaveCount(0);
+
+  await page.getByTestId('acp-export-btn').click();
+  await expect(page.getByTestId('acp-export-sheet')).toBeVisible();
+  await expect(page.getByTestId('acp-export-preview')).toContainText('Full ACP Feature Showcase');
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('acp-export-sheet')).toHaveCount(0);
+
+  // 7. Layer-2 queue peek bar visible + Fork session switches into new forked session
+  await expect(page.getByTestId('acp-layer2-bar')).toBeVisible();
+  await page.getByTestId('msg-fork-m-user-rich-1').click();
+  await expect(page.getByTestId('session-header-title')).toContainText('(Fork 1)');
+
+  // 8. Ended session recovery (Reconnect clears both acp-ended-notice and endedSessions banner)
+  await page.evaluate(() => {
+    const ctl = (window as any).__MOBILE_TEST_CONTROL__;
+    ctl.mutateAcpSession('acp-fork-1', {
+      state: 'failed',
+      endReason: 'process_crashed',
+    });
+    ctl.emitAcpEvent('acp-fork-1', {
+      kind: 'status',
+      seq: 130,
+      status: {
+        state: 'failed',
+        foreground: {
+          state: 'idle',
+          stopReason: null,
+          insertion: { state: 'none', messageId: null, idempotencyKey: null },
+        },
+        background: { known: false, items: [] },
+        pending: [],
+        lastTurnReason: 'failed',
+        endReason: 'process_crashed',
+      },
+    });
+    ctl.emit({
+      kind: 'session_ended',
+      payload: {
+        host_id: 'host-studio',
+        info: {
+          sessionId: 'acp-fork-1',
+          reason: 'process_crashed',
+          exitCode: 1,
+          endedAt: 1765600999,
+        },
+      },
+    });
+  });
+  await expect(page.getByTestId('acp-ended-notice')).toBeVisible();
+  await expect(page.getByTestId('connection-banner')).toHaveAttribute(
+    'data-connection-state',
+    'session_ended',
+  );
+  await page.getByTestId('acp-resume-btn').click();
+  await expect(page.getByTestId('session-header-title')).toContainText('Resumed Session');
+  await expect(page.getByTestId('acp-ended-notice')).toHaveCount(0);
+  await expect(page.getByTestId('connection-banner')).toHaveCount(0);
+
+  await assertNoHorizontalOverflow(page, 'mobile-390-full-acp-features');
+  expect(pageErrors).toEqual([]);
+});
+
+test('1280x800 Web wide-screen 3-pane workbench, collapsible Diff/Queue inspector, keyboard shortcuts (Enter/IME/Esc/Ctrl+K), unread document.title, active-session notification suppression & zh/en light/dark', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await installMobileCompanionBridge(page, {
+    paired: true,
+    extraAcpSessions: [
+      {
+        id: 'acp-secondary',
+        toolId: 'codex',
+        projectId: 'proj-cliora',
+        directory: '/srv/project/cliora',
+        mode: 'normal',
+        interaction: 'acp',
+        state: 'ready',
+        nativeSessionId: 'native-codex-2',
+        resume: 'none',
+        authError: null,
+        timeline: [
+          {
+            kind: 'message',
+            id: 'm-sec-1',
+            role: 'agent',
+            text: 'Secondary wide-screen session ready for inspection.',
+            truncated: false,
+            turnId: 'turn-sec-1',
+            subagent: null,
+          },
+        ],
+        pending: [],
+        grants: [],
+        terminals: [],
+        omittedTerminalIds: [],
+        plans: [],
+        plan: [],
+        commands: [],
+        config: { modes: null, options: [], models: null },
+        info: { title: 'Secondary Codex Task', updatedAt: null, usage: null },
+        agent: null,
+        connection: null,
+        foreground: null,
+        background: { known: false, items: [] },
+        media: [],
+        diagnostics: [],
+        lastTurnReason: '',
+        endReason: '',
+        seq: 1,
+        services: { kind: 'local', fs: true, terminal: true, files: true, reason: null },
+        transport: null,
+        queue: { items: [], paused: false, error: '' },
+        suggestions: [],
+        autoApprove: false,
+        autoApproveToggle: true,
+      },
+    ],
+  });
+
+  await page.goto(baseUrl);
+
+  // 1. Wide 3-pane workbench layout active (>=960px), persistent left rail, empty stage, no mobile bottom-nav
+  await expect(page.getByTestId('mobile-app-shell')).toHaveAttribute('data-wide-layout', 'true');
+  await expect(page.getByTestId('wide-left-rail')).toBeVisible();
+  await expect(page.getByTestId('wide-main-stage')).toBeVisible();
+  await expect(page.getByTestId('wide-empty-stage')).toBeVisible();
+  await expect(page.getByTestId('bottom-nav')).toHaveCount(0);
+  await expect(page.getByTestId('workbench-view')).toHaveAttribute('data-rail-mode', 'true');
+
+  // 2. Unread browser document.title badge reflects pending attention + secret notices (4 items)
+  await expect.poll(() => page.title()).toBe('(4) Cliora');
+  await assertNoHorizontalOverflow(page, 'wide-1280-empty-light-zh');
+
+  // 3. Selecting an ACP session in the left rail opens 3-pane view: Left Rail + Center Chat + Right Diff/Queue Inspector Drawer
+  await page.getByTestId('acp-session-card-acp-main').click();
+  await expect(page.getByTestId('acp-session-card-acp-main')).toHaveAttribute('data-selected', 'true');
+  await expect(page.getByTestId('acp-session-view')).toHaveAttribute('data-wide-layout', 'true');
+  await expect(page.getByTestId('acp-timeline')).toBeVisible();
+  await expect(page.getByTestId('acp-composer')).toBeVisible();
+  await expect(page.getByTestId('acp-inspector-drawer')).toBeVisible();
+  await expect(page.getByTestId('acp-diff-panel')).toBeVisible();
+  await expect(page.getByTestId('acp-diff-badge')).toHaveText('2');
+
+  // Verify all 3 panes sit side-by-side horizontally without overlap
+  const paneBoxes = await Promise.all([
+    page.getByTestId('wide-left-rail').boundingBox(),
+    page.getByTestId('acp-timeline').boundingBox(),
+    page.getByTestId('acp-inspector-drawer').boundingBox(),
+  ]);
+  expect(paneBoxes[0] && paneBoxes[1] && paneBoxes[2]).toBeTruthy();
+  expect(paneBoxes[0]!.x + paneBoxes[0]!.width).toBeLessThanOrEqual(paneBoxes[1]!.x + 2);
+  expect(paneBoxes[1]!.x + paneBoxes[1]!.width).toBeLessThanOrEqual(paneBoxes[2]!.x + 2);
+
+  // Switch right inspector drawer to Queue tab, collapse it, and expand it back
+  await page.getByTestId('acp-inspector-tab-queue').click();
+  await expect(page.getByTestId('acp-queue-panel')).toBeVisible();
+  await expect(page.getByTestId('acp-timeline')).toBeVisible();
+  await page.getByTestId('acp-inspector-close-btn').click();
+  await expect(page.getByTestId('acp-inspector-drawer')).toHaveCount(0);
+  await page.getByTestId('acp-inspector-toggle-btn').click();
+  await expect(page.getByTestId('acp-inspector-drawer')).toBeVisible();
+  await assertNoHorizontalOverflow(page, 'wide-1280-3pane-acp-light-zh');
+
+  // 4. Keyboard shortcuts: Ctrl+K quick session switcher + filtering + Enter selection
+  await page.keyboard.press('Control+k');
+  await expect(page.getByTestId('quick-session-switcher')).toBeVisible();
+  await page.getByTestId('quick-switcher-input').fill('Secondary');
+  await expect(page.getByTestId('quick-switcher-item-acp-acp-secondary')).toBeVisible();
+  await page.keyboard.press('Enter');
+  await expect(page.getByTestId('quick-session-switcher')).toHaveCount(0);
+  await expect(page.getByTestId('acp-timeline')).toContainText('Secondary wide-screen session ready');
+  await expect(page.getByTestId('acp-session-card-acp-secondary')).toHaveAttribute('data-selected', 'true');
+
+  // 5. Composer Enter sends on wide, Shift+Enter inserts newline, IME composition Enter does NOT send
+  const composer = page.getByTestId('acp-composer-input');
+  await composer.click();
+  await composer.fill('First line');
+  await composer.press('Shift+Enter');
+  await composer.type('Second line');
+  await expect(composer).toHaveValue('First line\nSecond line');
+
+  // Simulate IME composition Enter: must NOT trigger acp_send_prompt
+  const sendCountBeforeIme = await page.evaluate(
+    () => (window as any).__MOBILE_TEST_CONTROL__.rpcLog.filter((r: any) => r.method === 'acp_send_prompt').length,
+  );
+  await composer.evaluate((el) => {
+    el.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true, data: '测试' }));
+    el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, bubbles: true }));
+    el.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, data: '测试' }));
+  });
+  const sendCountAfterIme = await page.evaluate(
+    () => (window as any).__MOBILE_TEST_CONTROL__.rpcLog.filter((r: any) => r.method === 'acp_send_prompt').length,
+  );
+  expect(sendCountAfterIme).toBe(sendCountBeforeIme);
+
+  // Plain Enter outside IME sends prompt on wide Web
+  await composer.press('Enter');
+  await expect.poll(async () =>
+    page.evaluate(
+      () => (window as any).__MOBILE_TEST_CONTROL__.rpcLog.filter((r: any) => r.method === 'acp_send_prompt').length,
+    ),
+  ).toBe(sendCountBeforeIme + 1);
+
+  // Esc closes search bar cleanly
+  await page.getByTestId('acp-search-toggle-btn').click();
+  await expect(page.getByTestId('acp-search-bar')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('acp-search-bar')).toHaveCount(0);
+
+  // 6. Active-session notification suppression: same-session alert suppressed, different-session alert displayed
+  await page.evaluate(() => {
+    (window as any).__MOBILE_TEST_CONTROL__.emitLocalNotification({
+      id: 'notif-active-suppressed',
+      hostId: 'host-studio',
+      hostName: 'Studio-Linux',
+      kind: 'approval',
+      title: 'Should be suppressed for active session',
+      body: 'Secondary Codex Task',
+      sessionId: 'acp-secondary',
+      sessionKind: 'acp',
+      timestamp: 1765600500,
+    });
+  });
+  await expect(page.getByTestId('local-notification-banner')).toHaveCount(0);
+
+  await page.evaluate(() => {
+    (window as any).__MOBILE_TEST_CONTROL__.emitLocalNotification({
+      id: 'notif-other-shown',
+      hostId: 'host-studio',
+      hostName: 'Studio-Linux',
+      kind: 'approval',
+      title: 'Main session needs approval',
+      body: 'Mobile Authz Refactor',
+      sessionId: 'acp-main',
+      sessionKind: 'acp',
+      timestamp: 1765600510,
+    });
+  });
+  await expect(page.getByTestId('local-notification-banner')).toBeVisible();
+  await expect(page.getByTestId('local-notification-banner')).toContainText('Main session needs approval');
+  await page.getByTestId('local-notification-dismiss-btn').click();
+
+  // 7. Clearing attention updates browser document.title back to clean 'Cliora'
+  await page.evaluate(() => {
+    (window as any).__MOBILE_TEST_CONTROL__.emitAttentionUpdate([], []);
+  });
+  await expect.poll(() => page.title()).toBe('Cliora');
+
+  // 8. Dark theme + English locale + Overview/Hosts tabs on wide with zero overflow
+  await page.getByTestId('header-theme-toggle').click();
+  await page.getByTestId('header-theme-toggle').click();
+  await page.getByTestId('header-lang-toggle').click();
+  await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+  await assertNoHorizontalOverflow(page, 'wide-1280-acp-en');
+
+  await page.getByTestId('nav-overview').click();
+  await expect(page.getByTestId('overview-view')).toBeVisible();
+  await assertNoHorizontalOverflow(page, 'wide-1280-overview-en');
+
+  await page.getByTestId('nav-hosts').click();
+  await expect(page.getByTestId('hosts-view')).toBeVisible();
+  await assertNoHorizontalOverflow(page, 'wide-1280-hosts-en');
+
+  // 9. Resizing down to 390x844 mobile portrait restores single-column mobile layout cleanly
+  await page.getByTestId('nav-workbench').click();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(page.getByTestId('mobile-app-shell')).toHaveAttribute('data-wide-layout', 'false');
+  await expect(page.getByTestId('wide-left-rail')).toHaveCount(0);
+  await expect(page.getByTestId('acp-inspector-drawer')).toHaveCount(0);
+  await expect(page.getByTestId('acp-subtab-chat')).toBeVisible();
+  await assertNoHorizontalOverflow(page, 'wide-to-mobile-390-downgrade');
 
   expect(pageErrors).toEqual([]);
 });

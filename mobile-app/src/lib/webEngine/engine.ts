@@ -15,6 +15,7 @@ import type {
   RpcErrorPayload,
 } from '../../../../src/types/mobileRemote.ts';
 import type {
+  AttentionItem,
   CommandError,
   CompanionEvent,
   ConnectionStatus,
@@ -33,8 +34,10 @@ import type {
   RemoteEvent,
   RpcRequest,
   RpcResponse,
+  SecretApprovalReadonlyNotice,
   SubscribeResult,
 } from '../../types/companion.ts';
+import { shouldSuppressSessionNotification } from '../../models/companionModels.ts';
 import { ProtocolEngineError, WebSessionCipher } from './crypto.ts';
 import { unixNowSecs } from './encoding.ts';
 import {
@@ -177,6 +180,21 @@ function normalizeNotificationSessionKind(
   return null;
 }
 
+function buildSecretNoticeKey(
+  notice: Pick<SecretApprovalReadonlyNotice, 'session_id' | 'aliases' | 'expires_at'>,
+): string {
+  return `${notice.session_id ?? ''}|${(notice.aliases ?? []).join(',')}|${notice.expires_at ?? 0}`;
+}
+
+function readPageVisibilityAndFocus(): { isPageVisible: boolean; isWindowFocused: boolean } {
+  if (typeof document === 'undefined') {
+    return { isPageVisible: false, isWindowFocused: true };
+  }
+  const isPageVisible = document.visibilityState === 'visible';
+  const isWindowFocused = typeof document.hasFocus === 'function' ? document.hasFocus() : true;
+  return { isPageVisible, isWindowFocused };
+}
+
 export class WebCompanionEngine {
   readonly store: WebMobileStore;
   private readonly syncRegistry = new WebSyncRegistry();
@@ -197,6 +215,9 @@ export class WebCompanionEngine {
   private readonly eventListeners = new Set<(event: CompanionEvent) => void>();
   private readonly localNotifListeners = new Set<(payload: LocalNotificationPayload) => void>();
   private readonly localNotifActionListeners = new Set<(route: LocalNotificationRoute) => void>();
+  private activeSessionContext: { hostId: string | null; sessionId: string | null } | null = null;
+  private readonly seenAttentionIdsByHost = new Map<string, Set<string>>();
+  private readonly seenSecretKeysByHost = new Map<string, Set<string>>();
 
   constructor(options: WebEngineOptions = {}) {
     this.store = new WebMobileStore(options.storage, options.storagePrefix);
@@ -276,6 +297,18 @@ export class WebCompanionEngine {
     return () => {
       this.localNotifActionListeners.delete(handler);
     };
+  }
+
+  /**
+   * Updates the currently visible active host/session in the browser UI so automatic
+   * attention notifications can suppress redundant popups for the active session (R5).
+   */
+  setActiveSessionContext(
+    ctx: { hostId: string | null; sessionId: string | null } | null,
+  ): void {
+    this.activeSessionContext = ctx
+      ? { hostId: ctx.hostId ?? null, sessionId: ctx.sessionId ?? null }
+      : null;
   }
 
   /** Unified command router matching all 19 `mobile-app/src-tauri/src/commands.rs` IPC commands. */
@@ -424,6 +457,8 @@ export class WebCompanionEngine {
       this.disconnectInternal(null, 'host_removed');
     }
     this.revokedHosts.delete(hostId);
+    this.seenAttentionIdsByHost.delete(hostId);
+    this.seenSecretKeysByHost.delete(hostId);
     this.store.removeHost(hostId);
     this.syncRegistry.removeHost(hostId);
     const hosts = this.store.listHosts();
@@ -672,6 +707,9 @@ export class WebCompanionEngine {
     this.eventListeners.clear();
     this.localNotifListeners.clear();
     this.localNotifActionListeners.clear();
+    this.seenAttentionIdsByHost.clear();
+    this.seenSecretKeysByHost.clear();
+    this.activeSessionContext = null;
   }
 
   // --- Internal lifecycle ---
@@ -959,6 +997,7 @@ export class WebCompanionEngine {
       for (const pty of result.pty_replays ?? []) {
         hostSync.applyPtyReplay(pty);
       }
+      this.seedSeenAttention(hostId, result.attention, result.secret_notices);
       this.emit({ kind: 'subscribed', payload: { host_id: hostId, result } });
     }
   }
@@ -1325,6 +1364,24 @@ export class WebCompanionEngine {
         hostSync.recordPtyGrid(event.data);
         break;
       }
+      case 'attention_updated': {
+        this.handleAttentionUpdatedNotification(
+          hostId,
+          event.data.items ?? [],
+          event.data.secret_notices ?? [],
+        );
+        break;
+      }
+      case 'secret_pending_readonly': {
+        this.handleSecretPendingNotification(hostId, event.data);
+        break;
+      }
+      case 'secret_pending_cleared': {
+        if (event.data.remaining === 0) {
+          this.seenSecretKeysByHost.delete(hostId);
+        }
+        break;
+      }
       case 'device_policy_changed': {
         const { permission, allow_persistent_rules } = event.data;
         this.store.updateHostPolicy(hostId, permission, allow_persistent_rules);
@@ -1374,6 +1431,7 @@ export class WebCompanionEngine {
           snap.pty_grids ?? [],
           now,
         );
+        this.seedSeenAttention(hostId, snap.attention, snap.secret_notices);
         break;
       }
       case 'acp_sessions': {
@@ -1417,5 +1475,125 @@ export class WebCompanionEngine {
       default:
         break;
     }
+  }
+
+  private seedSeenAttention(
+    hostId: string,
+    items: readonly AttentionItem[] | undefined,
+    secretNotices: readonly SecretApprovalReadonlyNotice[] | undefined,
+  ): void {
+    const seenIds = new Set<string>();
+    for (const item of items ?? []) {
+      if (item.item_id) seenIds.add(item.item_id);
+    }
+    this.seenAttentionIdsByHost.set(hostId, seenIds);
+
+    const seenSecrets = new Set<string>();
+    for (const notice of secretNotices ?? []) {
+      seenSecrets.add(buildSecretNoticeKey(notice));
+    }
+    this.seenSecretKeysByHost.set(hostId, seenSecrets);
+  }
+
+  private dispatchAttentionNotificationIfAllowed(
+    hostId: string,
+    input: {
+      title: string;
+      body: string;
+      kind: string;
+      sessionId: string | null;
+      sessionKind: NotificationSessionKind | null;
+    },
+  ): boolean {
+    const { isPageVisible, isWindowFocused } = readPageVisibilityAndFocus();
+    if (
+      shouldSuppressSessionNotification({
+        notificationHostId: hostId,
+        notificationSessionId: input.sessionId,
+        notificationKind: input.kind,
+        activeHostId: this.activeSessionContext?.hostId ?? null,
+        activeSessionId: this.activeSessionContext?.sessionId ?? null,
+        isPageVisible,
+        isWindowFocused,
+      })
+    ) {
+      return false;
+    }
+    return this.dispatchLocalNotification(
+      input.title,
+      input.body,
+      input.kind,
+      input.sessionId,
+      input.sessionKind,
+    );
+  }
+
+  private handleAttentionUpdatedNotification(
+    hostId: string,
+    items: readonly AttentionItem[],
+    secretNotices: readonly SecretApprovalReadonlyNotice[],
+  ): void {
+    const prevSeenIds = this.seenAttentionIdsByHost.get(hostId) ?? new Set<string>();
+    const nextSeenIds = new Set<string>();
+    const notifiedSecretKeys = new Set<string>();
+
+    for (const item of items) {
+      if (!item.item_id) continue;
+      nextSeenIds.add(item.item_id);
+      if (prevSeenIds.has(item.item_id)) continue;
+
+      if (item.kind === 'secret_desktop_only') {
+        const key = `${item.session_id ?? ''}|${(item.secret_aliases ?? []).join(',')}|${item.expires_at ?? 0}`;
+        notifiedSecretKeys.add(key);
+      }
+
+      this.dispatchAttentionNotificationIfAllowed(hostId, {
+        title: item.title || item.kind,
+        body: item.summary || '',
+        kind: item.kind,
+        sessionId: item.session_id ?? null,
+        sessionKind: normalizeNotificationSessionKind(item.session_kind),
+      });
+    }
+    this.seenAttentionIdsByHost.set(hostId, nextSeenIds);
+
+    const prevSeenSecrets = this.seenSecretKeysByHost.get(hostId) ?? new Set<string>();
+    const nextSeenSecrets = new Set<string>();
+    for (const notice of secretNotices) {
+      const key = buildSecretNoticeKey(notice);
+      nextSeenSecrets.add(key);
+      if (prevSeenSecrets.has(key) || notifiedSecretKeys.has(key)) continue;
+
+      this.dispatchAttentionNotificationIfAllowed(hostId, {
+        title: notice.source || 'Prompt Secrets',
+        body: (notice.aliases ?? []).join(', '),
+        kind: 'secret_desktop_only',
+        sessionId: notice.session_id ?? null,
+        sessionKind: 'secret_prompt',
+      });
+    }
+    this.seenSecretKeysByHost.set(hostId, nextSeenSecrets);
+  }
+
+  private handleSecretPendingNotification(
+    hostId: string,
+    notice: SecretApprovalReadonlyNotice,
+  ): void {
+    const key = buildSecretNoticeKey(notice);
+    let seen = this.seenSecretKeysByHost.get(hostId);
+    if (!seen) {
+      seen = new Set<string>();
+      this.seenSecretKeysByHost.set(hostId, seen);
+    }
+    if (seen.has(key)) return;
+    seen.add(key);
+
+    this.dispatchAttentionNotificationIfAllowed(hostId, {
+      title: notice.source || 'Prompt Secrets',
+      body: (notice.aliases ?? []).join(', '),
+      kind: 'secret_desktop_only',
+      sessionId: notice.session_id ?? null,
+      sessionKind: 'secret_prompt',
+    });
   }
 }
