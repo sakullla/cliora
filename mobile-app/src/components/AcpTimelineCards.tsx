@@ -790,8 +790,10 @@ export function AcpTimelineCards({
       >
         <div className="compaction-card__head">
           <span className={`pill ${tone}`}>{t(statusKey)}</span>
-          {item.progress != null && (
-            <span className="meta-text">{Math.round(item.progress * 100)}%</span>
+          {item.progress != null && item.progress > 0 && (
+            <span className="meta-text" data-testid={`acp-compaction-progress-${item.id}`}>
+              {item.progress.toLocaleString()}
+            </span>
           )}
           {item.summary && (
             <button

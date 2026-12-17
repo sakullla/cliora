@@ -326,11 +326,15 @@ export function AcpExportSheet({
 export function AcpForkEditSheet({
   message,
   busy,
+  error,
+  onClearError,
   onClose,
   onSubmit,
 }: {
   message: AcpMessage | null;
   busy: boolean;
+  error?: string | null;
+  onClearError?: () => void;
   onClose: () => void;
   onSubmit: (messageId: string, editedText: string) => void;
 }) {
@@ -353,11 +357,23 @@ export function AcpForkEditSheet({
           </div>
           <div className="sheet__body">
             <div className="meta-text">{t('acp.fork.desc')}</div>
+            {error && (
+              <div
+                className="notice-box notice-box--danger"
+                role="alert"
+                data-testid="acp-fork-error"
+              >
+                {error}
+              </div>
+            )}
             <textarea
               className="field__textarea"
               rows={4}
               value={text}
-              onChange={(e) => setText(e.target.value)}
+              onChange={(e) => {
+                setText(e.target.value);
+                if (error) onClearError?.();
+              }}
               data-testid="acp-fork-input"
             />
             <div className="action-row">

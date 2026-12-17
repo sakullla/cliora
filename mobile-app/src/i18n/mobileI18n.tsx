@@ -305,6 +305,7 @@ const zhMessages = {
   'acp.ended.reconnected': '会话已重连',
   'acp.ended.resumed': '会话已恢复',
   'acp.ended.closed': '会话已关闭',
+  'acp.ended.endpointResumeHint': '已建立新连接；如需继续原会话并重放历史，请显式点击「恢复会话」。',
 
   // ACP Fork, Search, Outline & Export (R4)
   'acp.fork.title': '编辑并分叉重发',
@@ -844,6 +845,7 @@ const enMessages: Record<MobileMessageKey, string> = {
   'acp.ended.reconnected': 'Session reconnected',
   'acp.ended.resumed': 'Session resumed',
   'acp.ended.closed': 'Session closed',
+  'acp.ended.endpointResumeHint': 'New connection established. Tap "Resume" explicitly to restore the previous session and replay history.',
 
   // ACP Fork, Search, Outline & Export (R4)
   'acp.fork.title': 'Edit & Fork Resend',

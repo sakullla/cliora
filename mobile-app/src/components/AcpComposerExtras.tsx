@@ -23,6 +23,7 @@ import {
   IconBolt,
   IconCheck,
   IconChevronDown,
+  IconEdit,
   IconFile,
   IconPause,
   IconPlay,
@@ -43,6 +44,7 @@ export type AcpLayer2BarProps = {
   busyAction: string | null;
   waitedMs: number;
   onQueueSendNow: (itemId: string) => void;
+  onQueueUpdate: (itemId: string, text: string) => Promise<boolean>;
   onQueueTogglePause: () => void;
   onQueueRemove: (itemId: string) => void;
   onOpenQueueTab: () => void;
@@ -55,6 +57,7 @@ export function AcpLayer2Bar({
   busyAction,
   waitedMs,
   onQueueSendNow,
+  onQueueUpdate,
   onQueueTogglePause,
   onQueueRemove,
   onOpenQueueTab,
@@ -63,6 +66,17 @@ export function AcpLayer2Bar({
   const phase = useMemo(() => acpRunPhase(snapshot), [snapshot]);
   const queueItems = snapshot.queue?.items ?? [];
   const queuePaused = Boolean(snapshot.queue?.paused);
+  const nextQueued = queueItems[0] ?? null;
+
+  const [editingItemId, setEditingItemId] = useState<string | null>(null);
+  const [editingText, setEditingText] = useState('');
+
+  useEffect(() => {
+    if (editingItemId && (!nextQueued || nextQueued.id !== editingItemId)) {
+      setEditingItemId(null);
+      setEditingText('');
+    }
+  }, [editingItemId, nextQueued]);
 
   const runningToolTitle = useMemo(() => {
     const timeline = snapshot.timeline ?? [];
@@ -113,7 +127,18 @@ export function AcpLayer2Bar({
     statusLabel = t('acp.layer2.thinking');
   }
 
-  const nextQueued = queueItems[0];
+  const isEditing = Boolean(nextQueued && editingItemId === nextQueued.id);
+
+  const handleSaveInlineEdit = async () => {
+    if (!nextQueued) return;
+    const trimmed = editingText.trim();
+    if (!trimmed) return;
+    const ok = await onQueueUpdate(nextQueued.id, trimmed);
+    if (ok) {
+      setEditingItemId(null);
+      setEditingText('');
+    }
+  };
 
   return (
     <div className="layer2-bar" data-testid="acp-layer2-bar">
@@ -134,58 +159,116 @@ export function AcpLayer2Bar({
 
       {showQueuePeek && nextQueued && (
         <div className="layer2-bar__queue" data-testid="acp-layer2-queue">
-          <span className="layer2-bar__queue-text">
-            {queuePaused
-              ? t('acp.layer2.queuePaused', { count: queueItems.length })
-              : t('acp.layer2.queuePreview', {
-                  count: queueItems.length,
-                  text: nextQueued.text,
-                })}
-          </span>
-          <div className="layer2-bar__queue-actions">
-            {capabilities.canWriteSession && (
-              <>
-                <button
-                  type="button"
-                  className="btn btn--xs btn--primary"
-                  disabled={busyAction !== null}
-                  onClick={() => onQueueSendNow(nextQueued.id)}
-                  data-testid="layer2-queue-send-now"
-                >
-                  <IconBolt size={11} />
-                  <span>{t('acp.layer2.steerNow')}</span>
-                </button>
+          {isEditing ? (
+            <div className="layer2-bar__edit-row" data-testid="layer2-queue-edit-row">
+              <input
+                type="text"
+                className="layer2-bar__edit-input"
+                value={editingText}
+                onChange={(e) => setEditingText(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void handleSaveInlineEdit();
+                  } else if (e.key === 'Escape') {
+                    e.preventDefault();
+                    setEditingItemId(null);
+                    setEditingText('');
+                  }
+                }}
+                data-testid="layer2-queue-edit-input"
+              />
+              <button
+                type="button"
+                className="btn btn--xs btn--primary"
+                disabled={busyAction !== null || !editingText.trim()}
+                onClick={() => void handleSaveInlineEdit()}
+                data-testid="layer2-queue-edit-save"
+              >
+                {t('common.save')}
+              </button>
+              <button
+                type="button"
+                className="btn btn--xs btn--ghost"
+                disabled={busyAction !== null}
+                onClick={() => {
+                  setEditingItemId(null);
+                  setEditingText('');
+                }}
+                data-testid="layer2-queue-edit-cancel"
+              >
+                {t('common.cancel')}
+              </button>
+            </div>
+          ) : (
+            <>
+              <span className="layer2-bar__queue-text">
+                {queuePaused
+                  ? t('acp.layer2.queuePaused', { count: queueItems.length })
+                  : t('acp.layer2.queuePreview', {
+                      count: queueItems.length,
+                      text: nextQueued.text,
+                    })}
+              </span>
+              <div className="layer2-bar__queue-actions">
+                {capabilities.canWriteSession && (
+                  <>
+                    <button
+                      type="button"
+                      className="btn btn--xs btn--primary"
+                      disabled={busyAction !== null}
+                      onClick={() => onQueueSendNow(nextQueued.id)}
+                      data-testid="layer2-queue-send-now"
+                    >
+                      <IconBolt size={11} />
+                      <span>{t('acp.layer2.steerNow')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn--xs btn--ghost"
+                      disabled={busyAction !== null}
+                      onClick={() => {
+                        setEditingItemId(nextQueued.id);
+                        setEditingText(nextQueued.text);
+                      }}
+                      aria-label={t('common.edit')}
+                      data-testid="layer2-queue-edit"
+                    >
+                      <IconEdit size={11} />
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn--xs btn--ghost"
+                      disabled={busyAction !== null}
+                      onClick={onQueueTogglePause}
+                      aria-label={queuePaused ? t('queue.resume') : t('queue.pause')}
+                      data-testid="layer2-queue-pause"
+                    >
+                      {queuePaused ? <IconPlay size={11} /> : <IconPause size={11} />}
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn--xs btn--ghost"
+                      disabled={busyAction !== null}
+                      onClick={() => onQueueRemove(nextQueued.id)}
+                      aria-label={t('common.delete')}
+                      data-testid="layer2-queue-remove"
+                    >
+                      <IconX size={11} />
+                    </button>
+                  </>
+                )}
                 <button
                   type="button"
                   className="btn btn--xs btn--ghost"
-                  disabled={busyAction !== null}
-                  onClick={onQueueTogglePause}
-                  aria-label={queuePaused ? t('queue.resume') : t('queue.pause')}
-                  data-testid="layer2-queue-pause"
+                  onClick={onOpenQueueTab}
+                  data-testid="layer2-queue-manage"
                 >
-                  {queuePaused ? <IconPlay size={11} /> : <IconPause size={11} />}
+                  {t('acp.layer2.openQueue')}
                 </button>
-                <button
-                  type="button"
-                  className="btn btn--xs btn--ghost"
-                  disabled={busyAction !== null}
-                  onClick={() => onQueueRemove(nextQueued.id)}
-                  aria-label={t('common.delete')}
-                  data-testid="layer2-queue-remove"
-                >
-                  <IconX size={11} />
-                </button>
-              </>
-            )}
-            <button
-              type="button"
-              className="btn btn--xs btn--ghost"
-              onClick={onOpenQueueTab}
-              data-testid="layer2-queue-manage"
-            >
-              {t('acp.layer2.openQueue')}
-            </button>
-          </div>
+              </div>
+            </>
+          )}
         </div>
       )}
     </div>
@@ -193,15 +276,38 @@ export function AcpLayer2Bar({
 }
 
 // ---------------------------------------------------------------------------
-// 2. Ended / Disconnected Session Recovery Bar (R3)
+// 2. Ended / Disconnected Session Recovery & Post-Reconnect Endpoint Resume (R3)
 // ---------------------------------------------------------------------------
+
+/**
+ * Whether an endpoint session has reconnected (`transport.phase === 'ready'`) on a new
+ * generation and still needs an explicit `acp_resume_session` call to replay/continue history.
+ */
+export function needsEndpointPostReconnectResume(snapshot: AcpSessionSnapshot): boolean {
+  if (snapshot.transport?.target !== 'endpoint') return false;
+  if (snapshot.transport.phase !== 'ready') return false;
+  if (!snapshot.nativeSessionId) return false;
+  if (snapshot.resume !== 'none') return false;
+  const timeline = snapshot.timeline ?? [];
+  let lastReconnectedIdx = -1;
+  let lastResumedIdx = -1;
+  for (let i = 0; i < timeline.length; i += 1) {
+    const item = timeline[i];
+    if (item.kind !== 'notice') continue;
+    if (item.code === 'transportReconnected') lastReconnectedIdx = i;
+    if (item.code === 'transportResumed') lastResumedIdx = i;
+  }
+  if (lastReconnectedIdx > lastResumedIdx) return true;
+  return (snapshot.transport.generation ?? 0) > 1 && lastResumedIdx < 0;
+}
 
 export type AcpEndedRecoveryBarProps = {
   snapshot: AcpSessionSnapshot;
   capabilities: CapabilitySet;
   busyAction: string | null;
   onReconnect: () => void;
-  onResume: () => void;
+  onResumeEndpoint: () => void;
+  onResumeLocal: () => void;
   onCloseSession: () => void;
 };
 
@@ -210,18 +316,24 @@ export function AcpEndedRecoveryBar({
   capabilities,
   busyAction,
   onReconnect,
-  onResume,
+  onResumeEndpoint,
+  onResumeLocal,
   onCloseSession,
 }: AcpEndedRecoveryBarProps) {
   const { t } = useMobileI18n();
   const [confirmClose, setConfirmClose] = useState(false);
 
-  const canResume = Boolean(
-    snapshot.agent?.sessionCapabilities?.resume ||
-      snapshot.agent?.loadSession ||
-      snapshot.nativeSessionId,
-  );
+  const isEndpoint = snapshot.transport?.target === 'endpoint';
+  const isRemote = snapshot.transport?.target === 'remote';
   const canControl = capabilities.canControl;
+  const canEndpointReconnect = isEndpoint && snapshot.transport?.phase !== 'ready';
+  const canEndpointResume = isEndpoint && Boolean(snapshot.nativeSessionId);
+  const canLocalResume =
+    !isEndpoint &&
+    !isRemote &&
+    Boolean(snapshot.nativeSessionId) &&
+    Boolean(snapshot.toolId) &&
+    Boolean(snapshot.directory);
 
   return (
     <div className="notice-box notice-box--info ended-recovery" data-testid="acp-ended-notice">
@@ -230,24 +342,38 @@ export function AcpEndedRecoveryBar({
       </div>
       {canControl && (
         <div className="ended-recovery__actions" data-testid="acp-ended-recovery-actions">
-          <button
-            type="button"
-            className="btn btn--xs btn--primary"
-            disabled={busyAction !== null}
-            onClick={onReconnect}
-            data-testid="acp-reconnect-btn"
-          >
-            <IconRefresh size={12} />
-            <span>{t('acp.ended.reconnect')}</span>
-          </button>
-          {canResume && (
+          {canEndpointReconnect && (
+            <button
+              type="button"
+              className="btn btn--xs btn--primary"
+              disabled={busyAction !== null}
+              onClick={onReconnect}
+              data-testid="acp-reconnect-btn"
+            >
+              <IconRefresh size={12} />
+              <span>{t('acp.ended.reconnect')}</span>
+            </button>
+          )}
+          {canEndpointResume && (
             <button
               type="button"
               className="btn btn--xs btn--secondary"
               disabled={busyAction !== null}
-              onClick={onResume}
+              onClick={onResumeEndpoint}
               data-testid="acp-resume-btn"
             >
+              <span>{t('acp.ended.resume')}</span>
+            </button>
+          )}
+          {canLocalResume && (
+            <button
+              type="button"
+              className="btn btn--xs btn--primary"
+              disabled={busyAction !== null}
+              onClick={onResumeLocal}
+              data-testid="acp-resume-btn"
+            >
+              <IconRefresh size={12} />
               <span>{t('acp.ended.resume')}</span>
             </button>
           )}
@@ -270,6 +396,40 @@ export function AcpEndedRecoveryBar({
           </button>
         </div>
       )}
+    </div>
+  );
+}
+
+export function AcpEndpointResumeBar({
+  capabilities,
+  busyAction,
+  onResumeEndpoint,
+}: {
+  capabilities: CapabilitySet;
+  busyAction: string | null;
+  onResumeEndpoint: () => void;
+}) {
+  const { t } = useMobileI18n();
+  if (!capabilities.canControl) return null;
+
+  return (
+    <div
+      className="notice-box notice-box--accent ended-recovery"
+      data-testid="acp-endpoint-resume-bar"
+    >
+      <div className="ended-recovery__text">{t('acp.ended.endpointResumeHint')}</div>
+      <div className="ended-recovery__actions">
+        <button
+          type="button"
+          className="btn btn--xs btn--primary"
+          disabled={busyAction !== null}
+          onClick={onResumeEndpoint}
+          data-testid="acp-resume-btn"
+        >
+          <IconRefresh size={12} />
+          <span>{t('acp.ended.resume')}</span>
+        </button>
+      </div>
     </div>
   );
 }

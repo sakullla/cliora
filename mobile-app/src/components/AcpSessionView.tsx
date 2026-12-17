@@ -54,10 +54,12 @@ import { AcpAskUserCard } from './AcpAskUserCard';
 import {
   AcpConfigControls,
   AcpEndedRecoveryBar,
+  AcpEndpointResumeBar,
   AcpLayer2Bar,
   AcpMentionMenu,
   AcpSlashMenu,
   AcpSuggestionsBar,
+  needsEndpointPostReconnectResume,
 } from './AcpComposerExtras';
 import { AcpContextChip } from './AcpContextChip';
 import { AcpDiffRewindPanel } from './AcpDiffRewindPanel';
@@ -154,6 +156,46 @@ type BrowserSpeechRecognition = {
 
 const FORCE_STOP_UNLOCK_MS = 3000;
 
+/**
+ * Measures the true rate-free horizontal slack (px) inside `.composer-utility-row`,
+ * mirroring desktop `AcpComposer.tsx::actionsRowRateSlack`:
+ * - Uses the inner `.config-pill-strip` content width (never the `flex: 1` box width).
+ * - Excludes `[data-testid="acp-context-rate-text"]` from the right container width so
+ *   expanding/collapsing the inline `≈XX tok/s` figure never self-perturbs the slack.
+ */
+function utilityRowRateSlack(row: HTMLElement): number {
+  const rowRect = row.getBoundingClientRect();
+  if (!(rowRect.width > 0)) return Number.NaN;
+  const left = row.children[0] as HTMLElement | undefined;
+  const right = row.children[1] as HTMLElement | undefined;
+  if (!left || !right) return Number.NaN;
+
+  const strip = left.querySelector<HTMLElement>('.config-pill-strip');
+  let leftContentWidth = 0;
+  if (strip) {
+    leftContentWidth = Math.max(strip.getBoundingClientRect().width, strip.scrollWidth);
+  } else {
+    for (const child of Array.from(left.children)) {
+      const rect = child.getBoundingClientRect();
+      if (rect.width > 0) {
+        leftContentWidth = Math.max(leftContentWidth, rect.right - rowRect.left);
+      }
+    }
+  }
+
+  const rightRect = right.getBoundingClientRect();
+  const rateText = right.querySelector<HTMLElement>('[data-testid="acp-context-rate-text"]');
+  const rateTextWidth = rateText ? rateText.getBoundingClientRect().width + 6 : 0;
+  const rightBaseWidth = Math.max(
+    0,
+    Math.max(rightRect.width, right.scrollWidth) - rateTextWidth,
+  );
+  const rowGap =
+    Number.parseFloat(getComputedStyle(row).columnGap || getComputedStyle(row).gap || '0') || 0;
+
+  return rowRect.width - leftContentWidth - rightBaseWidth - rowGap;
+}
+
 export function AcpSessionView({
   snapshot,
   secretNotices,
@@ -214,6 +256,7 @@ export function AcpSessionView({
   const [outlineOpen, setOutlineOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
   const [forkEditMessage, setForkEditMessage] = useState<AcpMessage | null>(null);
+  const [forkError, setForkError] = useState<string | null>(null);
 
   // TPS telemetry + utility row slack hysteresis (R6)
   const rateTrackerRef = useRef(createAcpRateTracker(snapshot.id));
@@ -288,16 +331,17 @@ export function AcpSessionView({
   // Width hysteresis for inline TPS vs pulse dot inside composer utility row (R6)
   useEffect(() => {
     const row = utilityRowRef.current;
-    if (!row || typeof ResizeObserver === 'undefined') return undefined;
+    if (!row) return undefined;
     const measure = () => {
-      const children = Array.from(row.children) as HTMLElement[];
-      const usedWidth = children.reduce((acc, child) => acc + child.getBoundingClientRect().width, 0);
-      const slack = row.clientWidth - usedWidth;
-      setRateFits((prev) => nextRateFits(slack + (prev ? 72 : 0), prev));
+      const slack = utilityRowRateSlack(row);
+      setRateFits((prev) => nextRateFits(slack, prev));
     };
     measure();
+    if (typeof ResizeObserver === 'undefined') return undefined;
     const ro = new ResizeObserver(measure);
     ro.observe(row);
+    const strip = row.querySelector<HTMLElement>('.config-pill-strip');
+    if (strip) ro.observe(strip);
     return () => ro.disconnect();
   }, [snapshot.config, rateReading.streaming, snapshot.info?.usage]);
 
@@ -760,7 +804,7 @@ export function AcpSessionView({
     }
   };
 
-  const handleResume = async () => {
+  const handleResumeEndpoint = async () => {
     setBusyAction('resume');
     setComposerError(null);
     try {
@@ -769,6 +813,31 @@ export function AcpSessionView({
       await onRefreshSnapshot(updated.id);
       if (updated.id !== snapshot.id) {
         onSwitchSession?.('acp', updated.id);
+      }
+    } catch (err) {
+      setComposerError(formatRpcError(err));
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleResumeLocal = async () => {
+    if (!snapshot.nativeSessionId || !snapshot.toolId || !snapshot.directory) return;
+    setBusyAction('resume_local');
+    setComposerError(null);
+    try {
+      const launched = await remoteRpc.launchSession({
+        tool_id: snapshot.toolId,
+        interaction: 'acp',
+        project_id: snapshot.projectId ?? null,
+        directory: snapshot.directory,
+        mode: 'normal',
+        resume_native_id: snapshot.nativeSessionId,
+      });
+      onToast(t('acp.ended.resumed'));
+      if (launched.sessionId) {
+        await onRefreshSnapshot(launched.sessionId);
+        onSwitchSession?.('acp', launched.sessionId);
       }
     } catch (err) {
       setComposerError(formatRpcError(err));
@@ -823,6 +892,7 @@ export function AcpSessionView({
 
   const handleForkEditSubmit = async (messageId: string, editedText: string) => {
     setBusyAction(`fork-edit-${messageId}`);
+    setForkError(null);
     setComposerError(null);
     try {
       const forked = await remoteRpc.acpForkSession(snapshot.id, {
@@ -830,9 +900,10 @@ export function AcpSessionView({
         initialPrompt: { text: editedText, attachments: [] },
       });
       setForkEditMessage(null);
+      setForkError(null);
       await openForkedSession(forked);
     } catch (err) {
-      setComposerError(formatRpcError(err));
+      setForkError(formatRpcError(err));
     } finally {
       setBusyAction(null);
     }
@@ -862,6 +933,21 @@ export function AcpSessionView({
       await onRefreshSnapshot(snapshot.id);
     } catch (err) {
       setComposerError(formatRpcError(err));
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleQueueUpdate = async (itemId: string, text: string): Promise<boolean> => {
+    setBusyAction(`q-edit-${itemId}`);
+    setComposerError(null);
+    try {
+      await remoteRpc.acpQueueUpdate(snapshot.id, itemId, text);
+      await onRefreshSnapshot(snapshot.id);
+      return true;
+    } catch (err) {
+      setComposerError(formatRpcError(err));
+      return false;
     } finally {
       setBusyAction(null);
     }
@@ -1277,8 +1363,17 @@ export function AcpSessionView({
               capabilities={capabilities}
               busyAction={busyAction}
               onReconnect={() => void handleReconnect()}
-              onResume={() => void handleResume()}
+              onResumeEndpoint={() => void handleResumeEndpoint()}
+              onResumeLocal={() => void handleResumeLocal()}
               onCloseSession={() => void handleCloseSession()}
+            />
+          )}
+
+          {sessionLive && needsEndpointPostReconnectResume(snapshot) && (
+            <AcpEndpointResumeBar
+              capabilities={capabilities}
+              busyAction={busyAction}
+              onResumeEndpoint={() => void handleResumeEndpoint()}
             />
           )}
 
@@ -1349,7 +1444,10 @@ export function AcpSessionView({
                 }
                 onKillTerminal={(terminalId) => void handleKillTerminal(terminalId)}
                 onForkAtMessage={(msg) => void handleForkAtMessage(msg)}
-                onEditResendMessage={(msg) => setForkEditMessage(msg)}
+                onEditResendMessage={(msg) => {
+                  setForkError(null);
+                  setForkEditMessage(msg);
+                }}
                 onRegenerate={(target) => void handleRegenerate(target)}
                 onToast={onToast}
               />
@@ -1787,6 +1885,7 @@ export function AcpSessionView({
             busyAction={busyAction}
             waitedMs={waitedMs}
             onQueueSendNow={(id) => void handleQueueSendNow(id)}
+            onQueueUpdate={(id, text) => handleQueueUpdate(id, text)}
             onQueueTogglePause={() => void handleQueueTogglePause()}
             onQueueRemove={(id) => void handleQueueRemove(id)}
             onOpenQueueTab={() => setSubTab('queue')}
@@ -2194,7 +2293,12 @@ export function AcpSessionView({
       <AcpForkEditSheet
         message={forkEditMessage}
         busy={busyAction !== null}
-        onClose={() => setForkEditMessage(null)}
+        error={forkError}
+        onClearError={() => setForkError(null)}
+        onClose={() => {
+          setForkEditMessage(null);
+          setForkError(null);
+        }}
         onSubmit={(messageId, editedText) => void handleForkEditSubmit(messageId, editedText)}
       />
     </div>
