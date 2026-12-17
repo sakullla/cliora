@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState } from 'react';
+import { memo, useEffect, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { KeyboardEvent, MouseEvent, PointerEvent } from 'react';
 import { Icon } from '../../components/Icon';
@@ -17,6 +17,7 @@ import styles from './SessionWorkbench.module.css';
 export type SessionTone = 'live' | 'idle' | 'bell' | 'error' | 'ended' | 'warning';
 
 export type SessionKindFilter = 'all' | 'acp' | 'terminal';
+export type SessionStatusFilter = 'all' | 'attention' | 'running' | 'unread' | 'failed';
 
 /** What a session row or badge shows: the task state, or the command fact that replaces it. */
 export type SessionCommand = {
@@ -82,6 +83,9 @@ export type RailSession = {
   groupLabel: string;
   groupKind: RailGroupKind;
   projectPrefill?: RailProjectPrefill;
+  /** Resolved Git branch & Worktree flag for per-row badges inside repo-grouped threads (R2). */
+  branch?: string | null;
+  isWorktree?: boolean;
 };
 
 export type RailProjectGroup = {
@@ -104,6 +108,7 @@ export function groupRailSessions(
   sessions: RailSession[],
   options: {
     kindFilter?: SessionKindFilter;
+    statusFilter?: SessionStatusFilter;
     endedCollapsed: boolean;
     archivedCollapsed?: boolean;
     collapsedProjects?: ReadonlySet<string>;
@@ -114,9 +119,22 @@ export function groupRailSessions(
 ) {
   const hasSearch = !!options.search.trim();
   const kindFilter = options.kindFilter ?? 'all';
-  const visibleSessions = kindFilter === 'all'
+  const statusFilter = options.statusFilter ?? 'all';
+  const hasActiveFilter = hasSearch || kindFilter !== 'all' || statusFilter !== 'all';
+  const kindMatched = kindFilter === 'all'
     ? sessions
     : sessions.filter((item) => kindFilter === 'acp' ? item.kind === 'acp' : item.kind !== 'acp');
+  const visibleSessions = statusFilter === 'all'
+    ? kindMatched
+    : kindMatched.filter((item) => {
+      if (statusFilter === 'attention') return item.bucket === 'attention' || item.attention;
+      if (statusFilter === 'running') return item.session.running;
+      if (statusFilter === 'unread') return item.unread;
+      if (statusFilter === 'failed') {
+        return item.tone === 'error' || (sessionConfirmedEnded(item.session) && item.session.exitCode != null && item.session.exitCode !== 0);
+      }
+      return true;
+    });
 
   // Archived sessions move into the bottom Archived section without stopping their processes (R1).
   const archivedSessions = visibleSessions.filter((item) => item.archived);
@@ -158,7 +176,7 @@ export function groupRailSessions(
   const projectGroups: RailProjectGroup[] = groupOrder.map((key) => {
     const entry = groupBuckets.get(key)!;
     const items = [...entry.pinned, ...entry.normal];
-    const collapsed = collapsedProjects.has(key) && !options.narrow && !hasSearch;
+    const collapsed = collapsedProjects.has(key) && !options.narrow && !hasActiveFilter;
     const visibleItems = collapsed ? items.filter((item) => item.session.id === options.selectedId) : items;
     return {
       key,
@@ -172,10 +190,10 @@ export function groupRailSessions(
     };
   });
 
-  // Searching temporarily expands folded groups so matches inside them are immediately reachable.
-  const effectiveEndedCollapsed = options.endedCollapsed && !options.narrow && !hasSearch;
+  // Searching or filtering temporarily expands folded groups so matches inside them are immediately reachable.
+  const effectiveEndedCollapsed = options.endedCollapsed && !options.narrow && !hasActiveFilter;
   const endedVisible = effectiveEndedCollapsed ? endedSessions.filter((item) => item.session.id === options.selectedId) : endedSessions;
-  const effectiveArchivedCollapsed = (options.archivedCollapsed ?? true) && !options.narrow && !hasSearch;
+  const effectiveArchivedCollapsed = (options.archivedCollapsed ?? true) && !options.narrow && !hasActiveFilter;
   const archivedVisible = effectiveArchivedCollapsed
     ? archivedSessions.filter((item) => item.session.id === options.selectedId)
     : archivedSessions;
@@ -198,8 +216,8 @@ export function groupRailSessions(
     renderedIds,
   };
 }
-/** The search field only earns its room once the list is long enough to scan. */
-export const RAIL_SEARCH_MIN = 4;
+/** Search stays reachable whenever at least one session exists (R2). */
+export const RAIL_SEARCH_MIN = 1;
 
 /** A folder label that folds its shared head first, so sibling checkouts stay distinguishable. */
 export function PlaceLabel({ text, parts }: { text: string; parts?: PlaceParts }) {
@@ -246,6 +264,11 @@ export type SessionRailProps = {
   /** Controlled kind filter kept optional for backward compatibility. */
   kindFilter?: SessionKindFilter;
   onKindFilterChange?: (filter: SessionKindFilter) => void;
+  /** Controlled status filter for quick triage (R2). */
+  statusFilter?: SessionStatusFilter;
+  onStatusFilterChange?: (filter: SessionStatusFilter) => void;
+  /** Optional cross-host Global Inbox trigger docked in the rail header (R3). */
+  inboxSlot?: ReactNode;
   /** Folded project/directory group keys persisted by the workbench (R2). */
   collapsedProjects?: ReadonlySet<string>;
   onToggleProjectGroup?: (groupKey: string) => void;
@@ -276,6 +299,7 @@ export type SessionRailProps = {
   onOpenMenu: (session: WorkbenchSession, x: number, y: number, trigger?: HTMLElement | null) => void;
   onRemove: (session: WorkbenchSession) => void;
   onClearEnded: () => void;
+  onClearArchived?: () => void;
   onToggleSlim: () => void;
   onToggleEnded: () => void;
   onToggleArchived?: () => void;
@@ -287,13 +311,14 @@ export type SessionRailProps = {
  * The session list is memoised: the workbench re-renders for many reasons, and the list only
  * has to follow the facts it shows.
  */
-export const SessionRail = memo(function SessionRail({ sessions, total, kindFilter: controlledKindFilter, onKindFilterChange, collapsedProjects, onToggleProjectGroup, onNewSessionForProject, renamingSessionId = null, onCommitRename, onCancelRename, running, ended, search, selectedId, narrow, slim, docked = false, drawer = false, busy, canLaunch, endedCollapsed, archivedCollapsed = true, onSearch, onSelect, onNewSession, onOpenMenu, onRemove, onClearEnded, onToggleSlim, onToggleEnded, onToggleArchived, onReorder }: SessionRailProps) {
+export const SessionRail = memo(function SessionRail({ sessions, total, hasMixedKinds = false, kindFilter: controlledKindFilter, onKindFilterChange, statusFilter: controlledStatusFilter, onStatusFilterChange, inboxSlot, collapsedProjects, onToggleProjectGroup, onNewSessionForProject, renamingSessionId = null, onCommitRename, onCancelRename, running, ended, search, selectedId, narrow, slim, docked = false, drawer = false, busy, canLaunch, endedCollapsed, archivedCollapsed = true, onSearch, onSelect, onNewSession, onOpenMenu, onRemove, onClearEnded, onClearArchived, onToggleSlim, onToggleEnded, onToggleArchived, onReorder }: SessionRailProps) {
   const { t } = useTranslation();
   const listRef = useRef<HTMLDivElement>(null);
   const press = useRef<DragPress | null>(null);
   const swallowClick = useRef(false);
   const [drag, setDrag] = useState<DragView | null>(null);
   const effectiveKindFilter: SessionKindFilter = controlledKindFilter ?? 'all';
+  const effectiveStatusFilter: SessionStatusFilter = controlledStatusFilter ?? 'all';
   const [renameDraft, setRenameDraft] = useState('');
   const renameInputRef = useRef<HTMLInputElement>(null);
   const renameFinishedRef = useRef(false);
@@ -325,7 +350,7 @@ export const SessionRail = memo(function SessionRail({ sessions, total, kindFilt
   const compact = slim && !narrow;
   // Dragging reorders the visible vertical list only: the narrow strip scrolls sideways and a
   // filtered list hides sessions whose place would be ambiguous.
-  const canDrag = !!onReorder && !narrow && !search.trim() && effectiveKindFilter === 'all' && !renamingSessionId;
+  const canDrag = !!onReorder && !narrow && !search.trim() && effectiveKindFilter === 'all' && effectiveStatusFilter === 'all' && !renamingSessionId;
   const showSearch = !compact && !narrow && (total >= RAIL_SEARCH_MIN || !!search);
   const toggleLabel = compact ? t('sessions.railExpand') : t('sessions.railCollapse');
   const toggleTitle = `${toggleLabel} (${modLabel}+Shift+B) · ${t('sessions.railToggleHint')}`;
@@ -333,6 +358,7 @@ export const SessionRail = memo(function SessionRail({ sessions, total, kindFilt
   const places = placeParts(sessions.map((item) => item.place));
   const grouped = groupRailSessions(sessions, {
     kindFilter: effectiveKindFilter,
+    statusFilter: effectiveStatusFilter,
     endedCollapsed,
     archivedCollapsed,
     collapsedProjects,
@@ -359,6 +385,7 @@ export const SessionRail = memo(function SessionRail({ sessions, total, kindFilt
 
   function clearFilters() {
     if (effectiveKindFilter !== 'all') onKindFilterChange?.('all');
+    if (effectiveStatusFilter !== 'all') onStatusFilterChange?.('all');
     if (search) onSearch('');
   }
 
@@ -578,6 +605,17 @@ export const SessionRail = memo(function SessionRail({ sessions, total, kindFilt
               <Icon name={item.kind === 'acp' ? 'chat' : 'terminal'} size={10} />
             </span>}
             <span className={styles.sessionPlace}>{subtitleContent}</span>
+            {(item.isWorktree || item.branch) && (
+              <span
+                className={styles.worktreeRowTag}
+                data-rail-worktree={item.isWorktree ? 'true' : undefined}
+                data-rail-branch={item.branch || undefined}
+                title={item.isWorktree ? `${t('sessions.railWorktreeBadge')}${item.branch ? ` · ${item.branch}` : ''}` : (item.branch ?? '')}
+              >
+                <Icon name={item.isWorktree ? 'gitWorktree' : 'branch'} size={10} />
+                {item.branch && <span className={styles.worktreeRowBranch}>{item.branch}</span>}
+              </span>
+            )}
             {/* YOLO is a launch setting: the title bar says it for the session in front, and the
                 row keeps it in its hover text and spoken name instead of a badge on every row. */}
             {item.pane != null && <span className={styles.paneTag} title={t('sessions.splitView')}><Icon name="columns" size={11} />{item.pane + 1}</span>}
@@ -620,8 +658,55 @@ export const SessionRail = memo(function SessionRail({ sessions, total, kindFilt
           <input type="search" value={search} placeholder={t('sessions.searchPlaceholder')} aria-label={t('sessions.searchPlaceholder')} onChange={(event) => onSearch(event.target.value)} onKeyDown={(event) => { if (event.key === 'Escape' && search) { event.preventDefault(); onSearch(''); } }} />
           {search && <button type="button" className={styles.railSearchClear} aria-label={t('sessions.clearFilter')} title={t('sessions.clearFilter')} onClick={() => onSearch('')}><Icon name="close" size={12} /></button>}
         </div>
+        {inboxSlot}
         {canLaunch && <IconButton variant="primary" className={styles.railNewSquare} aria-label={t('sessions.newSession')} title={`${t('sessions.newSession')} (${altLabel}+N)`} aria-keyshortcuts="Alt+N" onClick={onNewSession} icon={<Icon name="plus" size={16} />} />}
       </div>}
+      {!compact && !narrow && total > 0 && (hasMixedKinds || effectiveKindFilter !== 'all' || !!onStatusFilterChange) && (
+        <div className={styles.railFilterBar} data-rail-filters="">
+          {(hasMixedKinds || effectiveKindFilter !== 'all') && onKindFilterChange && (
+            <div className={styles.railFilterGroup} role="group" aria-label={t('sessions.launchInteractionLabel')} data-rail-kind-filter="">
+              {([
+                ['all', t('sessions.railKindAll')],
+                ['acp', t('sessions.railKindChat')],
+                ['terminal', t('sessions.railKindTerminal')],
+              ] as const).map(([value, label]) => (
+                <button
+                  key={value}
+                  type="button"
+                  className={styles.railFilterChip}
+                  data-filter-kind={value}
+                  aria-pressed={effectiveKindFilter === value}
+                  onClick={() => onKindFilterChange(value)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
+          {onStatusFilterChange && (
+            <div className={styles.railFilterGroup} role="group" aria-label={t('sessions.railStatusAll')} data-rail-status-filter="">
+              {([
+                ['all', t('sessions.railStatusAll')],
+                ['attention', t('sessions.railStatusAttention')],
+                ['running', t('sessions.railStatusRunning')],
+                ['unread', t('sessions.railStatusUnread')],
+                ['failed', t('sessions.railStatusFailed')],
+              ] as const).map(([value, label]) => (
+                <button
+                  key={value}
+                  type="button"
+                  className={styles.railFilterChip}
+                  data-filter-status={value}
+                  aria-pressed={effectiveStatusFilter === value}
+                  onClick={() => onStatusFilterChange(value)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
       {selectedHidden && <div className={styles.railFilterNotice} role="status" data-rail-filter-notice="">
         <span className={styles.railFilterNoticeText} title={hiddenSelected ? stableTitle(hiddenSelected.title) || hiddenSelected.name : undefined}>
           <Icon name="eyeOff" size={12} />
@@ -634,6 +719,7 @@ export const SessionRail = memo(function SessionRail({ sessions, total, kindFilt
       {!compact && !narrow && waiting.length > 0 && <button type="button" className={styles.railAttention} data-rail-attention="" title={waiting.map((item) => item.title || item.name).join('\n')} onClick={() => {
         const target = waiting[0];
         if (effectiveKindFilter !== 'all' && !visibleSessions.some((item) => item.session.id === target.session.id)) onKindFilterChange?.('all');
+        if (effectiveStatusFilter !== 'all' && !visibleSessions.some((item) => item.session.id === target.session.id)) onStatusFilterChange?.('all');
         if (target.archived && archivedCollapsed) onToggleArchived?.();
         else if (target.groupKey && collapsedProjects?.has(target.groupKey)) onToggleProjectGroup?.(target.groupKey);
         onSelect(target.session.id);
@@ -695,13 +781,27 @@ export const SessionRail = memo(function SessionRail({ sessions, total, kindFilt
                 <em>{archivedSessions.length}</em>
               </button>
             : <><span>{t('sessions.archived')}</span></>}
+          {!compact && !narrow && onClearArchived && (
+            <button
+              type="button"
+              className={styles.groupAction}
+              data-clear-archived=""
+              disabled={busy}
+              aria-label={t('sessions.railClearArchived')}
+              title={t('sessions.railClearArchivedTitle')}
+              onClick={onClearArchived}
+            >
+              <Icon name="trash" size={12} />
+              <span>{t('sessions.railClearArchived')}</span>
+            </button>
+          )}
         </div>
         {archivedVisible.map((item) => renderSession(item, 'archived'))}
       </div>}
       {total > 0 && visibleSessions.length === 0 && <div className={styles.railNoMatch}>
         <Icon name="search" size={20} />
         <p>{t('sessions.noFilterMatch')}</p>
-        <button type="button" className={styles.railNoMatchClear} onClick={clearFilters}>{t('sessions.clearFilter')}</button>
+        <button type="button" className={styles.railNoMatchClear} data-rail-filter-reset="" onClick={clearFilters}>{t('sessions.railFilterReset')}</button>
       </div>}
     </div>
 

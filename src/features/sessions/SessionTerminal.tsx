@@ -104,6 +104,8 @@ export type TerminalHandle = {
   pasteAttachments: (payloads: string[]) => Promise<void>;
   pasteFiles: (files: File[]) => void;
   readOutput: () => string;
+  /** Extract the latest non-zero OSC 133 command slice, falling back to trailing buffer lines. */
+  getRecentFailureOutput: () => { text: string; exitCode: number | null; fromMarker: boolean };
   findMatches: (query: string, caseSensitive?: boolean) => TerminalMatch[];
   highlightMatches: (matches: TerminalMatch[], activeIndex: number) => void;
   revealMatch: (match: TerminalMatch | null) => void;
@@ -272,7 +274,7 @@ export async function encodePastedImagePng(file: File): Promise<Uint8Array> {
   }
 }
 
-export type ShortcutAction = 'find' | 'composer' | 'split' | 'rail' | 'zoomIn' | 'zoomOut' | 'zoomReset' | 'newSession' | 'prevSession' | 'nextSession';
+export type ShortcutAction = 'find' | 'composer' | 'split' | 'rail' | 'zoomIn' | 'zoomOut' | 'zoomReset' | 'newSession' | 'prevSession' | 'nextSession' | 'companionTerminal' | 'inbox';
 
 /** Keys the workbench owns before xterm sees them. Null lets xterm encode the key. */
 export function terminalKeyAction(event: Pick<KeyboardEvent, 'key' | 'code' | 'ctrlKey' | 'shiftKey' | 'altKey' | 'metaKey'>, options: { hasSelection: boolean; canSwitch: boolean; mac: boolean }):
@@ -294,6 +296,9 @@ export function terminalKeyAction(event: Pick<KeyboardEvent, 'key' | 'code' | 'c
   // Ctrl+Shift+D would otherwise reach the CLI as Ctrl+D (EOF); the workbench owns it for split view.
   if (mod && shiftKey && !altKey && lower === 'd') return { kind: 'shortcut', action: 'split' };
   if (mod && shiftKey && !altKey && lower === 'b') return { kind: 'shortcut', action: 'rail' };
+  // Mod+Shift+I opens the cross-host Global Inbox; Ctrl+` toggles the Companion Terminal drawer.
+  if (mod && shiftKey && !altKey && lower === 'i') return { kind: 'shortcut', action: 'inbox' };
+  if (ctrlKey && !metaKey && !altKey && !shiftKey && (key === '`' || event.code === 'Backquote')) return { kind: 'shortcut', action: 'companionTerminal' };
   if (ctrlKey && !altKey && !metaKey && key === 'Tab') {
     if (!options.canSwitch) return null;
     return { kind: 'shortcut', action: shiftKey ? 'prevSession' : 'nextSession' };
@@ -1114,6 +1119,38 @@ export function SessionTerminal({ sessionId, toolId, label, active, backgroundSc
         while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
         return lines.join('\n');
       },
+      getRecentFailureOutput: () => {
+        if (disposed) return { text: '', exitCode: null, fromMarker: false };
+        const buffer = term.buffer.active;
+        const sliceLines = (startRow: number, endRow: number): string => {
+          const from = Math.max(0, startRow);
+          const to = Math.min(buffer.length - 1, endRow);
+          const collected: string[] = [];
+          for (let row = from; row <= to; row += 1) {
+            const line = buffer.getLine(row);
+            if (line) collected.push(line.translateToString(true));
+          }
+          while (collected.length && !collected[0].trim()) collected.shift();
+          while (collected.length && !collected[collected.length - 1].trim()) collected.pop();
+          return collected.join('\n');
+        };
+        if (lastFailedRange) {
+          const startRow = lastFailedRange.startMarker && !lastFailedRange.startMarker.isDisposed && lastFailedRange.startMarker.line >= 0
+            ? lastFailedRange.startMarker.line
+            : lastFailedRange.startLine;
+          const endRow = lastFailedRange.endMarker && !lastFailedRange.endMarker.isDisposed && lastFailedRange.endMarker.line >= 0
+            ? lastFailedRange.endMarker.line
+            : lastFailedRange.endLine;
+          const marked = sliceLines(startRow, Math.max(startRow, endRow));
+          if (marked) {
+            return { text: marked, exitCode: lastFailedRange.exitCode, fromMarker: true };
+          }
+        }
+        // Fallback when shell integration OSC 133 is absent: take trailing ~80 non-empty buffer lines.
+        const end = buffer.length - 1;
+        const start = Math.max(0, end - 79);
+        return { text: sliceLines(start, end), exitCode: null, fromMarker: false };
+      },
       findMatches: (query: string, caseSensitive = false) => {
         if (disposed) return [];
         return findBufferMatches(term.buffer.active, query, { caseSensitive, cols: term.cols });
@@ -1212,10 +1249,54 @@ export function SessionTerminal({ sessionId, toolId, label, active, backgroundSc
       if (!disposed) bridge.current.command(sessionId, next);
     };
     const programs = new TerminalProgramStatuses();
+    let currentCommandStart: { marker: ReturnType<Terminal['registerMarker']> | null; line: number } | null = null;
+    let lastFailedRange: {
+      startMarker: ReturnType<Terminal['registerMarker']> | null;
+      endMarker: ReturnType<Terminal['registerMarker']> | null;
+      startLine: number;
+      endLine: number;
+      exitCode: number | null;
+    } | null = null;
+    const disposeMarker = (marker: ReturnType<Terminal['registerMarker']> | null | undefined) => {
+      try { if (marker && !marker.isDisposed) marker.dispose(); } catch { /* ignore */ }
+    };
+    const clearCommandMarkers = () => {
+      disposeMarker(currentCommandStart?.marker);
+      currentCommandStart = null;
+      disposeMarker(lastFailedRange?.startMarker);
+      disposeMarker(lastFailedRange?.endMarker);
+      lastFailedRange = null;
+    };
     const commandMarker = (data: string) => {
       const marker = parseCommandMarker(data);
       if (!marker) return false;
-      if (marker.kind === 'prompt') programs.prompt();
+      const cursorLine = term.buffer.active.baseY + term.buffer.active.cursorY;
+      if (marker.kind === 'prompt') {
+        programs.prompt();
+      } else if (marker.kind === 'executing') {
+        disposeMarker(currentCommandStart?.marker);
+        let startMarker: ReturnType<Terminal['registerMarker']> | null = null;
+        try { startMarker = term.registerMarker(0) ?? null; } catch { /* ignore */ }
+        currentCommandStart = { marker: startMarker, line: cursorLine };
+      } else if (marker.kind === 'finished') {
+        if (marker.exitCode != null && marker.exitCode !== 0 && currentCommandStart) {
+          disposeMarker(lastFailedRange?.startMarker);
+          disposeMarker(lastFailedRange?.endMarker);
+          let endMarker: ReturnType<Terminal['registerMarker']> | null = null;
+          try { endMarker = term.registerMarker(0) ?? null; } catch { /* ignore */ }
+          lastFailedRange = {
+            startMarker: currentCommandStart.marker,
+            endMarker,
+            startLine: currentCommandStart.line,
+            endLine: cursorLine,
+            exitCode: marker.exitCode,
+          };
+          currentCommandStart = null;
+        } else {
+          disposeMarker(currentCommandStart?.marker);
+          currentCommandStart = null;
+        }
+      }
       publishCommand({ ...applyCommandMarker(command, marker), program: programs.current() });
       return true;
     };
@@ -1496,6 +1577,7 @@ export function SessionTerminal({ sessionId, toolId, label, active, backgroundSc
       osc633.dispose();
       osc7501.dispose();
       programReset.dispose();
+      clearCommandMarkers();
       window.removeEventListener('focus', scheduleRefresh);
       document.removeEventListener('visibilitychange', scheduleRefresh);
       observer.disconnect();

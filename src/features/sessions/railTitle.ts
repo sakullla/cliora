@@ -338,3 +338,70 @@ export function reorderSubsetInPlace(base: readonly string[], orderedSubset: rea
   while (cursor < subset.length) next.push(subset[cursor++]);
   return next;
 }
+
+export type RailGitRootRef = {
+  mainCheckout: string;
+  repository?: string | null;
+  branch?: string | null;
+  worktree?: string | null;
+  isWorktree?: boolean;
+};
+
+/**
+ * Look up a resolved Git root for a local directory across slash/case differences.
+ */
+export function lookupGitRoot<T extends RailGitRootRef>(
+  directory: string | null | undefined,
+  gitRoots: Readonly<Record<string, T>> | null | undefined,
+): T | undefined {
+  if (!directory || !gitRoots) return undefined;
+  const direct = gitRoots[directory];
+  if (direct) return direct;
+  const needle = normalizeRailDirectoryKey(directory);
+  if (!needle) return undefined;
+  for (const [key, value] of Object.entries(gitRoots)) {
+    if (normalizeRailDirectoryKey(key) === needle) return value;
+  }
+  return undefined;
+}
+
+/**
+ * Resolve the canonical grouping directory & project for a local session, merging linked
+ * worktrees (Cliora-managed or external `git worktree`) under their repository's main checkout
+ * while keeping distinct same-named repositories strictly isolated (R2).
+ */
+export function resolveLocalRepoGroup<T extends LocalProjectDirectoryRef>(
+  session: { projectId?: string | null; directory?: string | null },
+  projects: readonly T[],
+  gitRoots: Readonly<Record<string, RailGitRootRef>> | null | undefined,
+): {
+  canonicalDir: string;
+  groupDirKey: string;
+  project: T | undefined;
+  isWorktree: boolean;
+  branch: string | null;
+} {
+  const rawDir = (session.directory ?? '').trim();
+  const root = lookupGitRoot(rawDir, gitRoots);
+  const mainCheckout = root?.mainCheckout?.trim() || '';
+  const canonicalDir = mainCheckout || rawDir;
+  const dirKey = normalizeRailDirectoryKey(rawDir);
+  const mainKey = normalizeRailDirectoryKey(canonicalDir);
+  const isWorktree = Boolean(
+    root && (root.isWorktree || (dirKey && mainKey && dirKey !== mainKey) || !!root.worktree),
+  );
+  // Prefer matching the project of the canonical main checkout so linked worktrees inherit
+  // the parent repository's project name and group identity.
+  const project = canonicalDir
+    ? (projectForSessionDirectory({ projectId: session.projectId, directory: canonicalDir }, projects)
+      ?? projectForSessionDirectory(session, projects))
+    : projectForSessionDirectory(session, projects);
+  const effectiveDir = canonicalDir || project?.path || '';
+  return {
+    canonicalDir: effectiveDir,
+    groupDirKey: normalizeRailDirectoryKey(effectiveDir),
+    project,
+    isWorktree,
+    branch: root?.branch ?? null,
+  };
+}

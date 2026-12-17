@@ -470,9 +470,9 @@ test('SessionWorkbench & App wire flattened WorkbenchMenu, fork/summary prefill,
   assert.match(workbenchSrc, /if \(!newDialogOpen \|\| !launcherOpen\) dialogPrefillDraftOnly\.current = false;/);
   assert.match(appSrc, /onOpenRecords=\{\(\)\s*=>\s*\{\s*void go\('records'\);\s*\}\}/);
 
-  // Obsolete cross-session find and peek overlay removed from workbench. The Ctrl+O detail
-  // view returns with ADR-4 and is covered by its own test.
-  assert.doesNotMatch(workbenchSrc, /searchOpenAcpSessions\(|peekSessionId/);
+  // Cross-session ACP search is wired into the Find overlay (R2); obsolete peek overlay stays removed.
+  assert.match(workbenchSrc, /searchOpenAcpSessions\(/);
+  assert.doesNotMatch(workbenchSrc, /peekSessionId/);
   // ADR-2: auto-approval has one state expression (the composer switch); the title bar has no badge.
   assert.doesNotMatch(workbenchSrc, /data-acp-auto-approve-badge/);
 

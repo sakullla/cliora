@@ -1274,3 +1274,268 @@
     animation: none;
   }
 }
+
+/* T6: Launcher authoring (@ mentions, / hints, attachments) & inline settings/worktree panels */
+.composerCard[data-drop-hover] {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 5%, var(--acp-surface));
+}
+
+.attachBtn[data-variant] {
+  height: var(--control-h-sm);
+  min-height: var(--control-h-sm);
+  font-size: var(--fs-caption);
+  white-space: nowrap;
+}
+
+.attachTray {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1_5);
+}
+
+.attachChip {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1_5);
+  max-width: 240px;
+  padding: var(--space-0_75) var(--space-2) var(--space-0_75) var(--space-1_5);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--text) 4%, var(--surface));
+  font-size: var(--fs-micro);
+  color: var(--text-2);
+}
+
+.attachThumb {
+  width: 20px;
+  height: 20px;
+  border-radius: var(--radius-xs);
+  object-fit: cover;
+  flex: none;
+}
+
+.attachName {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.attachRemove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--text-3);
+  cursor: pointer;
+}
+
+.attachRemove:hover {
+  background: var(--row-hover);
+  color: var(--text);
+}
+
+.attachError {
+  margin: 0;
+  font-size: var(--fs-micro);
+  color: var(--danger);
+}
+
+.mentionPopover {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0_5);
+  max-height: 200px;
+  overflow-y: auto;
+  padding: var(--space-1);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: var(--shadow-sm);
+}
+
+.mentionHead {
+  padding: var(--space-0_75) var(--space-2);
+  font-size: var(--fs-micro);
+  font-weight: var(--fw-semibold);
+  color: var(--text-3);
+  text-transform: uppercase;
+}
+
+.mentionHint {
+  margin: 0;
+  padding: var(--space-1_5) var(--space-2);
+  font-size: var(--fs-micro);
+  color: var(--text-3);
+}
+
+.mentionItem {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  width: 100%;
+  padding: var(--space-1_5) var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  font-size: var(--fs-caption);
+  text-align: left;
+  cursor: pointer;
+}
+
+.mentionItem[data-active],
+.mentionItem:hover {
+  background: var(--row-hover);
+}
+
+.mentionMain {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mentionSlash {
+  font-family: var(--font-mono);
+  font-size: var(--fs-micro);
+  color: var(--accent);
+}
+
+.mentionSub {
+  color: var(--text-3);
+  font-size: var(--fs-micro);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.inlineStrip,
+.inlineWorktreeCard {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2_5) var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+}
+
+.inlineStripLabel {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1_25);
+  font-size: var(--fs-micro);
+  font-weight: var(--fw-semibold);
+  color: var(--text-3);
+}
+
+.inlineSettingsGrid,
+.inlineWorktreeGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+  gap: var(--space-2);
+}
+
+.inlineField {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.inlineField > span {
+  font-size: var(--fs-micro);
+  color: var(--text-3);
+}
+
+.inlineField select,
+.inlineField input {
+  width: 100%;
+  min-width: 0;
+  height: 28px;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  color: var(--text);
+  font-size: var(--fs-caption);
+}
+
+.inlineBaseWrap {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+}
+
+.inlineBaseWrap select {
+  flex: 1 1 auto;
+}
+
+.inlineWorktreeFoot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-3_5);
+  padding-top: var(--space-1_5);
+  border-top: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+}
+
+.inlineMetaBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1_25);
+  padding: var(--space-0_5) var(--space-1_5);
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--text-2);
+  font-size: var(--fs-micro);
+  cursor: pointer;
+}
+
+.inlineMetaBtn:hover {
+  background: var(--row-hover);
+  color: var(--text);
+}
+
+.inlineMetaBtn code {
+  font-family: var(--font-mono);
+  font-size: var(--fs-micro);
+  color: var(--text);
+}
+
+.inlineExpandField {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.inlineExpandField input,
+.inlineExpandField textarea {
+  width: 100%;
+  min-width: 0;
+  padding: var(--space-1_5) var(--space-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: var(--fs-micro);
+  resize: vertical;
+}
+
+.inlineCopyHint {
+  color: var(--text-3);
+  font-size: var(--fs-micro);
+  line-height: 1.4;
+}

@@ -347,5 +347,7 @@ export default {
     emptyTitle: 'No projects yet',
     emptyDetail: 'Add a project directory on this remote host, then launch it with your chosen CLI.',
     addProject: 'Add project',
+    newWorktreeThread: 'New Worktree thread',
+    newWorktreeThreadHint: 'Open Workbench launcher prefilled with a new Worktree for {{name}}',
   },
 };

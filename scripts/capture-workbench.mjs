@@ -403,10 +403,27 @@ async function installWorkbenchFixture(page, { theme, empty = false, acpMode = n
             }
             return null;
           }
-          if (['write_workbench_session', 'close_workbench_session'].includes(command)) return null;
+          if (['write_workbench_session', 'close_workbench_session', 'close_companion_terminal', 'open_session_in_ide', 'save_worktree_copy_files'].includes(command)) return null;
+          if (command === 'resolve_git_roots') return {};
+          if (command === 'detect_external_ides') return [{ id: 'vscode', label: 'VS Code', executable: 'code', available: true }];
+          if (command === 'list_companion_terminals') return [];
+          if (command === 'worktree_copy_files') return { patterns: [], source: 'default' };
+          if (command === 'workspace_list_files') return { files: acpFiles, truncated: false, source: 'git' };
+          if (command === 'workspace_git_changes') return { available: true, reason: null, branch: 'feat/workbench-redesign', files: [], truncated: false };
+          if (command === 'inspect_worktree_cleanup') {
+            return { managed: true, worktreePath: String(args.worktreePath ?? ''), mainCheckout: 'C:\\Projects\\cliora', branch: 'feat/workbench-redesign', missing: false, otherRunningSessions: [], dirtyFiles: [], unmergedCommits: [], cleanAndMerged: true, detail: null };
+          }
           if (command === 'list_library_items') return args.kind === 'prompt' ? [{ id: 'p1', kind: 'prompt', title: '代码审查', body: '检查代码变更是否正确、安全、易于维护。', category: '开发', projectId: null, version: 1, updatedAt: 1 }] : [];
-          if (command === 'plugin:event|listen') { bridge.listens[args.event] = args.handler; return args.handler; }
-          if (command === 'plugin:event|unlisten') return null;
+          if (command === 'plugin:event|listen') {
+            bridge.listens[args.event] = [...(bridge.listens[args.event] ?? []), args.handler];
+            return args.handler;
+          }
+          if (command === 'plugin:event|unlisten') {
+            if (args.event && typeof args.eventId === 'number') {
+              bridge.listens[args.event] = (bridge.listens[args.event] ?? []).filter((id) => id !== args.eventId);
+            }
+            return null;
+          }
           if (['list_history_sessions', 'list_history_prices', 'list_mcp_definitions', 'list_skill_packages', 'list_rule_placements', 'list_portable_items', 'list_accounts', 'list_worktree_ledger', 'list_remote_library_items'].includes(command)) return [];
           return null;
         },
@@ -414,7 +431,9 @@ async function installWorkbenchFixture(page, { theme, empty = false, acpMode = n
       __output: (sessionId, text) => {
         const bytes = new TextEncoder().encode(text);
         const data = btoa(String.fromCharCode(...bytes));
-        bridge.handlers[bridge.listens['cliora:session-output']]?.({ payload: { sessionId, dataBase64: data } });
+        for (const id of bridge.listens['cliora:session-output'] ?? []) {
+          bridge.handlers[id]?.({ payload: { sessionId, dataBase64: data } });
+        }
       },
     });
   }, { theme, transcripts, blank: empty, language: String(locale).toLowerCase().startsWith('en') ? 'en' : 'zh', acpMode, remoteState, acpDiffMissing, reviewTokensOld, reviewTokensNew, bookmarks });

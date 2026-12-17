@@ -151,7 +151,7 @@ export async function installAcpMock(page: Page, config: Config = {}) {
       Object.defineProperty(navigator, 'userAgent', { value: 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36', configurable: true });
     }
     if (config.remoteHost) localStorage.setItem('cliora:remote-target', 'ssh-fixture');
-    const bridge: { handlers: Array<(event: { payload: unknown }) => void>; listens: Record<string, number> } = { handlers: [], listens: {} };
+    const bridge: { handlers: Array<(event: { payload: unknown }) => void>; listens: Record<string, number[]> } = { handlers: [], listens: {} };
     const conversations: Snapshot[] = (config.conversations ?? []).map((item) => JSON.parse(JSON.stringify(item)));
     const state = {
       interaction: config.interaction ?? 'acp',
@@ -317,12 +317,12 @@ export async function installAcpMock(page: Page, config: Config = {}) {
     const early: Record<string, unknown[]> = {};
     const queued = (name: string) => name === 'cliora:acp-event';
     const emit = (name: string, payload: unknown) => {
-      const index = bridge.listens[name];
-      if (index === undefined) {
+      const ids = bridge.listens[name];
+      if (!ids?.length) {
         if (queued(name)) (early[name] ??= []).push(payload);
         return;
       }
-      bridge.handlers[index]?.({ payload });
+      for (const index of ids) bridge.handlers[index]?.({ payload });
     };
     // Published on the descriptor exactly like the registry does, entry included.
     const acpDeclaration = (): Record<string, unknown> => {
@@ -785,11 +785,40 @@ export async function installAcpMock(page: Page, config: Config = {}) {
           }
           if (command === 'open_companion_terminal') {
             state.companionTerminalOpens.push(String(args.ownerSessionId ?? ''));
-            return { id: `comp-${state.companionTerminalOpens.length}`, ownerSessionId: String(args.ownerSessionId ?? ''), directory: 'C:/work', running: true };
+            return {
+              id: `comp-${state.companionTerminalOpens.length}`,
+              ownerSessionId: String(args.ownerSessionId ?? ''),
+              directory: 'C:/work',
+              shell: '/bin/zsh',
+              running: true,
+              exitCode: null,
+              startedAt: Date.now(),
+            };
           }
+          if (command === 'list_companion_terminals') return [];
+          if (command === 'close_companion_terminal') return null;
+          if (command === 'resolve_git_roots') return {};
+          if (command === 'inspect_worktree_cleanup') {
+            return {
+              managed: false,
+              worktreePath: String(args.path ?? ''),
+              mainCheckout: null,
+              branch: null,
+              missing: false,
+              otherRunningSessions: [],
+              dirtyFiles: [],
+              unmergedCommits: [],
+              cleanAndMerged: true,
+              detail: null,
+            };
+          }
+          if (command === 'worktree_copy_files') return [];
+          if (command === 'save_worktree_copy_files') return { mainCheckout: String(args.directory ?? ''), paths: Array.isArray(args.paths) ? args.paths : [] };
+          if (command === 'workspace_list_files') return { files: [], truncated: false, root: String(args.directory ?? '') };
+          if (command === 'workspace_git_changes') return { available: false, branch: null, files: [], truncated: false };
           if (command === 'detect_external_ides') {
             return config.externalIdes ?? [
-              { id: 'vscode', name: 'VS Code', kind: 'ide', available: true, path: '/usr/local/bin/code' },
+              { id: 'vscode', label: 'VS Code', kind: 'ide', available: true, path: '/usr/local/bin/code' },
             ];
           }
           if (command === 'open_session_in_ide') {
@@ -1442,7 +1471,7 @@ export async function installAcpMock(page: Page, config: Config = {}) {
             return { toolId: request.toolId, projectId: request.projectId ?? null, mode: snapshot.mode, terminal: 'workbench', interaction: 'acp', status: 'acp_started', sessionId: id };
           }
           if (command === 'plugin:event|listen') {
-            bridge.listens[args.event] = args.handler;
+            bridge.listens[args.event] = [...(bridge.listens[args.event] ?? []), args.handler];
             const waiting = early[args.event];
             if (waiting?.length) {
               delete early[args.event];
@@ -1451,7 +1480,12 @@ export async function installAcpMock(page: Page, config: Config = {}) {
             }
             return args.handler;
           }
-          if (command === 'plugin:event|unlisten') return null;
+          if (command === 'plugin:event|unlisten') {
+            if (args.event && typeof args.eventId === 'number') {
+              bridge.listens[args.event] = (bridge.listens[args.event] ?? []).filter((id) => id !== args.eventId);
+            }
+            return null;
+          }
           return null;
         },
       },

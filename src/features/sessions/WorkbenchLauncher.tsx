@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ClipboardEvent as ReactClipboardEvent, type DragEvent as ReactDragEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { open as openNativeDialog } from '@tauri-apps/plugin-dialog';
-import { nativeAvailable } from '../../lib/native';
+import { native, nativeAvailable } from '../../lib/native';
 import { displayPath, shortPath } from '../../lib/paths';
 import { modLabel } from '../../lib/shortcut';
 import { FilterSelect, type FilterSelectOption } from '../../components/FilterSelect';
@@ -14,15 +14,17 @@ import { Button, IconButton, Segmented } from '../../components/ui';
 import { windowDragRegionProps, type WindowChrome } from '../../components/WindowControls';
 import type {
   AcpEndpointSummary,
+  AcpFileList,
   AcpInitialSetting,
   AcpInitialSettingSelector,
   AcpProtocolPreference,
   AcpSystemPromptMode,
+  AcpWorktreeChanges,
 } from '../../types/acp';
 import type { HistorySession } from '../../types/history';
 import type { LaunchMode, WorktreeBase, WorktreeBasePreview } from '../../types/launch';
 import { defaultAcpProtocol, type AcpCapability, type AdapterDescriptor } from '../../types/native';
-import type { PromptContext } from '../../types/prompts';
+import type { PromptContext, PromptSummary } from '../../types/prompts';
 import type { RemoteTarget } from '../../types/remote';
 import type { McpDefinition } from '../../types/resources';
 import type { BusinessWorkspace } from '../../types/workspaces';
@@ -43,6 +45,18 @@ import {
   withInitialSetting,
   type AcpConfigCatalog,
 } from './acp/acpConfigCatalog';
+import {
+  ACP_IMAGE_BYTES,
+  ACP_IMAGE_LIMIT,
+  ACP_IMAGE_TYPES,
+  formatGitDiffContextContent,
+  imageDataUrl,
+  insertMention,
+  mentionQuery,
+  removeMentionToken,
+  slashQuery,
+  type ComposerAttachment,
+} from './acp/composerModel';
 import styles from './WorkbenchLauncher.module.css';
 
 export type QuickProjectDirectory = {
@@ -128,9 +142,11 @@ export type WorkbenchLauncherProps = {
   onPruneGoneRemote: (ids: string[]) => void;
   quickProjectDirectories?: QuickProjectDirectory[];
 
-  // Initial prompt & library picker
+  // Initial prompt, attachments & library picker
   initialPrompt: string;
   onChangeInitialPrompt: (value: string) => void;
+  initialAttachments?: ComposerAttachment[];
+  onChangeInitialAttachments?: (attachments: ComposerAttachment[]) => void;
   promptContext: PromptContext | null;
   businessWorkspaces: BusinessWorkspace[];
 
@@ -176,6 +192,9 @@ export type WorkbenchLauncherProps = {
   prepareLoading: boolean;
   prepareError: string;
   onChangePrepareCommand: (directory: string, value: string) => void;
+  worktreeCopyFiles?: string[];
+  onChangeWorktreeCopyFiles?: (directory: string, paths: string[]) => void;
+  worktreeCopyFilesError?: string;
 
   // Advanced drawer toggle & ACP options
   advancedOpen: boolean;
@@ -258,6 +277,8 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
     onPruneGoneRemote,
     initialPrompt,
     onChangeInitialPrompt,
+    initialAttachments = EMPTY_ATTACHMENTS,
+    onChangeInitialAttachments,
     promptContext,
     businessWorkspaces,
     dialogInteraction,
@@ -291,6 +312,9 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
     prepareCommand,
     prepareError,
     onChangePrepareCommand,
+    worktreeCopyFiles = EMPTY_COPY_FILES,
+    onChangeWorktreeCopyFiles,
+    worktreeCopyFilesError = '',
     advancedOpen,
     onToggleAdvanced,
     acpProtocol,
@@ -316,6 +340,21 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
 
   const { t, i18n } = useTranslation();
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const attachmentSeqRef = useRef(0);
+  const [caret, setCaret] = useState(0);
+  const [attachError, setAttachError] = useState('');
+  const [dropHover, setDropHover] = useState(false);
+  const [mentionDismissedAt, setMentionDismissedAt] = useState<number | null>(null);
+  const [mentionActiveIdx, setMentionActiveIdx] = useState(0);
+  const [mentionFiles, setMentionFiles] = useState<AcpFileList | null>(null);
+  const [mentionFilesLoading, setMentionFilesLoading] = useState(false);
+  const [mentionGit, setMentionGit] = useState<AcpWorktreeChanges | null>(null);
+  const [mentionPrompts, setMentionPrompts] = useState<PromptSummary[]>([]);
+  const [slashDismissed, setSlashDismissed] = useState(false);
+  const [slashActiveIdx, setSlashActiveIdx] = useState(0);
+  const [inlineCopyOpen, setInlineCopyOpen] = useState(false);
+  const [inlinePrepareOpen, setInlinePrepareOpen] = useState(false);
   const toolNameById = useMemo(
     () => new Map(terminalTools.map((item) => [item.id, item.name])),
     [terminalTools],
@@ -465,7 +504,276 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
 
   const worktreeMissingFolder = !endpointId && showPlace && dialogPlace === 'worktree' && !prepareDirectory;
   const worktreeBaseBlocked = worktreeOptions && ((!!basePreview && !basePreview.available) || !!baseError);
-  const canSubmit = !launching && (!!endpointId || (!!selectedToolId && !workspaceUnavailable && !acpUnavailable));
+  const hasPayloadAttachments = initialAttachments.some((item) => item.type === 'image' || item.type === 'file');
+  const terminalAttachmentsBlocked = !isChatSubmit && hasPayloadAttachments;
+  const canSubmit = !launching && !terminalAttachmentsBlocked && (!!endpointId || (!!selectedToolId && !workspaceUnavailable && !acpUnavailable));
+
+  const localWorkspaceDir = !endpointId && !activeRemoteTarget ? prepareDirectory : null;
+  const activeMention = useMemo(() => {
+    const found = mentionQuery(initialPrompt, caret);
+    if (!found || mentionDismissedAt === found.start) return null;
+    return found;
+  }, [initialPrompt, caret, mentionDismissedAt]);
+  const activeSlash = useMemo(() => {
+    if (slashDismissed) return null;
+    return slashQuery(initialPrompt, caret);
+  }, [initialPrompt, caret, slashDismissed]);
+
+  const slashStarters = useMemo(() => {
+    if (activeSlash === null) return [];
+    const starters = [
+      { id: 'plan', name: 'plan', description: t('sessions.launcherSlashPlan') },
+      { id: 'review', name: 'review', description: t('sessions.launcherSlashReview') },
+      { id: 'fix', name: 'fix', description: t('sessions.launcherSlashFix') },
+      { id: 'test', name: 'test', description: t('sessions.launcherSlashTest') },
+    ];
+    const needle = activeSlash.toLowerCase();
+    return needle
+      ? starters.filter((item) => item.name.includes(needle) || item.description.toLowerCase().includes(needle))
+      : starters;
+  }, [activeSlash, t]);
+
+  // Fetch local workspace files & Git changes for `@` mentions when open and typing `@`.
+  useEffect(() => {
+    if (!open || !activeMention || !nativeAvailable || !localWorkspaceDir) {
+      setMentionFiles(null);
+      setMentionFilesLoading(false);
+      return;
+    }
+    let alive = true;
+    setMentionFilesLoading(true);
+    const timer = window.setTimeout(() => {
+      void native.workspaceListFiles(localWorkspaceDir, activeMention.query, 20)
+        .then((res) => { if (alive) setMentionFiles(res); })
+        .catch(() => { if (alive) setMentionFiles(null); })
+        .finally(() => { if (alive) setMentionFilesLoading(false); });
+    }, 90);
+    return () => { alive = false; window.clearTimeout(timer); };
+  }, [open, activeMention?.query, localWorkspaceDir]);
+
+  useEffect(() => {
+    if (!open || !activeMention || !nativeAvailable || !localWorkspaceDir) {
+      if (!open || !localWorkspaceDir) setMentionGit(null);
+      return;
+    }
+    let alive = true;
+    void native.workspaceGitChanges(localWorkspaceDir)
+      .then((res) => { if (alive) setMentionGit(res); })
+      .catch(() => { if (alive) setMentionGit(null); });
+    return () => { alive = false; };
+  }, [open, Boolean(activeMention), localWorkspaceDir]);
+
+  useEffect(() => {
+    if (!open || !activeMention || !nativeAvailable || !promptContext) {
+      setMentionPrompts([]);
+      return;
+    }
+    let alive = true;
+    void native.queryPrompts(promptContext, { search: activeMention.query, limit: 5, offset: 0 })
+      .then((page) => { if (alive && Array.isArray(page?.items)) setMentionPrompts(page.items); })
+      .catch(() => { if (alive) setMentionPrompts([]); });
+    return () => { alive = false; };
+  }, [open, activeMention?.query, promptContext]);
+
+  type LauncherMentionEntry =
+    | { kind: 'git'; key: string; label: string; detail: string }
+    | { kind: 'file'; key: string; path: string }
+    | { kind: 'prompt'; key: string; prompt: PromptSummary };
+
+  const mentionEntries = useMemo<LauncherMentionEntry[]>(() => {
+    if (!activeMention) return [];
+    const items: LauncherMentionEntry[] = [];
+    const needle = activeMention.query.toLowerCase();
+    if (localWorkspaceDir && (!needle || 'git'.includes(needle) || 'diff'.includes(needle) || 'changes'.includes(needle) || '变更'.includes(needle))) {
+      const count = mentionGit?.available ? mentionGit.files.length : 0;
+      items.push({
+        kind: 'git',
+        key: 'ctx:git',
+        label: t('sessions.launcherMentionGitCurrent'),
+        detail: count > 0
+          ? t('sessions.launcherMentionGitCount', { count })
+          : t('sessions.launcherMentionGitEmpty'),
+      });
+    }
+    for (const filePath of mentionFiles?.files ?? []) {
+      items.push({ kind: 'file', key: `file:${filePath}`, path: filePath });
+    }
+    for (const prompt of mentionPrompts) {
+      items.push({ kind: 'prompt', key: `prompt:${prompt.id}`, prompt });
+    }
+    return items;
+  }, [activeMention, localWorkspaceDir, mentionGit, mentionFiles, mentionPrompts, t]);
+
+  useEffect(() => {
+    setMentionActiveIdx(0);
+  }, [activeMention?.start, activeMention?.query]);
+
+  useEffect(() => {
+    setSlashActiveIdx(0);
+  }, [activeSlash]);
+
+  const applyMentionEntry = useCallback((entry: LauncherMentionEntry) => {
+    if (!activeMention) return;
+    if (entry.kind === 'file') {
+      const next = insertMention(initialPrompt, activeMention.start, caret, entry.path);
+      onChangeInitialPrompt(next.text);
+      setCaret(next.caret);
+      setMentionDismissedAt(null);
+      requestAnimationFrame(() => {
+        textareaRef.current?.focus();
+        textareaRef.current?.setSelectionRange(next.caret, next.caret);
+      });
+      return;
+    }
+    if (entry.kind === 'git') {
+      const stripped = removeMentionToken(initialPrompt, activeMention.start, caret);
+      onChangeInitialPrompt(stripped.text);
+      setCaret(stripped.caret);
+      setMentionDismissedAt(null);
+      if (onChangeInitialAttachments && mentionGit?.available && mentionGit.files.length > 0) {
+        const formatted = formatGitDiffContextContent({
+          branch: mentionGit.branch,
+          files: mentionGit.files,
+        });
+        const id = `launcher-ctx-${++attachmentSeqRef.current}`;
+        const nextChip: ComposerAttachment = {
+          id,
+          type: 'context',
+          kind: 'git_diff',
+          name: 'git-diff',
+          label: mentionGit.branch ? `git:${mentionGit.branch} (${mentionGit.files.length})` : `git (${mentionGit.files.length})`,
+          content: formatted.content,
+          truncated: formatted.truncated,
+        };
+        onChangeInitialAttachments([
+          ...initialAttachments.filter((item) => !(item.type === 'context' && item.kind === 'git_diff')),
+          nextChip,
+        ]);
+      }
+      requestAnimationFrame(() => {
+        textareaRef.current?.focus();
+        textareaRef.current?.setSelectionRange(stripped.caret, stripped.caret);
+      });
+      return;
+    }
+    if (entry.kind === 'prompt') {
+      const stripped = removeMentionToken(initialPrompt, activeMention.start, caret);
+      setMentionDismissedAt(null);
+      const applyBody = (body: string) => {
+        const inserted = stripped.text ? `${stripped.text}\n${body}` : body;
+        onChangeInitialPrompt(inserted);
+        setCaret(inserted.length);
+        requestAnimationFrame(() => {
+          textareaRef.current?.focus();
+          textareaRef.current?.setSelectionRange(inserted.length, inserted.length);
+        });
+      };
+      if (promptContext && nativeAvailable) {
+        void native.getPrompt(promptContext, entry.prompt.id)
+          .then((doc) => applyBody(doc?.body || entry.prompt.preview || entry.prompt.title))
+          .catch(() => applyBody(entry.prompt.preview || entry.prompt.title));
+      } else {
+        applyBody(entry.prompt.preview || entry.prompt.title);
+      }
+    }
+  }, [activeMention, initialPrompt, caret, onChangeInitialPrompt, onChangeInitialAttachments, initialAttachments, mentionGit, promptContext]);
+
+  const applySlashStarter = useCallback((starter: { name: string; description: string }) => {
+    const nextText = `/${starter.name} ${starter.description}`;
+    onChangeInitialPrompt(nextText);
+    setCaret(nextText.length);
+    setSlashDismissed(true);
+    requestAnimationFrame(() => {
+      textareaRef.current?.focus();
+      textareaRef.current?.setSelectionRange(nextText.length, nextText.length);
+    });
+  }, [onChangeInitialPrompt]);
+
+  const addBrowserFiles = useCallback(async (files: FileList | File[]) => {
+    if (!onChangeInitialAttachments) return;
+    setAttachError('');
+    const list = Array.from(files);
+    if (!list.length) return;
+    const next = [...initialAttachments];
+    let imageCount = next.filter((item) => item.type === 'image').length;
+    for (const file of list) {
+      if (file.type.startsWith('image/')) {
+        if (!ACP_IMAGE_TYPES.includes(file.type)) {
+          setAttachError(t('sessions.launcherAttachmentsUnsupportedType', { name: file.name }));
+          continue;
+        }
+        if (file.size > ACP_IMAGE_BYTES) {
+          setAttachError(t('sessions.launcherAttachmentsTooLarge', { name: file.name }));
+          continue;
+        }
+        if (imageCount >= ACP_IMAGE_LIMIT) {
+          setAttachError(t('sessions.launcherAttachmentsUnsupportedCount', { limit: ACP_IMAGE_LIMIT }));
+          break;
+        }
+        const dataBase64 = await new Promise<string>((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => {
+            const result = typeof reader.result === 'string' ? reader.result : '';
+            const comma = result.indexOf(',');
+            resolve(comma >= 0 ? result.slice(comma + 1) : '');
+          };
+          reader.onerror = () => reject(reader.error ?? new Error('Read failed'));
+          reader.readAsDataURL(file);
+        }).catch(() => '');
+        if (!dataBase64) continue;
+        imageCount += 1;
+        next.push({
+          id: `launcher-img-${++attachmentSeqRef.current}`,
+          type: 'image',
+          name: file.name || `image-${imageCount}.png`,
+          mimeType: file.type,
+          dataBase64,
+          size: file.size,
+          index: imageCount,
+          dataUrl: `data:${file.type};base64,${dataBase64}`,
+        });
+      } else {
+        const filePath = (file as File & { path?: string }).path || file.name;
+        if (!filePath) continue;
+        next.push({
+          id: `launcher-file-${++attachmentSeqRef.current}`,
+          type: 'file',
+          name: file.name || filePath,
+          path: filePath,
+        });
+      }
+    }
+    onChangeInitialAttachments(next);
+  }, [initialAttachments, onChangeInitialAttachments, t]);
+
+  const handleComposerPaste = useCallback((event: ReactClipboardEvent<HTMLTextAreaElement>) => {
+    const items = event.clipboardData?.files;
+    if (!items || items.length === 0) return;
+    const hasImages = Array.from(items).some((file) => file.type.startsWith('image/'));
+    if (!hasImages) return;
+    event.preventDefault();
+    void addBrowserFiles(items);
+  }, [addBrowserFiles]);
+
+  const handleComposerDrop = useCallback((event: ReactDragEvent<HTMLDivElement>) => {
+    event.preventDefault();
+    setDropHover(false);
+    const files = event.dataTransfer?.files;
+    if (files && files.length > 0) {
+      void addBrowserFiles(files);
+    }
+  }, [addBrowserFiles]);
+
+  const removeAttachment = useCallback((id: string) => {
+    if (!onChangeInitialAttachments) return;
+    setAttachError('');
+    onChangeInitialAttachments(initialAttachments.filter((item) => item.id !== id));
+  }, [initialAttachments, onChangeInitialAttachments]);
+
+  const shownInlineSettings = useMemo(
+    () => (settingsCatalog ? launchInitialSettings(acpInitialSettings, settingsCatalog) : []),
+    [settingsCatalog, acpInitialSettings],
+  );
 
   // Escape closes the advanced drawer first, then returns to the active session when possible.
   // Respects defaultPrevented / inner confirmations (which handle Escape in capture phase).
@@ -680,7 +988,19 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
               )}
 
               {/* Modern floating composer card */}
-              <div className={styles.composerCard} data-task-field="">
+              <div
+                className={styles.composerCard}
+                data-task-field=""
+                data-drop-hover={dropHover || undefined}
+                onDragOver={(event) => {
+                  if (event.dataTransfer?.types.includes('Files')) {
+                    event.preventDefault();
+                    setDropHover(true);
+                  }
+                }}
+                onDragLeave={() => setDropHover(false)}
+                onDrop={handleComposerDrop}
+              >
                 <textarea
                   ref={textareaRef}
                   rows={3}
@@ -689,13 +1009,154 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                   value={initialPrompt}
                   placeholder={t('sessions.launcherPromptPlaceholder')}
                   aria-label={t('sessions.initialPromptLabel')}
-                  onChange={(event) => onChangeInitialPrompt(event.target.value)}
+                  onChange={(event) => {
+                    onChangeInitialPrompt(event.target.value);
+                    setCaret(event.target.selectionStart ?? event.target.value.length);
+                    setSlashDismissed(false);
+                    setMentionDismissedAt(null);
+                  }}
+                  onClick={(event) => setCaret(event.currentTarget.selectionStart ?? initialPrompt.length)}
+                  onKeyUp={(event) => setCaret(event.currentTarget.selectionStart ?? initialPrompt.length)}
+                  onPaste={handleComposerPaste}
                   onKeyDown={(event) => {
                     if (event.nativeEvent.isComposing || event.defaultPrevented) return;
+                    if (activeMention && mentionEntries.length > 0) {
+                      if (event.key === 'ArrowDown') {
+                        event.preventDefault();
+                        setMentionActiveIdx((idx) => (idx + 1) % mentionEntries.length);
+                        return;
+                      }
+                      if (event.key === 'ArrowUp') {
+                        event.preventDefault();
+                        setMentionActiveIdx((idx) => (idx - 1 + mentionEntries.length) % mentionEntries.length);
+                        return;
+                      }
+                      if (event.key === 'Enter' || event.key === 'Tab') {
+                        event.preventDefault();
+                        const chosen = mentionEntries[Math.min(mentionActiveIdx, mentionEntries.length - 1)];
+                        if (chosen) applyMentionEntry(chosen);
+                        return;
+                      }
+                      if (event.key === 'Escape') {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        setMentionDismissedAt(activeMention.start);
+                        return;
+                      }
+                    }
+                    if (activeSlash !== null && slashStarters.length > 0) {
+                      if (event.key === 'ArrowDown') {
+                        event.preventDefault();
+                        setSlashActiveIdx((idx) => (idx + 1) % slashStarters.length);
+                        return;
+                      }
+                      if (event.key === 'ArrowUp') {
+                        event.preventDefault();
+                        setSlashActiveIdx((idx) => (idx - 1 + slashStarters.length) % slashStarters.length);
+                        return;
+                      }
+                      if (event.key === 'Tab') {
+                        event.preventDefault();
+                        const chosen = slashStarters[Math.min(slashActiveIdx, slashStarters.length - 1)];
+                        if (chosen) applySlashStarter(chosen);
+                        return;
+                      }
+                      if (event.key === 'Escape') {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        setSlashDismissed(true);
+                        return;
+                      }
+                    }
                     if (isChatSubmit && event.key === 'Enter' && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
                       event.preventDefault();
                       if (!event.repeat && canSubmit) onLaunch();
                     }
+                  }}
+                />
+                {activeMention && (mentionEntries.length > 0 || mentionFilesLoading) && (
+                  <div className={styles.mentionPopover} role="listbox" data-launcher-mention-menu="">
+                    {mentionFilesLoading && mentionEntries.length === 0 ? (
+                      <p className={styles.mentionHint}>{t('sessions.launcherMentionFilesLoading')}</p>
+                    ) : (
+                      mentionEntries.map((entry, idx) => (
+                        <button
+                          key={entry.key}
+                          type="button"
+                          role="option"
+                          aria-selected={idx === mentionActiveIdx}
+                          className={styles.mentionItem}
+                          data-active={idx === mentionActiveIdx || undefined}
+                          onMouseDown={(event) => event.preventDefault()}
+                          onMouseMove={() => setMentionActiveIdx(idx)}
+                          onClick={() => applyMentionEntry(entry)}
+                        >
+                          <Icon name={entry.kind === 'git' ? 'gitCompare' : entry.kind === 'prompt' ? 'library' : 'file'} size={13} />
+                          <span className={styles.mentionMain}>
+                            {entry.kind === 'git' ? entry.label : entry.kind === 'prompt' ? entry.prompt.title : entry.path}
+                          </span>
+                          {entry.kind === 'git' && <small className={styles.mentionSub}>{entry.detail}</small>}
+                          {entry.kind === 'prompt' && <small className={styles.mentionSub}>{t('sessions.launcherMentionPrompts')}</small>}
+                        </button>
+                      ))
+                    )}
+                  </div>
+                )}
+                {!activeMention && activeSlash !== null && slashStarters.length > 0 && (
+                  <div className={styles.mentionPopover} role="listbox" data-launcher-slash-menu="">
+                    <span className={styles.mentionHead}>{t('sessions.launcherSlashHintTitle')}</span>
+                    {slashStarters.map((starter, idx) => (
+                      <button
+                        key={starter.id}
+                        type="button"
+                        role="option"
+                        aria-selected={idx === slashActiveIdx}
+                        className={styles.mentionItem}
+                        data-active={idx === slashActiveIdx || undefined}
+                        onMouseDown={(event) => event.preventDefault()}
+                        onMouseMove={() => setSlashActiveIdx(idx)}
+                        onClick={() => applySlashStarter(starter)}
+                      >
+                        <Icon name="command" size={12} />
+                        <strong className={styles.mentionSlash}>/{starter.name}</strong>
+                        <small className={styles.mentionSub}>{starter.description}</small>
+                      </button>
+                    ))}
+                  </div>
+                )}
+                {initialAttachments.length > 0 && (
+                  <ul className={styles.attachTray} data-launcher-attachments="">
+                    {initialAttachments.map((item) => (
+                      <li key={item.id} className={styles.attachChip} data-attach-type={item.type}>
+                        {item.type === 'image' ? (
+                          <img className={styles.attachThumb} src={imageDataUrl(item)} alt={item.name} />
+                        ) : (
+                          <Icon name={item.type === 'context' ? 'gitCompare' : 'file'} size={12} />
+                        )}
+                        <span className={styles.attachName} title={item.type === 'file' ? item.path : item.name}>
+                          {item.type === 'context' ? item.label : item.name}
+                        </span>
+                        <button
+                          type="button"
+                          className={styles.attachRemove}
+                          aria-label={t('sessions.launcherAttachRemove', { name: item.name })}
+                          onClick={() => removeAttachment(item.id)}
+                        >
+                          <Icon name="close" size={11} />
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {attachError && <p className={styles.attachError} role="alert">{attachError}</p>}
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  multiple
+                  hidden
+                  onChange={(event) => {
+                    if (event.target.files?.length) void addBrowserFiles(event.target.files);
+                    event.target.value = '';
                   }}
                 />
                 <div className={styles.composerFoot}>
@@ -709,6 +1170,20 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                       workspaces={businessWorkspaces}
                       onPick={(prompt) => onChangeInitialPrompt(initialPrompt ? `${initialPrompt}\n${prompt.body}` : prompt.body)}
                     />
+                    {onChangeInitialAttachments && (
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        className={styles.attachBtn}
+                        data-launcher-attach=""
+                        aria-label={t('sessions.launcherAttachFile')}
+                        title={t('sessions.launcherAttachFile')}
+                        icon={<Icon name="plus" size={13} />}
+                        onClick={() => fileInputRef.current?.click()}
+                      >
+                        {t('sessions.launcherAttachFile')}
+                      </Button>
+                    )}
                   </div>
                   <div className={styles.composerFootTail}>
                     {!isChatSubmit && (
@@ -734,6 +1209,28 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                   </div>
                 </div>
               </div>
+
+              {/* Explicit guard: never silently drop attachments in terminal mode (R1) */}
+              {terminalAttachmentsBlocked && (
+                <div className={styles.alertBanner} data-tone="warning" role="alert" data-launcher-attachments-blocked="">
+                  <Icon name="alert" size={14} />
+                  <span className={styles.alertCopy}>
+                    <small>{t('sessions.launcherAttachmentsTerminalBlocked')}</small>
+                  </span>
+                  <span className={styles.alertActions}>
+                    {launchAcp.usable && (
+                      <Button size="sm" variant="secondary" onClick={() => onSelectInteraction('acp')}>
+                        {t('sessions.acpModeChat')}
+                      </Button>
+                    )}
+                    {onChangeInitialAttachments && (
+                      <Button size="sm" variant="ghost" onClick={() => onChangeInitialAttachments(initialAttachments.filter((item) => item.type === 'context'))}>
+                        {t('sessions.clearFilter')}
+                      </Button>
+                    )}
+                  </span>
+                </div>
+              )}
 
               {/* Blocking ACP unavailable notice */}
               {conversation && !launchAcp.usable && (
@@ -880,6 +1377,151 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                   </div>
                 )}
               </div>
+
+              {/* Inline Model / Mode / Thought selectors on main canvas when catalog exists (R1) */}
+              {showSettingsEntry && settingsCatalog && onSetAcpInitialSettings && (
+                <div className={styles.inlineStrip} data-launcher-inline-settings="">
+                  <span className={styles.inlineStripLabel}>
+                    <Icon name="sparkle" size={12} />
+                    <span>{t('sessions.launcherInlineSettingsTitle')}</span>
+                  </span>
+                  <div className={styles.inlineSettingsGrid}>
+                    {settingsCatalog.selectors.map((entry) => {
+                      const current = shownInlineSettings.find((item) => item.selector === entry.selector)?.value ?? '';
+                      const known = !current || entry.options.some((choice) => choice.value === current);
+                      return (
+                        <label key={entry.selector} className={styles.inlineField}>
+                          <span>{t(SELECTOR_LABEL[entry.selector])}</span>
+                          <select
+                            data-launcher-inline-setting={entry.selector}
+                            value={current}
+                            onChange={(event) => onSetAcpInitialSettings(withInitialSetting(acpInitialSettings, entry.selector, event.target.value, entry.configId))}
+                          >
+                            <option value="">{t('sessions.launcherSettingsDefault')}</option>
+                            {!known && <option value={current}>{current}</option>}
+                            {entry.options.map((choice) => <option key={choice.value} value={choice.value}>{choice.name}</option>)}
+                          </select>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {/* Inline Worktree controls (Base, Branch, Prepare summary & Copy files) on main canvas (R1) */}
+              {worktreeOptions && prepareDirectory && (
+                <div className={styles.inlineWorktreeCard} data-launcher-inline-worktree="">
+                  <div className={styles.inlineWorktreeGrid}>
+                    <label className={styles.inlineField}>
+                      <span>{t('sessions.launcherInlineBase')}</span>
+                      <div className={styles.inlineBaseWrap}>
+                        <select
+                          data-launcher-inline-base=""
+                          aria-label={t('sessions.launcherInlineBase')}
+                          value={baseChoice?.kind === 'reference' ? baseChoice.reference : (basePreview?.reference ?? '')}
+                          onChange={(event) => {
+                            if (event.target.value) onSelectBaseCandidate(event.target.value);
+                          }}
+                        >
+                          {(() => {
+                            const list = [
+                              baseDefaultRef,
+                              basePreview?.reference,
+                              baseChoice?.kind === 'reference' ? baseChoice.reference : null,
+                              ...(basePreview?.candidates ?? []),
+                            ].filter((value, index, arr): value is string => !!value && arr.indexOf(value) === index);
+                            return list.length > 0
+                              ? list.map((candidate) => <option key={candidate} value={candidate}>{candidate}</option>)
+                              : <option value="">{baseBusy ? t('sessions.worktreeBaseLoading') : t('sessions.launcherSettingsDefault')}</option>;
+                          })()}
+                        </select>
+                        <IconButton
+                          size="sm"
+                          variant="ghost"
+                          disabled={baseBusy}
+                          aria-label={t('sessions.worktreeBaseRefresh')}
+                          title={t('sessions.worktreeBaseRefresh')}
+                          icon={<Icon name="refresh" size={12} className={baseBusy ? styles.spinning : undefined} />}
+                          onClick={() => onUpdateBase()}
+                        />
+                      </div>
+                    </label>
+                    <label className={styles.inlineField}>
+                      <span>{t('sessions.launcherInlineBranch')}</span>
+                      <input
+                        type="text"
+                        data-launcher-inline-branch=""
+                        aria-label={t('sessions.launcherInlineBranch')}
+                        value={branchDraft}
+                        placeholder={basePreview?.proposedBranch || t('sessions.worktreeBranchPlaceholder')}
+                        spellCheck={false}
+                        autoComplete="off"
+                        onChange={(event) => onChangeBranchDraft(event.target.value)}
+                      />
+                    </label>
+                  </div>
+                  <div className={styles.inlineWorktreeFoot}>
+                    <button
+                      type="button"
+                      className={styles.inlineMetaBtn}
+                      data-launcher-inline-prepare-toggle=""
+                      aria-expanded={inlinePrepareOpen}
+                      onClick={() => setInlinePrepareOpen((v) => !v)}
+                    >
+                      <Icon name="terminal" size={12} />
+                      <span>{t('sessions.launcherInlinePrepare')}: <code>{prepareCommand.trim() || t('sessions.launcherInlinePrepareUnset')}</code></span>
+                    </button>
+                    {onChangeWorktreeCopyFiles && (
+                      <button
+                        type="button"
+                        className={styles.inlineMetaBtn}
+                        data-launcher-inline-copy-toggle=""
+                        aria-expanded={inlineCopyOpen}
+                        onClick={() => setInlineCopyOpen((v) => !v)}
+                      >
+                        <Icon name="copy" size={12} />
+                        <span>
+                          {worktreeCopyFiles.length > 0
+                            ? t('sessions.launcherInlineCopyFilesCount', { count: worktreeCopyFiles.length })
+                            : t('sessions.launcherInlineCopyFilesEdit')}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+                  {inlinePrepareOpen && (
+                    <div className={styles.inlineExpandField}>
+                      <input
+                        type="text"
+                        data-launcher-inline-prepare-input=""
+                        value={prepareCommand}
+                        placeholder={t('sessions.worktreePreparePlaceholder')}
+                        spellCheck={false}
+                        autoComplete="off"
+                        onChange={(event) => onChangePrepareCommand(prepareDirectory, event.target.value)}
+                      />
+                      {prepareError && <small className={styles.advancedError}>{prepareError}</small>}
+                    </div>
+                  )}
+                  {inlineCopyOpen && onChangeWorktreeCopyFiles && (
+                    <div className={styles.inlineExpandField}>
+                      <textarea
+                        rows={2}
+                        data-launcher-inline-copy-input=""
+                        aria-label={t('sessions.launcherInlineCopyFiles')}
+                        value={worktreeCopyFiles.join('\n')}
+                        placeholder={t('sessions.launcherInlineCopyFilesPlaceholder')}
+                        spellCheck={false}
+                        onChange={(event) => {
+                          const parsed = event.target.value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+                          onChangeWorktreeCopyFiles(prepareDirectory, parsed);
+                        }}
+                      />
+                      <small className={styles.inlineCopyHint}>{t('sessions.launcherInlineCopyFilesHint')}</small>
+                      {worktreeCopyFilesError && <small className={styles.advancedError}>{worktreeCopyFilesError}</small>}
+                    </div>
+                  )}
+                </div>
+              )}
 
               {/* Empty-state quick access to recent projects & recent sessions */}
               {!canClose && nativeAvailable && !endpointId && (recentProjects.length > 0 || recentSessions.length > 0 || !!quickError) && (
@@ -1074,6 +1716,9 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
           prepareCommand={prepareCommand}
           prepareError={prepareError}
           onChangePrepareCommand={onChangePrepareCommand}
+          worktreeCopyFiles={worktreeCopyFiles}
+          onChangeWorktreeCopyFiles={onChangeWorktreeCopyFiles}
+          worktreeCopyFilesError={worktreeCopyFilesError}
           acpProtocol={acpProtocol}
           acpServers={acpServers}
           onReplaceAcpState={onReplaceAcpState}
@@ -1088,6 +1733,8 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
 const EMPTY_SETTINGS: AcpInitialSetting[] = [];
 const EMPTY_QUICK_PROJECTS: LauncherQuickProject[] = [];
 const EMPTY_QUICK_SESSIONS: HistorySession[] = [];
+const EMPTY_ATTACHMENTS: ComposerAttachment[] = [];
+const EMPTY_COPY_FILES: string[] = [];
 
 const SELECTOR_LABEL: Record<AcpInitialSettingSelector, string> = {
   mode: 'sessions.acpModeLabel',
@@ -1138,6 +1785,9 @@ function LauncherAdvancedModal({
   prepareCommand,
   prepareError,
   onChangePrepareCommand,
+  worktreeCopyFiles = EMPTY_COPY_FILES,
+  onChangeWorktreeCopyFiles,
+  worktreeCopyFilesError = '',
   acpProtocol,
   acpServers,
   onReplaceAcpState,
@@ -1186,6 +1836,9 @@ function LauncherAdvancedModal({
   prepareCommand: string;
   prepareError: string;
   onChangePrepareCommand: (directory: string, value: string) => void;
+  worktreeCopyFiles?: string[];
+  onChangeWorktreeCopyFiles?: (directory: string, paths: string[]) => void;
+  worktreeCopyFilesError?: string;
   acpProtocol: AcpProtocolPreference;
   acpServers: AcpServerDraft[];
   onReplaceAcpState?: (state: AcpAdvancedState) => void;
@@ -1740,6 +2393,25 @@ function LauncherAdvancedModal({
             />
             {prepareError && <small className={styles.advancedError}>{prepareError}</small>}
           </label>
+          {onChangeWorktreeCopyFiles && (
+            <label className={styles.advancedField}>
+              <span className={styles.advancedSubLabel}>{t('sessions.launcherInlineCopyFiles')}</span>
+              <textarea
+                className={styles.advancedTextarea}
+                data-launcher-copy-files=""
+                rows={2}
+                value={worktreeCopyFiles.join('\n')}
+                placeholder={t('sessions.launcherInlineCopyFilesPlaceholder')}
+                spellCheck={false}
+                onChange={(event) => {
+                  const parsed = event.target.value.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+                  onChangeWorktreeCopyFiles(prepareDirectory, parsed);
+                }}
+              />
+              <small className={styles.inlineCopyHint}>{t('sessions.launcherInlineCopyFilesHint')}</small>
+              {worktreeCopyFilesError && <small className={styles.advancedError}>{worktreeCopyFilesError}</small>}
+            </label>
+          )}
         </section>
       )}
 

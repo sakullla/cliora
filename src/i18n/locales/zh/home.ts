@@ -347,5 +347,7 @@ export default {
     emptyTitle: '还没有项目',
     emptyDetail: '在这台远程主机上添加项目目录，之后就能用所选 CLI 一键启动。',
     addProject: '添加项目',
+    newWorktreeThread: '新建 Worktree 线程',
+    newWorktreeThreadHint: '为 {{name}} 创建独立 Worktree 并在工作台启动线程',
   },
 };

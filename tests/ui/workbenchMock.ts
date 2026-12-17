@@ -69,7 +69,13 @@ async function installWorkbenchMock(page: Page, holdStartup = false) {
     const moreSessions = (window as unknown as { __moreSessions?: typeof sessions }).__moreSessions;
     if (moreSessions) sessions.push(...moreSessions);
     if ((window as unknown as { __emptySessions?: boolean }).__emptySessions) sessions.length = 0;
-    const bridge: { handlers: Array<(event: { payload: unknown }) => void>; listens: Record<string, number> } = { handlers: [], listens: {} };
+    const bridge: { handlers: Array<(event: { payload: unknown }) => void>; listens: Record<string, number[]> } = { handlers: [], listens: {} };
+    const emitEvent = (event: string, payload: unknown) => {
+      for (const id of bridge.listens[event] ?? []) {
+        bridge.handlers[id]?.({ payload });
+      }
+    };
+    const attentionSnapshots: Array<Record<string, unknown>> = [];
     const writes: string[] = [];
     const writeBytes: number[][] = [];
     const writeLog: Array<{ sessionId: string; text: string }> = [];
@@ -80,6 +86,8 @@ async function installWorkbenchMock(page: Page, holdStartup = false) {
       isTauri: true,
       // A session that shows up later (a launch, another process) must heal a stale pending row.
       __addSession: (session: Record<string, unknown>) => { if (!sessions.some((item) => item.id === session.id)) sessions.push(session as never); },
+      __attentionSnapshots: attentionSnapshots,
+      __emitEvent: emitEvent,
       __resizes: resizes,
       __writes: writes,
       __writeBytes: writeBytes,
@@ -89,16 +97,16 @@ async function installWorkbenchMock(page: Page, holdStartup = false) {
       __releaseStartup: releaseStartup,
       __output: (text: string, sessionId = 's1', offset?: number) => {
         const bytes = new TextEncoder().encode(text);
-        bridge.handlers[bridge.listens['cliora:session-output']]?.({ payload: { sessionId, dataBase64: btoa(String.fromCharCode(...bytes)), ...(offset === undefined ? {} : { offset }) } });
+        emitEvent('cliora:session-output', { sessionId, dataBase64: btoa(String.fromCharCode(...bytes)), ...(offset === undefined ? {} : { offset }) });
       },
       __exit: (exitCode: number | null, sessionId = 's1') => {
-        bridge.handlers[bridge.listens['cliora:session-exit']]?.({ payload: { sessionId, exitCode } });
+        emitEvent('cliora:session-exit', { sessionId, exitCode });
       },
       __sessionState: (sessionId: string, patch: Record<string, unknown>) => {
         const session = sessions.find((item) => item.id === sessionId);
         if (!session) return;
         Object.assign(session, patch);
-        bridge.handlers[bridge.listens['cliora:session-state']]?.({ payload: { ...session } });
+        emitEvent('cliora:session-state', { ...session });
       },
       __TAURI_EVENT_PLUGIN_INTERNALS__: { unregisterListener: () => {} },
       __TAURI_INTERNALS__: {
@@ -188,7 +196,7 @@ async function installWorkbenchMock(page: Page, holdStartup = false) {
             const operationId: string | undefined = request?.worktree?.operationId;
             const emit = (stage: string, extra: Record<string, unknown> = {}) => {
               if (!operationId) return;
-              bridge.handlers[bridge.listens['cliora:worktree-launch']]?.({ payload: { operationId, stage, worktreePath: null, branch: null, sessionId: null, error: null, ...extra } });
+              emitEvent('cliora:worktree-launch', { operationId, stage, worktreePath: null, branch: null, sessionId: null, error: null, ...extra });
             };
             const settle = (directory: string) => {
               const id = `launched-${harness.__launches!.length}`;
@@ -206,6 +214,8 @@ async function installWorkbenchMock(page: Page, holdStartup = false) {
                   ...(step.event.worktreePath ? { worktreePath: step.event.worktreePath } : {}),
                   ...(step.event.branch ? { branch: step.event.branch } : {}),
                   ...(step.event.error ? { error: step.event.error } : {}),
+                  ...((step.event as Record<string, unknown>).logLine ? { logLine: (step.event as Record<string, unknown>).logLine } : {}),
+                  ...((step.event as Record<string, unknown>).copySummary ? { copySummary: (step.event as Record<string, unknown>).copySummary } : {}),
                 });
               }
               if (step.hold) await new Promise<void>((resolve) => { harness.__worktreeRelease = resolve; });
@@ -267,6 +277,88 @@ async function installWorkbenchMock(page: Page, holdStartup = false) {
             return { removed: true, needsConfirmation: false, detail: '' };
           }
           if (command === 'workbench_git_context') return (window as unknown as { __gitContext?: unknown }).__gitContext ?? null;
+          if (command === 'resolve_git_roots') {
+            return (window as unknown as { __gitRoots?: Record<string, unknown> }).__gitRoots ?? {};
+          }
+          if (command === 'worktree_copy_files') {
+            const harness = window as unknown as { __copyFiles?: string[] };
+            return harness.__copyFiles ?? [];
+          }
+          if (command === 'save_worktree_copy_files') {
+            const harness = window as unknown as { __copyFiles?: string[]; __copyFilesSaves?: unknown[] };
+            const paths = Array.isArray(args.paths) ? args.paths : [];
+            harness.__copyFiles = paths;
+            harness.__copyFilesSaves = [...(harness.__copyFilesSaves ?? []), { directory: args.directory, paths }];
+            return { mainCheckout: args.directory, paths };
+          }
+          if (command === 'workspace_list_files') {
+            const harness = window as unknown as { __workspaceFiles?: string[] };
+            const all = harness.__workspaceFiles ?? ['src/App.tsx', 'README.md'];
+            const q = String(args.query ?? '').toLowerCase();
+            const files = q ? all.filter((f) => f.toLowerCase().includes(q)) : all;
+            return { files, truncated: false, root: args.directory ?? '' };
+          }
+          if (command === 'workspace_git_changes') {
+            const harness = window as unknown as { __workspaceGitChanges?: Record<string, unknown> };
+            return harness.__workspaceGitChanges ?? { available: true, branch: 'main', files: [], truncated: false };
+          }
+          if (command === 'inspect_worktree_cleanup') {
+            const harness = window as unknown as { __worktreeInspections?: Record<string, Record<string, unknown>> };
+            const custom = harness.__worktreeInspections?.[args.path];
+            if (custom) return custom;
+            const ledgerRows = (window as unknown as { __ledger?: Array<{ worktreePath: string; mainCheckout: string; branch: string }> }).__ledger ?? [];
+            const row = ledgerRows.find((r) => r.worktreePath === args.path);
+            return {
+              managed: !!row,
+              worktreePath: args.path,
+              mainCheckout: row?.mainCheckout ?? null,
+              branch: row?.branch ?? null,
+              missing: false,
+              otherRunningSessions: [],
+              dirtyFiles: [],
+              unmergedCommits: [],
+              cleanAndMerged: true,
+              detail: null,
+            };
+          }
+          if (command === 'detect_external_ides') {
+            return (window as unknown as { __externalIdes?: unknown[] }).__externalIdes ?? [
+              { id: 'vscode', label: 'VS Code', kind: 'ide', path: '/usr/local/bin/code', available: true },
+              { id: 'cursor', label: 'Cursor', kind: 'ide', path: '/usr/local/bin/cursor', available: true },
+              { id: 'system_terminal', label: 'Terminal', kind: 'terminal', path: '/bin/zsh', available: true },
+              { id: 'file_manager', label: 'Finder', kind: 'file_manager', path: '/usr/bin/open', available: true },
+            ];
+          }
+          if (command === 'open_session_in_ide') {
+            const harness = window as unknown as { __ideOpens?: unknown[]; __failIdeOpen?: string };
+            harness.__ideOpens = [...(harness.__ideOpens ?? []), { sessionId: args.sessionId, ideId: args.ideId, directory: args.directory ?? null }];
+            if (harness.__failIdeOpen) throw new Error(harness.__failIdeOpen);
+            return null;
+          }
+          if (command === 'list_companion_terminals') {
+            const harness = window as unknown as { __companionTerminals?: Array<Record<string, any>> };
+            return (harness.__companionTerminals ?? []).filter((item) => item.ownerSessionId === args.ownerSessionId);
+          }
+          if (command === 'open_companion_terminal') {
+            const harness = window as unknown as { __companionTerminals?: Array<Record<string, any>>; __companionSeq?: number };
+            harness.__companionSeq = (harness.__companionSeq ?? 0) + 1;
+            const created = {
+              id: `companion-${harness.__companionSeq}`,
+              ownerSessionId: args.ownerSessionId,
+              directory: 'C:/work',
+              shell: '/bin/zsh',
+              running: true,
+              exitCode: null,
+              startedAt: Date.now(),
+            };
+            harness.__companionTerminals = [...(harness.__companionTerminals ?? []), created];
+            return created;
+          }
+          if (command === 'close_companion_terminal') {
+            const harness = window as unknown as { __companionTerminals?: Array<Record<string, any>> };
+            harness.__companionTerminals = (harness.__companionTerminals ?? []).filter((item) => item.id !== args.terminalId);
+            return null;
+          }
           if (command === 'set_workbench_directory') {
             const session = sessions.find(item => item.id === args.sessionId);
             if (session) session.directory = args.directory;
@@ -331,7 +423,7 @@ async function installWorkbenchMock(page: Page, holdStartup = false) {
             // promise pending while the already published rows are on screen.
             const restoreId = 'restore-' + harness.__restoreCalls;
             const emit = (payload: Record<string, unknown>) => {
-              bridge.handlers[bridge.listens['cliora:workbench-restore']]?.({ payload: { restoreId, detail: null, candidates: [], session: null, ...payload } });
+              emitEvent('cliora:workbench-restore', { restoreId, detail: null, candidates: [], session: null, ...payload });
             };
             const restored: Record<string, string> = {};
             const failures: unknown[] = [];
@@ -390,10 +482,10 @@ async function installWorkbenchMock(page: Page, holdStartup = false) {
               const id = `resumed-${args.sessionId}`;
               sessions.splice(index, 1, { ...sessions[index], id, running: true, exitCode: null });
               if (oneHarness.__reconnectEvents) {
-                bridge.handlers[bridge.listens['cliora:workbench-restore']]?.({ payload: {
+                emitEvent('cliora:workbench-restore', {
                   restoreId: `reconnect-${id}`, savedSessionId: args.sessionId, stage: 'restored',
                   session: { ...sessions[index] }, detail: null, candidates: [],
-                } });
+                });
                 await new Promise<void>(resolve => { oneHarness.__reconnectRelease = resolve; });
               }
               return { restored: { [args.sessionId]: id }, failures: [] };
@@ -429,8 +521,20 @@ async function installWorkbenchMock(page: Page, holdStartup = false) {
             (window as Window & { __observeResize?: (grid: typeof resize) => void }).__observeResize?.(resize);
             return null;
           }
-          if (command === 'plugin:event|listen') { bridge.listens[args.event] = args.handler; return args.handler; }
-          if (command === 'plugin:event|unlisten') return null;
+          if (command === 'sync_attention_snapshot') {
+            attentionSnapshots.push(args.snapshot ?? {});
+            return { permission: 'granted', badge: 'number', shortcutRegistered: true, shortcutError: null, trayAvailable: true, lastError: null };
+          }
+          if (command === 'plugin:event|listen') {
+            bridge.listens[args.event] = [...(bridge.listens[args.event] ?? []), args.handler];
+            return args.handler;
+          }
+          if (command === 'plugin:event|unlisten') {
+            if (args.event && typeof args.eventId === 'number') {
+              bridge.listens[args.event] = (bridge.listens[args.event] ?? []).filter((id) => id !== args.eventId);
+            }
+            return null;
+          }
           return [];
         },
       },

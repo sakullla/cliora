@@ -79,7 +79,14 @@ function readSort(): ProjectSort {
   try { return localStorage.getItem(sortKey) === 'name' ? 'name' : 'recent'; } catch { return 'recent'; }
 }
 
-export function ProjectLauncher({ tools, repair, spotlight, projectQuery, onQueryChange: setProjectQuery, remoteSshEnabled = false, remoteTargetId = 'local', onWorkbenchSession, onWorkbenchFailure, incomingManifest, onManifestConsumed }: { onManifestConsumed?: (preview: WorkspaceManifestPreview) => void; incomingManifest?: WorkspaceManifestPreview | null; tools: AdapterDescriptor[]; projectQuery: string; onQueryChange: (query: string) => void; repair?: TrayRepairTarget | null; spotlight?: { id: string; token: number } | null; remoteSshEnabled?: boolean; remoteTargetId?: string; onWorkbenchSession?: (sessionId: string) => void; onWorkbenchFailure?: (failure: WorkbenchFailure) => void }) {
+export type LauncherPrefillRequest = {
+  projectId?: string;
+  directory?: string;
+  toolId?: string;
+  place?: 'worktree';
+};
+
+export function ProjectLauncher({ tools, repair, spotlight, projectQuery, onQueryChange: setProjectQuery, remoteSshEnabled = false, remoteTargetId = 'local', onWorkbenchSession, onWorkbenchFailure, onOpenLauncherPrefill, incomingManifest, onManifestConsumed }: { onManifestConsumed?: (preview: WorkspaceManifestPreview) => void; incomingManifest?: WorkspaceManifestPreview | null; tools: AdapterDescriptor[]; projectQuery: string; onQueryChange: (query: string) => void; repair?: TrayRepairTarget | null; spotlight?: { id: string; token: number } | null; remoteSshEnabled?: boolean; remoteTargetId?: string; onWorkbenchSession?: (sessionId: string) => void; onWorkbenchFailure?: (failure: WorkbenchFailure) => void; onOpenLauncherPrefill?: (prefill: LauncherPrefillRequest) => void }) {
   const { t, i18n } = useTranslation();
   const toasts = useToastContext();
   const projectNext = t('home.launcher.projectNext');
@@ -676,6 +683,20 @@ export function ProjectLauncher({ tools, repair, spotlight, projectQuery, onQuer
         <div className={styles.controls}>
           <div className={styles.actions}>
             {pinButton(project.id, project.name)}
+            {onOpenLauncherPrefill && project.available && project.path && (
+              <Button
+                size="sm"
+                variant="ghost"
+                data-home-worktree-launch={project.id}
+                disabled={!!busy}
+                aria-label={t('home.launcher.newWorktreeThread')}
+                title={t('home.launcher.newWorktreeThreadHint', { name: project.name })}
+                icon={<Icon name="gitWorktree" size={14} />}
+                onClick={() => onOpenLauncherPrefill({ projectId: project.id, directory: project.path ?? undefined, toolId: toolId || undefined, place: 'worktree' })}
+              >
+                {t('home.launcher.newWorktreeThread')}
+              </Button>
+            )}
             {descriptor?.resumeLatestAvailable && <Button size="sm" variant="ghost" disabled={!!busy || !project.available || !toolId} onClick={() => void launch(toolId, project.id, projectMode, undefined, 'page', true)}>{t('home.launcher.resumeLatest')}</Button>}
             <SplitButton variant="secondary" size="sm" className={styles.launchSplit} icon={<Icon name="play" size={14} />} disabled={!!busy || !project.available || !toolId} title={!project.available ? t('home.launcher.dirUnavailable') : projectMode === 'yolo' ? t('home.tools.launchYolo') : launchSettings?.projectMode === 'yolo' ? t('home.tools.launchYoloFallback') : undefined} menuLabel={t('home.launcher.launchMenu', { name: project.name })} menuDisabled={!!busy || !project.available || !managed.length} menu={launchMenu(toolId, (next) => void launchWith(project, toolId, next))} onClick={() => void launch(toolId, project.id, projectMode)}>{t('home.tools.launch')}</SplitButton>
             <RowMenu label={t('home.launcher.moreActions', { name: project.name })}>

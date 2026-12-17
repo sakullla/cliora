@@ -5,6 +5,7 @@ import {
   disambiguateDirectoryLabels,
   isSessionArchived,
   isShellWindowTitle,
+  lookupGitRoot,
   migrateCollapsedProjectKeys,
   normalizeRailDirectoryKey,
   placeParts,
@@ -13,6 +14,7 @@ import {
   railTaskTitle,
   remapArchivedIds,
   reorderSubsetInPlace,
+  resolveLocalRepoGroup,
   splitActivityGlyph,
   stripPlaceSuffix,
 } from '../../src/features/sessions/railTitle.ts';
@@ -204,4 +206,67 @@ test('reorderSubsetInPlace backfills reordered group ids into their original slo
     reorderSubsetInPlace(['a1', 'a1', 'b1'], ['b2', 'b1']),
     ['a1', 'b2', 'b1'],
   );
+});
+
+test('resolveLocalRepoGroup merges Cliora & external linked worktrees under their canonical main checkout while isolating same-named repos (R2)', () => {
+  const projects = [
+    { id: 'p-cliora', name: 'cliora', path: '/Users/dev/repos/cliora' },
+    { id: 'p-other', name: 'app-a', path: '/work/team-a/app' },
+  ];
+  const gitRoots = {
+    '/Users/dev/repos/cliora': {
+      mainCheckout: '/Users/dev/repos/cliora',
+      repository: 'cliora',
+      branch: 'main',
+      isWorktree: false,
+    },
+    '/Users/dev/repos/.worktrees/cliora-feat-inbox': {
+      mainCheckout: '/Users/dev/repos/cliora',
+      repository: 'cliora',
+      branch: 'feat/inbox',
+      worktree: 'cliora-feat-inbox',
+      isWorktree: true,
+    },
+    '/tmp/external-wt/cliora-hotfix': {
+      mainCheckout: '/Users/dev/repos/cliora',
+      repository: 'cliora',
+      branch: 'hotfix/auth',
+      isWorktree: true,
+    },
+    '/work/team-a/app': {
+      mainCheckout: '/work/team-a/app',
+      repository: 'app',
+      branch: 'main',
+      isWorktree: false,
+    },
+    '/work/team-b/app': {
+      mainCheckout: '/work/team-b/app',
+      repository: 'app',
+      branch: 'dev',
+      isWorktree: false,
+    },
+  };
+
+  assert.equal(lookupGitRoot('/Users/dev/repos/.worktrees/cliora-feat-inbox/', gitRoots)?.branch, 'feat/inbox');
+
+  const mainGroup = resolveLocalRepoGroup({ projectId: 'p-cliora', directory: '/Users/dev/repos/cliora' }, projects, gitRoots);
+  const managedWt = resolveLocalRepoGroup({ projectId: null, directory: '/Users/dev/repos/.worktrees/cliora-feat-inbox' }, projects, gitRoots);
+  const externalWt = resolveLocalRepoGroup({ projectId: null, directory: '/tmp/external-wt/cliora-hotfix' }, projects, gitRoots);
+
+  assert.equal(mainGroup.groupDirKey, managedWt.groupDirKey);
+  assert.equal(mainGroup.groupDirKey, externalWt.groupDirKey);
+  assert.equal(mainGroup.isWorktree, false);
+  assert.equal(managedWt.isWorktree, true);
+  assert.equal(managedWt.branch, 'feat/inbox');
+  assert.equal(managedWt.project?.id, 'p-cliora');
+  assert.equal(externalWt.isWorktree, true);
+  assert.equal(externalWt.branch, 'hotfix/auth');
+  assert.equal(externalWt.project?.id, 'p-cliora');
+
+  // Two independent repositories with the same basename stay strictly isolated.
+  const repoA = resolveLocalRepoGroup({ projectId: null, directory: '/work/team-a/app' }, projects, gitRoots);
+  const repoB = resolveLocalRepoGroup({ projectId: null, directory: '/work/team-b/app' }, projects, gitRoots);
+  assert.notEqual(repoA.groupDirKey, repoB.groupDirKey);
+  assert.equal(repoA.project?.id, 'p-other');
+  assert.equal(repoB.project, undefined);
 });

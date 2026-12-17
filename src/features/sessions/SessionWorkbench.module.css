@@ -2908,3 +2908,301 @@
 .feedbackPath em { color: var(--text-3); font-style: normal; font-weight: var(--fw-regular); }
 .feedbackBody { margin: 0; color: var(--text-1); font-family: var(--font-mono, monospace); font-size: var(--fs-caption); line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
 
+/* T6: Rail filters, per-row Worktree badge, streaming logs, stage Changes(N)/Outline split, and cross-session Find */
+.railFilterBar {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  padding: var(--space-0_5) 0 0;
+}
+
+.railFilterGroup {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: center;
+  gap: var(--space-0_75);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.railFilterGroup::-webkit-scrollbar {
+  display: none;
+}
+
+.railFilterChip {
+  flex: none;
+  height: 22px;
+  padding: 0 var(--space-1_75);
+  border: 1px solid transparent;
+  border-radius: var(--radius-pill);
+  background: var(--wb-pill-bg);
+  color: var(--text-3);
+  font-size: var(--fs-micro);
+  font-weight: var(--fw-medium);
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease), border-color var(--fast) var(--ease);
+}
+
+.railFilterChip:hover {
+  color: var(--text);
+  background: var(--wb-rail-well-hover);
+}
+
+.railFilterChip[aria-pressed='true'] {
+  background: var(--wb-pill-active-bg);
+  color: var(--text);
+  border-color: var(--line);
+  box-shadow: var(--wb-pill-active-shadow);
+}
+
+.worktreeRowTag {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-0_75);
+  max-width: 108px;
+  padding: 0 var(--space-1_25);
+  border-radius: var(--radius-xs);
+  background: color-mix(in srgb, var(--accent) 11%, transparent);
+  color: var(--accent);
+  font-size: var(--fs-micro);
+  font-weight: var(--fw-medium);
+  line-height: 16px;
+  flex-shrink: 1;
+  min-width: 0;
+}
+
+.worktreeRowBranch {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.worktreeCopySummary {
+  font-size: var(--fs-micro);
+  color: var(--text-2);
+  margin-top: var(--space-0_5);
+}
+
+.worktreeLogsBlock {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin-top: var(--space-1);
+}
+
+.worktreeLogsToggle {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-0_5) var(--space-1_5);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-xs);
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: var(--fs-micro);
+  cursor: pointer;
+}
+
+.worktreeLogsPre {
+  margin: 0;
+  padding: var(--space-1_5) var(--space-2);
+  max-height: 150px;
+  overflow: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  color: var(--text-2);
+  font-family: var(--font-mono);
+  font-size: var(--fs-micro);
+  line-height: 1.45;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.stageChangesBtn[data-has-changes='true'] {
+  color: var(--accent);
+}
+
+.stageChangesBtn[data-active='true'],
+.inspectorToggle[data-active='true'] {
+  background: var(--wb-pill-active-bg);
+  color: var(--text);
+  box-shadow: var(--wb-pill-active-shadow);
+}
+
+.stageTwiglaneBtn {
+  color: var(--accent);
+}
+
+.stageActionLabel {
+  white-space: nowrap;
+}
+
+.stageActionCompactCount {
+  display: none;
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  color: var(--accent);
+  font-size: var(--fs-micro);
+  font-weight: var(--fw-semibold);
+  line-height: 15px;
+  font-variant-numeric: tabular-nums;
+}
+
+.root[data-tight] .stageActionLabel,
+.root[data-compact] .stageActionLabel,
+.root[data-narrow] .stageActionLabel {
+  display: none;
+}
+
+.root[data-tight] .stageActionCompactCount,
+.root[data-compact] .stageActionCompactCount,
+.root[data-narrow] .stageActionCompactCount {
+  display: inline-flex;
+  align-items: center;
+}
+
+.findModeSwitch {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-0_5);
+  padding: var(--space-0_5);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--wb-pill-bg);
+  flex: none;
+}
+
+.findModeBtn {
+  height: 22px;
+  padding: 0 var(--space-1_75);
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--text-3);
+  font-size: var(--fs-micro);
+  font-weight: var(--fw-medium);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.findModeBtn[aria-pressed='true'] {
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-xs);
+}
+
+.findCrossResults {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1_5);
+  max-height: 280px;
+  overflow-y: auto;
+  margin-top: var(--space-1_5);
+  padding-top: var(--space-1_5);
+  border-top: 1px solid var(--line);
+}
+
+.findCrossNote,
+.findCrossEmpty {
+  margin: 0;
+  padding: var(--space-1) var(--space-1_5);
+  font-size: var(--fs-micro);
+  color: var(--text-3);
+}
+
+.findCrossGroup {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0_75);
+}
+
+.findCrossGroupHead {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1_5);
+  padding: var(--space-0_5) var(--space-1_5);
+  font-size: var(--fs-micro);
+  color: var(--text-2);
+}
+
+.findCrossGroupHead strong {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.findCrossGroupHead em {
+  font-style: normal;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.findCrossList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0_5);
+}
+
+.findCrossHit {
+  display: block;
+  width: 100%;
+  padding: var(--space-1_25) var(--space-2);
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--text-2);
+  font-size: var(--fs-micro);
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.findCrossHit:hover {
+  background: var(--row-hover);
+  color: var(--text);
+}
+
+.findCrossHit mark {
+  background: color-mix(in srgb, var(--warning) 35%, transparent);
+  color: inherit;
+  border-radius: var(--radius-2xs);
+  padding: 0 1px;
+}
+
+.findCrossFoot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-1) var(--space-1_5) 0;
+  border-top: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
+  font-size: var(--fs-micro);
+  color: var(--text-3);
+}
+
+.findCrossRecordsBtn {
+  border: 0;
+  background: transparent;
+  color: var(--accent);
+  font-size: var(--fs-micro);
+  font-weight: var(--fw-medium);
+  cursor: pointer;
+  padding: var(--space-0_5) var(--space-1);
+}
+
+.findCrossRecordsBtn:hover {
+  text-decoration: underline;
+}
+
+
