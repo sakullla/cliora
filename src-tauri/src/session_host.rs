@@ -428,6 +428,18 @@ pub(crate) mod process_tree {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct CompanionTerminalSnapshot {
+    pub id: String,
+    pub owner_session_id: String,
+    pub directory: String,
+    pub shell: String,
+    pub running: bool,
+    pub exit_code: Option<i32>,
+    pub started_at: u64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SessionSnapshot {
     pub id: String,
     pub tool_id: String,
@@ -555,6 +567,7 @@ struct Session {
     started_at: u64,
     tool_id: String,
     project_id: Option<String>,
+    companion_owner: Option<String>,
     directory: Mutex<String>,
     paste_files: Mutex<Vec<tempfile::TempDir>>,
     secret_session: Mutex<Option<crate::secrets::session::LocalSession>>,
@@ -691,6 +704,7 @@ pub(crate) fn start_with_baseline(plan: LaunchPlan, credential: Option<&(String,
         started_at,
         tool_id: plan.tool_id.clone(),
         project_id: plan.project_id.clone(),
+        companion_owner: None,
         directory: Mutex::new(directory),
         paste_files: Mutex::new(Vec::new()),
         secret_session: Mutex::new(secret_session),
@@ -818,8 +832,237 @@ fn close_pty(session: &Session) {
     drop(master);
 }
 
+/// Open an isolated local companion PTY terminal bound to `owner_session_id`.
+/// Companion terminals are strictly excluded from `list()`, `cliora:session-created`,
+/// `mobile_remote`, and `workbench_restore`, and are torn down automatically via
+/// `close_for_owner` and `shutdown`.
+pub fn open_companion(
+    owner_session_id: &str,
+    directory: &std::path::Path,
+) -> Result<CompanionTerminalSnapshot, String> {
+    let (program, args, shell_label) = default_interactive_shell()?;
+    open_companion_with_command(owner_session_id, directory, program, args, shell_label)
+}
+
+fn open_companion_with_command(
+    owner_session_id: &str,
+    directory: &std::path::Path,
+    program: std::path::PathBuf,
+    args: Vec<String>,
+    shell_label: String,
+) -> Result<CompanionTerminalSnapshot, String> {
+    let owner = owner_session_id.trim();
+    if owner.is_empty() {
+        return Err("缺少所属会话 ID，无法打开伴随终端".into());
+    }
+    let canonical = directory
+        .canonicalize()
+        .map_err(|_| "工作目录不存在或无法访问，无法打开伴随终端".to_string())?;
+    if !canonical.is_dir() {
+        return Err("目标路径不是有效目录，无法打开伴随终端".into());
+    }
+    if !program.is_file() {
+        return Err("找不到可用的系统 Shell，无法打开伴随终端".into());
+    }
+    let size = PtySize { rows: 24, cols: 80, pixel_width: 0, pixel_height: 0 };
+    let pair = native_pty_system()
+        .openpty(size)
+        .map_err(|error| format!("无法创建伴随终端：{error}"))?;
+    let directory_text = crate::launch::terminal_path(&canonical)?;
+    let mut command = CommandBuilder::new(&program);
+    command.cwd(&directory_text);
+    command.args(args);
+    if let Some(path) = crate::process_environment::path() {
+        command.env("PATH", path);
+    }
+    command.env_remove("NO_COLOR");
+    command.env("TERM", "xterm-256color");
+    command.env("COLORTERM", "truecolor");
+    command.env("TERM_PROGRAM", "Cliora");
+    if matches!(std::env::var("FORCE_COLOR").as_deref(), Ok("0") | Ok("false")) {
+        command.env_remove("FORCE_COLOR");
+    }
+    command.env_remove(crate::secrets::session::ENV);
+    command.env_remove(terminal_program_resume::ENV);
+
+    let mut child = pair
+        .slave
+        .spawn_command(command)
+        .map_err(|error| format!("无法启动伴随终端 Shell：{error}"))?;
+    let reader = match pair.master.try_clone_reader() {
+        Ok(reader) => reader,
+        Err(error) => {
+            let _ = child.kill();
+            return Err(format!("无法读取伴随终端输出：{error}"));
+        }
+    };
+    let writer = match pair.master.take_writer() {
+        Ok(writer) => writer,
+        Err(error) => {
+            let _ = child.kill();
+            return Err(format!("无法写入伴随终端：{error}"));
+        }
+    };
+    let id = uuid::Uuid::new_v4().to_string();
+    let started_at = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0);
+    #[cfg(windows)]
+    let job = child.as_raw_handle().and_then(process_tree::Job::assign);
+    let session = Arc::new(Session {
+        id: id.clone(),
+        sequence: NEXT_SEQUENCE.fetch_add(1, Ordering::SeqCst),
+        started_at,
+        tool_id: shell_label,
+        project_id: None,
+        companion_owner: Some(owner.to_owned()),
+        directory: Mutex::new(directory_text),
+        paste_files: Mutex::new(Vec::new()),
+        secret_session: Mutex::new(None),
+        mode: LaunchMode::Normal,
+        running: AtomicBool::new(true),
+        exit_code: Mutex::new(None),
+        master: Mutex::new(Some(pair.master)),
+        writer: Mutex::new(Some(writer)),
+        grid: Mutex::new(size),
+        width_owner: Mutex::new(mobile_protocol::PtyWidthOwner::Desktop),
+        transport_generation: AtomicU64::new(0),
+        killer: Mutex::new(child.clone_killer()),
+        child: Mutex::new(child),
+        replay: Mutex::new(ReplayBuffer::new(REPLAY_LIMIT)),
+        raw_replay: Mutex::new(RawOffsetBuffer::new(REPLAY_LIMIT)),
+        program_resume: None,
+        remote: false,
+        executable: program,
+        remote_session_id: None,
+        remote_end_args: None,
+        environment: Vec::new(),
+        connection: AtomicU8::new(CONNECTED),
+        state_revision: AtomicU64::new(0),
+        remote_end_result: Mutex::new(None),
+        operation: Mutex::new(()),
+        #[cfg(windows)]
+        job: Mutex::new(job),
+    });
+    sessions().insert(id.clone(), Arc::clone(&session));
+    if let Err(error) = attach_reader(Arc::clone(&session), reader) {
+        sessions().remove(&id);
+        end_child(&session);
+        return Err(error);
+    }
+    Ok(session.companion_snapshot())
+}
+
+/// List companion terminals currently bound to `owner_session_id`.
+pub fn list_companions(owner_session_id: &str) -> Vec<CompanionTerminalSnapshot> {
+    let mut items: Vec<_> = sessions()
+        .values()
+        .filter(|session| session.companion_owner.as_deref() == Some(owner_session_id))
+        .cloned()
+        .collect();
+    items.sort_by_key(|session| session.sequence);
+    items.into_iter().map(|session| session.companion_snapshot()).collect()
+}
+
+/// Close one companion terminal by its terminal id. Refuses non-companion sessions.
+pub fn close_companion(terminal_id: &str) -> Result<(), String> {
+    let session = lookup(terminal_id)?;
+    if session.companion_owner.is_none() {
+        return Err("目标会话不是伴随终端".into());
+    }
+    let _operation = session.operation.lock().map_err(|_| "会话状态不可用")?;
+    end_child(&session);
+    session.paste_files.lock().map_err(|_| "会话状态不可用")?.clear();
+    sessions().remove(terminal_id);
+    Ok(())
+}
+
+/// Cascade-close all companion terminals owned by `owner_session_id`.
+/// Returns the number of companion terminals closed.
+pub fn close_for_owner(owner_session_id: &str) -> usize {
+    let owned: Vec<Arc<Session>> = {
+        let mut map = sessions();
+        let ids: Vec<String> = map
+            .iter()
+            .filter(|(_, session)| session.companion_owner.as_deref() == Some(owner_session_id))
+            .map(|(id, _)| id.clone())
+            .collect();
+        ids.into_iter().filter_map(|id| map.remove(&id)).collect()
+    };
+    let count = owned.len();
+    for session in owned {
+        let _operation = session.operation.lock().unwrap_or_else(|error| error.into_inner());
+        end_child(&session);
+        if let Ok(mut files) = session.paste_files.lock() {
+            files.clear();
+        }
+    }
+    count
+}
+
+fn default_interactive_shell() -> Result<(std::path::PathBuf, Vec<String>, String), String> {
+    #[cfg(windows)]
+    {
+        for dir in crate::process_environment::directories() {
+            let candidate = dir.join("pwsh.exe");
+            if candidate.is_file() {
+                return Ok((candidate, vec!["-NoLogo".into()], "pwsh".into()));
+            }
+        }
+        for env_key in ["ProgramFiles", "ProgramW6432"] {
+            if let Some(root) = std::env::var_os(env_key) {
+                let candidate = std::path::PathBuf::from(root).join(r"PowerShell\7\pwsh.exe");
+                if candidate.is_file() {
+                    return Ok((candidate, vec!["-NoLogo".into()], "pwsh".into()));
+                }
+            }
+        }
+        for dir in crate::process_environment::directories() {
+            let candidate = dir.join("powershell.exe");
+            if candidate.is_file() {
+                return Ok((candidate, vec!["-NoLogo".into()], "powershell".into()));
+            }
+        }
+        let comspec = std::env::var_os("ComSpec")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows\System32\cmd.exe"));
+        if comspec.is_file() {
+            return Ok((comspec, vec!["/Q".into()], "cmd".into()));
+        }
+        return Err("找不到可用的系统 Shell".into());
+    }
+    #[cfg(not(windows))]
+    {
+        if let Some(raw) = std::env::var_os("SHELL") {
+            let candidate = std::path::PathBuf::from(raw);
+            if candidate.is_absolute() && candidate.is_file() {
+                let label = candidate
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .unwrap_or("shell")
+                    .to_owned();
+                let args = if label == "sh" { vec!["-i".into()] } else { Vec::new() };
+                return Ok((candidate, args, label));
+            }
+        }
+        for (path, label) in [("/bin/zsh", "zsh"), ("/bin/bash", "bash"), ("/bin/sh", "sh")] {
+            let candidate = std::path::PathBuf::from(path);
+            if candidate.is_file() {
+                let args = if label == "sh" { vec!["-i".into()] } else { Vec::new() };
+                return Ok((candidate, args, label.to_owned()));
+            }
+        }
+        Err("找不到可用的系统 Shell".into())
+    }
+}
+
 pub fn list() -> Vec<SessionSnapshot> {
-    let mut items: Vec<_> = sessions().values().cloned().collect();
+    let mut items: Vec<_> = sessions()
+        .values()
+        .filter(|session| session.companion_owner.is_none())
+        .cloned()
+        .collect();
     items.sort_by_key(|session| session.sequence);
     items.into_iter().map(|session| session.snapshot()).collect()
 }
@@ -866,6 +1109,9 @@ pub fn replay_snapshot(id: &str) -> Result<ReplaySnapshot, String> {
 /// Replay PTY bytes for mobile remote clients with exact offset catch-up or full snapshot fallback (R2, R6, ADR-3).
 pub fn replay_since(id: &str, after_offset: Option<u64>) -> Result<mobile_protocol::PtyReplayPayload, String> {
     let session = lookup(id)?;
+    if session.companion_owner.is_some() {
+        return Err("会话不存在".into());
+    }
     let size = *session.grid.lock().map_err(|_| "会话状态不可用")?;
     let owner = session
         .width_owner
@@ -912,6 +1158,9 @@ pub fn replay_since(id: &str, after_offset: Option<u64>) -> Result<mobile_protoc
 /// Return current grid size and width ownership for one PTY session (R6, ADR-4).
 pub fn grid_state(id: &str) -> Result<mobile_protocol::PtyGridState, String> {
     let session = lookup(id)?;
+    if session.companion_owner.is_some() {
+        return Err("会话不存在".into());
+    }
     let size = *session.grid.lock().map_err(|_| "会话状态不可用")?;
     let owner = session
         .width_owner
@@ -928,7 +1177,11 @@ pub fn grid_state(id: &str) -> Result<mobile_protocol::PtyGridState, String> {
 
 /// Return grid states for all live/retained PTY sessions.
 pub fn list_grid_states() -> Vec<mobile_protocol::PtyGridState> {
-    let mut items: Vec<_> = sessions().values().cloned().collect();
+    let mut items: Vec<_> = sessions()
+        .values()
+        .filter(|session| session.companion_owner.is_none())
+        .cloned()
+        .collect();
     items.sort_by_key(|session| session.sequence);
     items
         .into_iter()
@@ -952,6 +1205,9 @@ pub fn set_width_owner(
     requested_size: Option<(u16, u16)>,
 ) -> Result<mobile_protocol::PtyGridState, String> {
     let session = lookup(id)?;
+    if session.companion_owner.is_some() {
+        return Err("会话不存在".into());
+    }
     if !session.running.load(Ordering::SeqCst) {
         return Err("会话已经结束".into());
     }
@@ -972,6 +1228,9 @@ pub fn resize_owned(
     requester: &mobile_protocol::PtyWidthOwner,
 ) -> Result<mobile_protocol::PtyGridState, String> {
     let session = lookup(id)?;
+    if session.companion_owner.is_some() {
+        return Err("会话不存在".into());
+    }
     if !session.running.load(Ordering::SeqCst) {
         return Err("会话已经结束".into());
     }
@@ -991,7 +1250,11 @@ pub fn resize_owned(
 
 /// Release width ownership back to Desktop for all PTY sessions owned by a disconnected mobile device.
 pub fn release_mobile_width_owner(device_id: &str) {
-    let all: Vec<Arc<Session>> = sessions().values().cloned().collect();
+    let all: Vec<Arc<Session>> = sessions()
+        .values()
+        .filter(|session| session.companion_owner.is_none())
+        .cloned()
+        .collect();
     for session in all {
         let released = if let Ok(mut owner) = session.width_owner.lock() {
             match &*owner {
@@ -1069,6 +1332,10 @@ fn resize_inner(session: &Session, cols: u16, rows: u16) -> Result<bool, String>
 
 pub fn resize(id: &str, cols: u16, rows: u16) -> Result<(), String> {
     let session = lookup(id)?;
+    if session.companion_owner.is_some() {
+        let _ = resize_inner(&session, cols, rows)?;
+        return Ok(());
+    }
     // Enforce PTY width ownership (R6, ADR-4): while a mobile device explicitly owns
     // terminal column width, automatic desktop resize events do not overwrite the PTY
     // until desktop explicitly reclaims ownership via `set_width_owner`.
@@ -1159,6 +1426,9 @@ pub fn close_with_cleanup(id: &str, cleanup: impl FnOnce() -> Result<(), String>
     session.paste_files.lock().map_err(|_| "会话状态不可用")?.clear();
     sessions().remove(id);
     crate::session_baseline::forget(id);
+    if session.companion_owner.is_none() {
+        close_for_owner(id);
+    }
     Ok(())
 }
 
@@ -1367,7 +1637,7 @@ fn flush_output(id: &str, bytes: &[u8]) {
         raw.push(bytes);
     }
     let data_base64 = base64::engine::general_purpose::STANDARD.encode(bytes);
-    let forward_mobile = crate::mobile_remote::events::has_subscribers();
+    let forward_mobile = session.companion_owner.is_none() && crate::mobile_remote::events::has_subscribers();
     let mobile_payload = forward_mobile.then(|| data_base64.clone());
     emit(OUTPUT_EVENT, SessionBytes {
         session_id: id.to_owned(),
@@ -1518,12 +1788,14 @@ fn read_output(session: Arc<Session>, mut reader: Box<dyn Read + Send>, generati
         *exit_code = code;
     }
     let revision = session.notify_state();
-    emit_exit(&session.id, code, revision);
+    emit_exit(&session.id, code, revision, session.companion_owner.is_some());
 }
 
-fn emit_exit(id: &str, exit_code: Option<i32>, state_revision: u64) {
+fn emit_exit(id: &str, exit_code: Option<i32>, state_revision: u64, is_companion: bool) {
     emit(EXIT_EVENT, SessionExit { session_id: id.to_owned(), exit_code, state_revision });
-    crate::mobile_remote::events::publish_pty_exit(id, exit_code, state_revision);
+    if !is_companion {
+        crate::mobile_remote::events::publish_pty_exit(id, exit_code, state_revision);
+    }
 }
 
 fn emit<T: Serialize + Clone>(event: &str, payload: T) {
@@ -1578,10 +1850,25 @@ impl Session {
 
     fn notify_state(&self) -> u64 {
         let revision = self.state_revision.fetch_add(1, Ordering::SeqCst) + 1;
+        if self.companion_owner.is_some() {
+            return revision;
+        }
         let snapshot = self.snapshot();
         emit(STATE_EVENT, snapshot.clone());
         crate::mobile_remote::events::publish_pty_state(&snapshot);
         revision
+    }
+
+    fn companion_snapshot(&self) -> CompanionTerminalSnapshot {
+        CompanionTerminalSnapshot {
+            id: self.id.clone(),
+            owner_session_id: self.companion_owner.clone().unwrap_or_default(),
+            directory: self.directory.lock().map(|value| value.clone()).unwrap_or_default(),
+            shell: self.tool_id.clone(),
+            running: self.running.load(Ordering::SeqCst),
+            exit_code: self.exit_code.lock().ok().and_then(|code| *code),
+            started_at: self.started_at,
+        }
     }
 
     fn snapshot(&self) -> SessionSnapshot {
@@ -2257,5 +2544,76 @@ while ($null -ne [Console]::ReadLine()) {}
         close_with_cleanup(&id, || { called.store(true, Ordering::SeqCst); Ok(()) }).unwrap();
         assert!(called.load(Ordering::SeqCst));
         assert!(lookup(&id).is_err());
+    }
+
+    #[test]
+    fn companion_terminals_are_isolated_from_sidebar_mobile_and_cascade_closed() {
+        let _guard = lock_for_tests();
+        let directory = tempfile::tempdir().unwrap();
+        let (shell, args) = shell_executable().unwrap();
+
+        let first = open_companion_with_command(
+            "owner-a",
+            directory.path(),
+            shell.clone(),
+            args.clone(),
+            "test-shell".into(),
+        )
+        .unwrap();
+        let second = open_companion_with_command(
+            "owner-a",
+            directory.path(),
+            shell.clone(),
+            args.clone(),
+            "test-shell".into(),
+        )
+        .unwrap();
+        let other = open_companion_with_command(
+            "owner-b",
+            directory.path(),
+            shell,
+            args,
+            "test-shell".into(),
+        )
+        .unwrap();
+
+        // Strictly excluded from main workbench session list and mobile grid states/RPCs.
+        assert!(list().iter().all(|s| s.id != first.id && s.id != second.id && s.id != other.id));
+        assert!(list_grid_states().iter().all(|g| g.session_id != first.id));
+        assert!(replay_since(&first.id, None).is_err());
+        assert!(grid_state(&first.id).is_err());
+        assert!(set_width_owner(&first.id, mobile_protocol::PtyWidthOwner::Desktop, None).is_err());
+
+        // Still supports full desktop PTY I/O (write, replay, resize).
+        let cmd = if cfg!(windows) { "echo COMPANION_ALIVE\r\n" } else { "echo COMPANION_ALIVE\n" };
+        write(&first.id, &base64::engine::general_purpose::STANDARD.encode(cmd.as_bytes())).unwrap();
+        wait_for_replay(&first.id, "COMPANION_ALIVE").unwrap();
+        resize(&first.id, 100, 30).unwrap();
+
+        let owner_a_list = list_companions("owner-a");
+        assert_eq!(owner_a_list.len(), 2);
+        assert_eq!(list_companions("owner-b").len(), 1);
+
+        // Single companion close works.
+        close_companion(&first.id).unwrap();
+        assert_eq!(list_companions("owner-a").len(), 1);
+        assert!(lookup(&first.id).is_err());
+
+        // Cascading owner close tears down remaining companions for owner-a without affecting owner-b.
+        assert_eq!(close_for_owner("owner-a"), 1);
+        assert!(list_companions("owner-a").is_empty());
+        assert_eq!(list_companions("owner-b").len(), 1);
+
+        // Shutdown cleans up all remaining companions.
+        shutdown();
+        assert!(list_companions("owner-b").is_empty());
+        assert!(lookup(&other.id).is_err());
+    }
+
+    #[test]
+    fn companion_rejects_missing_directory_and_empty_owner() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(open_companion("", dir.path()).is_err());
+        assert!(open_companion("owner-1", &dir.path().join("does-not-exist")).is_err());
     }
 }

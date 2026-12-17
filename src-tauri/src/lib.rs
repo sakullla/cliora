@@ -95,6 +95,7 @@ pub mod database;
 pub mod domain;
 mod external;
 pub mod history;
+pub(crate) mod ide;
 pub mod launch;
 pub mod library;
 pub mod git_context;

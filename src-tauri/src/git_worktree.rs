@@ -4,21 +4,30 @@
 //! to add a worktree, and it records the result in the local ledger.
 
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
+use std::io::{BufRead, BufReader, ErrorKind, Read};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::sync::Mutex;
+use std::sync::{mpsc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rusqlite::{params, OptionalExtension};
 
 use crate::database::Database;
 use crate::git_status::find_git;
+use crate::safe_fs::{self, Expect, ReadRefusal, Resolved};
 
 const LEDGER_TABLE: &str = "worktree_ledger";
 const PREPARE_TABLE: &str = "worktree_prepare";
 const DEFAULT_BASE_TABLE: &str = "worktree_default_base";
+const COPY_FILES_TABLE: &str = "worktree_copy_files";
 const ENVIRONMENT_UNPREPARED: &str = "unprepared";
 const ENVIRONMENT_PREPARED: &str = "prepared";
+const MAX_COPY_PATHS: usize = 64;
+const MAX_COPY_PATH_CHARS: usize = 512;
+const MAX_COPY_FILE_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_PREPARE_LOG_LINES: usize = 200;
+const MAX_PREPARE_LINE_CHARS: usize = 512;
+const MAX_RAW_LINE_BYTES: usize = 16 * 1024;
 
 /// Serializes name allocation so two new sessions cannot take the same branch.
 static CREATE_LOCK: Mutex<()> = Mutex::new(());
@@ -85,6 +94,51 @@ enum BaseResolution {
     Unavailable { reason: String, candidates: Vec<String> },
 }
 
+/// One outcome entry for a configured ignored-file copy rule.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeCopyOutcome {
+    pub path: String,
+    /// `copied`, `skipped_missing`, `skipped_tracked`, `skipped_unsafe`, or `failed`.
+    pub status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+/// Summary of declarative ignored-file copies performed before running the prepare command.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeCopySummary {
+    pub copied: Vec<String>,
+    pub skipped: Vec<WorktreeCopyOutcome>,
+}
+
+/// Stored repository-scoped ignored-file copy list.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeCopyFiles {
+    pub main_checkout: String,
+    pub paths: Vec<String>,
+}
+
+/// Read-only preflight inspection before closing or cleaning up a worktree session.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeCleanupInspection {
+    /// True only for a Cliora-managed linked worktree recorded in `worktree_ledger`
+    /// that is not the repository's main checkout.
+    pub managed: bool,
+    pub worktree_path: String,
+    pub main_checkout: Option<String>,
+    pub branch: Option<String>,
+    pub missing: bool,
+    pub other_running_sessions: Vec<String>,
+    pub dirty_files: Vec<String>,
+    pub unmerged_commits: Vec<String>,
+    pub clean_and_merged: bool,
+    pub detail: Option<String>,
+}
+
 /// One progress event of an explicit worktree launch. Every field is known at
 /// the moment the stage is reached; a later stage never rewrites an earlier one.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
@@ -99,6 +153,10 @@ pub struct WorktreeLaunchEvent {
     /// The workbench session, once it started.
     pub session_id: Option<String>,
     pub error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub log_line: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub copy_summary: Option<WorktreeCopySummary>,
 }
 
 /// Progress for one explicit creation. Never used for a plain or remote launch.
@@ -107,6 +165,10 @@ pub enum WorktreeProgress {
     /// The directory exists and its ledger row is written; the environment
     /// command is about to run.
     Preparing { directory: PathBuf, branch: String },
+    /// Declarative ignored files copied into the new worktree before the prepare command.
+    CopySummary { directory: PathBuf, branch: String, summary: WorktreeCopySummary },
+    /// One bounded stdout/stderr line streamed from the prepare command.
+    PrepareLog { directory: PathBuf, branch: String, line: String },
     /// The environment command failed. The worktree and its ledger row stay.
     PrepareFailed { directory: PathBuf, branch: String, error: String },
 }
@@ -331,15 +393,357 @@ fn record(db: &Database, main: &Path, worktree: &Path, branch: &str) -> Result<(
     })
 }
 
-/// Run the repository's saved command in a worktree that was just created.
-/// No saved command leaves the ledger row unprepared and still lets the session start.
-/// A non-zero exit keeps the worktree and refuses to start the CLI.
+/// Run declarative ignored-file copies and the repository's saved command in a
+/// worktree that was just created. No saved command leaves the ledger row
+/// unprepared and still lets the session start. A non-zero exit keeps the
+/// worktree and refuses to start the CLI.
 pub(crate) fn finish_prepare(db: &Database, created: &PreparedWorktree) -> Result<(), String> {
+    finish_prepare_with_progress(db, created, &mut |_| {})
+}
+
+/// Streaming variant of [`finish_prepare`] that reports copy summary and live
+/// stdout/stderr lines from the prepare command through `progress`.
+pub(crate) fn finish_prepare_with_progress(
+    db: &Database,
+    created: &PreparedWorktree,
+    progress: &mut dyn FnMut(WorktreeProgress),
+) -> Result<(), String> {
+    let copy_paths = copy_files_for_main(db, &created.main_checkout)?;
+    if !copy_paths.is_empty() {
+        let summary = copy_ignored_files(&created.main_checkout, &created.directory, &copy_paths);
+        progress(WorktreeProgress::CopySummary {
+            directory: created.directory.clone(),
+            branch: created.branch.clone(),
+            summary,
+        });
+    }
     let Some(command) = prepare_command_for_main(db, &created.main_checkout)? else {
         return Ok(());
     };
-    run_prepare_command(&created.directory, &command)?;
+    run_prepare_command_streaming(&created.directory, &command, |line| {
+        progress(WorktreeProgress::PrepareLog {
+            directory: created.directory.clone(),
+            branch: created.branch.clone(),
+            line,
+        });
+    })?;
     set_environment(db, &created.directory, ENVIRONMENT_PREPARED)
+}
+
+/// Saved repo-scoped relative ignored-file paths to copy into newly created worktrees.
+/// A directory that is not a Git checkout returns an empty list.
+pub fn read_copy_files(db: &Database, directory: &Path) -> Result<Vec<String>, String> {
+    let Ok(main) = canonical_main(directory) else {
+        return Ok(Vec::new());
+    };
+    copy_files_for_main(db, &main)
+}
+
+/// Store the repository's declarative ignored-file copy list, keyed by its
+/// canonical main checkout. Empty list clears the row. Rejects absolute paths,
+/// traversal segments, control characters, and `.git` metadata paths.
+pub fn write_copy_files(db: &Database, directory: &Path, paths: &[String]) -> Result<WorktreeCopyFiles, String> {
+    let main = crate::git_context::main_checkout(directory)
+        .ok_or("这个目录不是 Git 仓库，不能保存工作树复制文件清单。")?
+        .canonicalize()
+        .map_err(|_| "主检出目录不可用。".to_string())?;
+    let mut normalized = Vec::new();
+    let mut seen = HashSet::new();
+    for raw in paths {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let clean = normalize_copy_relative_path(trimmed)?;
+        if seen.insert(clean.clone()) {
+            if normalized.len() >= MAX_COPY_PATHS {
+                return Err(format!("工作树复制文件清单最多保存 {MAX_COPY_PATHS} 条路径。"));
+            }
+            normalized.push(clean);
+        }
+    }
+    let key = path_key(&main)?;
+    db.with_connection(|conn| {
+        ensure_copy_files(conn)?;
+        if normalized.is_empty() {
+            conn.execute(&format!("DELETE FROM {COPY_FILES_TABLE} WHERE main_checkout = ?1"), [&key])
+                .map_err(|error| error.to_string())?;
+        } else {
+            let json = serde_json::to_string(&normalized).map_err(|error| error.to_string())?;
+            conn.execute(
+                &format!(
+                    "INSERT INTO {COPY_FILES_TABLE} (main_checkout, paths_json) VALUES (?1, ?2)
+                     ON CONFLICT(main_checkout) DO UPDATE SET paths_json = excluded.paths_json"
+                ),
+                params![key, json],
+            )
+            .map_err(|error| error.to_string())?;
+        }
+        Ok(())
+    })?;
+    Ok(WorktreeCopyFiles { main_checkout: key, paths: normalized })
+}
+
+fn copy_files_for_main(db: &Database, main: &Path) -> Result<Vec<String>, String> {
+    let key = path_key(main)?;
+    db.with_connection(|conn| {
+        let exists: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                [COPY_FILES_TABLE],
+                |row| row.get(0),
+            )
+            .map_err(|error| error.to_string())?;
+        if exists == 0 {
+            return Ok(Vec::new());
+        }
+        let value: Option<String> = conn
+            .query_row(&format!("SELECT paths_json FROM {COPY_FILES_TABLE} WHERE main_checkout = ?1"), [key], |row| row.get(0))
+            .optional()
+            .map_err(|error| error.to_string())?;
+        let Some(raw) = value else {
+            return Ok(Vec::new());
+        };
+        let parsed: Vec<String> = serde_json::from_str(&raw).map_err(|error| format!("无法解析工作树复制清单：{error}"))?;
+        Ok(parsed)
+    })
+}
+
+fn normalize_copy_relative_path(raw: &str) -> Result<String, String> {
+    if raw.is_empty() || raw.chars().count() > MAX_COPY_PATH_CHARS {
+        return Err(format!("复制路径无效或过长：{raw}"));
+    }
+    if raw.chars().any(char::is_control) {
+        return Err(format!("复制路径包含控制字符：{raw}"));
+    }
+    if raw.starts_with('/') || raw.starts_with('\\') {
+        return Err(format!("复制路径必须是仓库内相对路径，不能是绝对路径：{raw}"));
+    }
+    let bytes = raw.as_bytes();
+    if bytes.len() >= 2 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' {
+        return Err(format!("复制路径必须是仓库内相对路径，不能包含盘符：{raw}"));
+    }
+    let normalized = raw.replace('\\', "/");
+    let mut parts = Vec::new();
+    for component in Path::new(&normalized).components() {
+        match component {
+            Component::Normal(part) => {
+                let text = part.to_str().ok_or_else(|| format!("复制路径编码无法识别：{raw}"))?;
+                if text.is_empty() {
+                    return Err(format!("复制路径无效：{raw}"));
+                }
+                parts.push(text);
+            }
+            _ => return Err(format!("复制路径不能包含上级目录或非相对片段：{raw}")),
+        }
+    }
+    if parts.is_empty() {
+        return Err(format!("复制路径无效：{raw}"));
+    }
+    if parts[0].eq_ignore_ascii_case(".git") {
+        return Err(format!("不允许复制 .git 目录内的文件：{raw}"));
+    }
+    Ok(parts.join("/"))
+}
+
+fn has_symlink_component(root: &Path, relative: &str) -> bool {
+    let mut current = root.to_path_buf();
+    for segment in relative.split('/') {
+        current.push(segment);
+        match std::fs::symlink_metadata(&current) {
+            Ok(meta) if meta.file_type().is_symlink() => return true,
+            Ok(_) => {}
+            Err(err) if err.kind() == ErrorKind::NotFound => return false,
+            Err(_) => return true,
+        }
+    }
+    false
+}
+
+fn is_git_tracked(git: &Path, repo_dir: &Path, rel: &str) -> Result<bool, String> {
+    let output = git_output(git, repo_dir, &["ls-files", "--error-unmatch", "--", rel])?;
+    Ok(output.status.success())
+}
+
+fn copy_ignored_files(main_checkout: &Path, worktree_dir: &Path, paths: &[String]) -> WorktreeCopySummary {
+    let mut summary = WorktreeCopySummary::default();
+    let main_clean = crate::launch::terminal_path(main_checkout)
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| main_checkout.to_path_buf());
+    let wt_clean = crate::launch::terminal_path(worktree_dir)
+        .map(PathBuf::from)
+        .unwrap_or_else(|_| worktree_dir.to_path_buf());
+    let git = find_git();
+
+    for raw in paths {
+        let rel = match normalize_copy_relative_path(raw.trim()) {
+            Ok(rel) => rel,
+            Err(reason) => {
+                summary.skipped.push(WorktreeCopyOutcome {
+                    path: raw.clone(),
+                    status: "skipped_unsafe".into(),
+                    reason: Some(reason),
+                });
+                continue;
+            }
+        };
+
+        if has_symlink_component(&main_clean, &rel) {
+            summary.skipped.push(WorktreeCopyOutcome {
+                path: rel,
+                status: "skipped_unsafe".into(),
+                reason: Some("源路径或其上级目录包含符号链接，已拒绝复制。".into()),
+            });
+            continue;
+        }
+
+        let src = main_clean.join(&rel);
+        match std::fs::symlink_metadata(&src) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    summary.skipped.push(WorktreeCopyOutcome {
+                        path: rel,
+                        status: "skipped_unsafe".into(),
+                        reason: Some("源路径为符号链接，已拒绝复制。".into()),
+                    });
+                    continue;
+                }
+                if !meta.file_type().is_file() {
+                    summary.skipped.push(WorktreeCopyOutcome {
+                        path: rel,
+                        status: "skipped_unsafe".into(),
+                        reason: Some("源路径不是普通文件，已跳过。".into()),
+                    });
+                    continue;
+                }
+            }
+            Err(err) if err.kind() == ErrorKind::NotFound => {
+                summary.skipped.push(WorktreeCopyOutcome {
+                    path: rel,
+                    status: "skipped_missing".into(),
+                    reason: Some("主检出中不存在该文件，已跳过。".into()),
+                });
+                continue;
+            }
+            Err(err) => {
+                summary.skipped.push(WorktreeCopyOutcome {
+                    path: rel,
+                    status: "failed".into(),
+                    reason: Some(format!("无法读取源文件信息：{err}")),
+                });
+                continue;
+            }
+        }
+
+        match safe_fs::resolve_target(&main_clean, &src, Expect::File) {
+            Ok(Resolved::Inside(_)) => {}
+            Ok(Resolved::Outside(_)) | Err(_) => {
+                summary.skipped.push(WorktreeCopyOutcome {
+                    path: rel,
+                    status: "skipped_unsafe".into(),
+                    reason: Some("源路径超出主检出目录或位于受保护目录，已拒绝复制。".into()),
+                });
+                continue;
+            }
+        }
+
+        let Some(git_bin) = git.as_deref() else {
+            summary.skipped.push(WorktreeCopyOutcome {
+                path: rel,
+                status: "skipped_unsafe".into(),
+                reason: Some("找不到 Git，无法核验文件是否已被跟踪，已跳过。".into()),
+            });
+            continue;
+        };
+
+        let tracked_main = is_git_tracked(git_bin, main_checkout, &rel).unwrap_or(true);
+        let tracked_wt = is_git_tracked(git_bin, worktree_dir, &rel).unwrap_or(true);
+        if tracked_main || tracked_wt {
+            summary.skipped.push(WorktreeCopyOutcome {
+                path: rel,
+                status: "skipped_tracked".into(),
+                reason: Some("该路径已被 Git 跟踪，已跳过以避免覆盖仓库文件。".into()),
+            });
+            continue;
+        }
+
+        let bytes = match safe_fs::read_regular_bytes(&src, MAX_COPY_FILE_BYTES) {
+            Ok(Some(bytes)) => bytes,
+            Ok(None) => {
+                summary.skipped.push(WorktreeCopyOutcome {
+                    path: rel,
+                    status: "skipped_missing".into(),
+                    reason: Some("主检出中不存在该文件，已跳过。".into()),
+                });
+                continue;
+            }
+            Err(ReadRefusal::Symlink) => {
+                summary.skipped.push(WorktreeCopyOutcome {
+                    path: rel,
+                    status: "skipped_unsafe".into(),
+                    reason: Some("源路径为符号链接，已拒绝复制。".into()),
+                });
+                continue;
+            }
+            Err(ReadRefusal::NotFile) => {
+                summary.skipped.push(WorktreeCopyOutcome {
+                    path: rel,
+                    status: "skipped_unsafe".into(),
+                    reason: Some("源路径不是普通文件，已跳过。".into()),
+                });
+                continue;
+            }
+            Err(ReadRefusal::TooLarge) => {
+                summary.skipped.push(WorktreeCopyOutcome {
+                    path: rel,
+                    status: "skipped_unsafe".into(),
+                    reason: Some("源文件超过 16 MiB 限制，已跳过。".into()),
+                });
+                continue;
+            }
+            Err(ReadRefusal::Failed) => {
+                summary.skipped.push(WorktreeCopyOutcome {
+                    path: rel,
+                    status: "failed".into(),
+                    reason: Some("读取源文件失败。".into()),
+                });
+                continue;
+            }
+        };
+
+        if has_symlink_component(&wt_clean, &rel) {
+            summary.skipped.push(WorktreeCopyOutcome {
+                path: rel,
+                status: "skipped_unsafe".into(),
+                reason: Some("目标路径或其上级目录包含符号链接，已拒绝写入。".into()),
+            });
+            continue;
+        }
+
+        let dst = wt_clean.join(&rel);
+        match safe_fs::resolve_target(&wt_clean, &dst, Expect::FileOrNew) {
+            Ok(Resolved::Inside(_)) => {}
+            Ok(Resolved::Outside(_)) | Err(_) => {
+                summary.skipped.push(WorktreeCopyOutcome {
+                    path: rel,
+                    status: "skipped_unsafe".into(),
+                    reason: Some("目标路径超出工作树目录或位于受保护目录，已拒绝写入。".into()),
+                });
+                continue;
+            }
+        }
+
+        match safe_fs::write_bytes_atomic(&dst, &bytes) {
+            Ok(()) => summary.copied.push(rel),
+            Err(error) => summary.skipped.push(WorktreeCopyOutcome {
+                path: rel,
+                status: "failed".into(),
+                reason: Some(error),
+            }),
+        }
+    }
+
+    summary
 }
 
 /// The saved command for the repository that contains `directory`, if any.
@@ -454,6 +858,121 @@ fn default_base_for_main(db: &Database, main: &Path) -> Result<Option<String>, S
             .optional()
             .map_err(|error| error.to_string())?;
         Ok(value.map(|text| text.trim().to_owned()).filter(|text| !text.is_empty()))
+    })
+}
+
+/// Read-only preflight check before closing a session or cleaning up a worktree.
+/// Never writes to Git or disk. Main checkouts and worktrees not in `worktree_ledger`
+/// return `managed: false`.
+pub fn inspect_worktree_cleanup(
+    db: &Database,
+    path: &Path,
+    exclude_session_id: Option<&str>,
+) -> Result<WorktreeCleanupInspection, String> {
+    inspect_worktree_cleanup_with_sessions(db, path, exclude_session_id, &running_local_sessions())
+}
+
+pub(crate) fn inspect_worktree_cleanup_with_sessions(
+    db: &Database,
+    path: &Path,
+    exclude_session_id: Option<&str>,
+    sessions: &[RunningSession],
+) -> Result<WorktreeCleanupInspection, String> {
+    let Some(record) = ledger_entry(db, path)? else {
+        let context = crate::git_context::read(path);
+        return Ok(WorktreeCleanupInspection {
+            managed: false,
+            worktree_path: path.to_string_lossy().into_owned(),
+            main_checkout: context.as_ref().and_then(|ctx| ctx.main_checkout.clone()),
+            branch: context.and_then(|ctx| ctx.branch),
+            missing: matches!(path.try_exists(), Ok(false)),
+            other_running_sessions: Vec::new(),
+            dirty_files: Vec::new(),
+            unmerged_commits: Vec::new(),
+            clean_and_merged: false,
+            detail: Some("这个目录不是 Cliora 创建的工作树，不能清理。".into()),
+        });
+    };
+
+    let worktree = PathBuf::from(&record.worktree_path);
+    let main = PathBuf::from(&record.main_checkout);
+    if same_path(&worktree, &main) {
+        return Ok(WorktreeCleanupInspection {
+            managed: false,
+            worktree_path: record.worktree_path,
+            main_checkout: Some(record.main_checkout),
+            branch: Some(record.branch),
+            missing: false,
+            other_running_sessions: Vec::new(),
+            dirty_files: Vec::new(),
+            unmerged_commits: Vec::new(),
+            clean_and_merged: false,
+            detail: Some("主检出不能清理。".into()),
+        });
+    }
+
+    let missing = matches!(worktree.try_exists(), Ok(false));
+    let root = if missing {
+        worktree.clone()
+    } else {
+        let resolved = worktree
+            .canonicalize()
+            .map_err(|_| "无法读取工作树目录，不能检查清理状态。请检查目录权限后重试。".to_string())?;
+        if main.canonicalize().ok().as_deref() == Some(resolved.as_path()) {
+            return Ok(WorktreeCleanupInspection {
+                managed: false,
+                worktree_path: record.worktree_path,
+                main_checkout: Some(record.main_checkout),
+                branch: Some(record.branch),
+                missing: false,
+                other_running_sessions: Vec::new(),
+                dirty_files: Vec::new(),
+                unmerged_commits: Vec::new(),
+                clean_and_merged: false,
+                detail: Some("主检出不能清理。".into()),
+            });
+        }
+        resolved
+    };
+
+    let other_running_sessions: Vec<String> = sessions
+        .iter()
+        .filter(|session| exclude_session_id != Some(session.session_id.as_str()))
+        .filter(|session| same_or_inside(&session.directory, &root))
+        .map(|session| session.session_id.clone())
+        .collect();
+
+    let git = find_git().ok_or_else(|| "找不到 Git，无法检查工作树状态。".to_string())?;
+    let dirty_files = if missing { Vec::new() } else { dirty_lines(&git, &worktree)? };
+    let unmerged_commits = if main.is_dir() {
+        unmerged_lines(&git, &main, &record.branch)?
+    } else {
+        Vec::new()
+    };
+    let clean_and_merged =
+        other_running_sessions.is_empty() && dirty_files.is_empty() && unmerged_commits.is_empty();
+    let detail = if !other_running_sessions.is_empty() {
+        Some(format!(
+            "工作树仍被运行中的会话 {} 使用。",
+            other_running_sessions.join("、")
+        ))
+    } else if !dirty_files.is_empty() || !unmerged_commits.is_empty() {
+        Some(discard_detail(&dirty_files, &unmerged_commits))
+    } else {
+        None
+    };
+
+    Ok(WorktreeCleanupInspection {
+        managed: true,
+        worktree_path: record.worktree_path,
+        main_checkout: Some(record.main_checkout),
+        branch: Some(record.branch),
+        missing,
+        other_running_sessions,
+        dirty_files,
+        unmerged_commits,
+        clean_and_merged,
+        detail,
     })
 }
 
@@ -630,18 +1149,135 @@ fn set_environment(db: &Database, worktree: &Path, environment: &str) -> Result<
     })
 }
 
-fn run_prepare_command(cwd: &Path, command: &str) -> Result<(), String> {
-    let mut child = prepare_shell(command);
-    child.current_dir(cwd).env("GIT_TERMINAL_PROMPT", "0").stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let output = child.output().map_err(|error| format!("环境准备失败：无法运行命令：{error}"))?;
-    if output.status.success() {
+fn run_prepare_command_streaming(
+    cwd: &Path,
+    command: &str,
+    mut on_line: impl FnMut(String),
+) -> Result<(), String> {
+    #[cfg(windows)]
+    use std::os::windows::process::CommandExt;
+
+    let mut cmd = prepare_shell(command);
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    cmd.current_dir(cwd)
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|error| format!("环境准备失败：无法运行命令：{error}"))?;
+    let stdout = child.stdout.take();
+    let stderr = child.stderr.take();
+
+    let (tx, rx) = mpsc::sync_channel::<(bool, String)>(128);
+    let stdout_handle = stdout.map(|pipe| {
+        let sender = tx.clone();
+        std::thread::spawn(move || read_bounded_lines(pipe, false, sender))
+    });
+    let stderr_handle = stderr.map(|pipe| {
+        let sender = tx.clone();
+        std::thread::spawn(move || read_bounded_lines(pipe, true, sender))
+    });
+    drop(tx);
+
+    let mut emitted = 0usize;
+    let mut truncated_notified = false;
+    let mut stdout_tail = String::new();
+    let mut stderr_tail = String::new();
+
+    for (is_stderr, line) in rx {
+        let tail = if is_stderr { &mut stderr_tail } else { &mut stdout_tail };
+        if tail.chars().count() < 1000 {
+            if !tail.is_empty() {
+                tail.push('\n');
+            }
+            tail.push_str(&line);
+        }
+        if emitted < MAX_PREPARE_LOG_LINES {
+            emitted += 1;
+            on_line(line);
+        } else if !truncated_notified {
+            truncated_notified = true;
+            on_line("…准备日志已达到显示上限，后续输出已省略".into());
+        }
+    }
+
+    if let Some(handle) = stdout_handle {
+        let _ = handle.join();
+    }
+    if let Some(handle) = stderr_handle {
+        let _ = handle.join();
+    }
+
+    let status = child
+        .wait()
+        .map_err(|error| format!("环境准备失败：等待命令退出失败：{error}"))?;
+    if status.success() {
         return Ok(());
     }
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    let code = output.status.code().map(|code| code.to_string()).unwrap_or_else(|| "未知".into());
-    let detail = command_failure(&format!("环境准备失败（退出码 {code}）"), &stderr, &stdout);
+    let code = status.code().map(|code| code.to_string()).unwrap_or_else(|| "未知".into());
+    let detail = command_failure(&format!("环境准备失败（退出码 {code}）"), &stderr_tail, &stdout_tail);
     Err(detail)
+}
+
+fn read_bounded_lines<R: Read>(pipe: R, is_stderr: bool, sender: mpsc::SyncSender<(bool, String)>) {
+    let mut reader = BufReader::new(pipe);
+    let mut buf = Vec::new();
+    loop {
+        buf.clear();
+        let mut total_read = 0usize;
+        let mut hit_eof = false;
+        loop {
+            match reader.fill_buf() {
+                Ok([]) => {
+                    hit_eof = true;
+                    break;
+                }
+                Ok(chunk) => {
+                    let newline_pos = chunk.iter().position(|&b| b == b'\n');
+                    let take = match newline_pos {
+                        Some(pos) => pos + 1,
+                        None => chunk.len(),
+                    };
+                    let remaining_cap = MAX_RAW_LINE_BYTES.saturating_sub(buf.len());
+                    let copy_len = take.min(remaining_cap);
+                    if copy_len > 0 {
+                        buf.extend_from_slice(&chunk[..copy_len]);
+                    }
+                    total_read += take;
+                    reader.consume(take);
+                    if newline_pos.is_some() {
+                        break;
+                    }
+                }
+                Err(err) if err.kind() == ErrorKind::Interrupted => continue,
+                Err(_) => {
+                    hit_eof = true;
+                    break;
+                }
+            }
+        }
+        if total_read == 0 && hit_eof {
+            break;
+        }
+        let text = String::from_utf8_lossy(&buf);
+        let trimmed = text.trim_end_matches(['\r', '\n']);
+        if !trimmed.is_empty() {
+            let mut clipped: String = trimmed.chars().take(MAX_PREPARE_LINE_CHARS).collect();
+            if trimmed.chars().count() > MAX_PREPARE_LINE_CHARS {
+                clipped.push('…');
+            }
+            if sender.send((is_stderr, clipped)).is_err() {
+                break;
+            }
+        }
+        if hit_eof {
+            break;
+        }
+    }
 }
 
 fn prepare_shell(command: &str) -> Command {
@@ -822,6 +1458,16 @@ fn ensure_default_base(conn: &rusqlite::Connection) -> Result<(), String> {
         "CREATE TABLE IF NOT EXISTS {DEFAULT_BASE_TABLE} (
            main_checkout TEXT PRIMARY KEY NOT NULL,
            reference TEXT NOT NULL
+         );"
+    ))
+    .map_err(|error| error.to_string())
+}
+
+fn ensure_copy_files(conn: &rusqlite::Connection) -> Result<(), String> {
+    conn.execute_batch(&format!(
+        "CREATE TABLE IF NOT EXISTS {COPY_FILES_TABLE} (
+           main_checkout TEXT PRIMARY KEY NOT NULL,
+           paths_json TEXT NOT NULL
          );"
     ))
     .map_err(|error| error.to_string())
@@ -2144,5 +2790,178 @@ mod tests {
         let removed = cleanup_worktree_with_sessions(&db, &created.directory, false, &[]).unwrap();
         assert!(removed.removed, "{removed:?}");
         assert!(recorded_worktrees(&db).unwrap().is_empty());
+    }
+
+    #[test]
+    fn copy_files_rejects_unsafe_paths_and_copies_only_untracked_regular_files() {
+        let (temp, db) = database();
+        let Some(main) = init_repo(temp.path(), "shop") else {
+            eprintln!("git unavailable; skipping copy files test");
+            return;
+        };
+        std::fs::write(main.join(".gitignore"), ".env.local\nconfig/local.json\n").unwrap();
+        std::fs::write(main.join("tracked.txt"), "tracked-v1\n").unwrap();
+        assert!(run_git(&main, &["add", ".gitignore", "tracked.txt"]));
+        assert!(run_git(&main, &["commit", "-q", "-m", "root"]));
+
+        // Validation rejects traversal, absolute, and .git paths at save time.
+        assert!(write_copy_files(&db, &main, &["../secret".into()]).is_err());
+        assert!(write_copy_files(&db, &main, &["/etc/passwd".into()]).is_err());
+        assert!(write_copy_files(&db, &main, &[".git/config".into()]).is_err());
+
+        std::fs::write(main.join(".env.local"), "API_URL=http://localhost\n").unwrap();
+        std::fs::create_dir_all(main.join("config")).unwrap();
+        std::fs::write(main.join("config/local.json"), "{\"debug\":true}\n").unwrap();
+        std::fs::write(main.join("tracked.txt"), "modified-in-main\n").unwrap();
+
+        #[cfg(unix)]
+        {
+            let outside = temp.path().join("outside.txt");
+            std::fs::write(&outside, "outside-secret").unwrap();
+            std::os::unix::fs::symlink(&outside, main.join("escape.env")).unwrap();
+        }
+
+        let mut configured = vec![
+            ".env.local".to_string(),
+            "config/local.json".to_string(),
+            "tracked.txt".to_string(),
+            "missing.env".to_string(),
+        ];
+        #[cfg(unix)]
+        configured.push("escape.env".to_string());
+
+        let saved = write_copy_files(&db, &main, &configured).unwrap();
+        assert_eq!(saved.paths, configured);
+        assert_eq!(read_copy_files(&db, &main).unwrap(), configured);
+
+        let created = prepare_worktree(&db, &main, Some("copy-test")).unwrap().expect("worktree");
+        let mut events = Vec::new();
+        finish_prepare_with_progress(&db, &created, &mut |ev| events.push(ev)).unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(created.directory.join(".env.local")).unwrap(),
+            "API_URL=http://localhost\n"
+        );
+        assert_eq!(
+            std::fs::read_to_string(created.directory.join("config/local.json")).unwrap(),
+            "{\"debug\":true}\n"
+        );
+        // Tracked file in worktree was NOT overwritten by main's uncommitted edit.
+        assert_eq!(
+            std::fs::read_to_string(created.directory.join("tracked.txt")).unwrap(),
+            "tracked-v1\n"
+        );
+        #[cfg(unix)]
+        assert!(!created.directory.join("escape.env").exists());
+
+        let summary = events
+            .iter()
+            .find_map(|ev| match ev {
+                WorktreeProgress::CopySummary { summary, .. } => Some(summary.clone()),
+                _ => None,
+            })
+            .expect("CopySummary event must be emitted");
+        assert_eq!(summary.copied, vec![".env.local", "config/local.json"]);
+        assert!(summary.skipped.iter().any(|item| item.path == "tracked.txt" && item.status == "skipped_tracked"));
+        assert!(summary.skipped.iter().any(|item| item.path == "missing.env" && item.status == "skipped_missing"));
+        #[cfg(unix)]
+        assert!(summary.skipped.iter().any(|item| item.path == "escape.env" && item.status == "skipped_unsafe"));
+
+        // Clearing copy list removes stored entries.
+        write_copy_files(&db, &main, &[]).unwrap();
+        assert!(read_copy_files(&db, &main).unwrap().is_empty());
+    }
+
+    #[test]
+    fn finish_prepare_streams_stdout_and_stderr_lines_and_runs_after_copy() {
+        let (temp, db) = database();
+        let Some(main) = init_repo(temp.path(), "shop") else {
+            eprintln!("git unavailable; skipping streaming prepare test");
+            return;
+        };
+        std::fs::write(main.join(".gitignore"), ".env.local\n").unwrap();
+        assert!(run_git(&main, &["add", ".gitignore"]));
+        assert!(run_git(&main, &["commit", "-q", "-m", "root"]));
+        std::fs::write(main.join(".env.local"), "COPIED=1\n").unwrap();
+        write_copy_files(&db, &main, &[".env.local".into()]).unwrap();
+
+        let cmd = if cfg!(windows) {
+            "if not exist .env.local exit /b 3 & echo step-one & echo warn-two 1>&2"
+        } else {
+            "test -f .env.local && echo step-one && echo warn-two >&2"
+        };
+        write_prepare_command(&db, &main, cmd).unwrap();
+
+        let created = prepare_worktree(&db, &main, Some("stream")).unwrap().expect("worktree");
+        let mut events = Vec::new();
+        finish_prepare_with_progress(&db, &created, &mut |ev| events.push(ev)).unwrap();
+
+        assert!(matches!(events.first(), Some(WorktreeProgress::CopySummary { .. })), "{events:?}");
+        let logs: Vec<String> = events
+            .iter()
+            .filter_map(|ev| match ev {
+                WorktreeProgress::PrepareLog { line, .. } => Some(line.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(logs.iter().any(|line| line.contains("step-one")), "{logs:?}");
+        assert!(logs.iter().any(|line| line.contains("warn-two")), "{logs:?}");
+    }
+
+    #[test]
+    fn inspect_worktree_cleanup_reports_status_and_refuses_main_and_external() {
+        let (temp, db) = database();
+        let Some(main) = init_repo(temp.path(), "shop") else {
+            eprintln!("git unavailable; skipping inspect cleanup test");
+            return;
+        };
+        std::fs::write(main.join("base.txt"), "base\n").unwrap();
+        assert!(run_git(&main, &["add", "base.txt"]));
+        assert!(run_git(&main, &["commit", "-q", "-m", "root"]));
+
+        // Main checkout is unmanaged.
+        let main_info = inspect_worktree_cleanup_with_sessions(&db, &main, None, &[]).unwrap();
+        assert!(!main_info.managed);
+        assert!(!main_info.clean_and_merged);
+
+        // External worktree is unmanaged.
+        let external = temp.path().join("external-wt");
+        assert!(run_git(&main, &["worktree", "add", "--quiet", "-b", "ext", external.to_str().unwrap(), "HEAD"]));
+        let ext_info = inspect_worktree_cleanup_with_sessions(&db, &external, None, &[]).unwrap();
+        assert!(!ext_info.managed);
+        assert!(!ext_info.clean_and_merged);
+
+        // Clean Cliora-managed worktree with only the excluded session is clean_and_merged.
+        let created = prepare_worktree(&db, &main, Some("inspect")).unwrap().expect("worktree");
+        let sessions = vec![
+            RunningSession { session_id: "self-sess".into(), directory: created.directory.clone() },
+            RunningSession { session_id: "other-sess".into(), directory: created.directory.join("sub") },
+        ];
+        std::fs::create_dir_all(created.directory.join("sub")).unwrap();
+
+        let occupied = inspect_worktree_cleanup_with_sessions(&db, &created.directory, Some("self-sess"), &sessions).unwrap();
+        assert!(occupied.managed);
+        assert_eq!(occupied.other_running_sessions, vec!["other-sess"]);
+        assert!(!occupied.clean_and_merged);
+
+        let clean = inspect_worktree_cleanup_with_sessions(&db, &created.directory, Some("self-sess"), &sessions[..1]).unwrap();
+        assert!(clean.managed);
+        assert!(clean.other_running_sessions.is_empty());
+        assert!(clean.dirty_files.is_empty());
+        assert!(clean.unmerged_commits.is_empty());
+        assert!(clean.clean_and_merged);
+
+        // Add an unmerged commit and a dirty file.
+        std::fs::write(created.directory.join("commit.txt"), "c\n").unwrap();
+        assert!(run_git(&created.directory, &["add", "commit.txt"]));
+        assert!(run_git(&created.directory, &["commit", "-q", "-m", "unmerged feature"]));
+        std::fs::write(created.directory.join("dirty.txt"), "d\n").unwrap();
+
+        let dirty = inspect_worktree_cleanup_with_sessions(&db, &created.directory, None, &[]).unwrap();
+        assert!(dirty.managed);
+        assert!(!dirty.clean_and_merged);
+        assert!(!dirty.dirty_files.is_empty());
+        assert!(dirty.unmerged_commits.iter().any(|line| line.contains("unmerged feature")));
+        assert!(dirty.detail.is_some());
     }
 }

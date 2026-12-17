@@ -5,6 +5,7 @@
 //! small file reads, never opens a console window, and works without Git installed.
 //! Anything unexpected yields `None`; the hint simply stays hidden.
 
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -25,6 +26,26 @@ pub struct GitContext {
     pub worktree: Option<String>,
     /// Folder name of the main checkout.
     pub repository: Option<String>,
+    /// Canonical path of the main checkout.
+    pub main_checkout: Option<String>,
+}
+
+/// Resolved repository root information for one local directory.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GitRootInfo {
+    /// Canonical path of the repository's main checkout.
+    pub main_checkout: String,
+    /// Folder name of the main checkout.
+    pub repository: Option<String>,
+    /// Checked-out branch, without `refs/heads/`.
+    pub branch: Option<String>,
+    /// Short commit when `HEAD` is detached.
+    pub commit: Option<String>,
+    /// Linked worktree name when the directory is not the main checkout.
+    pub worktree: Option<String>,
+    /// Whether the directory sits in a linked worktree rather than the main checkout.
+    pub is_worktree: bool,
 }
 
 /// One checkout of a repository: the main working tree or a linked worktree.
@@ -47,8 +68,45 @@ pub fn read(directory: &Path) -> Option<GitContext> {
     let (branch, commit) = parse_head(&head)?;
     let worktree = if linked { git_dir.file_name().map(|name| name.to_string_lossy().into_owned()) } else { None };
     let main_root = if linked { common_dir(&git_dir).and_then(|common| common.parent().map(Path::to_path_buf)) } else { Some(root) };
-    let repository = main_root.and_then(|path| path.file_name().map(|name| name.to_string_lossy().into_owned()));
-    Some(GitContext { branch, commit, worktree, repository })
+    let repository = main_root.as_ref().and_then(|path| path.file_name().map(|name| name.to_string_lossy().into_owned()));
+    let main_checkout = main_root.as_deref().map(canonical_checkout_string);
+    Some(GitContext { branch, commit, worktree, repository, main_checkout })
+}
+
+/// Resolve each local directory to its canonical repository main checkout and branch.
+/// Covers both Cliora-managed and external linked worktrees without spawning `git`.
+/// Directories outside a Git repository or unreadable entries are omitted.
+pub fn resolve_git_roots(directories: &[String]) -> HashMap<String, GitRootInfo> {
+    let mut resolved = HashMap::new();
+    for raw in directories {
+        if raw.trim().is_empty() || resolved.contains_key(raw) {
+            continue;
+        }
+        let Some(context) = read(Path::new(raw)) else {
+            continue;
+        };
+        let Some(main_checkout) = context.main_checkout else {
+            continue;
+        };
+        let is_worktree = context.worktree.is_some();
+        resolved.insert(
+            raw.clone(),
+            GitRootInfo {
+                main_checkout,
+                repository: context.repository,
+                branch: context.branch,
+                commit: context.commit,
+                worktree: context.worktree,
+                is_worktree,
+            },
+        );
+    }
+    resolved
+}
+
+fn canonical_checkout_string(path: &Path) -> String {
+    let canonical = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+    crate::launch::terminal_path(&canonical).unwrap_or_else(|_| canonical.to_string_lossy().into_owned())
 }
 
 /// Resolve only the main checkout. Launch/settings callers do not need to enumerate
@@ -215,3 +273,73 @@ fn normalize(path: &Path) -> PathBuf {
 #[cfg(test)]
 #[path = "../../tests/launch/git_context.rs"]
 mod tests;
+
+#[cfg(test)]
+mod root_resolution_tests {
+    use super::*;
+
+    #[test]
+    fn read_serializes_main_checkout_and_resolve_git_roots_groups_worktrees() {
+        let base = tempfile::tempdir().unwrap();
+        let main = base.path().join("alpha");
+        let other = base.path().join("nested/alpha");
+        let plain = base.path().join("plain");
+        std::fs::create_dir_all(main.join(".git/worktrees/alpha-feat")).unwrap();
+        std::fs::create_dir_all(main.join("src")).unwrap();
+        std::fs::create_dir_all(other.join(".git")).unwrap();
+        std::fs::create_dir_all(&plain).unwrap();
+
+        std::fs::write(main.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        std::fs::write(main.join(".git/worktrees/alpha-feat/HEAD"), "ref: refs/heads/feat/ui\n").unwrap();
+        std::fs::write(main.join(".git/worktrees/alpha-feat/commondir"), "../..\n").unwrap();
+
+        let linked = base.path().join("external-wt");
+        std::fs::create_dir_all(linked.join("pkg")).unwrap();
+        std::fs::write(
+            linked.join(".git"),
+            format!("gitdir: {}\n", main.join(".git/worktrees/alpha-feat").display()),
+        )
+        .unwrap();
+
+        std::fs::write(other.join(".git/HEAD"), "ref: refs/heads/develop\n").unwrap();
+
+        let expected_main = canonical_checkout_string(&main);
+        let expected_other = canonical_checkout_string(&other);
+
+        let ctx = read(&linked.join("pkg")).expect("linked context");
+        assert_eq!(ctx.main_checkout.as_deref(), Some(expected_main.as_str()));
+        let json = serde_json::to_value(&ctx).unwrap();
+        assert_eq!(json["mainCheckout"], expected_main);
+
+        let inputs = vec![
+            main.join("src").to_string_lossy().into_owned(),
+            linked.join("pkg").to_string_lossy().into_owned(),
+            other.to_string_lossy().into_owned(),
+            plain.to_string_lossy().into_owned(),
+            String::new(),
+        ];
+        let map = resolve_git_roots(&inputs);
+        assert_eq!(map.len(), 3);
+
+        let main_info = &map[&inputs[0]];
+        assert_eq!(main_info.main_checkout, expected_main);
+        assert_eq!(main_info.branch.as_deref(), Some("main"));
+        assert!(!main_info.is_worktree);
+
+        let wt_info = &map[&inputs[1]];
+        assert_eq!(wt_info.main_checkout, expected_main);
+        assert_eq!(wt_info.branch.as_deref(), Some("feat/ui"));
+        assert_eq!(wt_info.worktree.as_deref(), Some("alpha-feat"));
+        assert!(wt_info.is_worktree);
+
+        // Same-named independent repo in another folder keeps its own canonical main checkout.
+        let other_info = &map[&inputs[2]];
+        assert_eq!(other_info.main_checkout, expected_other);
+        assert_ne!(other_info.main_checkout, expected_main);
+        assert_eq!(other_info.branch.as_deref(), Some("develop"));
+        assert!(!other_info.is_worktree);
+
+        assert!(!map.contains_key(&inputs[3]));
+        assert!(!map.contains_key(&inputs[4]));
+    }
+}

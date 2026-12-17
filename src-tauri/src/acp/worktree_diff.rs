@@ -462,6 +462,21 @@ fn assemble_file_diff(
     }
 }
 
+/// Safe directory-scoped read-only Git worktree changes for pre-session launcher `@` mentions.
+/// Validates the local directory via `safe_fs::canonical_root` (rejecting missing paths,
+/// non-directories, and Cliora protected directories). Non-Git directories return
+/// `Ok(AcpWorktreeChanges { available: false, reason: Some("not_git_repo"), .. })`.
+pub fn directory_worktree_changes(directory: &Path) -> Result<AcpWorktreeChanges, String> {
+    if directory.as_os_str().is_empty() {
+        return Err("目录路径不能为空".into());
+    }
+    let root = safe_fs::canonical_root(directory)?;
+    if !root.is_dir() {
+        return Err("目标路径不是有效目录".into());
+    }
+    Ok(local_worktree_changes(&root))
+}
+
 /// Read-only worktree changes for a local directory (shared by `Session` and tests).
 pub(crate) fn local_worktree_changes(directory: &Path) -> AcpWorktreeChanges {
     let root = match local_git_root(directory) {
@@ -736,5 +751,22 @@ mod tests {
             strip_verbatim_prefix(PathBuf::from(r"\\?\UNC\server\share\repo")),
             PathBuf::from(r"\\server\share\repo")
         );
+    }
+
+    #[test]
+    fn directory_worktree_changes_validates_directory_and_lists_changes() {
+        let repo = init_repo();
+        std::fs::write(repo.path().join("keep.txt"), "edited\n").unwrap();
+        let changes = directory_worktree_changes(repo.path()).unwrap();
+        assert!(changes.available);
+        assert!(changes.files.iter().any(|entry| entry.path == "keep.txt" && entry.status == "modify"));
+
+        let plain = tempfile::tempdir().unwrap();
+        let non_git = directory_worktree_changes(plain.path()).unwrap();
+        assert!(!non_git.available);
+        assert_eq!(non_git.reason, Some("not_git_repo"));
+
+        assert!(directory_worktree_changes(&repo.path().join("does-not-exist")).is_err());
+        assert!(directory_worktree_changes(&repo.path().join("keep.txt")).is_err());
     }
 }

@@ -6106,6 +6106,19 @@ impl WorktreeLaunchReporter {
         session_id: Option<String>,
         error: Option<String>,
     ) {
+        self.emit_event(stage, worktree_path, branch, session_id, error, None, None);
+    }
+
+    fn emit_event(
+        &self,
+        stage: &'static str,
+        worktree_path: Option<String>,
+        branch: Option<String>,
+        session_id: Option<String>,
+        error: Option<String>,
+        log_line: Option<String>,
+        copy_summary: Option<crate::git_worktree::WorktreeCopySummary>,
+    ) {
         let (Some(app), Some(operation_id)) = (self.app.as_ref(), self.operation_id.as_ref()) else {
             return;
         };
@@ -6118,6 +6131,8 @@ impl WorktreeLaunchReporter {
                 branch,
                 session_id,
                 error,
+                log_line,
+                copy_summary,
             },
         );
     }
@@ -6140,6 +6155,28 @@ impl WorktreeLaunchReporter {
                 None,
                 None,
             ),
+            crate::git_worktree::WorktreeProgress::CopySummary { directory, branch, summary } => {
+                self.emit_event(
+                    crate::git_worktree::STAGE_PREPARING,
+                    Some(directory.display().to_string()),
+                    Some(branch),
+                    None,
+                    None,
+                    None,
+                    Some(summary),
+                );
+            }
+            crate::git_worktree::WorktreeProgress::PrepareLog { directory, branch, line } => {
+                self.emit_event(
+                    crate::git_worktree::STAGE_PREPARING,
+                    Some(directory.display().to_string()),
+                    Some(branch),
+                    None,
+                    None,
+                    Some(line),
+                    None,
+                );
+            }
             crate::git_worktree::WorktreeProgress::PrepareFailed { directory, branch, error } => {
                 self.reported_failure.set(true);
                 self.stage(

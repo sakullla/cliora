@@ -76,7 +76,7 @@ where
         if let Some(head) = found.get(index * 2).and_then(Option::as_ref) {
             // A `.git` directory: the main checkout.
             let Some((branch, commit)) = parse_head(head) else { return Ok(None) };
-            return Ok(Some(GitContext { branch, commit, worktree: None, repository: style.name(ancestor) }));
+            return Ok(Some(GitContext { branch, commit, worktree: None, repository: style.name(ancestor), main_checkout: None }));
         }
         let Some(pointer) = found.get(index * 2 + 1).and_then(Option::as_ref) else { continue };
         let Some(target) = pointer.strip_prefix("gitdir:").map(str::trim).filter(|target| !target.is_empty()) else {
@@ -101,7 +101,7 @@ where
         } else {
             (None, style.name(ancestor))
         };
-        return Ok(Some(GitContext { branch, commit, worktree, repository }));
+        return Ok(Some(GitContext { branch, commit, worktree, repository, main_checkout: None }));
     }
     Ok(None)
 }

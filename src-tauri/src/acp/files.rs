@@ -8,11 +8,11 @@
 //! followed or listed, so no listed path leads outside the directory. The list
 //! is cached briefly per session; the query filters it.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -31,6 +31,13 @@ pub const MAX_LIMIT: usize = 500;
 pub const SKIPPED_DIRECTORIES: &[&str] = &[".git", "node_modules", "target", "dist"];
 /// The most bytes read from `git ls-files`.
 const MAX_GIT_OUTPUT: usize = 16 * 1024 * 1024;
+/// How long a pre-session directory index stays cached for launcher `@` queries.
+const DIRECTORY_CACHE_TTL: Duration = Duration::from_secs(10);
+/// Maximum distinct local directories cached for launcher queries.
+const MAX_CACHED_DIRECTORIES: usize = 8;
+
+static DIRECTORY_CACHE: LazyLock<Mutex<HashMap<PathBuf, FileIndex>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
 
 /// One answer to a file query.
 #[derive(Clone, Debug, Serialize, PartialEq)]
@@ -202,6 +209,75 @@ pub(crate) fn ranked<'a>(files: &'a [String], query: &str) -> Vec<&'a String> {
     ranked.into_iter().map(|(_, index)| &files[index]).collect()
 }
 
+fn filter_index_for_directory(
+    directory: &Path,
+    files: &[String],
+    truncated: bool,
+    source: &'static str,
+    query: &str,
+    limit: usize,
+) -> AcpFileList {
+    // Every path offered is checked once more through the shared
+    // classification, exactly as an attachment of it would be: only a
+    // regular file inside the directory (by its canonical target) is
+    // returned. The index may be up to a cache period old.
+    let base = std::path::PathBuf::from(crate::safe_fs::display(directory));
+    let mut offered = Vec::with_capacity(limit);
+    for path in ranked(files, query) {
+        if offered.len() >= limit {
+            break;
+        }
+        let requested = base.join(path.replace('/', std::path::MAIN_SEPARATOR_STR));
+        let inside = crate::safe_fs::resolve_target(directory, &requested, crate::safe_fs::Expect::File)
+            .is_ok_and(|resolved| resolved.inside());
+        if inside {
+            offered.push(path.clone());
+        }
+    }
+    AcpFileList { files: offered, truncated, source }
+}
+
+/// Safe directory-scoped file listing for pre-session launcher `@` mentions.
+/// Refuses missing/non-directory paths, protected Cliora directories, and symlinks.
+pub fn list_directory_files(directory: &Path, query: &str, limit: usize) -> Result<AcpFileList, String> {
+    if directory.as_os_str().is_empty() {
+        return Err("目录路径不能为空".into());
+    }
+    let limit = limit.clamp(1, MAX_LIMIT);
+    let root = crate::safe_fs::canonical_root(directory)?;
+    if !root.is_dir() {
+        return Err("目标路径不是有效目录".into());
+    }
+    let (files, truncated, source) = {
+        let cache = DIRECTORY_CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let fresh = cache
+            .get(&root)
+            .filter(|index| index.built.elapsed() < DIRECTORY_CACHE_TTL)
+            .map(|index| (Arc::clone(&index.files), index.truncated, index.source));
+        if let Some(hit) = fresh {
+            hit
+        } else {
+            drop(cache);
+            let built = build_index(&root)?;
+            let snapshot = (Arc::clone(&built.files), built.truncated, built.source);
+            let mut cache = DIRECTORY_CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            cache.retain(|_, entry| entry.built.elapsed() < DIRECTORY_CACHE_TTL);
+            if cache.len() >= MAX_CACHED_DIRECTORIES {
+                if let Some(oldest) = cache
+                    .iter()
+                    .min_by_key(|(_, entry)| entry.built)
+                    .map(|(key, _)| key.clone())
+                {
+                    cache.remove(&oldest);
+                }
+            }
+            cache.insert(root.clone(), built);
+            snapshot
+        }
+    };
+    Ok(filter_index_for_directory(&root, &files, truncated, source, query, limit))
+}
+
 impl Session {
     /// Files inside the session directory that match `query`.
     pub(super) fn list_files(&self, query: &str, limit: usize) -> Result<AcpFileList, String> {
@@ -223,23 +299,41 @@ impl Session {
             let index = cache.as_ref().ok_or("无法读取项目文件")?;
             (Arc::clone(&index.files), index.truncated, index.source)
         };
-        // Every path offered is checked once more through the shared
-        // classification, exactly as an attachment of it would be: only a
-        // regular file inside the directory (by its canonical target) is
-        // returned. The index may be up to a cache period old.
-        let base = std::path::PathBuf::from(crate::safe_fs::display(&self.directory));
-        let mut offered = Vec::with_capacity(limit);
-        for path in ranked(&files, query) {
-            if offered.len() >= limit {
-                break;
-            }
-            let requested = base.join(path.replace('/', std::path::MAIN_SEPARATOR_STR));
-            let inside = crate::safe_fs::resolve_target(&self.directory, &requested, crate::safe_fs::Expect::File)
-                .is_ok_and(|resolved| resolved.inside());
-            if inside {
-                offered.push(path.clone());
-            }
+        Ok(filter_index_for_directory(&self.directory, &files, truncated, source, query, limit))
+    }
+}
+
+#[cfg(test)]
+mod directory_tests {
+    use super::*;
+
+    #[test]
+    fn list_directory_files_ranks_matches_and_excludes_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("src/utils")).unwrap();
+        std::fs::write(dir.path().join("README.md"), "# demo\n").unwrap();
+        std::fs::write(dir.path().join("src/main.rs"), "fn main() {}\n").unwrap();
+        std::fs::write(dir.path().join("src/utils/format.rs"), "pub fn fmt() {}\n").unwrap();
+
+        #[cfg(unix)]
+        {
+            let outside = tempfile::tempdir().unwrap();
+            let secret = outside.path().join("secret.txt");
+            std::fs::write(&secret, "secret").unwrap();
+            std::os::unix::fs::symlink(&secret, dir.path().join("escape.txt")).unwrap();
         }
-        Ok(AcpFileList { files: offered, truncated, source })
+
+        let all = list_directory_files(dir.path(), "", 50).unwrap();
+        assert!(all.files.contains(&"README.md".to_string()));
+        assert!(all.files.contains(&"src/main.rs".to_string()));
+        assert!(all.files.contains(&"src/utils/format.rs".to_string()));
+        #[cfg(unix)]
+        assert!(!all.files.contains(&"escape.txt".to_string()));
+
+        let queried = list_directory_files(dir.path(), "main", 50).unwrap();
+        assert_eq!(queried.files.first().map(String::as_str), Some("src/main.rs"));
+
+        assert!(list_directory_files(&dir.path().join("missing"), "", 10).is_err());
+        assert!(list_directory_files(&dir.path().join("README.md"), "", 10).is_err());
     }
 }
