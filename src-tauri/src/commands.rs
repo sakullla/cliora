@@ -6106,35 +6106,24 @@ impl WorktreeLaunchReporter {
         session_id: Option<String>,
         error: Option<String>,
     ) {
-        self.emit_event(stage, worktree_path, branch, session_id, error, None, None);
+        self.emit_event(crate::git_worktree::WorktreeLaunchEvent {
+            operation_id: String::new(),
+            stage,
+            worktree_path,
+            branch,
+            session_id,
+            error,
+            log_line: None,
+            copy_summary: None,
+        });
     }
 
-    fn emit_event(
-        &self,
-        stage: &'static str,
-        worktree_path: Option<String>,
-        branch: Option<String>,
-        session_id: Option<String>,
-        error: Option<String>,
-        log_line: Option<String>,
-        copy_summary: Option<crate::git_worktree::WorktreeCopySummary>,
-    ) {
+    fn emit_event(&self, mut event: crate::git_worktree::WorktreeLaunchEvent) {
         let (Some(app), Some(operation_id)) = (self.app.as_ref(), self.operation_id.as_ref()) else {
             return;
         };
-        let _ = app.emit(
-            "cliora:worktree-launch",
-            crate::git_worktree::WorktreeLaunchEvent {
-                operation_id: operation_id.clone(),
-                stage,
-                worktree_path,
-                branch,
-                session_id,
-                error,
-                log_line,
-                copy_summary,
-            },
-        );
+        event.operation_id = operation_id.clone();
+        let _ = app.emit("cliora:worktree-launch", event);
     }
 
     /// Report the final failure once, keeping an earlier failure that already
@@ -6156,26 +6145,28 @@ impl WorktreeLaunchReporter {
                 None,
             ),
             crate::git_worktree::WorktreeProgress::CopySummary { directory, branch, summary } => {
-                self.emit_event(
-                    crate::git_worktree::STAGE_PREPARING,
-                    Some(directory.display().to_string()),
-                    Some(branch),
-                    None,
-                    None,
-                    None,
-                    Some(summary),
-                );
+                self.emit_event(crate::git_worktree::WorktreeLaunchEvent {
+                    operation_id: String::new(),
+                    stage: crate::git_worktree::STAGE_PREPARING,
+                    worktree_path: Some(directory.display().to_string()),
+                    branch: Some(branch),
+                    session_id: None,
+                    error: None,
+                    log_line: None,
+                    copy_summary: Some(summary),
+                });
             }
             crate::git_worktree::WorktreeProgress::PrepareLog { directory, branch, line } => {
-                self.emit_event(
-                    crate::git_worktree::STAGE_PREPARING,
-                    Some(directory.display().to_string()),
-                    Some(branch),
-                    None,
-                    None,
-                    Some(line),
-                    None,
-                );
+                self.emit_event(crate::git_worktree::WorktreeLaunchEvent {
+                    operation_id: String::new(),
+                    stage: crate::git_worktree::STAGE_PREPARING,
+                    worktree_path: Some(directory.display().to_string()),
+                    branch: Some(branch),
+                    session_id: None,
+                    error: None,
+                    log_line: Some(line),
+                    copy_summary: None,
+                });
             }
             crate::git_worktree::WorktreeProgress::PrepareFailed { directory, branch, error } => {
                 self.reported_failure.set(true);

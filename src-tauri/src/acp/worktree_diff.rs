@@ -463,17 +463,14 @@ fn assemble_file_diff(
 }
 
 /// Safe directory-scoped read-only Git worktree changes for pre-session launcher `@` mentions.
-/// Validates the local directory via `safe_fs::canonical_root` (rejecting missing paths,
-/// non-directories, and Cliora protected directories). Non-Git directories return
-/// `Ok(AcpWorktreeChanges { available: false, reason: Some("not_git_repo"), .. })`.
+/// Validates the local directory via `safe_fs::resolve_local_target` (rejecting relative paths,
+/// invalid syntax, missing paths, non-directories, and Cliora protected directories). Non-Git
+/// directories return `Ok(AcpWorktreeChanges { available: false, reason: Some("not_git_repo"), .. })`.
 pub fn directory_worktree_changes(directory: &Path) -> Result<AcpWorktreeChanges, String> {
     if directory.as_os_str().is_empty() {
         return Err("目录路径不能为空".into());
     }
-    let root = safe_fs::canonical_root(directory)?;
-    if !root.is_dir() {
-        return Err("目标路径不是有效目录".into());
-    }
+    let root = safe_fs::resolve_local_target(directory, Expect::Directory)?;
     Ok(local_worktree_changes(&root))
 }
 
@@ -768,5 +765,25 @@ mod tests {
 
         assert!(directory_worktree_changes(&repo.path().join("does-not-exist")).is_err());
         assert!(directory_worktree_changes(&repo.path().join("keep.txt")).is_err());
+    }
+
+    #[test]
+    fn directory_worktree_changes_rejects_protected_and_relative_paths() {
+        assert!(directory_worktree_changes(Path::new("relative/repo")).is_err());
+        assert!(directory_worktree_changes(Path::new(".")).is_err());
+
+        let protected_repo = init_repo();
+        safe_fs::protect(protected_repo.path());
+
+        let err = directory_worktree_changes(protected_repo.path()).unwrap_err();
+        assert!(err.contains("Cliora"), "expected protected directory refusal, got: {err}");
+
+        #[cfg(unix)]
+        {
+            let holder = tempfile::tempdir().unwrap();
+            let link = holder.path().join("link-to-protected-repo");
+            std::os::unix::fs::symlink(protected_repo.path(), &link).unwrap();
+            assert!(directory_worktree_changes(&link).is_err());
+        }
     }
 }

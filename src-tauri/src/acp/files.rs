@@ -238,16 +238,15 @@ fn filter_index_for_directory(
 }
 
 /// Safe directory-scoped file listing for pre-session launcher `@` mentions.
-/// Refuses missing/non-directory paths, protected Cliora directories, and symlinks.
+/// Validates the local directory via `safe_fs::resolve_local_target` (rejecting
+/// relative paths, invalid syntax, missing/non-directory paths, and protected
+/// Cliora directories) and excludes symlinks escaping the directory.
 pub fn list_directory_files(directory: &Path, query: &str, limit: usize) -> Result<AcpFileList, String> {
     if directory.as_os_str().is_empty() {
         return Err("目录路径不能为空".into());
     }
     let limit = limit.clamp(1, MAX_LIMIT);
-    let root = crate::safe_fs::canonical_root(directory)?;
-    if !root.is_dir() {
-        return Err("目标路径不是有效目录".into());
-    }
+    let root = crate::safe_fs::resolve_local_target(directory, crate::safe_fs::Expect::Directory)?;
     let (files, truncated, source) = {
         let cache = DIRECTORY_CACHE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let fresh = cache
@@ -335,5 +334,30 @@ mod directory_tests {
 
         assert!(list_directory_files(&dir.path().join("missing"), "", 10).is_err());
         assert!(list_directory_files(&dir.path().join("README.md"), "", 10).is_err());
+    }
+
+    #[test]
+    fn list_directory_files_rejects_protected_and_relative_paths() {
+        assert!(list_directory_files(Path::new("relative/dir"), "", 10).is_err());
+        assert!(list_directory_files(Path::new("."), "", 10).is_err());
+
+        let protected = tempfile::tempdir().unwrap();
+        std::fs::write(protected.path().join("secret.txt"), "top-secret\n").unwrap();
+        crate::safe_fs::protect(protected.path());
+
+        let err = list_directory_files(protected.path(), "", 10).unwrap_err();
+        assert!(err.contains("Cliora"), "expected protected directory refusal, got: {err}");
+
+        let nested = protected.path().join("nested");
+        std::fs::create_dir_all(&nested).unwrap();
+        assert!(list_directory_files(&nested, "", 10).is_err());
+
+        #[cfg(unix)]
+        {
+            let holder = tempfile::tempdir().unwrap();
+            let link = holder.path().join("link-to-protected");
+            std::os::unix::fs::symlink(protected.path(), &link).unwrap();
+            assert!(list_directory_files(&link, "", 10).is_err());
+        }
     }
 }

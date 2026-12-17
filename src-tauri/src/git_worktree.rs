@@ -3,7 +3,7 @@
 //! `git_context` stays read-only. This module is the only place that runs `git`
 //! to add a worktree, and it records the result in the local ledger.
 
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 use std::io::{BufRead, BufReader, ErrorKind, Read};
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -27,6 +27,7 @@ const MAX_COPY_PATH_CHARS: usize = 512;
 const MAX_COPY_FILE_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_PREPARE_LOG_LINES: usize = 200;
 const MAX_PREPARE_LINE_CHARS: usize = 512;
+const MAX_PREPARE_TAIL_CHARS: usize = 500;
 const MAX_RAW_LINE_BYTES: usize = 16 * 1024;
 
 /// Serializes name allocation so two new sessions cannot take the same branch.
@@ -878,7 +879,7 @@ pub(crate) fn inspect_worktree_cleanup_with_sessions(
     exclude_session_id: Option<&str>,
     sessions: &[RunningSession],
 ) -> Result<WorktreeCleanupInspection, String> {
-    let Some(record) = ledger_entry(db, path)? else {
+    let Some(record) = ledger_entry_for_inspection(db, path)? else {
         let context = crate::git_context::read(path);
         return Ok(WorktreeCleanupInspection {
             managed: false,
@@ -1185,16 +1186,16 @@ fn run_prepare_command_streaming(
 
     let mut emitted = 0usize;
     let mut truncated_notified = false;
-    let mut stdout_tail = String::new();
-    let mut stderr_tail = String::new();
+    let mut stdout_tail = VecDeque::new();
+    let mut stdout_tail_chars = 0usize;
+    let mut stderr_tail = VecDeque::new();
+    let mut stderr_tail_chars = 0usize;
 
     for (is_stderr, line) in rx {
-        let tail = if is_stderr { &mut stderr_tail } else { &mut stdout_tail };
-        if tail.chars().count() < 1000 {
-            if !tail.is_empty() {
-                tail.push('\n');
-            }
-            tail.push_str(&line);
+        if is_stderr {
+            push_tail_line(&mut stderr_tail, &mut stderr_tail_chars, &line, MAX_PREPARE_TAIL_CHARS);
+        } else {
+            push_tail_line(&mut stdout_tail, &mut stdout_tail_chars, &line, MAX_PREPARE_TAIL_CHARS);
         }
         if emitted < MAX_PREPARE_LOG_LINES {
             emitted += 1;
@@ -1219,8 +1220,41 @@ fn run_prepare_command_streaming(
         return Ok(());
     }
     let code = status.code().map(|code| code.to_string()).unwrap_or_else(|| "未知".into());
-    let detail = command_failure(&format!("环境准备失败（退出码 {code}）"), &stderr_tail, &stdout_tail);
+    let stderr_text = join_tail(&stderr_tail);
+    let stdout_text = join_tail(&stdout_tail);
+    let detail = command_failure(&format!("环境准备失败（退出码 {code}）"), &stderr_text, &stdout_text);
     Err(detail)
+}
+
+fn push_tail_line(tail: &mut VecDeque<String>, tail_chars: &mut usize, line: &str, max_chars: usize) {
+    let mut entry = line.to_string();
+    let mut len = entry.chars().count();
+    if len > max_chars {
+        let skip = len - max_chars;
+        entry = entry.chars().skip(skip).collect();
+        len = max_chars;
+    }
+    if !tail.is_empty() {
+        *tail_chars += 1;
+    }
+    tail.push_back(entry);
+    *tail_chars += len;
+    while *tail_chars > max_chars && tail.len() > 1 {
+        if let Some(removed) = tail.pop_front() {
+            *tail_chars = tail_chars.saturating_sub(removed.chars().count() + 1);
+        }
+    }
+}
+
+fn join_tail(tail: &VecDeque<String>) -> String {
+    let mut out = String::new();
+    for (idx, line) in tail.iter().enumerate() {
+        if idx > 0 {
+            out.push('\n');
+        }
+        out.push_str(line);
+    }
+    out
 }
 
 fn read_bounded_lines<R: Read>(pipe: R, is_stderr: bool, sender: mpsc::SyncSender<(bool, String)>) {
@@ -1305,6 +1339,33 @@ pub(crate) fn ledger_entry(db: &Database, path: &Path) -> Result<Option<Worktree
         stored == path
             || canon.as_ref().is_some_and(|canon| stored == *canon || stored.canonicalize().ok().as_ref() == Some(canon))
     }))
+}
+
+/// Match a ledger row for read-only cleanup inspection: checks exact match first,
+/// then falls back to a non-main ledger row whose canonical worktree root contains
+/// `path` (e.g. a session whose cwd moved into a subdirectory via `cd`).
+fn ledger_entry_for_inspection(db: &Database, path: &Path) -> Result<Option<WorktreeRecord>, String> {
+    if let Some(exact) = ledger_entry(db, path)? {
+        return Ok(Some(exact));
+    }
+    let records = recorded_worktrees(db)?;
+    let candidate = crate::safe_fs::canonical_target(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut best: Option<(usize, WorktreeRecord)> = None;
+    for row in records {
+        let stored = PathBuf::from(&row.worktree_path);
+        let main = PathBuf::from(&row.main_checkout);
+        if same_path(&stored, &main) {
+            continue;
+        }
+        let root = stored.canonicalize().unwrap_or_else(|_| stored.clone());
+        if same_or_inside(&candidate, &root) || (root != stored && same_or_inside(&candidate, &stored)) {
+            let depth = root.components().count();
+            if best.as_ref().is_none_or(|(best_depth, _)| depth > *best_depth) {
+                best = Some((depth, row));
+            }
+        }
+    }
+    Ok(best.map(|(_, row)| row))
 }
 
 fn find_ledger(db: &Database, path: &Path) -> Result<WorktreeRecord, String> {
@@ -2963,5 +3024,50 @@ mod tests {
         assert!(!dirty.dirty_files.is_empty());
         assert!(dirty.unmerged_commits.iter().any(|line| line.contains("unmerged feature")));
         assert!(dirty.detail.is_some());
+
+        // Inspecting a subdirectory inside a Cliora-managed worktree still resolves the
+        // canonical managed worktree root, while main/external subdirectories stay unmanaged
+        // and cleanup_worktree itself remains strict on the exact worktree root.
+        let sub_dir = created.directory.join("sub");
+        let sub_info = inspect_worktree_cleanup_with_sessions(&db, &sub_dir, Some("self-sess"), &sessions).unwrap();
+        assert!(sub_info.managed);
+        assert!(same_path(Path::new(&sub_info.worktree_path), &created.directory));
+        assert_eq!(sub_info.branch.as_deref(), Some(created.branch.as_str()));
+        assert_eq!(sub_info.other_running_sessions, vec!["other-sess"]);
+        assert!(!sub_info.dirty_files.is_empty());
+        assert!(sub_info.unmerged_commits.iter().any(|line| line.contains("unmerged feature")));
+        assert!(!sub_info.clean_and_merged);
+
+        let main_sub = main.join("sub");
+        std::fs::create_dir_all(&main_sub).unwrap();
+        assert!(!inspect_worktree_cleanup_with_sessions(&db, &main_sub, None, &[]).unwrap().managed);
+
+        let external_sub = external.join("sub");
+        std::fs::create_dir_all(&external_sub).unwrap();
+        assert!(!inspect_worktree_cleanup_with_sessions(&db, &external_sub, None, &[]).unwrap().managed);
+
+        assert!(cleanup_worktree_with_sessions(&db, &sub_dir, true, &[]).is_err());
+    }
+
+    #[test]
+    fn finish_prepare_failure_reports_trailing_output_after_verbose_logs() {
+        let (temp, db) = database();
+        let Some(main) = init_repo(temp.path(), "shop") else {
+            eprintln!("git unavailable; skipping trailing output prepare test");
+            return;
+        };
+        assert!(run_git(&main, &["commit", "-q", "--allow-empty", "-m", "root"]));
+
+        let cmd = if cfg!(windows) {
+            "for /L %i in (1,1,60) do @echo early-noise-line-%i-padding-padding-padding 1>&2 & echo FINAL_PREPARE_TAIL_ERROR 1>&2 & exit /b 9"
+        } else {
+            "i=1; while [ $i -le 60 ]; do echo \"early-noise-line-$i-padding-padding-padding\" >&2; i=$((i+1)); done; echo FINAL_PREPARE_TAIL_ERROR >&2; exit 9"
+        };
+        write_prepare_command(&db, &main, cmd).unwrap();
+
+        let created = prepare_worktree(&db, &main, Some("tail-err")).unwrap().expect("worktree");
+        let err = finish_prepare_with_progress(&db, &created, &mut |_| {}).unwrap_err();
+        assert!(err.contains("FINAL_PREPARE_TAIL_ERROR"), "expected trailing failure line in error: {err}");
+        assert!(!err.contains("early-noise-line-1-"), "expected early noise to be evicted from tail: {err}");
     }
 }
