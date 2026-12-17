@@ -1041,3 +1041,105 @@ test('active-turn elicitation preserves custom Other across multi-question steps
   await expect(resolvedStep).toContainText('Select database driver');
   await expect(resolvedStep).not.toContainText('The agent has a question.');
 });
+
+test('custom Other input preserves values sharing preset prefixes across single and multi-select, clears stale preset on Arrow navigation to Other, and handles multi-select Other digit shortcut', async ({ page }) => {
+  await installAcpMock(page, {
+    conversations: [snapshot({
+      id: 'a1',
+      state: 'waiting_permission',
+      pending: ['req-other-prefix'],
+      timeline: [
+        {
+          kind: 'elicitation',
+          id: 'elicitation:el-other-prefix',
+          mode: 'form',
+          message: '请确认部署目标和集群',
+          requestedSchema: {
+            type: 'object',
+            required: ['target', 'clusters'],
+            properties: {
+              target: {
+                type: 'string',
+                title: '目标环境',
+                enum: ['staging', 'prod'],
+                allowOther: true,
+              },
+              clusters: {
+                type: 'array',
+                title: '目标集群',
+                items: {
+                  type: 'string',
+                  anyOf: [
+                    { const: 'staging', title: 'Staging' },
+                    { const: 'prod', title: 'Production' },
+                    { type: 'string', title: 'Other' },
+                  ],
+                },
+              },
+            },
+          },
+          toolCallId: null,
+          elicitationId: null,
+          url: null,
+          site: null,
+          detail: null,
+          decision: 'pending',
+          requestId: 'req-other-prefix',
+          turnId: 'turn-1',
+          subagent: null,
+        },
+      ],
+    })],
+  });
+  await openWorkbench(page);
+
+  const dock = page.locator('[data-acp-ask-dock="expanded"][data-ask-surface="ask"]');
+  await expect(dock).toBeVisible();
+
+  // Step 1 (single-choice): ArrowDown from 'prod' onto 'Other' clears the stale preset value.
+  const prodRadio = dock.locator('[role="radio"][data-choice-value="prod"]');
+  await prodRadio.focus();
+  await page.keyboard.press(' ');
+  await expect(prodRadio).toHaveAttribute('aria-checked', 'true');
+  await page.keyboard.press('ArrowDown');
+  const otherRadio = dock.locator('[role="radio"][data-choice-other]');
+  await expect(otherRadio).toHaveAttribute('aria-checked', 'true');
+  await expect(prodRadio).toHaveAttribute('aria-checked', 'false');
+  await expect(dock.locator('[data-acp-ask-progress]')).toHaveText('已答 0 / 2');
+
+  // Typing 'prod-eu' character by character (passing through preset 'prod') never wipes or flips selection.
+  const singleOtherInput = dock.locator('[data-acp-other-input="target"]');
+  await singleOtherInput.click();
+  await singleOtherInput.pressSequentially('prod-eu');
+  await expect(singleOtherInput).toHaveValue('prod-eu');
+  await expect(otherRadio).toHaveAttribute('aria-checked', 'true');
+  await expect(prodRadio).toHaveAttribute('aria-checked', 'false');
+
+  // Advance to Step 2 (multi-choice with Other).
+  await dock.locator('[data-acp-ask-next]').click();
+  await expect(dock.locator('[data-ask-step="1"]')).toHaveAttribute('data-current', 'true');
+
+  // Window digit shortcut '3' toggles the multi-select Other checkbox and opens the input.
+  await dock.locator('[data-acp-ask-context]').focus();
+  await page.keyboard.press('3');
+  const multiOtherInput = dock.locator('[data-acp-other-input="clusters"]');
+  await expect(multiOtherInput).toBeVisible();
+
+  // Typing 'prod-eu' character by character must NOT check the 'prod' preset checkbox or clear the input.
+  await multiOtherInput.click();
+  await multiOtherInput.pressSequentially('prod-eu');
+  await expect(multiOtherInput).toHaveValue('prod-eu');
+  await expect(dock.locator('[data-choice-mode="multi"] [data-choice-value="prod"] input[type="checkbox"]')).not.toBeChecked();
+
+  // Window digit shortcut '1' checks 'staging' while preserving custom 'prod-eu'.
+  await dock.locator('[data-acp-ask-context]').focus();
+  await page.keyboard.press('1');
+  await expect(dock.locator('[data-choice-mode="multi"] [data-choice-value="staging"] input[type="checkbox"]')).toBeChecked();
+  await expect(multiOtherInput).toHaveValue('prod-eu');
+
+  // Submit and verify verbatim single & multi custom answers.
+  await dock.locator('[data-acp-ask-submit]').click();
+  await expect.poll(() => page.evaluate(() => (window as any).__acpTest.elicitationAnswers)).toEqual([
+    ['a1', 'req-other-prefix', 'accept', { target: 'prod-eu', clusters: ['staging', 'prod-eu'] }],
+  ]);
+});

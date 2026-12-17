@@ -108,6 +108,14 @@ function UrlElicitationCard({
   </section>;
 }
 
+function composeMultiValues(presets: readonly string[], otherOn: boolean, custom: string): string[] {
+  const result = [...presets];
+  if (otherOn && custom.trim() && !result.includes(custom)) {
+    result.push(custom);
+  }
+  return result;
+}
+
 function inputType(field: AcpElicitationField): string {
   if (field.type === 'number' || field.type === 'integer') return 'number';
   switch (field.format) {
@@ -191,6 +199,8 @@ export function AcpElicitationForm({
   const [localValues, setLocalValues] = useState<Record<string, FormValue>>(() => initialFormValues(schema));
   const [localErrors, setLocalErrors] = useState<FormErrors>({});
   const [otherActive, setOtherActive] = useState<Record<string, boolean>>({});
+  const [otherDrafts, setOtherDrafts] = useState<Record<string, string>>({});
+  const [multiPresetState, setMultiPresetState] = useState<Record<string, string[]>>({});
   const [busy, setBusy] = useState('');
   const [failure, setFailure] = useState('');
   const radioRefs = useRef(new Map<string, Array<HTMLButtonElement | null>>());
@@ -277,8 +287,12 @@ export function AcpElicitationForm({
   }
 
   function activateOtherChoice(name: string, currentValue: string, isCustom: boolean) {
+    const restored = otherActive[name]
+      ? (otherDraftsRef.current[name] ?? currentValue)
+      : (isCustom ? currentValue : (otherDraftsRef.current[name] ?? ''));
     setOtherActive((current) => ({ ...current, [name]: true }));
-    const restored = isCustom ? currentValue : (otherDraftsRef.current[name] ?? '');
+    setOtherDrafts((current) => ({ ...current, [name]: restored }));
+    otherDraftsRef.current[name] = restored;
     update(name, restored);
     requestAnimationFrame(() => {
       otherInputRefs.current.get(name)?.focus();
@@ -299,8 +313,17 @@ export function AcpElicitationForm({
     const selectAt = (target: number, deliberate: boolean) => {
       if (allowsOther && target === choices.length) {
         focusRadio(name, target);
-        if (deliberate) activateOtherChoice(name, currentValue, isCustom);
-        else setOtherActive((current) => ({ ...current, [name]: true }));
+        if (deliberate) {
+          activateOtherChoice(name, currentValue, isCustom);
+        } else {
+          const restored = otherActive[name]
+            ? (otherDraftsRef.current[name] ?? currentValue)
+            : (isCustom ? currentValue : (otherDraftsRef.current[name] ?? ''));
+          setOtherActive((current) => ({ ...current, [name]: true }));
+          setOtherDrafts((current) => ({ ...current, [name]: restored }));
+          otherDraftsRef.current[name] = restored;
+          update(name, restored);
+        }
         return;
       }
       if (target < 0 || target >= choices.length) return;
@@ -440,9 +463,14 @@ export function AcpElicitationForm({
       const otherSpec = fieldAllowsOther(field.items);
       const list = Array.isArray(value) ? value : [];
       const presetValues = new Set(choices.map((choice) => choice.value));
-      const customText = list.find((entry) => !presetValues.has(entry)) ?? '';
-      const otherChecked = otherSpec.allowed && (Boolean(otherActive[name]) || customText.length > 0);
-      const presetOnly = list.filter((entry) => presetValues.has(entry));
+      const inferredCustom = list.find((entry) => !presetValues.has(entry)) ?? '';
+      const inferredPresets = list.filter((entry) => presetValues.has(entry));
+      const isOtherActive = name in otherActive ? otherActive[name] : inferredCustom.length > 0;
+      const customText = name in otherDrafts ? otherDrafts[name] : inferredCustom;
+      const checkedPresets = otherSpec.allowed
+        ? (name in multiPresetState ? multiPresetState[name] : inferredPresets)
+        : list;
+      const otherChecked = otherSpec.allowed && isOtherActive;
       return <fieldset key={name} className={styles.field} data-field={name} aria-invalid={!!error || undefined} aria-describedby={describedBy}>
         <legend className={styles.askFieldLegend}>
           {head}
@@ -452,7 +480,7 @@ export function AcpElicitationForm({
         {descNode}
         <div className={styles.choiceList} data-choice-mode="multi">
           {choices.map((choice, index) => {
-            const checked = list.includes(choice.value);
+            const checked = checkedPresets.includes(choice.value);
             return <label key={choice.value} className={styles.choiceCard} data-selected={checked || undefined} data-disabled={disabled || undefined} data-choice-value={choice.value}>
               {index < 9 && <span className={styles.choiceIndex} aria-hidden="true">{index + 1}</span>}
               <input
@@ -460,7 +488,25 @@ export function AcpElicitationForm({
                 className={styles.choiceCheckbox}
                 checked={checked}
                 disabled={disabled}
-                onChange={(event) => update(name, event.currentTarget.checked ? [...list, choice.value] : list.filter((entry) => entry !== choice.value))}
+                onChange={(event) => {
+                  const isChecked = event.currentTarget.checked;
+                  if (!otherSpec.allowed) {
+                    update(name, isChecked ? [...list, choice.value] : list.filter((entry) => entry !== choice.value));
+                    return;
+                  }
+                  const nextPresets = isChecked
+                    ? (checkedPresets.includes(choice.value) ? checkedPresets : [...checkedPresets, choice.value])
+                    : checkedPresets.filter((entry) => entry !== choice.value);
+                  setMultiPresetState((current) => ({ ...current, [name]: nextPresets }));
+                  if (!(name in otherActive) && otherChecked) {
+                    setOtherActive((current) => ({ ...current, [name]: true }));
+                  }
+                  if (!(name in otherDrafts) && customText) {
+                    setOtherDrafts((current) => ({ ...current, [name]: customText }));
+                    otherDraftsRef.current[name] = customText;
+                  }
+                  update(name, composeMultiValues(nextPresets, otherChecked, customText));
+                }}
               />
               <span className={styles.choiceCopy}>
                 <span className={styles.choiceTitle}>{visibleControls(choice.title)}</span>
@@ -478,12 +524,17 @@ export function AcpElicitationForm({
               onChange={(event) => {
                 const checked = event.currentTarget.checked;
                 setOtherActive((current) => ({ ...current, [name]: checked }));
+                setMultiPresetState((current) => (name in current ? current : { ...current, [name]: checkedPresets }));
                 if (checked) {
-                  const saved = otherDraftsRef.current[name] ?? '';
-                  if (saved.trim()) update(name, [...presetOnly, saved]);
+                  const saved = name in otherDrafts ? otherDrafts[name] : (otherDraftsRef.current[name] ?? customText);
+                  setOtherDrafts((current) => ({ ...current, [name]: saved }));
+                  otherDraftsRef.current[name] = saved;
+                  update(name, composeMultiValues(checkedPresets, true, saved));
                   requestAnimationFrame(() => { otherInputRefs.current.get(name)?.focus(); });
                 } else {
-                  update(name, presetOnly);
+                  setOtherDrafts((current) => (name in current ? current : { ...current, [name]: customText }));
+                  otherDraftsRef.current[name] = customText;
+                  update(name, composeMultiValues(checkedPresets, false, customText));
                 }
               }}
             />
@@ -503,8 +554,11 @@ export function AcpElicitationForm({
             disabled={disabled}
             onChange={(event) => {
               const nextText = event.currentTarget.value;
+              setOtherActive((current) => (current[name] ? current : { ...current, [name]: true }));
+              setMultiPresetState((current) => (name in current ? current : { ...current, [name]: checkedPresets }));
+              setOtherDrafts((current) => ({ ...current, [name]: nextText }));
               otherDraftsRef.current[name] = nextText;
-              update(name, nextText.trim() ? [...presetOnly, nextText] : presetOnly);
+              update(name, composeMultiValues(checkedPresets, true, nextText));
             }}
           />
         </div>}
@@ -518,7 +572,11 @@ export function AcpElicitationForm({
       const selectedValue = typeof value === 'string' ? value : '';
       const selectedIndex = choices.findIndex((choice) => choice.value === selectedValue);
       const isCustomSelected = otherSpec.allowed && selectedValue.length > 0 && selectedIndex < 0;
-      const otherSelected = otherSpec.allowed && (Boolean(otherActive[name]) || isCustomSelected);
+      const otherExplicit = Boolean(otherActive[name]);
+      const otherSelected = otherSpec.allowed && (otherExplicit || isCustomSelected);
+      const otherInputValue = otherExplicit
+        ? (otherDrafts[name] ?? selectedValue)
+        : (isCustomSelected ? selectedValue : '');
       const tabIndexTarget = otherSelected ? choices.length : (selectedIndex >= 0 ? selectedIndex : 0);
       return <div key={name} className={styles.field} data-field={name}>
         <div className={styles.askFieldHeader}>
@@ -595,13 +653,15 @@ export function AcpElicitationForm({
             className={styles.fieldInput}
             data-acp-other-input={name}
             placeholder={t('sessions.acpAskOtherPlaceholder')}
-            value={isCustomSelected ? selectedValue : ''}
+            value={otherInputValue}
             disabled={disabled}
             aria-required={isRequired || undefined}
             aria-invalid={!!error || undefined}
             aria-describedby={describedBy}
             onChange={(event) => {
               const nextText = event.currentTarget.value;
+              setOtherActive((current) => (current[name] ? current : { ...current, [name]: true }));
+              setOtherDrafts((current) => ({ ...current, [name]: nextText }));
               otherDraftsRef.current[name] = nextText;
               update(name, nextText);
             }}

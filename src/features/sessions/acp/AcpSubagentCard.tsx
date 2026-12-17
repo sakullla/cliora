@@ -141,7 +141,8 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
   const forceKey = forceOpen ? (revisioned ? `${revealRevision}:locate:${locateNonce}` : `open:${locateNonce}`) : '';
   if (useRevealOnce(`subagent-force:${item.id}`, forceKey, revisioned)) setChoice(true);
 
-  const effectiveChildren = children.length > 0 ? children : loadedItems;
+  const usingLazyHistory = children.length === 0;
+  const effectiveChildren = usingLazyHistory ? loadedItems : children;
 
   // Keep the subagent open by default whenever a nested child carries a live non-docked approval/question card (R4, R7).
   const hasLiveCard = useMemo(() => effectiveChildren.some((child) => {
@@ -514,11 +515,11 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
         onLocateStep={onLocateItem}
         onOpenPath={onOpenPath}
       />}
-      {historyState === 'loading' && !effectiveChildren.length && <p className={styles.subagentHistoryStatus} data-acp-subagent-history-loading="">
+      {usingLazyHistory && historyState === 'loading' && !loadedItems.length && <p className={styles.subagentHistoryStatus} data-acp-subagent-history-loading="">
         <Icon name="refresh" size={11} />
         <span>{t('sessions.acpSubagentLoadingHistory')}</span>
       </p>}
-      {historyState === 'error' && <div className={styles.subagentHistoryError} role="alert" data-acp-subagent-history-error="">
+      {usingLazyHistory && historyState === 'error' && <div className={styles.subagentHistoryError} role="alert" data-acp-subagent-history-error="">
         <Icon name="alert" size={12} />
         <span>{t('sessions.acpSubagentHistoryFailed', { reason: historyError })}</span>
         <button
@@ -526,7 +527,7 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
           className={styles.action}
           data-variant="quiet"
           data-acp-subagent-history-retry=""
-          onClick={() => void loadHistoryPage(loadedItems.length, loadedItems.length > 0)}
+          onClick={() => void loadHistoryPage(nextOffset ?? loadedItems.length, loadedItems.length > 0)}
         >
           {t('sessions.acpSubagentHistoryRetry')}
         </button>
@@ -536,11 +537,11 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
             {effectiveChildren.map(renderChild)}
           </div>
         : historyState !== 'loading' && historyState !== 'error' && !item.plan.length && !item.summary && !item.description && <p className={styles.note}>{t('sessions.acpSubagentEmpty')}</p>}
-      {historyTruncated && <p className={styles.subagentHistoryStatus} data-acp-subagent-history-truncated="">
+      {usingLazyHistory && historyTruncated && <p className={styles.subagentHistoryStatus} data-acp-subagent-history-truncated="">
         <Icon name="info" size={11} />
         <span>{t('sessions.acpSubagentHistoryTruncated')}</span>
       </p>}
-      {nextOffset != null && referenceSessionId && onLoadSubagentHistory && <div className={styles.subagentHistoryStatus}>
+      {usingLazyHistory && nextOffset != null && referenceSessionId && onLoadSubagentHistory && <div className={styles.subagentHistoryStatus}>
         <button
           type="button"
           className={styles.action}

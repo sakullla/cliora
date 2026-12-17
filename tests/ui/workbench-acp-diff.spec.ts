@@ -478,3 +478,42 @@ test('AcpDiffDrawer promotes Twiglane to a primary toolbar action even in narrow
   await ideFallback.click();
   await expect.poll(() => page.evaluate(() => (window as any).__acpTest.ideOpens)).toEqual([['a1', 'vscode', 'C:/work']]);
 });
+
+test('remote SSH and HTTP endpoint sessions never expose local Companion Terminal or Open in IDE fallbacks when Twiglane fails', async ({ page }) => {
+  await installAcpMock(page, {
+    conversations: [
+      diffSnapshot({
+        id: 'ssh-1',
+        hasSshOwner: true,
+        transport: { kind: 'sshStdio', target: 'remote', name: null, host: 'ssh-fixture', scheme: null, secure: null, auth: 'none', generation: 1, phase: 'ready', error: null },
+        services: { kind: 'remote', fs: false, terminal: false, files: false, reason: 'sshTargetChannelUnverified' },
+      }),
+      diffSnapshot({
+        id: 'ep-1',
+        transport: { kind: 'http', target: 'endpoint', name: 'Remote Endpoint', host: '127.0.0.1:4312', scheme: null, secure: false, auth: 'none', generation: 1, phase: 'ready', error: null },
+        connection: { preference: 'v1', requested: 1, version: 1, generation: 1, transport: 'http', target: 'endpoint', downgrade: null, limits: [] },
+        services: { kind: 'endpoint', fs: false, terminal: false, files: false, reason: 'endpointTransportNoTargetAccess' },
+      }),
+    ],
+    failTwiglane: 'Twiglane 远端不可用',
+  });
+  await openWorkbench(page);
+
+  for (const sessionId of ['ssh-1', 'ep-1']) {
+    await page.locator(`[role="tab"][data-session-id="${sessionId}"]`).click();
+    const body = page.locator(`[data-acp-body="${sessionId}"]`);
+    const inspector = body.locator('[data-acp-inspector]');
+    if (!(await inspector.isVisible())) {
+      await page.locator('[data-tool="inspector"]').click();
+      await expect(inspector).toBeVisible();
+    }
+    await inspector.locator('[data-acp-inspector-file="C:/work/src/math.ts"]').click();
+    const drawer = body.locator('[data-acp-diff-drawer]');
+    await expect(drawer).toBeVisible();
+    await drawer.locator('[data-acp-diff-drawer-twiglane]').click();
+    await expect(drawer.locator('[data-acp-diff-drawer-error][data-error-kind="twiglane"]')).toBeVisible();
+    await expect(drawer.locator('[data-acp-diff-twiglane-fallbacks]')).toHaveCount(0);
+    await expect(drawer.locator('[data-acp-diff-twiglane-fallback-terminal]')).toHaveCount(0);
+    await expect(drawer.locator('[data-acp-diff-twiglane-fallback-ide]')).toHaveCount(0);
+  }
+});

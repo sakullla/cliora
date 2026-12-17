@@ -915,4 +915,20 @@ test('5-state AcpPlan renders pending/in_progress/completed/skipped/failed with 
   await subErr.locator('button').first().click();
   await expect(subErr.locator('[data-acp-subagent-history-error]')).toContainText('子会话历史不可用');
   await expect(subErr.locator('[data-acp-subagent-history-retry]')).toBeVisible();
+
+  // If native subagent children arrive later, lazy-history truncation/pagination/error controls hide cleanly.
+  await page.evaluate(() => {
+    const conv = (window as any).__acpTest.conversations.find((item: any) => item.id === 'a1');
+    (window as any).__acpSessionState('a1', {
+      seq: (conv?.seq ?? 1) + 1,
+      timeline: [
+        ...conv.timeline,
+        { kind: 'message', id: 'native-child-msg', role: 'agent', text: 'Native live child update', truncated: false, turnId: 'turn-1', subagent: 'child-err' },
+      ],
+    });
+  });
+  await expect(subErr.locator('[data-acp-subagent-children]')).toContainText('Native live child update');
+  await expect(subErr.locator('[data-acp-subagent-history-error]')).toHaveCount(0);
+  await expect(subErr.locator('[data-acp-subagent-history-truncated]')).toHaveCount(0);
+  await expect(subErr.locator('[data-acp-subagent-load-more]')).toHaveCount(0);
 });

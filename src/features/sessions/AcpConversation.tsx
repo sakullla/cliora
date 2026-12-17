@@ -442,9 +442,13 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   const onCancelWorkItem = useCallback((kind: 'tool' | 'terminal' | 'session', target: string, subagent: string | null) => bridge.current.cancelWorkItem(sessionId, kind, target, subagent), [bridge, sessionId]);
   const onOpenPath = useMemo(() => (canOpenPath ? (target: string, options?: { allowOutside?: boolean }) => bridge.current.openPath(sessionId, target, options) : undefined), [canOpenPath, bridge, sessionId]);
   const onOpenTwiglane = useMemo(() => (canOpenTwiglane ? () => bridge.current.openTwiglane(sessionId) : undefined), [canOpenTwiglane, bridge, sessionId]);
-  const isLocalSession = !snapshot.projectId?.startsWith('remote:') && snapshot.transport?.target !== 'endpoint';
+  const sessionTarget = snapshot.transport?.target ?? snapshot.connection?.target;
+  const isLocalSession = (sessionTarget ? sessionTarget === 'local' : true)
+    && !snapshot.hasSshOwner
+    && !snapshot.projectId?.startsWith('remote:');
+  const hasCompanionTerminalFallback = isLocalSession && (Boolean(bridge.current.openCompanionTerminal) || nativeAvailable);
   const onOpenCompanionTerminal = useMemo(() => {
-    if (!isLocalSession && !bridge.current.openCompanionTerminal) return undefined;
+    if (!hasCompanionTerminalFallback) return undefined;
     return async () => {
       if (bridge.current.openCompanionTerminal) {
         await bridge.current.openCompanionTerminal(sessionId);
@@ -454,9 +458,10 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
         await native.openCompanionTerminal(sessionId);
       }
     };
-  }, [isLocalSession, bridge, sessionId]);
+  }, [hasCompanionTerminalFallback, bridge, sessionId]);
+  const hasOpenInIdeFallback = isLocalSession && (Boolean(bridge.current.openInIde) || nativeAvailable || Boolean(onOpenPath));
   const onOpenInIde = useMemo(() => {
-    if (!isLocalSession && !bridge.current.openInIde) return undefined;
+    if (!hasOpenInIdeFallback) return undefined;
     return async () => {
       if (bridge.current.openInIde) {
         await bridge.current.openInIde(sessionId);
@@ -475,7 +480,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
         await onOpenPath(snapshotRef.current.directory);
       }
     };
-  }, [isLocalSession, bridge, sessionId, onOpenPath]);
+  }, [hasOpenInIdeFallback, bridge, sessionId, onOpenPath]);
   const onLoadSubagentHistory = useCallback(
     (childSessionId: string, offset: number | null, limit: number | null) => (
       bridge.current.loadSubagentHistory

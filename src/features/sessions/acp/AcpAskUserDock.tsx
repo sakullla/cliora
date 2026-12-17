@@ -900,18 +900,36 @@ export function AcpActionDock({
           }
           if (index < 0 || index >= choices.length) return;
           event.preventDefault();
+          const radios = dock.querySelectorAll<HTMLButtonElement>('[data-choice-mode="single"] [role="radio"]');
+          if (radios[index] && !radios[index].disabled) {
+            radios[index].click();
+            if (!shouldAutoAdvanceOnSingleSelect(step, ctx.activeAskIndex, ctx.askStepsLength)) {
+              radios[index].focus();
+            }
+            return;
+          }
           ctx.handleFormSingleChoiceSelect(step, ctx.activeAskIndex, step.primaryField.name, choices[index].value);
           if (!shouldAutoAdvanceOnSingleSelect(step, ctx.activeAskIndex, ctx.askStepsLength)) {
-            const radios = dock.querySelectorAll<HTMLButtonElement>('[data-choice-mode="single"] [role="radio"]');
             radios[index]?.focus();
           }
           return;
         }
         if (step.primaryField.inputKind === 'multi') {
           const choices = fieldChoices(step.primaryField.field.items ?? {});
+          const allowsOther = fieldAllowsOther(step.primaryField.field.items).allowed;
           const index = digit - 1;
+          if (allowsOther && index === choices.length) {
+            event.preventDefault();
+            dock.querySelector<HTMLInputElement>('[data-choice-mode="multi"] [data-choice-other] input[type="checkbox"]')?.click();
+            return;
+          }
           if (index < 0 || index >= choices.length) return;
           event.preventDefault();
+          const checkboxes = dock.querySelectorAll<HTMLInputElement>('[data-choice-mode="multi"] [data-choice-value] input[type="checkbox"]');
+          if (checkboxes[index] && !checkboxes[index].disabled) {
+            checkboxes[index].click();
+            return;
+          }
           const fieldName = step.primaryField.name;
           const choiceValue = choices[index].value;
           const schema = step.item.requestedSchema ?? { properties: {} };
