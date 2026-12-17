@@ -4298,12 +4298,11 @@ pub async fn acp_permission_rule_delete(app: AppHandle, id: String) -> Result<()
 }
 
 /// Close a conversation for good: the agent ends, any companion terminals bound
-/// to it are cascade-closed, and its restore record is forgotten so a restart
-/// does not bring back a tab the user closed.
+/// to it are cascade-closed inside `acp::close`, and its restore record is
+/// forgotten so a restart does not bring back a tab the user closed.
 #[tauri::command]
 pub async fn acp_close(app: AppHandle, session_id: String) -> Result<(), ApiError> {
     blocking(move || {
-        let _ = crate::session_host::close_for_owner(&session_id);
         let db = app.state::<AppState>().database(&app)?;
         crate::workbench_restore::close_conversation(&db, &session_id).map_err(native_error)
     })
@@ -4924,6 +4923,15 @@ pub(crate) fn workbench_local_directory(id: &str) -> Result<Option<PathBuf>, Str
     crate::session_host::local_directory(id).or_else(|_| crate::acp::local_directory(id))
 }
 
+/// Local working directory of a top-level session eligible to own companion
+/// terminals. Companion terminals themselves are rejected so they cannot nest.
+pub(crate) fn companion_owner_local_directory(id: &str) -> Result<Option<PathBuf>, String> {
+    if crate::session_host::is_companion(id) {
+        return Err("伴随终端不能作为另一个伴随终端的所属会话".into());
+    }
+    crate::session_host::local_owner_directory(id).or_else(|_| crate::acp::local_directory(id))
+}
+
 #[tauri::command]
 pub async fn workbench_git_context(app: AppHandle, session_id: String) -> Result<Option<crate::git_context::GitContext>, ApiError> {
     blocking(move || {
@@ -5009,18 +5017,20 @@ pub async fn workspace_git_changes(directory: String) -> Result<crate::acp::AcpW
     .await
 }
 
+fn open_companion_terminal_sync(
+    owner_session_id: &str,
+) -> Result<crate::session_host::CompanionTerminalSnapshot, String> {
+    let directory = companion_owner_local_directory(owner_session_id)?
+        .ok_or_else(|| "仅本地会话支持打开伴随终端".to_owned())?;
+    crate::session_host::open_companion(owner_session_id, &directory)
+}
+
 /// Open an isolated local companion PTY terminal bound to a live local session.
 #[tauri::command]
 pub async fn open_companion_terminal(
     owner_session_id: String,
 ) -> Result<crate::session_host::CompanionTerminalSnapshot, ApiError> {
-    blocking(move || {
-        let directory = workbench_local_directory(&owner_session_id)
-            .map_err(native_error)?
-            .ok_or_else(|| native_error("仅本地会话支持打开伴随终端".into()))?;
-        crate::session_host::open_companion(&owner_session_id, &directory).map_err(native_error)
-    })
-    .await
+    blocking(move || open_companion_terminal_sync(&owner_session_id).map_err(native_error)).await
 }
 
 /// List isolated companion terminals currently bound to `owner_session_id`.
@@ -7765,6 +7775,24 @@ pub fn set_tool_icon(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn open_companion_terminal_sync_rejects_nested_companion_owner() {
+        let dir = tempfile::tempdir().unwrap();
+        let owner_id = format!("test-owner-{}", uuid::Uuid::new_v4());
+        let companion = crate::session_host::open_companion(&owner_id, dir.path()).unwrap();
+        struct Cleanup(String);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = crate::session_host::close_for_owner(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(owner_id.clone());
+
+        let err = open_companion_terminal_sync(&companion.id).unwrap_err();
+        assert!(err.contains("伴随终端"), "{err}");
+        assert!(crate::session_host::list_companions(&companion.id).is_empty());
+    }
 
     #[test]
     fn remote_acp_twiglane_origins_resolve_live_restored_and_persisted_reviews() {

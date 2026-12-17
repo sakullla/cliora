@@ -1289,6 +1289,66 @@ fn remote_acp_plan(
     remote_acp_plan_with_dirs(adapter, target, directory, request, &[])
 }
 
+const MAX_ADDITIONAL_DIRECTORIES: usize = 16;
+const MAX_ADDITIONAL_DIRECTORY_BYTES: usize = 32 * 1024;
+
+fn validate_acp_additional_directories(
+    directories: &[String],
+    remote: bool,
+) -> Result<Vec<String>, LaunchPlanError> {
+    if directories.len() > MAX_ADDITIONAL_DIRECTORIES {
+        return Err(LaunchPlanError::new(
+            LaunchStage::Tool,
+            format!("additionalDirectories：附加目录最多 {MAX_ADDITIONAL_DIRECTORIES} 个"),
+        ));
+    }
+    let mut clean = Vec::with_capacity(directories.len());
+    for (index, raw) in directories.iter().enumerate() {
+        if raw.chars().any(char::is_control) {
+            return Err(LaunchPlanError::new(
+                LaunchStage::Tool,
+                format!("additionalDirectories[{index}]：路径包含无效字符"),
+            ));
+        }
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Err(LaunchPlanError::new(
+                LaunchStage::Tool,
+                format!("additionalDirectories[{index}]：附加目录不能为空"),
+            ));
+        }
+        if trimmed.starts_with('-') {
+            return Err(LaunchPlanError::new(
+                LaunchStage::Tool,
+                format!("additionalDirectories[{index}]：附加目录不能以 '-' 开头"),
+            ));
+        }
+        if remote {
+            if trimmed.len() > MAX_ADDITIONAL_DIRECTORY_BYTES {
+                return Err(LaunchPlanError::new(
+                    LaunchStage::Tool,
+                    format!("additionalDirectories[{index}]：路径过长"),
+                ));
+            }
+            if !trimmed.starts_with('/') {
+                return Err(LaunchPlanError::new(
+                    LaunchStage::Tool,
+                    format!("additionalDirectories[{index}]：远程附加目录必须是 POSIX 绝对路径"),
+                ));
+            }
+        } else {
+            crate::safe_fs::check_syntax(Path::new(trimmed)).map_err(|message| {
+                LaunchPlanError::new(
+                    LaunchStage::Tool,
+                    format!("additionalDirectories[{index}]：{message}"),
+                )
+            })?;
+        }
+        clean.push(trimmed.to_owned());
+    }
+    Ok(clean)
+}
+
 fn validate_acp_session_options(
     adapter: &dyn CliAdapter,
     version: Option<&str>,
@@ -1333,6 +1393,7 @@ fn remote_acp_plan_with_dirs(
     if !directory.starts_with('/') || directory.chars().any(char::is_control) {
         return Err(issue("远程 ACP 需要 POSIX 主机上的绝对工作目录".into()));
     }
+    let validated_directories = validate_acp_additional_directories(additional_directories, true)?;
     if request.agent.is_some() && !adapter.acp_accepts_agent() {
         return Err(issue("ACP 对话不接受终端启动参数".into()));
     }
@@ -1378,7 +1439,7 @@ fn remote_acp_plan_with_dirs(
     let launch_ctx = crate::adapters::AcpLaunchContext {
         mode: request.mode,
         agent: request.agent.clone(),
-        additional_directories: additional_directories.to_vec(),
+        additional_directories: validated_directories,
         sandbox: request
             .session_options
             .as_ref()
@@ -2121,6 +2182,14 @@ pub fn plan_envelope_with_progress(
     {
         envelope.request.project_id = None;
     }
+    let is_remote_resume_or_reattach = matches!(
+        envelope.request.remote_intent,
+        Some(
+            RemoteLaunchIntent::Reattach { .. }
+                | RemoteLaunchIntent::Resume { .. }
+                | RemoteLaunchIntent::Conversation { .. }
+        )
+    );
     let login = if envelope.acp_terminal_login {
         let request = &envelope.request;
         if request.interaction != Some(InteractionMode::Terminal) || request.mode != LaunchMode::Normal
@@ -2138,6 +2207,12 @@ pub fn plan_envelope_with_progress(
         }
         args
     } else { None };
+    if !initial_attachments.is_empty() && is_remote_resume_or_reattach {
+        return Err(LaunchPlanError::new(
+            LaunchStage::Tool,
+            "initialAttachments：恢复或重连既有会话不能同时发送初始附件".into(),
+        ));
+    }
     let worktree = WorktreeLaunch {
         intent: envelope.worktree_intent,
         task_text: envelope.task_text,
@@ -2198,6 +2273,14 @@ pub fn plan_envelope_with_progress(
         plan.protocol = crate::acp::ProtocolPreference::V1Only;
     } else if let Some(protocol) = requested_protocol {
         plan.protocol = protocol;
+    }
+    if !initial_attachments.is_empty()
+        && (plan.resume_native_id.is_some() || is_remote_resume_or_reattach)
+    {
+        return Err(LaunchPlanError::new(
+            LaunchStage::Tool,
+            "initialAttachments：恢复或重连既有会话不能同时发送初始附件".into(),
+        ));
     }
     plan.session_environment = session_environment;
     plan.initial_attachments = initial_attachments;
@@ -2380,6 +2463,7 @@ fn resolve_interaction_with_dirs(
             "ACP 对话不接受 Agent 或会话参数，请在设置中改用终端启动".into(),
         ));
     }
+    let validated_directories = validate_acp_additional_directories(additional_directories, false)?;
     let mut command = adapter
         .acp_command(home, Some(Path::new(&installation.path)), version)
         .map_err(|issue| {
@@ -2393,7 +2477,7 @@ fn resolve_interaction_with_dirs(
     let launch_ctx = crate::adapters::AcpLaunchContext {
         mode: request.mode,
         agent: request.agent.clone(),
-        additional_directories: additional_directories.to_vec(),
+        additional_directories: validated_directories,
         sandbox: request
             .session_options
             .as_ref()
@@ -5220,5 +5304,204 @@ b".into()),
         refused.request.interaction = Some(InteractionMode::Acp);
         refused.request.agent = Some("reviewer".into());
         assert!(plan_envelope(&db, &registry, temp.path(), refused).is_err());
+    }
+
+    #[test]
+    fn additional_directories_are_validated_before_adapter_acp_launch_args() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = Database::open(&temp.path().join("app.db")).unwrap();
+        let work = temp.path().join("work");
+        std::fs::create_dir(&work).unwrap();
+
+        let agy_dir = temp.path().join(".local").join("bin");
+        std::fs::create_dir_all(&agy_dir).unwrap();
+        let agy_bin = agy_dir.join(format!("agy{}", std::env::consts::EXE_SUFFIX));
+        std::fs::write(&agy_bin, "#!/bin/sh\n").unwrap();
+        let registry = Registry::builtins().with_fixture_installation_at(
+            "antigravity",
+            "1.5.31",
+            format!(".local/bin/agy{}", std::env::consts::EXE_SUFFIX),
+        );
+
+        let local_case = |dirs: Vec<String>| {
+            let mut req = envelope();
+            req.request.tool_id = "antigravity".into();
+            req.request.directory = Some(work.display().to_string());
+            req.request.interaction = Some(InteractionMode::Acp);
+            req.additional_directories = dirs;
+            plan_envelope(&db, &registry, temp.path(), req)
+        };
+
+        for bad in [
+            vec!["".into()],
+            vec!["   ".into()],
+            vec!["relative/docs".into()],
+            vec!["--dangerously-skip-permissions".into()],
+            vec!["-x".into()],
+            vec![format!("{}\n--evil", work.display())],
+            vec![format!("{}\0tail", work.display())],
+        ] {
+            let err = local_case(bad.clone()).unwrap_err();
+            assert!(
+                err.message.contains("additionalDirectories"),
+                "expected additionalDirectories error for {bad:?}, got {}",
+                err.message
+            );
+        }
+
+        let too_many: Vec<String> = (0..=MAX_ADDITIONAL_DIRECTORIES)
+            .map(|i| temp.path().join(format!("extra-{i}")).display().to_string())
+            .collect();
+        let err = local_case(too_many).unwrap_err();
+        assert!(err.message.contains("最多"), "{}", err.message);
+
+        // Remote ACP enforces POSIX absolute paths, control chars, flags, and count cap too.
+        let target = crate::remote::RemoteTarget {
+            id: "t-dirs".into(),
+            name: "host".into(),
+            host: "example.invalid".into(),
+            port: 22,
+            user: "dev".into(),
+            auth_method: "key".into(),
+            identity_file: None,
+            ssh_config: None,
+            default_path: None,
+            enabled: true,
+            created_at: 0,
+            updated_at: 0,
+        };
+        let remote_req = LaunchRequest {
+            tool_id: "antigravity".into(),
+            project_id: Some("remote:p1".into()),
+            session_id: None,
+            directory: None,
+            initial_prompt: None,
+            mode: LaunchMode::Normal,
+            resume_latest: false,
+            remote_intent: Some(RemoteLaunchIntent::New),
+            agent: None,
+            session_options: None,
+            interaction: Some(InteractionMode::Acp),
+        };
+        let agy = registry.get("antigravity").unwrap();
+        for bad in [
+            vec!["".into()],
+            vec!["docs".into()],
+            vec!["C:\\work".into()],
+            vec!["--add-dir".into()],
+            vec!["/srv/a\nb".into()],
+        ] {
+            let err = remote_acp_plan_with_dirs(agy, &target, "/srv/work", &remote_req, &bad)
+                .unwrap_err();
+            assert!(
+                err.message.contains("additionalDirectories"),
+                "expected remote additionalDirectories error for {bad:?}, got {}",
+                err.message
+            );
+        }
+        let remote_too_many: Vec<String> = (0..=MAX_ADDITIONAL_DIRECTORIES)
+            .map(|i| format!("/srv/extra-{i}"))
+            .collect();
+        assert!(
+            remote_acp_plan_with_dirs(agy, &target, "/srv/work", &remote_req, &remote_too_many)
+                .is_err()
+        );
+        // Valid POSIX remote additional directories pass validation and are trimmed.
+        assert_eq!(
+            validate_acp_additional_directories(&[" /srv/shared ".into()], true).unwrap(),
+            vec!["/srv/shared".to_owned()]
+        );
+        let mut opencode_remote = remote_req;
+        opencode_remote.tool_id = "open_code".into();
+        let ok = remote_acp_plan_with_dirs(
+            registry.get("open_code").unwrap(),
+            &target,
+            "/srv/work",
+            &opencode_remote,
+            &[" /srv/shared ".into()],
+        )
+        .unwrap();
+        assert_eq!(ok.interaction, InteractionMode::Acp);
+    }
+
+    #[test]
+    fn remote_acp_conversation_reattach_and_resume_reject_initial_attachments() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = Database::open(&temp.path().join("app.db")).unwrap();
+        db.update_preferences(|prefs| prefs.remote_ssh_enabled = true)
+            .unwrap();
+        let target = crate::remote::save_target(
+            &db,
+            crate::remote::RemoteTarget {
+                id: "t-att".into(),
+                name: "host".into(),
+                host: "example.invalid".into(),
+                port: 22,
+                user: "dev".into(),
+                auth_method: "key".into(),
+                identity_file: None,
+                ssh_config: None,
+                default_path: None,
+                enabled: true,
+                created_at: 0,
+                updated_at: 0,
+            },
+        )
+        .unwrap();
+        let project = crate::remote::save_project(
+            &db,
+            crate::remote::RemoteProject {
+                id: "p-att".into(),
+                target_id: target.id.clone(),
+                name: "repo".into(),
+                path: "/srv/repo".into(),
+                preferred_tool: None,
+                updated_at: 0,
+            },
+        )
+        .unwrap();
+        let registry = Registry::builtins();
+        let attachment = crate::acp::AcpAttachment::File {
+            path: "src/main.rs".into(),
+        };
+
+        let make_remote_env = |intent: Option<RemoteLaunchIntent>| {
+            let mut req = envelope();
+            req.request.tool_id = "open_code".into();
+            req.request.project_id = Some(format!("remote:{}", project.id));
+            req.request.directory = Some("/srv/repo".into());
+            req.request.interaction = Some(InteractionMode::Acp);
+            req.request.remote_intent = intent;
+            req.initial_attachments = vec![attachment.clone()];
+            req
+        };
+
+        // Brand-new remote ACP launch preserves initial_attachments.
+        let fresh = plan_envelope(&db, &registry, temp.path(), make_remote_env(Some(RemoteLaunchIntent::New)))
+            .unwrap();
+        assert_eq!(fresh.interaction, InteractionMode::Acp);
+        assert_eq!(fresh.initial_attachments.len(), 1);
+
+        // Remote ACP Conversation resume, Reattach, and Resume all refuse initial_attachments
+        // instead of silently dropping them or bypassing remote resume guards.
+        for intent in [
+            RemoteLaunchIntent::Conversation {
+                native_id: "native-1".into(),
+            },
+            RemoteLaunchIntent::Reattach {
+                remote_session_id: "rs-1".into(),
+            },
+            RemoteLaunchIntent::Resume {
+                remote_session_id: "rs-1".into(),
+            },
+        ] {
+            let err = plan_envelope(&db, &registry, temp.path(), make_remote_env(Some(intent.clone())))
+                .unwrap_err();
+            assert!(
+                err.message.contains("initialAttachments"),
+                "expected initialAttachments rejection for {intent:?}, got {}",
+                err.message
+            );
+        }
     }
 }

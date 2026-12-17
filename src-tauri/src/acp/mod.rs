@@ -6330,6 +6330,7 @@ pub fn close(id: &str) -> Result<(), String> {
         }
         detach(id);
     }
+    let _ = crate::session_host::close_for_owner(id);
     Ok(())
 }
 
@@ -11098,6 +11099,49 @@ mod refinement_tests {
         );
 
         close(&snap.id).unwrap();
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn acp_close_cascade_closes_bound_companion_terminals() {
+        let directory = temp_dir();
+        let (io, mut agent) = pair();
+        let worker = std::thread::spawn(move || {
+            let init = agent.next_line();
+            reply(
+                &agent,
+                &init,
+                json!({
+                    "protocolVersion": 2,
+                    "info": { "name": "test-agent", "title": "Test", "version": "1.0.0" },
+                    "capabilities": { "session": {} }
+                }),
+            );
+            let created = agent.next_line();
+            assert_eq!(created["method"], "session/new");
+            reply(&agent, &created, json!({ "sessionId": "acp-companion-owner" }));
+            agent.stay_connected();
+        });
+
+        let snap = open(v2_spec(directory.path()), io).unwrap();
+        struct OwnerCleanup(String);
+        impl Drop for OwnerCleanup {
+            fn drop(&mut self) {
+                let _ = crate::session_host::close_for_owner(&self.0);
+            }
+        }
+        let _cleanup = OwnerCleanup(snap.id.clone());
+
+        let companion = crate::session_host::open_companion(&snap.id, directory.path()).unwrap();
+        assert_eq!(crate::session_host::list_companions(&snap.id).len(), 1);
+        assert!(crate::session_host::is_companion(&companion.id));
+
+        // Closing via acp::close (the shared path used by desktop acp_close,
+        // workbench_restore::close_conversation, and mobile_remote RpcRequest::AcpClose)
+        // must reclaim all companion PTYs bound to this ACP session.
+        close(&snap.id).unwrap();
+        assert!(crate::session_host::list_companions(&snap.id).is_empty());
+        assert!(crate::session_host::local_directory(&companion.id).is_err());
         worker.join().unwrap();
     }
 }

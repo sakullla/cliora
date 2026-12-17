@@ -855,6 +855,9 @@ fn open_companion_with_command(
     if owner.is_empty() {
         return Err("缺少所属会话 ID，无法打开伴随终端".into());
     }
+    if is_companion(owner) {
+        return Err("伴随终端不能作为另一个伴随终端的所属会话".into());
+    }
     let canonical = directory
         .canonicalize()
         .map_err(|_| "工作目录不存在或无法访问，无法打开伴随终端".to_string())?;
@@ -1071,9 +1074,30 @@ pub fn replay(id: &str) -> Result<String, String> {
     Ok(replay_snapshot(id)?.data_base64)
 }
 
+/// Whether `id` is an isolated companion terminal session.
+pub fn is_companion(id: &str) -> bool {
+    sessions()
+        .get(id)
+        .is_some_and(|session| session.companion_owner.is_some())
+}
+
 /// Working directory of a local session. Remote sessions run elsewhere, so they have none here.
 pub fn local_directory(id: &str) -> Result<Option<std::path::PathBuf>, String> {
     let session = lookup(id)?;
+    let directory = session.directory.lock().map_err(|_| "会话状态不可用")?.clone();
+    if session.remote || directory.trim().is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(std::path::PathBuf::from(directory)))
+}
+
+/// Working directory of a top-level local session eligible to own companion
+/// terminals. Rejects companion sessions so companion terminals can never nest.
+pub fn local_owner_directory(id: &str) -> Result<Option<std::path::PathBuf>, String> {
+    let session = lookup(id)?;
+    if session.companion_owner.is_some() {
+        return Err("伴随终端不能作为另一个伴随终端的所属会话".into());
+    }
     let directory = session.directory.lock().map_err(|_| "会话状态不可用")?.clone();
     if session.remote || directory.trim().is_empty() {
         return Ok(None);
@@ -2624,5 +2648,37 @@ while ($null -ne [Console]::ReadLine()) {}
         let dir = tempfile::tempdir().unwrap();
         assert!(open_companion("", dir.path()).is_err());
         assert!(open_companion("owner-1", &dir.path().join("does-not-exist")).is_err());
+    }
+
+    #[test]
+    fn local_owner_directory_and_open_companion_reject_nested_companion_owner() {
+        let _guard = lock_for_tests();
+        let dir = tempfile::tempdir().unwrap();
+        let (shell, args) = shell_executable().unwrap();
+        let companion = open_companion_with_command(
+            "owner-top",
+            dir.path(),
+            shell.clone(),
+            args.clone(),
+            "test-shell".into(),
+        )
+        .unwrap();
+
+        assert!(is_companion(&companion.id));
+        assert!(local_directory(&companion.id).unwrap().is_some());
+        let owner_err = local_owner_directory(&companion.id).unwrap_err();
+        assert!(owner_err.contains("伴随终端"), "{owner_err}");
+        let nested_err = open_companion_with_command(
+            &companion.id,
+            dir.path(),
+            shell,
+            args,
+            "test-shell".into(),
+        )
+        .unwrap_err();
+        assert!(nested_err.contains("伴随终端"), "{nested_err}");
+        assert!(list_companions(&companion.id).is_empty());
+
+        close_companion(&companion.id).unwrap();
     }
 }
