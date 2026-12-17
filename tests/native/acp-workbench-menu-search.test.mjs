@@ -45,6 +45,17 @@ const STAGE_LABELS = {
   menuShortcuts: '键盘快捷键',
   acpEndTurn: '结束本轮',
   acpEndTurnHint: '结束本轮提示',
+  findLabel: '查找对话内容',
+  findShortcut: 'Ctrl+Shift+F',
+  openInIde: '在 IDE 打开',
+  companionTerminal: '切换伴随终端',
+  companionTerminalShortcut: 'Ctrl+`',
+  acpOutline: '大纲',
+  acpOutlineShortcut: 'Ctrl+Shift+E',
+  splitView: '分屏',
+  splitViewShortcut: 'Ctrl+Shift+D',
+  continueOnMobile: '在手机上继续',
+  continueOnMobileHint: '接力二维码提示',
   closeLabel: '关闭会话',
   closeHint: '关闭提示',
 };
@@ -128,8 +139,14 @@ function toolItem(id, title, outputText, turnId = 't1') {
   };
 }
 
-test('buildStageMoreMenu produces a tiered <=8 level-1 menu with a More submenu, includes revoke-grants, and removes duplicates (R7)', () => {
+test('buildStageMoreMenu produces a tiered <=8 level-1 menu with a More submenu, includes folded stage tools & revoke-grants, and removes duplicates (R3, R7)', () => {
   let revoked = 0;
+  let openedIde = 0;
+  let toggledCompanion = 0;
+  let toggledOutline = 0;
+  let toggledSplit = 0;
+  let openedMobile = 0;
+  let openedFind = 0;
   const nodes = buildStageMoreMenu({
     isAcp: true,
     acpIsLive: true,
@@ -148,8 +165,25 @@ test('buildStageMoreMenu produces a tiered <=8 level-1 menu with a More submenu,
     worktreeCount: 3,
     pinned: true,
     archived: false,
+    findOpen: true,
+    canOpenInIde: true,
+    canCompanionTerminal: true,
+    companionOpen: true,
+    outlineOpen: false,
+    showSplit: true,
+    splitActive: true,
+    splitDisabled: false,
+    canContinueOnMobile: true,
     labels: { ...STAGE_LABELS, archiveLabel: '归档会话', moreSubmenuLabel: '更多' },
-    callbacks: { onRevokeGrants: () => { revoked += 1; } },
+    callbacks: {
+      onRevokeGrants: () => { revoked += 1; },
+      onFind: () => { openedFind += 1; },
+      onOpenInIde: () => { openedIde += 1; },
+      onToggleCompanionTerminal: () => { toggledCompanion += 1; },
+      onToggleOutline: () => { toggledOutline += 1; },
+      onToggleSplit: () => { toggledSplit += 1; },
+      onContinueOnMobile: () => { openedMobile += 1; },
+    },
   });
 
   // Compact level 1 (<= 8 entries) with exactly one "More" submenu for secondary items.
@@ -161,6 +195,39 @@ test('buildStageMoreMenu produces a tiered <=8 level-1 menu with a More submenu,
 
   const allActions = flattenMenuActions(nodes);
   const byId = new Map(allActions.map((item) => [item.id, item]));
+
+  assert.equal(byId.get('find-session')?.dataAttrs?.['data-stage-menu-find'], '');
+  assert.equal(byId.get('find-session')?.checked, true);
+  assert.equal(byId.get('find-session')?.shortcut, 'Ctrl+Shift+F');
+  byId.get('find-session')?.onSelect?.();
+  assert.equal(openedFind, 1);
+
+  assert.equal(byId.get('stage-open-ide')?.dataAttrs?.['data-stage-menu-ide'], '');
+  byId.get('stage-open-ide')?.onSelect?.();
+  assert.equal(openedIde, 1);
+
+  assert.equal(byId.get('companion-terminal')?.dataAttrs?.['data-stage-menu-companion'], '');
+  assert.equal(byId.get('companion-terminal')?.checked, true);
+  assert.equal(byId.get('companion-terminal')?.shortcut, 'Ctrl+`');
+  byId.get('companion-terminal')?.onSelect?.();
+  assert.equal(toggledCompanion, 1);
+
+  assert.equal(byId.get('acp-outline')?.dataAttrs?.['data-stage-menu-outline'], '');
+  assert.equal(byId.get('acp-outline')?.shortcut, 'Ctrl+Shift+E');
+  byId.get('acp-outline')?.onSelect?.();
+  assert.equal(toggledOutline, 1);
+
+  assert.equal(byId.get('stage-split')?.dataAttrs?.['data-stage-menu-split'], '');
+  assert.equal(byId.get('stage-split')?.checked, true);
+  assert.equal(byId.get('stage-split')?.shortcut, 'Ctrl+Shift+D');
+  byId.get('stage-split')?.onSelect?.();
+  assert.equal(toggledSplit, 1);
+
+  assert.equal(byId.get('mobile-handoff')?.dataAttrs?.['data-stage-menu-mobile'], '');
+  byId.get('mobile-handoff')?.onSelect?.();
+  assert.equal(openedMobile, 1);
+
+  assert.equal(byId.get('task-changes')?.dataAttrs?.['data-stage-menu-twiglane'], '');
 
   assert.equal(byId.get('acp-history')?.dataAttrs?.['data-acp-menu-history'], '');
   assert.equal(byId.get('acp-fork')?.dataAttrs?.['data-acp-menu-fork'], '');
@@ -475,6 +542,11 @@ test('SessionWorkbench & App wire flattened WorkbenchMenu, fork/summary prefill,
   assert.doesNotMatch(workbenchSrc, /peekSessionId/);
   // ADR-2: auto-approval has one state expression (the composer switch); the title bar has no badge.
   assert.doesNotMatch(workbenchSrc, /data-acp-auto-approve-badge/);
+  // R3 / ADR-2: minimalist stage header removes secondary tool buttons while keeping headless IDE picker.
+  assert.match(workbenchSrc, /<OpenInIdeMenu[\s\S]*headless/);
+  for (const removedAttr of ['data-stage-outline', 'data-tool="companion-terminal"', 'data-stage-twiglane=""', 'data-tool="split"', 'data-tool="mobile-handoff"']) {
+    assert.ok(!workbenchSrc.includes(removedAttr), `stage header should not directly render ${removedAttr}`);
+  }
 
   assert.doesNotMatch(menuSrc, /setRootBox\(\s*null\s*\)/);
   assert.match(menuSrc, /setRootBox\(\(prev\)\s*=>/);

@@ -2986,28 +2986,6 @@
   box-shadow: var(--wb-pill-active-shadow);
 }
 
-.worktreeRowTag {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-0_75);
-  max-width: 108px;
-  padding: 0 var(--space-1_25);
-  border-radius: var(--radius-xs);
-  background: color-mix(in srgb, var(--accent) 11%, transparent);
-  color: var(--accent);
-  font-size: var(--fs-micro);
-  font-weight: var(--fw-medium);
-  line-height: 16px;
-  flex-shrink: 1;
-  min-width: 0;
-}
-
-.worktreeRowBranch {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .worktreeCopySummary {
   display: flex;
   flex-direction: column;

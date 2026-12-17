@@ -2,6 +2,16 @@ import { type Page } from '@playwright/test';
 import { expect, test } from './sharedPage';
 import { agentMessage, installAcpMock, openWorkbench, snapshot, toolItem } from './acpMock';
 
+async function openStageMoreSubmenu(page: Page) {
+  await page.locator('[data-tool="more"]').click();
+  const root = page.locator('[data-workbench-menu="root"]');
+  await expect(root).toBeVisible();
+  await root.locator('[data-workbench-menu-more]').click();
+  const submenu = page.locator('[data-workbench-menu="submenu"]');
+  await expect(submenu).toBeVisible();
+  return submenu;
+}
+
 /**
  * T4 Playwright E2E coverage (synthetic Tauri IPC):
  * - Desktop Shell sidebar status capsule & lightweight one-step "Continue on phone" handoff dialog
@@ -694,9 +704,11 @@ test('sidebar capsule & workbench handoff entries are hidden when off, appear wh
   // All mobile remote desktop entries stay hidden while mobile remote control is disabled,
   // while SSH remote host switcher remains visible and unaffected.
   const capsule = page.locator('[data-mobile-remote-capsule]');
-  const stageBtn = page.locator('[data-tool="mobile-handoff"]');
   await expect(capsule).toHaveCount(0);
-  await expect(stageBtn).toHaveCount(0);
+  await expect(page.locator('[data-tool="mobile-handoff"]')).toHaveCount(0);
+  const disabledStageSubmenu = await openStageMoreSubmenu(page);
+  await expect(disabledStageSubmenu.locator('[data-stage-menu-mobile]')).toHaveCount(0);
+  await page.keyboard.press('Escape');
   await expect(page.locator('.sidebar-host')).toBeVisible();
 
   const sessionTab = page.locator('[role="tab"][data-session-id="a1"]');
@@ -729,9 +741,11 @@ test('sidebar capsule & workbench handoff entries are hidden when off, appear wh
   expect(Math.abs(hostMidY - capsuleMidY)).toBeLessThanOrEqual(4);
   expect(Math.abs(hostMidY - themeMidY)).toBeLessThanOrEqual(4);
 
-  // Clicking the workbench handoff action opens the dialog and immediately displays Web/PWA QR code + short code.
-  await expect(stageBtn).toBeVisible();
-  await stageBtn.click();
+  // Clicking the workbench handoff action inside Stage More -> More opens the dialog and immediately displays Web/PWA QR code + short code.
+  const enabledStageSubmenu = await openStageMoreSubmenu(page);
+  const stageMenuMobile = enabledStageSubmenu.locator('[data-stage-menu-mobile]');
+  await expect(stageMenuMobile).toBeVisible();
+  await stageMenuMobile.click();
   const dialog = page.locator('[data-mobile-handoff-dialog]');
   await expect(dialog).toBeVisible();
   await expect(dialog.locator('[data-mobile-pair-qr]')).toBeVisible();
@@ -757,7 +771,9 @@ test('sidebar capsule & workbench handoff entries are hidden when off, appear wh
   await dialog.getByRole('button', { name: '关闭远程控制' }).click();
   await expect(dialog).toHaveCount(0);
   await expect(capsule).toHaveCount(0);
-  await expect(stageBtn).toHaveCount(0);
+  const reDisabledStageSubmenu = await openStageMoreSubmenu(page);
+  await expect(reDisabledStageSubmenu.locator('[data-stage-menu-mobile]')).toHaveCount(0);
+  await page.keyboard.press('Escape');
   await expect(page.locator('.sidebar-host')).toBeVisible();
 
   await sessionTab.click({ button: 'right' });
@@ -899,10 +915,12 @@ test('workbench stageTail and session row menu "Continue on phone" pass targetSe
   await installMobileRemoteHarness(page, { enabled: true });
   await openWorkbench(page);
 
-  // 1. Trigger handoff from the workbench topbar `.stageTail` button.
-  const stageBtn = page.locator('[data-tool="mobile-handoff"]');
-  await expect(stageBtn).toBeVisible();
-  await stageBtn.click();
+  // 1. Trigger handoff from the Stage More -> More submenu (R3 minimalist stage header).
+  await expect(page.locator('[data-tool="mobile-handoff"]')).toHaveCount(0);
+  const stageSubmenu = await openStageMoreSubmenu(page);
+  const stageMenuMobile = stageSubmenu.locator('[data-stage-menu-mobile]');
+  await expect(stageMenuMobile).toBeVisible();
+  await stageMenuMobile.click();
 
   const dialog = page.locator('[data-mobile-handoff-dialog]');
   await expect(dialog).toBeVisible();
@@ -1514,24 +1532,27 @@ test('R6 regression: disabling mobile remote auto-closes handoff dialog, resets 
   await openWorkbench(page);
 
   const capsule = page.locator('[data-mobile-remote-capsule]');
-  const stageBtn = page.locator('[data-tool="mobile-handoff"]');
   const dialog = page.locator('[data-mobile-handoff-dialog]');
   const sessionTab = page.locator('[role="tab"][data-session-id="a1"]');
 
-  // 1. Enabled state: all desktop mobile remote entries and SSH host switcher are visible.
+  // 1. Enabled state: sidebar capsule, Stage More handoff entry, and SSH host switcher are visible.
   await expect(capsule).toBeVisible();
-  await expect(stageBtn).toBeVisible();
+  await expect(page.locator('[data-tool="mobile-handoff"]')).toHaveCount(0);
   await expect(page.locator('.sidebar-host')).toBeVisible();
 
-  // Open handoff dialog, then disable externally -> dialog auto-closes and entries disappear.
-  await stageBtn.click();
+  // Open handoff dialog from Stage More -> More submenu, then disable externally -> dialog auto-closes and entries disappear.
+  const enabledSubmenu = await openStageMoreSubmenu(page);
+  await expect(enabledSubmenu.locator('[data-stage-menu-mobile]')).toBeVisible();
+  await enabledSubmenu.locator('[data-stage-menu-mobile]').click();
   await expect(dialog).toBeVisible();
   await page.evaluate(() => {
     (window as any).__mobileRemoteTest.setEnabled(false);
   });
   await expect(dialog).toHaveCount(0);
   await expect(capsule).toHaveCount(0);
-  await expect(stageBtn).toHaveCount(0);
+  const disabledSubmenu = await openStageMoreSubmenu(page);
+  await expect(disabledSubmenu.locator('[data-stage-menu-mobile]')).toHaveCount(0);
+  await page.keyboard.press('Escape');
   await expect(page.locator('.sidebar-host')).toBeVisible();
 
   await sessionTab.click({ button: 'right' });
@@ -1606,7 +1627,9 @@ test('R6 regression: disabling mobile remote auto-closes handoff dialog, resets 
   await page.keyboard.press('Escape');
   await expect(modal).toBeHidden();
   await expect(capsule).toBeVisible();
-  await expect(stageBtn).toBeVisible();
+  const reEnabledStageSubmenu = await openStageMoreSubmenu(page);
+  await expect(reEnabledStageSubmenu.locator('[data-stage-menu-mobile]')).toBeVisible();
+  await page.keyboard.press('Escape');
   await sessionTab.click({ button: 'right' });
   await expect(page.locator('[data-session-menu-mobile]')).toBeVisible();
   await expect(page.locator('[data-session-menu-mobile]')).toContainText('在手机上继续');

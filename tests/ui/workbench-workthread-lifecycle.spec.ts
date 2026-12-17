@@ -1,6 +1,22 @@
+import type { Page } from '@playwright/test';
 import { expect, test } from './sharedPage';
 import { agentMessage, installAcpMock, openWorkbench as openAcpWorkbench, snapshot, toolItem } from './acpMock';
 import { installPlatformFixture, installWorkbenchMock, openWorkbench } from './workbenchMock';
+
+async function openStageMoreMenu(page: Page) {
+  await page.locator('[data-tool="more"]').click();
+  const root = page.locator('[data-workbench-menu="root"]');
+  await expect(root).toBeVisible();
+  return root;
+}
+
+async function openStageMoreSubmenu(page: Page) {
+  const root = await openStageMoreMenu(page);
+  await root.locator('[data-workbench-menu-more]').click();
+  const submenu = page.locator('[data-workbench-menu="submenu"]');
+  await expect(submenu).toBeVisible();
+  return submenu;
+}
 
 function userMessage(id: string, text: string, turnId = 't1') {
   return { kind: 'message' as const, id, role: 'user' as const, text, turnId, subagent: null };
@@ -169,20 +185,35 @@ test('R2: Sidebar groups linked worktrees under canonical main checkout, exposes
           'C:/repos/.worktrees/cliora-feat': { mainCheckout: 'C:/repos/cliora', repository: 'cliora', branch: 'feat/canary', worktree: 'cliora-feat', isWorktree: true },
         };
       }
+      if (cmd === 'workbench_git_context') {
+        const sid = (args as { sessionId?: string } | undefined)?.sessionId;
+        if (sid === 'acp-wt') {
+          return { repository: 'cliora', branch: 'feat/canary', commit: 'abc1234', worktree: 'cliora-feat' };
+        }
+        return { repository: 'cliora', branch: 'main', commit: 'def5678', worktree: null };
+      }
       return origInvoke(cmd, args);
     };
   });
 
   await openAcpWorkbench(page);
 
-  // Both main checkout and linked worktree collapse into ONE canonical repo group ("cliora") with per-row branch/worktree badge.
+  // R2: Both main checkout and linked worktree collapse into ONE canonical repo group ("cliora"),
+  // while per-row branch/worktree badges stay removed from the sidebar and preserved in the top-bar Git chip.
   const groups = page.locator('[data-group^="dir:"]');
   await expect(groups).toHaveCount(1);
   const wtRow = page.locator('[data-session-id="acp-wt"]');
   await expect(wtRow).toBeVisible();
-  await expect(wtRow.locator('[data-rail-worktree="true"]')).toContainText('feat/canary');
+  await expect(wtRow.locator('[data-rail-worktree]')).toHaveCount(0);
+  await expect(wtRow.locator('[data-rail-branch]')).toHaveCount(0);
 
-  // Rail search is visible even with only 3 sessions (< 4), and kind/status filters work + reset cleanly.
+  await wtRow.click();
+  await expect(page.locator('[data-stage-git-chip]')).toContainText('feat/canary');
+
+  // R1: All 3 sessions are running (no attention/unread/failed) so the single running bucket covers all sessions -> status filter bar stays hidden.
+  await expect(page.locator('[data-rail-status-filter]')).toHaveCount(0);
+
+  // Rail search is visible even with only 3 sessions (< 4), and kind filter works cleanly.
   const railSearch = page.getByRole('searchbox', { name: /搜索会话/ });
   await expect(railSearch).toBeVisible();
   await page.locator('[data-filter-kind="terminal"]').click();
@@ -190,14 +221,35 @@ test('R2: Sidebar groups linked worktrees under canonical main checkout, exposes
   await expect(page.locator('[data-session-id="acp-main"]')).toHaveCount(0);
   await page.locator('[data-filter-kind="all"]').click();
 
-  await page.locator('[data-filter-status="failed"]').click();
-  await expect(page.locator('[data-rail-filter-reset]')).toBeVisible();
-  await page.locator('[data-rail-filter-reset]').click();
+  // R1: When the terminal session fails, status filter bar appears with ONLY non-empty buckets ('running' and 'failed', never 'attention'/'unread'),
+  // and removing the failed session auto-resets statusFilter back to 'all' and hides the status bar again.
+  await page.evaluate(() => {
+    const w = window as unknown as { __acpEmit?: (event: string, payload: unknown) => void };
+    w.__acpEmit?.('cliora:session-exit', { sessionId: 'pty-term', exitCode: 1 });
+  });
+  const statusBar = page.locator('[data-rail-status-filter]');
+  await expect(statusBar).toBeVisible();
+  await expect(statusBar.locator('[data-filter-status="all"]')).toBeVisible();
+  await expect(statusBar.locator('[data-filter-status="running"]')).toBeVisible();
+  await expect(statusBar.locator('[data-filter-status="failed"]')).toBeVisible();
+  await expect(statusBar.locator('[data-filter-status="attention"]')).toHaveCount(0);
+  await expect(statusBar.locator('[data-filter-status="unread"]')).toHaveCount(0);
+
+  await statusBar.locator('[data-filter-status="failed"]').click();
+  await expect(page.locator('[data-session-id="pty-term"]')).toBeVisible();
+  await expect(page.locator('[data-session-id="acp-main"]')).toHaveCount(0);
+
+  const ptyRow = page.locator('[data-session-id="pty-term"]').locator('..');
+  await ptyRow.hover();
+  await ptyRow.getByRole('button', { name: /移除|关闭/ }).click();
+  await expect(page.locator('[data-session-id="pty-term"]')).toHaveCount(0);
+  await expect(statusBar).toHaveCount(0);
   await expect(page.locator('[data-session-id="acp-main"]')).toBeVisible();
 
-  // Select ACP chat and open Find overlay -> switch to "All open chats" cross-session search.
+  // Select ACP chat and open Find overlay via the stage More menu -> switch to "All open chats" cross-session search.
   await page.locator('[data-session-id="acp-main"]').click();
-  await page.getByRole('button', { name: '查找对话内容', exact: true }).click();
+  const stageMenu = await openStageMoreMenu(page);
+  await stageMenu.locator('[data-stage-menu-find]').click();
   const findPanel = page.locator('[role="search"][data-find-mode]');
   await expect(findPanel).toHaveAttribute('data-find-mode', 'current');
 
@@ -381,28 +433,39 @@ test('R4 & R5: Companion Terminal drawer is isolated from rail and fills ACP dra
 
   await openAcpWorkbench(page);
 
-  // R5: Stage header explicitly separates Changes (N) from Outline.
+  // R3 & R5: Minimalist stage header retains Changes (2), Focus, and More while removing secondary buttons.
   const changesBtn = page.locator('[data-stage-changes]');
-  const outlineBtn = page.locator('[data-stage-outline]');
   await expect(changesBtn).toBeVisible();
-  await expect(outlineBtn).toBeVisible();
   await expect(changesBtn).toContainText('变更 (2)');
+  await expect(page.locator('[data-stage-outline]')).toHaveCount(0);
+  await expect(page.locator('[data-tool="companion-terminal"]')).toHaveCount(0);
+  await expect(page.locator('[data-open-ide-primary]')).toHaveCount(0);
+  await expect(page.locator('[data-stage-twiglane]')).toHaveCount(0);
+  await expect(page.locator('[data-tool="split"]')).toHaveCount(0);
+  await expect(page.locator('[data-tool="mobile-handoff"]')).toHaveCount(0);
 
   // Check zero horizontal overflow at both 1360px and 720px!
   for (const width of [1360, 720]) {
     await page.setViewportSize({ width, height: 800 });
     await expect(changesBtn).toBeVisible();
-    await expect(outlineBtn).toBeVisible();
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     expect(overflow).toBeLessThanOrEqual(0);
   }
   await page.setViewportSize({ width: 1360, height: 800 });
   await expect(page.locator('[data-session-id="acp-1"]')).toBeVisible();
 
-  // R4: Open Companion Terminal drawer -> stays strictly excluded from main SessionRail.
+  // R3: Folded Outline remains reachable via Stage More -> More submenu (and Mod+Shift+E).
+  const outlineSubmenu = await openStageMoreSubmenu(page);
+  await outlineSubmenu.locator('[data-stage-menu-outline]').click();
+  await expect(page.locator('[data-acp-inspector]')).toBeVisible();
+  await page.keyboard.press('Control+Shift+E');
+  await expect(page.locator('[data-acp-inspector]')).toHaveCount(0);
+
+  // R3 & R4: Open Companion Terminal drawer via Stage More -> More submenu -> stays strictly excluded from main SessionRail.
   const railCountBefore = await page.locator('[role="tablist"][aria-label="会话列表"] [role="tab"]').count();
   expect(railCountBefore).toBe(1);
-  await page.locator('[data-tool="companion-terminal"]').click();
+  const companionSubmenu = await openStageMoreSubmenu(page);
+  await companionSubmenu.locator('[data-stage-menu-companion]').click();
   const drawer = page.locator('[data-companion-drawer]');
   await expect(drawer).toBeVisible();
   await expect(drawer.locator('[data-companion-tab]')).toHaveCount(1);
@@ -420,12 +483,20 @@ test('R4 & R5: Companion Terminal drawer is isolated from rail and fills ACP dra
   await drawer.locator('[data-companion-close]').click();
   await expect(drawer).toHaveCount(0);
 
-  // R4: OpenInIdeMenu opens VS Code cleanly, and when opening fails it shows fallback buttons.
-  await page.locator('[data-open-ide-primary]').click();
+  // R3 & R4: Stage More -> More -> Open in IDE opens the portaled IDE picker popover;
+  // launching VS Code works and failure shows folder/terminal fallback buttons.
+  const ideSubmenu1 = await openStageMoreSubmenu(page);
+  await ideSubmenu1.locator('[data-stage-menu-ide]').click();
+  const idePopover = page.locator('[data-open-ide-popover]');
+  await expect(idePopover).toBeVisible();
+  await idePopover.locator('[data-ide-id="vscode"]').click();
   await expect.poll(async () => page.evaluate(() => (window as unknown as { __acpTest: { ideOpens: unknown[] } }).__acpTest.ideOpens.length)).toBe(1);
 
   await page.evaluate(() => { (window as unknown as { __failIde?: boolean }).__failIde = true; });
-  await page.locator('[data-open-ide-primary]').click();
+  const ideSubmenu2 = await openStageMoreSubmenu(page);
+  await ideSubmenu2.locator('[data-stage-menu-ide]').click();
+  await expect(idePopover).toBeVisible();
+  await idePopover.locator('[data-ide-id="vscode"]').click();
   const ideError = page.locator('[data-open-ide-error]');
   await expect(ideError).toBeVisible();
   await expect(ideError).toContainText('VS Code binary not found');
@@ -685,7 +756,8 @@ test('Regression: Stage Twiglane launch failure shows inline Companion Terminal 
   });
 
   await openAcpWorkbench(page);
-  await page.locator('[data-stage-twiglane]').click();
+  const twiglaneSubmenu = await openStageMoreSubmenu(page);
+  await twiglaneSubmenu.locator('[data-stage-menu-twiglane]').click();
 
   const fallback = page.locator('[data-stage-twiglane-fallback]');
   await expect(fallback).toBeVisible();
@@ -802,9 +874,10 @@ test('Regression: CompanionTerminalDrawer keeps previous owner companion PTY iso
   await installAcpMock(page, { conversations: [snapA, snapB] });
   await openAcpWorkbench(page);
 
-  // Open Companion Terminal on Session A -> creates companion-1.
+  // Open Companion Terminal on Session A via Stage More submenu -> creates companion-1.
   await page.locator('[data-session-id="acp-a"]').click();
-  await page.locator('[data-tool="companion-terminal"]').click();
+  const compSubmenu = await openStageMoreSubmenu(page);
+  await compSubmenu.locator('[data-stage-menu-companion]').click();
   const drawer = page.locator('[data-companion-drawer]');
   await expect(drawer).toBeVisible();
   const tabA = drawer.locator('[data-companion-tab]').first();

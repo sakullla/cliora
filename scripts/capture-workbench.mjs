@@ -514,7 +514,9 @@ export const workbenchScenes = [
     name: 'workbench-split', title: '工作台 · 双窗格分屏协作', state: 'split pane workbench',
     wideOnly: { minWidth: 1024, reason: '分屏按钮只在工作台框体宽度 ≥860px 时出现（SessionWorkbench splitRoom），窄于此时已有分屏会自动收起；720px 窗口没有分屏形态可截' },
     run: async (page, { t }) => {
-      await page.locator('[data-tool="split"]').click();
+      await page.locator('[data-tool="more"]').click();
+      await page.locator('[data-workbench-menu="root"] [data-workbench-menu-more]').click();
+      await page.locator('[data-workbench-menu="submenu"] [data-stage-menu-split]').click();
       await page.getByRole('tab', { name: /Claude Code/ }).click();
       const screens = page.locator('.xterm-screen');
       await screens.nth(1).waitFor();

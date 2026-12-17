@@ -39,6 +39,17 @@ const LABELS = {
   acpDetailViewHint: '详细过程提示',
   acpEndTurn: '结束本轮',
   acpEndTurnHint: '结束本轮提示',
+  findLabel: '查找对话内容',
+  findShortcut: 'Ctrl+Shift+F',
+  openInIde: '在 IDE 打开',
+  companionTerminal: '切换伴随终端',
+  companionTerminalShortcut: 'Ctrl+`',
+  acpOutline: '大纲',
+  acpOutlineShortcut: 'Ctrl+Shift+E',
+  splitView: '分屏',
+  splitViewShortcut: 'Ctrl+Shift+D',
+  continueOnMobile: '在手机上继续',
+  continueOnMobileHint: '接力二维码提示',
   closeLabel: '关闭会话',
   closeHint: '关闭提示',
 };
@@ -64,6 +75,15 @@ const FULL_ACP = {
   archived: false,
   canCloneBeside: true,
   detailView: false,
+  findOpen: false,
+  canOpenInIde: true,
+  canCompanionTerminal: true,
+  companionOpen: false,
+  outlineOpen: false,
+  showSplit: true,
+  splitActive: false,
+  splitDisabled: false,
+  canContinueOnMobile: true,
   labels: LABELS,
 };
 
@@ -97,7 +117,7 @@ test('the stage More menu stays <= 8 level-1 entries, folds secondary items into
 
   assert.deepEqual(groupsOf(nodes), [
     ['acp-history', 'acp-new-conversation'],
-    ['rename-session', 'open-folder', 'worktree-setup', 'archive-session'],
+    ['find-session', 'rename-session', 'worktree-setup', 'archive-session'],
     ['stage-more-submenu'],
     ['close-session'],
   ]);
@@ -105,8 +125,9 @@ test('the stage More menu stays <= 8 level-1 entries, folds secondary items into
   assert.deepEqual(dividers, ['stage-group-session', 'stage-group-more', 'stage-group-danger']);
 
   assert.deepEqual(groupsOf(submenus[0].items), [
+    ['stage-open-ide', 'companion-terminal', 'acp-outline', 'stage-split', 'mobile-handoff'],
     ['clone-beside', 'acp-fork', 'acp-fallback-terminal'],
-    ['pin-session', 'task-changes', 'copy-path', 'acp-export', 'acp-diagnostics', 'acp-revoke-grants'],
+    ['pin-session', 'open-folder', 'task-changes', 'copy-path', 'acp-export', 'acp-diagnostics', 'acp-revoke-grants'],
     ['acp-detail-view', 'appearance', 'shortcuts'],
   ]);
 
@@ -127,6 +148,12 @@ test('the stage More menu gives each entry its own unique icon across level 1 an
   assertUniqueIcons(nodes, 'live ACP');
   const icon = new Map(flattenMenuActions(nodes).map((action) => [action.id, action.icon]));
   assert.equal(icon.get('acp-new-conversation'), 'plus');
+  assert.equal(icon.get('find-session'), 'search');
+  assert.equal(icon.get('stage-open-ide'), 'arrowUpRight');
+  assert.equal(icon.get('companion-terminal'), 'tool');
+  assert.equal(icon.get('acp-outline'), 'quote');
+  assert.equal(icon.get('stage-split'), 'columns');
+  assert.equal(icon.get('mobile-handoff'), 'connections');
   assert.equal(icon.get('clone-beside'), 'splitPlus');
   assert.equal(icon.get('open-folder'), 'folderOpen');
   assert.equal(icon.get('copy-path'), 'copy');
@@ -158,14 +185,15 @@ test('terminal and remote variants stay <= 8 level-1 entries with clean More sub
   assertUniqueIcons(terminal, 'terminal');
   assert.deepEqual(groupsOf(terminal), [
     ['terminal-clone'],
-    ['rename-session', 'open-folder', 'worktree-setup', 'archive-session'],
+    ['find-session', 'rename-session', 'worktree-setup', 'archive-session'],
     ['stage-more-submenu'],
     ['close-session'],
   ]);
   const termMore = terminal.find((node) => node.kind === 'submenu');
   assert.deepEqual(groupsOf(termMore.items), [
+    ['stage-open-ide', 'companion-terminal', 'stage-split', 'mobile-handoff'],
     ['clone-beside'],
-    ['pin-session', 'task-changes', 'copy-path'],
+    ['pin-session', 'open-folder', 'task-changes', 'copy-path'],
     ['appearance', 'shortcuts'],
   ]);
 
@@ -185,7 +213,7 @@ test('terminal and remote variants stay <= 8 level-1 entries with clean More sub
   assertUniqueIcons(endedTerminal, 'ended terminal');
   assert.deepEqual(groupsOf(endedTerminal), [
     ['terminal-clone', 'terminal-restart'],
-    ['rename-session', 'open-folder', 'worktree-setup', 'archive-session'],
+    ['find-session', 'rename-session', 'worktree-setup', 'archive-session'],
     ['stage-more-submenu'],
     ['close-session'],
   ]);
@@ -198,15 +226,24 @@ test('terminal and remote variants stay <= 8 level-1 entries with clean More sub
     grantsCount: 0,
     hasLocalProject: false,
     isRemote: true,
+    canOpenInIde: false,
+    canCompanionTerminal: false,
     archived: true,
   });
   assert.ok(countTopLevelEntries(remote) <= 8);
   assertUniqueIcons(remote, 'remote ACP');
   assert.deepEqual(groupsOf(remote), [
     ['acp-history', 'acp-new-conversation'],
-    ['rename-session', 'archive-session'],
+    ['find-session', 'rename-session', 'archive-session'],
     ['stage-more-submenu'],
     ['close-session'],
+  ]);
+  const remoteMore = remote.find((node) => node.kind === 'submenu');
+  assert.deepEqual(groupsOf(remoteMore.items), [
+    ['acp-outline', 'stage-split', 'mobile-handoff'],
+    ['clone-beside', 'acp-summary', 'acp-fallback-terminal'],
+    ['pin-session', 'task-changes', 'copy-path', 'acp-export', 'acp-diagnostics'],
+    ['acp-detail-view', 'appearance', 'shortcuts'],
   ]);
   const archive = flattenMenuActions(remote).find((action) => action.id === 'archive-session');
   assert.equal(archive.checked, true);
@@ -222,8 +259,8 @@ test('the session rail menu includes archive, drops duplicate delete-history, an
     const icon = new Map(actions.map((action) => [action.id, action.icon]));
     assert.equal(icon.get('archive-session'), 'archive');
     assert.equal(icon.get('acp-new-conversation'), 'plus');
-  assert.equal(icon.get('clone-beside'), 'splitPlus');
-  assert.equal(icon.get('open-folder'), 'folderOpen');
+    assert.equal(icon.get('clone-beside'), 'splitPlus');
+    assert.equal(icon.get('open-folder'), 'folderOpen');
     assert.equal(icon.get('copy-path'), 'copy');
     assert.equal(icon.get('acp-revoke-grants'), 'shieldOff');
     assert.equal(icon.has('acp-delete-history'), false);
@@ -232,7 +269,7 @@ test('the session rail menu includes archive, drops duplicate delete-history, an
 
 test('the menu icons exist in the shared icon set', () => {
   const iconSrc = readFileSync(new URL('../../src/components/Icon.tsx', import.meta.url), 'utf8');
-  for (const name of ['archive', 'folderOpen', 'shieldOff', 'gitCompare', 'more', 'splitPlus']) {
+  for (const name of ['archive', 'folderOpen', 'shieldOff', 'gitCompare', 'more', 'splitPlus', 'search', 'arrowUpRight', 'tool', 'quote', 'columns', 'connections']) {
     assert.match(iconSrc, new RegExp(`'${name}'`), `IconName lacks ${name}`);
     assert.match(iconSrc, new RegExp(`\\n  ${name}: '`), `icon path for ${name} is missing`);
   }

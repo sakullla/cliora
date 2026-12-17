@@ -303,13 +303,17 @@ test('YOLO shows once per pane in a split and once in the title bar otherwise', 
   const bar = stage.locator('header').first();
   const titleYolo = bar.locator('[class*="identitySub"] [data-mode="yolo"]');
   await expect(titleYolo).toHaveCount(1);
-  await bar.locator('[data-tool="split"]').click();
+  await bar.locator('[data-tool="more"]').click();
+  await page.locator('[data-workbench-menu="root"] [data-workbench-menu-more]').click();
+  await page.locator('[data-workbench-menu="submenu"] [data-stage-menu-split]').click();
   const paneHeads = stage.locator('[class*="paneHead"]');
   await expect(paneHeads).toHaveCount(2);
   // Each pane head states its own YOLO mode; the shared title bar no longer repeats it.
   for (const index of [0, 1]) await expect(paneHeads.nth(index).locator('[data-mode="yolo"]')).toHaveCount(1);
   await expect(titleYolo).toHaveCount(0);
-  await bar.locator('[data-tool="split"]').click();
+  await bar.locator('[data-tool="more"]').click();
+  await page.locator('[data-workbench-menu="root"] [data-workbench-menu-more]').click();
+  await page.locator('[data-workbench-menu="submenu"] [data-stage-menu-split]').click();
   await expect(paneHeads).toHaveCount(0);
   await expect(titleYolo).toHaveCount(1);
 });

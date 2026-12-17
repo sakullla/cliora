@@ -20,6 +20,23 @@ test.beforeEach(async ({ page }) => {
   await installPlatformFixture(page);
 });
 
+async function openFindViaStageMenu(page: Page) {
+  await page.locator('[data-tool="more"]').click();
+  const root = page.locator('[data-workbench-menu="root"]');
+  await expect(root).toBeVisible();
+  await root.locator('[data-stage-menu-find]').click();
+}
+
+async function toggleSplitViaStageMenu(page: Page) {
+  await page.locator('[data-tool="more"]').click();
+  const root = page.locator('[data-workbench-menu="root"]');
+  await expect(root).toBeVisible();
+  await root.locator('[data-workbench-menu-more]').click();
+  const submenu = page.locator('[data-workbench-menu="submenu"]');
+  await expect(submenu).toBeVisible();
+  await submenu.locator('[data-stage-menu-split]').click();
+}
+
 test('terminal code loads on demand and an opening request survives the first module load', async ({ page }) => {
   await installWorkbenchMock(page);
   let loads = 0;
@@ -192,7 +209,7 @@ test('live output and idle waiting keep distinct activity icons in every workben
   await expect(stageIcon).toHaveAttribute('title', /正在输出/);
   expect(await statusIcon.boundingBox()).toEqual(idleBox);
 
-  await stage.getByRole('button', { name: '分屏', exact: true }).click();
+  await toggleSplitViaStageMenu(page);
   await page.evaluate(() => (window as unknown as { __output: (text: string) => void }).__output('split output\r\n'));
   await expect(root.locator('[data-activity-slot="pane"][data-activity-icon="live"]')).toHaveCount(1);
   await expect(root.locator('[data-activity-slot="pane"][data-activity-icon="idle"]')).toHaveCount(1);
@@ -345,7 +362,7 @@ for (const split of [false]) {
 test(`the session rail moves through sessions with vertical arrow keys${split ? ' in split view' : ''}`, async ({ page }) => {
   await page.addInitScript(() => { Object.assign(window, { __twoSessions: true }); });
   await openWorkbench(page);
-  if (split) await page.getByRole('button', { name: '分屏', exact: true }).click();
+  if (split) await toggleSplitViaStageMenu(page);
   const codex = page.getByRole('tab', { name: /Codex/ });
   const claude = page.getByRole('tab', { name: /Claude Code/ });
   await codex.focus();
@@ -600,7 +617,7 @@ test('tmux-style SGR wheel reports stay with the hovered alternate-screen sessio
   await page.addInitScript(() => { Object.assign(window, { __twoSessions: true }); });
   await openWorkbench(page);
   const stage = page.getByRole('region', { name: '当前会话' });
-  await stage.getByRole('button', { name: '分屏', exact: true }).click();
+  await toggleSplitViaStageMenu(page);
   await expect(stage.locator('[data-pane-session="s2"]')).toContainText('claude-ready');
   await page.evaluate(() => {
     const output = (window as unknown as { __output: (text: string, id: string) => void }).__output;
@@ -628,7 +645,7 @@ test('tmux-style SGR wheel reports stay with the hovered alternate-screen sessio
 test('the terminal margin continues to deliver the wheel after a pane change', async ({ page }) => {
   await page.addInitScript(() => { Object.assign(window, { __twoSessions: true }); });
   await openWorkbench(page);
-  await page.getByRole('button', { name: '分屏', exact: true }).click();
+  await toggleSplitViaStageMenu(page);
   const pane = page.locator('[data-pane-session="s2"]');
   await expect(pane).toContainText('claude-ready');
   await page.evaluate(() => (window as unknown as { __output: (data: string, id: string) => void })
@@ -831,7 +848,7 @@ test('terminal content dominates quiet, opaque find and composer surfaces', asyn
   });
   expect(share).toBeGreaterThan(0.65);
 
-  await stage.getByRole('button', { name: '查找输出', exact: true }).click();
+  await openFindViaStageMenu(page);
   const findStyle = await stage.getByRole('search').evaluate((element) => {
     const style = getComputedStyle(element);
     return { backdrop: style.backdropFilter, background: style.backgroundImage };
@@ -939,8 +956,11 @@ test('long task titles, metadata, and toolbar actions keep their own space at ev
           && pathBox.x + pathBox.width <= toolbarBox.x));
     }).toBe(true);
     await expect.poll(() => toolbar.evaluate((node) => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
-    for (const name of ['查找输出', '快捷输入', '发送中断 (Ctrl+C)', '更多终端操作']) {
+    for (const name of ['快捷输入', '发送中断 (Ctrl+C)', '专注模式（隐藏侧栏）', '更多终端操作']) {
       await expect(toolbar.getByRole('button', { name, exact: true })).toBeVisible();
+    }
+    for (const folded of ['查找输出', '分屏', '切换伴随终端', '在 IDE 打开']) {
+      await expect(toolbar.getByRole('button', { name: folded, exact: true })).toHaveCount(0);
     }
     await expect(stage.locator('footer')).toHaveCount(0);
   }
@@ -1394,9 +1414,7 @@ test('split view shows two sessions side by side and keyboard input follows the 
   await page.addInitScript(() => { Object.assign(window, { __twoSessions: true }); });
   await openWorkbench(page);
   const stage = page.getByRole('region', { name: '当前会话' });
-  const split = stage.getByRole('button', { name: '分屏', exact: true });
-  await split.click();
-  await expect(split).toHaveAttribute('aria-pressed', 'true');
+  await toggleSplitViaStageMenu(page);
   const codexPane = stage.locator('[data-pane-session="s1"]');
   const claudePane = stage.locator('[data-pane-session="s2"]');
   await expect(codexPane).toBeVisible();
@@ -1422,7 +1440,7 @@ test('split view shows two sessions side by side and keyboard input follows the 
   // The rail marks both on-screen sessions; Ctrl+Shift+D leaves split view.
   await expect(page.getByRole('tab', { name: /Codex/ })).toContainText('1');
   await page.keyboard.press('Control+Shift+D');
-  await expect(split).toHaveAttribute('aria-pressed', 'false');
+  await expect(stage.locator('[data-split="true"]')).toHaveCount(0);
   await expect(codexPane).toBeHidden();
   await expect(claudePane).toBeVisible();
   expect((await writeLog(page)).map((item) => item.text)).toEqual(['x']);
@@ -1431,7 +1449,7 @@ test('split view shows two sessions side by side and keyboard input follows the 
   await page.keyboard.press('Control+Shift+D');
   await expect(codexPane).toBeVisible();
   await stage.getByRole('button', { name: '关闭 Claude Code 分屏', exact: true }).click();
-  await expect(split).toHaveAttribute('aria-pressed', 'false');
+  await expect(stage.locator('[data-split="true"]')).toHaveCount(0);
   await expect(codexPane).toBeVisible();
   await expect(claudePane).toBeHidden();
   await expect(page.getByRole('tab', { name: /Codex/ })).toHaveAttribute('aria-selected', 'true');
@@ -3420,7 +3438,7 @@ test.describe('terminal command phases, progress and colours', () => {
     await page.addInitScript(() => { Object.assign(window, { __twoSessions: true }); });
     await openWorkbench(page);
     const stage = page.getByRole('region', { name: '当前会话' });
-    await page.getByRole('button', { name: '分屏', exact: true }).click();
+    await toggleSplitViaStageMenu(page);
     const codexRow = page.locator('[data-session-id="s1"]').first();
     const claudeRow = page.locator('[data-session-id="s2"]').first();
     await sendPtyText(page, '\x1b]133;A\x07\x1b]133;B\x07\x1b]133;C\x07\x1b]133;D;2\x07', 's1');
@@ -3729,13 +3747,13 @@ test('OSC progress bar, narrow/split status retention, auto-dismissing floating 
   await expect(progressBar).toHaveCSS('height', '2px');
 
   // Split view shows short command status directly inside each pane header.
-  await stage.getByRole('button', { name: '分屏', exact: true }).click();
+  await toggleSplitViaStageMenu(page);
   await page.evaluate(() => {
     (window as unknown as { __output: (t: string, id?: string) => void }).__output('\x1b]133;A\x07\x1b]133;B\x07\x1b]133;C\x07\x1b]133;D;2\x07', 's2');
   });
   await expect(page.locator('[data-pane-session="s1"] [class*="paneHead"]')).toContainText('进度 64%');
   await expect(page.locator('[data-pane-session="s2"] [class*="paneHead"]')).toContainText('命令退出码 2');
-  await stage.getByRole('button', { name: '分屏', exact: true }).click();
+  await toggleSplitViaStageMenu(page);
 
   // At 720px narrow width (data-narrow), stage icon carries the progress state while the thin progress bar stays visible.
   await page.setViewportSize({ width: 720, height: 760 });

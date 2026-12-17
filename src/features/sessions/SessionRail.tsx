@@ -18,6 +18,70 @@ export type SessionTone = 'live' | 'idle' | 'bell' | 'error' | 'ended' | 'warnin
 
 export type SessionKindFilter = 'all' | 'acp' | 'terminal';
 export type SessionStatusFilter = 'all' | 'attention' | 'running' | 'unread' | 'failed';
+export type ConcreteSessionStatusFilter = Exclude<SessionStatusFilter, 'all'>;
+
+export const RAIL_STATUS_FILTERS: readonly ConcreteSessionStatusFilter[] = [
+  'attention',
+  'running',
+  'unread',
+  'failed',
+];
+
+export type RailStatusCandidate = Pick<RailSession, 'session' | 'kind' | 'bucket' | 'attention' | 'unread' | 'tone'>;
+
+export type RailStatusFilterSummary = {
+  counts: Record<ConcreteSessionStatusFilter, number>;
+  visibleStatuses: ConcreteSessionStatusFilter[];
+  showStatusBar: boolean;
+  shouldReset: boolean;
+  totalMatchedKind: number;
+};
+
+export function matchesSessionStatusFilter(item: RailStatusCandidate, status: SessionStatusFilter): boolean {
+  if (status === 'all') return true;
+  if (status === 'attention') return item.bucket === 'attention' || item.attention;
+  if (status === 'running') return item.session.running;
+  if (status === 'unread') return item.unread;
+  if (status === 'failed') {
+    return item.tone === 'error' || (sessionConfirmedEnded(item.session) && item.session.exitCode != null && item.session.exitCode !== 0);
+  }
+  return true;
+}
+
+export function computeRailStatusFilters(
+  sessions: readonly RailStatusCandidate[],
+  kindFilter: SessionKindFilter = 'all',
+  statusFilter: SessionStatusFilter = 'all',
+): RailStatusFilterSummary {
+  const kindMatched = kindFilter === 'all'
+    ? sessions
+    : sessions.filter((item) => (kindFilter === 'acp' ? item.kind === 'acp' : item.kind !== 'acp'));
+  const counts: Record<ConcreteSessionStatusFilter, number> = {
+    attention: 0,
+    running: 0,
+    unread: 0,
+    failed: 0,
+  };
+  for (const item of kindMatched) {
+    if (matchesSessionStatusFilter(item, 'attention')) counts.attention += 1;
+    if (matchesSessionStatusFilter(item, 'running')) counts.running += 1;
+    if (matchesSessionStatusFilter(item, 'unread')) counts.unread += 1;
+    if (matchesSessionStatusFilter(item, 'failed')) counts.failed += 1;
+  }
+  const visibleStatuses = RAIL_STATUS_FILTERS.filter((status) => counts[status] > 0);
+  const showStatusBar = kindMatched.length > 0 && (
+    visibleStatuses.length >= 2
+    || (visibleStatuses.length === 1 && counts[visibleStatuses[0]] < kindMatched.length)
+  );
+  const shouldReset = statusFilter !== 'all' && (!showStatusBar || counts[statusFilter] === 0);
+  return {
+    counts,
+    visibleStatuses,
+    showStatusBar,
+    shouldReset,
+    totalMatchedKind: kindMatched.length,
+  };
+}
 
 /** What a session row or badge shows: the task state, or the command fact that replaces it. */
 export type SessionCommand = {
@@ -126,15 +190,7 @@ export function groupRailSessions(
     : sessions.filter((item) => kindFilter === 'acp' ? item.kind === 'acp' : item.kind !== 'acp');
   const visibleSessions = statusFilter === 'all'
     ? kindMatched
-    : kindMatched.filter((item) => {
-      if (statusFilter === 'attention') return item.bucket === 'attention' || item.attention;
-      if (statusFilter === 'running') return item.session.running;
-      if (statusFilter === 'unread') return item.unread;
-      if (statusFilter === 'failed') {
-        return item.tone === 'error' || (sessionConfirmedEnded(item.session) && item.session.exitCode != null && item.session.exitCode !== 0);
-      }
-      return true;
-    });
+    : kindMatched.filter((item) => matchesSessionStatusFilter(item, statusFilter));
 
   // Archived sessions move into the bottom Archived section without stopping their processes (R1).
   const archivedSessions = visibleSessions.filter((item) => item.archived);
@@ -264,8 +320,10 @@ export type SessionRailProps = {
   /** Controlled kind filter kept optional for backward compatibility. */
   kindFilter?: SessionKindFilter;
   onKindFilterChange?: (filter: SessionKindFilter) => void;
-  /** Controlled status filter for quick triage (R2). */
+  /** Controlled status filter for quick triage (R1). */
   statusFilter?: SessionStatusFilter;
+  /** Precomputed host-scope status availability summary so search queries do not hide status chips. */
+  statusFilters?: RailStatusFilterSummary;
   onStatusFilterChange?: (filter: SessionStatusFilter) => void;
   /** Optional cross-host Global Inbox trigger docked in the rail header (R3). */
   inboxSlot?: ReactNode;
@@ -311,7 +369,7 @@ export type SessionRailProps = {
  * The session list is memoised: the workbench re-renders for many reasons, and the list only
  * has to follow the facts it shows.
  */
-export const SessionRail = memo(function SessionRail({ sessions, total, hasMixedKinds = false, kindFilter: controlledKindFilter, onKindFilterChange, statusFilter: controlledStatusFilter, onStatusFilterChange, inboxSlot, collapsedProjects, onToggleProjectGroup, onNewSessionForProject, renamingSessionId = null, onCommitRename, onCancelRename, running, ended, search, selectedId, narrow, slim, docked = false, drawer = false, busy, canLaunch, endedCollapsed, archivedCollapsed = true, onSearch, onSelect, onNewSession, onOpenMenu, onRemove, onClearEnded, onClearArchived, onToggleSlim, onToggleEnded, onToggleArchived, onReorder }: SessionRailProps) {
+export const SessionRail = memo(function SessionRail({ sessions, total, hasMixedKinds = false, kindFilter: controlledKindFilter, onKindFilterChange, statusFilter: controlledStatusFilter, statusFilters, onStatusFilterChange, inboxSlot, collapsedProjects, onToggleProjectGroup, onNewSessionForProject, renamingSessionId = null, onCommitRename, onCancelRename, running, ended, search, selectedId, narrow, slim, docked = false, drawer = false, busy, canLaunch, endedCollapsed, archivedCollapsed = true, onSearch, onSelect, onNewSession, onOpenMenu, onRemove, onClearEnded, onClearArchived, onToggleSlim, onToggleEnded, onToggleArchived, onReorder }: SessionRailProps) {
   const { t } = useTranslation();
   const listRef = useRef<HTMLDivElement>(null);
   const press = useRef<DragPress | null>(null);
@@ -354,6 +412,15 @@ export const SessionRail = memo(function SessionRail({ sessions, total, hasMixed
   const showSearch = !compact && !narrow && (total >= RAIL_SEARCH_MIN || !!search);
   const toggleLabel = compact ? t('sessions.railExpand') : t('sessions.railCollapse');
   const toggleTitle = `${toggleLabel} (${modLabel}+Shift+B) · ${t('sessions.railToggleHint')}`;
+  const computedStatusFilters = statusFilters ?? computeRailStatusFilters(sessions, effectiveKindFilter, effectiveStatusFilter);
+  const showKindFilterBar = (hasMixedKinds || effectiveKindFilter !== 'all') && !!onKindFilterChange;
+  const showStatusFilterBar = !!onStatusFilterChange && computedStatusFilters.showStatusBar;
+  const statusFilterLabels: Record<ConcreteSessionStatusFilter, string> = {
+    attention: t('sessions.railStatusAttention'),
+    running: t('sessions.railStatusRunning'),
+    unread: t('sessions.railStatusUnread'),
+    failed: t('sessions.railStatusFailed'),
+  };
 
   const places = placeParts(sessions.map((item) => item.place));
   const grouped = groupRailSessions(sessions, {
@@ -497,7 +564,10 @@ export const SessionRail = memo(function SessionRail({ sessions, total, hasMixed
     const failed = sessionConfirmedEnded(session) && session.exitCode != null && session.exitCode !== 0;
     const yolo = session.mode === 'yolo';
     const modeHint = item.kind === 'acp' ? t('sessions.acpModeChatHint') : item.kind === 'terminal' ? t('sessions.acpModeTerminalHint') : '';
-    const tooltip = [stableTitle(item.title), item.place, [item.name, modeHint, yolo ? t('sessions.modeYolo') : ''].filter(Boolean).join(' · '), item.directory, item.taskLabel, item.taskHint, item.command?.label ?? ''].filter(Boolean).join('\n');
+    const branchHint = item.isWorktree
+      ? `${t('sessions.railWorktreeBadge')}${item.branch ? ` · ${item.branch}` : ''}`
+      : (item.branch ?? '');
+    const tooltip = [stableTitle(item.title), item.place, [item.name, modeHint, yolo ? t('sessions.modeYolo') : '', branchHint].filter(Boolean).join(' · '), item.directory, item.taskLabel, item.taskHint, item.command?.label ?? ''].filter(Boolean).join('\n');
     const pending = !session.running && remoteSessionMayExist(session);
     // The command's own wording replaces the task wording, and its icon replaces the task icon.
     const state = pending ? t('sessions.sshNeedsCheck') : command ? command.label : item.taskLabel;
@@ -605,17 +675,6 @@ export const SessionRail = memo(function SessionRail({ sessions, total, hasMixed
               <Icon name={item.kind === 'acp' ? 'chat' : 'terminal'} size={10} />
             </span>}
             <span className={styles.sessionPlace}>{subtitleContent}</span>
-            {(item.isWorktree || item.branch) && (
-              <span
-                className={styles.worktreeRowTag}
-                data-rail-worktree={item.isWorktree ? 'true' : undefined}
-                data-rail-branch={item.branch || undefined}
-                title={item.isWorktree ? `${t('sessions.railWorktreeBadge')}${item.branch ? ` · ${item.branch}` : ''}` : (item.branch ?? '')}
-              >
-                <Icon name={item.isWorktree ? 'gitWorktree' : 'branch'} size={10} />
-                {item.branch && <span className={styles.worktreeRowBranch}>{item.branch}</span>}
-              </span>
-            )}
             {/* YOLO is a launch setting: the title bar says it for the session in front, and the
                 row keeps it in its hover text and spoken name instead of a badge on every row. */}
             {item.pane != null && <span className={styles.paneTag} title={t('sessions.splitView')}><Icon name="columns" size={11} />{item.pane + 1}</span>}
@@ -667,9 +726,9 @@ export const SessionRail = memo(function SessionRail({ sessions, total, hasMixed
         {inboxSlot}
         {canLaunch && <IconButton variant="primary" className={styles.railNewSquare} aria-label={t('sessions.newSession')} title={`${t('sessions.newSession')} (${altLabel}+N)`} aria-keyshortcuts="Alt+N" onClick={onNewSession} icon={<Icon name="plus" size={16} />} />}
       </div>}
-      {!compact && !narrow && total > 0 && (hasMixedKinds || effectiveKindFilter !== 'all' || !!onStatusFilterChange) && (
+      {!compact && !narrow && total > 0 && (showKindFilterBar || showStatusFilterBar) && (
         <div className={styles.railFilterBar} data-rail-filters="">
-          {(hasMixedKinds || effectiveKindFilter !== 'all') && onKindFilterChange && (
+          {showKindFilterBar && (
             <div className={styles.railFilterGroup} role="group" aria-label={t('sessions.launchInteractionLabel')} data-rail-kind-filter="">
               {([
                 ['all', t('sessions.railKindAll')],
@@ -689,15 +748,18 @@ export const SessionRail = memo(function SessionRail({ sessions, total, hasMixed
               ))}
             </div>
           )}
-          {onStatusFilterChange && (
+          {showStatusFilterBar && (
             <div className={styles.railFilterGroup} role="group" aria-label={t('sessions.railStatusAll')} data-rail-status-filter="">
-              {([
-                ['all', t('sessions.railStatusAll')],
-                ['attention', t('sessions.railStatusAttention')],
-                ['running', t('sessions.railStatusRunning')],
-                ['unread', t('sessions.railStatusUnread')],
-                ['failed', t('sessions.railStatusFailed')],
-              ] as const).map(([value, label]) => (
+              <button
+                type="button"
+                className={styles.railFilterChip}
+                data-filter-status="all"
+                aria-pressed={effectiveStatusFilter === 'all'}
+                onClick={() => onStatusFilterChange('all')}
+              >
+                {t('sessions.railStatusAll')}
+              </button>
+              {computedStatusFilters.visibleStatuses.map((value) => (
                 <button
                   key={value}
                   type="button"
@@ -706,7 +768,7 @@ export const SessionRail = memo(function SessionRail({ sessions, total, hasMixed
                   aria-pressed={effectiveStatusFilter === value}
                   onClick={() => onStatusFilterChange(value)}
                 >
-                  {label}
+                  {statusFilterLabels[value]}
                 </button>
               ))}
             </div>

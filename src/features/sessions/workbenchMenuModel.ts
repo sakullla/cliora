@@ -106,6 +106,17 @@ export type StageMoreMenuLabels = {
   acpAutoApproveHint?: string;
   acpEndTurn?: string;
   acpEndTurnHint?: string;
+  findLabel?: string;
+  findShortcut?: string;
+  openInIde?: string;
+  companionTerminal?: string;
+  companionTerminalShortcut?: string;
+  acpOutline?: string;
+  acpOutlineShortcut?: string;
+  splitView?: string;
+  splitViewShortcut?: string;
+  continueOnMobile?: string;
+  continueOnMobileHint?: string;
   closeLabel: string;
   closeHint?: string;
 };
@@ -136,6 +147,12 @@ export type StageMoreMenuCallbacks = {
   onToggleDetailView?: () => void;
   onToggleAutoApprove?: () => void;
   onEndTurn?: () => void;
+  onFind?: () => void;
+  onOpenInIde?: () => void;
+  onToggleCompanionTerminal?: () => void;
+  onToggleOutline?: () => void;
+  onToggleSplit?: () => void;
+  onContinueOnMobile?: () => void;
   onClose?: () => void;
 };
 
@@ -168,13 +185,23 @@ export type StageMoreMenuContext = {
   /** Whether the conversation shows its detailed process; absent outside a conversation
    *  view, which then offers no switch. */
   detailView?: boolean;
+  /** Stage header tools folded into the More menu (R3, ADR-2). */
+  findOpen?: boolean;
+  canOpenInIde?: boolean;
+  canCompanionTerminal?: boolean;
+  companionOpen?: boolean;
+  outlineOpen?: boolean;
+  showSplit?: boolean;
+  splitActive?: boolean;
+  splitDisabled?: boolean;
+  canContinueOnMobile?: boolean;
   labels: StageMoreMenuLabels;
   callbacks?: StageMoreMenuCallbacks;
 };
 
 export type SessionRowMenuLabels = Omit<
   StageMoreMenuLabels,
-  'taskChanges' | 'reviewHint' | 'menuAppearance' | 'menuShortcuts' | 'moreSubmenuLabel' | 'acpAutoApprove' | 'acpAutoApproveHint' | 'acpDetailView' | 'acpDetailViewHint'
+  'taskChanges' | 'reviewHint' | 'menuAppearance' | 'menuShortcuts' | 'moreSubmenuLabel' | 'acpAutoApprove' | 'acpAutoApproveHint' | 'acpDetailView' | 'acpDetailViewHint' | 'findLabel' | 'findShortcut' | 'openInIde' | 'companionTerminal' | 'companionTerminalShortcut' | 'acpOutline' | 'acpOutlineShortcut' | 'splitView' | 'splitViewShortcut' | 'continueOnMobileHint'
 > & {
   openBeside?: string;
   continueOnMobile?: string;
@@ -182,7 +209,7 @@ export type SessionRowMenuLabels = Omit<
 
 export type SessionRowMenuCallbacks = Omit<
   StageMoreMenuCallbacks,
-  'onTaskChanges' | 'onAppearance' | 'onShortcuts' | 'onToggleAutoApprove' | 'onToggleDetailView'
+  'onTaskChanges' | 'onAppearance' | 'onShortcuts' | 'onToggleAutoApprove' | 'onToggleDetailView' | 'onFind' | 'onOpenInIde' | 'onToggleCompanionTerminal' | 'onToggleOutline' | 'onToggleSplit'
 > & {
   onOpenBeside?: () => void;
   onContinueOnMobile?: () => void;
@@ -190,7 +217,7 @@ export type SessionRowMenuCallbacks = Omit<
 
 export type SessionRowMenuContext = Omit<
   StageMoreMenuContext,
-  'reviewBusy' | 'labels' | 'callbacks' | 'autoApprove' | 'detailView'
+  'reviewBusy' | 'labels' | 'callbacks' | 'autoApprove' | 'detailView' | 'findOpen' | 'canOpenInIde' | 'canCompanionTerminal' | 'companionOpen' | 'outlineOpen' | 'showSplit' | 'splitActive' | 'splitDisabled' | 'canContinueOnMobile'
 > & {
   canOpenBeside: boolean;
   labels: SessionRowMenuLabels;
@@ -326,8 +353,21 @@ export function buildStageMoreMenu(ctx: StageMoreMenuContext): WorkbenchMenuNode
     }
   }
 
-  // Group 2: Core session & workspace actions.
+  // Group 2: Core session & workspace actions (<= 4 entries so level 1 stays <= 8).
   group('session');
+  if (labels.findLabel) {
+    nodes.push({
+      kind: 'action',
+      id: 'find-session',
+      label: labels.findLabel,
+      icon: 'search',
+      checked: ctx.findOpen,
+      ariaPressed: ctx.findOpen,
+      shortcut: labels.findShortcut,
+      dataAttrs: { 'data-stage-menu-find': '' },
+      onSelect: callbacks?.onFind,
+    });
+  }
   nodes.push({
     kind: 'action',
     id: 'rename-session',
@@ -336,15 +376,6 @@ export function buildStageMoreMenu(ctx: StageMoreMenuContext): WorkbenchMenuNode
     dataAttrs: { 'data-session-menu-rename': '' },
     onSelect: callbacks?.onRename,
   });
-  if (ctx.hasDirectory && ctx.hasLocalProject) {
-    nodes.push({
-      kind: 'action',
-      id: 'open-folder',
-      label: labels.openFolder,
-      icon: 'folderOpen',
-      onSelect: callbacks?.onOpenFolder,
-    });
-  }
   if (!ctx.isRemote) {
     nodes.push({
       kind: 'action',
@@ -368,8 +399,75 @@ export function buildStageMoreMenu(ctx: StageMoreMenuContext): WorkbenchMenuNode
     });
   }
 
-  // Group 3: Secondary / maintenance actions folded into a single "More" submenu.
+  // Group 3: Folded stage tools & secondary/maintenance actions inside a single "More" submenu.
   const moreItems: WorkbenchMenuNode[] = [];
+  if (ctx.canOpenInIde && labels.openInIde) {
+    moreItems.push({
+      kind: 'action',
+      id: 'stage-open-ide',
+      label: labels.openInIde,
+      icon: 'arrowUpRight',
+      ellipsis: true,
+      dataAttrs: { 'data-stage-menu-ide': '' },
+      onSelect: callbacks?.onOpenInIde,
+    });
+  }
+  if (ctx.canCompanionTerminal && labels.companionTerminal) {
+    moreItems.push({
+      kind: 'action',
+      id: 'companion-terminal',
+      label: labels.companionTerminal,
+      icon: 'tool',
+      checked: !!ctx.companionOpen,
+      ariaPressed: !!ctx.companionOpen,
+      shortcut: labels.companionTerminalShortcut,
+      dataAttrs: { 'data-stage-menu-companion': '' },
+      onSelect: callbacks?.onToggleCompanionTerminal,
+    });
+  }
+  if (ctx.isAcp && labels.acpOutline) {
+    moreItems.push({
+      kind: 'action',
+      id: 'acp-outline',
+      label: labels.acpOutline,
+      icon: 'quote',
+      checked: !!ctx.outlineOpen,
+      ariaPressed: !!ctx.outlineOpen,
+      shortcut: labels.acpOutlineShortcut,
+      dataAttrs: { 'data-stage-menu-outline': '' },
+      onSelect: callbacks?.onToggleOutline,
+    });
+  }
+  if (ctx.showSplit && labels.splitView) {
+    moreItems.push({
+      kind: 'action',
+      id: 'stage-split',
+      label: labels.splitView,
+      icon: 'columns',
+      checked: !!ctx.splitActive,
+      ariaPressed: !!ctx.splitActive,
+      disabled: !!ctx.splitDisabled,
+      shortcut: labels.splitViewShortcut,
+      dataAttrs: { 'data-stage-menu-split': '' },
+      onSelect: callbacks?.onToggleSplit,
+    });
+  }
+  if (ctx.canContinueOnMobile && labels.continueOnMobile) {
+    moreItems.push({
+      kind: 'action',
+      id: 'mobile-handoff',
+      label: labels.continueOnMobile,
+      icon: 'connections',
+      ariaDescription: labels.continueOnMobileHint,
+      dataAttrs: { 'data-stage-menu-mobile': '' },
+      onSelect: callbacks?.onContinueOnMobile,
+    });
+  }
+  if (moreItems.length > 0) {
+    moreItems.push({ kind: 'divider', id: 'stage-more-tools-divider' });
+  }
+
+  const secondaryStart = moreItems.length;
   if (ctx.canCloneBeside && labels.cloneBeside) {
     moreItems.push({
       kind: 'action',
@@ -414,7 +512,7 @@ export function buildStageMoreMenu(ctx: StageMoreMenuContext): WorkbenchMenuNode
       onSelect: callbacks?.onFallbackTerminal,
     });
     moreItems.push({ kind: 'divider', id: 'stage-more-session-divider' });
-  } else if (moreItems.length > 0) {
+  } else if (moreItems.length > secondaryStart) {
     moreItems.push({ kind: 'divider', id: 'stage-more-session-divider' });
   }
 
@@ -427,6 +525,15 @@ export function buildStageMoreMenu(ctx: StageMoreMenuContext): WorkbenchMenuNode
     checked: ctx.pinned,
     onSelect: callbacks?.onTogglePin,
   });
+  if (ctx.hasDirectory && ctx.hasLocalProject) {
+    moreItems.push({
+      kind: 'action',
+      id: 'open-folder',
+      label: labels.openFolder,
+      icon: 'folderOpen',
+      onSelect: callbacks?.onOpenFolder,
+    });
+  }
   if (ctx.hasDirectory) {
     moreItems.push({
       kind: 'action',
@@ -435,6 +542,7 @@ export function buildStageMoreMenu(ctx: StageMoreMenuContext): WorkbenchMenuNode
       icon: 'gitCompare',
       disabled: ctx.reviewBusy,
       ariaDescription: labels.reviewHint,
+      dataAttrs: { 'data-stage-menu-twiglane': '' },
       onSelect: callbacks?.onTaskChanges,
     });
     moreItems.push({

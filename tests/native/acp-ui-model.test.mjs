@@ -2199,6 +2199,10 @@ test('T4 component contracts: theme sinking, slim top bar, project-threaded rail
   assert.match(railTsx, /collapsedProjects/);
   assert.match(railTsx, /data-rail-kind-filter/);
   assert.match(railTsx, /data-rail-status-filter/);
+  assert.match(railTsx, /export function computeRailStatusFilters/);
+  assert.doesNotMatch(railTsx, /worktreeRowTag|data-rail-worktree|data-rail-branch/);
+  assert.doesNotMatch(wbCss, /\.worktreeRowTag\b/);
+  assert.match(wbTsx, /scopedStatusFilters\.shouldReset/);
   assert.match(wbTsx, /cliora:workbench-project-collapsed/);
   assert.doesNotMatch(wbCss, /\.row\[data-running\][^{]*:hover\s+\.session\s*\{[^}]*padding-right/);
   assert.match(wbCss, /\.rowActions\s*\{[\s\S]*linear-gradient/);
@@ -2459,4 +2463,85 @@ test('resolved elicitations fold into process (including trailing) and hide gene
   // Search does not index generic placeholder copy on resolved elicitations.
   const hits = searchAcpTimeline({ id: 's1', state: 'ready', pending: [], timeline: trailing, terminals: [] }, 'The agent has a question');
   assert.equal(hits.length, 0);
+});
+
+test('R1: computeRailStatusFilters & matchesSessionStatusFilter enforce dynamic existence visibility, kind narrowing, and auto-reset', async () => {
+  const { readFileSync } = await import('node:fs');
+  const { transformWithOxc } = await import('vite');
+  const railPath = new URL('../../src/features/sessions/SessionRail.tsx', import.meta.url);
+  const statePath = new URL('../../src/features/sessions/sessionState.ts', import.meta.url).href;
+  const raw = readFileSync(railPath, 'utf8');
+  // Extract the pure status filter exports before the React component dependencies so we run the real SessionRail.tsx code.
+  const start = raw.indexOf('export type SessionKindFilter');
+  const end = raw.indexOf('/** What a session row or badge shows');
+  assert.ok(start >= 0 && end > start, 'pure status filter helpers exist in SessionRail.tsx');
+  const pureTs = `import { sessionConfirmedEnded } from ${JSON.stringify(statePath)};\n` + raw.slice(start, end);
+  const js = (await transformWithOxc(pureTs, 'SessionRailStatus.ts')).code;
+  const { matchesSessionStatusFilter, computeRailStatusFilters } = await import(
+    `data:text/javascript;base64,${Buffer.from(js).toString('base64')}`,
+  );
+
+  const mk = (id, overrides = {}) => ({
+    session: {
+      id,
+      running: true,
+      exitCode: null,
+      projectId: null,
+      ...(overrides.session ?? {}),
+    },
+    kind: overrides.kind ?? 'acp',
+    bucket: overrides.bucket ?? 'working',
+    attention: overrides.attention ?? false,
+    unread: overrides.unread ?? false,
+    tone: overrides.tone ?? 'live',
+  });
+
+  // 1. Empty scope hides status bar and resets any active filter.
+  const empty = computeRailStatusFilters([], 'all', 'failed');
+  assert.equal(empty.showStatusBar, false);
+  assert.deepEqual(empty.visibleStatuses, []);
+  assert.equal(empty.shouldReset, true);
+
+  // 2. Single running session (or two running sessions with no other buckets) hides status bar because filtering cannot distinguish items.
+  const oneRunning = computeRailStatusFilters([mk('s1')], 'all', 'all');
+  assert.equal(oneRunning.showStatusBar, false);
+  assert.deepEqual(oneRunning.visibleStatuses, ['running']);
+  assert.equal(oneRunning.shouldReset, false);
+
+  const twoRunning = computeRailStatusFilters([mk('s1'), mk('s2')], 'all', 'running');
+  assert.equal(twoRunning.showStatusBar, false);
+  assert.equal(twoRunning.counts.running, 2);
+  assert.equal(twoRunning.shouldReset, true);
+
+  // 3. Single non-empty bucket covering only part of the sessions shows the status bar with only 'running'.
+  const partialRunning = computeRailStatusFilters([
+    mk('s1', { session: { running: true } }),
+    mk('s2', { session: { running: false, exitCode: 0 }, bucket: 'ended', tone: 'ended' }),
+  ], 'all', 'all');
+  assert.equal(partialRunning.showStatusBar, true);
+  assert.deepEqual(partialRunning.visibleStatuses, ['running']);
+  assert.equal(partialRunning.shouldReset, false);
+
+  // 4. Running + failed + unread renders only non-empty buckets (omitting attention=0) and keeps active 'failed'.
+  const failedEnded = mk('s-fail', { session: { running: false, exitCode: 1 }, bucket: 'ended', tone: 'ended', kind: 'terminal' });
+  const unreadChat = mk('s-unread', { session: { running: true }, unread: true, kind: 'acp' });
+  assert.equal(matchesSessionStatusFilter(failedEnded, 'failed'), true);
+  assert.equal(matchesSessionStatusFilter(unreadChat, 'unread'), true);
+  assert.equal(matchesSessionStatusFilter(unreadChat, 'attention'), false);
+
+  const mixed = computeRailStatusFilters([unreadChat, failedEnded], 'all', 'failed');
+  assert.equal(mixed.showStatusBar, true);
+  assert.deepEqual(mixed.visibleStatuses, ['running', 'unread', 'failed']);
+  assert.equal(mixed.counts.attention, 0);
+  assert.equal(mixed.shouldReset, false);
+
+  // 5. Switching kind filter to 'acp' drops 'failed' to 0 and triggers auto-reset.
+  const narrowedToAcp = computeRailStatusFilters([unreadChat, failedEnded], 'acp', 'failed');
+  assert.equal(narrowedToAcp.counts.failed, 0);
+  assert.equal(narrowedToAcp.shouldReset, true);
+
+  // 6. Closing/recovering the failed session drops 'failed' count to 0 and triggers auto-reset.
+  const afterClose = computeRailStatusFilters([unreadChat], 'all', 'failed');
+  assert.equal(afterClose.counts.failed, 0);
+  assert.equal(afterClose.shouldReset, true);
 });

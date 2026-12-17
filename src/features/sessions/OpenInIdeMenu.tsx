@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../components/Icon';
@@ -53,6 +53,11 @@ type Props = {
   sessionId: string;
   directory: string;
   compact?: boolean;
+  /** When true, omits the header trigger button and renders only the portaled IDE picker popover. */
+  headless?: boolean;
+  open?: boolean;
+  onOpenChange?: (open: boolean) => void;
+  anchorRef?: RefObject<HTMLElement | null>;
   onFallbackFolder?: () => void;
   onFallbackTerminal?: () => void;
 };
@@ -61,11 +66,22 @@ export function OpenInIdeMenu({
   sessionId,
   directory,
   compact = false,
+  headless = false,
+  open: controlledOpen,
+  onOpenChange,
+  anchorRef,
   onFallbackFolder,
   onFallbackTerminal,
 }: Props) {
   const { t } = useTranslation();
-  const [open, setOpen] = useState(false);
+  const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
+  const isControlled = controlledOpen !== undefined;
+  const open = isControlled ? controlledOpen : uncontrolledOpen;
+  const setOpen = useCallback((next: boolean | ((prev: boolean) => boolean)) => {
+    const resolved = typeof next === 'function' ? next(open) : next;
+    if (!isControlled) setUncontrolledOpen(resolved);
+    onOpenChange?.(resolved);
+  }, [isControlled, onOpenChange, open]);
   const [ides, setIdes] = useState<ExternalIde[]>(() => cachedIdes ?? []);
   const [loading, setLoading] = useState(false);
   const [launchingId, setLaunchingId] = useState<string | null>(null);
@@ -100,6 +116,12 @@ export function OpenInIdeMenu({
   }, [loadIdes]);
 
   useEffect(() => {
+    if (open && nativeAvailable && !ides.length) {
+      void loadIdes(true);
+    }
+  }, [open, ides.length, loadIdes]);
+
+  useEffect(() => {
     setErrorState(null);
   }, [sessionId, directory]);
 
@@ -109,10 +131,14 @@ export function OpenInIdeMenu({
       return;
     }
     const place = () => {
-      const rect = wrapRef.current?.getBoundingClientRect();
-      if (!rect) return;
       const vw = window.innerWidth;
       const width = Math.min(248, vw - 16);
+      const anchor = anchorRef?.current ?? wrapRef.current;
+      const rect = anchor?.getBoundingClientRect();
+      if (!rect) {
+        setBox({ top: 48, left: Math.max(8, vw - width - 12) });
+        return;
+      }
       const left = Math.max(8, Math.min(rect.right - width, vw - width - 8));
       const top = Math.min(rect.bottom + 6, Math.max(8, window.innerHeight - 240));
       setBox({ top, left });
@@ -124,7 +150,7 @@ export function OpenInIdeMenu({
       window.removeEventListener('resize', place);
       window.removeEventListener('scroll', place, true);
     };
-  }, [open, errorState]);
+  }, [open, errorState, anchorRef]);
 
   useEffect(() => {
     if (!open && !errorState) return;
@@ -148,7 +174,7 @@ export function OpenInIdeMenu({
       document.removeEventListener('pointerdown', onPointerDown, true);
       document.removeEventListener('keydown', onKeyDown, true);
     };
-  }, [open, errorState]);
+  }, [open, errorState, setOpen]);
 
   const preferred = useMemo(() => {
     return ides.find((item) => item.id === rememberedId && item.available)
@@ -191,6 +217,143 @@ export function OpenInIdeMenu({
 
   const primaryLabel = preferred ? preferred.label : t('sessions.openInIdeLabel');
 
+  const popover = (open || errorState) ? createPortal(
+    <div
+      ref={menuRef}
+      className={styles.menu}
+      role="menu"
+      aria-label={t('sessions.openInIdeLabel')}
+      data-open-ide-popover=""
+      data-workbench-popover="open"
+      style={box ? { top: box.top, left: box.left } : { top: 48, right: 12 }}
+    >
+      {errorState && (
+        <div className={styles.errorBox} role="alert" data-open-ide-error="">
+          <div className={styles.errorHead}>
+            <Icon name="alert" size={13} />
+            <span>{t('sessions.openInIdeFailed', { ide: errorState.ideLabel, reason: errorState.message })}</span>
+          </div>
+          <div className={styles.fallbackRow}>
+            {onFallbackFolder && (
+              <Button
+                size="sm"
+                variant="secondary"
+                data-open-ide-fallback="folder"
+                icon={<Icon name="folderOpen" size={12} />}
+                onClick={() => {
+                  setErrorState(null);
+                  setOpen(false);
+                  onFallbackFolder();
+                }}
+              >
+                {t('sessions.openInIdeFallbackFolder')}
+              </Button>
+            )}
+            {onFallbackTerminal && (
+              <Button
+                size="sm"
+                variant="secondary"
+                data-open-ide-fallback="terminal"
+                icon={<Icon name="terminal" size={12} />}
+                onClick={() => {
+                  setErrorState(null);
+                  setOpen(false);
+                  onFallbackTerminal();
+                }}
+              >
+                {t('sessions.openInIdeFallbackTerminal')}
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {loading ? (
+        <p className={styles.hint} role="status">{t('sessions.openInIdeDetecting')}</p>
+      ) : (
+        <>
+          {editorItems.length > 0 && (
+            <div className={styles.group}>
+              <span className={styles.groupLabel}>{t('sessions.openInIdeGroupIde')}</span>
+              {editorItems.map((ide) => (
+                <button
+                  key={ide.id}
+                  type="button"
+                  role="menuitem"
+                  className={styles.item}
+                  data-ide-id={ide.id}
+                  data-current={ide.id === preferred?.id || undefined}
+                  disabled={!ide.available || !!launchingId}
+                  onClick={() => void launchIde(ide)}
+                >
+                  <Icon name="laptop" size={13} />
+                  <span className={styles.itemLabel}>{ide.label}</span>
+                  {!ide.available && <em className={styles.itemMeta}>{t('sessions.openInIdeUnavailable')}</em>}
+                  {ide.available && ide.id === preferred?.id && <Icon name="check" size={12} className={styles.checkIcon} />}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {systemItems.length > 0 && (
+            <div className={styles.group}>
+              <span className={styles.groupLabel}>{t('sessions.openInIdeGroupSystem')}</span>
+              {systemItems.map((ide) => (
+                <button
+                  key={ide.id}
+                  type="button"
+                  role="menuitem"
+                  className={styles.item}
+                  data-ide-id={ide.id}
+                  disabled={!ide.available || !!launchingId}
+                  onClick={() => void launchIde(ide)}
+                >
+                  <Icon name={ide.kind === 'terminal' ? 'terminal' : 'folderOpen'} size={13} />
+                  <span className={styles.itemLabel}>{ide.label}</span>
+                  {!ide.available && <em className={styles.itemMeta}>{t('sessions.openInIdeUnavailable')}</em>}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {!editorItems.some((item) => item.available) && !systemItems.some((item) => item.available) && (
+            <div className={styles.emptyBox}>
+              <p className={styles.hint}>{t('sessions.openInIdeNone')}</p>
+              <div className={styles.fallbackRow}>
+                {onFallbackFolder && (
+                  <Button size="sm" variant="ghost" onClick={() => { setOpen(false); onFallbackFolder(); }}>
+                    {t('sessions.openInIdeFallbackFolder')}
+                  </Button>
+                )}
+                {onFallbackTerminal && (
+                  <Button size="sm" variant="ghost" onClick={() => { setOpen(false); onFallbackTerminal(); }}>
+                    {t('sessions.openInIdeFallbackTerminal')}
+                  </Button>
+                )}
+              </div>
+            </div>
+          )}
+
+          <div className={styles.foot}>
+            <IconButton
+              size="sm"
+              aria-label={t('sessions.openInIdeRefresh')}
+              title={t('sessions.openInIdeRefresh')}
+              icon={<Icon name="refresh" size={12} />}
+              onClick={() => void loadIdes(true)}
+            />
+            <span className={styles.footHint}>{t('sessions.openInIdeRefresh')}</span>
+          </div>
+        </>
+      )}
+    </div>,
+    document.body,
+  ) : null;
+
+  if (headless) {
+    return popover;
+  }
+
   return (
     <div ref={wrapRef} className={styles.wrap} data-open-ide-menu="">
       <div className={styles.split}>
@@ -224,139 +387,7 @@ export function OpenInIdeMenu({
           <Icon name="chevronDown" size={11} />
         </button>
       </div>
-
-      {(open || errorState) && createPortal(
-        <div
-          ref={menuRef}
-          className={styles.menu}
-          role="menu"
-          aria-label={t('sessions.openInIdeLabel')}
-          data-open-ide-popover=""
-          data-workbench-popover="open"
-          style={box ? { top: box.top, left: box.left } : { top: 48, right: 12 }}
-        >
-          {errorState && (
-            <div className={styles.errorBox} role="alert" data-open-ide-error="">
-              <div className={styles.errorHead}>
-                <Icon name="alert" size={13} />
-                <span>{t('sessions.openInIdeFailed', { ide: errorState.ideLabel, reason: errorState.message })}</span>
-              </div>
-              <div className={styles.fallbackRow}>
-                {onFallbackFolder && (
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    data-open-ide-fallback="folder"
-                    icon={<Icon name="folderOpen" size={12} />}
-                    onClick={() => {
-                      setErrorState(null);
-                      setOpen(false);
-                      onFallbackFolder();
-                    }}
-                  >
-                    {t('sessions.openInIdeFallbackFolder')}
-                  </Button>
-                )}
-                {onFallbackTerminal && (
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    data-open-ide-fallback="terminal"
-                    icon={<Icon name="terminal" size={12} />}
-                    onClick={() => {
-                      setErrorState(null);
-                      setOpen(false);
-                      onFallbackTerminal();
-                    }}
-                  >
-                    {t('sessions.openInIdeFallbackTerminal')}
-                  </Button>
-                )}
-              </div>
-            </div>
-          )}
-
-          {loading ? (
-            <p className={styles.hint} role="status">{t('sessions.openInIdeDetecting')}</p>
-          ) : (
-            <>
-              {editorItems.length > 0 && (
-                <div className={styles.group}>
-                  <span className={styles.groupLabel}>{t('sessions.openInIdeGroupIde')}</span>
-                  {editorItems.map((ide) => (
-                    <button
-                      key={ide.id}
-                      type="button"
-                      role="menuitem"
-                      className={styles.item}
-                      data-ide-id={ide.id}
-                      data-current={ide.id === preferred?.id || undefined}
-                      disabled={!ide.available || !!launchingId}
-                      onClick={() => void launchIde(ide)}
-                    >
-                      <Icon name="laptop" size={13} />
-                      <span className={styles.itemLabel}>{ide.label}</span>
-                      {!ide.available && <em className={styles.itemMeta}>{t('sessions.openInIdeUnavailable')}</em>}
-                      {ide.available && ide.id === preferred?.id && <Icon name="check" size={12} className={styles.checkIcon} />}
-                    </button>
-                  ))}
-                </div>
-              )}
-
-              {systemItems.length > 0 && (
-                <div className={styles.group}>
-                  <span className={styles.groupLabel}>{t('sessions.openInIdeGroupSystem')}</span>
-                  {systemItems.map((ide) => (
-                    <button
-                      key={ide.id}
-                      type="button"
-                      role="menuitem"
-                      className={styles.item}
-                      data-ide-id={ide.id}
-                      disabled={!ide.available || !!launchingId}
-                      onClick={() => void launchIde(ide)}
-                    >
-                      <Icon name={ide.kind === 'terminal' ? 'terminal' : 'folderOpen'} size={13} />
-                      <span className={styles.itemLabel}>{ide.label}</span>
-                      {!ide.available && <em className={styles.itemMeta}>{t('sessions.openInIdeUnavailable')}</em>}
-                    </button>
-                  ))}
-                </div>
-              )}
-
-              {!editorItems.some((item) => item.available) && !systemItems.some((item) => item.available) && (
-                <div className={styles.emptyBox}>
-                  <p className={styles.hint}>{t('sessions.openInIdeNone')}</p>
-                  <div className={styles.fallbackRow}>
-                    {onFallbackFolder && (
-                      <Button size="sm" variant="ghost" onClick={() => { setOpen(false); onFallbackFolder(); }}>
-                        {t('sessions.openInIdeFallbackFolder')}
-                      </Button>
-                    )}
-                    {onFallbackTerminal && (
-                      <Button size="sm" variant="ghost" onClick={() => { setOpen(false); onFallbackTerminal(); }}>
-                        {t('sessions.openInIdeFallbackTerminal')}
-                      </Button>
-                    )}
-                  </div>
-                </div>
-              )}
-
-              <div className={styles.foot}>
-                <IconButton
-                  size="sm"
-                  aria-label={t('sessions.openInIdeRefresh')}
-                  title={t('sessions.openInIdeRefresh')}
-                  icon={<Icon name="refresh" size={12} />}
-                  onClick={() => void loadIdes(true)}
-                />
-                <span className={styles.footHint}>{t('sessions.openInIdeRefresh')}</span>
-              </div>
-            </>
-          )}
-        </div>,
-        document.body,
-      )}
+      {popover}
     </div>
   );
 }

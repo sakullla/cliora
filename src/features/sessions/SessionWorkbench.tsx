@@ -40,7 +40,7 @@ import { SessionActivityIcon } from './SessionActivityIcon';
 import { splitActivityGlyph } from './railTitle';
 import type { TerminalTheme } from './terminalTheme';
 import { TERMINAL_FONT_SIZE_DEFAULT, TERMINAL_FONT_SIZE_MAX, TERMINAL_FONT_SIZE_MIN, TERMINAL_LINE_HEIGHT, getTerminalPreferences, setTerminalCursorBlink, setTerminalDensity, setTerminalFontSize, setTerminalScrollSpeed, setTerminalSoundEnabled, setTerminalThemePreference, useTerminalPreferences, type TerminalDensity, type TerminalScrollSpeed, type TerminalThemePreference } from '../../lib/terminalPreferences';
-import { commandActivityTone, commandReplacesTask, groupRailSessions, PlaceLabel, SessionRail, type RailProjectPrefill, type RailSession, type SessionCommand, type SessionKindFilter, type SessionStatusFilter, type SessionTone } from './SessionRail';
+import { commandActivityTone, commandReplacesTask, computeRailStatusFilters, groupRailSessions, PlaceLabel, SessionRail, type RailProjectPrefill, type RailSession, type RailStatusCandidate, type SessionCommand, type SessionKindFilter, type SessionStatusFilter, type SessionTone } from './SessionRail';
 import { remoteSessionMayExist, sessionConfirmedEnded } from './sessionState';
 import { buildAttentionSnapshot, completedTurns } from '../../lib/attention';
 import { notificationPreferences, type NotificationPreferences } from '../../types/attention';
@@ -976,6 +976,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   const gitReadPending = useRef<Promise<unknown> | null>(null);
   const codeReadPending = useRef<Promise<unknown> | null>(null);
   const [worktreeMenuOpen, setWorktreeMenuOpen] = useState(false);
+  const [idePickerOpen, setIdePickerOpen] = useState(false);
+  const stageToolsAnchorRef = useRef<HTMLSpanElement>(null);
   const [worktreeQuery, setWorktreeQuery] = useState('');
   const statusRequested = useRef(new Set<string>());
   const [gitReadSeq, setGitReadSeq] = useState(0);
@@ -5246,6 +5248,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     setAppearanceOpen(false);
     setShortcutsOpen(false);
     setWorktreeMenuOpen(false);
+    setIdePickerOpen(false);
     // Worktree setup opens in its own dialog; the ledger is read so its entry stays current.
     refreshLedger();
     setMenu({ kind: 'session', sessionId: session.id, x, y, trigger, besideId: previous && previous !== session.id ? previous : null });
@@ -5273,6 +5276,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     setAppearanceOpen(false);
     setShortcutsOpen(false);
     setWorktreeMenuOpen(false);
+    setIdePickerOpen(false);
     refreshLedger();
     if (!surface) {
       setMenu({ kind: 'stage', sessionId: session.id, x, y, trigger });
@@ -5317,10 +5321,12 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
 
   useEffect(() => {
     if (!active || launcherOpen) setWorktreeMenuOpen(false);
+    if (!active || launcherOpen) setIdePickerOpen(false);
   }, [active, launcherOpen]);
 
   useEffect(() => {
     setWorktreeMenuOpen(false);
+    setIdePickerOpen(false);
   }, [selectedId]);
 
   // Position the portaled Git/Worktree popover below the top-bar chip without clipping.
@@ -6926,7 +6932,31 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   const effectiveKindFilter: SessionKindFilter = (!(railDocked && railSlim) && scopedSessions.length > 0 && scopedHasMixedKinds)
     ? railKindFilter
     : 'all';
-  const effectiveStatusFilter: SessionStatusFilter = (!(railDocked && railSlim) && scopedSessions.length > 0)
+  const scopedStatusCandidates: RailStatusCandidate[] = useMemo(() => {
+    if (!railSearch.trim()) return railSessions;
+    return scopedSessions.map((session) => {
+      const evidence = taskEvidenceOf(session);
+      const task = taskStateFor(evidence);
+      return {
+        session,
+        kind: conversationOf(session.id) ? 'acp' : 'terminal',
+        bucket: taskBucketFor(task, evidence),
+        attention: attentionIds.has(session.id),
+        unread: unreadIds.has(session.id),
+        tone: sessionTone(session),
+      };
+    });
+  }, [railSearch, railSessions, scopedSessions, attentionIds, unreadIds, conversations, activeOutputIds, codeStatusReviews, commandById, reviewStates, semanticsById, t]);
+  const scopedStatusFilters = useMemo(
+    () => computeRailStatusFilters(scopedStatusCandidates, effectiveKindFilter, railStatusFilter),
+    [scopedStatusCandidates, effectiveKindFilter, railStatusFilter],
+  );
+  useEffect(() => {
+    if (scopedStatusFilters.shouldReset) {
+      setStatusFilterState({ scope: activeTargetId, filter: 'all' });
+    }
+  }, [scopedStatusFilters.shouldReset, activeTargetId]);
+  const effectiveStatusFilter: SessionStatusFilter = (!(railDocked && railSlim) && scopedSessions.length > 0 && !scopedStatusFilters.shouldReset)
     ? railStatusFilter
     : 'all';
   const switchableSessionIds = useMemo(() => groupRailSessions(railSessions, {
@@ -6946,7 +6976,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     items={globalInboxItems}
     onToggle={toggleInbox}
   />;
-  const rail = <SessionRail sessions={railSessions} total={scopedSessions.length} hasMixedKinds={scopedHasMixedKinds} scopeKey={activeTargetId} kindFilter={effectiveKindFilter} onKindFilterChange={railKindFilterChange} statusFilter={effectiveStatusFilter} onStatusFilterChange={railStatusFilterChange} inboxSlot={railInboxSlot} collapsedProjects={collapsedProjects} onToggleProjectGroup={railToggleProjectGroup} onNewSessionForProject={railNewSessionForProject} renamingSessionId={renamingSessionId} onCommitRename={railCommitRename} onCancelRename={railCancelRename} running={runningCount} ended={endedCount} search={railSearch} selectedId={selectedId} narrow={false} slim={railDocked && railSlim} docked={railDocked} drawer={!railDocked} busy={!!busy} canLaunch={terminalTools.length > 0}
+  const rail = <SessionRail sessions={railSessions} total={scopedSessions.length} hasMixedKinds={scopedHasMixedKinds} scopeKey={activeTargetId} kindFilter={effectiveKindFilter} onKindFilterChange={railKindFilterChange} statusFilter={effectiveStatusFilter} statusFilters={scopedStatusFilters} onStatusFilterChange={railStatusFilterChange} inboxSlot={railInboxSlot} collapsedProjects={collapsedProjects} onToggleProjectGroup={railToggleProjectGroup} onNewSessionForProject={railNewSessionForProject} renamingSessionId={renamingSessionId} onCommitRename={railCommitRename} onCancelRename={railCancelRename} running={runningCount} ended={endedCount} search={railSearch} selectedId={selectedId} narrow={false} slim={railDocked && railSlim} docked={railDocked} drawer={!railDocked} busy={!!busy} canLaunch={terminalTools.length > 0}
     endedCollapsed={endedCollapsed} archivedCollapsed={archivedCollapsed}
     onToggleEnded={toggleEndedCollapsed} onToggleArchived={toggleArchivedCollapsed} onSearch={setRailSearch} onSelect={railSelect} onNewSession={railNewSession} onOpenMenu={railOpenMenu} onRemove={railRemove} onClearEnded={railClearEnded} onClearArchived={railClearArchived} onToggleSlim={railToggleSlim} onReorder={railReorder} />;
 
@@ -7121,8 +7151,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           const git = current ? gitContexts.get(current.id) ?? null : null;
           const gitLabel = git ? git.branch ?? git.commit ?? '' : '';
           const gitTitle = git ? [git.branch ? t('sessions.gitBranch', { name: git.branch }) : t('sessions.gitDetached', { commit: git.commit }), git.worktree ? t('sessions.gitWorktree', { name: git.worktree }) : '', git.repository ? t('sessions.gitRepository', { name: git.repository }) : ''].filter(Boolean).join(' · ') : '';
-          const canSplit = splitRoom && scopedSessions.length > 1;
-          const splitLabel = split ? t('sessions.splitViewExit') : canSplit ? t('sessions.splitView') : t('sessions.splitNeedsTwo');
           const remote = !!current?.projectId?.startsWith('remote:');
           const remoteProject = remote ? remoteProjects.find((project) => `remote:${project.id}` === current?.projectId) : undefined;
           const remoteHost = remoteProject ? remoteTargets.find((target) => target.id === remoteProject.targetId) : undefined;
@@ -7375,7 +7403,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                     <Button variant="ghost" size="sm" className={`${styles.toolButton} ${styles.interruptBtn}`} aria-label={t('sessions.sendInterrupt')} title={t('sessions.sendInterrupt')} disabled={!current.running} onClick={() => void sendToSession(current, '\x03')} icon={<Icon name="ban" size={14} />}><span className={styles.toolLabel}>{t('sessions.interruptShort')}</span></Button>
                   </span>}
                   {current.running && writeRecoveryNeeded && <span className={styles.actionGroup}><Button variant="ghost" size="sm" className={`${styles.toolButton} ${styles.reattachBtn}`} aria-label={t('common.remoteWrite.open')} title={t('common.remoteWrite.unknown')} disabled={!!busy} onClick={() => requestWriteRecovery(remoteTargetId)} icon={<Icon name="alert" size={14} />}><span className={styles.toolLabel}>{t('common.remoteWrite.open')}</span></Button></span>}
-                  <span className={styles.actionGroup}>
+                  <span ref={stageToolsAnchorRef} className={styles.actionGroup}>
                     {(!railDocked || railSlim || focusMode) && (
                       <GlobalInboxTrigger
                         open={inboxOpen}
@@ -7384,106 +7412,55 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                         onToggle={toggleInbox}
                       />
                     )}
+                    {currentIsAcp && (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        className={`${styles.toolButton} ${styles.stageChangesBtn}`}
+                        data-tool="inspector"
+                        data-stage-changes=""
+                        data-active={(currentInspectorOpen && currentInspectorView === 'changes') || undefined}
+                        data-has-changes={currentChangesCount > 0 || undefined}
+                        data-inspector-warning={(!currentInspectorOpen && currentInspectorBadgeWarning) || undefined}
+                        aria-label={currentChangesCount > 0 ? t('sessions.stageChangesCount', { count: currentChangesCount }) : t('sessions.stageChangesBtn')}
+                        aria-pressed={currentInspectorOpen && currentInspectorView === 'changes'}
+                        aria-expanded={currentInspectorOpen}
+                        title={t('sessions.stageChangesTitle')}
+                        onClick={() => {
+                          if (currentInspectorOpen && currentInspectorView === 'changes') {
+                            toggleInspectorFor(current.id);
+                          } else {
+                            acpHandles.current.get(current.id)?.openChanges({ preferDiff: false });
+                          }
+                        }}
+                        icon={<Icon name="gitCompare" size={14} />}
+                      >
+                        <span className={styles.stageActionLabel}>
+                          {currentChangesCount > 0 ? t('sessions.stageChangesCount', { count: currentChangesCount }) : t('sessions.stageChangesBtn')}
+                        </span>
+                        {currentChangesCount > 0 && (
+                          <span className={styles.stageActionCompactCount} data-stage-changes-count={currentChangesCount}>
+                            {currentChangesCount}
+                          </span>
+                        )}
+                      </Button>
+                    )}
+                    <IconButton size="sm" className={`${styles.toolButton} ${styles.focusBtn}`} aria-pressed={focusMode} aria-label={focusMode ? t('sessions.exitFocusMode') : t('sessions.focusMode')} title={(focusMode ? t('sessions.exitFocusMode') : t('sessions.focusMode')) + ' · ' + t('sessions.focusHint')} onClick={() => setFocusMode((value) => !value)} icon={<Icon name={focusMode ? 'minimize' : 'maximize'} size={15} />} />
+                    <IconButton size="sm" className={`${styles.toolButton} ${styles.moreActionBtn}`} data-tool="more" aria-label={t('sessions.moreActions')} aria-haspopup="menu" onClick={(event) => { const rect = event.currentTarget.getBoundingClientRect(); openTerminalMenu(current, rect.right, rect.bottom + 6, event.currentTarget); }} onKeyDown={(event) => { if (!menuKey(event)) return; event.preventDefault(); const rect = event.currentTarget.getBoundingClientRect(); openTerminalMenu(current, rect.right, rect.bottom + 6, event.currentTarget); }} icon={<Icon name="more" size={15} />} />
                     {currentIsLocal && current.directory && (
                       <OpenInIdeMenu
+                        headless
+                        open={idePickerOpen}
+                        onOpenChange={setIdePickerOpen}
+                        anchorRef={stageToolsAnchorRef}
                         sessionId={current.id}
                         directory={current.directory}
-                        compact={tightFrame || compactFrame || stageWindowChrome === 'windows'}
                         onFallbackFolder={() => {
                           if (current.directory) void native.openWorkbenchPath(current.id, current.directory).catch(() => {});
                         }}
                         onFallbackTerminal={() => setCompanionOpen(true)}
                       />
                     )}
-                    {currentIsLocal && (
-                      <IconButton
-                        size="sm"
-                        className={styles.toolButton}
-                        data-tool="companion-terminal"
-                        data-active={companionOpen || undefined}
-                        aria-label={t('sessions.companionToggleLabel')}
-                        aria-pressed={companionOpen}
-                        title={`${t('sessions.companionToggleLabel')} (Ctrl+\`)`}
-                        onClick={() => setCompanionOpen((v) => !v)}
-                        icon={<Icon name="terminal" size={15} />}
-                      />
-                    )}
-                    <IconButton size="sm" className={styles.toolButton} aria-label={t(currentIsAcp ? 'sessions.acpFindConversation' : 'sessions.findOutput')} aria-pressed={findOpen} title={t(currentIsAcp ? 'sessions.acpFindConversation' : 'sessions.findOutput') + ` (${modLabel}+Shift+F)`} onClick={openFind} icon={<Icon name="search" size={15} />} />
-                    {currentIsAcp && (
-                      <>
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          className={`${styles.toolButton} ${styles.stageChangesBtn}`}
-                          data-tool="inspector"
-                          data-stage-changes=""
-                          data-active={(currentInspectorOpen && currentInspectorView === 'changes') || undefined}
-                          data-has-changes={currentChangesCount > 0 || undefined}
-                          data-inspector-warning={(!currentInspectorOpen && currentInspectorBadgeWarning) || undefined}
-                          aria-label={currentChangesCount > 0 ? t('sessions.stageChangesCount', { count: currentChangesCount }) : t('sessions.stageChangesBtn')}
-                          aria-pressed={currentInspectorOpen && currentInspectorView === 'changes'}
-                          aria-expanded={currentInspectorOpen}
-                          title={t('sessions.stageChangesTitle')}
-                          onClick={() => {
-                            if (currentInspectorOpen && currentInspectorView === 'changes') {
-                              toggleInspectorFor(current.id);
-                            } else {
-                              acpHandles.current.get(current.id)?.openChanges({ preferDiff: false });
-                            }
-                          }}
-                          icon={<Icon name="gitCompare" size={14} />}
-                        >
-                          <span className={styles.stageActionLabel}>
-                            {currentChangesCount > 0 ? t('sessions.stageChangesCount', { count: currentChangesCount }) : t('sessions.stageChangesBtn')}
-                          </span>
-                          {currentChangesCount > 0 && (
-                            <span className={styles.stageActionCompactCount} data-stage-changes-count={currentChangesCount}>
-                              {currentChangesCount}
-                            </span>
-                          )}
-                        </Button>
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          className={`${styles.toolButton} ${styles.inspectorToggle}`}
-                          data-tool="outline"
-                          data-stage-outline=""
-                          data-active={(currentInspectorOpen && currentInspectorView === 'outline') || undefined}
-                          aria-label={t('sessions.stageOutlineBtn')}
-                          aria-pressed={currentInspectorOpen && currentInspectorView === 'outline'}
-                          title={`${t('sessions.stageOutlineTitle')} (${modLabel}+Shift+E)`}
-                          onClick={() => {
-                            if (currentInspectorOpen && currentInspectorView === 'outline') {
-                              toggleInspectorFor(current.id);
-                            } else {
-                              acpHandles.current.get(current.id)?.openOutline();
-                            }
-                          }}
-                          icon={<Icon name="list" size={14} />}
-                        >
-                          <span className={styles.stageActionLabel}>{t('sessions.stageOutlineBtn')}</span>
-                        </Button>
-                      </>
-                    )}
-                    {currentIsLocal && current.directory && !tightFrame && !compactFrame && (
-                      <Button
-                        variant="ghost"
-                        size="sm"
-                        className={`${styles.toolButton} ${styles.stageTwiglaneBtn}`}
-                        data-stage-twiglane=""
-                        disabled={!!reviewBusy || !!busy}
-                        aria-label={t('sessions.stageTwiglaneDirect')}
-                        title={t('sessions.reviewHint')}
-                        onClick={() => void startStageReview(current)}
-                        icon={<Icon name="branch" size={14} />}
-                      >
-                        {stageWindowChrome !== 'windows' && <span className={styles.stageActionLabel}>Twiglane</span>}
-                      </Button>
-                    )}
-                    {splitRoom && <IconButton size="sm" className={styles.toolButton} data-tool="split" aria-label={t('sessions.splitView')} aria-pressed={!!split} disabled={!split && !canSplit} title={splitLabel + ` (${modLabel}+Shift+D)`} onClick={toggleSplit} icon={<Icon name="columns" size={15} />} />}
-                    {nativeAvailable && onOpenMobileHandoff && <IconButton size="sm" className={styles.toolButton} data-tool="mobile-handoff" aria-label={t('sessions.continueOnMobile')} title={`${t('sessions.continueOnMobile')} · ${t('sessions.continueOnMobileHint')}`} onClick={() => onOpenMobileHandoff({ sessionId: current.id, kind: currentIsAcp ? 'acp' : 'pty', title: title ? stableTitle(title) : toolName(current) })} icon={<Icon name="connections" size={15} />} />}
-                    <IconButton size="sm" className={`${styles.toolButton} ${styles.focusBtn}`} aria-pressed={focusMode} aria-label={focusMode ? t('sessions.exitFocusMode') : t('sessions.focusMode')} title={(focusMode ? t('sessions.exitFocusMode') : t('sessions.focusMode')) + ' · ' + t('sessions.focusHint')} onClick={() => setFocusMode((value) => !value)} icon={<Icon name={focusMode ? 'minimize' : 'maximize'} size={15} />} />
-                    <IconButton size="sm" className={`${styles.toolButton} ${styles.moreActionBtn}`} data-tool="more" aria-label={t('sessions.moreActions')} aria-haspopup="menu" onClick={(event) => { const rect = event.currentTarget.getBoundingClientRect(); openTerminalMenu(current, rect.right, rect.bottom + 6, event.currentTarget); }} onKeyDown={(event) => { if (!menuKey(event)) return; event.preventDefault(); const rect = event.currentTarget.getBoundingClientRect(); openTerminalMenu(current, rect.right, rect.bottom + 6, event.currentTarget); }} icon={<Icon name="more" size={15} />} />
                   </span>
                 </div>
               </div>
@@ -8334,6 +8311,13 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       } else if (menu.kind === 'stage' || menu.kind === 'terminal') {
         const localFolderProjectId = projectForSessionDirectory(session, projects)?.id
           ?? (session.projectId && !isRemote && !projects.some((item) => item.id === session.projectId) ? session.projectId : null);
+        const isEndpointSession = conversationSnapshot?.transport?.target === 'endpoint' || session.toolId === 'endpoint';
+        const isLocalSession = !isRemote && !isEndpointSession;
+        const sessionInspector = conversation ? inspectorStates[session.id] : undefined;
+        const sessionOutlineOpen = Boolean(sessionInspector?.open && sessionInspector?.view === 'outline');
+        const canSplitStage = splitRoom && scopedSessions.length > 1;
+        const stageSplitLabel = split ? t('sessions.splitViewExit') : canSplitStage ? t('sessions.splitView') : t('sessions.splitNeedsTwo');
+        const sessionTitle = taskTitle(session);
         nodes = buildStageMoreMenu({
           isAcp: !!conversation,
           acpIsLive: !!conversation && acpIsLive(conversation),
@@ -8354,6 +8338,15 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           archived,
           canCloneBeside: splitRoom,
           detailView: conversation ? readAcpDetail(session.id) : undefined,
+          findOpen,
+          canOpenInIde: isLocalSession && !!session.directory,
+          canCompanionTerminal: isLocalSession,
+          companionOpen,
+          outlineOpen: sessionOutlineOpen,
+          showSplit: splitRoom,
+          splitActive: !!split,
+          splitDisabled: !split && !canSplitStage,
+          canContinueOnMobile: nativeAvailable && !!onOpenMobileHandoff,
           labels: {
             acpDetailView: t('sessions.acpDetailView'),
             acpDetailViewHint: t('sessions.acpDetailViewHint'),
@@ -8383,6 +8376,17 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
             moreSubmenuLabel: t('sessions.menuMore'),
             menuAppearance: t('sessions.menuAppearance'),
             menuShortcuts: t('sessions.menuShortcuts'),
+            findLabel: t(conversation ? 'sessions.acpFindConversation' : 'sessions.findOutput'),
+            findShortcut: `${modLabel}+Shift+F`,
+            openInIde: t('sessions.openInIdeLabel'),
+            companionTerminal: t('sessions.companionToggleLabel'),
+            companionTerminalShortcut: 'Ctrl+`',
+            acpOutline: t('sessions.stageOutlineBtn'),
+            acpOutlineShortcut: `${modLabel}+Shift+E`,
+            splitView: stageSplitLabel,
+            splitViewShortcut: `${modLabel}+Shift+D`,
+            continueOnMobile: t('sessions.continueOnMobile'),
+            continueOnMobileHint: t('sessions.continueOnMobileHint'),
             closeLabel: conversation ? t('sessions.acpCloseConversation') : session.running ? t('sessions.end') : t('sessions.closeTab'),
             closeHint: conversation ? t('sessions.acpCloseHint') : undefined,
           },
@@ -8400,7 +8404,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
             onExportMarkdown: () => openConversationDialog((acpHandle) => acpHandle.openExport()),
             onDiagnostics: () => openConversationDialog((acpHandle) => acpHandle.openDiagnostics()),
             onRevokeGrants: () => { void acpHandles.current.get(session.id)?.revokeAllGrants(); },
-            onTaskChanges: () => { selectSession(session.id, false); void startReview(session); },
+            onTaskChanges: () => { selectSession(session.id, false); void startStageReview(session); },
             onOpenFolder: () => { if (localFolderProjectId) void native.openProjectDirectory(localFolderProjectId).catch(() => {}); },
             onCopyPath: () => { void copySessionPath(session); },
             onWorktreeSetup: () => openWorktreeSetup(setupDirectoryOf(session)),
@@ -8418,6 +8422,25 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
               setShortcutsOpen(true);
             },
             onToggleDetailView: () => { toggleAcpDetail(session.id); },
+            onFind: () => { selectSession(session.id, false); openFind(); },
+            onOpenInIde: () => { selectSession(session.id, false); setIdePickerOpen(true); },
+            onToggleCompanionTerminal: () => { selectSession(session.id, false); setCompanionOpen((v) => !v); },
+            onToggleOutline: () => {
+              selectSession(session.id, false);
+              if (sessionOutlineOpen) {
+                toggleInspectorFor(session.id);
+              } else {
+                acpHandles.current.get(session.id)?.openOutline();
+              }
+            },
+            onToggleSplit: () => { toggleSplit(); },
+            onContinueOnMobile: () => {
+              onOpenMobileHandoff?.({
+                sessionId: session.id,
+                kind: conversation ? 'acp' : 'pty',
+                title: sessionTitle ? stableTitle(sessionTitle) : name,
+              });
+            },
             onClose: () => { void endSession(session); },
           },
         });
