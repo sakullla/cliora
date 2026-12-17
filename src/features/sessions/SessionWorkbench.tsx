@@ -976,7 +976,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   const gitReadPending = useRef<Promise<unknown> | null>(null);
   const codeReadPending = useRef<Promise<unknown> | null>(null);
   const [worktreeMenuOpen, setWorktreeMenuOpen] = useState(false);
-  const [idePickerOpen, setIdePickerOpen] = useState(false);
+  const [idePickerSessionId, setIdePickerSessionId] = useState<string | null>(null);
   const stageToolsAnchorRef = useRef<HTMLSpanElement>(null);
   const [worktreeQuery, setWorktreeQuery] = useState('');
   const statusRequested = useRef(new Set<string>());
@@ -5248,7 +5248,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     setAppearanceOpen(false);
     setShortcutsOpen(false);
     setWorktreeMenuOpen(false);
-    setIdePickerOpen(false);
+    setIdePickerSessionId(null);
     // Worktree setup opens in its own dialog; the ledger is read so its entry stays current.
     refreshLedger();
     setMenu({ kind: 'session', sessionId: session.id, x, y, trigger, besideId: previous && previous !== session.id ? previous : null });
@@ -5276,7 +5276,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     setAppearanceOpen(false);
     setShortcutsOpen(false);
     setWorktreeMenuOpen(false);
-    setIdePickerOpen(false);
+    setIdePickerSessionId(null);
     refreshLedger();
     if (!surface) {
       setMenu({ kind: 'stage', sessionId: session.id, x, y, trigger });
@@ -5321,12 +5321,12 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
 
   useEffect(() => {
     if (!active || launcherOpen) setWorktreeMenuOpen(false);
-    if (!active || launcherOpen) setIdePickerOpen(false);
+    if (!active || launcherOpen) setIdePickerSessionId(null);
   }, [active, launcherOpen]);
 
   useEffect(() => {
     setWorktreeMenuOpen(false);
-    setIdePickerOpen(false);
+    setIdePickerSessionId((cur) => (cur && cur === selectedId ? cur : null));
   }, [selectedId]);
 
   // Position the portaled Git/Worktree popover below the top-bar chip without clipping.
@@ -7450,8 +7450,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                     {currentIsLocal && current.directory && (
                       <OpenInIdeMenu
                         headless
-                        open={idePickerOpen}
-                        onOpenChange={setIdePickerOpen}
+                        open={idePickerSessionId === current.id}
+                        onOpenChange={(next) => setIdePickerSessionId(next ? current.id : null)}
                         anchorRef={stageToolsAnchorRef}
                         sessionId={current.id}
                         directory={current.directory}
@@ -8338,7 +8338,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           archived,
           canCloneBeside: splitRoom,
           detailView: conversation ? readAcpDetail(session.id) : undefined,
-          findOpen,
+          findOpen: findOpen && selectedId === session.id,
           canOpenInIde: isLocalSession && !!session.directory,
           canCompanionTerminal: isLocalSession,
           companionOpen,
@@ -8422,8 +8422,15 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
               setShortcutsOpen(true);
             },
             onToggleDetailView: () => { toggleAcpDetail(session.id); },
-            onFind: () => { selectSession(session.id, false); openFind(); },
-            onOpenInIde: () => { selectSession(session.id, false); setIdePickerOpen(true); },
+            onFind: () => {
+              if (findOpen && selectedIdRef.current === session.id) {
+                closeFind();
+                return;
+              }
+              selectSession(session.id, false);
+              openFind();
+            },
+            onOpenInIde: () => { selectSession(session.id, false); setIdePickerSessionId(session.id); },
             onToggleCompanionTerminal: () => { selectSession(session.id, false); setCompanionOpen((v) => !v); },
             onToggleOutline: () => {
               selectSession(session.id, false);

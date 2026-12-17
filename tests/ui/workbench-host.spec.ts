@@ -920,7 +920,8 @@ for (const [width, theme] of [[900, 'light'], [640, 'dark']] as const) {
       await expect(resume).toHaveCount(1);
       await expect(resume).toBeInViewport({ ratio: 1 });
       await expect(page.getByRole('toolbar', { name: '终端操作' }).getByRole('button', { name: '继续会话', exact: true })).toHaveCount(0);
-      await expect(stage.getByRole('button', { name: '查找输出', exact: true })).toBeVisible();
+      await expect(stage.locator('[data-tool="more"]')).toBeVisible();
+      await expect(stage.getByRole('button', { name: '查找输出', exact: true })).toHaveCount(0);
       // The SSH code stays a hint, not a failure: the banner uses the connection tone.
       await expect(stage.locator('[data-connection]')).toBeVisible();
       await expect(stage.locator('[data-failed]')).toHaveCount(0);

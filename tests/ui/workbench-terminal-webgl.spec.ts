@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import {
   hiddenCursorOutput,
   installPlatformFixture,
@@ -8,6 +8,13 @@ import {
   writeLog,
   writes,
 } from './workbenchMock';
+
+async function openFindViaStageMenu(page: Page) {
+  await page.locator('[data-tool="more"]').click();
+  const root = page.locator('[data-workbench-menu="root"]');
+  await expect(root).toBeVisible();
+  await root.locator('[data-stage-menu-find]').click();
+}
 
 test.beforeEach(async ({ page }) => {
   await installPlatformFixture(page);
@@ -398,7 +405,7 @@ test.describe('session switching with the production renderer', () => {
     expect(motion.heavy).toEqual([]);
     await page.evaluate(() => (window as any).__output('\x1b[6n'));
     await expect.poll(() => writes(page)).toContainEqual(expect.stringMatching(/^\x1b\[\d+;\d+R$/));
-    await page.getByRole('button', { name: '查找输出', exact: true }).click();
+    await openFindViaStageMenu(page);
     await page.getByRole('searchbox', { name: '在终端输出中查找…' }).fill('task 29');
     await expect(page.getByRole('region', { name: '当前会话' })).toContainText('1 / 1');
   });
@@ -554,7 +561,7 @@ test.describe('session switching with the production renderer', () => {
       });
     }
     await expect(canvas).toBeVisible();
-    await page.getByRole('button', { name: '查找输出', exact: true }).click();
+    await openFindViaStageMenu(page);
     await page.getByRole('searchbox', { name: '在终端输出中查找…' }).fill('hidden-window-output');
     await expect(page.getByRole('region', { name: '当前会话' })).toContainText('1 / 3');
   });
@@ -581,7 +588,7 @@ test.describe('session switching with the production renderer', () => {
     }
     await navigation.getByRole('button', { name: '工作台', exact: true }).click();
     await expect(canvas).toBeVisible();
-    await page.getByRole('button', { name: '查找输出', exact: true }).click();
+    await openFindViaStageMenu(page);
     await page.getByRole('searchbox', { name: '在终端输出中查找…' }).fill('hidden-output-');
     await expect(page.getByRole('region', { name: '当前会话' })).toContainText('1 / 3');
     await page.keyboard.press('Escape');

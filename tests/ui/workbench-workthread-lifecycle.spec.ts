@@ -246,11 +246,23 @@ test('R2: Sidebar groups linked worktrees under canonical main checkout, exposes
   await expect(statusBar).toHaveCount(0);
   await expect(page.locator('[data-session-id="acp-main"]')).toBeVisible();
 
-  // Select ACP chat and open Find overlay via the stage More menu -> switch to "All open chats" cross-session search.
+  // Select ACP chat and open Find overlay via the stage More menu, verify toggle-close via stage More menu, then reopen for cross-session search.
   await page.locator('[data-session-id="acp-main"]').click();
   const stageMenu = await openStageMoreMenu(page);
+  await expect(stageMenu.locator('[data-stage-menu-find]')).toHaveAttribute('aria-pressed', 'false');
   await stageMenu.locator('[data-stage-menu-find]').click();
   const findPanel = page.locator('[role="search"][data-find-mode]');
+  await expect(findPanel).toHaveAttribute('data-find-mode', 'current');
+
+  // R3: Clicking the checked Find item in the stage More menu closes the open Find overlay.
+  const openFindMenu = await openStageMoreMenu(page);
+  await expect(openFindMenu.locator('[data-stage-menu-find]')).toHaveAttribute('aria-pressed', 'true');
+  await openFindMenu.locator('[data-stage-menu-find]').click();
+  await expect(findPanel).toHaveCount(0);
+
+  // Reopen Find overlay via the stage More menu for cross-session search.
+  const reopenFindMenu = await openStageMoreMenu(page);
+  await reopenFindMenu.locator('[data-stage-menu-find]').click();
   await expect(findPanel).toHaveAttribute('data-find-mode', 'current');
 
   await findPanel.locator('[data-find-mode-btn="all"]').click();
@@ -901,4 +913,47 @@ test('Regression: CompanionTerminalDrawer keeps previous owner companion PTY iso
   // Main rail still has ONLY acp-a and acp-b (no leaked companion row or error state on main sessions).
   await expect(page.locator('[role="tablist"][aria-label="会话列表"] [role="tab"]')).toHaveCount(2);
   await expect(page.locator(`[data-session-id="${compAId}"]`)).toHaveCount(0);
+});
+
+test('Regression: Split-view secondary pane context menu Open in IDE keeps popover open and targets that pane', async ({ page }) => {
+  const snapA = snapshot({
+    id: 'acp-split-a',
+    directory: 'C:/repos/alpha',
+    info: { title: 'Split Alpha' },
+    timeline: [userMessage('u1', 'Alpha task'), agentMessage('a1', 'Alpha reply.')],
+  });
+  const snapB = snapshot({
+    id: 'acp-split-b',
+    directory: 'C:/repos/beta',
+    info: { title: 'Split Beta' },
+    timeline: [userMessage('u2', 'Beta task'), agentMessage('a2', 'Beta reply.')],
+  });
+  await installAcpMock(page, { conversations: [snapA, snapB] });
+  await openAcpWorkbench(page);
+
+  // Select Alpha and open split view so Beta is the non-selected secondary pane.
+  await page.locator('[data-session-id="acp-split-a"]').click();
+  await page.keyboard.press('Control+Shift+D');
+  const secondaryPane = page.locator('[data-pane-session="acp-split-b"]');
+  await expect(secondaryPane).toBeVisible();
+  await expect(page.locator('[data-session-id="acp-split-a"]')).toHaveAttribute('aria-selected', 'true');
+
+  // Right-click the secondary pane -> Session actions... -> More -> Open in IDE.
+  await secondaryPane.getByText('Beta reply.').click({ button: 'right' });
+  const convMenu = page.locator('[data-workbench-menu="root"]');
+  await expect(convMenu).toBeVisible();
+  await convMenu.getByRole('menuitem', { name: '会话操作…' }).click();
+  await page.locator('[data-workbench-menu="root"] [data-workbench-menu-more]').click();
+  const submenu = page.locator('[data-workbench-menu="submenu"]');
+  await expect(submenu).toBeVisible();
+  await submenu.locator('[data-stage-menu-ide]').click();
+
+  // Popover must stay open (not immediately closed by selectedId change) and launch Beta's directory.
+  const idePopover = page.locator('[data-open-ide-popover]');
+  await expect(idePopover).toBeVisible();
+  await expect(page.locator('[data-session-id="acp-split-b"]')).toHaveAttribute('aria-selected', 'true');
+  await idePopover.locator('[data-ide-id="vscode"]').click();
+  await expect.poll(async () => page.evaluate(() => (window as unknown as { __acpTest: { ideOpens: Array<[string, string, string]> } }).__acpTest.ideOpens)).toEqual([
+    ['acp-split-b', 'vscode', 'C:/repos/beta'],
+  ]);
 });

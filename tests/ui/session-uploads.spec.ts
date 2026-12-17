@@ -248,7 +248,9 @@ test('a split with two remote panes routes the dropped files to the pointed pane
   await installUploadDesktop(page, 'two-remote');
   await openWorkbench(page);
   const stage = page.getByRole('region', { name: '当前会话' });
-  await stage.getByRole('button', { name: '分屏', exact: true }).click();
+  await stage.locator('[data-tool="more"]').click();
+  await page.locator('[data-workbench-menu="root"] [data-workbench-menu-more]').click();
+  await page.locator('[data-workbench-menu="submenu"] [data-stage-menu-split]').click();
   const left = stage.locator('[data-pane-session="rs1"]');
   const right = stage.locator('[data-pane-session="rs2"]');
   await expect(left).toBeVisible();
