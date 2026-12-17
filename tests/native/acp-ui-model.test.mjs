@@ -8,6 +8,7 @@ import {
   groupIdByItem,
   locateTimelineAnchor,
   parseAutoApprovalNotice,
+  processEntries,
   processItemKind,
   stepSummaryShown,
   groupTimelineItems,
@@ -483,11 +484,15 @@ const shape = (segments) => segments.map((segment) => {
   if (segment.kind === 'subagent') {
     return segment.children.length ? `subagent:${segment.id}[${segment.children.map((item) => item.id).join(',')}]` : segment.id;
   }
+  if (segment.kind === 'process') {
+    return `${segment.kind}[${processEntries(segment).map((item) => item.id).join(',')}]`;
+  }
   return `${segment.kind}[${segment.items.map((item) => item.id).join(',')}]`;
 });
 const flatten = (segments) => segments.flatMap((segment) => {
   if (segment.kind === 'item') return [segment.item.id];
   if (segment.kind === 'subagent') return [segment.item.id, ...segment.children.map((item) => item.id)];
+  if (segment.kind === 'process') return processEntries(segment).map((item) => item.id);
   return segment.items.map((item) => item.id);
 });
 
@@ -2177,7 +2182,8 @@ test('T4 component contracts: theme sinking, slim top bar, project-threaded rail
   assert.match(railTsx, /CSS\.escape\(current\.group\)/);
   assert.match(railTsx, /data-group-new=\{group\.key\}/);
   assert.match(railTsx, /collapsedProjects/);
-  assert.doesNotMatch(railTsx, /data-rail-kind-filter/);
+  assert.match(railTsx, /data-rail-kind-filter/);
+  assert.match(railTsx, /data-rail-status-filter/);
   assert.match(wbTsx, /cliora:workbench-project-collapsed/);
   assert.doesNotMatch(wbCss, /\.row\[data-running\][^{]*:hover\s+\.session\s*\{[^}]*padding-right/);
   assert.match(wbCss, /\.rowActions\s*\{[\s\S]*linear-gradient/);
@@ -2425,7 +2431,15 @@ test('resolved elicitations fold into process (including trailing) and hide gene
     },
     messageItem('reply', 'Done.'),
   ];
-  assert.deepEqual(shape(buildSegments(trailing)), ['u1', 'process[tool:t1,el-trailing]', 'reply']);
+  const trailingSegments = buildSegments(trailing);
+  assert.deepEqual(shape(trailingSegments), ['u1', 'process[tool:t1,el-trailing]', 'reply']);
+  // Keep `segment.items` strictly ProcessItem ('message' | 'tool' | 'notice') for mobile-app compatibility,
+  // while desktop reads the full ordered entries via `processEntries(segment)`.
+  const trailingProcess = trailingSegments[1];
+  assert.equal(trailingProcess.kind, 'process');
+  assert.deepEqual(trailingProcess.items.map((item) => item.id), ['tool:t1']);
+  assert.deepEqual(processEntries(trailingProcess).map((item) => item.id), ['tool:t1', 'el-trailing']);
+  assert.equal(groupIdByItem(trailingSegments).get('el-trailing'), trailingProcess.id);
 
   // Search does not index generic placeholder copy on resolved elicitations.
   const hits = searchAcpTimeline({ id: 's1', state: 'ready', pending: [], timeline: trailing, terminals: [] }, 'The agent has a question');

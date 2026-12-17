@@ -11,7 +11,7 @@ import { AcpDetailContext } from './acpDetailContext';
 import { TimelineFollowContext, useViewMemory, type AcpTimelineRowState } from './acpRenderCache';
 import { computeFoldAnchorScrollTop, toolKindView } from './acpView';
 import { extractChangedFiles, summarizeChangedFiles, type ChangedFileEntry } from './changedFilesModel';
-import { processItemKind, type TimelineSegment } from './timelineModel';
+import { processEntries, processItemKind, type TimelineSegment } from './timelineModel';
 import styles from './acp.module.css';
 
 type ProcessSegment = Extract<TimelineSegment, { kind: 'process' }>;
@@ -96,16 +96,17 @@ export const AcpProcess = memo(function AcpProcess({
   const pendingCollapseAnchor = useRef(false);
 
   const { items, summary, ended, interrupted } = segment;
+  const entries = processEntries(segment);
   const open = choice ?? (detail || !ended || interrupted);
   const targeted = (id: string) => id === activeFindItemId || id === locatedId;
   const running = !ended;
-  const latestId = running ? items[items.length - 1]?.id ?? null : null;
+  const latestId = running ? entries[entries.length - 1]?.id ?? null : null;
 
   const changedFiles = useMemo(() => extractChangedFiles(items), [items]);
   const changedSummary = useMemo(() => summarizeChangedFiles(changedFiles), [changedFiles]);
 
-  const showKindFilters = (summary.kinds.length > 1 && items.length > KIND_JUMP_MIN_STEPS)
-    || (summary.failed > 0 && items.length > 2);
+  const showKindFilters = (summary.kinds.length > 1 && entries.length > KIND_JUMP_MIN_STEPS)
+    || (summary.failed > 0 && entries.length > 2);
 
   // If find or locate targets an item excluded by the current kind filter, clear the filter
   // immediately so the step is visible and never stranded behind a filter chip.
@@ -117,20 +118,20 @@ export const AcpProcess = memo(function AcpProcess({
   }, [kindFilter, summary.failed, summary.kinds]);
 
   const filteredItems = useMemo(() => {
-    if (!activeFilter) return items;
+    if (!activeFilter) return entries;
     if (activeFilter === 'failed') {
-      return items.filter((item) => item.kind === 'tool' && item.status === 'failed');
+      return entries.filter((item) => item.kind === 'tool' && item.status === 'failed');
     }
-    return items.filter((item) => processItemKind(item) === activeFilter);
-  }, [items, activeFilter]);
+    return entries.filter((item) => processItemKind(item) === activeFilter);
+  }, [entries, activeFilter]);
 
   const targetOutsideFilter = !!targetId && !!activeFilter
     && !filteredItems.some((item) => item.id === targetId)
-    && items.some((item) => item.id === targetId);
+    && entries.some((item) => item.id === targetId);
   if (targetOutsideFilter) {
     setKindFilter(null);
   }
-  const effectiveItems = targetOutsideFilter ? items : filteredItems;
+  const effectiveItems = targetOutsideFilter ? entries : filteredItems;
   const effectiveFilter = targetOutsideFilter ? null : activeFilter;
 
   function toggleKindFilter(kind: string) {
@@ -245,7 +246,7 @@ export const AcpProcess = memo(function AcpProcess({
     }
   }, [open]);
 
-  function step(item: (typeof items)[number]) {
+  function step(item: (typeof entries)[number]) {
     return <AcpStep
       key={item.id}
       item={item}

@@ -11,7 +11,7 @@ import { AcpDetailContext } from './acpDetailContext';
 import { stepRunning } from './acpStepMemory';
 import { AcpToolBody, renderRuns, toolOutputText, toolSummaryOf } from './AcpToolBody';
 import { useAcpContextTarget } from './acpContextTarget';
-import { isAutoApprovalCode, stepSummaryShown, type ProcessItem } from './timelineModel';
+import { isAutoApprovalCode, stepSummaryShown, type ProcessEntry } from './timelineModel';
 import { TimelineFollowContext, toolBodyPropsEqual, useViewMemory, type AcpTimelineRowState } from './acpRenderCache';
 import {
   acpInputStreaming,
@@ -172,7 +172,7 @@ export const AcpStep = memo(function AcpStep({
   findActive = false,
   located = false,
 }: {
-  item: ProcessItem;
+  item: ProcessEntry;
   snapshot: AcpTimelineRowState;
   /** The newest step of a running turn: the only one with an activity indicator. */
   latest?: boolean;

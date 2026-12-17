@@ -3,8 +3,12 @@ import type { AcpSessionSnapshot, AcpTimelineItem, AcpToolCall, AcpToolKind, Acp
 export type AcpToolItem = Extract<AcpTimelineItem, { kind: 'tool' }>;
 export type AcpMessageItem = Extract<AcpTimelineItem, { kind: 'message' }>;
 export type AcpSubagentItem = Extract<AcpTimelineItem, { kind: 'subagent' }>;
-/** What a work process holds: thoughts, interim agent text, tool calls, quiet notices and resolved elicitations. */
-export type ProcessItem = Extract<AcpTimelineItem, { kind: 'message' | 'tool' | 'notice' | 'elicitation' }>;
+/** What a work process holds: thoughts, interim agent text, tool calls and quiet notices. */
+export type ProcessItem = Extract<AcpTimelineItem, { kind: 'message' | 'tool' | 'notice' }>;
+/** A resolved non-URL elicitation folded alongside a work process on desktop. */
+export type ProcessElicitationItem = Extract<AcpTimelineItem, { kind: 'elicitation' }>;
+/** Full ordered desktop process entry union including folded resolved non-URL elicitations. */
+export type ProcessEntry = ProcessItem | ProcessElicitationItem;
 
 export type ToolGroupKindCount = {
   kind: AcpToolKind;
@@ -66,6 +70,8 @@ export type TimelineSegment =
       id: string;
       turnId: string;
       items: ProcessItem[];
+      /** Ordered full process entries including folded resolved non-URL elicitations when present. */
+      entries?: ProcessEntry[];
       /** The turn has ended (or can no longer continue). */
       ended: boolean;
       /** Ended by a stop or a lost connection, or with a call still running: stays open. */
@@ -228,15 +234,20 @@ const FILE_KINDS: ReadonlySet<string> = new Set(['edit', 'delete', 'move']);
  * `toolKind === 'think'` tool calls both normalize to `'thought'` so summaries and
  * filter chips never duplicate two identical "思考" / "Thought" buckets (R4).
  */
-export function processItemKind(item: ProcessItem): AcpToolKind | 'thought' | null {
+export function processItemKind(item: ProcessEntry): AcpToolKind | 'thought' | null {
   if (item.kind === 'message') return item.role === 'thought' ? 'thought' : null;
   if (item.kind !== 'tool') return null;
   const kind: AcpToolKind = KNOWN_KINDS.has(item.toolKind ?? '') ? item.toolKind : 'other';
   return kind === 'think' ? 'thought' : kind;
 }
 
+/** Ordered entries of a process segment, including any folded resolved elicitations. */
+export function processEntries(segment: Extract<TimelineSegment, { kind: 'process' }>): readonly ProcessEntry[] {
+  return segment.entries ?? segment.items;
+}
+
 /** Count a process: steps by kind (tools first-seen, then merged thoughts), failures and changed files. */
-export function summarizeProcess(items: readonly ProcessItem[]): ProcessSummary {
+export function summarizeProcess(items: readonly ProcessEntry[]): ProcessSummary {
   const tools = new Map<AcpToolKind, number>();
   const files = new Set<string>();
   let thoughts = 0;
@@ -429,7 +440,7 @@ export function buildSegments(timeline: readonly AcpTimelineItem[], options: Seg
       }
     }
     const roundIndex = rounds.length;
-    let lastProcessed: ProcessItem | null = null;
+    let lastProcessed: ProcessEntry | null = null;
     for (let index = bodyStart; index <= processEnd; index += 1) {
       if (nestedChild.has(index)) continue;
       const item = timeline[index];
@@ -443,7 +454,7 @@ export function buildSegments(timeline: readonly AcpTimelineItem[], options: Seg
         || (item.kind === 'tool' && !(item.permission && pending.has(item.permission.requestId)));
       if (!processable) continue;
       processOf[index] = roundIndex;
-      lastProcessed = item as ProcessItem;
+      lastProcessed = item as ProcessEntry;
     }
 
     let activity: ProcessActivity | null = null;
@@ -523,6 +534,7 @@ export function buildSegments(timeline: readonly AcpTimelineItem[], options: Seg
   const tails = new Map<number, number>();
   let run: AcpToolItem[] = [];
   let chunk: ProcessItem[] = [];
+  let chunkEntries: ProcessEntry[] = [];
   let chunkRound = -1;
   let opening: AcpMessageItem[] = [];
   // Entries that arrived inside an open process; they follow it once it closes.
@@ -546,7 +558,18 @@ export function buildSegments(timeline: readonly AcpTimelineItem[], options: Seg
     run = [];
   };
   const flushChunk = () => {
-    if (!chunk.length) return;
+    if (!chunkEntries.length) return;
+    if (!chunk.length) {
+      const soloEntries = chunkEntries;
+      chunkEntries = [];
+      chunkRound = -1;
+      for (const entry of soloEntries) place(entry);
+      const after = held;
+      held = [];
+      for (const item of after) place(item);
+      flushRun();
+      return;
+    }
     const round = rounds[chunkRound];
     tails.set(chunkRound, segments.length);
     const summary = summarizeProcess(chunk);
@@ -555,11 +578,13 @@ export function buildSegments(timeline: readonly AcpTimelineItem[], options: Seg
     const waiting = round.waiting;
     round.waiting = 0;
     const awaiting = round.awaiting.size ? chunk.filter((item) => round.awaiting.has(item.id)).map((item) => item.id) : [];
+    const hasElicitations = chunkEntries.length !== chunk.length;
     segments.push({
       kind: 'process',
       id: `process:${chunk[0].id}`,
       turnId: round.turnId,
       items: chunk,
+      ...(hasElicitations ? { entries: chunkEntries } : {}),
       ended: round.ended,
       interrupted: round.interrupted,
       reason: round.reason,
@@ -569,6 +594,7 @@ export function buildSegments(timeline: readonly AcpTimelineItem[], options: Seg
       awaiting,
     });
     chunk = [];
+    chunkEntries = [];
     chunkRound = -1;
     const after = held;
     held = [];
@@ -613,7 +639,8 @@ export function buildSegments(timeline: readonly AcpTimelineItem[], options: Seg
     if (round >= 0) {
       flushRun();
       if (chunkRound !== round) flushChunk();
-      chunk.push(item as ProcessItem);
+      chunkEntries.push(item as ProcessEntry);
+      if (item.kind !== 'elicitation') chunk.push(item as ProcessItem);
       chunkRound = round;
       continue;
     }
@@ -775,12 +802,14 @@ export function segmentKey(segment: TimelineSegment): string {
  *  the segment but never the item (R4). */
 export function segmentFirstItemId(segment: TimelineSegment): string | null {
   if (segment.kind === 'item' || segment.kind === 'subagent') return segment.item.id;
+  if (segment.kind === 'process') return processEntries(segment)[0]?.id ?? null;
   return segment.items[0]?.id ?? null;
 }
 
 function segmentItemIds(segment: TimelineSegment): string[] {
   if (segment.kind === 'item') return [segment.item.id];
   if (segment.kind === 'subagent') return [segment.item.id, ...segment.children.map((child) => child.id)];
+  if (segment.kind === 'process') return processEntries(segment).map((item) => item.id);
   return segment.items.map((item) => item.id);
 }
 
@@ -845,6 +874,7 @@ export function sameSegment(a: TimelineSegment, b: TimelineSegment): boolean {
     case 'process': return b.kind === 'process' && a.id === b.id && a.turnId === b.turnId && a.ended === b.ended
       && a.interrupted === b.interrupted && a.reason === b.reason && a.tail === b.tail
       && sameActivity(a.activity, b.activity) && sameItems(a.items, b.items)
+      && sameItems(processEntries(a), processEntries(b))
       && a.summary.steps === b.summary.steps && a.awaiting.length === b.awaiting.length
       && a.awaiting.every((id, index) => id === b.awaiting[index]);
     default: return false;
@@ -994,7 +1024,11 @@ export function groupIdByItem(segments: readonly TimelineSegment[]): Map<string,
   const map = new Map<string, string>();
   for (const segment of segments) {
     if (segment.kind === 'item') continue;
-    const members = segment.kind === 'subagent' ? segment.children : segment.items;
+    const members = segment.kind === 'subagent'
+      ? segment.children
+      : segment.kind === 'process'
+        ? processEntries(segment)
+        : segment.items;
     for (const item of members) map.set(item.id, segment.id);
   }
   return map;

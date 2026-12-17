@@ -42,7 +42,7 @@ import { TURN_SCROLL_OPTIONS } from './turnOutlineModel';
 
 export { acpRetryTarget, type AcpRetryTarget };
 import type { ChangedFileEntry } from './changedFilesModel';
-import { agentHeadIds, createSegmentBuilder, isAutoApprovalCode, groupIdByItem, locateTimelineAnchor, segmentFirstItemId, segmentKey, segmentOptions, type ProcessActivity, type TimelineSegment } from './timelineModel';
+import { agentHeadIds, createSegmentBuilder, isAutoApprovalCode, groupIdByItem, locateTimelineAnchor, processEntries, segmentFirstItemId, segmentKey, segmentOptions, type ProcessActivity, type TimelineSegment } from './timelineModel';
 import styles from './acp.module.css';
 
 const MarkdownView = lazy(() => import('../../../components/MarkdownView').then((module) => ({ default: memo(module.default) })));
@@ -232,7 +232,7 @@ function guessSegment(segment: TimelineSegment): number {
     case 'subagent': return 44;
     case 'process': {
       if (segment.ended && !segment.interrupted) return 38;
-      return 64 + 28 * Math.min(segment.items.length, 9);
+      return 64 + 28 * Math.min(processEntries(segment).length, 9);
     }
     default: break;
   }
@@ -2202,8 +2202,10 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
     const node = logRef.current;
     if (!node) return;
     const wasFollowing = followRef.current;
-    const startMaxTop = Math.max(0, node.scrollHeight - node.clientHeight);
-    const needsConvergence = !wasFollowing || startMaxTop - node.scrollTop > 2;
+    // Only arm the multi-frame convergence pin when jumping from a scrolled-up state;
+    // an already-following viewport is already synced by scrollToBottomNow/ResizeObserver
+    // and must not ignore a subsequent upward scroll for JUMP_PIN_MS.
+    const needsConvergence = !wasFollowing;
     readerTookOver();
     pinnedActiveTurnRef.current = null;
     stopPin();
