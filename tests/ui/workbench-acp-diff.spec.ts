@@ -443,3 +443,38 @@ test('a long worktree branch name truncates with an ellipsis inside the drawer c
   const nameBox = await name.boundingBox();
   expect(nameBox!.x + nameBox!.width).toBeLessThanOrEqual(chipBox!.x + chipBox!.width + 0.5);
 });
+
+test('AcpDiffDrawer promotes Twiglane to a primary toolbar action even in narrow widths and exposes Companion Terminal / Open in IDE fallbacks on failure', async ({ page }) => {
+  await installAcpMock(page, {
+    conversations: [diffSnapshot()],
+    failTwiglane: 'Twiglane 未安装或未响应',
+  });
+  await page.setViewportSize({ width: 760, height: 800 });
+  await openWorkbench(page);
+
+  await page.locator('[data-tool="inspector"]').click();
+  const inspector = page.locator('[data-acp-inspector]');
+  await expect(inspector).toBeVisible();
+  await inspector.locator('[data-acp-inspector-file="C:/work/src/math.ts"]').click();
+
+  const drawer = page.locator('[data-acp-diff-drawer]');
+  await expect(drawer).toBeVisible();
+
+  // Even in narrow width, Twiglane stays promoted directly in the toolbar (never buried in ⋯).
+  const twiglaneBtn = drawer.locator('[data-acp-diff-drawer-twiglane][data-primary="true"]');
+  await expect(twiglaneBtn).toBeVisible();
+  await twiglaneBtn.click();
+
+  // Failure surfaces inline error plus Companion Terminal & Open in IDE fallback buttons.
+  const errorBanner = drawer.locator('[data-acp-diff-drawer-error][data-error-kind="twiglane"]');
+  await expect(errorBanner).toBeVisible();
+  const termFallback = drawer.locator('[data-acp-diff-twiglane-fallback-terminal]');
+  const ideFallback = drawer.locator('[data-acp-diff-twiglane-fallback-ide]');
+  await expect(termFallback).toBeVisible();
+  await expect(ideFallback).toBeVisible();
+
+  await termFallback.click();
+  await expect.poll(() => page.evaluate(() => (window as any).__acpTest.companionTerminalOpens)).toEqual(['a1']);
+  await ideFallback.click();
+  await expect.poll(() => page.evaluate(() => (window as any).__acpTest.ideOpens)).toEqual([['a1', 'vscode', 'C:/work']]);
+});

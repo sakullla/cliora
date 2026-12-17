@@ -14,6 +14,7 @@ import {
   validateAskUserSteps,
 } from '../../src/features/sessions/acp/askUserModel.ts';
 import { askUserCopy, formatBatchAskSummary } from '../../src/features/sessions/acp/askUserCopy.ts';
+import { fieldAllowsOther, fieldChoices, validateForm } from '../../src/features/sessions/acp/composerModel.ts';
 
 function formItem(id, requestId, properties, options = {}) {
   return {
@@ -385,4 +386,67 @@ test('runBatchAskUserSubmit executes serially, skips expired requests, and isola
   assert.match(enSummary, /1 expired/);
   assert.match(enSummary, /1 failed/);
   assert.match(enSummary, /Drafts for remaining questions were kept/);
+});
+
+test('fieldAllowsOther, fieldChoices, and validateAskUserSteps preserve custom Other input across single and multi-question forms', () => {
+  const anyOfField = {
+    type: 'string',
+    title: 'Target environment',
+    anyOf: [
+      { const: 'staging', title: 'Staging' },
+      { const: 'prod', title: 'Production' },
+      { type: 'string', title: 'Other' },
+    ],
+  };
+  assert.deepEqual(fieldAllowsOther(anyOfField), { allowed: true, label: 'Other' });
+  // Free-text branch must not leak as a bogus "undefined" choice.
+  assert.deepEqual(fieldChoices(anyOfField), [
+    { value: 'staging', title: 'Staging', description: null },
+    { value: 'prod', title: 'Production', description: null },
+  ]);
+
+  const allowOtherField = {
+    type: 'string',
+    title: 'Database driver',
+    enum: ['postgres', 'sqlite'],
+    allowOther: true,
+  };
+  assert.deepEqual(fieldAllowsOther(allowOtherField), { allowed: true, label: null });
+
+  const strictField = {
+    type: 'string',
+    title: 'Strict enum',
+    enum: ['a', 'b'],
+  };
+  assert.deepEqual(fieldAllowsOther(strictField), { allowed: false, label: null });
+  assert.equal(validateForm({ properties: { strict: strictField }, required: ['strict'] }, { strict: 'custom' }).content, null);
+
+  // Multi-question elicitation with custom Other values in both steps preserves verbatim text.
+  const multi = formItem('el-other', 'req-other', {
+    target: anyOfField,
+    driver: allowOtherField,
+  }, { required: ['target', 'driver'], message: 'Clarify deployment' });
+  const steps = buildAskUserSteps([multi]);
+  assert.equal(steps.length, 2);
+
+  const customDrafts = {
+    'req-other': { target: 'canary-eu-west', driver: 'duckdb' },
+  };
+  assert.equal(isAskUserStepAnswered(steps[0], customDrafts, {}), true);
+  assert.equal(isAskUserStepAnswered(steps[1], customDrafts, {}), true);
+
+  const validated = validateAskUserSteps(steps, customDrafts, {});
+  assert.equal(validated.valid, true);
+  assert.deepEqual(validated.plan, [{
+    kind: 'elicitation',
+    requestId: 'req-other',
+    itemId: 'el-other',
+    content: { target: 'canary-eu-west', driver: 'duckdb' },
+  }]);
+
+  // Empty custom Other on required field still fails validation cleanly.
+  const emptyDrafts = { 'req-other': { target: '   ', driver: 'duckdb' } };
+  const invalid = validateAskUserSteps(steps, emptyDrafts, {});
+  assert.equal(invalid.valid, false);
+  assert.equal(invalid.firstMissingStepKey, 'req-other::target');
 });

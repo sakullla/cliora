@@ -7,7 +7,7 @@ import { ToolIcon } from '../../../components/ToolIcon';
 import { writeClipboard } from '../../../lib/clipboard';
 import { displayPath } from '../../../lib/paths';
 import { isEditableTarget } from '../../../lib/shortcut';
-import type { AcpCompaction, AcpElicitation, AcpMediaRecord, AcpMessage as AcpMessageItem, AcpSessionSnapshot, AcpTimelineItem } from '../../../types/acp';
+import type { AcpCompaction, AcpMediaRecord, AcpMessage as AcpMessageItem, AcpSessionSnapshot, AcpSubagentHistory, AcpTimelineItem } from '../../../types/acp';
 import { acpCardAnswerable, acpIsLive, acpNeedsLogin, acpTurnKey, streamingMessageId } from '../acpSession';
 import { AcpAccessCard, type AccessAnswer } from './AcpAccessCard';
 import { AcpAutoApproval } from './AcpAutoApproval';
@@ -29,7 +29,15 @@ import { readTimelineAnchor, readTimelineSizes, TimelineFollowContext, ViewMemor
 import { splitMatchRuns } from './acpSearch';
 import { acpRegenerateTarget, acpRetryTarget, type AcpRegenerateTarget, type AcpRetryTarget } from './acpSummary';
 import type { AcpMessageEdit } from './AcpMessage';
-import { evaluateScrollFollowTransition, pendingApprovalItems, previewText, visibleControls } from './acpView';
+import {
+  elicitationDecisionKey,
+  elicitationResolvedSummary,
+  elicitationResolvedTitleKey,
+  evaluateScrollFollowTransition,
+  pendingApprovalItems,
+  previewText,
+  visibleControls,
+} from './acpView';
 import { TURN_SCROLL_OPTIONS } from './turnOutlineModel';
 
 export { acpRetryTarget, type AcpRetryTarget };
@@ -90,16 +98,6 @@ export type AcpTimelineHandle = {
   /** Step to the previous (-1) or next (+1) user turn relative to the current viewport position. Returns true when a turn jump occurred. */
   jumpTurn: (delta: -1 | 1) => boolean;
 };
-
-function elicitationKey(decision: AcpElicitation['decision']): string {
-  switch (decision) {
-    case 'accepted': return 'sessions.acpElicitationAccepted';
-    case 'declined': return 'sessions.acpElicitationDeclined';
-    case 'cancelled': return 'sessions.acpElicitationCancelled';
-    case 'withdrawn': return 'sessions.acpElicitationWithdrawn';
-    default: return 'sessions.acpElicitationPending';
-  }
-}
 
 /** How a compaction reports itself: a chunked summary says its state once. */
 function compactionKey(status: AcpCompaction['status']): string {
@@ -352,6 +350,7 @@ type RowHandlers = {
   onRespondUrlElicitation: (requestId: string, action: ElicitationAction) => Promise<void>;
   /** Tries opening an accepted url request again after the browser refused it. */
   onOpenUrlElicitation: (elicitationId: string) => Promise<void>;
+  onLoadSubagentHistory?: (childSessionId: string, offset: number | null, limit: number | null) => Promise<AcpSubagentHistory>;
   onReuseMessage: (text: string) => void;
   onBranchMessage: (message: AcpMessageItem) => void;
   onEditResend: (message: AcpMessageItem) => void;
@@ -692,6 +691,7 @@ const SegmentRow = memo(function SegmentRow({
           onOpenUrlElicitation={handlers.onOpenUrlElicitation}
           onOpenDiff={handlers.onOpenDiff}
           onLocateItem={handlers.onLocateItem}
+          onLoadSubagentHistory={handlers.onLoadSubagentHistory}
           dockedAskUser={dockedAskUser}
           dockedApprovals={dockedApprovals}
           onFocusActionDock={canFocusActionDock ? handlers.onFocusActionDock : undefined}
@@ -813,22 +813,25 @@ const SegmentRow = memo(function SegmentRow({
             />
           </div>;
         }
-        // An answered question is history: one quiet line that says what was asked and how it
-        // ended, instead of a second card that reads like it still waits for an answer.
-        if (item.decision !== 'pending') return <section
-          className={`${styles.accessRecord} ${styles.elicitationRecord}`}
-          data-item-id={item.id}
-          data-decision={item.decision}
-          data-request-id={item.requestId ?? undefined}
-          data-find-hit={isFindActive ? 'active' : undefined}
-          data-located={isLocated || undefined}
-          aria-label={t('sessions.acpElicitationTitle', { tool: toolName })}
-        >
-          <Icon name={item.decision === 'accepted' ? 'check' : 'info'} size={12} className={styles.elicitationRecordIcon} />
-          <span className={styles.elicitationRecordTitle}>{t('sessions.acpElicitationTitle', { tool: toolName })}</span>
-          <span className={styles.elicitationRecordMessage} title={item.message}>{renderRuns(item.message, searchQuery, searchCase)}</span>
-          <span className={styles.note}>{t(elicitationKey(item.decision))}</span>
-        </section>;
+        // An answered question is history: one quiet line with a past-tense resolved label
+        // and meaningful question title (never repeating generic upstream placeholder text).
+        if (item.decision !== 'pending') {
+          const resolvedSummary = elicitationResolvedSummary(item);
+          return <section
+            className={`${styles.accessRecord} ${styles.elicitationRecord}`}
+            data-item-id={item.id}
+            data-decision={item.decision}
+            data-request-id={item.requestId ?? undefined}
+            data-find-hit={isFindActive ? 'active' : undefined}
+            data-located={isLocated || undefined}
+            aria-label={t(elicitationResolvedTitleKey(item.decision))}
+          >
+            <Icon name={item.decision === 'accepted' ? 'check' : 'info'} size={12} className={styles.elicitationRecordIcon} />
+            <span className={styles.elicitationRecordTitle}>{t(elicitationResolvedTitleKey(item.decision))}</span>
+            {resolvedSummary && <span className={styles.elicitationRecordMessage} title={resolvedSummary}>{renderRuns(resolvedSummary, searchQuery, searchCase)}</span>}
+            {item.decision !== 'accepted' && <span className={styles.note}>{t(elicitationDecisionKey(item.decision))}</span>}
+          </section>;
+        }
         return <section
           className={styles.card}
           data-item-id={item.id}
@@ -844,7 +847,7 @@ const SegmentRow = memo(function SegmentRow({
             {item.decision === 'pending' && <span className={styles.cardTag}>{t('sessions.acpCardElicitation')}</span>}
           </div>
           <p className={styles.plainText}>{renderRuns(item.message, searchQuery, searchCase)}</p>
-          <span className={styles.note}>{t(elicitationKey(item.decision))}</span>
+          <span className={styles.note}>{t(elicitationDecisionKey(item.decision))}</span>
         </section>;
       }
       default:
@@ -926,6 +929,7 @@ const SegmentRow = memo(function SegmentRow({
           onOpenUrlElicitation={handlers.onOpenUrlElicitation}
           onOpenDiff={handlers.onOpenDiff}
           onLocateItem={handlers.onLocateItem}
+          onLoadSubagentHistory={handlers.onLoadSubagentHistory}
           dockedAskUser={dockedAskUser}
           dockedApprovals={dockedApprovals}
           onFocusActionDock={canFocusActionDock ? handlers.onFocusActionDock : undefined}
@@ -980,6 +984,8 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
   onRespondUrlElicitation?: (requestId: string, action: ElicitationAction) => Promise<void>;
   /** Tries an accepted url elicitation again. */
   onOpenUrlElicitation?: (elicitationId: string) => Promise<void>;
+  /** Lazily loads bounded read-only history for a reference-backed subagent. */
+  onLoadSubagentHistory?: (childSessionId: string, offset: number | null, limit: number | null) => Promise<AcpSubagentHistory>;
   /** When true, live AskUser requests are docked above the composer and render as lightweight anchors here (R7). */
   dockedAskUser?: boolean;
   /** When true, live tool permissions and directory access requests are owned by AcpActionDock and render as lightweight receipts here. */
@@ -1052,6 +1058,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
   onRespondElicitation,
   onRespondUrlElicitation,
   onOpenUrlElicitation,
+  onLoadSubagentHistory,
   dockedAskUser = false,
   dockedApprovals = false,
   onFocusActionDock,
@@ -1266,6 +1273,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
     onRespondElicitation,
     onRespondUrlElicitation,
     onOpenUrlElicitation,
+    onLoadSubagentHistory,
     onReuseMessage,
     onBranchMessage,
     onEditResendMessage,
@@ -1287,6 +1295,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
     onRespondElicitation,
     onRespondUrlElicitation,
     onOpenUrlElicitation,
+    onLoadSubagentHistory,
     onReuseMessage,
     onBranchMessage,
     onEditResendMessage,
@@ -1312,6 +1321,9 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
     onRespondElicitation: (requestId, action, content) => handlersRef.current.onRespondElicitation(requestId, action, content),
     onRespondUrlElicitation: (requestId, action) => handlersRef.current.onRespondUrlElicitation?.(requestId, action) ?? Promise.reject(new Error('该视图不能回答链接提问')),
     onOpenUrlElicitation: (elicitationId) => handlersRef.current.onOpenUrlElicitation?.(elicitationId) ?? Promise.reject(new Error('该视图不能打开链接')),
+    onLoadSubagentHistory: (childSessionId, offset, limit) => handlersRef.current.onLoadSubagentHistory
+      ? handlersRef.current.onLoadSubagentHistory(childSessionId, offset, limit)
+      : Promise.reject(new Error('该视图不支持子会话回放')),
     onReuseMessage: (text) => handlersRef.current.onReuseMessage?.(text),
     onBranchMessage: (message) => handlersRef.current.onBranchMessage?.(message),
     onEditResend: (message) => handlersRef.current.onEditResendMessage?.(message),

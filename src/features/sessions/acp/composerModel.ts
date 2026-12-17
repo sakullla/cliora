@@ -1215,15 +1215,47 @@ export type FieldChoice = {
   description: string | null;
 };
 
-type ChoiceOption = { const: string; title?: string; description?: string };
+type ChoiceOption = { const?: string; enum?: string[]; type?: string; title?: string; description?: string };
+type FieldWithOther = (AcpElicitationField | NonNullable<AcpElicitationField['items']>) & {
+  allowOther?: boolean;
+  'x-allow-other'?: boolean;
+  oneOf?: ChoiceOption[];
+  anyOf?: ChoiceOption[];
+};
+
+function isFreeTextChoiceBranch(option: ChoiceOption): boolean {
+  return option.const === undefined && option.enum === undefined && option.type === 'string';
+}
+
+/** Whether a choice schema field (or array `items`) allows custom free-text "Other" input. */
+export function fieldAllowsOther(
+  field: AcpElicitationField | NonNullable<AcpElicitationField['items']> | null | undefined,
+): { allowed: boolean; label: string | null } {
+  if (!field) return { allowed: false, label: null };
+  const ext = field as FieldWithOther;
+  if (ext.allowOther === true || ext['x-allow-other'] === true) {
+    return { allowed: true, label: null };
+  }
+  for (const options of [ext.oneOf, ext.anyOf]) {
+    if (!Array.isArray(options)) continue;
+    const branch = options.find((entry) => entry && isFreeTextChoiceBranch(entry));
+    if (branch) {
+      const label = typeof branch.title === 'string' && branch.title.trim() ? branch.title.trim() : null;
+      return { allowed: true, label };
+    }
+  }
+  return { allowed: false, label: null };
+}
 
 /** Extracts selectable choices for a single-choice or multi-choice schema field, preserving `description` (R7). */
 export function fieldChoices(field: AcpElicitationField | NonNullable<AcpElicitationField['items']>): FieldChoice[] {
-  const mapOptions = (options: readonly ChoiceOption[]): FieldChoice[] => options.map((choice) => ({
-    value: String(choice.const),
-    title: choice.title || String(choice.const),
-    description: typeof choice.description === 'string' && choice.description.trim() ? choice.description.trim() : null,
-  }));
+  const mapOptions = (options: readonly ChoiceOption[]): FieldChoice[] => options
+    .filter((choice) => choice && choice.const !== undefined)
+    .map((choice) => ({
+      value: String(choice.const),
+      title: choice.title || String(choice.const),
+      description: typeof choice.description === 'string' && choice.description.trim() ? choice.description.trim() : null,
+    }));
   if (Array.isArray(field.oneOf) && field.oneOf.length) return mapOptions(field.oneOf);
   if (Array.isArray(field.anyOf) && field.anyOf.length) return mapOptions(field.anyOf);
   if (Array.isArray(field.enum)) return field.enum.map((value) => ({ value: String(value), title: String(value), description: null }));
@@ -1410,7 +1442,10 @@ export function validateForm(schema: AcpElicitationSchema, values: Record<string
       continue;
     }
     const choices = fieldChoices(field);
-    if (choices.length && !choices.some((choice) => choice.value === text)) { errors[name] = { key: 'sessions.acpFormErrorRequired' }; continue; }
+    if (choices.length && !fieldAllowsOther(field).allowed && !choices.some((choice) => choice.value === text)) {
+      errors[name] = { key: 'sessions.acpFormErrorRequired' };
+      continue;
+    }
     if (field.minLength != null && [...text].length < field.minLength) { errors[name] = { key: 'sessions.acpFormErrorMinLength', values: { count: field.minLength } }; continue; }
     if (field.maxLength != null && [...text].length > field.maxLength) { errors[name] = { key: 'sessions.acpFormErrorMaxLength', values: { count: field.maxLength } }; continue; }
     const format = validFormat(field.format, text.trim());

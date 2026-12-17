@@ -13,7 +13,20 @@ import { AcpToolBody, renderRuns, toolOutputText, toolSummaryOf } from './AcpToo
 import { useAcpContextTarget } from './acpContextTarget';
 import { isAutoApprovalCode, stepSummaryShown, type ProcessItem } from './timelineModel';
 import { TimelineFollowContext, toolBodyPropsEqual, useViewMemory, type AcpTimelineRowState } from './acpRenderCache';
-import { acpInputStreaming, computeFoldAnchorScrollTop, inlineRuns, parseCommandOutput, previewText, stripOuterCodeFence, toolKindOf, toolKindView, toolStatusKey } from './acpView';
+import {
+  acpInputStreaming,
+  computeFoldAnchorScrollTop,
+  elicitationDecisionKey,
+  elicitationResolvedSummary,
+  elicitationResolvedTitleKey,
+  inlineRuns,
+  parseCommandOutput,
+  previewText,
+  stripOuterCodeFence,
+  toolKindOf,
+  toolKindView,
+  toolStatusKey,
+} from './acpView';
 import styles from './acp.module.css';
 
 /** The open body redraws only when what it shows changes, not on every snapshot. */
@@ -256,6 +269,28 @@ export const AcpStep = memo(function AcpStep({
       open: { on: shown, toggle: () => setOverride(!shown) },
     };
   });
+
+  if (item.kind === 'elicitation') {
+    const resolvedSummary = elicitationResolvedSummary(item);
+    return <div
+      ref={contextRef}
+      className={styles.elicitationStepRow}
+      data-item-id={item.id}
+      data-acp-step="elicitation"
+      data-decision={item.decision}
+      data-request-id={item.requestId ?? undefined}
+      data-find-hit={findState}
+      data-located={located || undefined}
+      aria-label={t(elicitationResolvedTitleKey(item.decision))}
+    >
+      <Icon name={item.decision === 'accepted' ? 'check' : 'info'} size={12} />
+      <span className={styles.elicitationStepLabel}>{t(elicitationResolvedTitleKey(item.decision))}</span>
+      {resolvedSummary && <span className={styles.elicitationStepSummary} title={resolvedSummary}>
+        {renderRuns(resolvedSummary, searchQuery, searchCase)}
+      </span>}
+      {item.decision !== 'accepted' && <span className={styles.note}>{t(elicitationDecisionKey(item.decision))}</span>}
+    </div>;
+  }
 
   if (item.kind === 'notice') {
     if (isAutoApprovalCode(item.code)) {

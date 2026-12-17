@@ -907,3 +907,137 @@ test('resolving an earlier approval syncs activeSection to AskUser so newly arri
   await expect(dock.locator('[role="radio"][data-choice-value="auto"]')).toHaveAttribute('aria-checked', 'true');
   expect(await page.evaluate(() => (window as any).__acpTest.answers)).toEqual([['a1', 'perm-first', 'allow-once']]);
 });
+
+test('active-turn elicitation preserves custom Other across multi-question steps without deadlocking send queue, and resolved elicitation folds cleanly without generic placeholder banner', async ({ page }) => {
+  await installAcpMock(page, {
+    conversations: [snapshot({
+      id: 'a1',
+      state: 'running',
+      pending: ['req-active-other'],
+      timeline: [
+        { kind: 'message', id: 'u1', role: 'user', text: '迁移数据库驱动并部署', truncated: false, turnId: 'turn-1', subagent: null },
+        toolItem('call-inspect', { title: '读取 db.ts', toolKind: 'read', status: 'completed', turnId: 'turn-1' }),
+        {
+          kind: 'elicitation',
+          id: 'elicitation:el-active',
+          mode: 'form',
+          message: 'The agent has a question.',
+          requestedSchema: {
+            type: 'object',
+            properties: {
+              driver: {
+                type: 'string',
+                title: 'Select database driver',
+                anyOf: [
+                  { const: 'postgres', title: 'PostgreSQL' },
+                  { const: 'sqlite', title: 'SQLite' },
+                  { type: 'string', title: 'Other' },
+                ],
+              },
+              target: {
+                type: 'string',
+                title: 'Target environment',
+                enum: ['staging', 'prod'],
+                allowOther: true,
+              },
+            },
+            required: ['driver', 'target'],
+          },
+          toolCallId: null,
+          elicitationId: null,
+          url: null,
+          site: null,
+          detail: null,
+          decision: 'pending',
+          requestId: 'req-active-other',
+          turnId: 'turn-1',
+          subagent: null,
+        },
+      ],
+    })],
+  });
+  await openWorkbench(page);
+
+  const body = page.locator('[data-acp-body="a1"]');
+  const dock = body.locator('[data-acp-ask-dock="expanded"]');
+  await expect(dock).toBeVisible();
+
+  // 1. While active turn is running + elicitation is open, user can enqueue a follow-up prompt without deadlocking.
+  const composerInput = body.locator('[data-acp-input-wrap] textarea');
+  await composerInput.fill('完成后顺便运行单测');
+  await composerInput.press('Enter');
+  await expect(body.locator('[data-acp-queue]')).toContainText('完成后顺便运行单测');
+
+  // 2. Step 1: choose Other and type custom driver, advance to Step 2, choose Other and type custom target,
+  //    then step back and verify Step 1 preserved the custom Other text.
+  await dock.locator('[data-choice-other]').click();
+  await dock.locator('[data-acp-other-input="driver"]').fill('duckdb-custom');
+  await dock.locator('[data-acp-ask-next]').click();
+  await dock.locator('[data-choice-other]').click();
+  await dock.locator('[data-acp-other-input="target"]').fill('eu-canary');
+  await dock.locator('[data-acp-ask-prev]').click();
+  await expect(dock.locator('[data-acp-other-input="driver"]')).toHaveValue('duckdb-custom');
+  await dock.locator('[data-acp-ask-next]').click();
+  await expect(dock.locator('[data-acp-other-input="target"]')).toHaveValue('eu-canary');
+
+  // 3. Submit active-turn elicitation: structured custom Other answers reach host cleanly.
+  await dock.locator('[data-acp-ask-submit]').click();
+  await expect.poll(() => page.evaluate(() => (window as any).__acpTest.elicitationAnswers)).toEqual([
+    ['a1', 'req-active-other', 'accept', { driver: 'duckdb-custom', target: 'eu-canary' }],
+  ]);
+
+  // 4. Host settles elicitation as accepted and turn finishes: pending dock disappears, resolved
+  //    elicitation folds inside the collapsed process group (no dangling "需要你补充信息" +
+  //    "The agent has a question." banner at the bottom of the turn).
+  await page.evaluate(() => {
+    (window as any).__acpSessionState('a1', {
+      seq: 3,
+      state: 'ready',
+      pending: [],
+      timeline: [
+        { kind: 'message', id: 'u1', role: 'user', text: '迁移数据库驱动并部署', truncated: false, turnId: 'turn-1', subagent: null },
+        {
+          kind: 'tool', id: 'tool:call-inspect', callId: 'call-inspect', title: '读取 db.ts', toolKind: 'read',
+          status: 'completed', content: [], locations: [], rawInput: null, capabilities: [], turnId: 'turn-1', subagent: null, permission: null,
+        },
+        {
+          kind: 'elicitation',
+          id: 'elicitation:el-active',
+          mode: 'form',
+          message: 'The agent has a question.',
+          requestedSchema: {
+            type: 'object',
+            properties: {
+              driver: { type: 'string', title: 'Select database driver' },
+            },
+          },
+          toolCallId: null,
+          elicitationId: null,
+          url: null,
+          site: null,
+          detail: null,
+          decision: 'accepted',
+          requestId: null,
+          turnId: 'turn-1',
+          subagent: null,
+        },
+        { kind: 'message', id: 'm1', role: 'agent', text: '已切换到 duckdb-custom 并在 eu-canary 完成部署。', truncated: false, turnId: 'turn-1', subagent: null },
+        { kind: 'turn', id: 'end-1', reason: 'end_turn', turnId: 'turn-1' },
+      ],
+    });
+  });
+
+  await expect(body.locator('[data-acp-ask-dock]')).toHaveCount(0);
+  const timeline = body.locator('[role="log"]');
+  await expect(timeline).not.toContainText('需要你补充信息');
+  await expect(timeline).not.toContainText('The agent has a question.');
+  // Expanding the collapsed process shows the resolved record with past-tense label & meaningful schema title (no generic placeholder).
+  const process = timeline.locator('[data-acp-process]').first();
+  await expect(process).toBeVisible();
+  await process.locator('button').first().click();
+  const resolvedStep = process.locator('[data-item-id="elicitation:el-active"]');
+  await expect(resolvedStep).toHaveAttribute('data-decision', 'accepted');
+  await expect(resolvedStep).toContainText(/已补充信息|Information submitted/);
+  await expect(resolvedStep).toContainText('Select database driver');
+  await expect(resolvedStep).not.toContainText('The agent has a question.');
+});

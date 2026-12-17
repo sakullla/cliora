@@ -39,8 +39,11 @@ import {
   removeReference, selectableRows, settingInlineLabel, settingLabel, settingRows, settingTriggerLabel, typeaheadRow,
 } from '../../src/features/sessions/acp/composerModel.ts';
 import {
-  ACP_WAITED_AFTER_MS, activityCommandTitle, acpRunPhase, classifyAcpMessage, displayPath, formatTokens, inlineRuns, isAskUserItem,
-  parseSessionMessageMeta, pendingApprovalItems, pendingAskUserItems, previewText, shortSessionId, stripOuterCodeFence, usageLevel, visibleMessageText, waitedSpan,
+  ACP_WAITED_AFTER_MS, activityCommandTitle, acpRunPhase, classifyAcpMessage, displayPath,
+  elicitationResolvedSummary, elicitationResolvedTitleKey, formatTokens, inlineRuns, isAskUserItem,
+  isGenericElicitationPlaceholder, normalizePlanStatus, parseSessionMessageMeta, pendingApprovalItems,
+  pendingAskUserItems, planStatusIcon, planStatusKey, previewText, shortSessionId, stripOuterCodeFence,
+  usageLevel, visibleMessageText, waitedSpan,
 } from '../../src/features/sessions/acp/acpView.ts';
 import {
   HIGHLIGHT_MAX_CODE_CHARS,
@@ -590,23 +593,24 @@ test('buildSegments keeps one process through cards, subagents and errors, which
     toolItem('t3'),
     { kind: 'subagent', id: 'sub', sessionId: 'child', parent: null, title: null, description: null, state: null, stopReason: null, summary: '', turnId: 'turn-1' },
     toolItem('t4'),
-    { kind: 'elicitation', id: 'elic', message: 'q', requestedSchema: { properties: {} }, toolCallId: null, decision: 'accepted', requestId: null, turnId: 'turn-1', subagent: null },
+    { kind: 'elicitation', id: 'elic-pending', mode: 'form', message: 'q', requestedSchema: { properties: {} }, toolCallId: null, decision: 'pending', requestId: 'el-1', turnId: 'turn-1', subagent: null },
+    { kind: 'elicitation', id: 'elic-done', mode: 'form', message: 'The agent has a question.', requestedSchema: { properties: {} }, toolCallId: null, decision: 'accepted', requestId: null, turnId: 'turn-1', subagent: null },
     toolItem('t5'),
     notice('n-info'),
     toolItem('ask', { toolKind: 'edit', status: 'pending', permission }),
     toolItem('t6'),
     messageItem('reply', 'ok'),
   ];
-  const segments = buildSegments(timeline, { pending: ['perm-1'] });
+  const segments = buildSegments(timeline, { pending: ['perm-1', 'el-1'] });
   assert.deepEqual(shape(segments), [
-    'u1', 'process[tool:t1,tool:t2,tool:t3,tool:t4,tool:t5,n-info,tool:t6]',
-    'acc', 'n-err', 'sub', 'elic', 'tool:ask', 'reply',
+    'u1', 'process[tool:t1,tool:t2,tool:t3,tool:t4,elic-done,tool:t5,n-info,tool:t6]',
+    'acc', 'n-err', 'sub', 'elic-pending', 'tool:ask', 'reply',
   ]);
   // Nothing is dropped; the entries that arrived during the work keep their own order.
   assert.deepEqual([...flatten(segments)].sort(), timeline.map((item) => item.id).sort());
   assert.deepEqual(segments.filter((s) => s.kind === 'process').map((s) => s.tail), [true]);
-  // Once nothing waits, the answered call rejoins its process.
-  assert.deepEqual(shape(buildSegments(timeline)).slice(1), ['process[tool:t1,tool:t2,tool:t3,tool:t4,tool:t5,n-info,tool:ask,tool:t6]', 'acc', 'n-err', 'sub', 'elic', 'reply']);
+  // Once nothing waits, the answered call rejoins its process (while a still-pending elicitation remains outside until decided).
+  assert.deepEqual(shape(buildSegments(timeline)).slice(1), ['process[tool:t1,tool:t2,tool:t3,tool:t4,elic-done,tool:t5,n-info,tool:ask,tool:t6]', 'acc', 'n-err', 'sub', 'elic-pending', 'reply']);
 });
 
 test('buildSegments counts steps, failures and changed files', () => {
@@ -2342,4 +2346,88 @@ test('buildSegments groups remote reattached/truncated live turns with yolo_allo
     { kind: 'notice', id: 'n2', level: 'info', code: 'yolo_allowed', turnId: 'turn-12', text: '已自动允许：grep（Allow）' },
   ];
   assert.deepEqual(shape(buildSegments(truncated, { turnOpen: true })), ['n-trunc', 'process[tool:t1,n1,tool:t2,n2]']);
+});
+
+test('5-state plan helpers normalize done and map icons/keys for pending, in_progress, completed, skipped, failed', () => {
+  assert.equal(normalizePlanStatus('done'), 'completed');
+  assert.equal(normalizePlanStatus('completed'), 'completed');
+  assert.equal(normalizePlanStatus('in_progress'), 'in_progress');
+  assert.equal(normalizePlanStatus('skipped'), 'skipped');
+  assert.equal(normalizePlanStatus('failed'), 'failed');
+  assert.equal(normalizePlanStatus('unknown'), 'pending');
+
+  assert.equal(planStatusKey('pending'), 'sessions.acpPlanPending');
+  assert.equal(planStatusKey('in_progress'), 'sessions.acpPlanRunning');
+  assert.equal(planStatusKey('completed'), 'sessions.acpPlanDone');
+  assert.equal(planStatusKey('skipped'), 'sessions.acpPlanSkipped');
+  assert.equal(planStatusKey('failed'), 'sessions.acpPlanFailed');
+
+  assert.equal(planStatusIcon('pending'), 'clock');
+  assert.equal(planStatusIcon('in_progress'), 'play');
+  assert.equal(planStatusIcon('completed'), 'check');
+  assert.equal(planStatusIcon('skipped'), 'ban');
+  assert.equal(planStatusIcon('failed'), 'alert');
+});
+
+test('resolved elicitations fold into process (including trailing) and hide generic placeholder copy', () => {
+  assert.equal(isGenericElicitationPlaceholder('The agent has a question.'), true);
+  assert.equal(isGenericElicitationPlaceholder('  the agent has a question  '), true);
+  assert.equal(isGenericElicitationPlaceholder('Choose deployment target'), false);
+
+  assert.equal(elicitationResolvedTitleKey('accepted'), 'sessions.acpElicitationResolvedTitle');
+  assert.equal(elicitationResolvedTitleKey('declined'), 'sessions.acpElicitationRecordTitle');
+  assert.equal(elicitationResolvedTitleKey('cancelled'), 'sessions.acpElicitationRecordTitle');
+
+  // Generic message falls back to meaningful schema field title.
+  assert.equal(
+    elicitationResolvedSummary({
+      message: 'The agent has a question.',
+      requestedSchema: { properties: { target: { type: 'string', title: 'Select deployment mode' } } },
+    }),
+    'Select deployment mode',
+  );
+  // Generic message with no meaningful schema title omits redundant copy completely.
+  assert.equal(
+    elicitationResolvedSummary({
+      message: 'The agent has a question.',
+      requestedSchema: { properties: { note: { type: 'string', title: 'Optional note' } } },
+    }),
+    null,
+  );
+  // Meaningful message is preserved concisely.
+  assert.equal(
+    elicitationResolvedSummary({
+      message: 'Pick database driver',
+      requestedSchema: { properties: {} },
+    }),
+    'Pick database driver',
+  );
+
+  // Trailing resolved elicitation right after the last tool folds into process instead of dangling.
+  const trailing = [
+    user('u1'),
+    toolItem('t1', { toolKind: 'read' }),
+    {
+      kind: 'elicitation',
+      id: 'el-trailing',
+      mode: 'form',
+      message: 'The agent has a question.',
+      requestedSchema: { properties: {} },
+      toolCallId: null,
+      elicitationId: null,
+      url: null,
+      site: null,
+      detail: null,
+      decision: 'accepted',
+      requestId: null,
+      turnId: 'turn-1',
+      subagent: null,
+    },
+    messageItem('reply', 'Done.'),
+  ];
+  assert.deepEqual(shape(buildSegments(trailing)), ['u1', 'process[tool:t1,el-trailing]', 'reply']);
+
+  // Search does not index generic placeholder copy on resolved elicitations.
+  const hits = searchAcpTimeline({ id: 's1', state: 'ready', pending: [], timeline: trailing, terminals: [] }, 'The agent has a question');
+  assert.equal(hits.length, 0);
 });

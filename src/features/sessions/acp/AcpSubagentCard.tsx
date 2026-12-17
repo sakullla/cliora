@@ -1,7 +1,7 @@
-import { memo, useContext, useId, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
-import type { AcpTimelineItem } from '../../../types/acp';
+import type { AcpSubagentHistory, AcpTimelineItem } from '../../../types/acp';
 import { acpCardAnswerable } from '../acpSession';
 import { AcpAccessCard, type AccessAnswer } from './AcpAccessCard';
 import { AcpChangedFilesStrip } from './AcpChangedFilesStrip';
@@ -14,11 +14,23 @@ import { AcpToolCard } from './AcpToolCard';
 import { AcpDetailContext } from './acpDetailContext';
 import { useRevealOnce, useViewMemory, type AcpTimelineRowState } from './acpRenderCache';
 import { splitMatchRuns } from './acpSearch';
-import { formatTokens, previewText, subagentStateKey, subagentSummaryView, visibleControls } from './acpView';
+import {
+  displayPath,
+  elicitationDecisionKey,
+  elicitationResolvedSummary,
+  elicitationResolvedTitleKey,
+  formatTokens,
+  previewText,
+  subagentStateKey,
+  subagentSummaryView,
+  visibleControls,
+} from './acpView';
 import { extractChangedFiles, type ChangedFileEntry } from './changedFilesModel';
 import type { TimelineSegment } from './timelineModel';
 import styles from './acp.module.css';
 import inspectorStyles from './AcpInspector.module.css';
+
+const SUBAGENT_HISTORY_PAGE_SIZE = 30;
 
 type SubagentSegment = Extract<TimelineSegment, { kind: 'subagent' }>;
 
@@ -55,6 +67,7 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
   onOpenUrlElicitation,
   onOpenDiff,
   onLocateItem,
+  onLoadSubagentHistory,
   dockedAskUser = false,
   dockedApprovals = false,
   onFocusActionDock,
@@ -83,6 +96,7 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
   onOpenUrlElicitation?: (elicitationId: string) => Promise<void>;
   onOpenDiff?: (files: readonly ChangedFileEntry[], activePath: string, segmentId?: string) => void;
   onLocateItem?: (id: string) => void;
+  onLoadSubagentHistory?: (childSessionId: string, offset: number | null, limit: number | null) => Promise<AcpSubagentHistory>;
   dockedAskUser?: boolean;
   dockedApprovals?: boolean;
   onFocusActionDock?: (requestId: string) => void;
@@ -104,12 +118,33 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
   const [choice, setChoice] = useViewMemory<boolean | null>(`subagent:${item.id}`, null);
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState('');
+  const [loadedItems, setLoadedItems] = useState<AcpTimelineItem[]>([]);
+  const [loadedTotal, setLoadedTotal] = useState(0);
+  const [nextOffset, setNextOffset] = useState<number | null>(null);
+  const [historyTruncated, setHistoryTruncated] = useState(false);
+  const [historyState, setHistoryState] = useState<'idle' | 'loading' | 'loading_more' | 'loaded' | 'error'>('idle');
+  const [historyError, setHistoryError] = useState('');
+  const historySeqRef = useRef(0);
+  const referenceSessionId = (item.referenceSessionId ?? '').trim() || null;
+
+  useEffect(() => {
+    historySeqRef.current += 1;
+    setLoadedItems([]);
+    setLoadedTotal(0);
+    setNextOffset(null);
+    setHistoryTruncated(false);
+    setHistoryState('idle');
+    setHistoryError('');
+  }, [referenceSessionId, snapshot.id]);
+
   const revisioned = revealRevision !== undefined;
   const forceKey = forceOpen ? (revisioned ? `${revealRevision}:locate:${locateNonce}` : `open:${locateNonce}`) : '';
   if (useRevealOnce(`subagent-force:${item.id}`, forceKey, revisioned)) setChoice(true);
 
+  const effectiveChildren = children.length > 0 ? children : loadedItems;
+
   // Keep the subagent open by default whenever a nested child carries a live non-docked approval/question card (R4, R7).
-  const hasLiveCard = useMemo(() => children.some((child) => {
+  const hasLiveCard = useMemo(() => effectiveChildren.some((child) => {
     if (child.kind === 'tool') {
       const request = child.permission;
       if (!request || !acpCardAnswerable(snapshot, request.requestId)) return false;
@@ -123,11 +158,52 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
       return child.decision === 'pending' && !!child.requestId && acpCardAnswerable(snapshot, child.requestId) && !dockedAskUser;
     }
     return false;
-  }), [children, snapshot, dockedAskUser, dockedApprovals]);
+  }), [effectiveChildren, snapshot, dockedAskUser, dockedApprovals]);
 
   // The detailed process (ADR-4) opens every subagent card too.
   const detail = useContext(AcpDetailContext);
   const open = choice ?? (detail || hasLiveCard);
+
+  const loadHistoryPage = useCallback(async (offset: number, append: boolean) => {
+    if (!referenceSessionId || !onLoadSubagentHistory) return;
+    const seq = (historySeqRef.current += 1);
+    setHistoryError('');
+    setHistoryState(append ? 'loading_more' : 'loading');
+    try {
+      const page = await onLoadSubagentHistory(referenceSessionId, offset, SUBAGENT_HISTORY_PAGE_SIZE);
+      if (historySeqRef.current !== seq) return;
+      if (page.error) {
+        setHistoryError(page.error);
+        setHistoryState('error');
+        return;
+      }
+      setLoadedItems((current) => {
+        if (!append) return page.items ?? [];
+        const seen = new Set(current.map((entry) => entry.id));
+        const merged = [...current];
+        for (const entry of page.items ?? []) {
+          if (!seen.has(entry.id)) {
+            seen.add(entry.id);
+            merged.push(entry);
+          }
+        }
+        return merged;
+      });
+      setLoadedTotal(page.totalItems ?? (page.items?.length ?? 0));
+      setNextOffset(page.nextOffset ?? null);
+      setHistoryTruncated(Boolean(page.truncated));
+      setHistoryState('loaded');
+    } catch (error) {
+      if (historySeqRef.current !== seq) return;
+      setHistoryError(String((error as { message?: string })?.message ?? error ?? ''));
+      setHistoryState('error');
+    }
+  }, [referenceSessionId, onLoadSubagentHistory]);
+
+  useEffect(() => {
+    if (!open || !referenceSessionId || !onLoadSubagentHistory || children.length > 0 || historyState !== 'idle') return;
+    void loadHistoryPage(0, false);
+  }, [open, referenceSessionId, onLoadSubagentHistory, children.length, historyState, loadHistoryPage]);
 
   const summaryView = useMemo(() => subagentSummaryView(item.summary), [item.summary]);
   // A stopped or unreported run may still say how it ended in its own result.
@@ -139,13 +215,13 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
   const visualState = isFailed ? 'failed' : running ? 'running' : needsAction ? 'action' : isDone ? 'done' : 'idle';
   const stopper = onCancelWorkItem && (item.capabilities ?? []).includes('cancel') ? onCancelWorkItem : null;
 
-  const changedFiles = useMemo(() => extractChangedFiles(children), [children]);
+  const changedFiles = useMemo(() => extractChangedFiles(effectiveChildren), [effectiveChildren]);
 
   const { stepCount, activeToolTitle, latestChildText } = useMemo(() => {
     let steps = 0;
     let activeTitle = '';
     let latestText = '';
-    for (const child of children) {
+    for (const child of effectiveChildren) {
       if (child.kind === 'tool') {
         steps += 1;
         if (child.status === 'in_progress' || child.status === 'pending') {
@@ -159,10 +235,27 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
       }
     }
     return { stepCount: steps, activeToolTitle: activeTitle, latestChildText: latestText };
-  }, [children]);
+  }, [effectiveChildren]);
 
-  const title = item.title || t('sessions.acpSubagentFallback');
-  const childToolName = item.title || toolName;
+  const title = item.title || item.role || t('sessions.acpSubagentFallback');
+  const childToolName = item.title || item.role || toolName;
+  const workspaceText = (item.workspace || item.cwd || '').trim();
+  const headerTag = (item.agentType || (item.role && item.role !== title ? item.role : '') || '').trim();
+  const factEntries = useMemo(() => {
+    const facts: Array<{ id: 'role' | 'type' | 'model' | 'workspace'; label: string; value: string; title?: string }> = [];
+    if (item.role?.trim()) facts.push({ id: 'role', label: t('sessions.acpSubagentRole'), value: item.role.trim() });
+    if (item.agentType?.trim()) facts.push({ id: 'type', label: t('sessions.acpSubagentType'), value: item.agentType.trim() });
+    if (item.model?.trim()) facts.push({ id: 'model', label: t('sessions.acpSubagentModel'), value: item.model.trim() });
+    if (workspaceText) {
+      facts.push({
+        id: 'workspace',
+        label: t('sessions.acpSubagentWorkspace'),
+        value: displayPath(snapshot.directory, workspaceText),
+        title: workspaceText,
+      });
+    }
+    return facts;
+  }, [item.role, item.agentType, item.model, workspaceText, snapshot.directory, t]);
   const livePreview = activeToolTitle
     || summaryView.text
     || latestChildText
@@ -223,7 +316,7 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
           key={child.id}
           item={child}
           snapshot={snapshot}
-          latest={running && index === children.length - 1}
+          latest={running && index === effectiveChildren.length - 1}
           ended={!running}
           streaming={streamingId === child.id}
           onKillTerminal={onKillTerminal}
@@ -243,7 +336,7 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
             key={child.id}
             item={child}
             snapshot={snapshot}
-            latest={running && index === children.length - 1}
+            latest={running && index === effectiveChildren.length - 1}
             ended={!running}
             streaming={streamingId === child.id}
             onKillTerminal={onKillTerminal}
@@ -336,8 +429,18 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
             />
           </div>;
         }
-        return <p key={child.id} className={styles.note} data-item-id={child.id}>
-          {renderRuns(child.message, searchQuery, searchCase)}
+        const resolvedSummary = elicitationResolvedSummary(child);
+        return <p
+          key={child.id}
+          className={styles.elicitationStepRow}
+          data-item-id={child.id}
+          data-decision={child.decision}
+          data-request-id={child.requestId ?? undefined}
+        >
+          <Icon name={child.decision === 'accepted' ? 'check' : 'info'} size={12} />
+          <span className={styles.elicitationStepLabel}>{t(elicitationResolvedTitleKey(child.decision))}</span>
+          {resolvedSummary && <span className={styles.elicitationStepSummary} title={resolvedSummary}>{renderRuns(resolvedSummary, searchQuery, searchCase)}</span>}
+          {child.decision !== 'accepted' && <span className={styles.note}>{t(elicitationDecisionKey(child.decision))}</span>}
         </p>;
       }
       case 'plan':
@@ -372,6 +475,7 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
       <Icon name="branch" size={12} className={styles.subagentBranchIcon} />
       {running && <span className={styles.subagentPulse} aria-hidden="true" />}
       <strong className={styles.subagentTitle}>{renderRuns(title, searchQuery, searchCase)}</strong>
+      {headerTag && <span className={styles.subagentBadge} data-acp-subagent-badge="">{visibleControls(headerTag)}</span>}
       {stateLabel && <span
         className={styles.subagentState}
         data-state={visualState}
@@ -391,6 +495,12 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
     </button>
 
     {open && <div id={bodyId} className={styles.subagentBody}>
+      {factEntries.length > 0 && <div className={styles.subagentFacts} data-acp-subagent-facts="">
+        {factEntries.map((fact) => <span key={fact.id} className={styles.subagentFact} data-acp-subagent-fact={fact.id} title={fact.title ?? fact.value}>
+          <span className={styles.subagentFactLabel}>{fact.label}</span>
+          <span className={styles.subagentFactValue}>{visibleControls(fact.value)}</span>
+        </span>)}
+      </div>}
       {item.description && <p className={styles.subagentDesc}>{renderRuns(item.description, searchQuery, searchCase)}</p>}
       {item.summary && !children.length && <p className={styles.subagentSummary}>{renderRuns(item.summary, searchQuery, searchCase)}</p>}
       {item.plan.length > 0 && <div className={styles.subagentPlanWrap} aria-label={t('sessions.acpSubagentPlan')}>
@@ -404,11 +514,46 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
         onLocateStep={onLocateItem}
         onOpenPath={onOpenPath}
       />}
-      {children.length > 0
+      {historyState === 'loading' && !effectiveChildren.length && <p className={styles.subagentHistoryStatus} data-acp-subagent-history-loading="">
+        <Icon name="refresh" size={11} />
+        <span>{t('sessions.acpSubagentLoadingHistory')}</span>
+      </p>}
+      {historyState === 'error' && <div className={styles.subagentHistoryError} role="alert" data-acp-subagent-history-error="">
+        <Icon name="alert" size={12} />
+        <span>{t('sessions.acpSubagentHistoryFailed', { reason: historyError })}</span>
+        <button
+          type="button"
+          className={styles.action}
+          data-variant="quiet"
+          data-acp-subagent-history-retry=""
+          onClick={() => void loadHistoryPage(loadedItems.length, loadedItems.length > 0)}
+        >
+          {t('sessions.acpSubagentHistoryRetry')}
+        </button>
+      </div>}
+      {effectiveChildren.length > 0
         ? <div className={styles.subagentChildren} data-acp-subagent-children="">
-            {children.map(renderChild)}
+            {effectiveChildren.map(renderChild)}
           </div>
-        : !item.plan.length && !item.summary && !item.description && <p className={styles.note}>{t('sessions.acpSubagentEmpty')}</p>}
+        : historyState !== 'loading' && historyState !== 'error' && !item.plan.length && !item.summary && !item.description && <p className={styles.note}>{t('sessions.acpSubagentEmpty')}</p>}
+      {historyTruncated && <p className={styles.subagentHistoryStatus} data-acp-subagent-history-truncated="">
+        <Icon name="info" size={11} />
+        <span>{t('sessions.acpSubagentHistoryTruncated')}</span>
+      </p>}
+      {nextOffset != null && referenceSessionId && onLoadSubagentHistory && <div className={styles.subagentHistoryStatus}>
+        <button
+          type="button"
+          className={styles.action}
+          data-variant="quiet"
+          data-acp-subagent-load-more=""
+          disabled={historyState === 'loading_more'}
+          onClick={() => void loadHistoryPage(nextOffset, true)}
+        >
+          {historyState === 'loading_more'
+            ? t('sessions.acpSubagentLoadingHistory')
+            : t('sessions.acpSubagentHistoryLoadMore', { loaded: loadedItems.length, total: Math.max(loadedTotal, loadedItems.length) })}
+        </button>
+      </div>}
       {item.stopReason && <p className={styles.note}>{t('sessions.acpSubagentStopped', { reason: item.stopReason })}</p>}
       <div className={styles.subagentFoot}>
         <span className={styles.note}>{t('sessions.acpSubagentReadOnly')}</span>

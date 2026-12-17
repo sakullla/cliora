@@ -229,6 +229,53 @@
   color: var(--text-3); font-size: var(--fs-micro); line-height: 1.45; overflow-wrap: anywhere;
 }
 .contextMenuBoundary > svg { flex: none; margin-top: var(--space-0_5); color: var(--warning); }
+/* Prompt Secret reference picker popover inside AcpComposer (R5: zero plaintext exposure). */
+.secretPicker {
+  position: fixed; z-index: 33;
+  display: flex; flex-direction: column; gap: var(--space-1_5);
+  width: min(320px, calc(100vw - 24px)); max-height: min(360px, 60vh);
+  padding: var(--space-2);
+  border: 1px solid color-mix(in srgb, var(--line-strong) 88%, transparent);
+  border-radius: var(--radius-xl);
+  background: var(--surface-raised); color: var(--text);
+  box-shadow: 0 22px 48px -16px var(--acp-shadow), 0 6px 14px -6px color-mix(in srgb, var(--acp-shadow) 34%, transparent);
+}
+.secretPickerHead { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); }
+.secretPickerTitle { display: inline-flex; align-items: center; gap: var(--space-1); font-size: var(--fs-caption); font-weight: var(--fw-semibold); color: var(--text); }
+.secretPickerSearch {
+  width: 100%; min-height: 28px; padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--line); border-radius: var(--radius);
+  background: var(--acp-canvas); color: var(--text);
+  font: inherit; font-size: var(--fs-micro);
+}
+.secretPickerSearch:focus { outline: none; border-color: var(--accent); }
+.secretPickerList {
+  display: flex; flex-direction: column; gap: var(--space-0_5);
+  min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+  scrollbar-width: thin; scrollbar-color: var(--acp-thumb) transparent;
+}
+.secretPickerRow {
+  appearance: none; box-shadow: none;
+  display: flex; align-items: center; justify-content: space-between; gap: var(--space-2);
+  width: 100%; min-width: 0; min-height: 30px; padding: var(--space-1) var(--space-2);
+  border: 0; border-radius: var(--radius);
+  background: transparent; color: var(--text);
+  font: inherit; font-size: var(--fs-caption); text-align: left; cursor: pointer;
+}
+.secretPickerRow:hover:not(:disabled),
+.secretPickerRow:focus-visible { background: var(--row-hover); }
+.secretPickerAlias { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: var(--fw-medium); }
+.secretPickerStatus {
+  flex: none; padding: 0 var(--space-1_5); border-radius: var(--radius-pill);
+  font-size: var(--fs-micro); line-height: 1.45; white-space: nowrap;
+  background: var(--acp-surface-subtle); color: var(--text-3);
+}
+.secretPickerStatus[data-secret-status='available'] { background: color-mix(in srgb, var(--acp-done) 14%, transparent); color: var(--acp-done); }
+.secretPickerStatus[data-secret-status='missing'],
+.secretPickerStatus[data-secret-status='unreadable'] { background: color-mix(in srgb, var(--warning) 14%, transparent); color: var(--warning); }
+.secretPickerEmpty { display: flex; flex-direction: column; gap: var(--space-1_5); padding: var(--space-2) var(--space-1); color: var(--text-3); font-size: var(--fs-micro); }
+.secretPickerNote { margin: 0; padding-top: var(--space-1); border-top: 1px solid color-mix(in srgb, var(--line) 76%, transparent); color: var(--text-3); font-size: var(--fs-micro); line-height: 1.4; }
+.askOtherInputWrap { padding: var(--space-1) 0 0 var(--space-5); }
 /* Icon-only tools at every width: the name is the accessible label and the hover
    text, and the placeholder already says "/", "@" and paste. The row stays one quiet
    strip, so the model and effort selectors next to it read first. */
@@ -328,6 +375,24 @@
   content: ''; position: absolute; right: 0; left: 0; top: 100%; height: var(--space-3);
 }
 .contextRingStats { display: flex; flex-direction: column; gap: var(--space-1); }
+.contextRingMetaSection { display: flex; flex-direction: column; gap: var(--space-1); }
+.contextRingStats + .contextRingMetaSection,
+.contextRingMetaSection + .contextRingRateSection {
+  padding-top: var(--space-2); border-top: 1px solid var(--line);
+}
+.telemetryTierPill {
+  display: inline-flex; flex: none; align-items: center; padding: 0 var(--space-1_5);
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, var(--line)); border-radius: var(--radius-pill);
+  background: var(--accent-soft); color: var(--accent-ink);
+  font-size: var(--fs-micro); font-weight: var(--fw-semibold); line-height: 1.45; white-space: nowrap;
+}
+.telemetryModelList { display: flex; flex-direction: column; gap: var(--space-0_5); }
+.telemetryModelRow { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-2); min-width: 0; }
+.telemetryModelName {
+  flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--text-2); font-family: var(--font-mono); font-size: var(--fs-micro);
+}
+.telemetryModelStats { flex: none; color: var(--text-3); font-family: var(--font-mono); font-size: var(--fs-micro); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .contextRingRateSection { display: flex; flex-direction: column; gap: var(--space-1); }
 .contextRingStats + .contextRingRateSection {
   padding-top: var(--space-2); border-top: 1px solid var(--line);

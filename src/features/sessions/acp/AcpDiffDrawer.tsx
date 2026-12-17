@@ -128,6 +128,9 @@ export type AcpDiffDrawerProps = {
   onOpenPath?: (target: string) => Promise<void>;
   /** Launches Twiglane review for this session's worktree (local or remote SSH). */
   onOpenTwiglane?: () => Promise<void>;
+  /** Fallback actions surfaced inline when launching Twiglane fails. */
+  onOpenCompanionTerminal?: () => void | Promise<void>;
+  onOpenInIde?: () => void | Promise<void>;
   /** Optional single-file checkpoint revert preview trigger (R5). */
   onRevertFile?: (path: string) => void;
   revertBusy?: boolean;
@@ -162,6 +165,8 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
   onLocateStep,
   onOpenPath,
   onOpenTwiglane,
+  onOpenCompanionTerminal,
+  onOpenInIde,
   onRevertFile,
   revertBusy = false,
   review = null,
@@ -183,6 +188,7 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
   const listId = useId();
   const [filter, setFilter] = useState('');
   const [openError, setOpenError] = useState('');
+  const [openErrorKind, setOpenErrorKind] = useState<'' | 'twiglane' | 'external'>('');
   const [opening, setOpening] = useState(false);
   const [openingTwiglane, setOpeningTwiglane] = useState(false);
   const [customWidth, setCustomWidth] = useState<number | null>(null);
@@ -586,8 +592,10 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
   function handleExternalOpen(entry: ChangedFileEntry) {
     if (!onOpenPath || opening) return;
     setOpenError('');
+    setOpenErrorKind('');
     const rel = displayPath(directory, entry.path);
     if (!directory || !insideDirectory(directory, entry.path)) {
+      setOpenErrorKind('external');
       setOpenError(t('sessions.acpDiffDrawerOpenMissing'));
       return;
     }
@@ -595,6 +603,7 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
     void onOpenPath(entry.path)
       .catch((value) => {
         const reason = String((value as { message?: string })?.message ?? value ?? '');
+        setOpenErrorKind('external');
         setOpenError(`${t('sessions.acpDiffDrawerOpenFailed', { path: rel, reason })} ${t('sessions.acpDiffDrawerOpenMissing')}`);
       })
       .finally(() => setOpening(false));
@@ -603,12 +612,21 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
   function handleOpenTwiglane() {
     if (!onOpenTwiglane || openingTwiglane) return;
     setOpenError('');
+    setOpenErrorKind('');
     setOpeningTwiglane(true);
     void onOpenTwiglane()
       .catch((value) => {
+        setOpenErrorKind('twiglane');
         setOpenError(String((value as { message?: string })?.message ?? value ?? ''));
       })
       .finally(() => setOpeningTwiglane(false));
+  }
+
+  function handleFallback(action?: () => void | Promise<void>) {
+    if (!action) return;
+    void Promise.resolve(action()).catch((value) => {
+      setOpenError(String((value as { message?: string })?.message ?? value ?? ''));
+    });
   }
 
   const showMultiScopeSwitch = Boolean(availableScopes && availableScopes.length > 1 && onChangeScope && scope);
@@ -639,16 +657,6 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
       icon: 'records',
       disabled: revertBusy,
       run: () => onRevertFile(activeEntry.path),
-    });
-  }
-  if (onOpenTwiglane) {
-    secondaryActions.push({
-      id: 'twiglane',
-      label: openingTwiglane ? t('sessions.acpDiffDrawerTwiglaneOpening') : t('sessions.acpDiffDrawerTwiglane'),
-      title: t('sessions.reviewHint'),
-      icon: 'branch',
-      disabled: openingTwiglane,
-      run: handleOpenTwiglane,
     });
   }
   if (onOpenPath) {
@@ -997,6 +1005,20 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
         >
           <Icon name="refresh" size={12} />
         </button>}
+        {onOpenTwiglane && <button
+          type="button"
+          className={`${styles.diffDrawerActionBtn} ${styles.diffDrawerTwiglaneBtn}`}
+          data-acp-diff-drawer-twiglane=""
+          data-primary="true"
+          data-compact={compact || undefined}
+          disabled={openingTwiglane}
+          aria-label={t('sessions.acpDiffDrawerTwiglane')}
+          title={t('sessions.reviewHint')}
+          onClick={handleOpenTwiglane}
+        >
+          <Icon name="branch" size={12} />
+          <span>{openingTwiglane ? t('sessions.acpDiffDrawerTwiglaneOpening') : t('sessions.acpDiffDrawerTwiglane')}</span>
+        </button>}
         {!compact && inlineActions.filter((action) => action.id !== 'open-external').map(renderInlineAction)}
         {canLocateEntry && onLocateStep && <button
           type="button"
@@ -1068,9 +1090,33 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
 
     {commentsBar}
 
-    {openError && <div className={styles.diffDrawerError} role="alert" data-acp-diff-drawer-error="">
-      <Icon name="alert" size={13} />
-      <span>{openError}</span>
+    {openError && <div className={styles.diffDrawerError} role="alert" data-acp-diff-drawer-error="" data-error-kind={openErrorKind || undefined}>
+      <span className={styles.diffDrawerErrorMain}>
+        <Icon name="alert" size={13} />
+        <span>{openError}</span>
+      </span>
+      {openErrorKind === 'twiglane' && (onOpenCompanionTerminal || onOpenInIde) && (
+        <span className={styles.diffDrawerErrorActions} data-acp-diff-twiglane-fallbacks="">
+          {onOpenCompanionTerminal && <button
+            type="button"
+            className={styles.diffDrawerActionBtn}
+            data-acp-diff-twiglane-fallback-terminal=""
+            onClick={() => handleFallback(onOpenCompanionTerminal)}
+          >
+            <Icon name="terminal" size={12} />
+            <span>{t('sessions.acpDiffFallbackTerminal')}</span>
+          </button>}
+          {onOpenInIde && <button
+            type="button"
+            className={styles.diffDrawerActionBtn}
+            data-acp-diff-twiglane-fallback-ide=""
+            onClick={() => handleFallback(onOpenInIde)}
+          >
+            <Icon name="arrowUpRight" size={12} />
+            <span>{t('sessions.acpDiffFallbackIde')}</span>
+          </button>}
+        </span>
+      )}
     </div>}
 
     {hasFileStrip && <div className={inspectorStyles.diffStripWrap} data-acp-diff-strip-wrap="">

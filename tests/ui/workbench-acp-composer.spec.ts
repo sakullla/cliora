@@ -801,3 +801,80 @@ test('a pane too narrow for the row folds the pickers, then 立即发送 to its 
   await expect(sendNow).toHaveCount(0);
   await expect(row).not.toHaveAttribute('data-fold', /^[56]$/);
 });
+
+test('AcpContextRing surfaces quota/subagent usage metadata and invokes native session/compact when declared; AcpComposer inserts Prompt Secret placeholder without plaintext', async ({ page }) => {
+  await installAcpMock(page, {
+    conversations: [snapshot({
+      id: 'a1',
+      agent: {
+        protocolVersion: 2,
+        agentInfo: { name: 'agent', title: 'Agent', version: '2.0.0' },
+        promptCapabilities: { image: true, audio: false, embeddedContext: true },
+        sessionCapabilities: { list: true, resume: true, delete: false, close: true, fork: true, compact: true },
+        loadSession: true,
+        authMethods: [],
+        systemPrompt: { append: true, override: false },
+        logout: false,
+      },
+      commands: [],
+      info: {
+        title: 'Usage & Secrets',
+        updatedAt: null,
+        usage: {
+          used: 48000,
+          size: 200000,
+          cost: { amount: 0.24, currency: 'USD' },
+          meta: {
+            tier: 'pro',
+            turnInputTokens: 3200,
+            turnOutputTokens: 850,
+            subagentTokens: 9200,
+            modelUsage: [
+              { model: 'claude-sonnet-4-6', inputTokens: 30000, outputTokens: 18000, cachedTokens: 6000 },
+            ],
+          },
+        },
+      },
+    })],
+    promptSecrets: [
+      {
+        id: '00000000-0000-0000-0000-000000000011',
+        alias: 'prod_api_token',
+        reference: '{{cliora-secret:00000000-0000-0000-0000-000000000011}}',
+        status: 'available',
+      },
+      {
+        id: '00000000-0000-0000-0000-000000000022',
+        alias: 'staging_db_key',
+        reference: '{{cliora-secret:00000000-0000-0000-0000-000000000022}}',
+        status: 'missing',
+      },
+    ],
+  });
+  await openWorkbench(page);
+
+  const body = page.locator('[data-acp-body="a1"]');
+  // 1. AcpContextRing surfaces quota/subagent/model usage metadata and triggers native acp_compact (not `/compact` prompt).
+  await body.locator('[data-acp-context-trigger]').click();
+  const popover = body.locator('[data-acp-context-popover]');
+  await expect(popover.locator('[data-acp-context-meta]')).toBeVisible();
+  await expect(popover.locator('[data-acp-usage-tier="pro"]')).toBeVisible();
+  await expect(popover.locator('[data-acp-usage-turn]')).toContainText('3.2K');
+  await expect(popover.locator('[data-acp-usage-subagent]')).toContainText('9.2K');
+  await expect(popover.locator('[data-acp-usage-model="claude-sonnet-4-6"]')).toContainText('30K');
+  await popover.locator('[data-acp-context-compact]').click();
+  await expect.poll(() => page.evaluate(() => (window as any).__acpTest.compacts)).toEqual(['a1']);
+  expect(await page.evaluate(() => (window as any).__acpTest.prompts)).toEqual([]);
+
+  // 2. Prompt Secret reference picker lists aliases + statuses (zero plaintext) and inserts only {{cliora-secret:<uuid>}}.
+  await body.locator('[data-acp-add-context]').click();
+  await page.locator('[data-acp-context-item="secrets"]').click();
+  const picker = page.locator('[data-acp-secret-picker]');
+  await expect(picker).toBeVisible();
+  await expect(picker.locator('[data-acp-secret-item="00000000-0000-0000-0000-000000000011"]')).toContainText('prod_api_token');
+  await expect(picker.locator('[data-acp-secret-item="00000000-0000-0000-0000-000000000022"]')).toHaveAttribute('data-secret-status', 'missing');
+  await picker.locator('[data-acp-secret-item="00000000-0000-0000-0000-000000000011"]').click();
+  await expect(picker).toHaveCount(0);
+  await expect(body.locator('[data-acp-input-wrap] textarea')).toHaveValue('{{cliora-secret:00000000-0000-0000-0000-000000000011}}');
+  expect(await page.evaluate(() => (window as any).__acpTest.promptSecretQueries)).toBeGreaterThanOrEqual(1);
+});

@@ -2,24 +2,32 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import type { AcpPlanEntry } from '../../../types/acp';
-import { planPriorityKey, planStatusIcon, planStatusKey } from './acpView';
+import { normalizePlanStatus, planPriorityKey, planStatusIcon, planStatusKey } from './acpView';
 import styles from './acp.module.css';
 import inspectorStyles from './AcpInspector.module.css';
 
 /**
  * The agent's current plan, pinned above the timeline and foldable: progress as
  * done/total, an optional one-line summary of the active step while folded, and
- * each entry with its status (icon and word) and priority. A new plan replaces
- * the old one whole; an empty plan hides the panel. A plan whose every entry is
- * done folds to its one-line progress (the reader may open it); any update that
- * brings an unfinished entry opens it again. Only a change of the plan's content
- * decides afresh, so republished snapshots never undo the reader's own fold.
+ * each entry with its 5-state status (pending/in_progress/completed/skipped/failed)
+ * and priority. A new plan replaces the old one whole; an empty plan hides the panel.
+ * A plan whose every entry is completed or skipped (with no failures) folds to its
+ * one-line progress (the reader may open it); any update that brings an unfinished
+ * or failed entry opens it again. Only a change of the plan's content decides afresh,
+ * so republished snapshots never undo the reader's own fold.
  */
 export function AcpPlan({ entries }: { entries: AcpPlanEntry[] }) {
   const { t } = useTranslation();
-  const done = entries.filter((entry) => entry.status === 'completed').length;
-  const finished = entries.length > 0 && done === entries.length;
-  const current = entries.find((entry) => entry.status === 'in_progress') ?? null;
+  const normalized = useMemo(
+    () => entries.map((entry) => ({ ...entry, status: normalizePlanStatus(entry.status) })),
+    [entries],
+  );
+  const done = normalized.filter((entry) => entry.status === 'completed').length;
+  const skipped = normalized.filter((entry) => entry.status === 'skipped').length;
+  const failed = normalized.filter((entry) => entry.status === 'failed').length;
+  const settled = done + skipped;
+  const finished = normalized.length > 0 && failed === 0 && settled === normalized.length;
+  const current = normalized.find((entry) => entry.status === 'in_progress') ?? null;
   const [open, setOpen] = useState(!finished);
   const detailsRef = useRef<HTMLDetailsElement>(null);
   const userCollapsedRef = useRef(false);
@@ -27,8 +35,8 @@ export function AcpPlan({ entries }: { entries: AcpPlanEntry[] }) {
   const prevFinishedRef = useRef(finished);
   // What the plan says (content + status) for scroll-tracking, and content-only for detecting
   // a brand new plan vs ordinary status ticks on the same plan.
-  const signature = useMemo(() => JSON.stringify(entries.map((entry) => [entry.status, entry.content])), [entries]);
-  const contentSignature = useMemo(() => JSON.stringify(entries.map((entry) => entry.content)), [entries]);
+  const signature = useMemo(() => JSON.stringify(normalized.map((entry) => [entry.status, entry.content])), [normalized]);
+  const contentSignature = useMemo(() => JSON.stringify(normalized.map((entry) => entry.content)), [normalized]);
   // Finished plans auto-fold. Unfinished plans auto-open when a brand new plan arrives or
   // re-opens from finished, while respecting the reader's manual fold during ordinary ticks.
   useEffect(() => {
@@ -71,13 +79,14 @@ export function AcpPlan({ entries }: { entries: AcpPlanEntry[] }) {
     observer.observe(panel);
     return () => observer.disconnect();
   }, [signature, open]);
-  if (!entries.length) return null;
+  if (!normalized.length) return null;
   return <details
     ref={detailsRef}
     className={`${styles.plan} ${inspectorStyles.inlinePlanRefined}`}
     open={open}
     data-acp-plan=""
     data-finished={finished || undefined}
+    data-failed={failed > 0 || undefined}
     onToggle={(event) => {
       const next = event.currentTarget.open;
       userCollapsedRef.current = !finished && !next;
@@ -86,29 +95,33 @@ export function AcpPlan({ entries }: { entries: AcpPlanEntry[] }) {
   >
     <summary className={styles.planHead}>
       <Icon name="chevronRight" size={12} className={styles.disclosure} />
-      <span className={styles.planIcon} aria-hidden="true"><Icon name={finished ? 'check' : 'list'} size={12} /></span>
-      <span className={styles.planCount}>{t('sessions.acpPlan', { done, total: entries.length })}</span>
+      <span className={styles.planIcon} aria-hidden="true"><Icon name={failed > 0 ? 'alert' : finished ? 'check' : 'list'} size={12} /></span>
+      <span className={styles.planCount}>{t('sessions.acpPlan', { done, total: normalized.length })}</span>
+      {failed > 0 && <span className={styles.planSummaryBadge} data-tone="failed" data-acp-plan-failed="">{t('sessions.acpPlanFailedCount', { count: failed })}</span>}
+      {skipped > 0 && <span className={styles.planSummaryBadge} data-tone="skipped" data-acp-plan-skipped="">{t('sessions.acpPlanSkippedCount', { count: skipped })}</span>}
       {!open && current && <span className={styles.planCurrent} data-acp-plan-current="" title={current.content}>
         <span className={styles.planCurrentDot} aria-hidden="true" />
         <span className={styles.planCurrentText}>{t('sessions.acpPlanCurrent', { step: current.content })}</span>
       </span>}
-      <span className={styles.planMeter} role="progressbar" aria-label={t('sessions.acpPlanProgress')} aria-valuemin={0} aria-valuemax={entries.length} aria-valuenow={done}>
-        <span style={{ width: `${Math.round((done / entries.length) * 100)}%` }} />
+      <span className={styles.planMeter} role="progressbar" aria-label={t('sessions.acpPlanProgress')} aria-valuemin={0} aria-valuemax={normalized.length} aria-valuenow={settled}>
+        <span style={{ width: `${Math.round((settled / normalized.length) * 100)}%` }} />
       </span>
     </summary>
     <ol className={styles.planList}>
-      {entries.map((entry, index) => <li key={index} data-status={entry.status} data-priority={entry.priority}>
-        <span className={styles.planStatus}><Icon name={planStatusIcon(entry.status)} size={11} /></span>
-        <span className={styles.planText}>{entry.content}</span>
-        {/* The glyph already tells done from waiting: only the step in progress and a
-            high priority still to do are worth words; the rest is for assistive tech. */}
-        <span className={styles.planMeta}>
-          {entry.priority === 'high' && entry.status !== 'completed'
-            ? <span className={styles.planPriority} data-priority={entry.priority}>{t(planPriorityKey(entry.priority))}</span>
-            : <span className={styles.srOnly}>{t(planPriorityKey(entry.priority))}</span>}
-          <span className={entry.status === 'in_progress' ? styles.planState : styles.srOnly}>{t(planStatusKey(entry.status))}</span>
-        </span>
-      </li>)}
+      {normalized.map((entry, index) => {
+        const showStateWord = entry.status === 'in_progress' || entry.status === 'failed' || entry.status === 'skipped';
+        return <li key={index} data-status={entry.status} data-priority={entry.priority}>
+          <span className={styles.planStatus}><Icon name={planStatusIcon(entry.status)} size={11} /></span>
+          <span className={styles.planText}>{entry.content}</span>
+          {/* The glyph tells done from waiting; active, failed, skipped, and open high-priority entries show concise pills. */}
+          <span className={styles.planMeta}>
+            {entry.priority === 'high' && entry.status !== 'completed' && entry.status !== 'skipped'
+              ? <span className={styles.planPriority} data-priority={entry.priority}>{t(planPriorityKey(entry.priority))}</span>
+              : <span className={styles.srOnly}>{t(planPriorityKey(entry.priority))}</span>}
+            <span className={showStateWord ? styles.planState : styles.srOnly}>{t(planStatusKey(entry.status))}</span>
+          </span>
+        </li>;
+      })}
     </ol>
   </details>;
 }

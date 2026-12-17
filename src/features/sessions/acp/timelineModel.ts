@@ -3,8 +3,8 @@ import type { AcpSessionSnapshot, AcpTimelineItem, AcpToolCall, AcpToolKind, Acp
 export type AcpToolItem = Extract<AcpTimelineItem, { kind: 'tool' }>;
 export type AcpMessageItem = Extract<AcpTimelineItem, { kind: 'message' }>;
 export type AcpSubagentItem = Extract<AcpTimelineItem, { kind: 'subagent' }>;
-/** What a work process holds: thoughts, interim agent text, tool calls and quiet notices. */
-export type ProcessItem = Extract<AcpTimelineItem, { kind: 'message' | 'tool' | 'notice' }>;
+/** What a work process holds: thoughts, interim agent text, tool calls, quiet notices and resolved elicitations. */
+export type ProcessItem = Extract<AcpTimelineItem, { kind: 'message' | 'tool' | 'notice' | 'elicitation' }>;
 
 export type ToolGroupKindCount = {
   kind: AcpToolKind;
@@ -409,10 +409,9 @@ export function buildSegments(timeline: readonly AcpTimelineItem[], options: Seg
     const last = lastTool >= 0 ? timeline[lastTool] : null;
     const interrupted = ended && (reason === 'cancelled' || reason === 'disconnected' || (last?.kind === 'tool' && toolActive(last)));
 
-    // Thoughts and host auto-approval notices right after the last tool call (before any
-    // reply text) are still part of the work: they join the process instead of standing
-    // apart under it, so the process does not split or strand trailing thoughts outside
-    // the rail. Nested child-session items are ignored here too.
+    // Thoughts, host auto-approval notices, and resolved non-URL elicitations right after
+    // the last tool call (before any reply text) are still part of the work: they join the
+    // process instead of dangling below it. Nested child-session items are ignored here too.
     let processEnd = lastTool;
     if (lastTool >= 0) {
       for (let index = lastTool + 1; index < end; index += 1) {
@@ -421,7 +420,11 @@ export function buildSegments(timeline: readonly AcpTimelineItem[], options: Seg
         const trailingThought = member(item) && item.kind === 'message' && item.role === 'thought';
         const trailingAutoApproval = item.kind === 'notice' && isAutoApprovalCode(item.code)
           && ownSubagent(item) == null && (baseTurnId === '' || item.turnId === effectiveTurnId || item.turnId === '');
-        if (!trailingThought && !trailingAutoApproval) break;
+        const trailingResolvedElicitation = member(item)
+          && item.kind === 'elicitation'
+          && item.decision !== 'pending'
+          && item.mode !== 'url';
+        if (!trailingThought && !trailingAutoApproval && !trailingResolvedElicitation) break;
         processEnd = index;
       }
     }
@@ -433,7 +436,9 @@ export function buildSegments(timeline: readonly AcpTimelineItem[], options: Seg
       const quietHostNotice = item.kind === 'notice' && item.level !== 'error'
         && ownSubagent(item) == null && (baseTurnId === '' || item.turnId === effectiveTurnId || item.turnId === '');
       if (!member(item) && !quietHostNotice) continue;
+      const resolvedElicitation = item.kind === 'elicitation' && item.decision !== 'pending' && item.mode !== 'url';
       const processable = quietHostNotice
+        || resolvedElicitation
         || (item.kind === 'message' && (item.role === 'agent' || item.role === 'thought'))
         || (item.kind === 'tool' && !(item.permission && pending.has(item.permission.requestId)));
       if (!processable) continue;

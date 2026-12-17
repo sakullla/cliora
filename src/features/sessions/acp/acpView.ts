@@ -1,5 +1,5 @@
 import type { IconName } from '../../../components/Icon';
-import type { AcpAccess, AcpAccessDecision, AcpAccessKind, AcpCompaction, AcpMessage, AcpPlanEntry, AcpSessionSnapshot, AcpSubagent, AcpTimelineItem, AcpToolCall, AcpToolKind } from '../../../types/acp';
+import type { AcpAccess, AcpAccessDecision, AcpAccessKind, AcpCompaction, AcpElicitation, AcpElicitationDecision, AcpMessage, AcpPlanEntry, AcpSessionSnapshot, AcpSubagent, AcpTimelineItem, AcpToolCall, AcpToolKind } from '../../../types/acp';
 
 /** The ten tool kinds the protocol names, each with its own glyph and word. A
  *  kind this view does not know reads as 'other', the generic glyph. */
@@ -83,18 +83,41 @@ export function toolStatusIcon(status: AcpToolCall['status']): IconName {
   }
 }
 
-export function planStatusKey(status: AcpPlanEntry['status']): string {
-  switch (status) {
+/** Normalize upstream plan entry status into the 5 supported states (`done` -> `completed`). */
+export function normalizePlanStatus(status: string | null | undefined): AcpPlanEntry['status'] {
+  switch ((status ?? '').trim().toLowerCase()) {
+    case 'in_progress':
+    case 'running':
+      return 'in_progress';
+    case 'completed':
+    case 'done':
+      return 'completed';
+    case 'skipped':
+      return 'skipped';
+    case 'failed':
+    case 'error':
+      return 'failed';
+    default:
+      return 'pending';
+  }
+}
+
+export function planStatusKey(status: AcpPlanEntry['status'] | string): string {
+  switch (normalizePlanStatus(status)) {
     case 'in_progress': return 'sessions.acpPlanRunning';
     case 'completed': return 'sessions.acpPlanDone';
+    case 'skipped': return 'sessions.acpPlanSkipped';
+    case 'failed': return 'sessions.acpPlanFailed';
     default: return 'sessions.acpPlanPending';
   }
 }
 
-export function planStatusIcon(status: AcpPlanEntry['status']): IconName {
-  switch (status) {
+export function planStatusIcon(status: AcpPlanEntry['status'] | string): IconName {
+  switch (normalizePlanStatus(status)) {
     case 'in_progress': return 'play';
     case 'completed': return 'check';
+    case 'skipped': return 'ban';
+    case 'failed': return 'alert';
     default: return 'clock';
   }
 }
@@ -171,6 +194,72 @@ export function accessDecisionKey(decision: AcpAccessDecision): string {
 /** Approved without asking: YOLO or an earlier "allow for this session". */
 export function accessAutomatic(access: Pick<AcpAccess, 'decision'>): boolean {
   return access.decision === 'yolo' || access.decision === 'granted';
+}
+
+const GENERIC_ELICITATION_PLACEHOLDERS: readonly RegExp[] = [
+  /^the\s+agent\s+has\s+a\s+question[.!?。！？]*$/i,
+  /^agent\s+has\s+a\s+question[.!?。！？]*$/i,
+  /^please\s+answer\s+(?:the|this)\s+question[.!?。！？]*$/i,
+  /^please\s+provide\s+more\s+information[.!?。！？]*$/i,
+  /^the\s+agent\s+needs\s+more\s+information[.!?。！？]*$/i,
+];
+
+const ELICITATION_NOTE_FIELD_NAME = /^(?:.*[_-])?(?:note|notes|remark|remarks|comment|comments|additional|extra|other|custom)(?:[_-]?\d+)?$/i;
+
+/** Whether an elicitation message is generic upstream placeholder copy not worth repeating in resolved records. */
+export function isGenericElicitationPlaceholder(text: string | null | undefined): boolean {
+  const cleaned = (text ?? '').replace(/\s+/g, ' ').trim();
+  if (!cleaned) return true;
+  return GENERIC_ELICITATION_PLACEHOLDERS.some((pattern) => pattern.test(cleaned));
+}
+
+export function elicitationDecisionKey(decision: AcpElicitationDecision): string {
+  switch (decision) {
+    case 'accepted': return 'sessions.acpElicitationAccepted';
+    case 'completed': return 'sessions.acpUrlDone';
+    case 'open_failed': return 'sessions.acpUrlOpenFailed';
+    case 'declined': return 'sessions.acpElicitationDeclined';
+    case 'cancelled': return 'sessions.acpElicitationCancelled';
+    case 'withdrawn': return 'sessions.acpElicitationWithdrawn';
+    default: return 'sessions.acpElicitationPending';
+  }
+}
+
+/** Past-tense/resolved title for an already-settled elicitation record (never pending-tense "needs more information"). */
+export function elicitationResolvedTitleKey(decision: AcpElicitationDecision): string {
+  return decision === 'accepted' || decision === 'completed'
+    ? 'sessions.acpElicitationResolvedTitle'
+    : 'sessions.acpElicitationRecordTitle';
+}
+
+/**
+ * Concise summary text for a resolved elicitation record. Drops generic upstream
+ * placeholders like "The agent has a question." and falls back to the first meaningful
+ * schema field title, or null when nothing meaningful exists.
+ */
+export function elicitationResolvedSummary(
+  item: Pick<AcpElicitation, 'message' | 'requestedSchema'>,
+): string | null {
+  const rawMessage = (item.message ?? '')
+    .replace(/(?:^|\n)(?:The\s+agent|[A-Za-z0-9_.-]+(?:\s+[A-Za-z0-9_.-]+){0,2})\s+keeps\s+working\s+while\s+you\s+answer\.?(?:\s*Your\s+answer\s+continues\s+the\s+conversation\.?)?/gi, '')
+    .replace(/(?:^|\n)Your\s+answer\s+continues\s+the\s+conversation\.?/gi, '')
+    .trim();
+  if (rawMessage && !isGenericElicitationPlaceholder(rawMessage)) {
+    const preview = previewText(rawMessage);
+    if (preview && !isGenericElicitationPlaceholder(preview)) return preview;
+  }
+  const properties = item.requestedSchema?.properties;
+  if (properties) {
+    for (const [name, field] of Object.entries(properties)) {
+      if (ELICITATION_NOTE_FIELD_NAME.test(name.trim())) continue;
+      const title = (field?.title ?? '').trim();
+      if (title && !isGenericElicitationPlaceholder(title)) {
+        const preview = previewText(title);
+        if (preview) return preview;
+      }
+    }
+  }
+  return null;
 }
 
 /**

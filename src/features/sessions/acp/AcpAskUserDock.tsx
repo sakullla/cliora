@@ -20,7 +20,7 @@ import {
   type AskUserStep,
   type BatchAskUserResult,
 } from './askUserModel';
-import { fieldChoices, initialFormValues, normalizeElicitationCopy, type FormErrors, type FormValue } from './composerModel';
+import { fieldAllowsOther, fieldChoices, initialFormValues, normalizeElicitationCopy, type FormErrors, type FormValue } from './composerModel';
 import { collectBatchablePermissions, runBatchApproval, type BatchApprovalResult } from './acpBatchApproval';
 import { accessTitleKey, displayPath, isAskUserItem, pendingRequest, previewText, visibleControls } from './acpView';
 import acpStyles from './acp.module.css';
@@ -891,7 +891,13 @@ export function AcpActionDock({
       if (step.kind === 'form-field' && step.primaryField) {
         if (step.primaryField.inputKind === 'single') {
           const choices = fieldChoices(step.primaryField.field);
+          const allowsOther = fieldAllowsOther(step.primaryField.field).allowed;
           const index = digit - 1;
+          if (allowsOther && index === choices.length) {
+            event.preventDefault();
+            dock.querySelector<HTMLButtonElement>('[data-choice-mode="single"] [data-choice-other]')?.click();
+            return;
+          }
           if (index < 0 || index >= choices.length) return;
           event.preventDefault();
           ctx.handleFormSingleChoiceSelect(step, ctx.activeAskIndex, step.primaryField.name, choices[index].value);
@@ -1630,6 +1636,7 @@ export function AcpActionDock({
           </button>}
         </> : isMultiAskStep && !isLastAskStep ? <>
           <button
+            key="ask-next"
             type="button"
             className={styles.button}
             data-variant="primary"
@@ -1640,6 +1647,7 @@ export function AcpActionDock({
             {uiCopy.nextStep}
           </button>
           {askProgress.allAnswered && submittableRequestCount > 0 && <button
+            key="ask-submit-mid"
             type="button"
             className={styles.button}
             data-acp-ask-submit=""
@@ -1649,6 +1657,7 @@ export function AcpActionDock({
             {submitButtonLabel}
           </button>}
           <button
+            key="ask-skip"
             type="button"
             className={styles.button}
             data-variant="quiet"
@@ -1660,6 +1669,7 @@ export function AcpActionDock({
           </button>
         </> : <>
           {(activeAskStep.kind === 'form-field' || isMultiAskStep || isControlledQuestion) && <button
+            key="ask-submit-final"
             type={activeAskStep.kind === 'form-field' ? 'submit' : 'button'}
             form={activeAskStep.kind === 'form-field' ? activeFormId : undefined}
             className={styles.button}
@@ -1671,6 +1681,7 @@ export function AcpActionDock({
             {submitButtonLabel}
           </button>}
           <button
+            key="ask-skip"
             type="button"
             className={styles.button}
             data-variant="quiet"

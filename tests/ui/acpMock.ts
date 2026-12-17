@@ -112,6 +112,30 @@ type Config = {
   /** Optional simulated desktop chrome platform (`windows` / `macos` / `linux`) for
    *  tests that assert platform-specific titlebar dragging regardless of CI host OS. */
   windowChrome?: 'windows' | 'macos' | 'linux';
+  /** Optional lazy subagent history pages keyed by `childSessionId` (array of pages or error string). */
+  subagentHistory?: Record<string, Array<{
+    items: unknown[];
+    truncated?: boolean;
+    totalItems?: number;
+    nextOffset?: number | null;
+    error?: string | null;
+  }> | string>;
+  /** Optional local prompt secret descriptors returned by `list_prompt_secrets` (zero plaintext). */
+  promptSecrets?: Array<{
+    id: string;
+    alias: string;
+    reference: string;
+    version?: number;
+    createdAt?: number;
+    updatedAt?: number;
+    status: 'available' | 'missing' | 'unknown' | 'unreadable';
+  }>;
+  /** `list_prompt_secrets` rejects with this reason while set. */
+  failPromptSecrets?: string | null;
+  /** `twiglane_start_review` rejects with this reason while set. */
+  failTwiglane?: string | null;
+  /** Optional external IDEs returned by `detect_external_ides`. */
+  externalIdes?: Array<{ id: string; name: string; kind: 'ide' | 'terminal' | 'file_manager'; available: boolean; path?: string | null }>;
 };
 
 /** The host's own snapshot shape: the mock never invents a field the host lacks. */
@@ -160,6 +184,20 @@ export async function installAcpMock(page: Page, config: Config = {}) {
       workItemCancels: [] as Array<[string, string, string, string | null]>,
       /** acp_cancel_request: the request id the client withdrew. */
       requestCancels: [] as Array<[string, number | string]>,
+      /** acp_compact: session ids that invoked native protocol compaction. */
+      compacts: [] as string[],
+      /** acp_load_subagent_history calls: [sessionId, childSessionId, offset, limit]. */
+      subagentHistoryLoads: [] as Array<[string, string, number | null, number | null]>,
+      /** list_prompt_secrets call count. */
+      promptSecretQueries: 0,
+      failPromptSecrets: config.failPromptSecrets ?? null as string | null,
+      /** twiglane_start_review calls and optional failure reason. */
+      twiglaneStarts: [] as string[],
+      failTwiglane: config.failTwiglane ?? null as string | null,
+      /** open_companion_terminal calls (ownerSessionId). */
+      companionTerminalOpens: [] as string[],
+      /** open_session_in_ide calls ([sessionId, ideId, directory]). */
+      ideOpens: [] as Array<[string, string, string | null]>,
       /** acp_outgoing_requests: the requests still waiting for the agent. */
       outgoing: (config.outgoing ?? []) as Array<{ id: number; method: string }>,
       /** preview_launch requests, so a test sees what the confirmation was built from. */
@@ -693,16 +731,70 @@ export async function installAcpMock(page: Page, config: Config = {}) {
           if (command === 'acp_logout') { state.logouts.push([args.sessionId, args.methodId ?? null]); return null; }
           if (command === 'acp_cancel_work_item') { state.workItemCancels.push([args.sessionId, args.kind, args.target, args.subagent ?? null]); return null; }
           if (command === 'acp_cancel_request') { state.requestCancels.push([args.sessionId, args.requestId]); return null; }
-          if (command === 'acp_compact') return null;
+          if (command === 'acp_compact') {
+            state.compacts.push(String(args.sessionId ?? ''));
+            return null;
+          }
           if (command === 'acp_load_subagent_history') {
+            const childId = String(args.childSessionId ?? '');
+            const offset = args.offset == null ? null : Number(args.offset);
+            const limit = args.limit == null ? null : Number(args.limit);
+            state.subagentHistoryLoads.push([String(args.sessionId ?? ''), childId, offset, limit]);
+            const configured = config.subagentHistory?.[childId];
+            if (typeof configured === 'string') {
+              throw { message: configured };
+            }
+            if (Array.isArray(configured) && configured.length > 0) {
+              const pageIdx = offset && offset > 0 ? Math.min(configured.length - 1, Math.floor(offset / Math.max(1, limit ?? 30))) : 0;
+              const page = configured[pageIdx] ?? configured[0];
+              return {
+                sessionId: childId,
+                items: page.items ?? [],
+                truncated: Boolean(page.truncated),
+                totalItems: page.totalItems ?? (page.items?.length ?? 0),
+                nextOffset: page.nextOffset ?? null,
+                error: page.error ?? null,
+              };
+            }
             return {
-              sessionId: String(args.childSessionId ?? ''),
+              sessionId: childId,
               items: [],
               truncated: false,
               totalItems: 0,
               nextOffset: null,
               error: null,
             };
+          }
+          if (command === 'list_prompt_secrets') {
+            state.promptSecretQueries += 1;
+            if (state.failPromptSecrets) throw { message: state.failPromptSecrets };
+            return (config.promptSecrets ?? []).map((item) => ({
+              id: item.id,
+              alias: item.alias,
+              reference: item.reference,
+              version: item.version ?? 1,
+              createdAt: item.createdAt ?? 1730000000,
+              updatedAt: item.updatedAt ?? 1730000000,
+              status: item.status,
+            }));
+          }
+          if (command === 'twiglane_start_review') {
+            state.twiglaneStarts.push(String(args.sessionId ?? ''));
+            if (state.failTwiglane) throw { message: state.failTwiglane };
+            return { reviewId: 'rev-1', sessionId: String(args.sessionId ?? ''), status: 'launched' };
+          }
+          if (command === 'open_companion_terminal') {
+            state.companionTerminalOpens.push(String(args.ownerSessionId ?? ''));
+            return { id: `comp-${state.companionTerminalOpens.length}`, ownerSessionId: String(args.ownerSessionId ?? ''), directory: 'C:/work', running: true };
+          }
+          if (command === 'detect_external_ides') {
+            return config.externalIdes ?? [
+              { id: 'vscode', name: 'VS Code', kind: 'ide', available: true, path: '/usr/local/bin/code' },
+            ];
+          }
+          if (command === 'open_session_in_ide') {
+            state.ideOpens.push([String(args.sessionId ?? ''), String(args.ideId ?? ''), args.directory ? String(args.directory) : null]);
+            return null;
           }
           if (command === 'acp_outgoing_requests') return state.outgoing;
           if (command === 'preview_launch') {

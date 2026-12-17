@@ -5,7 +5,7 @@ import type { AcpElicitation, AcpElicitationField } from '../../../types/acp';
 import { askUserCopy } from './askUserCopy';
 import type { AskUserFormStep, AskUserStepField } from './askUserModel';
 import {
-  fieldChoices, initialFormValues, normalizeElicitationCopy, normalizeElicitationField, validateForm,
+  fieldAllowsOther, fieldChoices, initialFormValues, normalizeElicitationCopy, normalizeElicitationField, validateForm,
   type FormErrors, type FormValue,
 } from './composerModel';
 import { visibleControls } from './acpView';
@@ -190,9 +190,12 @@ export function AcpElicitationForm({
   const schema = item.requestedSchema ?? { properties: {} };
   const [localValues, setLocalValues] = useState<Record<string, FormValue>>(() => initialFormValues(schema));
   const [localErrors, setLocalErrors] = useState<FormErrors>({});
+  const [otherActive, setOtherActive] = useState<Record<string, boolean>>({});
   const [busy, setBusy] = useState('');
   const [failure, setFailure] = useState('');
   const radioRefs = useRef(new Map<string, Array<HTMLButtonElement | null>>());
+  const otherInputRefs = useRef(new Map<string, HTMLInputElement | null>());
+  const otherDraftsRef = useRef<Record<string, string>>({});
   const values = draftValues ?? localValues;
   const errors = externalErrors ?? localErrors;
   const required = new Set(schema.required ?? []);
@@ -268,8 +271,18 @@ export function AcpElicitationForm({
   }
 
   function handleRadioChoose(name: string, choiceValue: string) {
+    setOtherActive((current) => (current[name] ? { ...current, [name]: false } : current));
     const nextValues = update(name, choiceValue);
     onSingleChoiceSelect?.(name, choiceValue, nextValues);
+  }
+
+  function activateOtherChoice(name: string, currentValue: string, isCustom: boolean) {
+    setOtherActive((current) => ({ ...current, [name]: true }));
+    const restored = isCustom ? currentValue : (otherDraftsRef.current[name] ?? '');
+    update(name, restored);
+    requestAnimationFrame(() => {
+      otherInputRefs.current.get(name)?.focus();
+    });
   }
 
   function handleRadioKeyDown(
@@ -277,51 +290,72 @@ export function AcpElicitationForm({
     name: string,
     choices: ReturnType<typeof fieldChoices>,
     index: number,
+    allowsOther: boolean,
+    currentValue: string,
+    isCustom: boolean,
   ) {
     if (disabled || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+    const total = choices.length + (allowsOther ? 1 : 0);
+    const selectAt = (target: number, deliberate: boolean) => {
+      if (allowsOther && target === choices.length) {
+        focusRadio(name, target);
+        if (deliberate) activateOtherChoice(name, currentValue, isCustom);
+        else setOtherActive((current) => ({ ...current, [name]: true }));
+        return;
+      }
+      if (target < 0 || target >= choices.length) return;
+      focusRadio(name, target);
+      if (deliberate) handleRadioChoose(name, choices[target].value);
+      else {
+        setOtherActive((current) => (current[name] ? { ...current, [name]: false } : current));
+        update(name, choices[target].value);
+      }
+    };
     if (event.key === 'ArrowDown' || event.key === 'ArrowRight') {
       event.preventDefault();
-      const next = (index + 1) % choices.length;
-      update(name, choices[next].value);
-      focusRadio(name, next);
+      selectAt((index + 1) % total, false);
       return;
     }
     if (event.key === 'ArrowUp' || event.key === 'ArrowLeft') {
       event.preventDefault();
-      const next = (index - 1 + choices.length) % choices.length;
-      update(name, choices[next].value);
-      focusRadio(name, next);
+      selectAt((index - 1 + total) % total, false);
       return;
     }
     if (event.key === 'Home') {
       event.preventDefault();
-      update(name, choices[0].value);
-      focusRadio(name, 0);
+      selectAt(0, false);
       return;
     }
     if (event.key === 'End') {
       event.preventDefault();
-      const last = choices.length - 1;
-      update(name, choices[last].value);
-      focusRadio(name, last);
+      selectAt(total - 1, false);
       return;
     }
     if (!event.ctrlKey && !event.metaKey && !event.altKey && /^[1-9]$/.test(event.key)) {
       const target = Number(event.key) - 1;
-      if (target >= 0 && target < choices.length) {
+      if (target >= 0 && target < total) {
         event.preventDefault();
-        focusRadio(name, target);
-        handleRadioChoose(name, choices[target].value);
+        selectAt(target, true);
       }
       return;
     }
     if (event.key === ' ') {
       event.preventDefault();
-      update(name, choices[index].value);
+      if (allowsOther && index === choices.length) {
+        activateOtherChoice(name, currentValue, isCustom);
+      } else {
+        setOtherActive((current) => (current[name] ? { ...current, [name]: false } : current));
+        update(name, choices[index].value);
+      }
       return;
     }
     if (event.key === 'Enter') {
       event.preventDefault();
+      if (allowsOther && index === choices.length) {
+        activateOtherChoice(name, currentValue, isCustom);
+        return;
+      }
+      setOtherActive((current) => (current[name] ? { ...current, [name]: false } : current));
       const nextValues = update(name, choices[index].value);
       if (isMultiStep && !isLastStep) {
         onAdvanceStep?.();
@@ -403,7 +437,12 @@ export function AcpElicitationForm({
 
     if (field.type === 'array') {
       const choices = fieldChoices(field.items ?? {});
+      const otherSpec = fieldAllowsOther(field.items);
       const list = Array.isArray(value) ? value : [];
+      const presetValues = new Set(choices.map((choice) => choice.value));
+      const customText = list.find((entry) => !presetValues.has(entry)) ?? '';
+      const otherChecked = otherSpec.allowed && (Boolean(otherActive[name]) || customText.length > 0);
+      const presetOnly = list.filter((entry) => presetValues.has(entry));
       return <fieldset key={name} className={styles.field} data-field={name} aria-invalid={!!error || undefined} aria-describedby={describedBy}>
         <legend className={styles.askFieldLegend}>
           {head}
@@ -429,16 +468,58 @@ export function AcpElicitationForm({
               </span>
             </label>;
           })}
+          {otherSpec.allowed && <label className={styles.choiceCard} data-selected={otherChecked || undefined} data-disabled={disabled || undefined} data-choice-other="">
+            {choices.length < 9 && <span className={styles.choiceIndex} aria-hidden="true">{choices.length + 1}</span>}
+            <input
+              type="checkbox"
+              className={styles.choiceCheckbox}
+              checked={otherChecked}
+              disabled={disabled}
+              onChange={(event) => {
+                const checked = event.currentTarget.checked;
+                setOtherActive((current) => ({ ...current, [name]: checked }));
+                if (checked) {
+                  const saved = otherDraftsRef.current[name] ?? '';
+                  if (saved.trim()) update(name, [...presetOnly, saved]);
+                  requestAnimationFrame(() => { otherInputRefs.current.get(name)?.focus(); });
+                } else {
+                  update(name, presetOnly);
+                }
+              }}
+            />
+            <span className={styles.choiceCopy}>
+              <span className={styles.choiceTitle}>{visibleControls(otherSpec.label || t('sessions.acpAskOtherOption'))}</span>
+            </span>
+          </label>}
         </div>
+        {otherChecked && <div className={styles.askOtherInputWrap}>
+          <input
+            ref={(node) => { otherInputRefs.current.set(name, node); }}
+            type="text"
+            className={styles.fieldInput}
+            data-acp-other-input={name}
+            placeholder={t('sessions.acpAskOtherPlaceholder')}
+            value={customText}
+            disabled={disabled}
+            onChange={(event) => {
+              const nextText = event.currentTarget.value;
+              otherDraftsRef.current[name] = nextText;
+              update(name, nextText.trim() ? [...presetOnly, nextText] : presetOnly);
+            }}
+          />
+        </div>}
         {message}
       </fieldset>;
     }
 
     const choices = fieldChoices(field);
     if (choices.length) {
+      const otherSpec = fieldAllowsOther(field);
       const selectedValue = typeof value === 'string' ? value : '';
       const selectedIndex = choices.findIndex((choice) => choice.value === selectedValue);
-      const tabIndexTarget = selectedIndex >= 0 ? selectedIndex : 0;
+      const isCustomSelected = otherSpec.allowed && selectedValue.length > 0 && selectedIndex < 0;
+      const otherSelected = otherSpec.allowed && (Boolean(otherActive[name]) || isCustomSelected);
+      const tabIndexTarget = otherSelected ? choices.length : (selectedIndex >= 0 ? selectedIndex : 0);
       return <div key={name} className={styles.field} data-field={name}>
         <div className={styles.askFieldHeader}>
           <span id={`${id}-label`} className={styles.fieldLabel}>{head}</span>
@@ -456,7 +537,7 @@ export function AcpElicitationForm({
           data-choice-mode="single"
         >
           {choices.map((choice, index) => {
-            const selected = choice.value === selectedValue;
+            const selected = !otherSelected && choice.value === selectedValue;
             return <button
               key={choice.value}
               ref={(node) => {
@@ -473,7 +554,7 @@ export function AcpElicitationForm({
               data-selected={selected || undefined}
               disabled={disabled}
               onClick={() => handleRadioChoose(name, choice.value)}
-              onKeyDown={(event) => handleRadioKeyDown(event, name, choices, index)}
+              onKeyDown={(event) => handleRadioKeyDown(event, name, choices, index, otherSpec.allowed, selectedValue, isCustomSelected)}
             >
               {index < 9 && <span className={styles.choiceIndex} aria-hidden="true">{index + 1}</span>}
               <span className={styles.choiceRadioMark} aria-hidden="true">{selected && <Icon name="check" size={10} />}</span>
@@ -483,7 +564,49 @@ export function AcpElicitationForm({
               </span>
             </button>;
           })}
+          {otherSpec.allowed && <button
+            ref={(node) => {
+              const list = radioRefs.current.get(name) ?? [];
+              list[choices.length] = node;
+              radioRefs.current.set(name, list);
+            }}
+            type="button"
+            role="radio"
+            aria-checked={otherSelected}
+            tabIndex={tabIndexTarget === choices.length ? 0 : -1}
+            className={styles.choiceCard}
+            data-choice-other=""
+            data-selected={otherSelected || undefined}
+            disabled={disabled}
+            onClick={() => activateOtherChoice(name, selectedValue, isCustomSelected)}
+            onKeyDown={(event) => handleRadioKeyDown(event, name, choices, choices.length, true, selectedValue, isCustomSelected)}
+          >
+            {choices.length < 9 && <span className={styles.choiceIndex} aria-hidden="true">{choices.length + 1}</span>}
+            <span className={styles.choiceRadioMark} aria-hidden="true">{otherSelected && <Icon name="check" size={10} />}</span>
+            <span className={styles.choiceCopy}>
+              <span className={styles.choiceTitle}>{visibleControls(otherSpec.label || t('sessions.acpAskOtherOption'))}</span>
+            </span>
+          </button>}
         </div>
+        {otherSelected && <div className={styles.askOtherInputWrap}>
+          <input
+            ref={(node) => { otherInputRefs.current.set(name, node); }}
+            type="text"
+            className={styles.fieldInput}
+            data-acp-other-input={name}
+            placeholder={t('sessions.acpAskOtherPlaceholder')}
+            value={isCustomSelected ? selectedValue : ''}
+            disabled={disabled}
+            aria-required={isRequired || undefined}
+            aria-invalid={!!error || undefined}
+            aria-describedby={describedBy}
+            onChange={(event) => {
+              const nextText = event.currentTarget.value;
+              otherDraftsRef.current[name] = nextText;
+              update(name, nextText);
+            }}
+          />
+        </div>}
         {message}
       </div>;
     }

@@ -789,3 +789,130 @@ test('cloning ACP and Endpoint sessions inherits protocol, mode, and config sett
     },
   ]);
 });
+
+test('5-state AcpPlan renders pending/in_progress/completed/skipped/failed with failure & skip badges, and reference-backed subagent lazily loads paginated history with error fallback', async ({ page }) => {
+  await installAcpMock(page, {
+    conversations: [snapshot({
+      id: 'a1',
+      directory: 'C:/work',
+      plan: [
+        { content: 'Inspect handshake', priority: 'high', status: 'completed' },
+        { content: 'Normalize subagent cards', priority: 'medium', status: 'in_progress' },
+        { content: 'Skip deprecated hook', priority: 'low', status: 'skipped' },
+        { content: 'Retry flaky probe', priority: 'high', status: 'failed' },
+        { content: 'Finalize report', priority: 'medium', status: 'pending' },
+      ],
+      timeline: [
+        { kind: 'message', id: 'u1', role: 'user', text: '审计 ACP 子会话并汇报计划', truncated: false, turnId: 'turn-1', subagent: null },
+        {
+          kind: 'subagent',
+          id: 'sub:child-ok',
+          sessionId: 'child-ok',
+          parent: null,
+          title: 'Protocol Auditor',
+          description: 'Audit ACP wire frames',
+          state: 'completed',
+          stopReason: 'end_turn',
+          summary: 'Verified 5 states safely',
+          cwd: 'C:/work/sub',
+          additionalDirectories: null,
+          capabilities: [],
+          plan: [],
+          config: [],
+          usage: { used: 3200, size: 128000, cost: null },
+          turnId: 'turn-1',
+          role: 'Protocol Auditor',
+          agentType: 'researcher',
+          model: 'gemini-2.5-pro',
+          workspace: 'C:/work/sub',
+          referenceSessionId: 'child-ok',
+          loadState: 'idle',
+        },
+        {
+          kind: 'subagent',
+          id: 'sub:child-err',
+          sessionId: 'child-err',
+          parent: null,
+          title: 'Flaky Explorer',
+          description: null,
+          state: 'failed',
+          stopReason: 'failed',
+          summary: '',
+          cwd: null,
+          additionalDirectories: null,
+          capabilities: [],
+          plan: [],
+          config: [],
+          usage: null,
+          turnId: 'turn-1',
+          role: 'Explorer',
+          agentType: 'explorer',
+          model: 'claude-sonnet-4-6',
+          workspace: 'C:/work/other',
+          referenceSessionId: 'child-err',
+          loadState: 'idle',
+        },
+        agentMessage('m1', '已完成 5 态计划与子会话摘要。'),
+      ],
+    })],
+    subagentHistory: {
+      'child-ok': [
+        {
+          items: [
+            { kind: 'message', id: 'c-t1', role: 'thought', text: 'Checking child transcript page 1', truncated: false, turnId: 'ct-1', subagent: 'child-ok' },
+            agentMessage('c-a1', 'Child page 1 conclusion', { turnId: 'ct-1', subagent: 'child-ok' }),
+          ],
+          truncated: true,
+          totalItems: 3,
+          nextOffset: 30,
+        },
+        {
+          items: [
+            agentMessage('c-a2', 'Child page 2 extra detail', { turnId: 'ct-1', subagent: 'child-ok' }),
+          ],
+          truncated: false,
+          totalItems: 3,
+          nextOffset: null,
+        },
+      ],
+      'child-err': '子会话历史不可用',
+    },
+  });
+  await openWorkbench(page);
+
+  const body = page.locator('[data-acp-body="a1"]');
+  const plan = body.locator('[data-acp-plan]');
+  await expect(plan).toBeVisible();
+  await expect(plan).toHaveJSProperty('open', true);
+  await expect(plan.locator('[data-acp-plan-failed]')).toBeVisible();
+  await expect(plan.locator('[data-acp-plan-skipped]')).toBeVisible();
+  for (const status of ['completed', 'in_progress', 'skipped', 'failed', 'pending']) {
+    await expect(plan.locator(`ol > li[data-status="${status}"]`)).toHaveCount(1);
+  }
+
+  // Reference-backed subagent does NOT load history until expanded.
+  expect(await page.evaluate(() => (window as any).__acpTest.subagentHistoryLoads)).toEqual([]);
+  const subOk = body.locator('[data-acp-subagent="child-ok"]');
+  await expect(subOk).toBeVisible();
+  await subOk.locator('button').first().click();
+
+  // Displays metadata facts (role/type/model/workspace) and lazily loads page 1.
+  await expect(subOk.locator('[data-acp-subagent-fact="role"]')).toContainText('Protocol Auditor');
+  await expect(subOk.locator('[data-acp-subagent-fact="type"]')).toContainText('researcher');
+  await expect(subOk.locator('[data-acp-subagent-fact="model"]')).toContainText('gemini-2.5-pro');
+  await expect(subOk.locator('[data-acp-subagent-fact="workspace"]')).toContainText('sub');
+  await expect(subOk.locator('[data-acp-subagent-children]')).toContainText('Child page 1 conclusion');
+  await expect(subOk.locator('[data-acp-subagent-history-truncated]')).toBeVisible();
+  await expect.poll(() => page.evaluate(() => (window as any).__acpTest.subagentHistoryLoads)).toEqual([['a1', 'child-ok', 0, 30]]);
+
+  // Pagination: Load more fetches nextOffset and appends page 2.
+  await subOk.locator('[data-acp-subagent-load-more]').click();
+  await expect(subOk.locator('[data-acp-subagent-children]')).toContainText('Child page 2 extra detail');
+  await expect(subOk.locator('[data-acp-subagent-load-more]')).toHaveCount(0);
+
+  // Error fallback renders alert and retry button cleanly.
+  const subErr = body.locator('[data-acp-subagent="child-err"]');
+  await subErr.locator('button').first().click();
+  await expect(subErr.locator('[data-acp-subagent-history-error]')).toContainText('子会话历史不可用');
+  await expect(subErr.locator('[data-acp-subagent-history-retry]')).toBeVisible();
+});

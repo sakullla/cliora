@@ -203,15 +203,30 @@ details[open] > summary > .disclosure,
 .planStatus { display: inline-grid; flex: none; place-items: center; align-self: center; width: 18px; height: 18px; border-radius: var(--radius-pill); background: var(--acp-surface-subtle); color: var(--text-3); }
 .planList li[data-status='in_progress'] .planStatus { background: color-mix(in srgb, var(--acp-running) 18%, transparent); color: var(--acp-running); }
 .planList li[data-status='completed'] .planStatus { background: color-mix(in srgb, var(--acp-done) 13%, transparent); color: var(--acp-done); }
+.planList li[data-status='skipped'] .planStatus { background: color-mix(in srgb, var(--text-3) 14%, transparent); color: var(--text-3); }
+.planList li[data-status='failed'] .planStatus { background: color-mix(in srgb, var(--danger) 16%, transparent); color: var(--danger); }
+.planList li[data-status='failed'] { background: color-mix(in srgb, var(--danger) 7%, transparent); }
 .planText { flex: 1 1 12em; min-width: 0; color: var(--text); overflow-wrap: anywhere; }
 .planList li[data-status='in_progress'] .planText { font-weight: var(--fw-medium); }
 .planList li[data-status='completed'] .planText { color: var(--text-3); text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--line) 90%, transparent); }
+.planList li[data-status='skipped'] .planText { color: var(--text-3); text-decoration: line-through; text-decoration-style: dashed; text-decoration-color: color-mix(in srgb, var(--line) 90%, transparent); }
+.planList li[data-status='failed'] .planText { color: var(--danger); font-weight: var(--fw-medium); }
 .planMeta { display: inline-flex; flex: none; align-items: center; gap: var(--space-1_5); margin-left: auto; }
 .planPriority { flex: none; padding: 0 var(--space-1_5); border-radius: var(--radius-pill); color: var(--text-3); line-height: 1.55; opacity: .68; }
 .planPriority[data-priority='high'] { background: color-mix(in srgb, var(--warning) 11%, transparent); color: var(--warning); opacity: 1; font-weight: var(--fw-medium); }
-.planList li[data-status='completed'] .planPriority { background: transparent; color: var(--text-3); opacity: .45; }
+.planList li[data-status='completed'] .planPriority,
+.planList li[data-status='skipped'] .planPriority { background: transparent; color: var(--text-3); opacity: .45; }
 .planState { flex: none; padding: 0 var(--space-1_5); border-radius: var(--radius-pill); color: var(--text-3); line-height: 1.55; opacity: .7; }
 .planList li[data-status='in_progress'] .planState { background: color-mix(in srgb, var(--acp-running) 14%, transparent); color: var(--acp-running); font-weight: var(--fw-semibold); opacity: 1; }
+.planList li[data-status='skipped'] .planState { background: color-mix(in srgb, var(--text-3) 12%, transparent); color: var(--text-3); opacity: 1; }
+.planList li[data-status='failed'] .planState { background: color-mix(in srgb, var(--danger) 14%, transparent); color: var(--danger); font-weight: var(--fw-semibold); opacity: 1; }
+.planSummaryBadge {
+  flex: none; padding: 0 var(--space-1_5); border-radius: var(--radius-pill);
+  font-size: var(--fs-micro); font-weight: var(--fw-medium); line-height: 1.5; white-space: nowrap;
+}
+.planSummaryBadge[data-tone='failed'] { background: color-mix(in srgb, var(--danger) 14%, transparent); color: var(--danger); }
+.planSummaryBadge[data-tone='skipped'] { background: color-mix(in srgb, var(--text-3) 12%, transparent); color: var(--text-3); }
+.plan[data-failed] .planIcon { background: color-mix(in srgb, var(--danger) 14%, transparent); color: var(--danger); }
 
 /* A plan that is its own timeline entry (v2 keys plans by id) keeps its place in
    the conversation; the panel itself is the same as the pinned one. */
@@ -2303,8 +2318,45 @@ button.autoApproveRow:hover .autoApproveSubject,
 .subagentSummary { margin: 0; color: var(--text-2); font-family: var(--font-mono); font-size: var(--fs-micro); white-space: pre-wrap; overflow-wrap: anywhere; }
 .subagentPlanWrap { min-width: 0; }
 .subagentPlanWrap .plan { max-height: none; max-width: none; }
+.subagentBadge {
+  flex: none; padding: 0 var(--space-1_5); border-radius: var(--radius-pill);
+  border: 1px solid var(--line); background: var(--acp-surface-subtle);
+  color: var(--text-2); font-size: var(--fs-micro); line-height: 1.45; white-space: nowrap;
+}
+.subagentFacts {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2);
+  margin: 0; padding: var(--space-1) var(--space-2);
+  border: 1px solid color-mix(in srgb, var(--line) 72%, transparent);
+  border-radius: var(--radius-sm); background: color-mix(in srgb, var(--acp-surface-subtle) 55%, transparent);
+  font-size: var(--fs-micro); color: var(--text-2);
+}
+.subagentFact { display: inline-flex; align-items: center; gap: var(--space-1); min-width: 0; max-width: 100%; }
+.subagentFactLabel { color: var(--text-3); flex: none; }
+.subagentFactValue { color: var(--text); font-family: var(--font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.subagentHistoryStatus {
+  display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-1_5);
+  font-size: var(--fs-micro); color: var(--text-3);
+}
+.subagentHistoryError {
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2);
+  padding: var(--space-1_5) var(--space-2);
+  border: 1px solid color-mix(in srgb, var(--danger) 30%, var(--line));
+  border-radius: var(--radius-sm); background: color-mix(in srgb, var(--danger) 7%, transparent);
+  color: var(--danger); font-size: var(--fs-micro);
+}
 .subagentChildren { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
 .subagentFoot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2); min-width: 0; }
+.elicitationStepRow {
+  display: flex; align-items: center; gap: var(--space-1_5); min-width: 0; min-height: 24px;
+  padding: var(--space-0_5) var(--space-1_5); border-radius: var(--radius-sm);
+  color: var(--text-2); font-size: var(--fs-micro); line-height: 1.45;
+}
+.elicitationStepRow > svg { flex: none; color: var(--acp-done); }
+.elicitationStepRow[data-decision='declined'] > svg,
+.elicitationStepRow[data-decision='cancelled'] > svg,
+.elicitationStepRow[data-decision='withdrawn'] > svg { color: var(--text-3); }
+.elicitationStepLabel { flex: none; color: var(--text-2); font-weight: var(--fw-medium); white-space: nowrap; }
+.elicitationStepSummary { flex: 1 1 8em; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-3); }
 
 /* The quiet line that keeps a docked question or approval's place inside the timeline;
    lightweight receipt instead of stacking heavy inline confirmation cards. */
@@ -2435,23 +2487,33 @@ button.autoApproveRow:hover .autoApproveSubject,
 .diffDrawerActionBtn:hover:not(:disabled) { border-color: var(--line-strong); background: var(--row-hover); color: var(--text); }
 .diffDrawerActionBtn:disabled { opacity: .45; cursor: not-allowed; }
 .diffDrawerTwiglaneBtn {
-  border-color: color-mix(in srgb, var(--accent) 42%, var(--line));
-  background: color-mix(in srgb, var(--accent) 10%, var(--acp-canvas));
+  border-color: color-mix(in srgb, var(--accent) 52%, var(--line));
+  background: color-mix(in srgb, var(--accent) 14%, var(--acp-canvas));
   color: var(--accent-ink);
+  font-weight: var(--fw-semibold);
 }
 .diffDrawerTwiglaneBtn:hover:not(:disabled) {
   border-color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 18%, var(--acp-canvas));
+  background: color-mix(in srgb, var(--accent) 22%, var(--acp-canvas));
   color: var(--text);
 }
+.diffDrawerTwiglaneBtn[data-compact] {
+  padding-inline: var(--space-1_5);
+  max-width: 148px;
+}
+.diffDrawerTwiglaneBtn[data-compact] > span {
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
 .diffDrawerError {
-  display: flex; align-items: flex-start; gap: var(--space-1_5); flex: none;
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-1_5) var(--space-2); flex: none;
   padding: var(--space-2) var(--space-3);
   border-bottom: 1px solid color-mix(in srgb, var(--danger) 28%, var(--line));
   background: color-mix(in srgb, var(--danger) 8%, var(--acp-canvas));
   color: var(--danger); font-size: var(--fs-micro); line-height: 1.45; overflow-wrap: anywhere;
 }
-.diffDrawerError > svg { flex: none; margin-top: var(--space-0_5); }
+.diffDrawerErrorMain { display: inline-flex; align-items: flex-start; gap: var(--space-1_5); flex: 1 1 14em; min-width: 0; }
+.diffDrawerErrorMain > svg { flex: none; margin-top: var(--space-0_5); }
+.diffDrawerErrorActions { display: inline-flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); flex: none; }
 .diffDrawerBody { display: flex; flex: 1 1 auto; min-width: 0; min-height: 0; overflow: hidden; }
 .diffDrawerSidebar {
   display: flex; flex: none; flex-direction: column; width: 200px; min-width: 0; min-height: 0;

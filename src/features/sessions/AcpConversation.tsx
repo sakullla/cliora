@@ -23,6 +23,7 @@ import type {
   AcpRevertPreview,
   AcpRevertResult,
   AcpSessionSnapshot,
+  AcpSubagentHistory,
   AcpUndoResult,
   AcpWorktreeChanges,
   AcpWorktreeFileDiff,
@@ -83,7 +84,7 @@ import {
 import { acpCanForkAt, buildAcpConversationSummary, buildBranchDraftFromMessage, planResendAttachments, type AcpRegenerateTarget } from './acp/acpSummary';
 import { AcpTimeline, type AcpTimelineHandle } from './acp/AcpTimeline';
 import { searchAcpTimeline, type AcpFindMatch } from './acp/acpSearch';
-import { acpRunPhase, hasCompactCommand, pendingApprovalItems, pendingRequest, visibleControls, visibleMessageText } from './acp/acpView';
+import { acpRunPhase, displayPath, hasCompactCommand, pendingApprovalItems, pendingRequest, visibleControls, visibleMessageText } from './acp/acpView';
 import { createChangedFilesExtractor, type ChangedFileEntry } from './acp/changedFilesModel';
 import {
   inspectorHasContent,
@@ -151,6 +152,12 @@ export type AcpInspectorSummary = {
   badgeCount: number;
   badgeWarning: boolean;
   dockedWidth: number;
+  /** Combined distinct changed file count across Git worktree & conversation timeline (R5). */
+  changesCount?: number;
+  /** Active view of the right-hand Inspector ('changes' | 'outline'). */
+  view?: AcpInspectorView;
+  /** Whether the conversation has at least one main user prompt for the Outline view. */
+  hasOutline?: boolean;
 };
 
 /** What the workbench may ask of a mounted conversation: native drops route paths
@@ -164,6 +171,8 @@ export type AcpConversationHandle = AcpComposerHandle & {
   forkCurrent: (messageId?: string | null, options?: { prefillDraft?: string; notice?: string }) => Promise<void>;
   openNewWithSummary: (upToTurnId?: string | null) => void;
   openInspector: () => void;
+  openChanges: (options?: { preferDiff?: boolean }) => void;
+  openOutline: () => void;
   toggleInspector: () => void;
   revokeAllGrants: () => Promise<void>;
   findMatches: (query: string, caseSensitive?: boolean) => AcpFindMatch[];
@@ -251,6 +260,11 @@ export type AcpConversationBridge = {
   searchRevision: (sessionId: string) => void;
   inspectorState?: (sessionId: string, state: AcpInspectorSummary) => void;
   setInspectorOpen?: (sessionId: string, open: boolean) => void;
+  compact?: (sessionId: string) => Promise<void>;
+  loadSubagentHistory?: (sessionId: string, childSessionId: string, offset: number | null, limit: number | null) => Promise<AcpSubagentHistory>;
+  openCompanionTerminal?: (sessionId: string) => void | Promise<void>;
+  openInIde?: (sessionId: string) => void | Promise<void>;
+  openLibrary?: () => void;
 };
 
 type AcpConversationProps = {
@@ -428,6 +442,48 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   const onCancelWorkItem = useCallback((kind: 'tool' | 'terminal' | 'session', target: string, subagent: string | null) => bridge.current.cancelWorkItem(sessionId, kind, target, subagent), [bridge, sessionId]);
   const onOpenPath = useMemo(() => (canOpenPath ? (target: string, options?: { allowOutside?: boolean }) => bridge.current.openPath(sessionId, target, options) : undefined), [canOpenPath, bridge, sessionId]);
   const onOpenTwiglane = useMemo(() => (canOpenTwiglane ? () => bridge.current.openTwiglane(sessionId) : undefined), [canOpenTwiglane, bridge, sessionId]);
+  const isLocalSession = !snapshot.projectId?.startsWith('remote:') && snapshot.transport?.target !== 'endpoint';
+  const onOpenCompanionTerminal = useMemo(() => {
+    if (!isLocalSession && !bridge.current.openCompanionTerminal) return undefined;
+    return async () => {
+      if (bridge.current.openCompanionTerminal) {
+        await bridge.current.openCompanionTerminal(sessionId);
+        return;
+      }
+      if (nativeAvailable) {
+        await native.openCompanionTerminal(sessionId);
+      }
+    };
+  }, [isLocalSession, bridge, sessionId]);
+  const onOpenInIde = useMemo(() => {
+    if (!isLocalSession && !bridge.current.openInIde) return undefined;
+    return async () => {
+      if (bridge.current.openInIde) {
+        await bridge.current.openInIde(sessionId);
+        return;
+      }
+      if (nativeAvailable) {
+        const ides = await native.detectExternalIdes();
+        const preferred = ides.find((entry) => entry.available && entry.kind === 'ide')
+          ?? ides.find((entry) => entry.available);
+        if (preferred) {
+          await native.openSessionInIde(sessionId, preferred.id, snapshotRef.current.directory);
+          return;
+        }
+      }
+      if (onOpenPath) {
+        await onOpenPath(snapshotRef.current.directory);
+      }
+    };
+  }, [isLocalSession, bridge, sessionId, onOpenPath]);
+  const onLoadSubagentHistory = useCallback(
+    (childSessionId: string, offset: number | null, limit: number | null) => (
+      bridge.current.loadSubagentHistory
+        ? bridge.current.loadSubagentHistory(sessionId, childSessionId, offset, limit)
+        : acp.loadSubagentHistory(sessionId, childSessionId, offset, limit)
+    ),
+    [bridge, sessionId],
+  );
   const onSetMode = useCallback((modeId: string) => bridge.current.setMode(sessionId, modeId), [bridge, sessionId]);
   const onSetConfig = useCallback((configId: string, value: string | boolean) => bridge.current.setConfig(sessionId, configId, value), [bridge, sessionId]);
   const onSetAutoApprove = useCallback((enabled: boolean) => bridge.current.setAutoApprove(sessionId, enabled), [bridge, sessionId]);
@@ -596,11 +652,29 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   const inSplit = pane != null;
   const narrowBody = bodyWidth > 0 && bodyWidth < 860;
   const inspectorLayout: 'docked' | 'overlay' = (inSplit || narrowBody) ? 'overlay' : 'docked';
-  const hasInspectorContent = useMemo(
-    () => inspectorHasContent(snapshot),
-    [snapshot],
+  const combinedChangeCount = useMemo(() => {
+    const seen = new Set<string>();
+    for (const file of allChangedFiles) {
+      const key = displayPath(snapshot.directory, file.path).replace(/\\/g, '/').toLowerCase();
+      if (key) seen.add(key);
+    }
+    if (worktreeChanges?.available) {
+      for (const file of worktreeChanges.files) {
+        const key = displayPath(snapshot.directory, file.path).replace(/\\/g, '/').toLowerCase();
+        if (key) seen.add(key);
+      }
+    }
+    return seen.size;
+  }, [allChangedFiles, worktreeChanges, snapshot.directory]);
+  const hasOutline = useMemo(
+    () => snapshot.timeline.some((item) => item.kind === 'message' && item.role === 'user' && !item.subagent),
+    [snapshot.timeline],
   );
-  const inspectorBadgeCount = allChangedFiles.length;
+  const hasInspectorContent = useMemo(
+    () => inspectorHasContent(snapshot) || combinedChangeCount > 0,
+    [snapshot, combinedChangeCount],
+  );
+  const inspectorBadgeCount = combinedChangeCount;
   const inspectorBadgeWarning = false;
   const explicitInspectorPref = inspectorOpen !== undefined ? inspectorOpen : localInspectorOpen;
   const inspectorShowingDiff = Boolean(
@@ -656,8 +730,11 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
       badgeCount: inspectorBadgeCount,
       badgeWarning: inspectorBadgeWarning,
       dockedWidth: reportedDockedWidth,
+      changesCount: combinedChangeCount,
+      view: inspectorView,
+      hasOutline,
     });
-  }, [bridge, sessionId, inspectorEffectiveOpen, hasInspectorContent, inspectorBadgeCount, inspectorBadgeWarning, reportedDockedWidth]);
+  }, [bridge, sessionId, inspectorEffectiveOpen, hasInspectorContent, inspectorBadgeCount, inspectorBadgeWarning, reportedDockedWidth, combinedChangeCount, inspectorView, hasOutline]);
 
   const prevSnapshotIdRef = useRef(snapshot.id);
   useEffect(() => {
@@ -856,26 +933,32 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     if (wasBusy && !turnBusy) setReviewRevision((value) => value + 1);
   }, [turnBusy]);
 
-  // Auto-load worktree changes & checkpoints when Inspector opens for this session.
+  // Auto-load worktree changes when active (non-endpoint, for explicit Changes (N) count)
+  // and always when Inspector opens (so endpoint/SSH unavailable states populate cleanly).
   useEffect(() => {
-    if (!viewActive || !inspectorEffectiveOpen || !nativeAvailable) return;
-    if (worktreeLoadedForRef.current !== sessionId) {
+    if (!viewActive || !nativeAvailable) return;
+    if ((inspectorEffectiveOpen || snapshot.transport?.target !== 'endpoint') && worktreeLoadedForRef.current !== sessionId) {
       void refreshWorktreeChanges();
     }
-    if (checkpointsLoadedForRef.current !== sessionId) {
+    if (inspectorEffectiveOpen && checkpointsLoadedForRef.current !== sessionId) {
       void refreshCheckpoints();
     }
-  }, [viewActive, inspectorEffectiveOpen, sessionId, refreshWorktreeChanges, refreshCheckpoints]);
+  }, [viewActive, inspectorEffectiveOpen, sessionId, snapshot.transport?.target, refreshWorktreeChanges, refreshCheckpoints]);
 
-  // Auto-refresh checkpoints whenever a turn settles so newly recorded turn snapshots appear immediately.
+  // Auto-refresh worktree changes & checkpoints whenever a turn settles so stage counts and snapshots stay current.
   const wasTurnBusyForCheckpointRef = useRef(turnBusy);
   useEffect(() => {
     const wasBusy = wasTurnBusyForCheckpointRef.current;
     wasTurnBusyForCheckpointRef.current = turnBusy;
-    if (wasBusy && !turnBusy && live && nativeAvailable && (inspectorEffectiveOpen || checkpointsLoadedForRef.current === sessionId)) {
-      void refreshCheckpoints();
+    if (wasBusy && !turnBusy && live && nativeAvailable) {
+      if (snapshot.transport?.target !== 'endpoint' && (viewActive || inspectorEffectiveOpen || worktreeLoadedForRef.current === sessionId)) {
+        void refreshWorktreeChanges();
+      }
+      if (inspectorEffectiveOpen || checkpointsLoadedForRef.current === sessionId) {
+        void refreshCheckpoints();
+      }
     }
-  }, [turnBusy, live, inspectorEffectiveOpen, sessionId, refreshCheckpoints]);
+  }, [turnBusy, live, viewActive, inspectorEffectiveOpen, sessionId, snapshot.transport?.target, refreshWorktreeChanges, refreshCheckpoints]);
 
   // Live-sync externally triggered checkpoint/hunk reverts and undos (e.g. from mobile remote control).
   useEffect(() => {
@@ -1397,6 +1480,46 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   }, [scrollSpeed]);
 
   const handleRef = useRef<AcpConversationHandle | null>(null);
+  const changesFilesRef = useRef({ allChangedFiles, worktreeChanges });
+  changesFilesRef.current = { allChangedFiles, worktreeChanges };
+
+  const openChanges = useCallback((options?: { preferDiff?: boolean }) => {
+    setInspectorView('changes');
+    setInspectorPreference(true);
+    if (nativeAvailable && snapshotRef.current.transport?.target !== 'endpoint' && worktreeLoadedForRef.current !== sessionId) {
+      void refreshWorktreeChanges();
+    }
+    if (options?.preferDiff === false) {
+      setDiffState(null);
+      return;
+    }
+    const { allChangedFiles: sessionFiles, worktreeChanges: wt } = changesFilesRef.current;
+    if (sessionFiles.length > 0) {
+      setDiffState({
+        scope: 'all',
+        segmentId: null,
+        files: sessionFiles,
+        activePath: sessionFiles[0].path,
+      });
+      return;
+    }
+    if (wt?.available && wt.files.length > 0) {
+      setDiffState({
+        scope: 'worktree',
+        segmentId: null,
+        activePath: wt.files[0].path,
+      });
+      return;
+    }
+    setDiffState(null);
+  }, [setInspectorPreference, sessionId, refreshWorktreeChanges]);
+
+  const openOutline = useCallback(() => {
+    setDiffState(null);
+    setInspectorView('outline');
+    setInspectorPreference(true);
+  }, [setInspectorPreference]);
+
   const handle = useMemo<AcpConversationHandle>(() => ({
     addFiles: (files) => composerRef.current?.addFiles(files),
     addPaths: (paths) => composerRef.current?.addPaths(paths),
@@ -1425,6 +1548,8 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
       setDiffState(null);
       setInspectorPreference(true);
     },
+    openChanges,
+    openOutline,
     toggleInspector: () => {
       const next = !inspectorStateRef.current.open;
       if (!next) setDiffState(null);
@@ -1474,7 +1599,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
       });
     },
     locatePendingOrAsk: () => locatePendingOrAskRef.current(),
-  }), [onSend, onRevokeGrants, setInspectorPreference, handleForkSession, openSummaryNewForTurn]);
+  }), [onSend, onRevokeGrants, setInspectorPreference, handleForkSession, openSummaryNewForTurn, openChanges, openOutline]);
   handleRef.current = handle;
   useImperativeHandle(ref, () => handle, [handle]);
   useEffect(() => {
@@ -1630,15 +1755,22 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   const outlineShowing = inspectorEffectiveOpen && !inspectorShowingDiff && inspectorView === 'outline';
 
   const endedDraft = !live ? (composerRef.current?.draftText() || readAcpDraft(snapshot.id)) : '';
-  // ADR-7: `/compact` is offered only where the agent declared it, sent like any prompt
-  // (queued while a turn runs).
-  const canCompact = hasCompactCommand(snapshot.commands);
+  // Prefer native protocol `session/compact` when declared; fall back to `/compact` slash prompt.
+  const supportsNativeCompact = Boolean(snapshot.agent.sessionCapabilities?.compact);
+  const canCompact = supportsNativeCompact || hasCompactCommand(snapshot.commands);
   const compactContext = useCallback(() => {
     setError('');
+    if (snapshotRef.current.agent.sessionCapabilities?.compact) {
+      const invoke = bridge.current.compact
+        ? () => bridge.current.compact!(sessionId)
+        : () => acp.compact(sessionId);
+      void run('compact', invoke);
+      return;
+    }
     void composerRef.current?.submitPlainText?.('/compact').catch((value: unknown) => {
       setError(String((value as { message?: string })?.message ?? value));
     });
-  }, []);
+  }, [bridge, sessionId]);
   const summaryFromNotice = useCallback(() => openSummaryNewForTurn(null), [openSummaryNewForTurn]);
 
   const showStatusBar = Boolean(
@@ -1719,6 +1851,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
           onRespondElicitation={onRespondElicitation}
           onRespondUrlElicitation={onRespondUrlElicitation}
           onOpenUrlElicitation={onOpenUrlElicitation}
+          onLoadSubagentHistory={onLoadSubagentHistory}
           onReuseMessage={canSend ? (text) => composerRef.current?.fillDraft(text) : undefined}
           onBranchMessage={handleBranchFromMessage}
           branchDisabled={branchDisabled}
@@ -1866,6 +1999,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
               canCompact={canCompact}
               onCompact={compactContext}
               onSummary={summaryFromNotice}
+              onOpenLibrary={bridge.current.openLibrary}
             />
           </AcpAutoApproveContext.Provider>
         </div>
@@ -1882,6 +2016,8 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
         onLocateItem={locateFromInspector}
         onOpenPath={onOpenPath}
         onOpenTwiglane={onOpenTwiglane}
+        onOpenCompanionTerminal={onOpenCompanionTerminal}
+        onOpenInIde={onOpenInIde}
         onDockedWidthChange={setInspectorDockedWidth}
         worktreeChanges={worktreeChanges}
         worktreeLoading={worktreeLoading}

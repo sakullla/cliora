@@ -9,6 +9,7 @@ import { nativeAvailable } from '../../../lib/native';
 import { modLabel } from '../../../lib/shortcut';
 import type { AcpAttachment, AcpFileList, AcpImageFile, AcpPromptSuggestion, AcpSessionSnapshot, AcpWorktreeChanges, AcpWorktreeFileDiff } from '../../../types/acp';
 import type { PromptContext, PromptSummary } from '../../../types/prompts';
+import type { PromptSecret, PromptSecretStatus } from '../../../types/secrets';
 import type { BusinessWorkspace } from '../../../types/workspaces';
 import { PromptPicker, type PromptPickerHandle } from '../PromptPicker';
 import { AcpContextRing } from './AcpContextRing';
@@ -276,6 +277,8 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   canCompact?: boolean;
   onCompact?: () => void;
   onSummary?: () => void;
+  /** Optional navigation to Library / Secret Vault management from the secret picker empty state. */
+  onOpenLibrary?: () => void;
 }>(function AcpComposer({
   snapshot,
   toolName,
@@ -303,14 +306,18 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   canCompact = false,
   onCompact,
   onSummary,
+  onOpenLibrary,
 }, ref) {
   const { t, i18n } = useTranslation();
   const isZh = (i18n.language || '').toLowerCase().startsWith('zh');
   const listId = useId();
   const addMenuId = useId();
+  const secretPickerId = useId();
   const rootRef = useRef<HTMLDivElement | null>(null);
   const addMenuBtnRef = useRef<HTMLButtonElement | null>(null);
   const addMenuRef = useRef<HTMLDivElement | null>(null);
+  const secretPickerRef = useRef<HTMLDivElement | null>(null);
+  const secretSearchRef = useRef<HTMLInputElement | null>(null);
   const primaryRef = useRef<HTMLSpanElement | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
@@ -389,6 +396,13 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   const [dismissed, setDismissed] = useState<string | null>(null);
   const [addMenuOpen, setAddMenuOpen] = useState(false);
   const [addMenuStyle, setAddMenuStyle] = useState<CSSProperties | null>(null);
+  const [secretPickerOpen, setSecretPickerOpen] = useState(false);
+  const [secretPickerStyle, setSecretPickerStyle] = useState<CSSProperties | null>(null);
+  const [secretItems, setSecretItems] = useState<PromptSecret[]>([]);
+  const [secretLoading, setSecretLoading] = useState(false);
+  const [secretError, setSecretError] = useState('');
+  const [secretQuery, setSecretQuery] = useState('');
+  const secretLoadSeqRef = useRef(0);
   const [mentionCategory, setMentionCategory] = useState<MentionCategory>('all');
   const pendingMentionCategoryRef = useRef<MentionCategory | null>(null);
   const [fileState, setFileState] = useState<FileState>({ query: '', files: [], truncated: false, loading: false, error: '' });
@@ -733,8 +747,141 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   }, [mentionKey]);
 
   useEffect(() => {
-    if (!live || hidden) setAddMenuOpen(false);
+    if (!live || hidden) {
+      setAddMenuOpen(false);
+      setSecretPickerOpen(false);
+    }
   }, [live, hidden]);
+
+  function secretStatusKey(status: PromptSecretStatus): string {
+    switch (status) {
+      case 'available': return 'sessions.acpSecretStatusAvailable';
+      case 'missing': return 'sessions.acpSecretStatusMissing';
+      case 'unreadable': return 'sessions.acpSecretStatusUnreadable';
+      default: return 'sessions.acpSecretStatusUnknown';
+    }
+  }
+
+  function loadPromptSecrets() {
+    if (!nativeAvailable) {
+      setSecretItems([]);
+      setSecretError('');
+      setSecretLoading(false);
+      return;
+    }
+    const seq = (secretLoadSeqRef.current += 1);
+    setSecretLoading(true);
+    setSecretError('');
+    void native.listPromptSecrets()
+      .then((list) => {
+        if (secretLoadSeqRef.current !== seq) return;
+        const sorted = [...(list ?? [])].sort((a, b) => {
+          const rank = (s: PromptSecretStatus) => (s === 'available' ? 0 : s === 'missing' ? 1 : 2);
+          return rank(a.status) - rank(b.status) || a.alias.localeCompare(b.alias);
+        });
+        setSecretItems(sorted);
+      })
+      .catch((value) => {
+        if (secretLoadSeqRef.current !== seq) return;
+        setSecretError(String((value as { message?: string })?.message ?? value ?? ''));
+      })
+      .finally(() => {
+        if (secretLoadSeqRef.current === seq) setSecretLoading(false);
+      });
+  }
+
+  function openSecretPicker() {
+    setAddMenuOpen(false);
+    setSecretQuery('');
+    setSecretPickerOpen(true);
+    loadPromptSecrets();
+  }
+
+  const filteredSecrets = useMemo(() => {
+    const q = secretQuery.trim().toLowerCase();
+    if (!q) return secretItems;
+    return secretItems.filter((item) => item.alias.toLowerCase().includes(q));
+  }, [secretItems, secretQuery]);
+
+  useEffect(() => {
+    if (!secretPickerOpen) return undefined;
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target as Node | null;
+      if (target && (secretPickerRef.current?.contains(target) || addMenuBtnRef.current?.contains(target))) return;
+      setSecretPickerOpen(false);
+    };
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopPropagation();
+      setSecretPickerOpen(false);
+      inputRef.current?.focus({ preventScroll: true });
+    };
+    document.addEventListener('pointerdown', onPointerDown, true);
+    document.addEventListener('keydown', onKeyDown, true);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      document.removeEventListener('keydown', onKeyDown, true);
+    };
+  }, [secretPickerOpen]);
+
+  useLayoutEffect(() => {
+    if (!secretPickerOpen) {
+      setSecretPickerStyle(null);
+      return undefined;
+    }
+    const place = () => {
+      const anchor = addMenuBtnRef.current;
+      if (!anchor) return;
+      const rect = anchor.getBoundingClientRect();
+      const margin = 12;
+      const gap = 8;
+      const width = Math.min(320, Math.max(240, window.innerWidth - margin * 2));
+      const left = Math.min(Math.max(margin, rect.left), Math.max(margin, window.innerWidth - width - margin));
+      const aboveRoom = rect.top - margin - gap;
+      const belowRoom = window.innerHeight - rect.bottom - margin - gap;
+      const next: CSSProperties = (aboveRoom >= 160 || aboveRoom >= belowRoom)
+        ? {
+          position: 'fixed',
+          left,
+          bottom: Math.max(margin, window.innerHeight - rect.top + gap),
+          top: 'auto',
+          width,
+          maxHeight: Math.min(360, Math.max(140, aboveRoom)),
+        }
+        : {
+          position: 'fixed',
+          left,
+          top: rect.bottom + gap,
+          bottom: 'auto',
+          width,
+          maxHeight: Math.min(360, Math.max(140, belowRoom)),
+        };
+      setSecretPickerStyle((current) => (
+        current
+        && current.left === next.left
+        && current.top === next.top
+        && current.bottom === next.bottom
+        && current.width === next.width
+        && current.maxHeight === next.maxHeight
+      ) ? current : next);
+    };
+    const onScroll = (event: Event) => {
+      if (event.target instanceof Node && secretPickerRef.current?.contains(event.target)) return;
+      place();
+    };
+    place();
+    const frame = requestAnimationFrame(() => {
+      secretSearchRef.current?.focus({ preventScroll: true });
+    });
+    window.addEventListener('resize', place);
+    window.addEventListener('scroll', onScroll, true);
+    return () => {
+      cancelAnimationFrame(frame);
+      window.removeEventListener('resize', place);
+      window.removeEventListener('scroll', onScroll, true);
+    };
+  }, [secretPickerOpen]);
 
   useEffect(() => {
     if (!addMenuOpen) return undefined;
@@ -2816,6 +2963,19 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
                     <span className={styles.contextMenuHint}>{t('sessions.acpInsertPromptHint')}</span>
                   </span>
                 </button>}
+                {nativeAvailable && <button
+                  type="button"
+                  role="menuitem"
+                  className={styles.contextMenuItem}
+                  data-acp-context-item="secrets"
+                  onClick={openSecretPicker}
+                >
+                  <Icon name="lock" size={13} className={styles.contextMenuIcon} />
+                  <span className={styles.contextMenuCopy}>
+                    <span className={styles.contextMenuLabel}>{t('sessions.acpSecretInsert')}</span>
+                    <span className={styles.contextMenuHint}>{t('sessions.acpSecretInsertHint')}</span>
+                  </span>
+                </button>}
                 {commands.length > 0 && <button
                   type="button"
                   role="menuitem"
@@ -2836,6 +2996,98 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
                   <Icon name="info" size={12} />
                   <span>{t(filesUnavailableKey(fileTargetReason))}</span>
                 </p>}
+              </div>}
+              {secretPickerOpen && <div
+                ref={secretPickerRef}
+                id={secretPickerId}
+                role="dialog"
+                aria-label={t('sessions.acpSecretPickerTitle')}
+                className={styles.secretPicker}
+                style={secretPickerStyle ?? undefined}
+                data-acp-secret-picker=""
+              >
+                <div className={styles.secretPickerHead}>
+                  <span className={styles.secretPickerTitle}>
+                    <Icon name="lock" size={12} />
+                    <span>{t('sessions.acpSecretPickerTitle')}</span>
+                  </span>
+                  <button
+                    type="button"
+                    className={styles.trayRemove}
+                    aria-label={t('sessions.acpNoticeDismiss')}
+                    onClick={() => {
+                      setSecretPickerOpen(false);
+                      inputRef.current?.focus({ preventScroll: true });
+                    }}
+                  >
+                    <Icon name="close" size={11} />
+                  </button>
+                </div>
+                <input
+                  ref={secretSearchRef}
+                  type="search"
+                  className={styles.secretPickerSearch}
+                  data-acp-secret-search=""
+                  value={secretQuery}
+                  placeholder={t('sessions.acpSecretPickerSearch')}
+                  aria-label={t('sessions.acpSecretPickerSearch')}
+                  onChange={(event) => setSecretQuery(event.currentTarget.value)}
+                />
+                {secretLoading ? (
+                  <p className={styles.secretPickerEmpty} data-acp-secret-loading="">{t('sessions.acpSecretPickerLoading')}</p>
+                ) : secretError ? (
+                  <div className={styles.secretPickerEmpty} role="alert" data-acp-secret-error="">
+                    <span>{secretError || t('sessions.acpSecretPickerLoadFailed')}</span>
+                    <button type="button" className={styles.button} data-variant="quiet" data-acp-secret-retry="" onClick={loadPromptSecrets}>
+                      {t('sessions.acpSecretPickerRetry')}
+                    </button>
+                  </div>
+                ) : filteredSecrets.length > 0 ? (
+                  <div className={styles.secretPickerList} role="listbox" aria-label={t('sessions.acpSecretPickerTitle')}>
+                    {filteredSecrets.map((secret) => (
+                      <button
+                        key={secret.id}
+                        type="button"
+                        role="option"
+                        aria-selected={false}
+                        className={styles.secretPickerRow}
+                        data-acp-secret-item={secret.id}
+                        data-secret-status={secret.status}
+                        onClick={() => {
+                          setSecretPickerOpen(false);
+                          insertPromptBody(secret.reference);
+                        }}
+                      >
+                        <span className={styles.secretPickerAlias} title={secret.alias}>{secret.alias}</span>
+                        <span className={styles.secretPickerStatus} data-secret-status={secret.status}>
+                          {t(secretStatusKey(secret.status))}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <div className={styles.secretPickerEmpty} data-acp-secret-empty="">
+                    <span>{secretItems.length ? t('sessions.acpSecretPickerNoMatch') : t('sessions.acpSecretPickerEmpty')}</span>
+                    {onOpenLibrary ? (
+                      <button
+                        type="button"
+                        className={styles.button}
+                        data-variant="quiet"
+                        data-acp-secret-open-library=""
+                        onClick={() => {
+                          setSecretPickerOpen(false);
+                          onOpenLibrary();
+                        }}
+                      >
+                        <Icon name="library" size={12} />
+                        <span>{t('sessions.acpSecretPickerManage')}</span>
+                      </button>
+                    ) : !secretItems.length ? (
+                      <span>{t('sessions.acpSecretPickerManageHint')}</span>
+                    ) : null}
+                  </div>
+                )}
+                <p className={styles.secretPickerNote}>{t('sessions.acpSecretPickerSafeNote')}</p>
               </div>}
             </div>
             <AcpSettings

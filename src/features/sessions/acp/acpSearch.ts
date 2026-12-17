@@ -1,6 +1,6 @@
 import type { AcpAccess, AcpElicitation, AcpRole, AcpSessionSnapshot, AcpTerminal, AcpTimelineItem, AcpToolCall } from '../../../types/acp';
 import { buildSegments, groupIdByItem, segmentOptions } from './timelineModel.ts';
-import { locationTarget, terminalText, visibleControls, visibleMessageText } from './acpView.ts';
+import { elicitationResolvedSummary, locationTarget, terminalText, visibleControls, visibleMessageText } from './acpView.ts';
 
 /** Safety ceiling so a 1-letter query in a massive log cannot stall the UI thread. */
 const MAX_MATCHES = 10_000;
@@ -118,6 +118,11 @@ function accessSearchTexts(access: AcpAccess): string[] {
 
 function elicitationSearchTexts(item: AcpElicitation, visibility?: SearchVisibilityContext): string[] {
   const parts: string[] = [];
+  if (item.decision !== 'pending' && item.mode !== 'url') {
+    const summary = elicitationResolvedSummary(item);
+    if (summary) parts.push(visibleControls(summary));
+    return parts;
+  }
   if (item.message) parts.push(visibleControls(item.message));
   const formVisible = item.decision === 'pending'
     && !!item.requestId

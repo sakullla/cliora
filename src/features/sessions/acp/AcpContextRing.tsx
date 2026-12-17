@@ -133,6 +133,13 @@ export function AcpContextRing({
       ? formatTokens(usage.used)
       : `${percent}%`;
 
+  const meta = usage?.meta ?? null;
+  const metaTier = (meta?.tier ?? '').trim();
+  const metaModels = (meta?.modelUsage ?? []).filter((entry) => Boolean(entry.model?.trim()));
+  const hasTurnMeta = meta?.turnInputTokens != null || meta?.turnOutputTokens != null;
+  const hasSubagentMeta = typeof meta?.subagentTokens === 'number' && meta.subagentTokens > 0;
+  const hasUsageMeta = Boolean(metaTier || metaModels.length > 0 || hasTurnMeta || hasSubagentMeta);
+
   const turnAvgFormatted = formatAcpRate(rate?.turnAverage);
   const prevAvgFormatted = formatAcpRate(rate?.previousAverage);
   const turnTokens = rate?.turnTokens ?? 0;
@@ -143,6 +150,8 @@ export function AcpContextRing({
     exact,
     remaining != null ? t('sessions.acpUsageRemaining', { remaining: remaining.toLocaleString() }) : '',
     cost,
+    metaTier ? t('sessions.acpUsageTier', { tier: metaTier }) : '',
+    hasSubagentMeta ? t('sessions.acpUsageSubagentTokens', { tokens: formatTokens(meta!.subagentTokens!) }) : '',
     high ? t('sessions.acpUsageHigh') : '',
     hasLiveRate ? t('sessions.acpRateLive', { rate: liveFormatted }) : '',
     !hasLiveRate && turnAvgFormatted ? t('sessions.acpRateTurnAverage', { rate: turnAvgFormatted }) : '',
@@ -313,6 +322,59 @@ export function AcpContextRing({
                 <span className={styles.telemetryTipWarning}>
                   {t('sessions.acpContextNoticeHint')}
                 </span>
+              )}
+            </div>
+          )}
+
+          {hasUsageMeta && (
+            <div className={styles.contextRingMetaSection} data-acp-context-meta="">
+              <div className={styles.telemetryTipHead}>
+                <span className={styles.telemetryTipHeading}>{t('sessions.acpUsageQuotaHeading')}</span>
+                {metaTier && (
+                  <span className={styles.telemetryTierPill} data-acp-usage-tier={metaTier}>
+                    {t('sessions.acpUsageTier', { tier: metaTier })}
+                  </span>
+                )}
+              </div>
+              {hasTurnMeta && (
+                <span className={styles.telemetryTipMeta} data-acp-usage-turn="">
+                  {t('sessions.acpUsageTurnTokens', {
+                    input: formatTokens(meta?.turnInputTokens ?? 0),
+                    output: formatTokens(meta?.turnOutputTokens ?? 0),
+                  })}
+                </span>
+              )}
+              {hasSubagentMeta && (
+                <span className={styles.telemetryTipMeta} data-acp-usage-subagent="">
+                  {t('sessions.acpUsageSubagentTokens', { tokens: formatTokens(meta!.subagentTokens!) })}
+                </span>
+              )}
+              {metaModels.length > 0 && (
+                <div className={styles.telemetryModelList} data-acp-usage-models="">
+                  {metaModels.map((entry) => {
+                    const tokensSummary = entry.inputTokens != null || entry.outputTokens != null
+                      ? t('sessions.acpUsageModelTokens', {
+                        input: formatTokens(entry.inputTokens ?? 0),
+                        output: formatTokens(entry.outputTokens ?? 0),
+                      })
+                      : entry.totalTokens != null
+                        ? formatTokens(entry.totalTokens)
+                        : '';
+                    const cachedSummary = typeof entry.cachedTokens === 'number' && entry.cachedTokens > 0
+                      ? t('sessions.acpUsageModelCached', { cached: formatTokens(entry.cachedTokens) })
+                      : '';
+                    const modelCost = entry.cost
+                      ? `${entry.cost.amount.toLocaleString(undefined, { maximumFractionDigits: 4 })} ${entry.cost.currency}`
+                      : '';
+                    const detail = [tokensSummary, cachedSummary, modelCost].filter(Boolean).join(' · ');
+                    return (
+                      <div key={entry.model} className={styles.telemetryModelRow} data-acp-usage-model={entry.model}>
+                        <span className={styles.telemetryModelName} title={entry.model}>{entry.model}</span>
+                        {detail && <span className={styles.telemetryModelStats}>{detail}</span>}
+                      </div>
+                    );
+                  })}
+                </div>
               )}
             </div>
           )}
