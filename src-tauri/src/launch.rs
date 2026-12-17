@@ -5263,11 +5263,16 @@ b".into()),
         std::fs::create_dir_all(&agy_dir).unwrap();
         let agy_bin = agy_dir.join(format!("agy{}", std::env::consts::EXE_SUFFIX));
         std::fs::write(&agy_bin, "#!/bin/sh\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&agy_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
         let registry = Registry::builtins()
             .with_fixture_installation_at(
                 "antigravity",
                 "1.5.31",
-                format!(".local/bin/agy{}", std::env::consts::EXE_SUFFIX),
+                agy_bin.display().to_string(),
             )
             .with_fixture_installation("open_code", "1.18.33");
 
@@ -5317,10 +5322,15 @@ b".into()),
         std::fs::create_dir_all(&agy_dir).unwrap();
         let agy_bin = agy_dir.join(format!("agy{}", std::env::consts::EXE_SUFFIX));
         std::fs::write(&agy_bin, "#!/bin/sh\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&agy_bin, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
         let registry = Registry::builtins().with_fixture_installation_at(
             "antigravity",
             "1.5.31",
-            format!(".local/bin/agy{}", std::env::consts::EXE_SUFFIX),
+            agy_bin.display().to_string(),
         );
 
         let local_case = |dirs: Vec<String>| {

@@ -2882,6 +2882,7 @@ mod tests {
             std::os::unix::fs::symlink(&outside, main.join("escape.env")).unwrap();
         }
 
+        #[cfg_attr(not(unix), allow(unused_mut))]
         let mut configured = vec![
             ".env.local".to_string(),
             "config/local.json".to_string(),

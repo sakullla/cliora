@@ -1033,7 +1033,7 @@ fn default_interactive_shell() -> Result<(std::path::PathBuf, Vec<String>, Strin
         if comspec.is_file() {
             return Ok((comspec, vec!["/Q".into()], "cmd".into()));
         }
-        return Err("找不到可用的系统 Shell".into());
+        Err("找不到可用的系统 Shell".into())
     }
     #[cfg(not(windows))]
     {
