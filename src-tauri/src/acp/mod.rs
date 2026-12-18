@@ -786,13 +786,50 @@ fn merge_subagent_fallback_metadata(patch: &mut serde_json::Map<String, Value>, 
     }
 }
 
-fn subagent_metadata_matches(
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SubagentMatchStrength {
+    None,
+    Weak,
+    Strong,
+}
+
+fn subagent_title_is_generic(
+    title: Option<&str>,
+    role: Option<&str>,
+    agent_type: Option<&str>,
+    other_role: Option<&str>,
+    other_type: Option<&str>,
+) -> bool {
+    let Some(t) = title else {
+        return false;
+    };
+    Some(t) == role || Some(t) == agent_type || Some(t) == other_role || Some(t) == other_type
+}
+
+fn collect_specific_task_texts(
+    title: Option<&str>,
+    title_is_generic: bool,
+    description: Option<&str>,
+) -> Vec<String> {
+    let mut texts = Vec::new();
+    if let Some(t) = title.filter(|_| !title_is_generic) {
+        texts.push(t.to_owned());
+    }
+    if let Some(d) = description {
+        if !texts.iter().any(|existing| existing == d) {
+            texts.push(d.to_owned());
+        }
+    }
+    texts
+}
+
+fn subagent_metadata_match_strength(
     existing: &AcpSubagent,
     title: Option<&str>,
     description: Option<&str>,
     role: Option<&str>,
     agent_type: Option<&str>,
-) -> bool {
+) -> SubagentMatchStrength {
     let u_title = normalize_subagent_match_text(title);
     let u_desc = normalize_subagent_match_text(description);
     let u_role = normalize_subagent_match_text(role);
@@ -802,25 +839,118 @@ fn subagent_metadata_matches(
     let o_role = normalize_subagent_match_text(existing.role.as_deref());
     let o_type = normalize_subagent_match_text(existing.agent_type.as_deref());
 
-    if u_title.is_some() && (u_title == o_title || u_title == o_desc) {
-        return true;
-    }
-    if u_desc.is_some() && (u_desc == o_desc || u_desc == o_title) {
-        return true;
-    }
-    if u_title.is_some() && o_title.is_some() && u_title != o_title {
-        return false;
-    }
+    // 1. Reject all explicit field conflicts FIRST before accepting any match.
     if u_desc.is_some() && o_desc.is_some() && u_desc != o_desc {
-        return false;
+        return SubagentMatchStrength::None;
     }
-    if u_role.is_some() && u_role == o_role {
-        return true;
+    if u_role.is_some() && o_role.is_some() && u_role != o_role {
+        return SubagentMatchStrength::None;
     }
-    if u_type.is_some() && u_type == o_type && u_title.is_none() && u_desc.is_none() {
-        return true;
+    if u_type.is_some() && o_type.is_some() && u_type != o_type {
+        return SubagentMatchStrength::None;
     }
-    false
+
+    let u_title_generic = subagent_title_is_generic(
+        u_title.as_deref(),
+        u_role.as_deref(),
+        u_type.as_deref(),
+        o_role.as_deref(),
+        o_type.as_deref(),
+    );
+    let o_title_generic = subagent_title_is_generic(
+        o_title.as_deref(),
+        o_role.as_deref(),
+        o_type.as_deref(),
+        u_role.as_deref(),
+        u_type.as_deref(),
+    );
+    if u_title.is_some() && o_title.is_some() && u_title != o_title {
+        let generic_cross_match =
+            (o_title_generic && u_title == o_desc) || (u_title_generic && o_title == u_desc);
+        if !generic_cross_match {
+            return SubagentMatchStrength::None;
+        }
+    }
+
+    // 2. Cross title/description task-text disjointness check: when both sides
+    // carry specific task text (excluding generic role/type fallback titles),
+    // reject if their task texts have zero intersection so weak role equality
+    // can never merge two distinct tasks.
+    let u_task_texts = collect_specific_task_texts(u_title.as_deref(), u_title_generic, u_desc.as_deref());
+    let o_task_texts = collect_specific_task_texts(o_title.as_deref(), o_title_generic, o_desc.as_deref());
+    if !u_task_texts.is_empty() && !o_task_texts.is_empty() {
+        let intersects = u_task_texts.iter().any(|t| o_task_texts.contains(t));
+        return if intersects {
+            SubagentMatchStrength::Strong
+        } else {
+            SubagentMatchStrength::None
+        };
+    }
+
+    // 3. No conflicting task text: allow weak match on role, agent_type, or
+    // generic title equality (callers enforce active-only + uniqueness).
+    if (u_role.is_some() && u_role == o_role)
+        || (u_type.is_some() && u_type == o_type)
+        || (u_title.is_some() && u_title == o_title)
+    {
+        return SubagentMatchStrength::Weak;
+    }
+    SubagentMatchStrength::None
+}
+
+fn select_reconcile_candidate<'a>(
+    candidates: &[&'a AcpSubagent],
+    title: Option<&str>,
+    description: Option<&str>,
+    role: Option<&str>,
+    agent_type: Option<&str>,
+    incoming_active: bool,
+) -> Option<&'a AcpSubagent> {
+    let active: Vec<&AcpSubagent> = candidates
+        .iter()
+        .copied()
+        .filter(|s| subagent_is_active_state(s.state.as_deref()))
+        .collect();
+    let mut strong_active = Vec::new();
+    let mut weak_active = Vec::new();
+    for candidate in active {
+        match subagent_metadata_match_strength(candidate, title, description, role, agent_type) {
+            SubagentMatchStrength::Strong => strong_active.push(candidate),
+            SubagentMatchStrength::Weak => weak_active.push(candidate),
+            SubagentMatchStrength::None => {}
+        }
+    }
+    if !strong_active.is_empty() {
+        return match strong_active.as_slice() {
+            [only] => Some(*only),
+            _ => None,
+        };
+    }
+    if !weak_active.is_empty() {
+        return match weak_active.as_slice() {
+            [only] => Some(*only),
+            _ => None,
+        };
+    }
+    // Never reconcile a newly running subagent into an already-completed card.
+    if incoming_active {
+        return None;
+    }
+    // For already-terminal incoming updates, only allow a unique strong match
+    // among terminal candidates.
+    let strong_inactive: Vec<&AcpSubagent> = candidates
+        .iter()
+        .copied()
+        .filter(|s| !subagent_is_active_state(s.state.as_deref()))
+        .filter(|s| {
+            subagent_metadata_match_strength(s, title, description, role, agent_type)
+                == SubagentMatchStrength::Strong
+        })
+        .collect();
+    match strong_inactive.as_slice() {
+        [only] => Some(*only),
+        _ => None,
+    }
 }
 
 /// A diagnostic line never carries a secret reference or a token-shaped run.
@@ -4376,15 +4506,21 @@ impl Session {
             .get("agentType")
             .or_else(|| update.get("agent_type"))
             .and_then(Value::as_str);
-        if let Some(matched) = candidates
-            .iter()
-            .find(|s| subagent_metadata_matches(s, u_title, u_desc, u_role, u_type))
+        let u_state = match update.get("state") {
+            Some(Value::String(text)) => Some(text.as_str()),
+            Some(other) => other.get("state").and_then(Value::as_str),
+            None => None,
+        };
+        let incoming_active = subagent_is_active_state(u_state);
+        if let Some(matched) =
+            select_reconcile_candidate(&candidates, u_title, u_desc, u_role, u_type, incoming_active)
         {
             return Some(matched.session_id.clone());
         }
         // Sparse native update (no title/description/role/type): reconcile only when
-        // there is a single active provisional projected subagent in this turn.
-        if normalize_subagent_match_text(u_title).is_none()
+        // incoming is active and there is a single active provisional projected subagent in this turn.
+        if incoming_active
+            && normalize_subagent_match_text(u_title).is_none()
             && normalize_subagent_match_text(u_desc).is_none()
             && normalize_subagent_match_text(u_role).is_none()
             && normalize_subagent_match_text(u_type).is_none()
@@ -4419,23 +4555,33 @@ impl Session {
             })
             .collect();
         let timeline = guard(&self.timeline);
-        timeline.items().iter().find_map(|item| match item {
-            AcpTimelineItem::Subagent(s)
-                if s.parent.as_deref() == owner
-                    && s.turn_id == turn_id
-                    && !bound_ids.contains(&s.session_id)
-                    && subagent_metadata_matches(
-                        s,
-                        proj.title.as_deref(),
-                        proj.description.as_deref(),
-                        proj.role.as_deref(),
-                        proj.agent_type.as_deref(),
-                    ) =>
-            {
-                Some(s.session_id.clone())
-            }
-            _ => None,
-        })
+        let candidates: Vec<&AcpSubagent> = timeline
+            .items()
+            .iter()
+            .filter_map(|item| match item {
+                AcpTimelineItem::Subagent(s)
+                    if s.parent.as_deref() == owner
+                        && s.turn_id == turn_id
+                        && !bound_ids.contains(&s.session_id) =>
+                {
+                    Some(s)
+                }
+                _ => None,
+            })
+            .collect();
+        if candidates.is_empty() {
+            return None;
+        }
+        let incoming_active = subagent_is_active_state(proj.state.as_deref());
+        select_reconcile_candidate(
+            &candidates,
+            proj.title.as_deref(),
+            proj.description.as_deref(),
+            proj.role.as_deref(),
+            proj.agent_type.as_deref(),
+            incoming_active,
+        )
+        .map(|s| s.session_id.clone())
     }
 
     /// Register or patch a child session. The first announcement fixes the
@@ -5327,6 +5473,16 @@ impl Session {
             WireVersion::V1 => protocol::v1::session_close(&native),
             WireVersion::V2 => protocol::v2::session_close(&native),
         };
+        {
+            // Record deliberate close before sending `session/close` and
+            // waiting for acknowledgement so an agent that exits immediately
+            // on close cannot race `read_stdout -> exited(None, "exited")`
+            // into reporting an unexpected disconnect.
+            let mut reason = guard(&self.end_reason);
+            if reason.is_empty() {
+                *reason = "closed";
+            }
+        }
         // Wait briefly for `session/close` acknowledgement before dropping the
         // writer/subprocess so exclusive session locks are cleanly released if
         // the user immediately resumes the session after closing the tab.
@@ -5391,7 +5547,7 @@ impl Session {
             *guard(&self.state) = "closed";
         }
         *guard(&self.stopping_since) = None;
-        {
+        let effective_reason = {
             // The first end is the one that happened: a read that ends while the
             // user closes the session must not make a deliberate close look
             // unexpected, nor the reverse.
@@ -5399,11 +5555,12 @@ impl Session {
             if reason.is_empty() {
                 *reason = end_reason;
             }
-        }
+            *reason
+        };
         if (*guard(&self.last_turn_reason)).is_empty() {
             *guard(&self.last_turn_reason) = "disconnected";
         }
-        if self.ssh_owner.is_some() && end_reason == "exited" {
+        if self.ssh_owner.is_some() && effective_reason == "exited" {
             self.diagnostic("SSH 连接已断开");
         } else {
             self.diagnostic(&format!("agent 已退出{}", exit_code.map(|code| format!("（退出码 {code}）")).unwrap_or_default()));
@@ -11679,5 +11836,302 @@ mod refinement_tests {
 
         close(&snap.id).unwrap();
         worker.join().unwrap();
+    }
+
+    #[test]
+    fn subagent_reconciliation_rejects_conflicting_descriptions_and_prefers_unique_active_same_role() {
+        let directory = temp_dir();
+        let (io, mut agent) = pair();
+        let worker = std::thread::spawn(move || {
+            let init = agent.next_line();
+            reply(
+                &agent,
+                &init,
+                json!({
+                    "protocolVersion": 2,
+                    "info": { "name": "antigravity-acp", "title": "Antigravity", "version": "1.5.31" },
+                    "capabilities": { "session": {} }
+                }),
+            );
+            let created = agent.next_line();
+            reply(&agent, &created, json!({ "sessionId": "role-dedup-root" }));
+
+            let p1 = agent.next_line();
+            reply(&agent, &p1, json!({ "messageId": "u-role-1" }));
+
+            // --- Scenario 1: Concurrent same role ("Explorer") with shared generic title
+            // ("Explorer") and different descriptions ("Audit auth" vs "Audit billing"). ---
+            update(
+                &agent,
+                "role-dedup-root",
+                json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "prov-auth",
+                    "title": "Run invoke_subagent",
+                    "status": "in_progress",
+                    "rawInput": {
+                        "Role": "Explorer",
+                        "TypeName": "researcher",
+                        "Prompt": "Audit auth"
+                    }
+                }),
+            );
+            update(
+                &agent,
+                "role-dedup-root",
+                json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "prov-billing",
+                    "title": "Run invoke_subagent",
+                    "status": "in_progress",
+                    "rawInput": {
+                        "Role": "Explorer",
+                        "TypeName": "researcher",
+                        "Prompt": "Audit billing"
+                    }
+                }),
+            );
+            // Native update for billing shares generic title "Explorer" + role "Explorer",
+            // with description "Audit billing" -> MUST reconcile ONLY with prov-billing,
+            // never with prov-auth!
+            update(
+                &agent,
+                "role-dedup-root",
+                json!({
+                    "sessionUpdate": "subagent_update",
+                    "sessionId": "native-billing",
+                    "title": "Explorer",
+                    "role": "Explorer",
+                    "description": "Audit billing",
+                    "state": "running"
+                }),
+            );
+            // Native update with same role "Explorer" and specific title "Inspect storage"
+            // (no description) vs remaining active prov-auth ("Audit auth") -> cross
+            // title/description disjointness MUST reject merging!
+            update(
+                &agent,
+                "role-dedup-root",
+                json!({
+                    "sessionUpdate": "subagent_update",
+                    "sessionId": "native-storage",
+                    "title": "Inspect storage",
+                    "role": "Explorer",
+                    "state": "running"
+                }),
+            );
+
+            // --- Scenario 2: Same turn, first same-role subagent completes, then a second
+            // same-role subagent starts (provisional before native). ---
+            update(
+                &agent,
+                "role-dedup-root",
+                json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "prov-auditor-done",
+                    "title": "Run invoke_subagent",
+                    "status": "in_progress",
+                    "rawInput": { "Role": "Auditor" }
+                }),
+            );
+            update(
+                &agent,
+                "role-dedup-root",
+                json!({
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "prov-auditor-done",
+                    "status": "completed",
+                    "rawOutput": { "summary": "First audit done" }
+                }),
+            );
+            update(
+                &agent,
+                "role-dedup-root",
+                json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "prov-auditor-active",
+                    "title": "Run invoke_subagent",
+                    "status": "in_progress",
+                    "rawInput": { "Role": "Auditor" }
+                }),
+            );
+            update(
+                &agent,
+                "role-dedup-root",
+                json!({
+                    "sessionUpdate": "subagent_update",
+                    "sessionId": "native-auditor-2",
+                    "role": "Auditor",
+                    "state": "running"
+                }),
+            );
+
+            // --- Scenario 3: Same turn, first same-role subagent completes, then a second
+            // same-role subagent's native update arrives BEFORE its provisional tool_call. ---
+            update(
+                &agent,
+                "role-dedup-root",
+                json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "prov-reviewer-done",
+                    "title": "Run invoke_subagent",
+                    "status": "completed",
+                    "rawInput": { "Role": "Reviewer" },
+                    "rawOutput": { "summary": "First review done" }
+                }),
+            );
+            update(
+                &agent,
+                "role-dedup-root",
+                json!({
+                    "sessionUpdate": "subagent_update",
+                    "sessionId": "native-reviewer-2",
+                    "role": "Reviewer",
+                    "state": "running"
+                }),
+            );
+            update(
+                &agent,
+                "role-dedup-root",
+                json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "prov-reviewer-2",
+                    "title": "Run invoke_subagent",
+                    "status": "in_progress",
+                    "rawInput": { "Role": "Reviewer" }
+                }),
+            );
+
+            // --- Scenario 4: Two concurrent identical weak-only active candidates must NOT
+            // guess when an ambiguous weak-only native update arrives. ---
+            update(
+                &agent,
+                "role-dedup-root",
+                json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "prov-ambig-1",
+                    "title": "Run invoke_subagent",
+                    "status": "in_progress",
+                    "rawInput": { "Role": "Worker" }
+                }),
+            );
+            update(
+                &agent,
+                "role-dedup-root",
+                json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "prov-ambig-2",
+                    "title": "Run invoke_subagent",
+                    "status": "in_progress",
+                    "rawInput": { "Role": "Worker" }
+                }),
+            );
+            update(
+                &agent,
+                "role-dedup-root",
+                json!({
+                    "sessionUpdate": "subagent_update",
+                    "sessionId": "native-ambig-x",
+                    "role": "Worker",
+                    "state": "running"
+                }),
+            );
+
+            update(&agent, "role-dedup-root", json!({ "sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn" }));
+            let close_req = agent.next_line();
+            assert_eq!(close_req["method"], "session/close");
+            reply(&agent, &close_req, json!({}));
+        });
+
+        let mut start = v2_spec(directory.path());
+        start.tool_id = "antigravity".into();
+        let snap = open(start, io).unwrap();
+        prompt(&snap.id, "Test concurrent same-role subagent reconciliation").unwrap();
+        wait_until_idle(&snap.id, Duration::from_secs(8)).unwrap();
+
+        let after = snapshot_of(&snap.id);
+        let subagents: Vec<&AcpSubagent> = after
+            .timeline
+            .iter()
+            .filter_map(|item| match item {
+                AcpTimelineItem::Subagent(s) => Some(s),
+                _ => None,
+            })
+            .collect();
+        let ids: Vec<&str> = subagents.iter().map(|s| s.session_id.as_str()).collect();
+
+        // Scenario 1 assertions: prov-billing merged into native-billing; prov-auth & native-storage kept separate.
+        assert!(ids.contains(&"prov-auth"), "prov-auth must not be overwritten: {ids:?}");
+        assert!(ids.contains(&"native-billing"), "native-billing must exist: {ids:?}");
+        assert!(!ids.contains(&"prov-billing"), "prov-billing must be reconciled into native-billing: {ids:?}");
+        assert!(ids.contains(&"native-storage"), "native-storage must stay separate from prov-auth: {ids:?}");
+        let auth = subagents.iter().find(|s| s.session_id == "prov-auth").unwrap();
+        assert_eq!(auth.description.as_deref(), Some("Audit auth"));
+        let billing = subagents.iter().find(|s| s.session_id == "native-billing").unwrap();
+        assert_eq!(billing.description.as_deref(), Some("Audit billing"));
+
+        // Scenario 2 assertions: completed prov-auditor-done preserved; active prov-auditor-active merged into native-auditor-2.
+        assert!(ids.contains(&"prov-auditor-done"), "completed earlier same-role subagent must not be deleted: {ids:?}");
+        assert!(ids.contains(&"native-auditor-2"), "active second same-role subagent must exist: {ids:?}");
+        assert!(!ids.contains(&"prov-auditor-active"), "active provisional subagent must reconcile into native-auditor-2: {ids:?}");
+
+        // Scenario 3 assertions: completed prov-reviewer-done preserved; prov-reviewer-2 merged into active native-reviewer-2.
+        assert!(ids.contains(&"prov-reviewer-done"), "completed earlier reviewer must not be overwritten: {ids:?}");
+        assert!(ids.contains(&"native-reviewer-2"), "active second reviewer must exist: {ids:?}");
+        assert!(!ids.contains(&"prov-reviewer-2"), "provisional second reviewer must merge into active native-reviewer-2: {ids:?}");
+
+        // Scenario 4 assertions: ambiguous weak-only candidates must not be blindly merged.
+        assert!(ids.contains(&"prov-ambig-1"), "ambiguous candidate 1 preserved: {ids:?}");
+        assert!(ids.contains(&"prov-ambig-2"), "ambiguous candidate 2 preserved: {ids:?}");
+        assert!(ids.contains(&"native-ambig-x"), "ambiguous native card kept separate: {ids:?}");
+
+        close(&snap.id).unwrap();
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn close_protocol_marks_closed_before_waiting_so_fast_exit_never_reports_exited() {
+        let directory = temp_dir();
+        let (io, mut agent) = pair();
+        let worker = std::thread::spawn(move || {
+            let init = agent.next_line();
+            reply(
+                &agent,
+                &init,
+                json!({
+                    "protocolVersion": 2,
+                    "info": { "name": "fast-exit-agent", "title": "FastExit", "version": "1.0.0" },
+                    "capabilities": { "session": {} }
+                }),
+            );
+            let created = agent.next_line();
+            reply(&agent, &created, json!({ "sessionId": "fast-close-1" }));
+
+            let close_req = agent.next_line();
+            assert_eq!(close_req["method"], "session/close");
+            // Agent immediately closes its stdout pipe upon seeing session/close
+            // without even waiting, racing `read_stdout -> exited(None, "exited")`
+            // against `close() -> detach()`.
+            drop(agent);
+        });
+
+        let snap = open(v2_spec(directory.path()), io).unwrap();
+        close(&snap.id).unwrap();
+        worker.join().unwrap();
+
+        let emitted = events_of(&snap.id);
+        let end_reasons: Vec<&str> = emitted
+            .iter()
+            .filter_map(|ev| match &ev.update {
+                AcpUpdate::Snapshot { snapshot } if !snapshot.end_reason.is_empty() => Some(snapshot.end_reason),
+                AcpUpdate::Status { status } if !status.end_reason.is_empty() => Some(status.end_reason),
+                _ => None,
+            })
+            .collect();
+        assert!(!end_reasons.is_empty(), "closing must publish a final closed snapshot");
+        assert!(
+            end_reasons.iter().all(|reason| *reason == "closed"),
+            "deliberate close must never emit end_reason=exited: {end_reasons:?}"
+        );
     }
 }
