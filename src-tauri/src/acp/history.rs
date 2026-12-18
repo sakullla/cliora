@@ -163,11 +163,12 @@ impl Session {
         if !guard(&self.agent).session_capabilities.fork {
             return Err("该 agent 没有声明会话分叉能力（sessionCapabilities.fork），无法执行协议分叉".into());
         }
+        let current_native = guard(&self.native_session_id).clone();
         let target_native = source_native_id
             .map(str::trim)
             .filter(|id| !id.is_empty())
             .map(ToOwned::to_owned)
-            .or_else(|| guard(&self.native_session_id).clone())
+            .or_else(|| current_native.clone())
             .ok_or_else(|| "当前会话尚未分配协议会话编号，无法分叉".to_string())?;
         let cwd = crate::launch::terminal_path(&self.directory)?;
         let plan = self.environment_plan();
@@ -180,9 +181,14 @@ impl Session {
                 .join("；");
             return Err(format!("会话环境无法发送：{message}"));
         }
-        let cursor = match message_id.map(str::trim).filter(|id| !id.is_empty()) {
-            Some(id) => guard(&self.timeline).message_cursor(id),
-            None => guard(&self.last_cursor).clone(),
+        let forking_current = current_native.as_deref() == Some(target_native.as_str());
+        let cursor = if forking_current {
+            match message_id.map(str::trim).filter(|id| !id.is_empty()) {
+                Some(id) => guard(&self.timeline).message_cursor(id),
+                None => guard(&self.last_cursor).clone(),
+            }
+        } else {
+            None
         };
         let params = match self.version() {
             WireVersion::V1 => protocol::v1::session_fork(&target_native, &cwd, &plan.wire, message_id, cursor.as_deref()),

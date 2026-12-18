@@ -2780,3 +2780,427 @@ fn force_stop_does_not_double_settle_when_agent_replies_during_cancel_io() {
         worker.join().unwrap();
     }
 }
+
+// ---------------------------------------------------------------- fork & auxiliary session release (R8)
+
+#[test]
+fn fork_releases_auxiliary_session_while_parent_stays_live_so_process_two_resumes_under_exclusive_lock() {
+    use std::collections::HashSet;
+    use std::sync::{Arc, Mutex};
+
+    let locks: Arc<Mutex<HashSet<String>>> = Arc::new(Mutex::new(HashSet::new()));
+    let dir1 = temp_dir();
+    let (io1, mut agent1) = pair();
+    let locks1 = Arc::clone(&locks);
+    let worker1 = std::thread::spawn(move || {
+        initialize(
+            &mut agent1,
+            json!({
+                "protocolVersion": 1,
+                "agentCapabilities": {
+                    "loadSession": true,
+                    "sessionCapabilities": { "fork": {}, "resume": {}, "close": {} }
+                }
+            }),
+        );
+        let new = agent1.next_line();
+        assert_eq!(new["method"], "session/new");
+        locks1.lock().unwrap().insert("parent-live-1".into());
+        reply(&agent1, &new, json!({ "sessionId": "parent-live-1" }));
+
+        // Fork 1: creates & exclusively locks "forked-live-1", then MUST receive
+        // synchronous session/close("forked-live-1") before process 2 resumes it.
+        let fork1 = agent1.next_line();
+        assert_eq!(fork1["method"], "session/fork");
+        assert_eq!(fork1["params"]["sessionId"], "parent-live-1");
+        locks1.lock().unwrap().insert("forked-live-1".into());
+        reply(&agent1, &fork1, json!({ "sessionId": "forked-live-1" }));
+
+        let close_fork1 = agent1.next_line();
+        assert_eq!(close_fork1["method"], "session/close", "fork 必须同步释放新建的辅助会话：{close_fork1}");
+        assert_eq!(close_fork1["params"]["sessionId"], "forked-live-1");
+        std::thread::sleep(Duration::from_millis(30));
+        locks1.lock().unwrap().remove("forked-live-1");
+        reply(&agent1, &close_fork1, json!({}));
+
+        // Fork 2: agent answers -32002 (already closed) to session/close -> treated as safe release.
+        let fork2 = agent1.next_line();
+        assert_eq!(fork2["method"], "session/fork");
+        reply(&agent1, &fork2, json!({ "sessionId": "forked-already-gone" }));
+        let close_fork2 = agent1.next_line();
+        assert_eq!(close_fork2["method"], "session/close");
+        assert_eq!(close_fork2["params"]["sessionId"], "forked-already-gone");
+        refuse(&agent1, &close_fork2, -32002, "session not found");
+
+        // Fork 3 (adversarial): if an agent ever echoed the parent's own session id,
+        // release_auxiliary_session must NEVER close parent-live-1 itself.
+        let fork3 = agent1.next_line();
+        assert_eq!(fork3["method"], "session/fork");
+        reply(&agent1, &fork3, json!({ "sessionId": "parent-live-1" }));
+
+        // Final close of parent tab itself.
+        let close_parent = agent1.next_line();
+        assert_eq!(close_parent["method"], "session/close");
+        assert_eq!(close_parent["params"]["sessionId"], "parent-live-1");
+        locks1.lock().unwrap().remove("parent-live-1");
+        reply(&agent1, &close_parent, json!({}));
+        drain(&mut agent1)
+    });
+
+    let parent = open(spec(dir1.path()), io1).unwrap();
+    assert!(locks.lock().unwrap().contains("parent-live-1"));
+
+    // Process 1 stays ALIVE during fork and while Process 2 resumes forked-live-1.
+    let envelope = match fork_session_prepare(&parent.id, None, None, None).unwrap() {
+        ForkTarget::Launch(env) => env,
+        ForkTarget::Endpoint(_) => panic!("expected launch target"),
+    };
+    assert_eq!(envelope.resume_native_id.as_deref(), Some("forked-live-1"));
+    assert!(
+        !locks.lock().unwrap().contains("forked-live-1"),
+        "fork_session_prepare 返回前必须已等待 session/close 释放独占锁"
+    );
+    assert!(
+        locks.lock().unwrap().contains("parent-live-1"),
+        "绝不能误关父会话自身"
+    );
+    assert_eq!(snapshot_of(&parent.id).state, "ready");
+
+    // Process 2 immediately resumes forked-live-1 while Process 1 is STILL alive!
+    let dir2 = temp_dir();
+    let (io2, mut agent2) = pair();
+    let locks2 = Arc::clone(&locks);
+    let worker2 = std::thread::spawn(move || {
+        initialize(
+            &mut agent2,
+            json!({
+                "protocolVersion": 1,
+                "agentCapabilities": {
+                    "loadSession": true,
+                    "sessionCapabilities": { "resume": {}, "close": {} }
+                }
+            }),
+        );
+        let load = agent2.next_line();
+        assert_eq!(load["method"], "session/load");
+        let target = load["params"]["sessionId"].as_str().unwrap().to_owned();
+        let acquired = locks2.lock().unwrap().insert(target.clone());
+        if !acquired {
+            refuse(&agent2, &load, -32602, "Invalid request: This Codex session is in use by another Codex client");
+            return;
+        }
+        reply(&agent2, &load, json!({}));
+        let close_req = agent2.next_line();
+        assert_eq!(close_req["method"], "session/close");
+        assert_eq!(close_req["params"]["sessionId"], target);
+        locks2.lock().unwrap().remove(&target);
+        reply(&agent2, &close_req, json!({}));
+    });
+    let mut start2 = spec(dir2.path());
+    start2.resume_native_id = envelope.resume_native_id.clone();
+    let child = open(start2, io2).expect("进程 1 释放分叉会话后，进程 2 应成功恢复");
+    assert_eq!(child.resume, "loaded");
+    assert_eq!(child.native_session_id.as_deref(), Some("forked-live-1"));
+    close(&child.id).unwrap();
+    worker2.join().unwrap();
+
+    // Fork 2: -32002 on session/close is treated as clean release with no failure diagnostic.
+    let envelope2 = match fork_session_prepare(&parent.id, None, None, None).unwrap() {
+        ForkTarget::Launch(env) => env,
+        ForkTarget::Endpoint(_) => panic!("expected launch target"),
+    };
+    assert_eq!(envelope2.resume_native_id.as_deref(), Some("forked-already-gone"));
+    assert!(
+        !snapshot_of(&parent.id).diagnostics.iter().any(|d| d.contains("释放辅助会话失败")),
+        "-32002 应视为安全释放"
+    );
+
+    // Fork 3: returning parent's own id never triggers session/close for parent.
+    let _ = fork_session_prepare(&parent.id, None, None, None).unwrap();
+    assert!(locks.lock().unwrap().contains("parent-live-1"));
+
+    // Real external client holding a lock must still surface the exact occupancy error.
+    locks.lock().unwrap().insert("external-occupied-1".into());
+    let dir3 = temp_dir();
+    let (io3, mut agent3) = pair();
+    let locks3 = Arc::clone(&locks);
+    let worker3 = std::thread::spawn(move || {
+        initialize(
+            &mut agent3,
+            json!({
+                "protocolVersion": 1,
+                "agentCapabilities": {
+                    "loadSession": true,
+                    "sessionCapabilities": { "resume": {}, "close": {} }
+                }
+            }),
+        );
+        let load = agent3.next_line();
+        assert_eq!(load["method"], "session/load");
+        let target = load["params"]["sessionId"].as_str().unwrap().to_owned();
+        assert!(locks3.lock().unwrap().contains(&target));
+        refuse(&agent3, &load, -32602, "Invalid request: This Codex session is in use by another Codex client");
+        drain(&mut agent3);
+    });
+    let mut start3 = spec(dir3.path());
+    start3.resume_native_id = Some("external-occupied-1".into());
+    let occupied_err = open(start3, io3).expect_err("真实外部占锁必须返回占用错误");
+    assert!(
+        occupied_err.contains("原会话正被另一个客户端占用。请在该客户端关闭会话，然后重试恢复。原记录与环境已保留。"),
+        "{occupied_err}"
+    );
+    worker3.join().unwrap();
+
+    close(&parent.id).unwrap();
+    let rest = worker1.join().unwrap();
+    assert!(rest.is_empty(), "父会话关闭后不应残留未消费帧：{rest:?}");
+}
+
+#[test]
+fn fork_of_another_history_entry_never_leaks_current_session_cursor() {
+    let directory = temp_dir();
+    let (io, mut agent) = pair();
+    let worker = std::thread::spawn(move || {
+        let init = agent.next_line();
+        assert_eq!(init["method"], "initialize");
+        reply(
+            &agent,
+            &init,
+            json!({
+                "protocolVersion": 2,
+                "info": { "name": "cursor-forker", "version": "1.0.0" },
+                "capabilities": { "session": { "fork": {}, "resume": {} } }
+            }),
+        );
+        create(&mut agent, "parent-cur-1");
+        let prompt_req = agent.next_line();
+        assert_eq!(prompt_req["method"], "session/prompt");
+        agent.send(json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "parent-cur-1",
+                "update": { "sessionUpdate": "user_message", "messageId": "u-1", "content": [{ "type": "text", "text": "第一轮" }] }
+            }
+        }));
+        agent.send(json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "parent-cur-1",
+                "update": { "sessionUpdate": "cursor_update", "cursorId": "cursor:parent-u1", "anchor": { "type": "user_message", "messageId": "u-1" } }
+            }
+        }));
+        reply(&agent, &prompt_req, json!({ "messageId": "u-1" }));
+        agent.send(json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "parent-cur-1",
+                "update": { "sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn" }
+            }
+        }));
+        let prompt_req_2 = agent.next_line();
+        assert_eq!(prompt_req_2["method"], "session/prompt");
+        agent.send(json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "parent-cur-1",
+                "update": { "sessionUpdate": "user_message", "messageId": "u-2", "content": [{ "type": "text", "text": "第二轮" }] }
+            }
+        }));
+        agent.send(json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "parent-cur-1",
+                "update": { "sessionUpdate": "cursor_update", "cursorId": "cursor:parent-latest", "anchor": { "type": "user_message", "messageId": "u-2" } }
+            }
+        }));
+        reply(&agent, &prompt_req_2, json!({ "messageId": "u-2" }));
+        agent.send(json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "parent-cur-1",
+                "update": { "sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn" }
+            }
+        }));
+
+        // 1) Cross-entry fork (no message_id): cursor MUST be omitted.
+        let fork_other_1 = agent.next_line();
+        assert_eq!(fork_other_1["method"], "session/fork");
+        assert_eq!(fork_other_1["params"]["sessionId"], "other-history-9");
+        assert!(fork_other_1["params"].get("cursor").is_none(), "跨条目分叉不得携带父会话 last_cursor：{fork_other_1}");
+        reply(&agent, &fork_other_1, json!({ "sessionId": "fork-other-a" }));
+        let close_a = agent.next_line();
+        assert_eq!(close_a["method"], "session/close");
+        assert_eq!(close_a["params"]["sessionId"], "fork-other-a");
+        reply(&agent, &close_a, json!({}));
+
+        // 2) Cross-entry fork (even with message_id matching current timeline): cursor MUST still be omitted.
+        let fork_other_2 = agent.next_line();
+        assert_eq!(fork_other_2["method"], "session/fork");
+        assert_eq!(fork_other_2["params"]["sessionId"], "other-history-9");
+        assert!(fork_other_2["params"].get("cursor").is_none(), "跨条目分叉不得携带父会话 message_cursor：{fork_other_2}");
+        reply(&agent, &fork_other_2, json!({ "sessionId": "fork-other-b" }));
+        let close_b = agent.next_line();
+        assert_eq!(close_b["method"], "session/close");
+        assert_eq!(close_b["params"]["sessionId"], "fork-other-b");
+        reply(&agent, &close_b, json!({}));
+
+        // 3) Fork current session explicitly (no message_id): MUST pass last_cursor.
+        let fork_self_latest = agent.next_line();
+        assert_eq!(fork_self_latest["method"], "session/fork");
+        assert_eq!(fork_self_latest["params"]["sessionId"], "parent-cur-1");
+        assert_eq!(fork_self_latest["params"]["cursor"], "cursor:parent-latest");
+        reply(&agent, &fork_self_latest, json!({ "sessionId": "fork-self-a" }));
+        let close_c = agent.next_line();
+        assert_eq!(close_c["method"], "session/close");
+        assert_eq!(close_c["params"]["sessionId"], "fork-self-a");
+        reply(&agent, &close_c, json!({}));
+
+        // 4) Fork current session at message u-1: MUST pass u-1's message_cursor.
+        let fork_self_msg = agent.next_line();
+        assert_eq!(fork_self_msg["method"], "session/fork");
+        assert_eq!(fork_self_msg["params"]["sessionId"], "parent-cur-1");
+        assert_eq!(fork_self_msg["params"]["messageId"], "u-1");
+        assert_eq!(fork_self_msg["params"]["cursor"], "cursor:parent-u1");
+        reply(&agent, &fork_self_msg, json!({ "sessionId": "fork-self-b" }));
+        let close_d = agent.next_line();
+        assert_eq!(close_d["method"], "session/close");
+        assert_eq!(close_d["params"]["sessionId"], "fork-self-b");
+        reply(&agent, &close_d, json!({}));
+
+        let close_parent = agent.next_line();
+        assert_eq!(close_parent["method"], "session/close");
+        assert_eq!(close_parent["params"]["sessionId"], "parent-cur-1");
+        reply(&agent, &close_parent, json!({}));
+    });
+
+    let mut start = spec(directory.path());
+    start.protocol = ProtocolPreference::Auto;
+    let snap = open(start, io).unwrap();
+    prompt(&snap.id, "第一轮").unwrap();
+    wait_until_idle(&snap.id, Duration::from_secs(8)).unwrap();
+    prompt(&snap.id, "第二轮").unwrap();
+    wait_until_idle(&snap.id, Duration::from_secs(8)).unwrap();
+
+    let _ = fork_session_prepare(&snap.id, Some("other-history-9"), None, None).unwrap();
+    let _ = fork_session_prepare(&snap.id, Some("other-history-9"), Some("u-1"), None).unwrap();
+    let _ = fork_session_prepare(&snap.id, Some("parent-cur-1"), None, None).unwrap();
+    let _ = fork_session_prepare(&snap.id, None, Some("u-1"), None).unwrap();
+
+    close(&snap.id).unwrap();
+    worker.join().unwrap();
+}
+
+#[test]
+fn load_subagent_history_releases_child_lock_so_another_process_can_open_it() {
+    use std::collections::HashSet;
+    use std::sync::{Arc, Mutex};
+
+    let locks: Arc<Mutex<HashSet<String>>> = Arc::new(Mutex::new(HashSet::new()));
+    let dir1 = temp_dir();
+    let (io1, mut agent1) = pair();
+    let locks1 = Arc::clone(&locks);
+    let worker1 = std::thread::spawn(move || {
+        initialize(
+            &mut agent1,
+            json!({
+                "protocolVersion": 1,
+                "agentCapabilities": {
+                    "loadSession": true,
+                    "sessionCapabilities": { "resume": {}, "close": {} }
+                }
+            }),
+        );
+        let new = agent1.next_line();
+        assert_eq!(new["method"], "session/new");
+        locks1.lock().unwrap().insert("parent-sub-lock".into());
+        reply(&agent1, &new, json!({ "sessionId": "parent-sub-lock" }));
+
+        let load_child = agent1.next_line();
+        assert_eq!(load_child["method"], "session/load");
+        assert_eq!(load_child["params"]["sessionId"], "child-hist-lock");
+        assert!(locks1.lock().unwrap().insert("child-hist-lock".into()));
+        agent1.send(json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "child-hist-lock",
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "messageId": "cm-1",
+                    "content": { "type": "text", "text": "子会话历史内容" }
+                }
+            }
+        }));
+        reply(&agent1, &load_child, json!({}));
+
+        // load_subagent_history MUST release child-hist-lock synchronously after reading.
+        let close_child = agent1.next_line();
+        assert_eq!(close_child["method"], "session/close", "查看子任务历史后必须释放子会话：{close_child}");
+        assert_eq!(close_child["params"]["sessionId"], "child-hist-lock");
+        locks1.lock().unwrap().remove("child-hist-lock");
+        reply(&agent1, &close_child, json!({}));
+
+        let close_parent = agent1.next_line();
+        assert_eq!(close_parent["method"], "session/close");
+        assert_eq!(close_parent["params"]["sessionId"], "parent-sub-lock");
+        locks1.lock().unwrap().remove("parent-sub-lock");
+        reply(&agent1, &close_parent, json!({}));
+    });
+
+    let parent = open(spec(dir1.path()), io1).unwrap();
+    let history = load_subagent_history(&parent.id, "child-hist-lock", Some(0), Some(10)).unwrap();
+    assert!(history.error.is_none(), "{history:?}");
+    assert_eq!(history.total_items, 1);
+    assert!(
+        !locks.lock().unwrap().contains("child-hist-lock"),
+        "load_subagent_history 返回后子会话锁必须已释放"
+    );
+    assert!(
+        locks.lock().unwrap().contains("parent-sub-lock"),
+        "释放子会话绝不能误关父会话"
+    );
+
+    // Another process can now open child-hist-lock while parent remains alive.
+    let dir2 = temp_dir();
+    let (io2, mut agent2) = pair();
+    let locks2 = Arc::clone(&locks);
+    let worker2 = std::thread::spawn(move || {
+        initialize(
+            &mut agent2,
+            json!({
+                "protocolVersion": 1,
+                "agentCapabilities": {
+                    "loadSession": true,
+                    "sessionCapabilities": { "close": {} }
+                }
+            }),
+        );
+        let load = agent2.next_line();
+        assert_eq!(load["method"], "session/load");
+        let target = load["params"]["sessionId"].as_str().unwrap().to_owned();
+        if !locks2.lock().unwrap().insert(target.clone()) {
+            refuse(&agent2, &load, -32602, "Invalid request: This Codex session is in use by another Codex client");
+            return;
+        }
+        reply(&agent2, &load, json!({}));
+        let close_req = agent2.next_line();
+        assert_eq!(close_req["method"], "session/close");
+        locks2.lock().unwrap().remove(&target);
+        reply(&agent2, &close_req, json!({}));
+    });
+    let mut start2 = spec(dir2.path());
+    start2.resume_native_id = Some("child-hist-lock".into());
+    let child_open = open(start2, io2).expect("子会话锁释放后，其他进程应能正常打开");
+    assert_eq!(child_open.native_session_id.as_deref(), Some("child-hist-lock"));
+    close(&child_open.id).unwrap();
+    worker2.join().unwrap();
+
+    close(&parent.id).unwrap();
+    worker1.join().unwrap();
+}

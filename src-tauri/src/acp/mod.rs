@@ -722,6 +722,107 @@ fn is_terminal_background_state(state: &str) -> bool {
     )
 }
 
+fn normalize_subagent_match_text(text: Option<&str>) -> Option<String> {
+    text.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_ascii_lowercase)
+}
+
+fn subagent_is_active_state(state: Option<&str>) -> bool {
+    match state.map(str::trim).filter(|s| !s.is_empty()) {
+        None => true,
+        Some(s) => !is_terminal_background_state(s),
+    }
+}
+
+fn merge_subagent_fallback_metadata(patch: &mut serde_json::Map<String, Value>, old: &AcpSubagent) {
+    if !patch.contains_key("title") {
+        if let Some(v) = &old.title {
+            patch.insert("title".into(), Value::String(v.clone()));
+        }
+    }
+    if !patch.contains_key("description") {
+        if let Some(v) = &old.description {
+            patch.insert("description".into(), Value::String(v.clone()));
+        }
+    }
+    if !patch.contains_key("role") {
+        if let Some(v) = &old.role {
+            patch.insert("role".into(), Value::String(v.clone()));
+        }
+    }
+    if !patch.contains_key("agentType") {
+        if let Some(v) = &old.agent_type {
+            patch.insert("agentType".into(), Value::String(v.clone()));
+        }
+    }
+    if !patch.contains_key("model") {
+        if let Some(v) = &old.model {
+            patch.insert("model".into(), Value::String(v.clone()));
+        }
+    }
+    if !patch.contains_key("workspace") {
+        if let Some(v) = &old.workspace {
+            patch.insert("workspace".into(), Value::String(v.clone()));
+        }
+    }
+    if !patch.contains_key("cwd") {
+        if let Some(v) = &old.cwd {
+            patch.insert("cwd".into(), Value::String(v.clone()));
+        }
+    }
+    if !patch.contains_key("summary") && !old.summary.is_empty() {
+        patch.insert("summary".into(), Value::String(old.summary.clone()));
+    }
+    if !patch.contains_key("referenceSessionId") {
+        if let Some(v) = &old.reference_session_id {
+            patch.insert("referenceSessionId".into(), Value::String(v.clone()));
+        }
+    }
+    if !patch.contains_key("loadState") {
+        if let Some(v) = &old.load_state {
+            patch.insert("loadState".into(), Value::String(v.clone()));
+        }
+    }
+}
+
+fn subagent_metadata_matches(
+    existing: &AcpSubagent,
+    title: Option<&str>,
+    description: Option<&str>,
+    role: Option<&str>,
+    agent_type: Option<&str>,
+) -> bool {
+    let u_title = normalize_subagent_match_text(title);
+    let u_desc = normalize_subagent_match_text(description);
+    let u_role = normalize_subagent_match_text(role);
+    let u_type = normalize_subagent_match_text(agent_type);
+    let o_title = normalize_subagent_match_text(existing.title.as_deref());
+    let o_desc = normalize_subagent_match_text(existing.description.as_deref());
+    let o_role = normalize_subagent_match_text(existing.role.as_deref());
+    let o_type = normalize_subagent_match_text(existing.agent_type.as_deref());
+
+    if u_title.is_some() && (u_title == o_title || u_title == o_desc) {
+        return true;
+    }
+    if u_desc.is_some() && (u_desc == o_desc || u_desc == o_title) {
+        return true;
+    }
+    if u_title.is_some() && o_title.is_some() && u_title != o_title {
+        return false;
+    }
+    if u_desc.is_some() && o_desc.is_some() && u_desc != o_desc {
+        return false;
+    }
+    if u_role.is_some() && u_role == o_role {
+        return true;
+    }
+    if u_type.is_some() && u_type == o_type && u_title.is_none() && u_desc.is_none() {
+        return true;
+    }
+    false
+}
+
 /// A diagnostic line never carries a secret reference or a token-shaped run.
 pub fn redact(line: &str) -> String {
     let mut text = String::with_capacity(line.len());
@@ -3071,20 +3172,32 @@ impl Session {
             | AcpAdapterProjection::SubagentPatch { subagent: proj, suppress_tool } => {
                 let native = guard(&self.native_session_id).clone();
                 // If an earlier call update created a provisional card under
-                // `call_id` and a later update revealed `reference_session_id`,
-                // migrate the card cleanly in place so there are zero duplicates.
+                // `call_id` (or native `subagent_update` already reconciled it
+                // to a canonical session id), preserve or migrate the card in
+                // place so there are zero duplicates.
                 let prev_id = call_id.and_then(|cid| {
                     let key = Self::projected_tool_key(subagent, cid);
                     guard(&self.projected_tools)
                         .get(&key)
                         .and_then(|state| state.subagent_session_id.clone())
                 });
-                let target_session_id = if !proj.session_id.trim().is_empty() {
-                    proj.session_id.trim().to_owned()
-                } else if let Some(ref_id) = proj.reference_session_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                let explicit_ref = proj
+                    .reference_session_id
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty());
+                let proj_id = proj.session_id.trim();
+                let is_provisional_proj = explicit_ref.is_none() && call_id.is_some_and(|cid| proj_id == cid);
+                let target_session_id = if let Some(ref_id) = explicit_ref {
                     ref_id.to_owned()
+                } else if !proj_id.is_empty() && !is_provisional_proj {
+                    proj_id.to_owned()
                 } else if let Some(prev) = prev_id.clone() {
                     prev
+                } else if let Some(existing_native) = self.find_native_subagent_for_provisional(subagent, &turn_id, &proj) {
+                    existing_native
+                } else if !proj_id.is_empty() {
+                    proj_id.to_owned()
                 } else if let Some(cid) = call_id {
                     cid.to_owned()
                 } else {
@@ -3113,7 +3226,7 @@ impl Session {
                     patch.insert("workspace".into(), Value::String(workspace.to_owned()));
                     patch.insert("cwd".into(), Value::String(workspace.to_owned()));
                 }
-                if let Some(ref_id) = proj.reference_session_id.as_deref().filter(|s| !s.trim().is_empty()) {
+                if let Some(ref_id) = explicit_ref {
                     patch.insert("referenceSessionId".into(), Value::String(ref_id.to_owned()));
                 }
                 if let Some(state) = proj.state.as_deref().filter(|s| !s.trim().is_empty()) {
@@ -3125,20 +3238,24 @@ impl Session {
                 // Register child session ownership so live child updates and
                 // permission requests route to `Scope::Child(...)`. When migrating
                 // from a provisional `call_id`, drop the stale provisional entry.
-                {
+                let owner = {
                     let mut children = guard(&self.children);
                     let migrated_owner = prev_id
                         .as_deref()
                         .filter(|p| *p != target_session_id.as_str())
                         .and_then(|p| children.remove(p))
                         .unwrap_or_else(|| subagent.map(ToOwned::to_owned));
-                    children.entry(target_session_id.clone()).or_insert_with(|| migrated_owner.clone());
-                    if let Some(ref_id) = proj.reference_session_id.as_deref().filter(|s| !s.trim().is_empty()) {
+                    let owner = children
+                        .entry(target_session_id.clone())
+                        .or_insert_with(|| migrated_owner.clone())
+                        .clone();
+                    if let Some(ref_id) = explicit_ref {
                         if native.as_deref() != Some(ref_id) {
                             children.entry(ref_id.to_owned()).or_insert_with(|| migrated_owner.clone());
                         }
                     }
-                }
+                    owner
+                };
                 let (entry, migrated_provisional) = {
                     let mut timeline = guard(&self.timeline);
                     let mut migrated = false;
@@ -3146,27 +3263,7 @@ impl Session {
                     if let Some(prev) = prev_id.as_deref().filter(|p| *p != target_session_id.as_str()) {
                         let prev_item_id = timeline::subagent_item_id(prev);
                         if let Some(AcpTimelineItem::Subagent(old)) = timeline.get(&prev_item_id).cloned() {
-                            if !patch.contains_key("title") {
-                                if let Some(v) = old.title { patch.insert("title".into(), Value::String(v)); }
-                            }
-                            if !patch.contains_key("description") {
-                                if let Some(v) = old.description { patch.insert("description".into(), Value::String(v)); }
-                            }
-                            if !patch.contains_key("role") {
-                                if let Some(v) = old.role { patch.insert("role".into(), Value::String(v)); }
-                            }
-                            if !patch.contains_key("agentType") {
-                                if let Some(v) = old.agent_type { patch.insert("agentType".into(), Value::String(v)); }
-                            }
-                            if !patch.contains_key("model") {
-                                if let Some(v) = old.model { patch.insert("model".into(), Value::String(v)); }
-                            }
-                            if !patch.contains_key("workspace") {
-                                if let Some(v) = old.workspace { patch.insert("workspace".into(), Value::String(v)); }
-                            }
-                            if !patch.contains_key("summary") && !old.summary.is_empty() {
-                                patch.insert("summary".into(), Value::String(old.summary));
-                            }
+                            merge_subagent_fallback_metadata(&mut patch, &old);
                             migrated = timeline.remove(&prev_item_id);
                         }
                     }
@@ -3177,7 +3274,6 @@ impl Session {
                     if existing_load_state.is_none() && patch.contains_key("referenceSessionId") {
                         patch.insert("loadState".into(), Value::String("idle".into()));
                     }
-                    let owner = guard(&self.children).get(&target_session_id).cloned().flatten();
                     let entry = timeline.patch_subagent(&target_session_id, owner.as_deref(), &turn_id, &Value::Object(patch));
                     (entry, migrated)
                 };
@@ -4202,15 +4298,152 @@ impl Session {
         }
     }
 
-    /// Register or patch a child session. The first announcement fixes the
-    /// child's owner; a later update cannot move it, and the conversation can
-    /// never become its own child.
+    /// Find an adapter-projected provisional subagent (still keyed by `toolCallId`)
+    /// that corresponds to an incoming native `subagent_update` so the two merge
+    /// cleanly into one card instead of showing duplicate running cards.
+    fn find_provisional_subagent_for_native(
+        &self,
+        child: &str,
+        owner: Option<&str>,
+        turn_id: &str,
+        update: &Value,
+    ) -> Option<String> {
+        let explicit_call_id = ["toolCallId", "callId", "parentToolCallId"]
+            .iter()
+            .find_map(|key| update.get(*key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()));
+        let provisional_ids: std::collections::HashSet<String> = {
+            let map = guard(&self.projected_tools);
+            if let Some(cid) = explicit_call_id {
+                let key = Self::projected_tool_key(owner, cid);
+                if let Some(prov) = map
+                    .get(&key)
+                    .and_then(|state| state.subagent_session_id.as_deref())
+                    .filter(|prov| *prov != child)
+                {
+                    return Some(prov.to_owned());
+                }
+            }
+            map.iter()
+                .filter_map(|((scope, cid), state)| {
+                    if scope.as_deref() == owner
+                        && state.subagent_session_id.as_deref() == Some(cid.as_str())
+                        && cid != child
+                    {
+                        Some(cid.clone())
+                    } else {
+                        None
+                    }
+                })
+                .collect()
+        };
+        let timeline = guard(&self.timeline);
+        // Reconcile if another card already references this exact child session id.
+        if let Some(matched) = timeline.items().iter().find_map(|item| match item {
+            AcpTimelineItem::Subagent(s)
+                if s.session_id != child && s.reference_session_id.as_deref() == Some(child) =>
+            {
+                Some(s.session_id.clone())
+            }
+            _ => None,
+        }) {
+            return Some(matched);
+        }
+        if timeline.get(&timeline::subagent_item_id(child)).is_some() || provisional_ids.is_empty() {
+            return None;
+        }
+        let candidates: Vec<&AcpSubagent> = timeline
+            .items()
+            .iter()
+            .filter_map(|item| match item {
+                AcpTimelineItem::Subagent(s)
+                    if provisional_ids.contains(&s.session_id)
+                        && s.reference_session_id.is_none()
+                        && s.parent.as_deref() == owner
+                        && s.turn_id == turn_id =>
+                {
+                    Some(s)
+                }
+                _ => None,
+            })
+            .collect();
+        if candidates.is_empty() {
+            return None;
+        }
+        let u_title = update.get("title").and_then(Value::as_str);
+        let u_desc = update.get("description").and_then(Value::as_str);
+        let u_role = update.get("role").and_then(Value::as_str);
+        let u_type = update
+            .get("agentType")
+            .or_else(|| update.get("agent_type"))
+            .and_then(Value::as_str);
+        if let Some(matched) = candidates
+            .iter()
+            .find(|s| subagent_metadata_matches(s, u_title, u_desc, u_role, u_type))
+        {
+            return Some(matched.session_id.clone());
+        }
+        // Sparse native update (no title/description/role/type): reconcile only when
+        // there is a single active provisional projected subagent in this turn.
+        if normalize_subagent_match_text(u_title).is_none()
+            && normalize_subagent_match_text(u_desc).is_none()
+            && normalize_subagent_match_text(u_role).is_none()
+            && normalize_subagent_match_text(u_type).is_none()
+        {
+            let active: Vec<&AcpSubagent> = candidates
+                .into_iter()
+                .filter(|s| subagent_is_active_state(s.state.as_deref()))
+                .collect();
+            if active.len() == 1 {
+                return Some(active[0].session_id.clone());
+            }
+        }
+        None
+    }
+
+    /// Find an already-registered native subagent in the same turn and owner
+    /// scope when a provisional adapter projection arrives after `subagent_update`.
+    fn find_native_subagent_for_provisional(
+        &self,
+        owner: Option<&str>,
+        turn_id: &str,
+        proj: &crate::adapters::AcpSubagentProjection,
+    ) -> Option<String> {
+        let bound_ids: std::collections::HashSet<String> = guard(&self.projected_tools)
+            .iter()
+            .filter_map(|((scope, _), state)| {
+                if scope.as_deref() == owner {
+                    state.subagent_session_id.clone()
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let timeline = guard(&self.timeline);
+        timeline.items().iter().find_map(|item| match item {
+            AcpTimelineItem::Subagent(s)
+                if s.parent.as_deref() == owner
+                    && s.turn_id == turn_id
+                    && !bound_ids.contains(&s.session_id)
+                    && subagent_metadata_matches(
+                        s,
+                        proj.title.as_deref(),
+                        proj.description.as_deref(),
+                        proj.role.as_deref(),
+                        proj.agent_type.as_deref(),
+                    ) =>
+            {
+                Some(s.session_id.clone())
+            }
+            _ => None,
+        })
+    }
+
     /// Register or patch a child session. The first announcement fixes the
     /// child's owner; a later update patches only the fields it names, and can
     /// never move the child under another parent, make it its own parent or
     /// point it at the conversation itself.
     fn register_subagent(&self, update: &Value, owner: Option<&str>) {
-        let Some(child) = update.get("sessionId").and_then(Value::as_str) else {
+        let Some(child) = update.get("sessionId").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
             self.diagnostic("子会话更新缺少会话编号，已忽略");
             return;
         };
@@ -4219,19 +4452,48 @@ impl Session {
             self.diagnostic("子会话更新指向会话自身，已忽略");
             return;
         }
+        let turn_id = self.current_turn_id();
+        let reconciled_prov = self.find_provisional_subagent_for_native(child, owner, &turn_id, update);
+        if let Some(prov_id) = reconciled_prov.as_deref() {
+            let mut map = guard(&self.projected_tools);
+            for ((scope, _), state) in map.iter_mut() {
+                if scope.as_deref() == owner && state.subagent_session_id.as_deref() == Some(prov_id) {
+                    state.subagent_session_id = Some(child.to_owned());
+                }
+            }
+        }
         let parent = {
             let mut children = guard(&self.children);
+            let migrated_owner = reconciled_prov
+                .as_deref()
+                .and_then(|prov| children.remove(prov))
+                .unwrap_or_else(|| owner.map(ToOwned::to_owned));
             children
                 .entry(child.to_owned())
-                .or_insert_with(|| owner.map(ToOwned::to_owned))
+                .or_insert(migrated_owner)
                 .clone()
         };
-        let turn_id = self.current_turn_id();
-        let item = {
+        let _order = self.order();
+        let (item, migrated_provisional) = {
             let mut timeline = guard(&self.timeline);
-            AcpTimelineItem::Subagent(timeline.patch_subagent(child, parent.as_deref(), &turn_id, update))
+            let mut merged = update.as_object().cloned().unwrap_or_default();
+            let mut migrated = false;
+            if let Some(prov_id) = reconciled_prov.as_deref() {
+                let prov_item_id = timeline::subagent_item_id(prov_id);
+                if let Some(AcpTimelineItem::Subagent(old)) = timeline.get(&prov_item_id).cloned() {
+                    merge_subagent_fallback_metadata(&mut merged, &old);
+                    migrated = timeline.remove(&prov_item_id);
+                }
+            }
+            let entry = timeline.patch_subagent(child, parent.as_deref(), &turn_id, &Value::Object(merged));
+            (AcpTimelineItem::Subagent(entry), migrated)
         };
-        self.emit_update(AcpUpdate::Item { item });
+        if migrated_provisional {
+            self.trim_timeline();
+            self.publish();
+        } else {
+            self.emit_update(AcpUpdate::Item { item });
+        }
     }
 
     /// Start one turn. Only one turn may run at a time; a failure to send is
@@ -4981,6 +5243,49 @@ impl Session {
         Ok(())
     }
 
+    /// Release an auxiliary protocol session (such as a newly forked session or
+    /// a lazily inspected child subagent session) on this connection without ever
+    /// closing this conversation's own `native_session_id`.
+    ///
+    /// Waits synchronously for the `session/close` acknowledgement when the
+    /// negotiated protocol supports closing (`WireVersion::V2`, or v1 with
+    /// `sessionCapabilities.close`), so a subsequent process can resume the
+    /// session immediately without hitting an exclusive-writer lock. Both `Ok`
+    /// and JSON-RPC `-32002` (not found) are treated as safely released.
+    pub(super) fn release_auxiliary_session(&self, auxiliary_native_id: &str) {
+        let auxiliary_id = auxiliary_native_id.trim();
+        if auxiliary_id.is_empty() {
+            return;
+        }
+        if matches!(*guard(&self.state), "failed" | "closed") {
+            return;
+        }
+        if guard(&self.native_session_id).as_deref() == Some(auxiliary_id) {
+            return;
+        }
+        let version = self.version();
+        let declared = match version {
+            WireVersion::V2 => true,
+            WireVersion::V1 => guard(&self.agent).session_capabilities.close,
+        };
+        if !declared {
+            return;
+        }
+        let params = match version {
+            WireVersion::V1 => protocol::v1::session_close(auxiliary_id),
+            WireVersion::V2 => protocol::v2::session_close(auxiliary_id),
+        };
+        const AUXILIARY_CLOSE_TIMEOUT: Duration = Duration::from_secs(10);
+        let timeout = self.timeout.min(AUXILIARY_CLOSE_TIMEOUT);
+        match self.request_raw("session/close", params, timeout) {
+            Ok(_) => {}
+            Err(error) if error.code == Some(-32002) => {}
+            Err(error) => {
+                self.diagnostic(&format!("释放辅助会话失败（{auxiliary_id}）：{}", error.message));
+            }
+        }
+    }
+
     /// Tell the agent this conversation is over before the local session goes
     /// away: v2 always closes the session, v1 does it when the agent declared
     /// `session/close`. A turn still running is cancelled first, so the agent
@@ -5022,13 +5327,15 @@ impl Session {
             WireVersion::V1 => protocol::v1::session_close(&native),
             WireVersion::V2 => protocol::v2::session_close(&native),
         };
-        // Closing a tab never blocks on the agent: the request is written and
-        // the conversation ends locally. A late answer finds no session and is
-        // dropped like any other frame of a closed connection; a write failure
-        // is the only thing worth reporting.
-        match self.send_request("session/close", params) {
-            Ok((_id, _receiver)) => self.diagnostic("已请求 agent 关闭会话（不等待确认）"),
-            Err(error) => self.diagnostic(&format!("无法请求 agent 关闭会话：{error}")),
+        // Wait briefly for `session/close` acknowledgement before dropping the
+        // writer/subprocess so exclusive session locks are cleanly released if
+        // the user immediately resumes the session after closing the tab.
+        const CLOSE_ACK_TIMEOUT: Duration = Duration::from_millis(1500);
+        let timeout = self.timeout.min(CLOSE_ACK_TIMEOUT);
+        match self.request_raw("session/close", params, timeout) {
+            Ok(_) => self.diagnostic("agent 已确认关闭会话"),
+            Err(error) if error.code == Some(-32002) => self.diagnostic("agent 会话已关闭（-32002）"),
+            Err(error) => self.diagnostic(&format!("等待 agent 关闭会话未确认：{}", error.message)),
         }
     }
 
@@ -6137,6 +6444,10 @@ pub(crate) fn fork_session_prepare(
         None => None,
     };
     let forked_native_id = session.fork_native_session(source_native_id, message_id).map_err(ForkError::Fork)?;
+    // Release the newly forked session from this live connection before another
+    // process or endpoint attempts to resume/load it, preventing self-occupancy
+    // errors on agents that hold an exclusive session lock per subscription.
+    session.release_auxiliary_session(&forked_native_id);
     let (initial_prompt, attachments) = match initial {
         Some(prompt) => (Some(prompt.text), prompt.attachments),
         None => (None, Vec::new()),
@@ -7878,6 +8189,9 @@ impl Session {
             }
         }
         let captured = guard(&self.subagent_loader).take();
+        if rpc_result.is_ok() {
+            self.release_auxiliary_session(child_id);
+        }
         let (items, truncated) = captured
             .map(|cap| (cap.timeline.items().to_vec(), cap.truncated))
             .unwrap_or_default();
@@ -10022,6 +10336,10 @@ mod refinement_tests {
             assert_eq!(fork_req["params"]["sessionId"], "v2-parent");
             assert_eq!(fork_req["params"]["messageId"], "msg-42");
             reply(&agent2, &fork_req, json!({ "sessionId": "v2-forked-1" }));
+            let close_fork = agent2.next_line();
+            assert_eq!(close_fork["method"], "session/close");
+            assert_eq!(close_fork["params"]["sessionId"], "v2-forked-1");
+            reply(&agent2, &close_fork, json!({}));
             agent2.stay_connected();
         });
         let snap2 = open(v2_spec(dir2.path()), io2).unwrap();
@@ -10319,6 +10637,10 @@ mod refinement_tests {
                 update(&agent, "agy-child-conv-42", frame.clone());
             }
             reply(&agent, &load_req, json!({}));
+            let close_child = agent.next_line();
+            assert_eq!(close_child["method"], "session/close");
+            assert_eq!(close_child["params"]["sessionId"], "agy-child-conv-42");
+            reply(&agent, &close_child, json!({}));
 
             // Nested v1 agentCapabilities.auth.logout dispatches `auth/logout`.
             let logout_req = agent.next_line();
@@ -10517,6 +10839,10 @@ mod refinement_tests {
             assert_eq!(fork_req["params"]["messageId"], "u-1");
             assert_eq!(fork_req["params"]["cursor"], "cursor:cc-u1");
             reply(&agent, &fork_req, json!({ "sessionId": "cc-fork-2" }));
+            let close_fork = agent.next_line();
+            assert_eq!(close_fork["method"], "session/close");
+            assert_eq!(close_fork["params"]["sessionId"], "cc-fork-2");
+            reply(&agent, &close_fork, json!({}));
             agent.stay_connected();
         });
 
@@ -10899,6 +11225,10 @@ mod refinement_tests {
                 json!({ "sessionUpdate": "agent_message_chunk", "messageId": "ca-1", "content": { "type": "text", "text": "Child v2 replay done" } }),
             );
             update(&agent, "v2-child-1", json!({ "sessionUpdate": "replay_complete" }));
+            let close1 = agent.next_line();
+            assert_eq!(close1["method"], "session/close");
+            assert_eq!(close1["params"]["sessionId"], "v2-child-1");
+            reply(&agent, &close1, json!({}));
 
             // Second lazy load: exceeds MAX_SUBAGENT_HISTORY_ITEMS; must bound cleanly
             // and still consume `replay_complete` immediately without timing out.
@@ -10918,6 +11248,10 @@ mod refinement_tests {
                 );
             }
             update(&agent, "v2-child-overflow", json!({ "sessionUpdate": "replay_complete" }));
+            let close2 = agent.next_line();
+            assert_eq!(close2["method"], "session/close");
+            assert_eq!(close2["params"]["sessionId"], "v2-child-overflow");
+            reply(&agent, &close2, json!({}));
             agent.stay_connected();
         });
 
@@ -11184,6 +11518,166 @@ mod refinement_tests {
         close(&snap.id).unwrap();
         assert!(crate::session_host::list_companions(&snap.id).is_empty());
         assert!(crate::session_host::local_directory(&companion.id).is_err());
+        worker.join().unwrap();
+    }
+
+    #[test]
+    fn native_subagent_update_and_provisional_adapter_projection_reconcile_without_duplicate_cards() {
+        let directory = temp_dir();
+        let (io, mut agent) = pair();
+        let worker = std::thread::spawn(move || {
+            let init = agent.next_line();
+            reply(
+                &agent,
+                &init,
+                json!({
+                    "protocolVersion": 2,
+                    "info": { "name": "claude-agent-acp", "title": "Claude Code", "version": "0.112.0" },
+                    "capabilities": { "session": {} }
+                }),
+            );
+            let created = agent.next_line();
+            reply(&agent, &created, json!({ "sessionId": "dedup-root-1" }));
+
+            let p1 = agent.next_line();
+            reply(&agent, &p1, json!({ "messageId": "u-dedup-1" }));
+
+            // Case 1: Provisional Agent tool_call arrives BEFORE native subagent_update,
+            // and the follow-up tool_call_update completes without repeating sessionId.
+            update(
+                &agent,
+                "dedup-root-1",
+                json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "prov-call-a",
+                    "title": "Agent",
+                    "status": "in_progress",
+                    "_meta": { "claudeCode": { "toolName": "Agent" } },
+                    "rawInput": {
+                        "description": "Audit lock release",
+                        "subagent_type": "Explore",
+                        "model": "claude-sonnet-4-6"
+                    }
+                }),
+            );
+            update(
+                &agent,
+                "dedup-root-1",
+                json!({
+                    "sessionUpdate": "subagent_update",
+                    "sessionId": "native-sub-a",
+                    "title": "Audit lock release",
+                    "state": "running"
+                }),
+            );
+            update(
+                &agent,
+                "dedup-root-1",
+                json!({
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "prov-call-a",
+                    "status": "completed",
+                    "rawOutput": { "summary": "Lock release verified" }
+                }),
+            );
+
+            // Case 2: Native subagent_update arrives BEFORE provisional Agent tool_call.
+            update(
+                &agent,
+                "dedup-root-1",
+                json!({
+                    "sessionUpdate": "subagent_update",
+                    "sessionId": "native-sub-b",
+                    "title": "Check cursor scope",
+                    "state": "running"
+                }),
+            );
+            update(
+                &agent,
+                "dedup-root-1",
+                json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "prov-call-b",
+                    "title": "Agent",
+                    "status": "in_progress",
+                    "_meta": { "claudeCode": { "toolName": "Agent" } },
+                    "rawInput": {
+                        "description": "Check cursor scope",
+                        "subagent_type": "Explore"
+                    }
+                }),
+            );
+
+            // Case 3: Distinct concurrent subagent in the same turn stays separate.
+            update(
+                &agent,
+                "dedup-root-1",
+                json!({
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "prov-call-c",
+                    "title": "Agent",
+                    "status": "in_progress",
+                    "_meta": { "claudeCode": { "toolName": "Agent" } },
+                    "rawInput": {
+                        "description": "Inspect unrelated module",
+                        "subagent_type": "Explore"
+                    }
+                }),
+            );
+
+            update(&agent, "dedup-root-1", json!({ "sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn" }));
+            let close_req = agent.next_line();
+            assert_eq!(close_req["method"], "session/close");
+            reply(&agent, &close_req, json!({}));
+        });
+
+        let mut start = v2_spec(directory.path());
+        start.tool_id = "claude_code".into();
+        let snap = open(start, io).unwrap();
+        prompt(&snap.id, "Run parallel subagents").unwrap();
+        wait_until_idle(&snap.id, Duration::from_secs(8)).unwrap();
+
+        let after = snapshot_of(&snap.id);
+        let subagents: Vec<&AcpSubagent> = after
+            .timeline
+            .iter()
+            .filter_map(|item| match item {
+                AcpTimelineItem::Subagent(s) => Some(s),
+                _ => None,
+            })
+            .collect();
+        let ids: Vec<&str> = subagents.iter().map(|s| s.session_id.as_str()).collect();
+        assert_eq!(ids, vec!["native-sub-a", "native-sub-b", "prov-call-c"], "must reconcile without duplicates: {subagents:?}");
+        let sub_a = subagents.iter().find(|s| s.session_id == "native-sub-a").unwrap();
+        assert_eq!(sub_a.agent_type.as_deref(), Some("Explore"));
+        assert_eq!(sub_a.model.as_deref(), Some("claude-sonnet-4-6"));
+        assert_eq!(sub_a.summary, "Lock release verified");
+        let sub_b = subagents.iter().find(|s| s.session_id == "native-sub-b").unwrap();
+        assert_eq!(sub_b.agent_type.as_deref(), Some("Explore"));
+
+        // Replaying the live incremental AcpEvent stream must also leave zero ghost provisional cards.
+        let mut live_items: HashMap<String, AcpTimelineItem> = HashMap::new();
+        for ev in events_of(&snap.id) {
+            match ev.update {
+                AcpUpdate::Snapshot { snapshot } => {
+                    live_items.clear();
+                    for item in snapshot.timeline {
+                        live_items.insert(item.id().to_owned(), item);
+                    }
+                }
+                AcpUpdate::Item { item } => {
+                    live_items.insert(item.id().to_owned(), item);
+                }
+                _ => {}
+            }
+        }
+        assert!(!live_items.contains_key("subagent:prov-call-a"), "provisional card must be removed from live stream");
+        assert!(!live_items.contains_key("subagent:prov-call-b"), "matched provisional card must never enter live stream");
+        assert!(live_items.contains_key("subagent:native-sub-a"));
+        assert!(live_items.contains_key("subagent:native-sub-b"));
+        assert!(live_items.contains_key("subagent:prov-call-c"));
+
+        close(&snap.id).unwrap();
         worker.join().unwrap();
     }
 }

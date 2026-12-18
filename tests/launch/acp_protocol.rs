@@ -808,6 +808,143 @@ fn the_wire_matches_the_official_v2_baseline_fixture() {
     assert_eq!(groups, ["Anthropic", "OpenAI"]);
 }
 
+#[test]
+fn v2_fork_and_close_ack_wait_prevent_self_occupancy_while_preserving_real_external_lock_error() {
+    use std::collections::HashSet;
+    use std::sync::{Arc, Mutex};
+
+    let locks: Arc<Mutex<HashSet<String>>> = Arc::new(Mutex::new(HashSet::new()));
+    let dir1 = temp_dir();
+    let (io1, mut agent1) = pair();
+    let locks1 = Arc::clone(&locks);
+    let worker1 = std::thread::spawn(move || {
+        initialize_v2(&mut agent1, json!({ "session": { "fork": {}, "resume": {} } }));
+        let created = agent1.next_line();
+        assert_eq!(created["method"], "session/new");
+        locks1.lock().unwrap().insert("v2-parent-lock".into());
+        reply(&agent1, &created, json!({ "sessionId": "v2-parent-lock" }));
+
+        let fork = agent1.next_line();
+        assert_eq!(fork["method"], "session/fork");
+        assert_eq!(fork["params"]["sessionId"], "v2-parent-lock");
+        locks1.lock().unwrap().insert("v2-fork-lock".into());
+        reply(&agent1, &fork, json!({ "sessionId": "v2-fork-lock" }));
+
+        // Fork release must wait for session/close acknowledgement even with async unlock latency.
+        let close_fork = agent1.next_line();
+        assert_eq!(close_fork["method"], "session/close");
+        assert_eq!(close_fork["params"]["sessionId"], "v2-fork-lock");
+        std::thread::sleep(Duration::from_millis(40));
+        locks1.lock().unwrap().remove("v2-fork-lock");
+        reply(&agent1, &close_fork, json!({}));
+
+        // Tab close must also wait (bounded) for session/close ack before dropping writer.
+        let close_parent = agent1.next_line();
+        assert_eq!(close_parent["method"], "session/close");
+        assert_eq!(close_parent["params"]["sessionId"], "v2-parent-lock");
+        std::thread::sleep(Duration::from_millis(80));
+        locks1.lock().unwrap().remove("v2-parent-lock");
+        reply(&agent1, &close_parent, json!({}));
+    });
+
+    let mut start1 = spec(dir1.path());
+    start1.protocol = ProtocolPreference::Auto;
+    let p1 = open(start1, io1).unwrap();
+    assert!(locks.lock().unwrap().contains("v2-parent-lock"));
+
+    // Fork while Process 1 stays live.
+    let envelope = match fork_session_prepare(&p1.id, None, None, None).unwrap() {
+        ForkTarget::Launch(env) => env,
+        ForkTarget::Endpoint(_) => panic!("expected launch target"),
+    };
+    assert_eq!(envelope.resume_native_id.as_deref(), Some("v2-fork-lock"));
+    assert!(!locks.lock().unwrap().contains("v2-fork-lock"), "v2 分叉后必须同步等待释放锁");
+    assert!(locks.lock().unwrap().contains("v2-parent-lock"), "父会话锁必须保留");
+
+    // Process 2 resumes v2-fork-lock while Process 1 stays live.
+    let dir2 = temp_dir();
+    let (io2, mut agent2) = pair();
+    let locks2 = Arc::clone(&locks);
+    let worker2 = std::thread::spawn(move || {
+        initialize_v2(&mut agent2, json!({ "session": { "resume": {} } }));
+        let resume = agent2.next_line();
+        assert_eq!(resume["method"], "session/resume");
+        let target = resume["params"]["sessionId"].as_str().unwrap().to_owned();
+        if !locks2.lock().unwrap().insert(target.clone()) {
+            refuse(&agent2, &resume, -32602, "Invalid request: This Codex session is in use by another Codex client", Value::Null);
+            return;
+        }
+        reply(&agent2, &resume, json!({}));
+        let close_req = agent2.next_line();
+        assert_eq!(close_req["method"], "session/close");
+        locks2.lock().unwrap().remove(&target);
+        reply(&agent2, &close_req, json!({}));
+    });
+    let mut start2 = spec(dir2.path());
+    start2.protocol = ProtocolPreference::Auto;
+    start2.resume_native_id = envelope.resume_native_id.clone();
+    let p2 = open(start2, io2).expect("v2 进程 1 存活时，进程 2 恢复分叉会话必须成功");
+    assert_eq!(p2.resume, "resumed");
+    close(&p2.id).unwrap();
+    worker2.join().unwrap();
+
+    // Closing Process 1 waits for session/close ack, eliminating immediate-reopen lock race.
+    close(&p1.id).unwrap();
+    assert!(
+        !locks.lock().unwrap().contains("v2-parent-lock"),
+        "close() 返回前必须已完成 session/close 有界等待并释放锁"
+    );
+    worker1.join().unwrap();
+
+    // Process 3 immediately reopens v2-parent-lock and succeeds.
+    let dir3 = temp_dir();
+    let (io3, mut agent3) = pair();
+    let locks3 = Arc::clone(&locks);
+    let worker3 = std::thread::spawn(move || {
+        initialize_v2(&mut agent3, json!({ "session": { "resume": {} } }));
+        let resume = agent3.next_line();
+        assert_eq!(resume["method"], "session/resume");
+        let target = resume["params"]["sessionId"].as_str().unwrap().to_owned();
+        if !locks3.lock().unwrap().insert(target.clone()) {
+            refuse(&agent3, &resume, -32602, "Invalid request: This Codex session is in use by another Codex client", Value::Null);
+            return;
+        }
+        reply(&agent3, &resume, json!({}));
+        let close_req = agent3.next_line();
+        assert_eq!(close_req["method"], "session/close");
+        locks3.lock().unwrap().remove(&target);
+        reply(&agent3, &close_req, json!({}));
+    });
+    let mut start3 = spec(dir3.path());
+    start3.protocol = ProtocolPreference::Auto;
+    start3.resume_native_id = Some("v2-parent-lock".into());
+    let p3 = open(start3, io3).expect("关闭标签后立刻恢复不应撞锁");
+    assert_eq!(p3.resume, "resumed");
+
+    // While Process 3 holds v2-parent-lock, a real competing client gets the exact occupancy error.
+    let dir4 = temp_dir();
+    let (io4, mut agent4) = pair();
+    let locks4 = Arc::clone(&locks);
+    let worker4 = std::thread::spawn(move || {
+        initialize_v2(&mut agent4, json!({ "session": { "resume": {} } }));
+        let resume = agent4.next_line();
+        assert_eq!(resume["method"], "session/resume");
+        let target = resume["params"]["sessionId"].as_str().unwrap().to_owned();
+        assert!(locks4.lock().unwrap().contains(&target));
+        refuse(&agent4, &resume, -32602, "Invalid request: This Codex session is in use by another Codex client", Value::Null);
+        drain(&mut agent4);
+    });
+    let mut start4 = spec(dir4.path());
+    start4.protocol = ProtocolPreference::Auto;
+    start4.resume_native_id = Some("v2-parent-lock".into());
+    let err = open(start4, io4).expect_err("真实外部占锁必须返回原占用错误");
+    assert!(err.contains("原会话正被另一个客户端占用"), "{err}");
+    worker4.join().unwrap();
+
+    close(&p3.id).unwrap();
+    worker3.join().unwrap();
+}
+
 use crate::adapters::{AcpCommand, LaunchMode};
 use crate::launch::{InteractionMode, LaunchPlan};
 use std::path::PathBuf;
