@@ -44,7 +44,9 @@ function matchesFilterToken(haystack: string, token: string): boolean {
   return false;
 }
 
-export function FilterSelect({ label, value, options, placeholder, disabled = false, title, searchable = true, forceSearch = false, searchLabel, searchPlaceholder, emptyText, onChange, variant = 'default', className, triggerRef, onTriggerKeyDown, onPickFolder, pickFolderLabel, onPickRemote, pickRemoteLabel, triggerDetail = true }: {
+export type FilterSelectDataAttributes = Partial<Record<`data-${string}`, string>>;
+
+export function FilterSelect({ label, value, options, placeholder, disabled = false, title, searchable = true, forceSearch = false, searchLabel, searchPlaceholder, emptyText, onChange, variant = 'default', highlighted = false, className, triggerRef, triggerData, onTriggerKeyDown, onPickFolder, pickFolderLabel, onPickRemote, pickRemoteLabel, triggerDetail = true }: {
   label: string;
   value: string;
   options: FilterSelectOption[];
@@ -57,9 +59,11 @@ export function FilterSelect({ label, value, options, placeholder, disabled = fa
   searchPlaceholder?: string;
   emptyText?: string;
   onChange: (value: string) => void;
-  variant?: 'default' | 'accent' | 'title';
+  variant?: 'default' | 'accent' | 'title' | 'setting';
+  highlighted?: boolean;
   className?: string;
   triggerRef?: RefObject<HTMLButtonElement | null>;
+  triggerData?: FilterSelectDataAttributes;
   onTriggerKeyDown?: (event: KeyboardEvent<HTMLButtonElement>) => void;
   onPickFolder?: () => void;
   pickFolderLabel?: string;
@@ -85,7 +89,7 @@ export function FilterSelect({ label, value, options, placeholder, disabled = fa
   };
   const revealIndex = useRef<number | null>(null);
   const [portalTarget, setPortalTarget] = useState<HTMLElement>(document.body);
-  useLayoutEffect(() => { setPortalTarget(anchor.current?.closest('dialog') ?? document.body); }, []);
+  useLayoutEffect(() => { setPortalTarget(anchor.current?.closest('dialog') ?? document.body); }, [open]);
   const listId = useId();
   const selected = options.find((item) => item.value === value);
   const showSearch = searchable && (forceSearch || options.length > searchThreshold);
@@ -252,6 +256,7 @@ export function FilterSelect({ label, value, options, placeholder, disabled = fa
     if (event.key === 'Escape') {
       event.preventDefault();
       event.stopPropagation();
+      event.nativeEvent.stopPropagation();
       if (query) { changeQuery(''); return; }
       setOpen(false);
       setQuery('');
@@ -259,17 +264,32 @@ export function FilterSelect({ label, value, options, placeholder, disabled = fa
     }
   }
 
+  function toggleOpen() {
+    setOpen((current) => {
+      if (current) setQuery('');
+      return !current;
+    });
+  }
+
   function onTrigger(event: KeyboardEvent<HTMLButtonElement>) {
+    if (open && event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      event.nativeEvent.stopPropagation();
+      setOpen(false);
+      setQuery('');
+      return;
+    }
     if (!open && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) { event.preventDefault(); setOpen(true); return; }
-    if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); setOpen((current) => !current); return; }
+    if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); toggleOpen(); return; }
     onTriggerKeyDown?.(event);
   }
 
   return <div ref={anchor} className={className ? `${styles.select} ${className}` : styles.select}>
-    <button ref={setTriggerNode} type="button" className={styles.trigger} data-select-trigger="true" data-variant={variant} data-empty={!selected || undefined} data-open={open || undefined} data-value={value} aria-label={label} aria-haspopup="listbox" aria-expanded={open} aria-controls={listId} disabled={disabled} title={title ?? (selected ? [selected.triggerLabel ?? selected.label, selected.detail].filter(Boolean).join(' · ') : undefined)} onClick={() => setOpen((current) => !current)} onKeyDown={onTrigger}>
-      {selected?.icon && <span className={styles.triggerIcon}>{selected.icon}</span>}<span className={styles.triggerCopy}><span>{selected ? selected.triggerLabel ?? selected.label : placeholder ?? t('common.filterSelect.placeholder')}</span>{triggerDetail && selected?.detail && <small>{selected.detail}</small>}</span>
+    <button {...triggerData} ref={setTriggerNode} type="button" className={styles.trigger} data-select-trigger="true" data-variant={variant} data-highlighted={highlighted || undefined} data-empty={!selected || undefined} data-open={open || undefined} data-value={value} aria-label={label} aria-haspopup="listbox" aria-expanded={open} aria-controls={listId} disabled={disabled} title={title ?? (selected ? [selected.triggerLabel ?? selected.label, selected.detail].filter(Boolean).join(' · ') : undefined)} onClick={toggleOpen} onKeyDown={onTrigger}>
+      {selected?.icon ? <span className={styles.triggerIcon}>{selected.icon}</span> : highlighted && variant === 'setting' ? <span className={styles.triggerDot} aria-hidden="true" /> : null}<span className={styles.triggerCopy}><span>{selected ? selected.triggerLabel ?? selected.label : placeholder ?? t('common.filterSelect.placeholder')}</span>{triggerDetail && selected?.detail && <small>{selected.detail}</small>}</span>
     </button>
-    {open && box && createPortal(<div ref={panel} className={styles.panel} style={{ top: box.top, bottom: box.bottom, left: box.left, width: box.width }} tabIndex={-1} aria-activedescendant={!showSearch && activeId ? activeId : undefined} onKeyDown={onPanelKey}>
+    {open && box && createPortal(<div ref={panel} className={styles.panel} data-select-panel="true" data-variant={variant} style={{ top: box.top, bottom: box.bottom, left: box.left, width: box.width }} tabIndex={-1} aria-activedescendant={!showSearch && activeId ? activeId : undefined} onKeyDown={onPanelKey}>
       {showSearch && <div className={styles.searchRow} data-field-frame="">
         <Icon name="search" size={14} />
         <input ref={searchInputRef} aria-label={searchLabel ?? t('common.filterSelect.search', { label: stripLabelVerb(label) })} placeholder={searchPlaceholder ?? t('common.filterSelect.searchPlaceholder')} value={query} aria-controls={listId} aria-activedescendant={activeId} autoFocus spellCheck={false} autoCorrect="off" autoCapitalize="off" autoComplete="off" onChange={(event) => changeQuery(event.target.value)} />

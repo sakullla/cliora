@@ -27,6 +27,7 @@
 .trigger[data-empty="true"] .triggerCopy > span { color: var(--text-2); }
 .trigger:disabled { opacity: .5; }
 .triggerIcon { display: grid; place-items: center; flex: none; margin-right: var(--space-1_5); }
+.triggerDot { flex: none; width: 6px; height: 6px; margin-right: var(--space-1_5); border-radius: 50%; background: var(--accent); }
 /* Name and detail share one line inside the control's height; the detail gives way first. */
 .triggerCopy { display: flex; align-items: baseline; gap: var(--space-2); min-width: 0; max-width: 100%; line-height: 1.3; }
 .triggerCopy > span,
@@ -67,6 +68,43 @@
 .trigger[data-variant="title"] .triggerCopy > span { flex: none; min-width: max-content; overflow: visible; }
 .trigger[data-variant="title"] .triggerCopy { flex: none; }
 
+/* Setting selector: compact themed control with clear default vs. non-default override contrast. */
+.trigger[data-variant="setting"] {
+  min-height: 30px;
+  padding: 0 calc(var(--space-6) + var(--space-0_5)) 0 var(--space-2_5);
+  border-color: var(--control-line);
+  border-radius: var(--radius-sm);
+  background-color: var(--bg);
+  background-position: right 8px center;
+  color: var(--text-2);
+  font-size: var(--fs-caption);
+  font-weight: var(--fw-regular);
+  transition: border-color var(--fast) var(--ease), background-color var(--fast) var(--ease), color var(--fast) var(--ease), box-shadow var(--fast) var(--ease);
+}
+.trigger[data-variant="setting"]:hover:not(:disabled) {
+  border-color: var(--control-line-hover);
+  background-color: var(--surface-2);
+  background-position: right 8px center;
+  color: var(--text);
+}
+.trigger[data-variant="setting"][data-highlighted="true"] {
+  border-color: var(--accent-line);
+  background-color: var(--accent-soft);
+  color: var(--accent-ink);
+  font-weight: var(--fw-semibold);
+}
+.trigger[data-variant="setting"][data-highlighted="true"]:hover:not(:disabled) {
+  border-color: var(--accent);
+  background-color: color-mix(in srgb, var(--accent-soft) 72%, var(--surface));
+  background-position: right 8px center;
+  color: var(--accent-ink);
+}
+.trigger[data-variant="setting"][data-open="true"] {
+  border-color: var(--accent);
+  background-position: right 8px center;
+  box-shadow: 0 0 0 2px var(--accent-ring);
+}
+
 .panel {
   position: fixed;
   z-index: var(--z-popover);
@@ -76,7 +114,7 @@
   padding: var(--space-1_5);
   border: 1px solid var(--line-strong);
   border-radius: var(--radius-lg);
-  background: var(--surface);
+  background: var(--surface-raised);
   box-shadow: var(--shadow-lg);
   outline: none;
 }
@@ -87,7 +125,7 @@
 .searchRow { display: flex; align-items: center; gap: var(--space-2); min-height: 34px; padding: 0 var(--space-1) 0 var(--space-2_5); border: 1px solid var(--control-line); border-radius: var(--radius-sm); background: var(--surface-2); color: var(--text-3); }
 .searchRow:focus-within { border-color: var(--accent); background: var(--surface); outline: 1.5px solid var(--accent); outline-offset: -1px; }
 .searchRow > svg { flex: none; }
-.searchRow > input { flex: 1; width: 0; min-width: 0; min-height: 30px; padding: 0; border: 0; background: transparent; box-shadow: none; }
+.searchRow > input { flex: 1; width: 0; min-width: 0; min-height: 30px; padding: 0; border: 0; background: transparent; color: var(--text); font-size: var(--fs-control); box-shadow: none; }
 .searchRow > input:hover, .searchRow > input:focus { border: 0; box-shadow: none; }
 .searchClear, .searchClear:hover:not(:disabled) { display: grid; place-items: center; flex: none; width: 26px; min-height: 26px; padding: 0; border: 0; border-radius: var(--radius-xs); background: transparent; color: var(--text-3); box-shadow: none; }
 .searchClear:hover:not(:disabled) { background: var(--surface-3); color: var(--text); }
@@ -114,6 +152,7 @@
   cursor: pointer;
   user-select: none;
 }
+.panel[data-variant="setting"] .list > [role="option"] { font-size: var(--fs-control); }
 .optionIcon { display: grid; place-items: center; flex: none; color: var(--text-2); }
 .optionCopy { display: flex; flex: 1; flex-direction: column; justify-content: center; gap: 1px; min-width: 0; }
 .optionMarks { display: inline-flex; flex: none; align-items: center; gap: var(--space-1_5); }

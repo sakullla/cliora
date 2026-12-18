@@ -43,6 +43,7 @@ import {
   readAcpConfigCatalog,
   subscribeAcpConfigCatalog,
   withInitialSetting,
+  type AcpCatalogSelector,
   type AcpConfigCatalog,
 } from './acp/acpConfigCatalog';
 import {
@@ -1409,30 +1410,44 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                 )}
               </div>
 
-              {/* Inline Model / Mode / Thought selectors on main canvas when catalog exists (R1) */}
+              {/* Inline Model / Mode / Thought selectors on main canvas when catalog exists (R10) */}
               {showSettingsEntry && settingsCatalog && onSetAcpInitialSettings && (
                 <div className={styles.inlineStrip} data-launcher-inline-settings="">
-                  <span className={styles.inlineStripLabel}>
-                    <Icon name="sparkle" size={12} />
-                    <span>{t('sessions.launcherInlineSettingsTitle')}</span>
-                  </span>
+                  <div className={styles.inlineStripHead}>
+                    <span className={styles.inlineStripLabel}>
+                      <Icon name="sparkle" size={12} />
+                      <span>{t('sessions.launcherInlineSettingsTitle')}</span>
+                    </span>
+                    {shownInlineSettings.length > 0 && (
+                      <button
+                        type="button"
+                        className={styles.settingsReset}
+                        data-launcher-inline-settings-reset=""
+                        onClick={() => onSetAcpInitialSettings([])}
+                      >
+                        {t('sessions.launcherSettingsReset')}
+                      </button>
+                    )}
+                  </div>
                   <div className={styles.inlineSettingsGrid}>
                     {settingsCatalog.selectors.map((entry) => {
                       const current = shownInlineSettings.find((item) => item.selector === entry.selector)?.value ?? '';
-                      const known = !current || entry.options.some((choice) => choice.value === current);
+                      const selectorLabel = t(SELECTOR_LABEL[entry.selector]);
+                      const options = buildSettingSelectOptions(entry, current, t('sessions.launcherSettingsDefault'));
                       return (
-                        <label key={entry.selector} className={styles.inlineField}>
-                          <span>{t(SELECTOR_LABEL[entry.selector])}</span>
-                          <select
-                            data-launcher-inline-setting={entry.selector}
+                        <div key={entry.selector} className={styles.inlineField}>
+                          <span>{selectorLabel}</span>
+                          <FilterSelect
+                            label={selectorLabel}
                             value={current}
-                            onChange={(event) => onSetAcpInitialSettings(withInitialSetting(acpInitialSettings, entry.selector, event.target.value, entry.configId))}
-                          >
-                            <option value="">{t('sessions.launcherSettingsDefault')}</option>
-                            {!known && <option value={current}>{current}</option>}
-                            {entry.options.map((choice) => <option key={choice.value} value={choice.value}>{choice.name}</option>)}
-                          </select>
-                        </label>
+                            options={options}
+                            variant="setting"
+                            highlighted={Boolean(current)}
+                            triggerDetail={false}
+                            triggerData={{ 'data-launcher-inline-setting': entry.selector }}
+                            onChange={(nextValue) => onSetAcpInitialSettings(withInitialSetting(acpInitialSettings, entry.selector, nextValue, entry.configId))}
+                          />
+                        </div>
                       );
                     })}
                   </div>
@@ -1771,6 +1786,27 @@ const SELECTOR_LABEL: Record<AcpInitialSettingSelector, string> = {
   thought_level: 'sessions.acpThoughtLabel',
 };
 
+function buildSettingSelectOptions(
+  entry: AcpCatalogSelector,
+  current: string,
+  defaultLabel: string,
+): FilterSelectOption[] {
+  const options: FilterSelectOption[] = [
+    { value: '', label: defaultLabel },
+  ];
+  if (current && !entry.options.some((choice) => choice.value === current)) {
+    options.push({ value: current, label: current });
+  }
+  for (const choice of entry.options) {
+    options.push({
+      value: choice.value,
+      label: choice.name,
+      keywords: choice.value !== choice.name ? choice.value : undefined,
+    });
+  }
+  return options;
+}
+
 function LauncherAdvancedModal({
   acpOptions,
   worktreeOptions,
@@ -2039,11 +2075,16 @@ function LauncherAdvancedModal({
       )}
 
       {settingsCatalog && onSetAcpInitialSettings && (
-        <section className={styles.advancedSection}>
+        <section className={styles.advancedSection} data-launcher-advanced-settings="">
           <div className={styles.advancedSectionHead}>
             <span className={styles.advancedLabel}>{t('sessions.launcherSettingsLabel')}</span>
             {shownInitial.length > 0 && (
-              <button type="button" className={styles.settingsReset} onClick={() => onSetAcpInitialSettings([])}>
+              <button
+                type="button"
+                className={styles.settingsReset}
+                data-launcher-settings-reset=""
+                onClick={() => onSetAcpInitialSettings([])}
+              >
                 {t('sessions.launcherSettingsReset')}
               </button>
             )}
@@ -2051,20 +2092,22 @@ function LauncherAdvancedModal({
           <div className={styles.advancedGrid}>
             {settingsCatalog.selectors.map((entry) => {
               const current = shownInitial.find((item) => item.selector === entry.selector)?.value ?? '';
-              const known = !current || entry.options.some((choice) => choice.value === current);
+              const selectorLabel = t(SELECTOR_LABEL[entry.selector]);
+              const options = buildSettingSelectOptions(entry, current, t('sessions.launcherSettingsDefault'));
               return (
-                <label key={entry.selector} className={styles.advancedField}>
-                  <span className={styles.advancedSubLabel}>{t(SELECTOR_LABEL[entry.selector])}</span>
-                  <select
-                    data-launcher-setting={entry.selector}
+                <div key={entry.selector} className={styles.advancedField}>
+                  <span className={styles.advancedSubLabel}>{selectorLabel}</span>
+                  <FilterSelect
+                    label={selectorLabel}
                     value={current}
-                    onChange={(event) => onSetAcpInitialSettings(withInitialSetting(acpInitialSettings, entry.selector, event.target.value, entry.configId))}
-                  >
-                    <option value="">{t('sessions.launcherSettingsDefault')}</option>
-                    {!known && <option value={current}>{current}</option>}
-                    {entry.options.map((choice) => <option key={choice.value} value={choice.value}>{choice.name}</option>)}
-                  </select>
-                </label>
+                    options={options}
+                    variant="setting"
+                    highlighted={Boolean(current)}
+                    triggerDetail={false}
+                    triggerData={{ 'data-launcher-setting': entry.selector }}
+                    onChange={(nextValue) => onSetAcpInitialSettings(withInitialSetting(acpInitialSettings, entry.selector, nextValue, entry.configId))}
+                  />
+                </div>
               );
             })}
           </div>

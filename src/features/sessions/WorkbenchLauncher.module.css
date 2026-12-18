@@ -548,16 +548,21 @@
 }
 
 .settingsReset {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
   justify-self: start;
   height: 24px;
   padding: 0 var(--space-2);
   border: 0;
   border-radius: var(--radius-pill);
   background: transparent;
-  color: var(--accent);
+  color: var(--accent-ink);
   font-size: var(--fs-micro);
   font-weight: var(--fw-medium);
   box-shadow: none;
+  cursor: pointer;
+  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
 }
 
 .settingsReset:hover {
@@ -1428,6 +1433,14 @@
   border: 1px solid var(--line);
   border-radius: var(--radius-lg);
   background: var(--surface);
+}
+
+.inlineStripHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
 }
 
 .inlineStripLabel {
