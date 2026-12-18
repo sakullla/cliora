@@ -1583,12 +1583,12 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
     writeTimelineSizes(sessionId, measured.reverse());
   }, [sessionId]);
   virtualizer.shouldAdjustScrollPositionOnItemSizeChange ??= (item, _delta, instance) => {
+    const offset = logRef.current?.scrollTop ?? 0;
     if (
       followRef.current
       || pinFrameRef.current !== 0
-      || isFollowBurstActive(followBurstRef.current, { now: performance.now(), userUp: false, scrollbarDrag: scrollbarDragRef.current })
+      || isFollowBurstActive(followBurstRef.current, { now: performance.now(), scrollTop: offset, userUp: false, scrollbarDrag: scrollbarDragRef.current })
     ) return false;
-    const offset = logRef.current?.scrollTop ?? 0;
     // Never let virtualizer overwrite DOM scrollTop from a stale cached scrollOffset (e.g. 0
     // on initial mount or after a pane switch), which would teleport the timeline back to top.
     const virtualOffset = instance.scrollOffset;
@@ -2391,6 +2391,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
       if (step.done) {
         followBurstRef.current = settleFollowBurst(followBurstRef.current, {
           now: performance.now(),
+          currentTop: target.scrollTop,
           tailGraceMs: FOLLOW_WRITE_GRACE_MS,
         });
         rememberPosition(target, true);
@@ -2762,6 +2763,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
           pinning: pinFrameRef.current !== 0
             || isFollowBurstActive(followBurstRef.current, {
               now,
+              scrollTop: clampedTop,
               userUp,
               scrollbarDrag: scrollbarDragRef.current,
             }),

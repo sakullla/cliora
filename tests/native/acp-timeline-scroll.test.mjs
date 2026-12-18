@@ -205,11 +205,56 @@ test('R5: source contracts remove route chips and normal end_turn noise, and col
 
   const procSrc = read('src/features/sessions/acp/AcpProcess.tsx');
   assert.match(procSrc, /choice \?\? \(detail \|\| hasLiveBlockingCard \|\| interrupted\)/);
+  assert.doesNotMatch(procSrc, /processPulse/);
+});
+
+test('R5: matchDispatchesInRange Pass 2 never cross-assigns subagent A reports or mismatched-recipient messages to subagent B', () => {
+  const timeline = [
+    user('u1', 'Run parallel tasks'),
+    sessionMsg('dA', 'Task for worker A', { sender: 'main', recipient: 'sub-A' }),
+    subagent('sub:A', 'sub-A', { title: 'Worker A', state: 'completed' }),
+    // Completion report from sub-A back to main (sender already matches sub-A!)
+    sessionMsg('reportA', 'Worker A finished with 0 errors', { sender: 'sub-A', recipient: 'main' }),
+    // Separate message explicitly addressed to a third recipient not matching sub-B
+    sessionMsg('otherMsg', 'Note for sub-C', { sender: 'main', recipient: 'sub-C' }),
+    // Unclaimed subagent B (no dispatch of its own)
+    subagent('sub:B', 'sub-B', { title: 'Worker B', state: 'completed' }),
+    agent('reply-1', 'Done.'),
+  ];
+
+  const segments = buildSegments(timeline, { turnOpen: false, unifiedProcess: true });
+  const proc = segments.find((segment) => segment.kind === 'process');
+  assert.ok(proc);
+  const rich = processRichEntries(proc);
+  const subA = rich.find((entry) => entry.kind === 'subagent' && entry.id === 'sub:A');
+  const subB = rich.find((entry) => entry.kind === 'subagent' && entry.id === 'sub:B');
+  assert.ok(subA && subA.kind === 'subagent');
+  assert.ok(subB && subB.kind === 'subagent');
+  assert.equal(subA.dispatch?.id, 'dA');
+  assert.equal(subB.dispatch, undefined, 'subagent B must NOT absorb subagent A report or mismatched-recipient message');
+  // Both unmatched session messages remain preserved inside the process rather than dropped or misassigned.
+  assert.ok(rich.some((entry) => entry.kind === 'message' && entry.id === 'reportA'));
+  assert.ok(rich.some((entry) => entry.kind === 'message' && entry.id === 'otherMsg'));
+
+  // Legitimate fallback still works for unaddressed dispatches and temporary projected subagent IDs.
+  const fallbackTimeline = [
+    user('u2', 'Delegate'),
+    sessionMsg('d-anon', 'Inspect config', { sender: null, recipient: null }),
+    subagent('sub:anon', 'sub-real', { title: 'Inspector' }),
+    sessionMsg('d-self', 'Inspect logs', { sender: '27', recipient: '27' }),
+    subagent('sub:proj', 'subagent:call-9', { title: 'Log reader', referenceSessionId: null }),
+  ];
+  const fallbackSegments = buildSegments(fallbackTimeline, { turnOpen: false, unifiedProcess: true });
+  const fallbackRich = processRichEntries(fallbackSegments.find((s) => s.kind === 'process'));
+  const anonSub = fallbackRich.find((e) => e.kind === 'subagent' && e.id === 'sub:anon');
+  const projSub = fallbackRich.find((e) => e.kind === 'subagent' && e.id === 'sub:proj');
+  assert.equal(anonSub.dispatch?.id, 'd-anon');
+  assert.equal(projSub.dispatch?.id, 'd-self');
 });
 
 /* ---------- R7: Programmatic Follow Epoch, Streaming Jump-to-Latest & Tab/Page Restore ---------- */
 
-test('R7: Programmatic Follow Epoch preserves floorTop across same-frame writes and absorbs stale scroll events', () => {
+test('R7: Programmatic Follow Epoch preserves floorTop during settling, refreshes post-settle floorTop, and never intercepts non-wheel upward scrolls', () => {
   let burst = createFollowBurstState();
   // Tab switch / restore starts at stale scrollTop 0 (or total - 2000).
   burst = beginFollowBurst(burst, { now: 1000, currentTop: 0, durationMs: 700, settling: true });
@@ -217,11 +262,11 @@ test('R7: Programmatic Follow Epoch preserves floorTop across same-frame writes 
   assert.equal(burst.floorTop, 0);
   assert.equal(burst.settling, true);
 
-  // A second synchronous scrollToBottomNow write in the same frame sees post-write scrollTop 4200:
-  // floorTop MUST remain 0 (never overwritten with 4200!).
+  // While settling, a second synchronous scrollToBottomNow write in the same frame sees post-write scrollTop 4200:
+  // floorTop MUST remain 0 so delayed pre-write scrollTop=0 events are still absorbed.
   burst = recordFollowWrite(burst, { now: 1002, beforeTop: 4200, graceMs: 120 });
   assert.equal(burst.floorTop, 0);
-  assert.equal(isFollowBurstActive(burst, { now: 1010, userUp: false, scrollbarDrag: false }), true);
+  assert.equal(isFollowBurstActive(burst, { now: 1010, scrollTop: 0, userUp: false, scrollbarDrag: false }), true);
 
   // Delayed browser scroll event reporting stale scrollTop=0 during burst stays pinned and snaps to bottom.
   const staleDecision = evaluateScrollFollowTransition({
@@ -236,23 +281,32 @@ test('R7: Programmatic Follow Epoch preserves floorTop across same-frame writes 
     userUp: false,
     userDown: false,
     scrollbarDrag: false,
-    pinning: isFollowBurstActive(burst, { now: 1015, userUp: false, scrollbarDrag: false }),
+    pinning: isFollowBurstActive(burst, { now: 1015, scrollTop: 0, userUp: false, scrollbarDrag: false }),
   });
   assert.deepEqual(staleDecision, { atBottom: true, snapToBottom: true, clearFollowHold: true });
 
   // Genuine user upward scroll immediately breaks out of burst protection.
-  assert.equal(isFollowBurstActive(burst, { now: 1020, userUp: true, scrollbarDrag: false }), false);
-  assert.equal(isFollowBurstActive(burst, { now: 1020, userUp: false, scrollbarDrag: true }), false);
+  assert.equal(isFollowBurstActive(burst, { now: 1020, scrollTop: 0, userUp: true, scrollbarDrag: false }), false);
+  assert.equal(isFollowBurstActive(burst, { now: 1020, scrollTop: 0, userUp: false, scrollbarDrag: true }), false);
 
-  // Settling keeps a short tail grace instead of dropping protection abruptly.
-  const settled = settleFollowBurst(burst, { now: 1150, tailGraceMs: 120 });
+  // Settling updates floorTop to the settled bottom position (4200) and keeps only a short tail grace.
+  let settled = settleFollowBurst(burst, { now: 1150, currentTop: 4200, tailGraceMs: 120 });
   assert.equal(settled.settling, false);
-  assert.equal(isFollowBurstActive(settled, { now: 1200, userUp: false, scrollbarDrag: false }), true);
-  assert.equal(isFollowBurstActive(settled, { now: 1300, userUp: false, scrollbarDrag: false }), false);
+  assert.equal(settled.floorTop, 4200);
+  assert.equal(isFollowBurstActive(settled, { now: 1200, scrollTop: 4200, userUp: false, scrollbarDrag: false }), true);
+  // A non-wheel upward scroll (e.g. el.scrollTop = 40 or scrollIntoViewIfNeeded) below floorTop - 4 is NOT intercepted!
+  assert.equal(isFollowBurstActive(settled, { now: 1200, scrollTop: 40, userUp: false, scrollbarDrag: false }), false);
+  assert.equal(isFollowBurstActive(settled, { now: 1300, scrollTop: 4200, userUp: false, scrollbarDrag: false }), false);
+
+  // Post-settle streaming writes advance floorTop cleanly instead of sticking at 0.
+  settled = recordFollowWrite(settled, { now: 1230, beforeTop: 4400, graceMs: 120 });
+  assert.equal(settled.floorTop, 4400);
+  assert.equal(isFollowBurstActive(settled, { now: 1240, scrollTop: 4400, userUp: false, scrollbarDrag: false }), true);
+  assert.equal(isFollowBurstActive(settled, { now: 1240, scrollTop: 40, userUp: false, scrollbarDrag: false }), false);
 
   // clearFollowBurst disables protection completely.
   const cleared = clearFollowBurst(burst);
-  assert.equal(isFollowBurstActive(cleared, { now: 1020, userUp: false, scrollbarDrag: false }), false);
+  assert.equal(isFollowBurstActive(cleared, { now: 1020, scrollTop: 4200, userUp: false, scrollbarDrag: false }), false);
 });
 
 test('R7: residual trackpad inertia after jumpToLatest is ignored within 300ms (< 12px) while real upward scrolls win', () => {

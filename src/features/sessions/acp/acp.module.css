@@ -991,11 +991,6 @@ details[open] > summary > .disclosure,
   background: color-mix(in srgb, var(--row-hover) 82%, var(--acp-surface-subtle));
   color: var(--text);
 }
-.processPulse {
-  flex: none; width: 6px; height: 6px; border-radius: 50%;
-  background: var(--accent);
-  animation: acpPulse 1.4s ease-in-out infinite;
-}
 .processSubagents {
   color: var(--text-2); font-weight: var(--fw-medium);
 }
@@ -2797,7 +2792,7 @@ button.autoApproveRow:hover .autoApproveSubject,
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .cursor, .cursor > span, .thoughtPulse, .planCurrentDot, .planPulseDot, .stepPulse, .stepStatus[data-active] > svg, .toolSpinner, .terminalSpinner, .emptySpinner > svg, [data-located], .runStatusPulse, .runStatusSpin, .subagentPulse, .processPulse, .dockReceiptDot { animation: none; }
+  .cursor, .cursor > span, .thoughtPulse, .planCurrentDot, .planPulseDot, .stepPulse, .stepStatus[data-active] > svg, .toolSpinner, .terminalSpinner, .emptySpinner > svg, [data-located], .runStatusPulse, .runStatusSpin, .subagentPulse, .dockReceiptDot { animation: none; }
   .cursor > span { opacity: .65; }
   .agentBody[data-typing] > [data-tone='chat'] > p:last-child::after { animation: none; opacity: .65; }
   .emptyAction:hover:not(:disabled) { transform: none; }

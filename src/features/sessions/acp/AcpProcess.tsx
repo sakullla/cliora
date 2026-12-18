@@ -505,7 +505,6 @@ export const AcpProcess = memo(function AcpProcess({
     <div className={styles.processHead}>
       <button ref={toggleRef} type="button" className={styles.processToggle} aria-expanded={open} aria-controls={bodyId} onClick={toggle}>
         <Icon name="chevronRight" size={12} className={styles.disclosure} />
-        {running && <span className={styles.processPulse} aria-hidden="true" />}
         <span className={styles.processLine}>
           <span className={styles.processTitle}>{processHeading}</span>
           {running && summary.steps > 0 && <span className={styles.processKinds}>{' · '}{t('sessions.acpSubagentSteps', { count: summary.steps })}</span>}

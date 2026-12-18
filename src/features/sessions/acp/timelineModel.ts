@@ -532,6 +532,9 @@ export function buildSegments(timeline: readonly AcpTimelineItem[], options: Seg
       }
     }
     // Pass 2: fallback to nearest unclaimed subagent in the same round (preferring the next subagent).
+    // Never cross-assign a message whose sender/recipient already belongs to another subagent in this
+    // round (e.g. a completion report from subagent A must never attach to subagent B), and never
+    // attach a message with an explicit non-empty recipient that does not match the candidate subagent.
     const hasInterveningReply = (from: number, to: number) => {
       const lo = Math.min(from, to) + 1;
       const hi = Math.max(from, to);
@@ -544,11 +547,28 @@ export function buildSegments(timeline: readonly AcpTimelineItem[], options: Seg
       }
       return false;
     };
+    const canFallbackMatch = (msg: AcpMessageItem, sub: AcpSubagentItem): boolean => {
+      const recipient = (msg.recipient ?? '').trim();
+      if (!recipient) return true;
+      if (idsMatchSubagent(recipient, sub)) return true;
+      // Allow degenerate self-routed opaque IDs (`sender === recipient`) only when targeting an
+      // adapter-projected temporary subagent (`subagent:*`) that has no real referenceSessionId yet.
+      const sender = (msg.sender ?? '').trim();
+      const isTemporaryProjected = sub.sessionId.startsWith('subagent:') && !(sub.referenceSessionId ?? '').trim();
+      return Boolean(sender && sender === recipient && isTemporaryProjected);
+    };
     for (const msgIdx of unmatchedDispatches) {
       const msg = timeline[msgIdx] as AcpMessageItem;
+      const belongsToOtherSubagent = subagents.some((subIdx) => {
+        const sub = timeline[subIdx] as AcpSubagentItem;
+        return idsMatchSubagent(msg.recipient, sub) || idsMatchSubagent(msg.sender, sub);
+      });
+      if (belongsToOtherSubagent) continue;
       let matched = -1;
       for (const subIdx of subagents) {
         if (subIdx <= msgIdx || claimedSubagents.has(subIdx)) continue;
+        const candidate = timeline[subIdx] as AcpSubagentItem;
+        if (!canFallbackMatch(msg, candidate)) continue;
         if (!hasInterveningReply(msgIdx, subIdx)) {
           matched = subIdx;
           break;
@@ -558,6 +578,8 @@ export function buildSegments(timeline: readonly AcpTimelineItem[], options: Seg
         for (let i = subagents.length - 1; i >= 0; i -= 1) {
           const subIdx = subagents[i];
           if (subIdx >= msgIdx || claimedSubagents.has(subIdx)) continue;
+          const candidate = timeline[subIdx] as AcpSubagentItem;
+          if (!canFallbackMatch(msg, candidate)) continue;
           if (!hasInterveningReply(subIdx, msgIdx)) {
             matched = subIdx;
             break;

@@ -1099,6 +1099,7 @@ export type FollowBurstState = {
   epoch: number;
   floorTop: number;
   expiresAt: number;
+  lastWriteAt: number;
   settling: boolean;
   jumpGestureAt: number;
 };
@@ -1108,6 +1109,7 @@ export function createFollowBurstState(): FollowBurstState {
     epoch: 0,
     floorTop: 0,
     expiresAt: -Infinity,
+    lastWriteAt: -Infinity,
     settling: false,
     jumpGestureAt: -Infinity,
   };
@@ -1128,6 +1130,7 @@ export function beginFollowBurst(
     epoch: state.epoch + 1,
     floorTop: active ? Math.min(state.floorTop, params.currentTop) : params.currentTop,
     expiresAt: Math.max(active ? state.expiresAt : -Infinity, params.now + params.durationMs),
+    lastWriteAt: params.now,
     settling: state.settling || params.settling,
     jumpGestureAt: params.isJumpGesture ? params.now : state.jumpGestureAt,
   };
@@ -1137,11 +1140,19 @@ export function recordFollowWrite(
   state: FollowBurstState,
   params: { now: number; beforeTop: number; graceMs: number },
 ): FollowBurstState {
-  const active = state.settling || params.now < state.expiresAt;
+  // While actively converging a jump or tab-switch restore, preserve the pre-burst floorTop
+  // across all convergence writes. Once settled, refresh floorTop to beforeTop (preserving
+  // only same-frame double writes within 20ms) so stale initial floorTop=0 never lingers
+  // and legitimate non-wheel upward scrolls are never intercepted (R7).
+  const sameFrameDoubleWrite = !state.settling
+    && params.now < state.expiresAt
+    && params.now - state.lastWriteAt < 20;
+  const preserveFloor = state.settling || sameFrameDoubleWrite;
   return {
     epoch: state.epoch,
-    floorTop: active ? Math.min(state.floorTop, params.beforeTop) : params.beforeTop,
-    expiresAt: Math.max(active ? state.expiresAt : -Infinity, params.now + params.graceMs),
+    floorTop: preserveFloor ? Math.min(state.floorTop, params.beforeTop) : params.beforeTop,
+    expiresAt: Math.max(state.settling ? state.expiresAt : -Infinity, params.now + params.graceMs),
+    lastWriteAt: params.now,
     settling: state.settling,
     jumpGestureAt: state.jumpGestureAt,
   };
@@ -1149,12 +1160,13 @@ export function recordFollowWrite(
 
 export function settleFollowBurst(
   state: FollowBurstState,
-  params: { now: number; tailGraceMs: number },
+  params: { now: number; currentTop?: number; tailGraceMs: number },
 ): FollowBurstState {
   return {
     epoch: state.epoch,
-    floorTop: state.floorTop,
-    expiresAt: Math.max(params.now + params.tailGraceMs, Math.min(state.expiresAt, params.now + params.tailGraceMs)),
+    floorTop: params.currentTop ?? state.floorTop,
+    expiresAt: params.now + params.tailGraceMs,
+    lastWriteAt: params.now,
     settling: false,
     jumpGestureAt: state.jumpGestureAt,
   };
@@ -1165,6 +1177,7 @@ export function clearFollowBurst(state: FollowBurstState): FollowBurstState {
     epoch: state.epoch + 1,
     floorTop: 0,
     expiresAt: -Infinity,
+    lastWriteAt: -Infinity,
     settling: false,
     jumpGestureAt: -Infinity,
   };
@@ -1172,10 +1185,12 @@ export function clearFollowBurst(state: FollowBurstState): FollowBurstState {
 
 export function isFollowBurstActive(
   state: FollowBurstState,
-  params: { now: number; userUp: boolean; scrollbarDrag: boolean },
+  params: { now: number; scrollTop: number; userUp: boolean; scrollbarDrag: boolean },
 ): boolean {
   if (params.userUp || params.scrollbarDrag) return false;
-  return state.settling || params.now < state.expiresAt;
+  if (state.settling) return params.scrollTop >= state.floorTop - 4;
+  if (params.now < state.expiresAt) return params.scrollTop >= state.floorTop - 4;
+  return false;
 }
 
 export function shouldIgnoreJumpInertia(
