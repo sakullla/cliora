@@ -1405,11 +1405,6 @@ export default {
   acpDiagnosticsMenuTitle: '连接与诊断',
   acpTwiglaneFillDraft: '填入当前对话草稿',
   acpTwiglaneFilledDraft: '已将审阅意见填入当前对话输入框',
-  // 工作台侧栏类型筛选
-  filterKindLabel: '会话类型筛选',
-  railSelectedHidden: '当前选中会话已隐藏',
-  clearKindFilter: '显示全部',
-  noKindFilterMatch: '当前类型下暂无会话',
   // 右侧工程控制台抽屉（Inspector）
   acpInspectorTitle: '控制台',
   acpInspectorOpen: '打开控制台',
@@ -1856,7 +1851,6 @@ export default {
   launcherInlineCopyFilesHint: '创建 Worktree 时从主检出复制未跟踪的相对路径文件（跳过符号链接与已跟踪文件）。',
   launcherInlineCopyFilesCount: '复制 {{count}} 项',
   launcherInlineCopyFilesEdit: '编辑复制清单',
-  launcherInlineSettingsTitle: '会话参数',
   worktreeLogsToggle: '准备日志（{{count}} 行）',
   worktreeCopySummary: '已复制 {{copied}} 个忽略文件',
   worktreeCopySkipped: '跳过 {{skipped}} 个',
@@ -1867,16 +1861,7 @@ export default {
   worktreeCopyStatusFailed: '复制失败',
   worktreeSkipPrepareOpen: '跳过准备并打开线程',
   worktreeCleanFailed: '清理该工作树',
-  // R2: 侧栏筛选、Worktree 徽标、跨会话搜索与已归档批量清理
-  railKindAll: '全部',
-  railKindChat: '对话',
-  railKindTerminal: '终端',
-  railStatusAll: '全部状态',
-  railStatusAttention: '待处理',
-  railStatusRunning: '运行中',
-  railStatusUnread: '未读',
-  railStatusFailed: '失败',
-  railFilterReset: '重置筛选',
+  // R2: Worktree 徽标、跨会话搜索与已归档批量清理
   railWorktreeBadge: 'Worktree',
   railClearArchived: '批量清理',
   railClearArchivedTitle: '逐一核验运行状态与关联 Worktree 后清理已归档会话',
@@ -1932,12 +1917,13 @@ export default {
   openInIdeRefresh: '重新探测',
   openInIdeGroupIde: '代码编辑器',
   openInIdeGroupSystem: '系统工具',
-  // R5: 顶栏显性变更与大纲分轨
+  // R3: 顶栏条件变更纯图标入口与大纲
   stageChangesBtn: '变更',
   stageChangesCount: '变更 ({{count}})',
   stageChangesTitle: '查看文件改动与 Diff',
+  stageChangesTooltip: '查看变更 · {{count}} 个文件',
   stageOutlineBtn: '大纲',
-  stageOutlineTitle: '查看对话大纲与书签',
+  stageOutlineTitle: '查看对话大纲',
   stageTwiglaneDirect: '在 Twiglane 审查',
   // R6: Twiglane 交付收尾条
   deliveryBannerVerifiedCommitted: '已核验提交至 {{oid}}，工作区干净',

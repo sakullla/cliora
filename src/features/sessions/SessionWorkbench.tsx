@@ -40,7 +40,7 @@ import { SessionActivityIcon } from './SessionActivityIcon';
 import { splitActivityGlyph } from './railTitle';
 import type { TerminalTheme } from './terminalTheme';
 import { TERMINAL_FONT_SIZE_DEFAULT, TERMINAL_FONT_SIZE_MAX, TERMINAL_FONT_SIZE_MIN, TERMINAL_LINE_HEIGHT, getTerminalPreferences, setTerminalCursorBlink, setTerminalDensity, setTerminalFontSize, setTerminalScrollSpeed, setTerminalSoundEnabled, setTerminalThemePreference, useTerminalPreferences, type TerminalDensity, type TerminalScrollSpeed, type TerminalThemePreference } from '../../lib/terminalPreferences';
-import { commandActivityTone, commandReplacesTask, computeRailStatusFilters, groupRailSessions, PlaceLabel, SessionRail, type RailProjectPrefill, type RailSession, type RailStatusCandidate, type SessionCommand, type SessionKindFilter, type SessionStatusFilter, type SessionTone } from './SessionRail';
+import { commandActivityTone, commandReplacesTask, groupRailSessions, PlaceLabel, SessionRail, type RailProjectPrefill, type RailSession, type SessionCommand, type SessionTone } from './SessionRail';
 import { remoteSessionMayExist, sessionConfirmedEnded } from './sessionState';
 import { buildAttentionSnapshot, completedTurns } from '../../lib/attention';
 import { notificationPreferences, type NotificationPreferences } from '../../types/attention';
@@ -69,9 +69,7 @@ import {
   remapAcpDraft,
   writeAcpDraft,
 } from './acp/acpDraftStorage';
-import { launchInitialSettings, readAcpConfigCatalog } from './acp/acpConfigCatalog';
 import { isAcpDetailChord, readAcpDetail, toggleAcpDetail } from './acp/acpDetailContext';
-import { clearBookmarks, remapBookmarks } from './acp/bookmarksModel';
 import { clearDiffComments, remapDiffComments } from './acp/diffCommentsModel';
 import { clearDiffKept, remapDiffKept } from './acp/diffKeptModel';
 import { acpDisplayVars, acpNoticeAllowed, acpNoticeChime, acpNoticeEdge, acpZoomAction, type AcpNoticeState } from './acp/acpDisplay';
@@ -90,7 +88,6 @@ import type {
   AcpAttachment,
   AcpEndpointSummary,
   AcpEvent,
-  AcpInitialSetting,
   AcpMcpServer,
   AcpProtocolPreference,
   AcpSessionEnvironment,
@@ -594,6 +591,8 @@ function reviewResultKey(review: TwiglaneReviewState): string {
 }
 
 /** The rail's own actions; the memoised list keeps their identity and reads the latest ones. */
+const EMPTY_OPEN_NATIVE_IDS: ReadonlySet<string> = new Set();
+
 type RailHandlers = {
   onSelect: (id: string, focusTerminal?: boolean) => void;
   onNewSession: () => void;
@@ -605,8 +604,6 @@ type RailHandlers = {
   onToggleSlim: () => void;
   onToggleProjectGroup: (groupKey: string) => void;
   onReorder: (group: string, ids: string[]) => void;
-  onKindFilterChange: (filter: SessionKindFilter) => void;
-  onStatusFilterChange: (filter: SessionStatusFilter) => void;
   onCommitRename: (id: string, name: string) => void;
   onCancelRename: () => void;
 };
@@ -883,8 +880,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   const [attentionSyncSeq, setAttentionSyncSeq] = useState(0);
   const [worktreeMenuBox, setWorktreeMenuBox] = useState<{ top: number; left: number } | null>(null);
   const [railSearch, setRailSearch] = useState('');
-  const [kindFilterState, setKindFilterState] = useState<{ scope: string; filter: SessionKindFilter }>({ scope: activeTargetId, filter: 'all' });
-  const [statusFilterState, setStatusFilterState] = useState<{ scope: string; filter: SessionStatusFilter }>({ scope: activeTargetId, filter: 'all' });
   const [gitRoots, setGitRoots] = useState<Record<string, GitRootInfo>>({});
   const [inboxOpen, setInboxOpen] = useState(false);
   const inboxAnchorRef = useRef<HTMLElement | null>(null);
@@ -1111,9 +1106,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   const [acpPrompt, setAcpPrompt] = useState('');
   const [acpPromptMode, setAcpPromptMode] = useState<AcpSystemPromptMode>('append');
   const [acpServers, setAcpServers] = useState<AcpServerDraft[]>([]);
-  // Mode, model and thought level of the next conversation (ADR-3). Empty keeps
-  // every agent default; the launcher only offers it once the tool has a catalog.
-  const [acpInitialSettings, setAcpInitialSettings] = useState<AcpInitialSetting[]>([]);
   const [inspectorPrefs, setInspectorPrefs] = useState<Record<string, boolean | null>>({});
   const [inspectorStates, setInspectorStates] = useState<Record<string, AcpInspectorSummary>>({});
   const [launchingNew, setLaunchingNew] = useState(false);
@@ -3053,8 +3045,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       // The diff review (comments and kept hunks) follows the conversation to its new id.
       remapDiffComments(oldId, newId);
       remapDiffKept(oldId, newId);
-      // So do its local bookmarks (ADR-7).
-      remapBookmarks(oldId, newId);
     }
     setInspectorPrefs((current) => {
       let changed = false;
@@ -3406,7 +3396,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       // A closed conversation's diff review goes with it.
       clearDiffComments(id);
       clearDiffKept(id);
-      clearBookmarks(id);
     }
     setRenamingSessionId((current) => (current === id ? null : current));
     setInspectorPrefs((current) => {
@@ -3858,7 +3847,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     setAcpPrompt('');
     setAcpPromptMode('append');
     setAcpServers([]);
-    setAcpInitialSettings([]);
     setInteractionChoice(prefill?.interaction ?? null);
     setNewDialogOpen(true);
   }
@@ -4228,11 +4216,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           ...(acpDirectories.length ? { additionalDirectories: acpDirectories } : {}),
           ...(acpPrompt.trim() ? { systemPrompt: { text: acpPrompt.trim(), mode: acpPromptMode } } : {}),
           ...(acpServerSpecs().length ? { mcpServers: acpServerSpecs() } : {}),
-          ...(() => {
-            // Only what the launcher's entry shows for this tool is sent.
-            const settings = launchInitialSettings(acpInitialSettings, readAcpConfigCatalog(effectiveLaunchToolId, acpProtocol));
-            return settings.length ? { acpInitialSettings: settings } : {};
-          })(),
         } : {}),
       };
       const launchAcpEnv: AcpSessionEnvironment | null = !fallback && dialogInteraction === 'acp'
@@ -4480,12 +4463,41 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     await acp.prompt(sessionId, outgoing, attachments);
   }
 
+  /** Stable host scope key for matching live ACP sessions on the same host (R8). */
+  function acpHostScopeKey(session: { projectId: string | null }, snapshot?: AcpSessionSnapshot | null): string {
+    const transport = snapshot?.transport;
+    if (transport?.target === 'endpoint') {
+      return `endpoint:${transport.endpointId ?? transport.host ?? transport.name ?? ''}`;
+    }
+    if (session.projectId?.startsWith('remote:')) {
+      const remoteId = session.projectId.slice('remote:'.length);
+      const targetId = remoteProjects.find((item) => item.id === remoteId)?.targetId;
+      return `remote:${targetId ?? transport?.host ?? session.projectId}`;
+    }
+    if (transport?.target === 'remote') {
+      return `remote:${transport.host ?? transport.name ?? ''}`;
+    }
+    return 'local';
+  }
+
   /** Continue one of the agent's own sessions in a new pane: the same tool, directory and
    *  project, as a conversation that resumes (or loads) that native session. */
   async function resumeNativeConversation(session: WorkbenchSession, nativeId: string) {
     // The conversation keeps the version it negotiated: reopening a v2 session
     // as v1 would hand it a different handshake.
     const original = acpStore.get(session.id)?.snapshot;
+    const targetScope = acpHostScopeKey(session, original);
+    // R8: if a live ACP session on the same host & tool already holds this native session,
+    // focus it directly instead of starting a conflicting duplicate process.
+    for (const [candidateId, summary] of acpStore.summaries().entries()) {
+      if (!acpIsLive(summary) || summary.toolId !== session.toolId) continue;
+      const snap = acpStore.get(candidateId)?.snapshot;
+      if (!snap?.nativeSessionId || snap.nativeSessionId !== nativeId) continue;
+      if (acpHostScopeKey(summary, snap) !== targetScope) continue;
+      onFailure(null);
+      selectSession(candidateId);
+      return;
+    }
     const preference = original?.connection?.preference;
     const result = await native.launchCli({
       ...inheritedBinding(session),
@@ -6377,8 +6389,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     setWorktreeMenuOpen(false);
     setSplit((current) => (current && !current.includes(sessionId) ? null : current));
     setRailSearch((current) => (current ? '' : current));
-    setKindFilterState({ scope: targetId, filter: 'all' });
-    setStatusFilterState({ scope: targetId, filter: 'all' });
     setArchivedCollapsed(false);
     setCollapsedProjects((current) => (current.size ? new Set() : current));
     pendingSelectionId.current = sessionId;
@@ -6885,8 +6895,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     onToggleSlim: () => {},
     onToggleProjectGroup: () => {},
     onReorder: () => {},
-    onKindFilterChange: () => {},
-    onStatusFilterChange: () => {},
     onCommitRename: () => {},
     onCancelRename: () => {},
   });
@@ -6901,8 +6909,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     onToggleSlim: toggleRail,
     onToggleProjectGroup: toggleProjectGroup,
     onReorder: reorderSessions,
-    onKindFilterChange: (filter) => setKindFilterState({ scope: activeTargetId, filter }),
-    onStatusFilterChange: (filter) => setStatusFilterState({ scope: activeTargetId, filter }),
     onCommitRename: commitRenameSession,
     onCancelRename: () => setRenamingSessionId(null),
   };
@@ -6916,59 +6922,33 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   const railToggleSlim = useCallback(() => railHandlers.current.onToggleSlim(), []);
   const railToggleProjectGroup = useCallback((groupKey: string) => railHandlers.current.onToggleProjectGroup(groupKey), []);
   const railReorder = useCallback((group: string, ids: string[]) => railHandlers.current.onReorder(group, ids), []);
-  const railKindFilterChange = useCallback((filter: SessionKindFilter) => railHandlers.current.onKindFilterChange(filter), []);
-  const railStatusFilterChange = useCallback((filter: SessionStatusFilter) => railHandlers.current.onStatusFilterChange(filter), []);
   const railCommitRename = useCallback((id: string, name: string) => railHandlers.current.onCommitRename(id, name), []);
   const railCancelRename = useCallback(() => railHandlers.current.onCancelRename(), []);
-  const scopedAcpCount = useMemo(() => scopedSessions.filter((session) => conversations.has(session.id)).length, [scopedSessions, conversations]);
-  const scopedHasMixedKinds = scopedAcpCount > 0 && scopedAcpCount < scopedSessions.length;
-  const railKindFilter: SessionKindFilter = kindFilterState.scope === activeTargetId ? kindFilterState.filter : 'all';
-  const railStatusFilter: SessionStatusFilter = statusFilterState.scope === activeTargetId ? statusFilterState.filter : 'all';
-  useEffect(() => {
-    if (!scopedHasMixedKinds && railKindFilter !== 'all') {
-      setKindFilterState({ scope: activeTargetId, filter: 'all' });
+  const openNativeIdsByKey = useMemo(() => {
+    const map = new Map<string, Set<string>>();
+    for (const [id, summary] of conversations.entries()) {
+      if (!acpIsLive(summary)) continue;
+      const snap = acpStore.get(id)?.snapshot;
+      const nativeId = snap?.nativeSessionId;
+      if (!nativeId) continue;
+      const key = `${acpHostScopeKey(summary, snap)}\0${summary.toolId}`;
+      let set = map.get(key);
+      if (!set) {
+        set = new Set<string>();
+        map.set(key, set);
+      }
+      set.add(nativeId);
     }
-  }, [scopedHasMixedKinds, railKindFilter, activeTargetId]);
-  const effectiveKindFilter: SessionKindFilter = (!(railDocked && railSlim) && scopedSessions.length > 0 && scopedHasMixedKinds)
-    ? railKindFilter
-    : 'all';
-  const scopedStatusCandidates: RailStatusCandidate[] = useMemo(() => {
-    if (!railSearch.trim()) return railSessions;
-    return scopedSessions.map((session) => {
-      const evidence = taskEvidenceOf(session);
-      const task = taskStateFor(evidence);
-      return {
-        session,
-        kind: conversationOf(session.id) ? 'acp' : 'terminal',
-        bucket: taskBucketFor(task, evidence),
-        attention: attentionIds.has(session.id),
-        unread: unreadIds.has(session.id),
-        tone: sessionTone(session),
-      };
-    });
-  }, [railSearch, railSessions, scopedSessions, attentionIds, unreadIds, conversations, activeOutputIds, codeStatusReviews, commandById, reviewStates, semanticsById, t]);
-  const scopedStatusFilters = useMemo(
-    () => computeRailStatusFilters(scopedStatusCandidates, effectiveKindFilter, railStatusFilter),
-    [scopedStatusCandidates, effectiveKindFilter, railStatusFilter],
-  );
-  useEffect(() => {
-    if (scopedStatusFilters.shouldReset) {
-      setStatusFilterState({ scope: activeTargetId, filter: 'all' });
-    }
-  }, [scopedStatusFilters.shouldReset, activeTargetId]);
-  const effectiveStatusFilter: SessionStatusFilter = (!(railDocked && railSlim) && scopedSessions.length > 0 && !scopedStatusFilters.shouldReset)
-    ? railStatusFilter
-    : 'all';
+    return map;
+  }, [conversations, remoteProjects, acpStore]);
   const switchableSessionIds = useMemo(() => groupRailSessions(railSessions, {
-    kindFilter: effectiveKindFilter,
-    statusFilter: effectiveStatusFilter,
     endedCollapsed,
     archivedCollapsed,
     collapsedProjects,
     narrow: false,
     search: railSearch,
     selectedId,
-  }).renderedIds, [railSessions, effectiveKindFilter, effectiveStatusFilter, endedCollapsed, archivedCollapsed, collapsedProjects, railSearch, selectedId]);
+  }).renderedIds, [railSessions, endedCollapsed, archivedCollapsed, collapsedProjects, railSearch, selectedId]);
   switchableSessionIdsRef.current = switchableSessionIds;
   const railInboxSlot = <GlobalInboxTrigger
     open={inboxOpen}
@@ -6976,7 +6956,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     items={globalInboxItems}
     onToggle={toggleInbox}
   />;
-  const rail = <SessionRail sessions={railSessions} total={scopedSessions.length} hasMixedKinds={scopedHasMixedKinds} scopeKey={activeTargetId} kindFilter={effectiveKindFilter} onKindFilterChange={railKindFilterChange} statusFilter={effectiveStatusFilter} statusFilters={scopedStatusFilters} onStatusFilterChange={railStatusFilterChange} inboxSlot={railInboxSlot} collapsedProjects={collapsedProjects} onToggleProjectGroup={railToggleProjectGroup} onNewSessionForProject={railNewSessionForProject} renamingSessionId={renamingSessionId} onCommitRename={railCommitRename} onCancelRename={railCancelRename} running={runningCount} ended={endedCount} search={railSearch} selectedId={selectedId} narrow={false} slim={railDocked && railSlim} docked={railDocked} drawer={!railDocked} busy={!!busy} canLaunch={terminalTools.length > 0}
+  const rail = <SessionRail sessions={railSessions} total={scopedSessions.length} inboxSlot={railInboxSlot} collapsedProjects={collapsedProjects} onToggleProjectGroup={railToggleProjectGroup} onNewSessionForProject={railNewSessionForProject} renamingSessionId={renamingSessionId} onCommitRename={railCommitRename} onCancelRename={railCancelRename} running={runningCount} ended={endedCount} search={railSearch} selectedId={selectedId} narrow={false} slim={railDocked && railSlim} docked={railDocked} drawer={!railDocked} busy={!!busy} canLaunch={terminalTools.length > 0}
     endedCollapsed={endedCollapsed} archivedCollapsed={archivedCollapsed}
     onToggleEnded={toggleEndedCollapsed} onToggleArchived={toggleArchivedCollapsed} onSearch={setRailSearch} onSelect={railSelect} onNewSession={railNewSession} onOpenMenu={railOpenMenu} onRemove={railRemove} onClearEnded={railClearEnded} onClearArchived={railClearArchived} onToggleSlim={railToggleSlim} onReorder={railReorder} />;
 
@@ -7412,20 +7392,20 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                         onToggle={toggleInbox}
                       />
                     )}
-                    {currentIsAcp && (
-                      <Button
-                        variant="ghost"
+                    {currentIsAcp && currentChangesCount > 0 && (
+                      <IconButton
                         size="sm"
                         className={`${styles.toolButton} ${styles.stageChangesBtn}`}
                         data-tool="inspector"
                         data-stage-changes=""
+                        data-stage-changes-count={currentChangesCount}
                         data-active={(currentInspectorOpen && currentInspectorView === 'changes') || undefined}
-                        data-has-changes={currentChangesCount > 0 || undefined}
+                        data-has-changes="true"
                         data-inspector-warning={(!currentInspectorOpen && currentInspectorBadgeWarning) || undefined}
-                        aria-label={currentChangesCount > 0 ? t('sessions.stageChangesCount', { count: currentChangesCount }) : t('sessions.stageChangesBtn')}
+                        aria-label={t('sessions.stageChangesTooltip', { count: currentChangesCount })}
                         aria-pressed={currentInspectorOpen && currentInspectorView === 'changes'}
                         aria-expanded={currentInspectorOpen}
-                        title={t('sessions.stageChangesTitle')}
+                        title={t('sessions.stageChangesTooltip', { count: currentChangesCount })}
                         onClick={() => {
                           if (currentInspectorOpen && currentInspectorView === 'changes') {
                             toggleInspectorFor(current.id);
@@ -7433,17 +7413,11 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                             acpHandles.current.get(current.id)?.openChanges({ preferDiff: false });
                           }
                         }}
-                        icon={<Icon name="gitCompare" size={14} />}
-                      >
-                        <span className={styles.stageActionLabel}>
-                          {currentChangesCount > 0 ? t('sessions.stageChangesCount', { count: currentChangesCount }) : t('sessions.stageChangesBtn')}
-                        </span>
-                        {currentChangesCount > 0 && (
-                          <span className={styles.stageActionCompactCount} data-stage-changes-count={currentChangesCount}>
-                            {currentChangesCount}
-                          </span>
-                        )}
-                      </Button>
+                        icon={<>
+                          <Icon name="gitCompare" size={15} />
+                          <span className={styles.stageChangesDot} aria-hidden="true" />
+                        </>}
+                      />
                     )}
                     <IconButton size="sm" className={`${styles.toolButton} ${styles.focusBtn}`} aria-pressed={focusMode} aria-label={focusMode ? t('sessions.exitFocusMode') : t('sessions.focusMode')} title={(focusMode ? t('sessions.exitFocusMode') : t('sessions.focusMode')) + ' · ' + t('sessions.focusHint')} onClick={() => setFocusMode((value) => !value)} icon={<Icon name={focusMode ? 'minimize' : 'maximize'} size={15} />} />
                     <IconButton size="sm" className={`${styles.toolButton} ${styles.moreActionBtn}`} data-tool="more" aria-label={t('sessions.moreActions')} aria-haspopup="menu" onClick={(event) => { const rect = event.currentTarget.getBoundingClientRect(); openTerminalMenu(current, rect.right, rect.bottom + 6, event.currentTarget); }} onKeyDown={(event) => { if (!menuKey(event)) return; event.preventDefault(); const rect = event.currentTarget.getBoundingClientRect(); openTerminalMenu(current, rect.right, rect.bottom + 6, event.currentTarget); }} icon={<Icon name="more" size={15} />} />
@@ -7724,15 +7698,19 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                   const failed = !session.running && session.exitCode != null && session.exitCode !== 0;
                   const remotePane = session.projectId?.startsWith('remote:') ? session.projectId : undefined;
                   const canResume = sessionResumable(session);
-                  if (conversations.has(session.id)) return <AcpConversation key={session.id}
-                    store={acpStore} sessionId={session.id} toolName={toolName(session)} active={visible} focused={focused} pane={split ? pane : undefined} header={split && visible ? paneHeader(session) : null}
-                    inspectorOpen={inspectorPrefs[session.id] ?? null}
-                    promptContext={promptContextBySessionId.get(session.id) ?? null} workspaces={businessWorkspaces} dropActive={visible && dropTarget === session.id} findOpen={findOpen && focused}
-                    reattaching={restoringIds.has(session.id)}
-                    canOpenPath={nativeAvailable && !remotePane}
-                    canOpenTwiglane={nativeAvailable && !!session.directory}
-                    canReattachRemote={!!remotePane}
-                    bridge={acpBridge} handles={acpHandles} />;
+                  if (conversations.has(session.id)) {
+                    const scopeKey = `${acpHostScopeKey(session, acpStore.get(session.id)?.snapshot)}\0${session.toolId}`;
+                    return <AcpConversation key={session.id}
+                      store={acpStore} sessionId={session.id} toolName={toolName(session)} active={visible} focused={focused} pane={split ? pane : undefined} header={split && visible ? paneHeader(session) : null}
+                      inspectorOpen={inspectorPrefs[session.id] ?? null}
+                      promptContext={promptContextBySessionId.get(session.id) ?? null} workspaces={businessWorkspaces} dropActive={visible && dropTarget === session.id} findOpen={findOpen && focused}
+                      reattaching={restoringIds.has(session.id)}
+                      canOpenPath={nativeAvailable && !remotePane}
+                      canOpenTwiglane={nativeAvailable && !!session.directory}
+                      canReattachRemote={!!remotePane}
+                      openNativeIds={openNativeIdsByKey.get(scopeKey) ?? EMPTY_OPEN_NATIVE_IDS}
+                      bridge={acpBridge} handles={acpHandles} />;
+                  }
                   const upload = uploads.tasks[session.id];
                   const uploadIncomplete = remotePane && upload && upload.uploaded < upload.total;
                   const ptyGrid = ptyGrids[session.id] ?? null;
@@ -8004,8 +7982,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           endpointRows={endpointRows}
           endpointId={endpointId}
           onChangeEndpointId={(next) => { setEndpointId(next); setDialogError(''); }}
-          acpInitialSettings={acpInitialSettings}
-          onSetAcpInitialSettings={setAcpInitialSettings}
           onReplaceAcpState={(state) => {
             acpProtocolTouched.current = true;
             setAcpProtocol(state.protocol);
@@ -8014,7 +7990,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
             setAcpPromptMode(state.systemPromptMode);
             setAcpServers(state.mcpServers);
             setEndpointId(state.endpointId);
-            setAcpInitialSettings(state.initialSettings);
             setDialogError('');
           }}
           onPickAdditionalFolder={pickAdditionalAcpFolder}

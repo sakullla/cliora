@@ -454,7 +454,7 @@ html[data-native="macos"] .content-workbench > .content-inner { padding-top: 0; 
   .shell[data-sidebar-collapsed="true"] .status-text { display: none; }
 }
 
-/* Workbench: the sessions take the sidebar; the page icons move to one row at its foot. ---- */
+/* Workbench: the sessions take the sidebar; the page icons and compact theme toggle merge into one bottom row. */
 @media (min-width: 761px) {
   .shell[data-context="workbench"] { grid-template-columns: minmax(216px, var(--rail-w, 248px)) minmax(0, 1fr); }
   .shell[data-context="workbench"][data-sidebar-collapsed="true"] { grid-template-columns: var(--rail-folded-w) minmax(0, 1fr); }
@@ -462,17 +462,20 @@ html[data-native="macos"] .content-workbench > .content-inner { padding-top: 0; 
   .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .sidebar { padding-inline: var(--space-2); }
   .shell[data-context="workbench"] .nav { flex: none; }
   .shell[data-context="workbench"] .sidebar-foot { margin-top: var(--space-1); padding-top: var(--space-1); border-top: 0; }
-  .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .sidebar-primary { display: flex; flex: none; align-items: center; gap: var(--space-0_5); min-width: 0; margin-top: var(--space-1_5); padding-top: var(--space-1_5); border-top: 1px solid var(--sidebar-divider); }
+  .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .sidebar-context { order: 1; margin: 0 calc(var(--space-2) * -1); }
+  .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .sidebar-foot { order: 2; margin-top: var(--space-1); padding-top: var(--space-1_5); border-top: 1px solid var(--sidebar-divider); }
+  .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .sidebar-primary { order: 3; display: flex; flex: none; align-items: center; gap: var(--space-0_5); min-width: 0; margin-top: var(--space-1); padding-top: var(--space-1_5); border-top: 1px solid var(--sidebar-divider); }
   .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .nav { flex: 1 1 auto; flex-direction: row; justify-content: flex-start; gap: var(--space-0_5); min-width: 0; margin: 0; padding: 0; overflow: visible; }
   .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .nav-group { display: contents; }
-  .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .nav button { flex: 0 1 30px; justify-content: center; width: 30px; min-width: 26px; min-height: 30px; padding: 0; }
+  .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .nav button { flex: 0 1 26px; justify-content: center; width: 26px; min-width: 24px; height: 28px; min-height: 28px; padding: 0; border-radius: var(--radius-sm); }
   .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .nav-text { display: none; }
   .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .nav-live-pill { display: none; }
-  .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .sidebar-command { order: 2; flex: none; justify-content: center; width: 30px; min-height: 30px; margin: 0 0 0 auto; padding: 0; border-color: transparent; background: transparent; }
+  .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .sidebar-command { order: 2; flex: none; justify-content: center; width: 26px; height: 28px; min-height: 28px; margin: 0 0 0 auto; padding: 0; border-color: transparent; border-radius: var(--radius-sm); background: transparent; }
   .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .sidebar-command:hover:not(:disabled) { border-color: transparent; background: var(--row-hover); }
   .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .sidebar-command > span,
   .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .sidebar-command > kbd { display: none; }
-  .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .sidebar-context { margin: 0 calc(var(--space-2) * -1); }
+  .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .sidebar-primary > .theme-cycle,
+  .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .sidebar-primary > .theme-cycle:hover:not(:disabled) { order: 3; display: grid; flex: none; width: 26px; height: 28px; min-height: 28px; border-radius: var(--radius-sm); }
   .shell[data-context="workbench"][data-sidebar-collapsed="true"] .sidebar-context { align-self: stretch; margin: 0 calc(var(--space-1_5) * -1); }
   .shell[data-context="workbench"][data-sidebar-collapsed="true"] .nav { order: 1; flex: none; gap: var(--space-0_5); margin-top: var(--space-1_5); padding-top: var(--space-1_5); border-top: 1px solid var(--sidebar-divider); }
   .shell[data-context="workbench"][data-sidebar-collapsed="true"] .sidebar-command { order: 2; margin: var(--space-0_5) auto 0; }

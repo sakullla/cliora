@@ -1405,11 +1405,6 @@ export default {
   acpDiagnosticsMenuTitle: 'Connection & diagnostics',
   acpTwiglaneFillDraft: 'Fill into conversation draft',
   acpTwiglaneFilledDraft: 'Review feedback inserted into conversation draft',
-  // Session rail kind filter
-  filterKindLabel: 'Filter by session type',
-  railSelectedHidden: 'Selected session is hidden',
-  clearKindFilter: 'Show all',
-  noKindFilterMatch: 'No sessions of this type',
   // Right-hand engineering Inspector drawer
   acpInspectorTitle: 'Inspector',
   acpInspectorOpen: 'Open inspector',
@@ -1856,7 +1851,6 @@ export default {
   launcherInlineCopyFilesHint: 'Copy untracked relative files from the main checkout into the new Worktree (skips symlinks and git-tracked files).',
   launcherInlineCopyFilesCount: 'Copy {{count}} files',
   launcherInlineCopyFilesEdit: 'Edit copy list',
-  launcherInlineSettingsTitle: 'Session options',
   worktreeLogsToggle: 'Prepare logs ({{count}} lines)',
   worktreeCopySummary: 'Copied {{copied}} ignored files',
   worktreeCopySkipped: '{{skipped}} skipped',
@@ -1867,16 +1861,7 @@ export default {
   worktreeCopyStatusFailed: 'Copy failed',
   worktreeSkipPrepareOpen: 'Skip prepare & open thread',
   worktreeCleanFailed: 'Clean up this worktree',
-  // R2: Rail filters, Worktree badge, cross-session search & archived batch cleanup
-  railKindAll: 'All',
-  railKindChat: 'Chat',
-  railKindTerminal: 'Terminal',
-  railStatusAll: 'All',
-  railStatusAttention: 'Needs action',
-  railStatusRunning: 'Running',
-  railStatusUnread: 'Unread',
-  railStatusFailed: 'Failed',
-  railFilterReset: 'Reset filters',
+  // R2: Worktree badge, cross-session search & archived batch cleanup
   railWorktreeBadge: 'Worktree',
   railClearArchived: 'Clean up',
   railClearArchivedTitle: 'Verify running state and linked Worktrees before cleaning archived sessions',
@@ -1932,12 +1917,13 @@ export default {
   openInIdeRefresh: 'Re-detect',
   openInIdeGroupIde: 'Editors',
   openInIdeGroupSystem: 'System tools',
-  // R5: Explicit header Changes (N) & Outline split
+  // R3: Conditional icon-only header Changes button & Outline
   stageChangesBtn: 'Changes',
   stageChangesCount: 'Changes ({{count}})',
   stageChangesTitle: 'View changed files and Diff',
+  stageChangesTooltip: 'View changes · {{count}} files',
   stageOutlineBtn: 'Outline',
-  stageOutlineTitle: 'View conversation outline and bookmarks',
+  stageOutlineTitle: 'View conversation outline',
   stageTwiglaneDirect: 'Review in Twiglane',
   // R6: Twiglane Delivery Banner
   deliveryBannerVerifiedCommitted: 'Verified commit {{oid}}, worktree clean',

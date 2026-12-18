@@ -109,7 +109,7 @@ const navGroups: { label: string; pages: NavItemId[] }[] = [
  *  pages. Mod+number shortcuts keep working either way. */
 const workbenchNavPages: NavItemId[] = ['sessions', 'home'];
 /** Width of one page icon in the expanded workbench row (see shell.css). */
-const WORKBENCH_NAV_SLOT = 30;
+const WORKBENCH_NAV_SLOT = 26;
 
 /**
  * 一批审阅意见在原生层是一次性消费（文件随即删除），所以这里持有的预览就是唯一副本。
@@ -1304,6 +1304,15 @@ export default function App() {
     finally { ++preferenceEdits.current.tool_icons; setBusy(false); }
   }
 
+  const dockThemeInPrimary = railDocked && wideShell && !sidebarCollapsed;
+  const themeCycleButton = (() => {
+    const index = Math.max(0, themes.findIndex((item) => item.id === bootstrap.preferences.theme));
+    const current = themes[index];
+    const next = themes[(index + 1) % themes.length];
+    const label = `${t('common.theme.switch')} (${t(`common.theme.${current.id}`)} → ${t(`common.theme.${next.id}`)})`;
+    return <button type="button" className="theme-cycle" aria-label={label} title={label} disabled={busy} onClick={() => void updateTheme(next.id)}><Icon name={current.glyph} size={dockThemeInPrimary ? 15 : 16} /></button>;
+  })();
+
   return <ToastScope toasts={toasts}><ToolIconsContext value={bootstrap.preferences.tool_icons ?? {}}><div className="shell" data-sidebar-collapsed={sidebarCollapsed} data-page={page} data-context={railDocked ? 'workbench' : undefined} data-focus={focusLayout || undefined}>
     <a className="skip-link" href="#main" onClick={(event) => { event.preventDefault(); const main = document.getElementById('main'); main?.focus(); main?.scrollTo({ top: 0 }); }}>{t('common.shell.skipToContent')}</a>
     <aside className="sidebar" aria-label={t('common.nav.mainLabel')}>
@@ -1350,6 +1359,7 @@ export default function App() {
           return <button key={item.id} type="button" role="menuitem" aria-keyshortcuts={shortcutAria} onClick={() => { if (isSettings) openSettings(); else void go(item.id as Page); }}><Icon name={item.glyph} size={15} /><span>{t(`common.nav.${item.id}`)}</span><kbd>{shortcutLabel}</kbd></button>;
         })}</RowMenu></div>}
       </nav>
+      {dockThemeInPrimary && themeCycleButton}
       </div>
       <div className="sidebar-foot" data-workbench={railDocked || undefined}>
         {updateOffer && <button type="button" className="sidebar-update" title={t('common.shell.updateTitle', { version: updateOffer.version })} aria-label={t('common.shell.updateTitle', { version: updateOffer.version })} onClick={openAppUpdate}><span className="sidebar-update-glyph" aria-hidden="true"><Icon name="download" size={14} /></span><span className="sidebar-update-text">{t('common.shell.updateAvailable', { version: updateOffer.version })}</span><span className="sidebar-update-action" aria-hidden="true">{t('common.shell.updateAction')}</span></button>}
@@ -1411,8 +1421,8 @@ export default function App() {
           }
           return null;
         })()}
-        {(() => { const index = Math.max(0, themes.findIndex((item) => item.id === bootstrap.preferences.theme)); const current = themes[index]; const next = themes[(index + 1) % themes.length]; const label = `${t('common.theme.switch')} (${t(`common.theme.${current.id}`)} → ${t(`common.theme.${next.id}`)})`; return <button type="button" className="theme-cycle" aria-label={label} title={label} disabled={busy} onClick={() => void updateTheme(next.id)}><Icon name={current.glyph} size={16} /></button>; })()}
-        <div className="theme-switch" role="group" aria-label={t('common.theme.switch')}>{themes.map((item) => { const label = t(`common.theme.${item.id}`); return <button key={item.id} type="button" aria-label={label} title={label} aria-pressed={bootstrap.preferences.theme === item.id} disabled={busy} onClick={() => { if (bootstrap.preferences.theme !== item.id) void updateTheme(item.id); }}><Icon name={item.glyph} size={14} /></button>; })}</div>
+        {!dockThemeInPrimary && themeCycleButton}
+        {!dockThemeInPrimary && <div className="theme-switch" role="group" aria-label={t('common.theme.switch')}>{themes.map((item) => { const label = t(`common.theme.${item.id}`); return <button key={item.id} type="button" aria-label={label} title={label} aria-pressed={bootstrap.preferences.theme === item.id} disabled={busy} onClick={() => { if (bootstrap.preferences.theme !== item.id) void updateTheme(item.id); }}><Icon name={item.glyph} size={14} /></button>; })}</div>}
       </div>
     </aside>
     <main className={`content${page === 'records' || page === 'sessions' ? ' content-locked' : ''}${page === 'sessions' ? ' content-workbench' : ''}`} id="main" tabIndex={-1}>

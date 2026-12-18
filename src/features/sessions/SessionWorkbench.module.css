@@ -40,11 +40,11 @@
   --wb-rail-bg: color-mix(in srgb, var(--sidebar) 66%, var(--surface));
   --wb-rail-well: color-mix(in srgb, var(--text) 4%, transparent);
   --wb-rail-well-hover: color-mix(in srgb, var(--text) 6.5%, transparent);
-  --wb-row-hover: color-mix(in srgb, var(--text) 4.2%, transparent);
+  --wb-row-hover: color-mix(in srgb, var(--text) 4%, transparent);
   --wb-row-selected: var(--surface);
-  --wb-row-selected-line: color-mix(in srgb, var(--text) 8%, transparent);
-  --wb-row-selected-shadow: 0 1px 2px rgb(22 26 34 / 5%), 0 2px 8px -4px rgb(22 26 34 / 8%);
-  --wb-divider: color-mix(in srgb, var(--line) 74%, transparent);
+  --wb-row-selected-line: color-mix(in srgb, var(--text) 7%, transparent);
+  --wb-row-selected-shadow: 0 1px 2px rgb(22 26 34 / 4%);
+  --wb-divider: color-mix(in srgb, var(--line) 70%, transparent);
   --wb-pill-bg: color-mix(in srgb, var(--text) 4.5%, transparent);
   --wb-pill-active-bg: var(--surface);
   --wb-pill-active-shadow: 0 1px 2px rgb(22 26 34 / 6%), 0 0 0 1px rgb(22 26 34 / 6%);
@@ -95,11 +95,11 @@
   --wb-rail-bg: color-mix(in srgb, var(--sidebar) 76%, var(--bg));
   --wb-rail-well: rgb(255 255 255 / 4.5%);
   --wb-rail-well-hover: rgb(255 255 255 / 7.5%);
-  --wb-row-hover: rgb(255 255 255 / 4.8%);
+  --wb-row-hover: rgb(255 255 255 / 4.2%);
   --wb-row-selected: #22242a;
-  --wb-row-selected-line: rgb(255 255 255 / 9%);
-  --wb-row-selected-shadow: 0 1px 2px rgb(0 0 0 / 34%), 0 4px 12px -6px rgb(0 0 0 / 48%);
-  --wb-divider: rgb(255 255 255 / 7%);
+  --wb-row-selected-line: rgb(255 255 255 / 7.5%);
+  --wb-row-selected-shadow: 0 1px 2px rgb(0 0 0 / 26%);
+  --wb-divider: rgb(255 255 255 / 6%);
   --wb-pill-bg: rgb(255 255 255 / 5%);
   --wb-pill-active-bg: #26282f;
   --wb-pill-active-shadow: 0 1px 2px rgb(0 0 0 / 36%), 0 0 0 1px rgb(255 255 255 / 8%);
@@ -389,101 +389,6 @@
 .railTools > .railSearchField { flex: 1 1 0%; min-width: 0; }
 .rail .railNewSquare[data-size] { flex: none; width: 32px; height: 32px; min-height: 32px; padding: 0; border-radius: var(--radius); box-shadow: none; }
 
-/* Segmented kind filter capsule: All / Chat / Terminal. */
-.railKindFilter {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: var(--space-0_5);
-  min-width: 0;
-  padding: var(--space-0_5);
-  border-radius: var(--radius);
-  background: var(--wb-pill-bg);
-}
-.railKindOption,
-.railKindOption:hover:not(:disabled) {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: var(--space-0_75);
-  min-width: 0;
-  height: 24px;
-  min-height: 24px;
-  padding: 0 var(--space-1_5);
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  box-shadow: none;
-  color: var(--text-3);
-  font-size: var(--fs-micro);
-  font-weight: var(--fw-medium);
-  line-height: 1;
-  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease), box-shadow var(--fast) var(--ease);
-}
-.railKindOption > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.railKindOption > em {
-  flex: none;
-  min-width: 14px;
-  padding: 0 var(--space-0_75);
-  border-radius: var(--radius-pill);
-  background: color-mix(in srgb, var(--text) 6%, transparent);
-  color: inherit;
-  font-size: 10px;
-  font-style: normal;
-  font-variant-numeric: tabular-nums;
-  line-height: 14px;
-  text-align: center;
-}
-.railKindOption:hover:not(:disabled):not([aria-pressed='true']) { color: var(--text-2); }
-.railKindOption[aria-pressed='true'],
-.railKindOption[aria-pressed='true']:hover:not(:disabled) {
-  background: var(--wb-pill-active-bg);
-  color: var(--text);
-  font-weight: var(--fw-semibold);
-  box-shadow: var(--wb-pill-active-shadow);
-}
-.railKindOption[aria-pressed='true'][data-kind-option='acp'] > em {
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
-  color: var(--accent-ink);
-}
-.railKindOption:focus-visible { outline: var(--focus-ring); outline-offset: 1px; }
-
-/* Clear hint when the active filter hides the currently selected session. */
-.railFilterNotice {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-  min-width: 0;
-  min-height: 28px;
-  padding: 0 var(--space-1_5) 0 var(--space-2);
-  border-radius: var(--radius-sm);
-  background: color-mix(in srgb, var(--accent-soft) 64%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--accent-line) 65%, transparent);
-  color: var(--text-2);
-  font-size: var(--fs-micro);
-  animation: wbFindIn 140ms var(--ease);
-}
-.railFilterNoticeText { display: inline-flex; align-items: center; gap: var(--space-1); min-width: 0; }
-.railFilterNoticeText > :global(svg) { flex: none; color: var(--accent); }
-.railFilterNoticeText > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.railFilterNoticeClear,
-.railFilterNoticeClear:hover:not(:disabled) {
-  flex: none;
-  height: var(--space-6);
-  min-height: var(--space-6);
-  padding: 0 var(--space-1_5);
-  border: 0;
-  border-radius: var(--radius-pill);
-  background: color-mix(in srgb, var(--accent) 14%, transparent);
-  box-shadow: none;
-  color: var(--accent-ink);
-  font-size: 10px;
-  font-weight: var(--fw-semibold);
-  line-height: 1;
-}
-.railFilterNoticeClear:hover:not(:disabled) { background: var(--accent); color: var(--on-accent); }
-.railFilterNoticeClear:focus-visible { outline: var(--focus-ring); outline-offset: 1px; }
-
 /* Sessions that rang the bell: a single jump to the next one. */
 .railAttention {
   justify-content: flex-start;
@@ -601,17 +506,17 @@
 .groupLabel {
   display: flex;
   align-items: center;
-  gap: var(--space-1_5);
+  gap: var(--space-1);
   min-width: 0;
-  min-height: 26px;
-  padding: var(--space-2) var(--space-1) var(--space-0_5) var(--space-2_5);
+  min-height: 24px;
+  padding: var(--space-1_5) var(--space-1) var(--space-0_5) var(--space-2);
   color: var(--text-3);
   font-size: var(--fs-micro);
   font-weight: var(--fw-semibold);
-  letter-spacing: .05em;
+  letter-spacing: .02em;
 }
 .sessionGroup:first-child .groupLabel { padding-top: var(--space-0_5); }
-.groupLabel em { min-width: 16px; padding: 0 var(--space-1); border-radius: var(--radius-pill); background: color-mix(in srgb, var(--text) 5.5%, transparent); color: inherit; font-style: normal; font-variant-numeric: tabular-nums; font-weight: var(--fw-medium); letter-spacing: 0; line-height: 16px; text-align: center; }
+.groupLabel em { min-width: 14px; padding: 0 var(--space-0_75); border-radius: var(--radius-pill); background: transparent; color: var(--text-3); font-style: normal; font-variant-numeric: tabular-nums; font-weight: var(--fw-medium); letter-spacing: 0; line-height: 16px; text-align: center; opacity: .82; }
 .groupToggle,
 .groupAction {
   display: inline-flex;
@@ -675,11 +580,11 @@
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
-  gap: var(--space-2_5);
+  gap: var(--space-2);
   width: 100%;
   min-width: 0;
-  min-height: 48px;
-  padding: var(--space-1_5) var(--space-2_5) var(--space-1_5) var(--space-2);
+  min-height: 44px;
+  padding: var(--space-1_25) var(--space-2) var(--space-1_25) var(--space-2);
   border: 0;
   border-radius: var(--radius);
   background: transparent;
@@ -831,9 +736,9 @@
 /* Docked in the app sidebar: the sidebar draws the column and its title row sits right above,
    so the rail starts with search and new session, and rows use the sidebar's paper chip. */
 .rail[data-docked] { flex: 1 1 auto; }
-.rail[data-docked] .railHead { padding: var(--space-1) var(--space-2_5) var(--space-1_5); }
+.rail[data-docked] .railHead { padding: var(--space-1) var(--space-2) var(--space-1); }
 .rail[data-docked]:not([data-slim]) .railTitleRow { display: contents; }
-.rail[data-docked] .list { padding-right: var(--space-2); padding-left: var(--space-2_5); }
+.rail[data-docked] .list { padding-right: var(--space-1_5); padding-left: var(--space-2); }
 .rail[data-docked][data-slim] .railHead { padding: var(--space-1) var(--space-1_5) var(--space-1_5); }
 .rail[data-docked][data-slim] .list { padding-inline: var(--space-1); }
 .rail[data-docked] .railSearchField { border-color: transparent; background: var(--sidebar-well); }
@@ -841,10 +746,10 @@
 .rail[data-docked] .railSearchField:focus-within { border-color: var(--accent); background: var(--surface); }
 .rail[data-docked] .session[aria-selected='true'],
 .rail[data-docked] .session[aria-selected='true']:hover:not(:disabled) { background: var(--sidebar-active); box-shadow: var(--sidebar-active-ring); }
-.rail[data-docked]:not([data-slim]) .session[aria-selected='true']::before { left: 3px; width: 3px; height: 18px; opacity: .9; }
+.rail[data-docked]:not([data-slim]) .session[aria-selected='true']::before { left: 2px; width: 2.5px; height: 16px; opacity: .92; }
 .rail[data-docked] .session[aria-selected='true'] .sessionStateDot { border-color: var(--sidebar-active); background: var(--sidebar-active); }
-.rail[data-docked] .session { min-height: 48px; padding-left: var(--space-2_5); border-radius: var(--radius); }
-.rail[data-docked] .sessionIconWrap { width: 30px; height: 30px; background: color-mix(in srgb, var(--text) 3.5%, transparent); box-shadow: none; }
+.rail[data-docked] .session { min-height: 44px; padding-left: var(--space-2); border-radius: var(--radius); }
+.rail[data-docked] .sessionIconWrap { width: 28px; height: 28px; background: color-mix(in srgb, var(--text) 3.5%, transparent); box-shadow: none; }
 .rail[data-docked] .session[aria-selected='true'] .sessionIconWrap { background: color-mix(in srgb, var(--text) 4.5%, transparent); box-shadow: none; }
 .rail[data-docked] .sessionIconWrap[data-tone='bell'],
 .rail[data-docked] .session[aria-selected='true'] .sessionIconWrap[data-tone='bell'] { box-shadow: inset 0 0 0 1px var(--warning-line), 0 0 0 3px color-mix(in srgb, var(--warning) 14%, transparent); }
@@ -1395,9 +1300,8 @@
 .toolLabel { color: inherit; font-size: var(--fs-caption); font-weight: var(--fw-semibold); white-space: nowrap; }
 .terminalActions .interruptBtn[data-variant] { gap: var(--space-1); padding: 0 var(--space-2); }
 .terminalActions .interruptBtn[data-variant]:hover:not(:disabled) { background: var(--danger-soft); color: var(--danger); }
-.terminalActions .toolButton[data-size]:not(.composerTrigger):not(.interruptBtn):not(.reattachBtn):not(.inspectorToggle):not(.stageChangesBtn):not(.stageTwiglaneBtn) { width: 30px; padding: 0; }
+.terminalActions .toolButton[data-size]:not(.composerTrigger):not(.interruptBtn):not(.reattachBtn):not(.inspectorToggle):not(.stageTwiglaneBtn) { width: 28px; padding: 0; }
 .terminalActions .inspectorToggle[data-size],
-.terminalActions .stageChangesBtn[data-size],
 .terminalActions .stageTwiglaneBtn[data-size] {
   width: auto;
   min-width: 28px;
@@ -2449,7 +2353,6 @@
   .composerDock,
   .endedBar,
   .railAttention,
-  .railFilterNotice,
   .stageAttention,
   .liveDot[data-live],
   .sessionIconWrap,
@@ -2466,7 +2369,6 @@
   .launcherBar,
   .launcherGlyph,
   .launcherArrow,
-  .railKindOption,
   .inspectorToggle,
   .recentAction,
   .recentCard,
@@ -2490,8 +2392,6 @@
 .rail[data-strip] .railHead { display: flex; flex: none; align-items: center; padding: var(--space-1_5) var(--space-1) var(--space-1_5) var(--space-2_5); }
 .rail[data-strip] .railTitleRow { min-height: 0; }
 .rail[data-strip] .railSearchField,
-.rail[data-strip] .railKindFilter,
-.rail[data-strip] .railFilterNotice,
 .rail[data-strip] .railFoot { display: none; }
 .rail[data-strip] .railCompactLabel { display: grid; place-items: center; width: 26px; color: var(--text-3); }
 .rail[data-strip] .newSessionBtn[data-size] { order: 9; width: var(--wb-control-h); height: var(--wb-control-h); min-height: var(--wb-control-h); margin-left: var(--space-1); }
@@ -2516,8 +2416,7 @@
 .root[data-narrow] .reattachBtn[data-size] { width: 28px; padding: 0; }
 .root[data-narrow] .reattachBtn .toolLabel { display: none; }
 .root[data-narrow] .inspectorToggle .toolLabel { display: none; }
-.root[data-narrow] .terminalActions .inspectorToggle[data-size],
-.root[data-narrow] .terminalActions .stageChangesBtn[data-size] { width: auto; min-width: 28px; padding: 0 var(--space-1_5); }
+.root[data-narrow] .terminalActions .inspectorToggle[data-size] { width: auto; min-width: 28px; padding: 0 var(--space-1_5); }
 .root[data-narrow] .statusButtonLabel { display: none; }
 
 .root[data-narrow] .empty { padding: var(--space-6) var(--space-5) var(--space-8); }
@@ -2670,9 +2569,8 @@
 .root[data-tight] .statusChip:not([data-salient]) { padding: 0 var(--space-1_5); }
 .root[data-tight] .statusChip:not([data-salient]) .statusLabel { display: none; }
 .root[data-tight] .statusChip[data-salient] .statusLabel > span[aria-hidden='true'] { display: none; }
-.root[data-tight] .terminalActions .toolButton[data-size]:not(.inspectorToggle):not(.stageChangesBtn):not(.stageTwiglaneBtn) { width: 28px; }
-.root[data-tight] .terminalActions .inspectorToggle[data-size],
-.root[data-tight] .terminalActions .stageChangesBtn[data-size] { width: auto; min-width: 28px; padding: 0 var(--space-1_5); }
+.root[data-tight] .terminalActions .toolButton[data-size]:not(.inspectorToggle):not(.stageTwiglaneBtn) { width: 28px; }
+.root[data-tight] .terminalActions .inspectorToggle[data-size] { width: auto; min-width: 28px; padding: 0 var(--space-1_5); }
 .root[data-tight] .statusButtonLabel { display: none; }
 
 /* Synchronously collapse interrupt label on first layout before ResizeObserver/rAF fires. */
@@ -2713,9 +2611,8 @@
 .root[data-compact] .actionGroup { gap: 0; }
 .root[data-compact] .actionGroup + .actionGroup { --group-space: var(--space-1); }
 .root[data-compact] .stageTail .endBtn[data-variant] { margin-left: var(--space-1_5); }
-.root[data-compact] .terminalActions .toolButton[data-size]:not(.inspectorToggle):not(.stageChangesBtn):not(.stageTwiglaneBtn) { width: 26px; }
-.root[data-compact] .terminalActions .inspectorToggle[data-size],
-.root[data-compact] .terminalActions .stageChangesBtn[data-size] { width: auto; min-width: 26px; padding: 0 var(--space-1); }
+.root[data-compact] .terminalActions .toolButton[data-size]:not(.inspectorToggle):not(.stageTwiglaneBtn) { width: 26px; }
+.root[data-compact] .terminalActions .inspectorToggle[data-size] { width: auto; min-width: 26px; padding: 0 var(--space-1); }
 .root[data-compact] .composerTrigger[data-size] { width: 26px; padding: 0; }
 .root[data-compact] .composerTrigger .toolLabel { display: none; }
 .root[data-compact] .interruptBtn[data-size] { width: 26px; padding: 0; }
@@ -2940,52 +2837,7 @@
 .feedbackPath em { color: var(--text-3); font-style: normal; font-weight: var(--fw-regular); }
 .feedbackBody { margin: 0; color: var(--text-1); font-family: var(--font-mono, monospace); font-size: var(--fs-caption); line-height: 1.55; white-space: pre-wrap; overflow-wrap: anywhere; }
 
-/* T6: Rail filters, per-row Worktree badge, streaming logs, stage Changes(N)/Outline split, and cross-session Find */
-.railFilterBar {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-  min-width: 0;
-  max-width: 100%;
-  padding: var(--space-0_5) 0 0;
-}
-
-.railFilterGroup {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--space-0_75);
-  min-width: 0;
-  max-width: 100%;
-}
-
-.railFilterChip {
-  flex: none;
-  height: 22px;
-  padding: 0 var(--space-1_5);
-  border: 1px solid transparent;
-  border-radius: var(--radius-pill);
-  background: var(--wb-pill-bg);
-  color: var(--text-3);
-  font-size: var(--fs-micro);
-  font-weight: var(--fw-medium);
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease), border-color var(--fast) var(--ease);
-}
-
-.railFilterChip:hover {
-  color: var(--text);
-  background: var(--wb-rail-well-hover);
-}
-
-.railFilterChip[aria-pressed='true'] {
-  background: var(--wb-pill-active-bg);
-  color: var(--text);
-  border-color: var(--line);
-  box-shadow: var(--wb-pill-active-shadow);
-}
-
+/* Worktree copy summary, streaming logs, pure-icon stage Changes button, and cross-session Find */
 .worktreeCopySummary {
   display: flex;
   flex-direction: column;
@@ -3106,47 +2958,35 @@
 }
 
 .stageChangesBtn[data-has-changes='true'] {
+  position: relative;
   color: var(--accent);
 }
 
 .stageChangesBtn[data-active='true'],
 .inspectorToggle[data-active='true'] {
-  background: var(--wb-pill-active-bg);
-  color: var(--text);
-  box-shadow: var(--wb-pill-active-shadow);
+  background: var(--accent-soft);
+  color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent-line);
+}
+
+.stageChangesDot {
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 1.5px var(--sidebar);
+  pointer-events: none;
+}
+
+.stageChangesBtn[data-inspector-warning='true'] .stageChangesDot {
+  background: var(--warning);
 }
 
 .stageTwiglaneBtn {
   color: var(--accent);
-}
-
-.stageActionLabel {
-  white-space: nowrap;
-}
-
-.stageActionCompactCount {
-  display: none;
-  padding: 0 var(--space-1);
-  border-radius: var(--radius-pill);
-  background: color-mix(in srgb, var(--accent) 16%, transparent);
-  color: var(--accent);
-  font-size: var(--fs-micro);
-  font-weight: var(--fw-semibold);
-  line-height: 15px;
-  font-variant-numeric: tabular-nums;
-}
-
-.root[data-tight] .stageActionLabel,
-.root[data-compact] .stageActionLabel,
-.root[data-narrow] .stageActionLabel {
-  display: none;
-}
-
-.root[data-tight] .stageActionCompactCount,
-.root[data-compact] .stageActionCompactCount,
-.root[data-narrow] .stageActionCompactCount {
-  display: inline-flex;
-  align-items: center;
 }
 
 .findModeSwitch {

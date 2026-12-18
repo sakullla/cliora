@@ -139,7 +139,7 @@
   color: var(--on-caption-close);
 }
 
-/* Scrollable top-aligned stage: keeps composer & option row in the upper half with ample room below for popovers and quick entries. */
+/* Scrollable prompt-first centered stage: generous breathing room with clear visual focus on composer. */
 .stageScroll {
   display: flex;
   flex: 1 1 auto;
@@ -151,35 +151,35 @@
      band's lower edge, so no control ever sits under the drag region and the title never enters it. */
   margin-top: var(--chrome-h);
   padding: 0 var(--space-6);
-  --launcher-stage-top: var(--space-2);
+  --launcher-stage-top: var(--space-6);
 }
 
 .stageInner {
   display: flex;
   flex-direction: column;
-  gap: var(--space-3_5);
-  width: min(740px, 100%);
+  gap: var(--space-3);
+  width: min(680px, 100%);
   margin: 0 auto;
   padding-top: var(--launcher-stage-top);
   padding-bottom: var(--space-12);
   min-width: 0;
 }
 
-/* Soft greeting header */
+/* Restrained, focused studio header */
 .hero {
   display: flex;
   flex-direction: column;
   align-items: flex-start;
-  gap: var(--space-1_5);
+  gap: var(--space-1);
   text-align: left;
-  margin-bottom: var(--space-0_5);
+  margin-bottom: var(--space-1);
 }
 
 .hero h2 {
   margin: 0;
   color: var(--text);
   font-family: var(--font-display);
-  font-size: 22px;
+  font-size: 21px;
   font-weight: var(--fw-bold);
   letter-spacing: -.025em;
   line-height: 1.25;
@@ -187,9 +187,9 @@
 
 .hero p {
   margin: 0;
-  max-width: 56ch;
+  max-width: 54ch;
   color: var(--text-3);
-  font-size: var(--fs-control);
+  font-size: var(--fs-caption);
   line-height: 1.5;
 }
 
@@ -332,18 +332,18 @@
 .pickerRow {
   display: grid;
   grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
-  gap: var(--space-2_5);
+  gap: var(--space-2);
   align-items: start;
 }
 
 .pickerField {
   display: grid;
-  gap: var(--space-1);
+  gap: var(--space-0_75);
   min-width: 0;
 }
 
 .pickerLabel {
-  padding-left: var(--space-1);
+  padding-left: var(--space-0_5);
   color: var(--text-3);
   font-size: var(--fs-micro);
   font-weight: var(--fw-medium);
@@ -383,31 +383,31 @@
   box-shadow: none;
 }
 
-/* Floating composer card (visually unified with AcpComposer) */
+/* Floating prompt-first composer card (visually unified with AcpComposer) */
 .composerCard {
   display: flex;
   flex-direction: column;
   gap: var(--space-2);
-  padding: var(--space-3) var(--space-3_5) var(--space-2_5);
+  padding: var(--space-3_5) var(--space-4) var(--space-2_5);
   border: 1px solid var(--line-strong);
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius-xl);
   background: var(--acp-surface);
-  box-shadow: var(--shadow-xs);
+  box-shadow: var(--shadow-card);
   transition: border-color var(--fast) var(--ease), box-shadow var(--fast) var(--ease);
 }
 
 .composerCard:focus-within {
   border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-ring);
+  box-shadow: 0 0 0 3px var(--accent-ring), var(--shadow-sm);
 }
 
 .composerTextarea,
 .composerTextarea:focus {
   width: 100%;
   min-width: 0;
-  min-height: 88px;
+  min-height: 92px;
   max-height: 240px;
-  padding: var(--space-1) 0 !important;
+  padding: var(--space-0_5) 0 !important;
   border: 0 !important;
   border-radius: 0;
   background: transparent !important;
@@ -488,17 +488,14 @@
   font-weight: var(--fw-semibold);
 }
 
-/* Grouped direct option pills below the input card: runtime mode vs. session tuning. */
+/* Lightweight borderless single-row runtime control strip directly beneath the composer card. */
 .optionsRow {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: var(--space-2);
-  padding: var(--space-1_5) var(--space-2);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-lg);
-  background: var(--surface);
+  gap: var(--space-1_5) var(--space-2);
+  padding: 0 var(--space-0_5);
 }
 
 .optionsGroup {
@@ -511,21 +508,19 @@
 
 .optionsGroup[data-options-group='tuning'] {
   margin-left: auto;
-  padding-left: var(--space-2);
-  border-left: 1px solid var(--line);
 }
 
 .advancedTrigger {
   display: inline-flex;
   align-items: center;
-  gap: var(--space-1_5);
+  gap: var(--space-1_25);
   height: 28px;
   min-height: 28px;
-  padding: 0 var(--space-2_5);
-  border: 1px solid var(--line);
+  padding: 0 var(--space-2);
+  border: 1px solid transparent;
   border-radius: var(--radius);
-  background: var(--surface-2);
-  color: var(--text-2);
+  background: transparent;
+  color: var(--text-3);
   font-size: var(--fs-micro);
   font-weight: var(--fw-medium);
   white-space: nowrap;
@@ -535,8 +530,8 @@
 }
 
 .advancedTrigger:hover:not(:disabled) {
-  border-color: var(--line-strong);
-  background: var(--surface);
+  border-color: var(--line);
+  background: var(--row-hover);
   color: var(--text);
   box-shadow: none;
 }
@@ -545,29 +540,6 @@
   border-color: var(--accent-line);
   background: var(--accent-soft);
   color: var(--accent);
-}
-
-.settingsReset {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  justify-self: start;
-  height: 24px;
-  padding: 0 var(--space-2);
-  border: 0;
-  border-radius: var(--radius-pill);
-  background: transparent;
-  color: var(--accent-ink);
-  font-size: var(--fs-micro);
-  font-weight: var(--fw-medium);
-  box-shadow: none;
-  cursor: pointer;
-  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
-}
-
-.settingsReset:hover {
-  background: var(--accent-soft);
-  box-shadow: none;
 }
 
 .advancedDot {
@@ -753,25 +725,6 @@
   opacity: 1;
 }
 
-/* Quiet host footer */
-.footRow {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: flex-start;
-  gap: var(--space-3);
-  margin-top: var(--space-1);
-  color: var(--text-3);
-  font-size: var(--fs-micro);
-}
-
-.localBadge {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1_5);
-  color: var(--text-3);
-}
-
 /* Lightweight single-panel Advanced Launch Options modal (R3) */
 /* Spacing states the hierarchy: group title -> first field 4px, field rows 12px apart,
  * groups 20px apart and split by a hairline (ADR-2). */
@@ -912,7 +865,7 @@
   gap: var(--space-0_5);
   padding: var(--space-1);
   border: 1px solid var(--line-strong);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius);
   background: var(--surface);
   box-shadow: var(--shadow-lg);
   overflow-y: auto;
@@ -1166,7 +1119,7 @@
   gap: var(--space-3);
   padding: var(--space-2) var(--space-3);
   border: 1px solid var(--line);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius);
   background: var(--surface-2);
   color: var(--text);
   font-size: var(--fs-caption);
@@ -1231,23 +1184,27 @@
 }
 
 @media (max-height: 760px) {
+  .stageScroll {
+    --launcher-stage-top: var(--space-2);
+  }
   .stageInner {
     padding-bottom: var(--space-8);
     gap: var(--space-2_5);
   }
   .hero {
-    gap: var(--space-1);
+    gap: var(--space-0_5);
     margin-bottom: 0;
   }
   .composerTextarea,
   .composerTextarea:focus {
-    min-height: 68px;
+    min-height: 72px;
   }
 }
 
 @media (max-width: 760px) {
   .stageScroll {
     padding: 0 var(--space-4);
+    --launcher-stage-top: var(--space-3);
   }
   .stageInner {
     padding-bottom: var(--space-8);
@@ -1255,8 +1212,6 @@
   }
   .optionsGroup[data-options-group='tuning'] {
     margin-left: 0;
-    padding-left: 0;
-    border-left: 0;
   }
 }
 
@@ -1424,7 +1379,6 @@
   white-space: nowrap;
 }
 
-.inlineStrip,
 .inlineWorktreeCard {
   display: flex;
   flex-direction: column;
@@ -1432,27 +1386,9 @@
   padding: var(--space-2_5) var(--space-3);
   border: 1px solid var(--line);
   border-radius: var(--radius-lg);
-  background: var(--surface);
+  background: var(--surface-2);
 }
 
-.inlineStripHead {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-}
-
-.inlineStripLabel {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1_25);
-  font-size: var(--fs-micro);
-  font-weight: var(--fw-semibold);
-  color: var(--text-3);
-}
-
-.inlineSettingsGrid,
 .inlineWorktreeGrid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));

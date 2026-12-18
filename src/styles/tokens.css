@@ -29,13 +29,13 @@
   --frame: var(--sidebar);
   --overlay: rgb(15 23 42 / 40%);
 
-  --sidebar-edge: rgb(15 23 42 / 8%);
-  --sidebar-divider: rgb(15 23 42 / 7%);
-  --sidebar-well: rgb(15 23 42 / 4.5%);
+  --sidebar-edge: rgb(15 23 42 / 7%);
+  --sidebar-divider: rgb(15 23 42 / 6%);
+  --sidebar-well: rgb(15 23 42 / 4%);
   --sidebar-well-hover: #ffffff;
-  --sidebar-kbd: rgb(15 23 42 / 6.5%);
+  --sidebar-kbd: rgb(15 23 42 / 6%);
   --sidebar-active: #ffffff;
-  --sidebar-active-ring: 0 0 0 1px rgb(15 23 42 / 7%), 0 1px 2px rgb(15 23 42 / 5%);
+  --sidebar-active-ring: 0 0 0 1px rgb(15 23 42 / 6.5%), 0 1px 2px rgb(15 23 42 / 4%);
 
   /* Text hierarchy — every ink meets WCAG >= 4.5:1 on every reading surface. */
   --text: #111318;
@@ -43,10 +43,10 @@
   --text-3: #565e6d;
 
   /* Translucent hairlines and interactive surface states. */
-  --line: rgb(15 23 42 / 8%);
-  --line-strong: rgb(15 23 42 / 14%);
-  --control-line: rgb(15 23 42 / 12%);
-  --control-line-hover: rgb(15 23 42 / 24%);
+  --line: rgb(15 23 42 / 7.5%);
+  --line-strong: rgb(15 23 42 / 13%);
+  --control-line: rgb(15 23 42 / 11%);
+  --control-line-hover: rgb(15 23 42 / 22%);
 
   --surface-hover: color-mix(in srgb, var(--text) 3%, var(--surface));
   --surface-pressed: color-mix(in srgb, var(--text) 5.5%, var(--surface));
@@ -165,7 +165,7 @@
   --shadow-lg: 0 20px 48px -12px rgb(15 23 42 / 18%), 0 6px 16px -4px rgb(15 23 42 / 8%);
   --shadow-accent: 0 1px 2px rgb(23 125 88 / 22%);
   --inner-highlight: inset 0 1px 0 rgb(255 255 255 / 12%);
-  --shadow-canvas: 0 1px 2px rgb(15 23 42 / 4%);
+  --shadow-canvas: 0 1px 3px rgb(15 23 42 / 3.5%);
   --shadow-card: 0 1px 2px rgb(15 23 42 / 3.5%);
   --shadow-card-hover: 0 4px 12px -4px rgb(15 23 42 / 8%), 0 1px 3px rgb(15 23 42 / 5%);
   --shadow-well-soft: inset 0 1px 1px rgb(15 23 42 / 3.5%);
@@ -234,22 +234,22 @@
   --frame: var(--sidebar);
   --overlay: rgb(6 8 12 / 64%);
 
-  --sidebar-edge: rgb(255 255 255 / 7.5%);
-  --sidebar-divider: rgb(255 255 255 / 6.5%);
-  --sidebar-well: rgb(255 255 255 / 4.5%);
-  --sidebar-well-hover: rgb(255 255 255 / 8%);
-  --sidebar-kbd: rgb(255 255 255 / 8%);
+  --sidebar-edge: rgb(255 255 255 / 6.5%);
+  --sidebar-divider: rgb(255 255 255 / 5.5%);
+  --sidebar-well: rgb(255 255 255 / 4%);
+  --sidebar-well-hover: rgb(255 255 255 / 7.5%);
+  --sidebar-kbd: rgb(255 255 255 / 7.5%);
   --sidebar-active: #232730;
-  --sidebar-active-ring: 0 0 0 1px rgb(255 255 255 / 8%), 0 1px 3px rgb(0 0 0 / 32%);
+  --sidebar-active-ring: 0 0 0 1px rgb(255 255 255 / 7%), 0 1px 2px rgb(0 0 0 / 26%);
 
   --text: #e6e9ef;
   --text-2: #b4bac6;
   --text-3: #959cab;
 
-  --line: rgb(255 255 255 / 7.5%);
-  --line-strong: rgb(255 255 255 / 13%);
-  --control-line: rgb(255 255 255 / 11%);
-  --control-line-hover: rgb(255 255 255 / 22%);
+  --line: rgb(255 255 255 / 7%);
+  --line-strong: rgb(255 255 255 / 12%);
+  --control-line: rgb(255 255 255 / 10.5%);
+  --control-line-hover: rgb(255 255 255 / 20%);
 
   --surface-hover: color-mix(in srgb, var(--text) 4.5%, var(--surface));
   --surface-pressed: color-mix(in srgb, var(--text) 8%, var(--surface));
@@ -328,7 +328,7 @@
   --shadow-lg: 0 24px 56px -14px rgb(0 0 0 / 78%), 0 8px 20px -6px rgb(0 0 0 / 50%);
   --shadow-accent: 0 1px 3px rgb(0 0 0 / 36%);
   --inner-highlight: inset 0 1px 0 rgb(255 255 255 / 12%);
-  --shadow-canvas: 0 1px 3px rgb(0 0 0 / 26%);
+  --shadow-canvas: 0 1px 3px rgb(0 0 0 / 22%);
   --shadow-card: 0 1px 2px rgb(0 0 0 / 28%);
   --shadow-card-hover: 0 6px 18px -6px rgb(0 0 0 / 48%);
   --shadow-well-soft: inset 0 1px 1px rgb(0 0 0 / 20%);
