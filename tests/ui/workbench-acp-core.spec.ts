@@ -268,7 +268,12 @@ test('in-session find highlights matches, steps through hits, and closes cleanly
   await openWorkbench(page);
 
   await expect(page.locator('[data-acp-body="a1"]')).toContainText('自动刷新 token');
-  await page.getByRole('region', { name: '当前会话' }).getByRole('button', { name: /查找|搜索/ }).first().click();
+  const stage = page.getByRole('region', { name: '当前会话' });
+  await expect(stage.getByRole('button', { name: /查找|搜索/ })).toHaveCount(0);
+  await stage.locator('[data-tool="more"]').click();
+  const stageMenu = page.locator('[data-workbench-menu="root"]');
+  await expect(stageMenu).toBeVisible();
+  await stageMenu.locator('[data-stage-menu-find]').click();
 
   const findInput = page.locator('[data-acp-find] input, input[aria-label*="会话内查找"], input[placeholder*="查找"]').first();
   await expect(findInput).toBeVisible();
