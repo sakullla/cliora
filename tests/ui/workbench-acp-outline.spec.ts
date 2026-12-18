@@ -76,73 +76,52 @@ test('the outline lists every turn and a click brings its prompt to the top of t
   await expect(rows.nth(1)).toHaveAttribute('aria-current', 'true');
 });
 
-test('bookmarks toggle on messages, filter the outline, persist locally and are walked with Alt+B', async ({ page }) => {
+test('R6: message bookmarks and outline bookmark filter are removed, and stale localStorage bookmarks are ignored cleanly', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+  await page.addInitScript(() => {
+    localStorage.setItem('cliora:acp-bookmarks', JSON.stringify({ a1: ['u2', 'm3'] }));
+  });
   await installAcpMock(page, { conversations: [outlineSnapshot()] });
   await openWorkbench(page);
   const body = page.locator('[data-acp-body="a1"]');
 
   const second = body.locator('[data-item-id="u2"]');
   await second.hover();
-  const bookmark = second.locator('[data-acp-bookmark]');
-  await bookmark.click();
-  await expect(bookmark).toHaveAttribute('aria-pressed', 'true');
-  // A bookmarked prompt keeps its pressed bookmark in sight without hovering.
-  await page.mouse.move(0, 0);
-  await expect(bookmark).toBeVisible();
-  await expect.poll(() => bookmark.evaluate((node) => getComputedStyle(node).opacity)).toBe('1');
-
-  const third = body.locator('[data-item-id="m3"]');
-  await third.hover();
-  await third.locator('[data-acp-bookmark]').click();
-
-  await expect.poll(() => page.evaluate(() => JSON.parse(localStorage.getItem('cliora:acp-bookmarks') ?? '{}'))).toEqual({ a1: ['u2', 'm3'] });
+  await expect(body.locator('[data-acp-bookmark]')).toHaveCount(0);
+  await expect(body.locator('[data-bookmarked]')).toHaveCount(0);
 
   const outline = await openOutline(page);
-  const filter = outline.locator('[data-acp-outline-bookmarks]');
-  await expect(filter).toContainText('2');
-  await filter.click();
-  await expect(filter).toHaveAttribute('aria-pressed', 'true');
-  await expect(outline.locator('[data-acp-outline-turn]')).toHaveCount(2);
-  await expect(outline.locator('[data-acp-outline-turn]').nth(0)).toContainText('第二问');
-  await expect(outline.locator('[data-acp-outline-turn]').nth(1)).toContainText('第三问');
+  await expect(outline.locator('[data-acp-outline-bookmarks]')).toHaveCount(0);
+  await expect(outline.locator('[data-acp-outline-turn]')).toHaveCount(3);
 
-  // Alt+B walks the bookmarks in conversation order and wraps; Alt+Shift+B goes back.
+  // Alt+B / Alt+Shift+B no longer jump or throw errors.
   await body.locator('[role="log"]').focus();
   await page.keyboard.press('Alt+b');
-  await expect(body.locator('[data-item-id="u2"][data-located]')).toHaveCount(1);
-  await page.keyboard.press('Alt+b');
-  await expect(body.locator('[data-item-id="m3"][data-located]')).toHaveCount(1);
-  await page.keyboard.press('Alt+b');
-  await expect(body.locator('[data-item-id="u2"][data-located]')).toHaveCount(1);
   await page.keyboard.press('Alt+Shift+B');
-  await expect(body.locator('[data-item-id="m3"][data-located]')).toHaveCount(1);
-
-  // Removing the last bookmark of a turn drops it from the filtered outline.
-  await second.hover();
-  await bookmark.click();
-  await expect(outline.locator('[data-acp-outline-turn]')).toHaveCount(1);
+  await expect(body.locator('[data-located]')).toHaveCount(0);
+  expect(pageErrors).toEqual([]);
 });
 
-test('a bookmarked reply whose tools float below its body keeps the pressed star in sight without covering the next row', async ({ page }) => {
+test('a reply whose tools float below its body reveals streamlined hover actions without bookmark star and hides when unhovered', async ({ page }) => {
   await installAcpMock(page, { conversations: [outlineSnapshot()] });
   await openWorkbench(page);
   const body = page.locator('[data-acp-body="a1"]');
-  // The reply after the process has no head row: its actions float under the body.
+  // The reply after the process has no head row: its actions float under the body on hover.
   const reply = body.locator('[data-item-id="m1"]');
   await expect(reply).not.toHaveAttribute('data-head', /.*/);
+  const actions = reply.locator('[data-acp-message-actions]');
+  await expect(actions).toBeAttached();
+  await expect(actions.locator('[data-acp-bookmark]')).toHaveCount(0);
+  await expect(actions.locator('[data-acp-quote]')).toBeAttached();
+  await expect.poll(() => actions.evaluate((node) => getComputedStyle(node).pointerEvents)).toBe('none');
+
   await reply.hover();
-  const star = reply.locator('[data-acp-message-actions] [data-acp-bookmark]');
-  await star.click();
-  await expect(star).toHaveAttribute('aria-pressed', 'true');
+  await expect.poll(() => actions.evaluate((node) => getComputedStyle(node).pointerEvents)).toBe('auto');
+  await expect.poll(() => actions.locator('[data-acp-quote]').evaluate((node) => getComputedStyle(node).opacity)).toBe('1');
 
   await page.mouse.move(0, 0);
-  await expect.poll(() => star.evaluate((node) => getComputedStyle(node).opacity)).toBe('1');
-  // The row stays inside the reply's own box, so the next item is never covered.
-  const overhang = await reply.evaluate((node) => {
-    const tools = node.querySelector('[data-acp-message-actions]') as HTMLElement;
-    return tools.getBoundingClientRect().bottom - node.getBoundingClientRect().bottom;
-  });
-  expect(overhang).toBeLessThanOrEqual(0.5);
+  await expect.poll(() => actions.evaluate((node) => getComputedStyle(node).pointerEvents)).toBe('none');
 });
 
 test('at 720px the outline fits the overlay drawer and a click closes it onto the turn', async ({ page }) => {

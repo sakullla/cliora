@@ -149,7 +149,7 @@ test('R1: Home project card prefills Worktree launcher with inline controls, @/s
   });
 });
 
-test('R2: Sidebar groups linked worktrees under canonical main checkout, exposes filters & always-reachable search, and wires cross-session ACP search preserving Secret placeholders', async ({ page }) => {
+test('R2: Sidebar groups linked worktrees under canonical main checkout, removes redundant kind/status filter pills while keeping search, and wires cross-session ACP search preserving Secret placeholders', async ({ page }) => {
   const secretToken = '{{cliora-secret:12345678-1234-4123-8123-123456789abc}}';
   const snapMain = snapshot({
     id: 'acp-main',
@@ -210,40 +210,29 @@ test('R2: Sidebar groups linked worktrees under canonical main checkout, exposes
   await wtRow.click();
   await expect(page.locator('[data-stage-git-chip]')).toContainText('feat/canary');
 
-  // R1: All 3 sessions are running (no attention/unread/failed) so the single running bucket covers all sessions -> status filter bar stays hidden.
+  // R2: Type and status filter bars are removed from the sidebar, keeping space for groups and always-reachable search.
+  await expect(page.locator('[data-rail-kind-filter]')).toHaveCount(0);
   await expect(page.locator('[data-rail-status-filter]')).toHaveCount(0);
 
-  // Rail search is visible even with only 3 sessions (< 4), and kind filter works cleanly.
+  // Rail search is visible even with only 3 sessions (< 4) and filters sessions cleanly.
   const railSearch = page.getByRole('searchbox', { name: /搜索会话/ });
   await expect(railSearch).toBeVisible();
-  await page.locator('[data-filter-kind="terminal"]').click();
-  await expect(page.locator('[data-session-id="pty-term"]')).toBeVisible();
+  await railSearch.fill('Feature worktree');
+  await expect(page.locator('[data-session-id="acp-wt"]')).toBeVisible();
   await expect(page.locator('[data-session-id="acp-main"]')).toHaveCount(0);
-  await page.locator('[data-filter-kind="all"]').click();
+  await railSearch.fill('');
+  await expect(page.locator('[data-session-id="acp-main"]')).toBeVisible();
 
-  // R1: When the terminal session fails, status filter bar appears with ONLY non-empty buckets ('running' and 'failed', never 'attention'/'unread'),
-  // and removing the failed session auto-resets statusFilter back to 'all' and hides the status bar again.
+  // Even when a session exits with failure, no redundant status filter bar appears and removing it works cleanly.
   await page.evaluate(() => {
     const w = window as unknown as { __acpEmit?: (event: string, payload: unknown) => void };
     w.__acpEmit?.('cliora:session-exit', { sessionId: 'pty-term', exitCode: 1 });
   });
-  const statusBar = page.locator('[data-rail-status-filter]');
-  await expect(statusBar).toBeVisible();
-  await expect(statusBar.locator('[data-filter-status="all"]')).toBeVisible();
-  await expect(statusBar.locator('[data-filter-status="running"]')).toBeVisible();
-  await expect(statusBar.locator('[data-filter-status="failed"]')).toBeVisible();
-  await expect(statusBar.locator('[data-filter-status="attention"]')).toHaveCount(0);
-  await expect(statusBar.locator('[data-filter-status="unread"]')).toHaveCount(0);
-
-  await statusBar.locator('[data-filter-status="failed"]').click();
-  await expect(page.locator('[data-session-id="pty-term"]')).toBeVisible();
-  await expect(page.locator('[data-session-id="acp-main"]')).toHaveCount(0);
-
+  await expect(page.locator('[data-rail-status-filter]')).toHaveCount(0);
   const ptyRow = page.locator('[data-session-id="pty-term"]').locator('..');
   await ptyRow.hover();
   await ptyRow.getByRole('button', { name: /移除|关闭/ }).click();
   await expect(page.locator('[data-session-id="pty-term"]')).toHaveCount(0);
-  await expect(statusBar).toHaveCount(0);
   await expect(page.locator('[data-session-id="acp-main"]')).toBeVisible();
 
   // Select ACP chat and open Find overlay via the stage More menu, verify toggle-close via stage More menu, then reopen for cross-session search.
@@ -445,10 +434,13 @@ test('R4 & R5: Companion Terminal drawer is isolated from rail and fills ACP dra
 
   await openAcpWorkbench(page);
 
-  // R3 & R5: Minimalist stage header retains Changes (2), Focus, and More while removing secondary buttons.
+  // R3 & R5: Minimalist stage header retains icon-only Changes (count=2, no text label), Focus, and More while removing secondary buttons.
   const changesBtn = page.locator('[data-stage-changes]');
   await expect(changesBtn).toBeVisible();
-  await expect(changesBtn).toContainText('变更 (2)');
+  await expect(changesBtn).toHaveAttribute('data-stage-changes-count', '2');
+  await expect(changesBtn).toHaveAttribute('aria-label', /2/);
+  await expect(changesBtn).toHaveAttribute('title', /2/);
+  await expect(changesBtn).not.toContainText('变更');
   await expect(page.locator('[data-stage-outline]')).toHaveCount(0);
   await expect(page.locator('[data-tool="companion-terminal"]')).toHaveCount(0);
   await expect(page.locator('[data-open-ide-primary]')).toHaveCount(0);

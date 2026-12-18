@@ -235,7 +235,7 @@ export function searchAcpTimeline(
   const timeline = snapshot.timeline ?? [];
   if (!timeline.length) return [];
 
-  const groupByItem = groupIdByItem(buildSegments(timeline, segmentOptions(snapshot)));
+  const groupByItem = groupIdByItem(buildSegments(timeline, { ...segmentOptions(snapshot), unifiedProcess: true }));
   const terminalsById = new Map<string, AcpTerminal>();
   for (const terminal of snapshot.terminals ?? []) {
     terminalsById.set(terminal.terminalId, terminal);
@@ -428,7 +428,7 @@ export function searchOpenAcpSessions(
     const timeline = entry.snapshot.timeline ?? [];
     if (!timeline.length) continue;
 
-    const groupByItem = groupIdByItem(buildSegments(timeline, segmentOptions(entry.snapshot)));
+    const groupByItem = groupIdByItem(buildSegments(timeline, { ...segmentOptions(entry.snapshot), unifiedProcess: true }));
     const terminalsById = new Map<string, AcpTerminal>();
     for (const terminal of entry.snapshot.terminals ?? []) {
       terminalsById.set(terminal.terminalId, terminal);

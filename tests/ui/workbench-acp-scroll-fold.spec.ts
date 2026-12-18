@@ -265,6 +265,10 @@ test('R5: running compaction lifts to Layer-2 dynamic status without body placeh
   });
 
   await expect(statusPill).toHaveCount(0);
+  // R5: completed compaction settles inside the turn's folded work process instead of cluttering the main thread.
+  const process = body.locator('[role="log"] [data-acp-process]').first();
+  await expect(process).toBeVisible();
+  await process.locator('button').first().click();
   const completedMark = body.locator('[role="log"] [data-code="compaction_completed"]');
   await expect(completedMark).toBeVisible();
   await expect(completedMark).toContainText('较早的上下文已压缩');

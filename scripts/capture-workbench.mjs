@@ -77,10 +77,9 @@ async function installMacosChrome(page) {
   });
 }
 
-async function installWorkbenchFixture(page, { theme, empty = false, acpMode = null, remoteState = null, locale = 'zh-CN', bookmarks = null }) {
+async function installWorkbenchFixture(page, { theme, empty = false, acpMode = null, remoteState = null, locale = 'zh-CN' }) {
   const transcripts = { s1: b64(ptyTranscript), s2: b64(claudeTranscript), r1: b64(ptyTranscript) };
-  await page.addInitScript(({ theme, transcripts, blank, language, acpMode, remoteState, acpDiffMissing, reviewTokensOld, reviewTokensNew, bookmarks }) => {
-    if (bookmarks) try { localStorage.setItem('cliora:acp-bookmarks', JSON.stringify(bookmarks)); } catch { /* ignore */ }
+  await page.addInitScript(({ theme, transcripts, blank, language, acpMode, remoteState, acpDiffMissing, reviewTokensOld, reviewTokensNew }) => {
     try { localStorage.setItem('cliora:language', language); } catch { /* ignore */ }
     const names = { codex: 'Codex', claude_code: 'Claude Code', grok: 'Grok', pi: 'Pi', open_code: 'OpenCode' };
     const facet = { state: 'available', reason: '' };
@@ -227,6 +226,7 @@ async function installWorkbenchFixture(page, { theme, empty = false, acpMode = n
         { name: 'review', description: '审查当前工作区改动', hint: null },
         { name: 'compact', description: '压缩上下文，保留要点', hint: null },
         { name: 'init', description: '生成或更新 AGENTS.md', hint: '目录' },
+        { name: 'status', description: '查看当前会话与上下文占用', hint: null },
       ],
       config: acpConfigObj,
       info: { title: '工具栏间距改用共享令牌', updatedAt: null, usage: { used: acpMode === 'commands' ? 168000 : 48200, size: 200000, cost: { amount: 0.0412, currency: 'USD' } } },
@@ -437,7 +437,7 @@ async function installWorkbenchFixture(page, { theme, empty = false, acpMode = n
         }
       },
     });
-  }, { theme, transcripts, blank: empty, language: String(locale).toLowerCase().startsWith('en') ? 'en' : 'zh', acpMode, remoteState, acpDiffMissing, reviewTokensOld, reviewTokensNew, bookmarks });
+  }, { theme, transcripts, blank: empty, language: String(locale).toLowerCase().startsWith('en') ? 'en' : 'zh', acpMode, remoteState, acpDiffMissing, reviewTokensOld, reviewTokensNew });
 }
 
 /** Open the inspector's 大纲 tab and return the outline list. */
@@ -605,20 +605,10 @@ export const workbenchScenes = [
     },
   },
   {
-    name: 'workbench-acp-outline', title: 'Chat/ACP · 对话大纲与书签', state: 'inspector outline with turn states, bookmarked messages starred in the log', acpMode: 'outline', bookmarks: { acp1: ['u2', 'm3'] },
+    name: 'workbench-acp-outline', title: 'Chat/ACP · 对话大纲', state: 'inspector outline with turn states and jump navigation', acpMode: 'outline',
     run: async (page, { t }) => {
       const outline = await openOutline(page, t);
-      await outline.locator('[data-acp-outline-bookmarks]').waitFor();
-      await page.locator('[data-acp-body="acp1"] [data-item-id="u2"] [data-acp-bookmark][aria-pressed="true"]').waitFor();
-    },
-  },
-  {
-    name: 'workbench-acp-outline-bookmarks', title: 'Chat/ACP · 大纲只看书签', state: 'outline filtered to bookmarked turns', acpMode: 'outline', bookmarks: { acp1: ['u2', 'm3'] },
-    run: async (page, { t }) => {
-      const outline = await openOutline(page, t);
-      await outline.locator('[data-acp-outline-bookmarks]').click();
-      await outline.locator('[data-acp-outline-bookmarks][aria-pressed="true"]').waitFor();
-      await page.waitForFunction(() => document.querySelectorAll('[data-acp-outline-turn]').length === 2);
+      await outline.locator('[data-acp-outline-turn]').nth(2).waitFor();
     },
   },
   {
@@ -660,7 +650,7 @@ export async function runWorkbenchCapture({ browser, url, out, themes = ['light'
       page = await context.newPage();
       page.setDefaultTimeout(30000);
       page.on('pageerror', (error) => shot.pageErrors.push(error.message));
-      await installWorkbenchFixture(page, { theme, empty: !!scene.empty, acpMode: scene.acpMode ?? null, remoteState: scene.remoteState ?? null, locale: browserLocale(language), bookmarks: scene.bookmarks ?? null });
+      await installWorkbenchFixture(page, { theme, empty: !!scene.empty, acpMode: scene.acpMode ?? null, remoteState: scene.remoteState ?? null, locale: browserLocale(language) });
       await page.addInitScript(installPromptFixtureBridge);
       if (scene.macos) await installMacosChrome(page);
       await page.goto(url);
@@ -687,7 +677,7 @@ export async function runWorkbenchCapture({ browser, url, out, themes = ['light'
   return writeGallery(out, {
     title: '工作台与 Chat/ACP 捕获',
     manifestName: 'capture-workbench-manifest.json',
-    description: '覆盖启动器、对话主栏、过程胶囊与 Ctrl+O 详细过程、输入卡与建议下一句、阻塞卡、Diff 抽屉（保留 Hunk 与批注）、回到此处、大纲与书签、PTY 分屏、macOS 48px 折叠侧栏与 720px 窄屏。',
+    description: '覆盖启动器、对话主栏、过程胶囊与 Ctrl+O 详细过程、输入卡与建议下一句、阻塞卡、Diff 抽屉（保留 Hunk 与批注）、回到此处、对话大纲、PTY 分屏、macOS 48px 折叠侧栏与 720px 窄屏。',
     invocation,
     shots,
     failures,

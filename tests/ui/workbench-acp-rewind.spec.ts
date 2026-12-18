@@ -220,8 +220,9 @@ for (const scenario of NO_ENTRY_CASES) {
       await prompt(id).hover();
       await expect(prompt(id).locator('[data-acp-rewind]')).toHaveCount(0);
     }
-    // The bookmark stays on every prompt: only the rewind entry is gated.
-    await expect(prompt('u1').locator('[data-acp-bookmark]')).toHaveCount(1);
+    // Per R6 bookmarks are removed; other prompt actions (e.g. reuse/copy) stay on every prompt while rewind is gated.
+    await expect(prompt('u1').locator('[data-acp-bookmark]')).toHaveCount(0);
+    await expect(prompt('u1').locator('[data-acp-reuse]')).toHaveCount(1);
   });
 }
 

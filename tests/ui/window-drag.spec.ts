@@ -32,6 +32,12 @@ test('Windows titlebar drag regions trigger window_start_dragging without lockin
         info: { title: '窗口拖动测试会话', updatedAt: null, usage: null },
       }),
     ],
+    worktreeChanges: {
+      available: true,
+      branch: 'main',
+      files: [{ path: 'src/App.tsx', status: 'modify', staged: false, unstaged: true, additions: 1, deletions: 0 }],
+      truncated: false,
+    },
   });
 
   await page.goto('/');

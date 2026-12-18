@@ -539,6 +539,17 @@ test('a step waiting on an outside-directory access card reads "awaiting approva
 
   const body = page.locator('[data-acp-body="a1"]');
   const log = body.getByRole('log');
+  // The timeline keeps a short receipt visible even while the turn process starts collapsed; the dock alone carries the title.
+  const receipt = log.locator('[data-card="access-receipt"]');
+  await expect(receipt).toContainText('等待你的批准');
+  await expect(receipt.getByRole('button', { name: /查看/ })).toBeVisible();
+  await expect(receipt).not.toContainText('需要你的审批');
+  await expect(body.getByText('需要你的审批：读取会话目录外的文件')).toHaveCount(1);
+
+  // Expanding the turn process reveals the blocked tool step reading "awaiting approval" without a timer.
+  const proc = log.locator('[data-acp-process]').first();
+  await expect(proc).toBeVisible();
+  await proc.locator('button').first().click();
   const step = log.locator('[data-item-id="tool:a1"]');
   await expect(step).toBeVisible();
   await expect(step).toHaveAttribute('data-step-status', 'waiting');
@@ -546,13 +557,6 @@ test('a step waiting on an outside-directory access card reads "awaiting approva
   await expect(step).not.toContainText('执行中');
   await expect(step.locator('[data-acp-took]')).toHaveCount(0);
   await expect(step.locator('[data-active]')).toHaveCount(0);
-
-  // The timeline keeps a short receipt; the request's title shows once, in the dock.
-  const receipt = log.locator('[data-card="access-receipt"]');
-  await expect(receipt).toContainText('等待你的批准');
-  await expect(receipt.getByRole('button', { name: /查看/ })).toBeVisible();
-  await expect(receipt).not.toContainText('需要你的审批');
-  await expect(body.getByText('需要你的审批：读取会话目录外的文件')).toHaveCount(1);
 });
 
 test('a batch approval counts its waiting cards in the work process instead of "0 steps"', async ({ page }) => {
@@ -579,7 +583,7 @@ test('a batch approval counts its waiting cards in the work process instead of "
   const log = page.locator('[data-acp-body="a1"]').getByRole('log');
   const cards = log.locator('[data-item-id^="tool:b"]');
   await expect(cards).toHaveCount(3);
-  await expect(log.locator('[data-acp-process]').first()).toContainText('工作过程 · 3 步');
+  await expect(log.locator('[data-acp-process]').first()).toContainText('正在执行 · 3 步');
   // A card waiting for its answer has no running timer.
   await expect(log.locator('[data-acp-step-time]')).toHaveCount(0);
 });
@@ -895,15 +899,20 @@ test('5-state AcpPlan renders pending/in_progress/completed/skipped/failed with 
     await expect(plan.locator(`ol > li[data-status="${status}"]`)).toHaveCount(1);
   }
 
-  // Reference-backed subagent does NOT load history until expanded.
+  // Reference-backed subagent folds inside the turn process and does NOT load history until expanded.
+  expect(await page.evaluate(() => (window as any).__acpTest.subagentHistoryLoads)).toEqual([]);
+  const proc = body.locator('[data-acp-process]').first();
+  await expect(proc).toBeVisible();
+  await proc.locator('button').first().click();
   expect(await page.evaluate(() => (window as any).__acpTest.subagentHistoryLoads)).toEqual([]);
   const subOk = body.locator('[data-acp-subagent="child-ok"]');
   await expect(subOk).toBeVisible();
   await subOk.locator('button').first().click();
 
-  // Displays metadata facts (role/type/model/workspace) and lazily loads page 1.
-  await expect(subOk.locator('[data-acp-subagent-fact="role"]')).toContainText('Protocol Auditor');
-  await expect(subOk.locator('[data-acp-subagent-fact="type"]')).toContainText('researcher');
+  // Displays deduplicated header/metadata facts (title/type in header, model/workspace in facts), omits normal end_turn noise, and lazily loads page 1.
+  await expect(subOk).toContainText('Protocol Auditor');
+  await expect(subOk).toContainText('researcher');
+  await expect(subOk).not.toContainText('end_turn');
   await expect(subOk.locator('[data-acp-subagent-fact="model"]')).toContainText('gemini-2.5-pro');
   await expect(subOk.locator('[data-acp-subagent-fact="workspace"]')).toContainText('sub');
   await expect(subOk.locator('[data-acp-subagent-children]')).toContainText('Child page 1 conclusion');

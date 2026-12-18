@@ -725,21 +725,20 @@ test('sidebar capsule & workbench handoff entries are hidden when off, appear wh
   await page.keyboard.press('Escape');
   await expect(settingsModal).toBeHidden();
 
-  // Sidebar remote button appears fused with the host switcher on the exact same footer row as theme switch.
+  // Sidebar remote button appears fused with the host switcher on the exact same row, while workbench footer fuses theme cycle into primary nav.
   await expect(capsule).toBeVisible();
   await expect(capsule).toHaveAttribute('data-state', 'online');
   await expect(capsule).toHaveAttribute('aria-label', '手机远程 · 1 台在线');
   const hostBox = await page.locator('.sidebar-host').boundingBox();
   const capsuleBox = await capsule.boundingBox();
-  const themeBox = await page.locator('.theme-switch').boundingBox();
+  const themeCycleBox = await page.locator('.sidebar-primary > .theme-cycle').boundingBox();
   expect(hostBox).not.toBeNull();
   expect(capsuleBox).not.toBeNull();
-  expect(themeBox).not.toBeNull();
+  expect(themeCycleBox).not.toBeNull();
+  await expect(page.locator('.theme-switch')).toHaveCount(0);
   const hostMidY = hostBox!.y + hostBox!.height / 2;
   const capsuleMidY = capsuleBox!.y + capsuleBox!.height / 2;
-  const themeMidY = themeBox!.y + themeBox!.height / 2;
   expect(Math.abs(hostMidY - capsuleMidY)).toBeLessThanOrEqual(4);
-  expect(Math.abs(hostMidY - themeMidY)).toBeLessThanOrEqual(4);
 
   // Clicking the workbench handoff action inside Stage More -> More opens the dialog and immediately displays Web/PWA QR code + short code.
   const enabledStageSubmenu = await openStageMoreSubmenu(page);

@@ -105,7 +105,7 @@ test('every fold the switch resets uses a key under DETAIL_FOLD_PREFIXES', () =>
   assert.match(sources.step, /override \?\? \(answerable \|\| detail\)/);
   assert.match(sources.thought, /thoughtChoice \?\? detail/);
   assert.match(sources.subagent, /choice \?\? \(detail \|\| hasLiveCard\)/);
-  assert.match(sources.process, /choice \?\? \(detail \|\| !ended \|\| interrupted\)/);
+  assert.match(sources.process, /choice \?\? \(detail \|\| hasLiveBlockingCard \|\| interrupted\)/);
   assert.match(read('src/features/sessions/acp/AcpToolGroup.tsx'), /choice \?\? detail/);
 });
 
