@@ -688,7 +688,24 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
       usageCount: 2,
     };
 
-    const allSearchableHistory: any[] = [...recentHistory, searchedOnlyHistory];
+    const remoteHistorySession: any = {
+      id: 'hist-remote-gpu',
+      toolId: 'claude',
+      nativeId: 'nat-remote-gpu-7',
+      title: 'GPU checkpoint evaluation',
+      cwd: '/workspace/train-pipeline',
+      model: 'claude-sonnet-4',
+      projectId: 'remote:gpu-proj',
+      startedAt: 1765560000000,
+      updatedAt: 1765565000000,
+      favorite: false,
+      partial: false,
+      stale: false,
+      messageCount: 11,
+      usageCount: 4,
+    };
+
+    const allSearchableHistory: any[] = [...recentHistory, searchedOnlyHistory, remoteHistorySession];
 
     const usageReport = opts.usageReportOverride ?? {
       generatedAt: 1765600000000,
@@ -1134,6 +1151,7 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
             kind: 'launch_catalog',
             payload: {
               generated_at: 1765600000,
+              home_directory: '/home/dev',
               projects: [
                 {
                   id: 'proj-cliora',
@@ -1151,8 +1169,54 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
                     { name: 'wt-mobile', branch: 'feat/mobile-control', path: '/srv/project/cliora-wt', current: false },
                   ],
                 },
+                {
+                  id: 'proj-docs',
+                  name: 'Docs Site',
+                  path: '/srv/project/docs',
+                  available: true,
+                  preferredTool: 'codex',
+                  lastOpened: 1765590000,
+                  modelOverrides: {},
+                  selectedProfiles: {},
+                  appliedProfiles: {},
+                  reapplyProfiles: {},
+                  isRemote: false,
+                  worktrees: [],
+                  worktreeError: 'Not a git repository',
+                },
               ],
-              workspaces: [],
+              workspaces: [
+                {
+                  id: 'ws-platform',
+                  name: 'Platform Workspace',
+                  revision: 1,
+                  manifestPath: null,
+                  manifestRevision: null,
+                  error: null,
+                  repositories: [
+                    {
+                      id: 'repo-api',
+                      name: 'api-gateway',
+                      favorite: false,
+                      locations: [
+                        {
+                          id: 'loc-api',
+                          hostId: 'local',
+                          path: '/srv/ws/api-gateway',
+                          projectId: null,
+                          targetId: null,
+                          available: true,
+                          kind: 'repository',
+                          reason: null,
+                          worktrees: [
+                            { name: 'api-gateway', branch: 'main', path: '/srv/ws/api-gateway', current: true },
+                          ],
+                        },
+                      ],
+                    },
+                  ],
+                },
+              ],
               presets: [
                 {
                   id: 'preset-strict',
@@ -1166,8 +1230,35 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
                 },
               ],
               adapters: [
-                { descriptor: { id: 'claude', name: 'Claude Code' } },
-                { descriptor: { id: 'codex', name: 'Codex CLI' } },
+                {
+                  descriptor: { id: 'claude', name: 'Claude Code' },
+                  installed: true,
+                  acpSupported: true,
+                  yoloSupported: true,
+                  launchSupported: true,
+                },
+                {
+                  descriptor: { id: 'codex', name: 'Codex CLI' },
+                  installed: true,
+                  acpSupported: true,
+                  yoloSupported: true,
+                  launchSupported: true,
+                },
+                {
+                  descriptor: { id: 'aider', name: 'Aider' },
+                  installed: true,
+                  acpSupported: false,
+                  acpReason: 'Aider only supports interactive PTY terminal',
+                  yoloSupported: false,
+                  launchSupported: true,
+                },
+                {
+                  descriptor: { id: 'kiro', name: 'Kiro CLI' },
+                  installed: false,
+                  acpSupported: true,
+                  yoloSupported: false,
+                  launchSupported: true,
+                },
               ],
               remote_targets: [
                 {
@@ -1192,8 +1283,102 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
                   ],
                 },
               ],
+              acp_config_catalog: [
+                {
+                  toolId: 'claude',
+                  protocol: 'v1',
+                  selectors: [
+                    {
+                      selector: 'mode',
+                      configId: null,
+                      options: [
+                        { value: 'architect', name: 'Architect' },
+                        { value: 'code', name: 'Code' },
+                      ],
+                    },
+                    {
+                      selector: 'model',
+                      configId: 'model',
+                      options: [
+                        { value: 'claude-sonnet-4', name: 'Claude Sonnet 4' },
+                        { value: 'claude-opus-4', name: 'Claude Opus 4' },
+                      ],
+                    },
+                    {
+                      selector: 'thought_level',
+                      configId: 'reasoning',
+                      options: [
+                        { value: 'medium', name: 'Medium' },
+                        { value: 'high', name: 'High' },
+                      ],
+                    },
+                  ],
+                  updatedAt: 1765600000000,
+                },
+              ],
             },
           };
+        case 'list_directories': {
+          const reqPath = String(params?.path ?? '').trim();
+          if (reqPath === '/nonexistent/path') {
+            throw {
+              code: 'not_found',
+              message: 'Directory does not exist: /nonexistent/path',
+              retryable: false,
+            };
+          }
+          if (!reqPath || reqPath === '~' || reqPath === '/home/dev') {
+            return {
+              kind: 'directories',
+              payload: {
+                parent: '/home/dev',
+                items: ['/home/dev/sandbox-repo', '/home/dev/notes'],
+                truncated: false,
+                is_git_repo: false,
+              },
+            };
+          }
+          if (reqPath === '/home/dev/sandbox-repo') {
+            return {
+              kind: 'directories',
+              payload: {
+                parent: '/home/dev/sandbox-repo',
+                items: ['/home/dev/sandbox-repo/src'],
+                truncated: false,
+                is_git_repo: true,
+              },
+            };
+          }
+          return {
+            kind: 'directories',
+            payload: {
+              parent: reqPath,
+              items: [],
+              truncated: false,
+              is_git_repo: false,
+            },
+          };
+        }
+        case 'worktree_base_preview': {
+          return {
+            kind: 'worktree_base_preview',
+            payload: {
+              preview: {
+                kind: params?.base?.kind ?? 'default',
+                reference: params?.base?.reference ?? 'origin/main',
+                commit: 'a1b2c3d4e5f6',
+                shortCommit: 'a1b2c3d',
+                remote: 'origin',
+                branch: 'main',
+                proposedBranch: 'feat/isolated-task',
+                degraded: null,
+                candidates: ['origin/main', 'main', 'develop'],
+                available: true,
+                reason: null,
+              },
+            },
+          };
+        }
         case 'launch_session': {
           const newId = params.request.resume_native_id ? 'acp-resumed-1' : 'acp-launched-1';
           extraAcpSessions[newId] = {
@@ -1992,7 +2177,7 @@ test('PTY terminal: replay truncation, accessory keybar, and desktop/mobile widt
   expect(pageErrors).toEqual([]);
 });
 
-test('Quick Launch & History Resume sheet respects locked YOLO and opens new sessions', async ({ page }) => {
+test('Quick Launch & History Resume sheet respects locked YOLO, eliminates native selects, and opens new/resumed sessions', async ({ page }) => {
   const pageErrors: string[] = [];
   page.on('pageerror', (err) => pageErrors.push(err.message));
   await installMobileCompanionBridge(page, { paired: true, allowPersistentRules: false });
@@ -2000,11 +2185,19 @@ test('Quick Launch & History Resume sheet respects locked YOLO and opens new ses
   await page.goto(baseUrl);
   await page.getByTestId('workbench-quick-launch-btn').click();
   await expect(page.getByTestId('quick-launch-sheet')).toBeVisible();
+  await expect(page.getByTestId('quick-launch-sheet').locator('select')).toHaveCount(0);
   await expect(page.getByTestId('launch-perm-yolo')).toBeDisabled();
   await assertNoHorizontalOverflow(page, 'quick-launch-sheet');
 
-  await page.getByTestId('launch-worktree-select').selectOption('/srv/project/cliora-wt');
-  await page.getByTestId('launch-preset-select').selectOption('preset-strict');
+  // Pick existing Git worktree & ACP preset via searchable chip pickers (zero native <select>)
+  await page.getByTestId('launcher-chip-worktree').click();
+  await expect(page.getByTestId('launcher-worktree-picker')).toBeVisible();
+  await page.getByTestId('launcher-wt-opt-existing-0').click();
+
+  await page.getByTestId('launcher-chip-preset').click();
+  await expect(page.getByTestId('launcher-preset-picker')).toBeVisible();
+  await page.getByTestId('launcher-preset-opt-preset-strict').click();
+
   await page.getByTestId('launch-prompt-input').fill('Verify mobile build');
   await page.getByTestId('launch-submit-btn').click();
 
@@ -2016,7 +2209,10 @@ test('Quick Launch & History Resume sheet respects locked YOLO and opens new ses
   await page.getByTestId('session-back-btn').click();
   await page.getByTestId('workbench-quick-launch-btn').click();
   await page.getByTestId('launch-mode-resume').click();
-  await page.getByTestId('launch-resume-select').selectOption('nat-hist-1');
+  await expect(page.getByTestId('launcher-history-card-hist-1')).toBeVisible();
+  await page.getByTestId('launcher-history-card-hist-1').click();
+  await expect(page.getByTestId('launcher-resume-dock')).toBeVisible();
+  await page.getByTestId('launcher-resume-prompt').fill('Continue checking relay tests');
   await page.getByTestId('launch-submit-btn').click();
 
   await expect(page.getByTestId('acp-timeline')).toContainText('Resumed native session nat-hist-1');
@@ -2028,8 +2224,10 @@ test('Quick Launch & History Resume sheet respects locked YOLO and opens new ses
   });
   expect(resumeReq.resume_native_id).toBe('nat-hist-1');
   expect(resumeReq.worktree_path).toBeNull();
+  expect(resumeReq.worktree_mode).toBeNull();
   expect(resumeReq.target_id).toBeNull();
   expect(resumeReq.directory).toBe('/srv/project/cliora');
+  expect(resumeReq.initial_prompt).toBe('Continue checking relay tests');
 
   // Resume a searched-only history session (not in recent_history) from Overview -> History -> Detail
   await page.getByTestId('session-back-btn').click();
@@ -2039,7 +2237,7 @@ test('Quick Launch & History Resume sheet respects locked YOLO and opens new ses
   await page.getByTestId('history-row-hist-search-only').click();
   await page.getByTestId('history-detail-resume-btn').click();
   await expect(page.getByTestId('quick-launch-sheet')).toBeVisible();
-  await expect(page.getByTestId('launch-resume-select')).toHaveValue('nat-search-99');
+  await expect(page.getByTestId('launcher-resume-dock')).toContainText('Deep archive memory cleanup');
   await page.getByTestId('launch-submit-btn').click();
   const searchedResumeReq = await page.evaluate(() => {
     const calls = (window as any).__MOBILE_TEST_CONTROL__.rpcLog.filter(
@@ -3795,11 +3993,12 @@ test('1280x800 Web wide-screen 3-pane workbench, collapsible Diff/Queue inspecto
 
   await page.goto(baseUrl);
 
-  // 1. Wide 3-pane workbench layout active (>=960px), persistent left rail, empty stage, no mobile bottom-nav
+  // 1. Wide 3-pane workbench layout active (>=960px), persistent left rail, Prompt-First launcher canvas, no mobile bottom-nav
   await expect(page.getByTestId('mobile-app-shell')).toHaveAttribute('data-wide-layout', 'true');
   await expect(page.getByTestId('wide-left-rail')).toBeVisible();
   await expect(page.getByTestId('wide-main-stage')).toBeVisible();
-  await expect(page.getByTestId('wide-empty-stage')).toBeVisible();
+  await expect(page.getByTestId('session-launcher-canvas')).toBeVisible();
+  await expect(page.getByTestId('session-launcher-canvas').locator('select')).toHaveCount(0);
   await expect(page.getByTestId('bottom-nav')).toHaveCount(0);
   await expect(page.getByTestId('workbench-view')).toHaveAttribute('data-rail-mode', 'true');
 
@@ -4027,6 +4226,231 @@ test('1280x800 Web wide-screen 3-pane workbench, collapsible Diff/Queue inspecto
   await expect(page.getByTestId('acp-inspector-drawer')).toHaveCount(0);
   await expect(page.getByTestId('acp-subtab-chat')).toBeVisible();
   await assertNoHorizontalOverflow(page, 'wide-to-mobile-390-downgrade');
+
+  expect(pageErrors).toEqual([]);
+});
+
+test('Mobile 390x844 Prompt-First Launcher: MRU, capability guards, custom dir/workspace, PTY attachment block, isolated worktree, pre-launch config & readonly/offline draft preservation (R4–R8)', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+  await installMobileCompanionBridge(page, { paired: true, allowPersistentRules: false });
+
+  await page.goto(baseUrl);
+  await page.getByTestId('workbench-quick-launch-btn').click();
+  await expect(page.getByTestId('quick-launch-sheet')).toBeVisible();
+  await expect(page.getByTestId('quick-launch-sheet').locator('select')).toHaveCount(0);
+
+  // 1. Pre-launch mode/model/thought_level chips appear for `claude` (catalog exists)
+  await expect(page.getByTestId('launcher-config-mode')).toBeVisible();
+  await expect(page.getByTestId('launcher-config-model')).toBeVisible();
+  await expect(page.getByTestId('launcher-config-thought_level')).toBeVisible();
+
+  await page.getByTestId('launcher-config-model').click();
+  await expect(page.getByTestId('launcher-config-picker')).toBeVisible();
+  await page.getByTestId('launcher-config-opt-claude-opus-4').click();
+  await expect(page.getByTestId('launcher-config-model')).toContainText('Claude Opus 4');
+
+  // 2. Tool capability guards: ACP-unsupported `aider` shows explicit guard + 1-click PTY switch; uninstalled `kiro` blocks launch
+  await page.getByTestId('launcher-chip-tool').click();
+  await expect(page.getByTestId('launcher-tool-picker')).toBeVisible();
+  await page.getByTestId('launcher-tool-opt-aider').click();
+  await expect(page.getByTestId('launcher-acp-unsupported-guard')).toBeVisible();
+  await expect(page.getByTestId('launcher-acp-unsupported-guard')).toContainText('Aider only supports interactive PTY terminal');
+  await expect(page.getByTestId('launch-submit-btn')).toBeDisabled();
+  await page.getByTestId('launcher-guard-switch-pty').click();
+  await expect(page.getByTestId('launcher-acp-unsupported-guard')).toHaveCount(0);
+
+  await page.getByTestId('launcher-chip-tool').click();
+  await page.getByTestId('launcher-tool-opt-kiro').click();
+  await expect(page.getByTestId('launcher-not-installed-guard')).toBeVisible();
+  await expect(page.getByTestId('launch-submit-btn')).toBeDisabled();
+
+  // Tool without ACP config catalog (`codex`) must NOT render empty config selectors
+  await page.getByTestId('launcher-chip-tool').click();
+  await page.getByTestId('launcher-tool-opt-codex').click();
+  await page.getByTestId('launch-interaction-acp').click();
+  await expect(page.getByTestId('launcher-config-chips')).toHaveCount(0);
+
+  // Switch back to `claude` and re-select pre-launch model
+  await page.getByTestId('launcher-chip-tool').click();
+  await page.getByTestId('launcher-tool-opt-claude').click();
+  await page.getByTestId('launcher-config-model').click();
+  await page.getByTestId('launcher-config-opt-claude-opus-4').click();
+
+  // 3. Image attachment + PTY attachment block guard (never silently drops attachments)
+  await page.getByTestId('launch-prompt-input').fill('Fix layout and add isolated worktree');
+  await page.getByTestId('launcher-photo-input').setInputFiles({
+    name: 'mock-ui.png',
+    mimeType: 'image/png',
+    buffer: Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+  });
+  await expect(page.getByTestId('launcher-draft-attachments')).toContainText('mock-ui.png');
+
+  await page.getByTestId('launch-interaction-pty').click();
+  await expect(page.getByTestId('launcher-pty-attachments-guard')).toBeVisible();
+  await expect(page.getByTestId('launch-submit-btn')).toBeDisabled();
+  await expect(page.getByTestId('launcher-draft-attachments')).toContainText('mock-ui.png');
+  await page.getByTestId('launcher-guard-switch-acp').click();
+  await expect(page.getByTestId('launcher-pty-attachments-guard')).toHaveCount(0);
+
+  // 4. Location Picker: Business Workspaces + Custom Directory browser (invalid path preserves input -> valid Git dir)
+  await page.getByTestId('launcher-chip-location').click();
+  await expect(page.getByTestId('launcher-location-picker')).toBeVisible();
+  await page.getByTestId('launcher-loc-tab-workspaces').click();
+  await expect(page.getByTestId('launcher-ws-repo-ws-platform-repo-api')).toBeVisible();
+
+  await page.getByTestId('launcher-loc-tab-custom').click();
+  await expect(page.getByTestId('launcher-custom-dir-browser')).toBeVisible();
+  await page.getByTestId('launcher-custom-dir-input').fill('/nonexistent/path');
+  await page.getByTestId('launcher-custom-dir-go').click();
+  await expect(page.getByTestId('launcher-custom-dir-error')).toContainText('Directory does not exist');
+  await expect(page.getByTestId('launcher-custom-dir-input')).toHaveValue('/nonexistent/path');
+
+  await page.getByTestId('launcher-custom-dir-input').fill('/home/dev');
+  await page.getByTestId('launcher-custom-dir-go').click();
+  await page.getByTestId('launcher-custom-dir-item-sandbox-repo').click();
+  await expect(page.getByTestId('launcher-custom-dir-git-badge')).toBeVisible();
+  await page.getByTestId('launcher-custom-dir-select').click();
+  await expect(page.getByTestId('launcher-chip-location')).toContainText('sandbox-repo');
+
+  // 5. Isolated Git Worktree creation (`worktree_base_preview` + custom branch)
+  await page.getByTestId('launcher-chip-worktree').click();
+  await page.getByTestId('launcher-wt-opt-create').click();
+  await expect(page.getByTestId('launcher-wt-preview')).toContainText('a1b2c3d');
+  await page.getByTestId('launcher-wt-branch-input').fill('feat/mobile-wt-test');
+  await page.getByTestId('launcher-wt-apply-btn').click();
+
+  await assertNoHorizontalOverflow(page, 'mobile-launcher-full-configured');
+  await page.getByTestId('launch-submit-btn').click();
+  await expect(page.getByTestId('acp-session-view')).toBeVisible();
+
+  const launchReq = await page.evaluate(() => {
+    const calls = (window as any).__MOBILE_TEST_CONTROL__.rpcLog.filter(
+      (r: any) => r.method === 'launch_session',
+    );
+    return calls[calls.length - 1]?.params?.request;
+  });
+  expect(launchReq.directory).toBe('/home/dev/sandbox-repo');
+  expect(launchReq.worktree_mode).toBe('create');
+  expect(launchReq.worktree_branch).toBe('feat/mobile-wt-test');
+  expect(launchReq.initial_attachments).toHaveLength(1);
+  expect(launchReq.acp_initial_settings).toEqual([
+    { selector: 'model', configId: 'model', value: 'claude-opus-4' },
+  ]);
+
+  // 6. MRU persistence: re-opening launcher recalls custom directory `/home/dev/sandbox-repo` & tool `claude`
+  await page.getByTestId('session-back-btn').click();
+  await page.getByTestId('workbench-quick-launch-btn').click();
+  await expect(page.getByTestId('launcher-chip-location')).toContainText('sandbox-repo');
+  await expect(page.getByTestId('launcher-chip-tool')).toContainText('Claude Code');
+
+  // 7. Offline & readonly preserve user draft while disabling submit
+  await page.getByTestId('launch-prompt-input').fill('Draft preserved while offline');
+  await page.evaluate(() => (window as any).__MOBILE_TEST_CONTROL__.setConnectionState('host_offline', 'desktop_sleeping'));
+  await expect(page.getByTestId('launcher-access-banner')).toBeVisible();
+  await expect(page.getByTestId('launch-submit-btn')).toBeDisabled();
+  await expect(page.getByTestId('launch-prompt-input')).toHaveValue('Draft preserved while offline');
+
+  await page.evaluate(() => {
+    const ctl = (window as any).__MOBILE_TEST_CONTROL__;
+    ctl.setConnectionState('connected', null);
+    ctl.setDevicePolicy('readonly', false);
+  });
+  await expect(page.getByTestId('launcher-access-banner')).toContainText('只读');
+  await expect(page.getByTestId('launch-submit-btn')).toBeDisabled();
+  await expect(page.getByTestId('launch-prompt-input')).toHaveValue('Draft preserved while offline');
+
+  expect(pageErrors).toEqual([]);
+});
+
+test('Web 1280x800 Wide Canvas Prompt-First Launcher: Escape/Back to session, proactive searchable Resume, History Preview, Remote PTY follow-up lock & Unattached SSH attach (R4, R7)', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await installMobileCompanionBridge(page, { paired: true });
+
+  await page.goto(baseUrl);
+
+  // 1. Empty wide stage renders centered Prompt-First canvas with proactive recent history + unattached SSH footer
+  await expect(page.getByTestId('session-launcher-canvas')).toBeVisible();
+  await expect(page.getByTestId('launcher-canvas-recent-history')).toContainText('Implement E2EE relay handshake');
+  await expect(page.getByTestId('launcher-unattached-ssh-section')).toBeVisible();
+  await assertNoHorizontalOverflow(page, 'wide-canvas-light-zh');
+
+  // 2. Open an active session, then click left rail '+' to open Canvas with Back button & Escape return
+  await page.getByTestId('acp-session-card-acp-main').click();
+  await expect(page.getByTestId('acp-session-view')).toBeVisible();
+  await page.getByTestId('workbench-quick-launch-btn').click();
+  await expect(page.getByTestId('session-launcher-canvas')).toBeVisible();
+  await expect(page.getByTestId('launcher-back-to-session-btn')).toBeVisible();
+
+  // Layered Escape: open Tool Picker, first Escape closes only Tool Picker, second Escape returns to active session
+  await page.getByTestId('launcher-chip-tool').click();
+  await expect(page.getByTestId('launcher-tool-picker')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('launcher-tool-picker')).toHaveCount(0);
+  await expect(page.getByTestId('session-launcher-canvas')).toBeVisible();
+
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('session-launcher-canvas')).toHaveCount(0);
+  await expect(page.getByTestId('acp-session-view')).toBeVisible();
+
+  // 3. Re-open Canvas -> Resume tab: search proactively, open Detail Preview modal, and verify Remote PTY follow-up disabled
+  await page.getByTestId('workbench-quick-launch-btn').click();
+  await page.getByTestId('launch-mode-resume').click();
+  await expect(page.getByTestId('launcher-resume-panel')).toBeVisible();
+
+  await page.getByTestId('launcher-resume-search').fill('GPU');
+  await expect(page.getByTestId('launcher-history-card-hist-remote-gpu')).toBeVisible();
+  await page.getByTestId('launcher-history-preview-hist-remote-gpu').click();
+  await expect(page.getByTestId('launcher-history-detail-modal')).toBeVisible();
+  await page.getByTestId('launcher-history-detail-select-btn').click();
+  await expect(page.getByTestId('launcher-resume-dock')).toBeVisible();
+
+  // Remote PTY disables follow-up prompt explicitly; switching back to ACP re-enables it
+  await page.getByTestId('launcher-resume-interaction-pty').click();
+  await expect(page.getByTestId('launcher-resume-prompt')).toBeDisabled();
+  await expect(page.getByTestId('launcher-resume-prompt-disabled-hint')).toBeVisible();
+  await page.getByTestId('launcher-resume-interaction-acp').click();
+  await expect(page.getByTestId('launcher-resume-prompt')).toBeEnabled();
+
+  // Attach unattached SSH remote session directly from launcher Resume view
+  await page.getByTestId('launcher-attach-ssh-rem-ssh-01').click();
+  await expect(page.getByTestId('pty-session-view')).toBeVisible();
+
+  // Verify dark mode + English locale canvas has zero horizontal overflow
+  await page.getByTestId('header-theme-toggle').click();
+  await page.getByTestId('header-theme-toggle').click();
+  await page.getByTestId('header-lang-toggle').click();
+  await page.getByTestId('workbench-quick-launch-btn').click();
+  await expect(page.getByTestId('session-launcher-canvas')).toBeVisible();
+  await assertNoHorizontalOverflow(page, 'wide-canvas-dark-en');
+
+  expect(pageErrors).toEqual([]);
+});
+
+test('Older desktop host without list_directories degrades gracefully to manual path entry (R5)', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+  await installMobileCompanionBridge(page, {
+    paired: true,
+    unsupportedMethods: ['list_directories', 'worktree_base_preview'],
+  });
+
+  await page.goto(baseUrl);
+  await page.getByTestId('workbench-quick-launch-btn').click();
+  await page.getByTestId('launcher-chip-location').click();
+  await page.getByTestId('launcher-loc-tab-custom').click();
+
+  await expect(page.getByTestId('launcher-custom-dir-unsupported')).toBeVisible();
+  await page.getByTestId('launcher-custom-dir-input').fill('/srv/legacy/repo');
+  await page.getByTestId('launcher-custom-dir-use-typed').click();
+  await expect(page.getByTestId('launcher-chip-location')).toContainText('repo');
+
+  await page.getByTestId('launch-submit-btn').click();
+  await expect(page.getByTestId('acp-session-view')).toBeVisible();
+  await expect(page.getByTestId('acp-timeline')).toContainText('/srv/legacy/repo');
 
   expect(pageErrors).toEqual([]);
 });

@@ -68,6 +68,34 @@ import {
   transitionConnectionStatus,
   validateImageAttachment,
 } from '../../mobile-app/src/models/companionModels.ts';
+import {
+  buildBasicCompatLaunchRequest,
+  buildLauncherMruStorageKey,
+  buildNewSessionRequest,
+  buildResumeSessionRequest,
+  computeParentDirectory,
+  evaluateLaunchReadiness,
+  extractCatalogEntryFromSnapshot,
+  extractTargetProjects,
+  extractWorkspaceRepos,
+  filterResumeHistory,
+  findToolConfigCatalog,
+  hasExtendedLaunchFields,
+  isRemoteHistorySession,
+  loadLauncherMru,
+  loadObservedAcpConfigCatalog,
+  mergeAcpConfigCatalogs,
+  mergeHistorySessions,
+  normalizeCatalogAdapters,
+  recordObservedAcpConfig,
+  resolveInitialLauncherContext,
+  resolvePreferredToolForProject,
+  resolveRemoteTargetIdForHistory,
+  saveLauncherMru,
+  sanitizePreLaunchSettings,
+  supportsResumeFollowUpPrompt,
+  updatePreLaunchSetting,
+} from '../../mobile-app/src/models/launcherModels.ts';
 
 test('Attention prioritization orders secret_desktop_only > approval > answer > failure, then newest updated_at', () => {
   assert.equal(ATTENTION_PRIORITY.secret_desktop_only, 0);
@@ -1505,4 +1533,495 @@ test('Unread document title formatter, active-session notification suppression, 
   assert.equal(isUnsupportedHostMethodError(null), false);
   assert.equal(isUnsupportedHostMethodError(undefined), false);
   assert.equal(isUnsupportedHostMethodError({}), false);
+});
+
+// ---------------------------------------------------------------------------
+// 12. Prompt-First Session Launcher models: MRU, ACP catalog merge, guards & resume (R4–R8)
+// ---------------------------------------------------------------------------
+
+function createMemoryStorage() {
+  const map = new Map();
+  return {
+    getItem(key) {
+      return map.has(key) ? map.get(key) : null;
+    },
+    setItem(key, value) {
+      map.set(key, String(value));
+    },
+    removeItem(key) {
+      map.delete(key);
+    },
+  };
+}
+
+test('launcherModels: per-host MRU persistence, workspace/project resolution, and adapter capability normalization (R5)', () => {
+  const store = createMemoryStorage();
+  assert.equal(buildLauncherMruStorageKey('host-a'), 'cliora.mobile.launcher.mru.host-a');
+  assert.equal(loadLauncherMru('host-a', store), null);
+
+  // Corrupted storage degrades safely to null
+  store.setItem(buildLauncherMruStorageKey('host-a'), '{invalid-json');
+  assert.equal(loadLauncherMru('host-a', store), null);
+
+  const catalog = {
+    generated_at: 1765600000,
+    home_directory: '/home/dev',
+    projects: [
+      {
+        id: 'proj-alpha',
+        name: 'Alpha',
+        path: '/srv/alpha',
+        available: true,
+        preferredTool: 'codex',
+        lastOpened: 10,
+        modelOverrides: {},
+        selectedProfiles: {},
+        appliedProfiles: {},
+        reapplyProfiles: {},
+        isRemote: false,
+        worktrees: [{ name: 'alpha', branch: 'main', path: '/srv/alpha', current: true }],
+      },
+      {
+        id: 'proj-beta',
+        name: 'Beta',
+        path: '/srv/beta',
+        available: true,
+        preferredTool: 'claude',
+        lastOpened: 20,
+        modelOverrides: {},
+        selectedProfiles: {},
+        appliedProfiles: {},
+        reapplyProfiles: {},
+        isRemote: false,
+        worktrees: [],
+      },
+    ],
+    workspaces: [
+      {
+        id: 'ws-1',
+        name: 'Platform Monorepo',
+        revision: 1,
+        manifestPath: null,
+        manifestRevision: null,
+        error: null,
+        repositories: [
+          {
+            id: 'repo-api',
+            name: 'api-server',
+            favorite: false,
+            locations: [
+              {
+                id: 'loc-1',
+                hostId: 'local',
+                path: '/srv/ws/api-server',
+                projectId: null,
+                targetId: null,
+                available: true,
+                kind: 'repository',
+                reason: null,
+                worktrees: [{ name: 'api-server', branch: 'main', path: '/srv/ws/api-server', current: true }],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+    presets: [
+      {
+        id: 'preset-strict',
+        name: 'Strict',
+        protocol: 'v1',
+        additionalDirectories: [],
+        systemPrompt: null,
+        mcpServers: [],
+        endpointId: null,
+        updatedAt: 100,
+      },
+    ],
+    adapters: [
+      {
+        descriptor: { id: 'aider', name: 'Aider' },
+        installed: true,
+        acpSupported: false,
+        acpReason: 'Aider only supports interactive terminal',
+        yoloSupported: false,
+        launchSupported: true,
+      },
+      {
+        descriptor: { id: 'claude', name: 'Claude Code' },
+        installed: true,
+        acpSupported: true,
+        yoloSupported: true,
+        launchSupported: true,
+      },
+      {
+        descriptor: { id: 'codex', name: 'Codex CLI' },
+        installed: false,
+        acpSupported: true,
+        yoloSupported: true,
+        launchSupported: true,
+      },
+      // Legacy older-host descriptor without enriched booleans defaults safely to supported
+      { descriptor: { id: 'legacy_cli', name: 'Legacy CLI' } },
+    ],
+    remote_targets: [
+      {
+        id: 'prod-gpu',
+        name: 'Prod GPU',
+        host: '10.0.0.9',
+        port: 22,
+        user: 'ml',
+        authMethod: 'key',
+        enabled: true,
+        createdAt: 1,
+        updatedAt: 1,
+        projects: [
+          {
+            id: 'gpu-train',
+            targetId: 'prod-gpu',
+            name: 'Train',
+            path: '/workspace/train',
+            updatedAt: 1,
+            remoteProjectKey: 'remote:gpu-train',
+          },
+        ],
+      },
+    ],
+    acp_config_catalog: [],
+  };
+
+  const normalized = normalizeCatalogAdapters(catalog.adapters);
+  assert.equal(normalized.length, 4);
+  assert.equal(normalized[0].acpSupported, false);
+  assert.equal(normalized[0].acpReason, 'Aider only supports interactive terminal');
+  assert.equal(normalized[2].installed, false);
+  assert.equal(normalized[3].installed, true);
+  assert.equal(normalized[3].acpSupported, true);
+
+  // Preferred tool skips uninstalled local tool ('codex'), honors installed ('claude'), and allows remote tool
+  assert.equal(resolvePreferredToolForProject(catalog.projects[0], normalized, 'claude', 'local'), 'claude');
+  assert.equal(resolvePreferredToolForProject(catalog.projects[1], normalized, 'aider', 'local'), 'claude');
+  assert.equal(resolvePreferredToolForProject(catalog.projects[0], normalized, 'claude', 'prod-gpu'), 'codex');
+
+  // Without MRU: prefers installed ACP-capable adapter ('claude') over ACP-unsupported ('aider')
+  const initialNoMru = resolveInitialLauncherContext(catalog, null);
+  assert.equal(initialNoMru.targetId, 'local');
+  assert.equal(initialNoMru.locationKind, 'project');
+  assert.equal(initialNoMru.projectId, 'proj-alpha');
+  assert.equal(initialNoMru.toolId, 'claude');
+  assert.equal(initialNoMru.interaction, 'acp');
+
+  // Save per-host MRU for workspace repo + preset and verify restoration isolated per host
+  saveLauncherMru(
+    'host-a',
+    {
+      targetId: 'local',
+      locationKind: 'workspace',
+      projectId: null,
+      workspaceId: 'ws-1',
+      repositoryId: 'repo-api',
+      directory: '/srv/ws/api-server',
+      toolId: 'claude',
+      interaction: 'acp',
+      presetId: 'preset-strict',
+      updatedAt: 500,
+    },
+    store,
+  );
+  const loadedMru = loadLauncherMru('host-a', store);
+  assert.equal(loadedMru?.workspaceId, 'ws-1');
+  assert.equal(loadLauncherMru('host-b', store), null);
+
+  const restored = resolveInitialLauncherContext(catalog, loadedMru);
+  assert.equal(restored.locationKind, 'workspace');
+  assert.equal(restored.workspaceId, 'ws-1');
+  assert.equal(restored.repositoryId, 'repo-api');
+  assert.equal(restored.presetId, 'preset-strict');
+
+  assert.equal(extractWorkspaceRepos(catalog.workspaces, 'local').length, 1);
+  assert.equal(extractWorkspaceRepos(catalog.workspaces, 'prod-gpu').length, 0);
+  assert.equal(extractTargetProjects(catalog, 'prod-gpu')[0].id, 'remote:gpu-train');
+});
+
+test('launcherModels: per-host ACP config catalog merge, live snapshot observation, and pre-launch sanitization (R6)', () => {
+  const store = createMemoryStorage();
+  const snap = {
+    toolId: 'claude',
+    connection: { preference: 'v1' },
+    config: {
+      modes: {
+        currentModeId: 'architect',
+        availableModes: [
+          { id: 'architect', name: 'Architect' },
+          { id: 'code', name: 'Code' },
+        ],
+      },
+      options: [],
+      models: {
+        currentModelId: 'claude-sonnet-4',
+        availableModels: [
+          { modelId: 'claude-sonnet-4', name: 'Claude Sonnet 4' },
+          { modelId: 'claude-opus-4', name: 'Claude Opus 4' },
+        ],
+      },
+    },
+  };
+
+  const extracted = extractCatalogEntryFromSnapshot(snap, 2000);
+  assert.ok(extracted);
+  assert.equal(extracted.toolId, 'claude');
+  assert.equal(extracted.selectors.length, 2);
+
+  const rec1 = recordObservedAcpConfig('host-a', snap, store, 2000);
+  assert.equal(rec1.changed, true);
+  // Recording identical selectors again reports changed=false
+  const rec2 = recordObservedAcpConfig('host-a', snap, store, 2001);
+  assert.equal(rec2.changed, false);
+  assert.equal(loadObservedAcpConfigCatalog('host-b', store).length, 0);
+
+  const desktopCatalog = [
+    {
+      toolId: 'claude',
+      protocol: 'v1',
+      selectors: [
+        {
+          selector: 'model',
+          configId: 'model',
+          options: [{ value: 'older-model', name: 'Older Model' }],
+        },
+      ],
+      updatedAt: 1000,
+    },
+    {
+      toolId: 'codex',
+      protocol: 'v1',
+      selectors: [
+        {
+          selector: 'thought_level',
+          configId: 'reasoning_effort',
+          options: [
+            { value: 'medium', name: 'Medium' },
+            { value: 'high', name: 'High' },
+          ],
+        },
+      ],
+      updatedAt: 3000,
+    },
+  ];
+
+  const merged = mergeAcpConfigCatalogs(desktopCatalog, rec1.entries);
+  const claudeCat = findToolConfigCatalog(merged, 'claude', 'v1');
+  assert.ok(claudeCat);
+  // Newer mobile-observed catalog (updatedAt=2000) wins over older desktop catalog (updatedAt=1000)
+  assert.equal(claudeCat.selectors.length, 2);
+  assert.equal(findToolConfigCatalog(merged, 'unknown-tool', 'v1'), null);
+
+  // Pre-launch settings update & sanitization strips selectors not present in tool catalog
+  let settings = updatePreLaunchSetting([], 'model', 'claude-opus-4', '__legacy_model__');
+  settings = updatePreLaunchSetting(settings, 'thought_level', 'high', 'reasoning');
+  const sanitized = sanitizePreLaunchSettings(settings, claudeCat);
+  assert.equal(sanitized.length, 1);
+  assert.equal(sanitized[0].selector, 'model');
+  assert.equal(sanitized[0].value, 'claude-opus-4');
+});
+
+test('launcherModels: launch readiness guards, PTY attachment block, resume helpers, and clean request builders (R4–R8)', () => {
+  const baseCaps = deriveCapabilities({
+    permission: 'control',
+    allowPersistentRules: false,
+    connectionState: 'connected',
+    sessionLive: true,
+  });
+
+  const acpAdapter = {
+    id: 'claude',
+    name: 'Claude Code',
+    installed: true,
+    acpSupported: true,
+    acpReason: null,
+    yoloSupported: true,
+    launchSupported: true,
+    launchReason: null,
+    remoteAcpRefusal: null,
+  };
+  const ptyOnlyAdapter = {
+    ...acpAdapter,
+    id: 'aider',
+    name: 'Aider',
+    acpSupported: false,
+    acpReason: 'Terminal only',
+    yoloSupported: false,
+  };
+
+  // 1. PTY + attachments strictly blocked (never silently drop)
+  const ptyAttach = evaluateLaunchReadiness({
+    mode: 'new',
+    capabilities: baseCaps,
+    targetId: 'local',
+    interaction: 'terminal',
+    permMode: 'normal',
+    adapter: acpAdapter,
+    toolId: 'claude',
+    hasLocation: true,
+    attachmentCount: 2,
+    worktreeChoice: 'current',
+    isGitRepo: true,
+    resumeSession: null,
+    resumeIsRemote: false,
+    resumeFollowUpPrompt: '',
+  });
+  assert.equal(ptyAttach.canSubmit, false);
+  assert.ok(ptyAttach.blockers.some((b) => b.code === 'pty_attachments_unsupported'));
+
+  // 2. ACP-unsupported tool gives explicit blocker with switch_to_pty action
+  const acpUnsupported = evaluateLaunchReadiness({
+    mode: 'new',
+    capabilities: baseCaps,
+    targetId: 'local',
+    interaction: 'acp',
+    permMode: 'normal',
+    adapter: ptyOnlyAdapter,
+    toolId: 'aider',
+    hasLocation: true,
+    attachmentCount: 0,
+    worktreeChoice: 'current',
+    isGitRepo: true,
+    resumeSession: null,
+    resumeIsRemote: false,
+    resumeFollowUpPrompt: '',
+  });
+  assert.equal(acpUnsupported.canSubmit, false);
+  assert.equal(acpUnsupported.blockers[0].code, 'acp_unsupported');
+  assert.equal(acpUnsupported.blockers[0].action, 'switch_to_pty');
+
+  // 3. Readonly & offline & locked YOLO strictly blocked
+  const readonlyCaps = deriveCapabilities({
+    permission: 'readonly',
+    allowPersistentRules: false,
+    connectionState: 'connected',
+  });
+  assert.equal(
+    evaluateLaunchReadiness({
+      mode: 'new',
+      capabilities: readonlyCaps,
+      targetId: 'local',
+      interaction: 'acp',
+      permMode: 'normal',
+      adapter: acpAdapter,
+      toolId: 'claude',
+      hasLocation: true,
+      attachmentCount: 0,
+      worktreeChoice: 'current',
+      isGitRepo: true,
+      resumeSession: null,
+      resumeIsRemote: false,
+      resumeFollowUpPrompt: '',
+    }).blockers[0].code,
+    'readonly',
+  );
+
+  // 4. Resume follow-up prompt policy (allowed for local/remote ACP & local PTY, blocked for remote PTY)
+  assert.equal(supportsResumeFollowUpPrompt('acp', false), true);
+  assert.equal(supportsResumeFollowUpPrompt('acp', true), true);
+  assert.equal(supportsResumeFollowUpPrompt('terminal', false), true);
+  assert.equal(supportsResumeFollowUpPrompt('terminal', true), false);
+
+  // 5. New session request carries worktree create, attachments, and ACP initial settings
+  const newReq = buildNewSessionRequest({
+    toolId: 'claude',
+    interaction: 'acp',
+    targetId: 'local',
+    locationKind: 'project',
+    projectId: 'proj-cliora',
+    workspaceId: null,
+    repositoryId: null,
+    directory: '/srv/project/cliora',
+    worktreeChoice: 'create',
+    existingWorktreePath: null,
+    worktreeBase: { kind: 'reference', reference: 'main' },
+    worktreeBranch: 'feat/mobile-launcher',
+    presetId: 'preset-strict',
+    permMode: 'normal',
+    initialPrompt: 'Implement feature',
+    attachments: [{ type: 'image', mime_type: 'image/png', data_base64: 'AAAA' }],
+    acpInitialSettings: [{ selector: 'model', configId: 'model', value: 'claude-opus-4' }],
+    catalogEntry: {
+      toolId: 'claude',
+      protocol: 'v1',
+      selectors: [{ selector: 'model', configId: 'model', options: [{ value: 'claude-opus-4', name: 'Opus 4' }] }],
+      updatedAt: 100,
+    },
+  });
+  assert.equal(newReq.worktree_mode, 'create');
+  assert.deepEqual(newReq.worktree_base, { kind: 'reference', reference: 'main' });
+  assert.equal(newReq.worktree_branch, 'feat/mobile-launcher');
+  assert.equal(newReq.initial_attachments?.length, 1);
+  assert.equal(newReq.acp_initial_settings?.length, 1);
+  assert.equal(hasExtendedLaunchFields(newReq), true);
+
+  const basicCompat = buildBasicCompatLaunchRequest(newReq);
+  assert.equal(hasExtendedLaunchFields(basicCompat), false);
+  assert.equal(basicCompat.tool_id, 'claude');
+
+  // 6. Resume request NEVER leaks worktree/attachments and strips remote PTY follow-up
+  const remoteHist = {
+    id: 'h-rem-1',
+    toolId: 'claude',
+    nativeId: 'nat-rem-1',
+    title: 'Train model',
+    cwd: '/workspace/train',
+    projectId: 'remote:gpu-proj',
+    updatedAt: 200,
+    messageCount: 4,
+  };
+  assert.equal(isRemoteHistorySession(remoteHist), true);
+  assert.equal(
+    resolveRemoteTargetIdForHistory(remoteHist, {
+      generated_at: 1,
+      projects: [],
+      workspaces: [],
+      presets: [],
+      adapters: [],
+      remote_targets: [
+        {
+          id: 'prod-gpu',
+          name: 'Prod GPU',
+          host: '10.0.0.9',
+          port: 22,
+          user: 'ml',
+          authMethod: 'key',
+          enabled: true,
+          createdAt: 1,
+          updatedAt: 1,
+          projects: [{ id: 'gpu-proj', targetId: 'prod-gpu', name: 'Train', path: '/workspace/train', updatedAt: 1 }],
+        },
+      ],
+    }),
+    'prod-gpu',
+  );
+  const remotePtyResume = buildResumeSessionRequest({
+    session: remoteHist,
+    interaction: 'terminal',
+    presetId: 'preset-strict',
+    permMode: 'normal',
+    followUpPrompt: 'Should not be sent on remote PTY',
+    catalog: null,
+  });
+  assert.equal(remotePtyResume.initial_prompt, null);
+  assert.equal(remotePtyResume.worktree_mode, null);
+  assert.equal(remotePtyResume.worktree_path, null);
+  assert.equal(remotePtyResume.preset_id, null);
+
+  // 7. History merging/filtering and parent directory traversal
+  const mergedHist = mergeHistorySessions([remoteHist], [remoteHist], null);
+  assert.equal(mergedHist.length, 1);
+  assert.equal(filterResumeHistory(mergedHist, 'train', 'claude').length, 1);
+  assert.equal(filterResumeHistory(mergedHist, 'train', 'codex').length, 0);
+
+  assert.equal(computeParentDirectory('/srv/project/cliora'), '/srv/project');
+  assert.equal(computeParentDirectory('/srv/project/cliora/'), '/srv/project');
+  assert.equal(computeParentDirectory('/srv'), '/');
+  assert.equal(computeParentDirectory('/'), null);
+  assert.equal(computeParentDirectory('C:\\work\\repo'), 'C:\\work');
+  assert.equal(computeParentDirectory('C:\\'), null);
 });

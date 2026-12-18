@@ -30,6 +30,10 @@ import {
   shouldAutoConnectOnBootstrap,
   shouldSuppressSessionNotification,
 } from './models/companionModels';
+import {
+  loadObservedAcpConfigCatalog,
+  recordObservedAcpConfig,
+} from './models/launcherModels';
 import type {
   AcpSessionSnapshot,
   ActiveSessionRoute,
@@ -49,6 +53,7 @@ import type {
   PairOutcome,
   PtyGridState,
   PtyReplayPayload,
+  RemoteAcpConfigCatalogEntry,
   RemoteLaunchInteraction,
   RemoteSessionIndexEntry,
   SecretApprovalReadonlyNotice,
@@ -64,6 +69,7 @@ import { OverviewView } from './components/OverviewView';
 import { HostsView } from './components/HostsView';
 import { PairingSheet } from './components/PairingSheet';
 import { QuickLaunchSheet } from './components/QuickLaunchSheet';
+import { SessionLauncher } from './components/SessionLauncher';
 import {
   IconAutoTheme,
   IconBolt,
@@ -137,10 +143,15 @@ function CompanionAppInner() {
 
   const [overview, setOverview] = useState<OverviewFetchResult | null>(null);
   const [launchCatalog, setLaunchCatalog] = useState<LaunchCatalogPayload | null>(null);
+  const [observedConfigCatalog, setObservedConfigCatalog] = useState<
+    RemoteAcpConfigCatalogEntry[]
+  >([]);
   const [attachingId, setAttachingId] = useState<string | null>(null);
 
   const [pairSheetOpen, setPairSheetOpen] = useState(false);
   const [launchSheetOpen, setLaunchSheetOpen] = useState(false);
+  const [wideLauncherOpen, setWideLauncherOpen] = useState(false);
+  const [launcherInitialMode, setLauncherInitialMode] = useState<'new' | 'resume'>('new');
   const [resumeTarget, setResumeTarget] = useState<HistorySession | null>(null);
   const [hostMenuOpen, setHostMenuOpen] = useState(false);
   const [quickSwitcherOpen, setQuickSwitcherOpen] = useState(false);
@@ -225,7 +236,68 @@ function CompanionAppInner() {
     setWorktreeDiffCounts({});
     setOverview(null);
     setLaunchCatalog(null);
+    setWideLauncherOpen(false);
+    setResumeTarget(null);
   }, []);
+
+  // Load persisted per-host observed ACP config catalog on host switch (R6)
+  useEffect(() => {
+    setObservedConfigCatalog(loadObservedAcpConfigCatalog(activeHostId));
+  }, [activeHostId]);
+
+  // Continuously observe live ACP session configs into per-host local catalog (R6)
+  useEffect(() => {
+    if (!activeHostId) return;
+    let latestEntries: RemoteAcpConfigCatalogEntry[] | null = null;
+    for (const snap of Object.values(acpSessions)) {
+      if (!snap.config) continue;
+      const res = recordObservedAcpConfig(activeHostId, snap);
+      if (res.changed) {
+        latestEntries = res.entries;
+      }
+    }
+    if (latestEntries) {
+      setObservedConfigCatalog(latestEntries);
+    }
+  }, [activeHostId, acpSessions]);
+
+  // Transfer narrow sheet launcher into wide canvas smoothly when resizing across 960px
+  useEffect(() => {
+    if (isWide && launchSheetOpen) {
+      setLaunchSheetOpen(false);
+      setTab('workbench');
+      setWideLauncherOpen(true);
+    }
+  }, [isWide, launchSheetOpen]);
+
+  const refreshLaunchCatalog = useCallback(async (): Promise<LaunchCatalogPayload | null> => {
+    const requestedHostId = activeHostIdRef.current;
+    try {
+      const data = await remoteRpc.launchCatalog();
+      if (activeHostIdRef.current === requestedHostId) {
+        setLaunchCatalog(data);
+      }
+      return data;
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const openLauncher = useCallback(
+    (mode: 'new' | 'resume' = 'new', resumeSession: HistorySession | null = null) => {
+      setLauncherInitialMode(resumeSession ? 'resume' : mode);
+      setResumeTarget(resumeSession);
+      if (isWideRef.current) {
+        setTab('workbench');
+        setWideLauncherOpen(true);
+        setLaunchSheetOpen(false);
+      } else {
+        setLaunchSheetOpen(true);
+        setWideLauncherOpen(false);
+      }
+    },
+    [],
+  );
 
   const loadWorkbench = useCallback(async (): Promise<WorkbenchSnapshotPayload | null> => {
     try {
@@ -886,6 +958,7 @@ function CompanionAppInner() {
       setHostMenuOpen(false);
       setPairSheetOpen(false);
       setLaunchSheetOpen(false);
+      setWideLauncherOpen(false);
 
       const targetHostId = route.hostId?.trim() || '';
       const resolvedHostId = targetHostId || activeHostIdRef.current || '';
@@ -1084,6 +1157,8 @@ function CompanionAppInner() {
 
   const handleOpenAcp = useCallback(
     async (sessionId: string) => {
+      setWideLauncherOpen(false);
+      setResumeTarget(null);
       setTab('workbench');
       setActiveSession({ kind: 'acp', sessionId });
       if (connectionStatusRef.current.state === 'connected') {
@@ -1094,11 +1169,15 @@ function CompanionAppInner() {
   );
 
   const handleOpenPty = useCallback((sessionId: string) => {
+    setWideLauncherOpen(false);
+    setResumeTarget(null);
     setTab('workbench');
     setActiveSession({ kind: 'pty', sessionId });
   }, []);
 
   const handleSessionForked = useCallback((forked: AcpSessionSnapshot) => {
+    setWideLauncherOpen(false);
+    setResumeTarget(null);
     setAcpSessions((prev) => {
       const next = { ...prev, [forked.id]: forked };
       acpSessionsRef.current = next;
@@ -1171,6 +1250,7 @@ function CompanionAppInner() {
 
   const handleLaunched = async (result: LaunchResult, interaction: RemoteLaunchInteraction) => {
     setLaunchSheetOpen(false);
+    setWideLauncherOpen(false);
     setResumeTarget(null);
     await loadWorkbench();
     if (result.sessionId) {
@@ -1365,10 +1445,7 @@ function CompanionAppInner() {
       onOpenAcp={(id) => void handleOpenAcp(id)}
       onOpenPty={handleOpenPty}
       onAttachRemote={(entry) => void handleAttachRemote(entry)}
-      onOpenQuickLaunch={() => {
-        setResumeTarget(null);
-        setLaunchSheetOpen(true);
-      }}
+      onOpenQuickLaunch={() => openLauncher('new', null)}
       onOpenPair={() => {
         setPairSheetInitialUri(null);
         setPairSheetInitialError(null);
@@ -1468,10 +1545,7 @@ function CompanionAppInner() {
               setOverview(res);
             }
           }}
-          onResumeHistory={(historySession) => {
-            setResumeTarget(historySession);
-            setLaunchSheetOpen(true);
-          }}
+          onResumeHistory={(historySession) => openLauncher('resume', historySession)}
         />
       );
     }
@@ -1493,6 +1567,38 @@ function CompanionAppInner() {
             setIdentity(updated);
             showToast(t('common.save'));
           }}
+        />
+      );
+    }
+
+    if (isWide && wideLauncherOpen && activeHost) {
+      return (
+        <SessionLauncher
+          variant="canvas"
+          hostId={activeHostId}
+          hostName={activeHost.hostName}
+          capabilities={capabilities}
+          connectionState={connectionStatus.state}
+          connectionReason={connectionStatus.reason}
+          catalog={launchCatalog}
+          onRefreshCatalog={refreshLaunchCatalog}
+          observedConfigCatalog={observedConfigCatalog}
+          recentHistory={overview?.snapshot.recent_history ?? []}
+          unattachedRemoteSessions={unattachedRemote}
+          attachingId={attachingId}
+          initialMode={launcherInitialMode}
+          initialResumeSession={resumeTarget}
+          canReturnToSession={Boolean(activeAcpSnapshot || activePtySession)}
+          onBackToSession={() => {
+            setWideLauncherOpen(false);
+            setResumeTarget(null);
+          }}
+          onOpenQuickSwitcher={() => {
+            setQuickSwitcherQuery('');
+            setQuickSwitcherOpen(true);
+          }}
+          onAttachRemote={(entry) => void handleAttachRemote(entry)}
+          onLaunched={(res, inter) => void handleLaunched(res, inter)}
         />
       );
     }
@@ -1542,10 +1648,7 @@ function CompanionAppInner() {
           }
           onSwitchSession={handleSwitchSession}
           onBack={() => setActiveSession(null)}
-          onRelaunch={() => {
-            setResumeTarget(null);
-            setLaunchSheetOpen(true);
-          }}
+          onRelaunch={() => openLauncher('new', null)}
           onToast={showToast}
         />
       );
@@ -1556,45 +1659,29 @@ function CompanionAppInner() {
         return renderWorkbench(false);
       }
       return (
-        <div className="wide-empty-stage" data-testid="wide-empty-stage">
-          <div className="wide-empty-stage__card">
-            <h2 className="wide-empty-stage__title">
-              {activeHost.hostName || t('app.title')}
-            </h2>
-            <p className="wide-empty-stage__desc">
-              {locale === 'zh'
-                ? '从左侧工作台选择会话开始对话，或使用快捷键快速切换与新建。'
-                : 'Select a session from the left workbench rail, or use quick shortcuts to switch or launch.'}
-            </p>
-            <div className="wide-empty-stage__actions">
-              <button
-                type="button"
-                className="btn btn--primary"
-                disabled={!capabilities.canLaunchNormal}
-                onClick={() => {
-                  setResumeTarget(null);
-                  setLaunchSheetOpen(true);
-                }}
-                data-testid="wide-empty-launch-btn"
-              >
-                + {t('wb.quickLaunch')}
-              </button>
-              <button
-                type="button"
-                className="btn btn--secondary"
-                onClick={() => {
-                  setQuickSwitcherQuery('');
-                  setQuickSwitcherOpen(true);
-                }}
-                data-testid="wide-empty-switch-btn"
-              >
-                <IconSearch size={14} />
-                <span>{t('session.switchTitle')}</span>
-                <kbd className="kbd-hint">{quickSwitchShortcutLabel}</kbd>
-              </button>
-            </div>
-          </div>
-        </div>
+        <SessionLauncher
+          variant="canvas"
+          hostId={activeHostId}
+          hostName={activeHost.hostName}
+          capabilities={capabilities}
+          connectionState={connectionStatus.state}
+          connectionReason={connectionStatus.reason}
+          catalog={launchCatalog}
+          onRefreshCatalog={refreshLaunchCatalog}
+          observedConfigCatalog={observedConfigCatalog}
+          recentHistory={overview?.snapshot.recent_history ?? []}
+          unattachedRemoteSessions={unattachedRemote}
+          attachingId={attachingId}
+          initialMode={launcherInitialMode}
+          initialResumeSession={resumeTarget}
+          canReturnToSession={false}
+          onOpenQuickSwitcher={() => {
+            setQuickSwitcherQuery('');
+            setQuickSwitcherOpen(true);
+          }}
+          onAttachRemote={(entry) => void handleAttachRemote(entry)}
+          onLaunched={(res, inter) => void handleLaunched(res, inter)}
+        />
       );
     }
 
@@ -1613,10 +1700,7 @@ function CompanionAppInner() {
               setOverview(res);
             }
           }}
-          onResumeHistory={(historySession) => {
-            setResumeTarget(historySession);
-            setLaunchSheetOpen(true);
-          }}
+          onResumeHistory={(historySession) => openLauncher('resume', historySession)}
         />
       );
     }
@@ -2110,14 +2194,25 @@ function CompanionAppInner() {
       />
 
       <QuickLaunchSheet
-        open={launchSheetOpen}
+        open={!isWide && launchSheetOpen}
+        hostId={activeHostId}
+        hostName={activeHost?.hostName ?? null}
         capabilities={capabilities}
+        connectionState={connectionStatus.state}
+        connectionReason={connectionStatus.reason}
+        catalog={launchCatalog}
+        onRefreshCatalog={refreshLaunchCatalog}
+        observedConfigCatalog={observedConfigCatalog}
         recentHistory={overview?.snapshot.recent_history ?? []}
+        unattachedRemoteSessions={unattachedRemote}
+        attachingId={attachingId}
+        initialMode={launcherInitialMode}
         initialResumeSession={resumeTarget}
         onClose={() => {
           setLaunchSheetOpen(false);
           setResumeTarget(null);
         }}
+        onAttachRemote={(entry) => void handleAttachRemote(entry)}
         onLaunched={(res, inter) => void handleLaunched(res, inter)}
       />
 

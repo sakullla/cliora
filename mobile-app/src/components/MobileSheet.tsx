@@ -1,42 +1,62 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
+
+const openSheetStack: string[] = [];
 
 type MobileSheetProps = {
   open: boolean;
   onClose: () => void;
   dismissible?: boolean;
   tall?: boolean;
+  fullHeight?: boolean;
+  elevated?: boolean;
   role?: 'dialog' | 'alertdialog';
   testId?: string;
   children: React.ReactNode;
 };
 
 /**
- * Ergonomic bottom sheet supporting backdrop click, Escape key, and vertical swipe-down
- * dismissal on its handle/header without interfering with inner scroll regions.
+ * Ergonomic bottom sheet supporting backdrop click, layered Escape key (topmost sheet only),
+ * and vertical swipe-down dismissal on its handle/header without interfering with inner scroll regions.
  */
 export function MobileSheet({
   open,
   onClose,
   dismissible = true,
   tall = false,
+  fullHeight = false,
+  elevated = false,
   role = 'dialog',
   testId,
   children,
 }: MobileSheetProps) {
+  const sheetId = useId();
   const [dragOffsetY, setDragOffsetY] = useState(0);
   const startYRef = useRef<number | null>(null);
 
   useEffect(() => {
-    if (!open || !dismissible) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        onClose();
+    if (!open) return;
+    openSheetStack.push(sheetId);
+    return () => {
+      const idx = openSheetStack.lastIndexOf(sheetId);
+      if (idx >= 0) {
+        openSheetStack.splice(idx, 1);
       }
     };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, dismissible, onClose]);
+  }, [open, sheetId]);
+
+  useEffect(() => {
+    if (!open || !dismissible) return;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || event.key !== 'Escape') return;
+      if (event.isComposing || (event as { keyCode?: number }).keyCode === 229) return;
+      if (openSheetStack[openSheetStack.length - 1] !== sheetId) return;
+      event.preventDefault();
+      event.stopPropagation();
+      onClose();
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [open, dismissible, onClose, sheetId]);
 
   useEffect(() => {
     if (!open) {
@@ -73,7 +93,7 @@ export function MobileSheet({
 
   return (
     <div
-      className="sheet-backdrop"
+      className={`sheet-backdrop ${elevated ? 'sheet-backdrop--elevated' : ''}`}
       role={role}
       aria-modal="true"
       data-testid={testId}
@@ -84,7 +104,7 @@ export function MobileSheet({
       }}
     >
       <div
-        className={`sheet ${tall ? 'sheet--tall' : ''}`}
+        className={`sheet ${tall ? 'sheet--tall' : ''} ${fullHeight ? 'sheet--full' : ''}`}
         style={
           dragOffsetY > 0
             ? { transform: `translateY(${dragOffsetY}px)`, transition: 'none' }

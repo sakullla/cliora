@@ -662,6 +662,11 @@ export function OverviewView({
             </button>
           </div>
         )}
+        {historyDetail && !historyDetail.session.nativeId && (
+          <div className="sheet__footer">
+            <span className="meta-text">{t('launch.resumeNoNativeId')}</span>
+          </div>
+        )}
       </MobileSheet>
     </div>
   );

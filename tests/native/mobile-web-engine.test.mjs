@@ -2153,6 +2153,44 @@ test('WebCompanionEngine handles new ACP RPC sync side effects and older-host un
               payload: { session: { id: 'acp-child-99', state: 'ready', seq: 3 } },
             });
             break;
+          case 'list_directories':
+            if (request.params.path === '__simulate_older_host__') {
+              sendErr(
+                'invalid_request',
+                'Invalid wire request payload: unknown variant `list_directories`',
+              );
+            } else {
+              sendOk({
+                kind: 'directories',
+                payload: {
+                  parent: request.params.path || '/home/dev',
+                  items: ['/home/dev/projects', '/home/dev/work'],
+                  truncated: false,
+                  is_git_repo: true,
+                },
+              });
+            }
+            break;
+          case 'worktree_base_preview':
+            sendOk({
+              kind: 'worktree_base_preview',
+              payload: {
+                preview: {
+                  kind: 'default',
+                  reference: 'origin/main',
+                  commit: 'abc1234567890',
+                  shortCommit: 'abc1234',
+                  remote: 'origin',
+                  branch: 'main',
+                  proposedBranch: 'feat/mobile-launcher',
+                  degraded: null,
+                  candidates: ['origin/main', 'main'],
+                  available: true,
+                  reason: null,
+                },
+              },
+            });
+            break;
           default:
             sendOk({ kind: 'action_ack', payload: { settled: true, already_settled: false } });
             break;
@@ -2223,6 +2261,38 @@ test('WebCompanionEngine handles new ACP RPC sync side effects and older-host un
       },
     });
     assert.equal(engine.getSyncCursors().acpCursors['acp-child-99'], 3);
+
+    // 6. `list_directories` & `worktree_base_preview` round-trip over E2EE and handle older-host errors cleanly.
+    const dirResp = await engine.invoke('mobile_send_rpc', {
+      request: {
+        method: 'list_directories',
+        params: { target_id: null, path: '/home/dev' },
+      },
+    });
+    assert.equal(dirResp.kind, 'directories');
+    assert.equal(dirResp.payload.is_git_repo, true);
+    assert.deepEqual(dirResp.payload.items, ['/home/dev/projects', '/home/dev/work']);
+
+    await assert.rejects(
+      () =>
+        engine.invoke('mobile_send_rpc', {
+          request: {
+            method: 'list_directories',
+            params: { target_id: null, path: '__simulate_older_host__' },
+          },
+        }),
+      (err) => isUnsupportedHostMethodError(err) === true,
+    );
+    assert.equal(engine.getConnectionStatus().state, 'connected');
+
+    const previewResp = await engine.invoke('mobile_send_rpc', {
+      request: {
+        method: 'worktree_base_preview',
+        params: { directory: '/home/dev', base: { kind: 'default' }, task_text: 'Mobile launcher' },
+      },
+    });
+    assert.equal(previewResp.kind, 'worktree_base_preview');
+    assert.equal(previewResp.payload.preview.proposedBranch, 'feat/mobile-launcher');
   } finally {
     engine.dispose();
   }

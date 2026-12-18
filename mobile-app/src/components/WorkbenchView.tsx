@@ -337,7 +337,6 @@ export function WorkbenchView({
                   type="button"
                   className="btn btn--sm btn--primary"
                   onClick={onOpenQuickLaunch}
-                  disabled={!capabilities.canLaunchNormal}
                   data-testid="workbench-quick-launch-btn"
                 >
                   + {t('wb.quickLaunch')}
@@ -354,7 +353,6 @@ export function WorkbenchView({
                     type="button"
                     className="btn btn--sm btn--primary"
                     onClick={onOpenQuickLaunch}
-                    disabled={!capabilities.canLaunchNormal}
                     data-testid="workbench-quick-launch-btn"
                   >
                     + {t('wb.quickLaunch')}

@@ -1,0 +1,1095 @@
+/**
+ * Pure domain models for Mobile & Web Prompt-First Session Launcher and Unified Resume
+ * (R4, R5, R6, R7, R8 — zero DOM / Tauri dependencies so Node 26 unit tests execute directly).
+ */
+
+import type {
+  AcpInitialSettingSelector,
+  AcpProtocolPreference,
+  AcpSessionSnapshot,
+} from '../../../src/types/acp.ts';
+import type { HistorySession } from '../../../src/types/history.ts';
+import type {
+  RemoteAcpAttachment,
+  RemoteAcpCatalogSelector,
+  RemoteAcpConfigCatalogEntry,
+  RemoteAcpInitialSetting,
+  RemoteLaunchInteraction,
+  RemoteLaunchMode,
+  RemoteLaunchRequest,
+  RemoteWorktreeBase,
+} from '../../../src/types/mobileRemote.ts';
+import type {
+  BusinessWorkspace,
+  WorkspaceLocation,
+} from '../../../src/types/workspaces.ts';
+import type { WorkbenchWorktree } from '../../../src/types/launch.ts';
+import {
+  ACP_CONFIG_CATALOG_LIMIT,
+  ACP_INITIAL_SELECTORS,
+  catalogSelectorsFromConfig,
+} from '../../../src/features/sessions/acp/acpConfigCatalog.ts';
+import type {
+  CatalogAdapter,
+  CatalogProject,
+  LaunchCatalogPayload,
+} from '../types/companion.ts';
+import type { CapabilitySet, DraftStorageLike } from './companionModels.ts';
+
+// ---------------------------------------------------------------------------
+// 1. Per-host MRU persistence (R5)
+// ---------------------------------------------------------------------------
+
+export const LAUNCHER_MRU_STORAGE_PREFIX = 'cliora.mobile.launcher.mru';
+export const MOBILE_ACP_CONFIG_CATALOG_PREFIX = 'cliora.mobile.acpConfigCatalog';
+
+export type LauncherLocationKind = 'project' | 'workspace' | 'custom';
+
+export type LauncherMruRecord = {
+  targetId: string;
+  locationKind: LauncherLocationKind;
+  projectId: string | null;
+  workspaceId: string | null;
+  repositoryId: string | null;
+  directory: string | null;
+  toolId: string;
+  interaction: RemoteLaunchInteraction;
+  presetId: string | null;
+  updatedAt: number;
+};
+
+function resolveStorage(storage?: DraftStorageLike | null): DraftStorageLike | null {
+  if (storage !== undefined) return storage;
+  try {
+    if (
+      typeof globalThis !== 'undefined' &&
+      'localStorage' in globalThis &&
+      globalThis.localStorage
+    ) {
+      return globalThis.localStorage;
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function cleanText(value: unknown, maxLen = 1024): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > maxLen) return null;
+  return trimmed;
+}
+
+export function buildLauncherMruStorageKey(hostId: string | null | undefined): string {
+  const hid = (hostId ?? '').trim() || 'default';
+  return `${LAUNCHER_MRU_STORAGE_PREFIX}.${hid}`;
+}
+
+export function loadLauncherMru(
+  hostId: string | null | undefined,
+  storage?: DraftStorageLike | null,
+): LauncherMruRecord | null {
+  const store = resolveStorage(storage);
+  if (!store) return null;
+  try {
+    const raw = store.getItem(buildLauncherMruStorageKey(hostId));
+    if (!raw) return null;
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object') return null;
+    const rec = parsed as Record<string, unknown>;
+    const targetId = cleanText(rec.targetId) ?? 'local';
+    const locationKind: LauncherLocationKind =
+      rec.locationKind === 'workspace' || rec.locationKind === 'custom'
+        ? rec.locationKind
+        : 'project';
+    const toolId = cleanText(rec.toolId) ?? '';
+    const interaction: RemoteLaunchInteraction =
+      rec.interaction === 'terminal' ? 'terminal' : 'acp';
+    const updatedAt =
+      typeof rec.updatedAt === 'number' && Number.isFinite(rec.updatedAt) ? rec.updatedAt : 0;
+    return {
+      targetId,
+      locationKind,
+      projectId: cleanText(rec.projectId),
+      workspaceId: cleanText(rec.workspaceId),
+      repositoryId: cleanText(rec.repositoryId),
+      directory: cleanText(rec.directory, 4096),
+      toolId,
+      interaction,
+      presetId: cleanText(rec.presetId),
+      updatedAt,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function saveLauncherMru(
+  hostId: string | null | undefined,
+  record: LauncherMruRecord,
+  storage?: DraftStorageLike | null,
+): boolean {
+  const store = resolveStorage(storage);
+  if (!store) return false;
+  try {
+    store.setItem(buildLauncherMruStorageKey(hostId), JSON.stringify(record));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 2. Adapter capability normalization & location extraction (R5)
+// ---------------------------------------------------------------------------
+
+export type NormalizedCatalogAdapter = {
+  id: string;
+  name: string;
+  installed: boolean;
+  acpSupported: boolean;
+  acpReason: string | null;
+  yoloSupported: boolean;
+  launchSupported: boolean;
+  launchReason: string | null;
+  remoteAcpRefusal: string | null;
+};
+
+type RawDescriptorLike = {
+  id?: unknown;
+  name?: unknown;
+  acp?: unknown;
+  launch?: unknown;
+  launchForm?: unknown;
+  yoloAvailable?: unknown;
+};
+
+export function normalizeCatalogAdapters(
+  adapters: readonly CatalogAdapter[] | null | undefined,
+): NormalizedCatalogAdapter[] {
+  if (!Array.isArray(adapters)) return [];
+  const out: NormalizedCatalogAdapter[] = [];
+  const seen = new Set<string>();
+
+  for (const raw of adapters) {
+    if (!raw || typeof raw !== 'object') continue;
+    const desc = (raw.descriptor ?? null) as RawDescriptorLike | null;
+    const id = cleanText(desc?.id ?? raw.id);
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+
+    const name = cleanText(desc?.name ?? raw.name) ?? id;
+    const installed = typeof raw.installed === 'boolean' ? raw.installed : true;
+
+    const acpObj =
+      (raw.acp && typeof raw.acp === 'object'
+        ? (raw.acp as Record<string, unknown>)
+        : desc?.acp && typeof desc.acp === 'object'
+          ? (desc.acp as Record<string, unknown>)
+          : null);
+
+    let acpSupported = true;
+    if (typeof raw.acpSupported === 'boolean') {
+      acpSupported = raw.acpSupported;
+    } else if (typeof raw.acp === 'boolean') {
+      acpSupported = raw.acp;
+    } else if (acpObj) {
+      const state = cleanText(acpObj.state)?.toLowerCase();
+      if (state === 'unsupported') {
+        acpSupported = false;
+      } else if ('entry' in acpObj && acpObj.entry == null) {
+        acpSupported = false;
+      }
+    }
+
+    const acpReason =
+      cleanText(raw.acpReason) ??
+      cleanText(acpObj?.reason) ??
+      null;
+
+    const remoteAcpRefusal = cleanText(acpObj?.remoteRefusal);
+
+    const launchObj =
+      (raw.launch && typeof raw.launch === 'object'
+        ? (raw.launch as Record<string, unknown>)
+        : desc?.launch && typeof desc.launch === 'object'
+          ? (desc.launch as Record<string, unknown>)
+          : null);
+    const launchForm = cleanText(raw.launchForm ?? desc?.launchForm)?.toLowerCase();
+
+    let launchSupported = true;
+    if (typeof raw.launchSupported === 'boolean') {
+      launchSupported = raw.launchSupported;
+    } else if (launchForm === 'desktop') {
+      launchSupported = false;
+    } else if (cleanText(launchObj?.state)?.toLowerCase() === 'unsupported') {
+      launchSupported = false;
+    }
+
+    const launchReason = cleanText(launchObj?.reason);
+
+    let yoloSupported = true;
+    if (typeof raw.yoloSupported === 'boolean') {
+      yoloSupported = raw.yoloSupported;
+    } else if (typeof raw.yoloAvailable === 'boolean') {
+      yoloSupported = raw.yoloAvailable;
+    } else if (typeof desc?.yoloAvailable === 'boolean') {
+      yoloSupported = desc.yoloAvailable;
+    }
+
+    out.push({
+      id,
+      name,
+      installed,
+      acpSupported,
+      acpReason,
+      yoloSupported,
+      launchSupported,
+      launchReason,
+      remoteAcpRefusal,
+    });
+  }
+
+  return out;
+}
+
+export type NormalizedWorkspaceRepo = {
+  key: string;
+  workspaceId: string;
+  workspaceName: string;
+  repositoryId: string;
+  repositoryName: string;
+  directory: string;
+  projectId: string | null;
+  targetId: string | null;
+  available: boolean;
+  worktrees: WorkbenchWorktree[];
+};
+
+function matchesWorkspaceLocationTarget(loc: WorkspaceLocation, targetId: string): boolean {
+  if (targetId === 'local') {
+    return !loc.targetId;
+  }
+  return loc.targetId === targetId;
+}
+
+export function extractWorkspaceRepos(
+  workspaces: readonly (BusinessWorkspace | Record<string, unknown>)[] | null | undefined,
+  targetId: string,
+): NormalizedWorkspaceRepo[] {
+  if (!Array.isArray(workspaces)) return [];
+  const out: NormalizedWorkspaceRepo[] = [];
+
+  for (const rawWs of workspaces) {
+    if (!rawWs || typeof rawWs !== 'object') continue;
+    const ws = rawWs as Partial<BusinessWorkspace>;
+    const workspaceId = cleanText(ws.id);
+    const workspaceName = cleanText(ws.name);
+    if (!workspaceId || !workspaceName || !Array.isArray(ws.repositories)) continue;
+
+    for (const repo of ws.repositories) {
+      if (!repo || typeof repo !== 'object') continue;
+      const repositoryId = cleanText(repo.id);
+      const repositoryName = cleanText(repo.name);
+      if (!repositoryId || !repositoryName || !Array.isArray(repo.locations)) continue;
+
+      const matching = repo.locations.filter(
+        (loc) =>
+          loc &&
+          matchesWorkspaceLocationTarget(loc, targetId) &&
+          Boolean(cleanText(loc.path, 4096)),
+      );
+      const chosen = matching.find((loc) => loc.available) ?? matching[0];
+      if (!chosen || !chosen.path) continue;
+
+      out.push({
+        key: `${workspaceId}:${repositoryId}`,
+        workspaceId,
+        workspaceName,
+        repositoryId,
+        repositoryName,
+        directory: chosen.path.trim(),
+        projectId: cleanText(chosen.projectId),
+        targetId: cleanText(chosen.targetId),
+        available: Boolean(chosen.available),
+        worktrees: Array.isArray(chosen.worktrees) ? chosen.worktrees : [],
+      });
+    }
+  }
+
+  return out;
+}
+
+export function extractTargetProjects(
+  catalog: LaunchCatalogPayload | null | undefined,
+  targetId: string,
+): CatalogProject[] {
+  if (!catalog) return [];
+  if (targetId === 'local') {
+    const localProjects = (catalog.projects ?? []).filter((p) => !p.isRemote);
+    const hasWorkspaces = (catalog.workspaces ?? []).length > 0;
+    const nonWorkspaceBacked = hasWorkspaces
+      ? localProjects.filter((p) => !p.workspaceBacked)
+      : localProjects;
+    return nonWorkspaceBacked.length > 0 ? nonWorkspaceBacked : localProjects;
+  }
+
+  const out: CatalogProject[] = [];
+  const seen = new Set<string>();
+  const target = (catalog.remote_targets ?? []).find((t) => t.id === targetId);
+  if (target?.projects && target.projects.length > 0) {
+    for (const rp of target.projects) {
+      const id = rp.remoteProjectKey ?? `remote:${rp.id}`;
+      if (seen.has(id)) continue;
+      seen.add(id);
+      out.push({
+        id,
+        name: rp.name,
+        path: rp.path,
+        available: true,
+        preferredTool: rp.preferredTool ?? null,
+        lastOpened: rp.updatedAt,
+        modelOverrides: {},
+        selectedProfiles: {},
+        appliedProfiles: {},
+        reapplyProfiles: {},
+        isRemote: true,
+        targetId: rp.targetId,
+        remoteProjectKey: id,
+        worktrees: [],
+      });
+    }
+  }
+
+  for (const p of catalog.projects ?? []) {
+    if (!p.isRemote || p.targetId !== targetId) continue;
+    const key = p.remoteProjectKey ?? (p.id.startsWith('remote:') ? p.id : `remote:${p.id}`);
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push({ ...p, id: key, remoteProjectKey: key });
+  }
+
+  return out;
+}
+
+/**
+ * Resolves preferred tool when switching to a registered project:
+ * honors `project.preferredTool` when it exists in the adapter catalog and is usable on this host.
+ */
+export function resolvePreferredToolForProject(
+  project: Pick<CatalogProject, 'preferredTool'> | null | undefined,
+  adapters: readonly NormalizedCatalogAdapter[],
+  currentToolId: string,
+  targetId: string,
+): string {
+  const preferred = cleanText(project?.preferredTool);
+  if (!preferred) return currentToolId;
+  const match = adapters.find((a) => a.id === preferred);
+  if (!match) return currentToolId;
+  if (!match.launchSupported) return currentToolId;
+  if (targetId === 'local' && !match.installed) return currentToolId;
+  return match.id;
+}
+
+export type InitialLauncherContext = {
+  targetId: string;
+  locationKind: LauncherLocationKind;
+  projectId: string;
+  workspaceId: string;
+  repositoryId: string;
+  customDirectory: string;
+  toolId: string;
+  interaction: RemoteLaunchInteraction;
+  presetId: string;
+};
+
+export function resolveInitialLauncherContext(
+  catalog: LaunchCatalogPayload | null | undefined,
+  mru: LauncherMruRecord | null | undefined,
+): InitialLauncherContext {
+  const adapters = normalizeCatalogAdapters(catalog?.adapters);
+  const enabledTargets = (catalog?.remote_targets ?? []).filter((t) => t.enabled !== false);
+
+  let targetId = 'local';
+  if (mru?.targetId && mru.targetId !== 'local') {
+    if (enabledTargets.some((t) => t.id === mru.targetId)) {
+      targetId = mru.targetId;
+    }
+  }
+
+  const projects = extractTargetProjects(catalog, targetId);
+  const workspaceRepos = extractWorkspaceRepos(catalog?.workspaces, targetId);
+
+  let locationKind: LauncherLocationKind = 'project';
+  let projectId = '';
+  let workspaceId = '';
+  let repositoryId = '';
+  let customDirectory = '';
+
+  if (mru && mru.targetId === targetId) {
+    if (
+      mru.locationKind === 'workspace' &&
+      mru.workspaceId &&
+      workspaceRepos.some(
+        (r) =>
+          r.workspaceId === mru.workspaceId &&
+          (!mru.repositoryId || r.repositoryId === mru.repositoryId),
+      )
+    ) {
+      const matched =
+        workspaceRepos.find(
+          (r) => r.workspaceId === mru.workspaceId && r.repositoryId === mru.repositoryId,
+        ) ?? workspaceRepos.find((r) => r.workspaceId === mru.workspaceId)!;
+      locationKind = 'workspace';
+      workspaceId = matched.workspaceId;
+      repositoryId = matched.repositoryId;
+    } else if (
+      mru.locationKind === 'project' &&
+      mru.projectId &&
+      projects.some((p) => p.id === mru.projectId)
+    ) {
+      locationKind = 'project';
+      projectId = mru.projectId;
+    } else if (mru.locationKind === 'custom' && mru.directory) {
+      locationKind = 'custom';
+      customDirectory = mru.directory;
+    }
+  }
+
+  if (!projectId && !workspaceId && !customDirectory) {
+    if (projects.length > 0) {
+      locationKind = 'project';
+      projectId = projects[0].id;
+    } else if (workspaceRepos.length > 0) {
+      locationKind = 'workspace';
+      workspaceId = workspaceRepos[0].workspaceId;
+      repositoryId = workspaceRepos[0].repositoryId;
+    } else if (targetId === 'local' && cleanText(catalog?.home_directory, 4096)) {
+      locationKind = 'custom';
+      customDirectory = catalog!.home_directory!.trim();
+    }
+  }
+
+  const selectedProject =
+    locationKind === 'project' ? projects.find((p) => p.id === projectId) ?? null : null;
+
+  let interaction: RemoteLaunchInteraction = mru?.interaction === 'terminal' ? 'terminal' : 'acp';
+
+  let toolId = '';
+  if (mru?.toolId && adapters.some((a) => a.id === mru.toolId)) {
+    toolId = mru.toolId;
+  } else if (selectedProject?.preferredTool) {
+    const resolved = resolvePreferredToolForProject(selectedProject, adapters, '', targetId);
+    if (resolved) toolId = resolved;
+  }
+
+  if (!toolId) {
+    const usable = adapters.filter(
+      (a) => a.launchSupported && (targetId !== 'local' || a.installed),
+    );
+    const acpUsable = usable.find(
+      (a) => a.acpSupported && (targetId === 'local' || !a.remoteAcpRefusal),
+    );
+    toolId = (acpUsable ?? usable[0] ?? adapters[0])?.id ?? '';
+    if (!mru && acpUsable) {
+      interaction = 'acp';
+    }
+  }
+
+  const presetId =
+    mru?.presetId && (catalog?.presets ?? []).some((p) => p.id === mru.presetId)
+      ? mru.presetId
+      : '';
+
+  return {
+    targetId,
+    locationKind,
+    projectId,
+    workspaceId,
+    repositoryId,
+    customDirectory,
+    toolId,
+    interaction,
+    presetId,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 3. Per-host ACP Config Catalog persistence & merge (R6)
+// ---------------------------------------------------------------------------
+
+export function buildObservedCatalogStorageKey(hostId: string | null | undefined): string {
+  const hid = (hostId ?? '').trim() || 'default';
+  return `${MOBILE_ACP_CONFIG_CATALOG_PREFIX}.${hid}`;
+}
+
+function normalizeCatalogEntry(raw: unknown): RemoteAcpConfigCatalogEntry | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  const toolId = cleanText(obj.toolId);
+  const protocol: AcpProtocolPreference | null =
+    obj.protocol === 'auto' ? 'auto' : obj.protocol === 'v1' ? 'v1' : null;
+  if (!toolId || !protocol || !Array.isArray(obj.selectors)) return null;
+
+  const selectors: RemoteAcpCatalogSelector[] = [];
+  for (const item of obj.selectors) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    if (!ACP_INITIAL_SELECTORS.includes(rec.selector as AcpInitialSettingSelector)) continue;
+    const selector = rec.selector as AcpInitialSettingSelector;
+    if (selectors.some((s) => s.selector === selector)) continue;
+    if (!Array.isArray(rec.options)) continue;
+    const options: Array<{ value: string; name: string }> = [];
+    for (const opt of rec.options) {
+      if (!opt || typeof opt !== 'object') continue;
+      const o = opt as Record<string, unknown>;
+      const value = cleanText(o.value, 512);
+      if (!value || options.some((existing) => existing.value === value)) continue;
+      options.push({ value, name: cleanText(o.name, 512) ?? value });
+    }
+    if (options.length === 0) continue;
+    selectors.push({
+      selector,
+      configId: cleanText(rec.configId, 512),
+      options,
+    });
+  }
+
+  if (selectors.length === 0) return null;
+  const updatedAt =
+    typeof obj.updatedAt === 'number' && Number.isFinite(obj.updatedAt) ? obj.updatedAt : 0;
+  return { toolId, protocol, selectors, updatedAt };
+}
+
+export function extractCatalogEntryFromSnapshot(
+  snapshot: Pick<AcpSessionSnapshot, 'toolId' | 'config' | 'connection'> | null | undefined,
+  nowMs = Date.now(),
+): RemoteAcpConfigCatalogEntry | null {
+  if (!snapshot) return null;
+  const toolId = cleanText(snapshot.toolId);
+  if (!toolId) return null;
+  const selectors = catalogSelectorsFromConfig(snapshot.config);
+  if (selectors.length === 0) return null;
+  const protocol: AcpProtocolPreference =
+    snapshot.connection?.preference === 'auto' ? 'auto' : 'v1';
+  return {
+    toolId,
+    protocol,
+    selectors,
+    updatedAt: nowMs,
+  };
+}
+
+export function loadObservedAcpConfigCatalog(
+  hostId: string | null | undefined,
+  storage?: DraftStorageLike | null,
+): RemoteAcpConfigCatalogEntry[] {
+  const store = resolveStorage(storage);
+  if (!store) return [];
+  try {
+    const raw = store.getItem(buildObservedCatalogStorageKey(hostId));
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    const out: RemoteAcpConfigCatalogEntry[] = [];
+    for (const item of parsed) {
+      const entry = normalizeCatalogEntry(item);
+      if (
+        entry &&
+        !out.some((k) => k.toolId === entry.toolId && k.protocol === entry.protocol)
+      ) {
+        out.push(entry);
+      }
+      if (out.length >= ACP_CONFIG_CATALOG_LIMIT) break;
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+export function recordObservedAcpConfig(
+  hostId: string | null | undefined,
+  snapshot: Pick<AcpSessionSnapshot, 'toolId' | 'config' | 'connection'> | null | undefined,
+  storage?: DraftStorageLike | null,
+  nowMs = Date.now(),
+): { changed: boolean; entries: RemoteAcpConfigCatalogEntry[] } {
+  const existing = loadObservedAcpConfigCatalog(hostId, storage);
+  const entry = extractCatalogEntryFromSnapshot(snapshot, nowMs);
+  if (!entry) {
+    return { changed: false, entries: existing };
+  }
+  const current = existing.find(
+    (e) => e.toolId === entry.toolId && e.protocol === entry.protocol,
+  );
+  if (current && JSON.stringify(current.selectors) === JSON.stringify(entry.selectors)) {
+    return { changed: false, entries: existing };
+  }
+  const next = [
+    entry,
+    ...existing.filter((e) => !(e.toolId === entry.toolId && e.protocol === entry.protocol)),
+  ].slice(0, ACP_CONFIG_CATALOG_LIMIT);
+
+  const store = resolveStorage(storage);
+  if (store) {
+    try {
+      store.setItem(buildObservedCatalogStorageKey(hostId), JSON.stringify(next));
+    } catch {
+      // Ignore storage quota errors cleanly
+    }
+  }
+  return { changed: true, entries: next };
+}
+
+/**
+ * Merges desktop-provided `launch_catalog.acp_config_catalog` with live mobile-observed
+ * session configs; for each `(toolId, protocol)` key, the entry with newer `updatedAt` wins.
+ */
+export function mergeAcpConfigCatalogs(
+  desktopCatalog: readonly RemoteAcpConfigCatalogEntry[] | null | undefined,
+  observedCatalog: readonly RemoteAcpConfigCatalogEntry[] | null | undefined,
+): RemoteAcpConfigCatalogEntry[] {
+  const byKey = new Map<string, RemoteAcpConfigCatalogEntry>();
+  const ingest = (list: readonly RemoteAcpConfigCatalogEntry[] | null | undefined) => {
+    if (!Array.isArray(list)) return;
+    for (const raw of list) {
+      const entry = normalizeCatalogEntry(raw);
+      if (!entry) continue;
+      const key = `${entry.toolId}::${entry.protocol}`;
+      const existing = byKey.get(key);
+      if (!existing || entry.updatedAt >= existing.updatedAt) {
+        byKey.set(key, entry);
+      }
+    }
+  };
+  ingest(desktopCatalog);
+  ingest(observedCatalog);
+  return Array.from(byKey.values())
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+    .slice(0, ACP_CONFIG_CATALOG_LIMIT);
+}
+
+export function findToolConfigCatalog(
+  mergedCatalog: readonly RemoteAcpConfigCatalogEntry[],
+  toolId: string | null | undefined,
+  protocol: AcpProtocolPreference = 'v1',
+): RemoteAcpConfigCatalogEntry | null {
+  const tid = cleanText(toolId);
+  if (!tid) return null;
+  const exact = mergedCatalog.find((e) => e.toolId === tid && e.protocol === protocol);
+  if (exact) return exact;
+  const fallback = mergedCatalog.find((e) => e.toolId === tid);
+  return fallback ?? null;
+}
+
+export function sanitizePreLaunchSettings(
+  settings: readonly RemoteAcpInitialSetting[] | null | undefined,
+  catalogEntry: RemoteAcpConfigCatalogEntry | null | undefined,
+): RemoteAcpInitialSetting[] {
+  if (!catalogEntry || !Array.isArray(settings) || settings.length === 0) return [];
+  const out: RemoteAcpInitialSetting[] = [];
+  for (const selector of ACP_INITIAL_SELECTORS) {
+    const selMeta = catalogEntry.selectors.find((s) => s.selector === selector);
+    if (!selMeta) continue;
+    const chosen = settings.find((s) => s.selector === selector);
+    const val = cleanText(chosen?.value, 512);
+    if (!val) continue;
+    out.push(
+      selMeta.configId
+        ? { selector, configId: selMeta.configId, value: val }
+        : { selector, value: val },
+    );
+  }
+  return out;
+}
+
+export function updatePreLaunchSetting(
+  settings: readonly RemoteAcpInitialSetting[],
+  selector: AcpInitialSettingSelector,
+  value: string,
+  configId: string | null,
+): RemoteAcpInitialSetting[] {
+  const rest = settings.filter((s) => s.selector !== selector);
+  const trimmed = value.trim();
+  if (!trimmed) {
+    return ACP_INITIAL_SELECTORS.flatMap((key) => rest.filter((s) => s.selector === key));
+  }
+  const next: RemoteAcpInitialSetting = configId
+    ? { selector, configId, value: trimmed }
+    : { selector, value: trimmed };
+  return ACP_INITIAL_SELECTORS.flatMap((key) =>
+    key === selector ? [next] : rest.filter((s) => s.selector === key),
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 4. Launch readiness & pre-flight guards (R4, R5, R6, R7, R8)
+// ---------------------------------------------------------------------------
+
+export type LaunchBlockerCode =
+  | 'readonly'
+  | 'offline'
+  | 'yolo_locked'
+  | 'yolo_unsupported'
+  | 'tool_missing'
+  | 'tool_not_installed'
+  | 'tool_launch_unsupported'
+  | 'acp_unsupported'
+  | 'remote_acp_refused'
+  | 'pty_attachments_unsupported'
+  | 'location_missing'
+  | 'worktree_create_remote_unsupported'
+  | 'worktree_create_non_git'
+  | 'resume_target_missing'
+  | 'resume_native_id_missing'
+  | 'remote_pty_followup_unsupported';
+
+export type LaunchBlockerAction =
+  | 'switch_to_pty'
+  | 'switch_to_acp'
+  | 'clear_attachments'
+  | 'switch_to_normal';
+
+export type LaunchBlocker = {
+  code: LaunchBlockerCode;
+  detail?: string | null;
+  action?: LaunchBlockerAction;
+};
+
+export type LaunchReadinessInput = {
+  mode: 'new' | 'resume';
+  capabilities: Pick<CapabilitySet, 'isReadOnly' | 'isConnected' | 'canLaunchNormal' | 'canLaunchYolo'>;
+  targetId: string;
+  interaction: RemoteLaunchInteraction;
+  permMode: RemoteLaunchMode;
+  adapter: NormalizedCatalogAdapter | null;
+  toolId: string;
+  hasLocation: boolean;
+  attachmentCount: number;
+  worktreeChoice: 'current' | 'existing' | 'create';
+  isGitRepo: boolean;
+  resumeSession: HistorySession | null;
+  resumeIsRemote: boolean;
+  resumeFollowUpPrompt: string;
+};
+
+export function evaluateLaunchReadiness(input: LaunchReadinessInput): {
+  canSubmit: boolean;
+  blockers: LaunchBlocker[];
+} {
+  const blockers: LaunchBlocker[] = [];
+
+  if (input.capabilities.isReadOnly) {
+    blockers.push({ code: 'readonly' });
+  } else if (!input.capabilities.isConnected) {
+    blockers.push({ code: 'offline' });
+  }
+
+  if (input.permMode === 'yolo') {
+    if (!input.capabilities.canLaunchYolo) {
+      blockers.push({ code: 'yolo_locked', action: 'switch_to_normal' });
+    } else if (input.adapter && !input.adapter.yoloSupported) {
+      blockers.push({ code: 'yolo_unsupported', action: 'switch_to_normal' });
+    }
+  }
+
+  if (input.mode === 'new') {
+    if (!input.toolId.trim()) {
+      blockers.push({ code: 'tool_missing' });
+    } else if (input.adapter) {
+      if (!input.adapter.launchSupported) {
+        blockers.push({
+          code: 'tool_launch_unsupported',
+          detail: input.adapter.launchReason,
+        });
+      } else if (input.targetId === 'local' && !input.adapter.installed) {
+        blockers.push({ code: 'tool_not_installed' });
+      }
+
+      if (input.interaction === 'acp') {
+        if (!input.adapter.acpSupported) {
+          blockers.push({
+            code: 'acp_unsupported',
+            detail: input.adapter.acpReason,
+            action: input.adapter.launchSupported ? 'switch_to_pty' : undefined,
+          });
+        } else if (input.targetId !== 'local' && input.adapter.remoteAcpRefusal) {
+          blockers.push({
+            code: 'remote_acp_refused',
+            detail: input.adapter.remoteAcpRefusal,
+            action: input.adapter.launchSupported ? 'switch_to_pty' : undefined,
+          });
+        }
+      }
+    }
+
+    if (input.interaction === 'terminal' && input.attachmentCount > 0) {
+      blockers.push({
+        code: 'pty_attachments_unsupported',
+        action: input.adapter?.acpSupported !== false ? 'switch_to_acp' : 'clear_attachments',
+      });
+    }
+
+    if (!input.hasLocation) {
+      blockers.push({ code: 'location_missing' });
+    }
+
+    if (input.worktreeChoice === 'create') {
+      if (input.targetId !== 'local') {
+        blockers.push({ code: 'worktree_create_remote_unsupported' });
+      } else if (!input.isGitRepo) {
+        blockers.push({ code: 'worktree_create_non_git' });
+      }
+    }
+  } else {
+    if (!input.resumeSession) {
+      blockers.push({ code: 'resume_target_missing' });
+    } else if (!cleanText(input.resumeSession.nativeId)) {
+      blockers.push({ code: 'resume_native_id_missing' });
+    } else if (
+      input.resumeIsRemote &&
+      input.interaction === 'terminal' &&
+      input.resumeFollowUpPrompt.trim().length > 0
+    ) {
+      blockers.push({ code: 'remote_pty_followup_unsupported', action: 'switch_to_acp' });
+    }
+  }
+
+  return {
+    canSubmit: blockers.length === 0,
+    blockers,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 5. Resume helpers, directory navigation & request builders (R5, R6, R7)
+// ---------------------------------------------------------------------------
+
+export function resolveRemoteTargetIdForHistory(
+  session: Pick<HistorySession, 'projectId'> | null | undefined,
+  catalog: LaunchCatalogPayload | null | undefined,
+): string | null {
+  const rawProjectId = cleanText(session?.projectId);
+  if (!rawProjectId || !rawProjectId.startsWith('remote:')) return null;
+  const bareId = rawProjectId.slice('remote:'.length);
+  for (const target of catalog?.remote_targets ?? []) {
+    if (
+      target.projects?.some((rp) => rp.id === bareId || rp.remoteProjectKey === rawProjectId)
+    ) {
+      return target.id;
+    }
+  }
+  const matchingProj = catalog?.projects?.find(
+    (p) => p.isRemote && (p.id === bareId || p.remoteProjectKey === rawProjectId),
+  );
+  return matchingProj?.targetId ?? null;
+}
+
+export function isRemoteHistorySession(
+  session: Pick<HistorySession, 'projectId'> | null | undefined,
+): boolean {
+  const pid = cleanText(session?.projectId);
+  return Boolean(pid && pid.startsWith('remote:'));
+}
+
+/**
+ * Matches backend `rpc_handler.rs::build_launch_envelope_with_workspace`:
+ * Local/remote ACP resume and local PTY resume support an optional initial follow-up prompt,
+ * while remote PTY history resume explicitly rejects it (R7).
+ */
+export function supportsResumeFollowUpPrompt(
+  interaction: RemoteLaunchInteraction,
+  isRemote: boolean,
+): boolean {
+  return !(interaction === 'terminal' && isRemote);
+}
+
+export function mergeHistorySessions(
+  primary: readonly HistorySession[],
+  fallback: readonly HistorySession[],
+  pinned?: HistorySession | null,
+): HistorySession[] {
+  const out: HistorySession[] = [];
+  const seen = new Set<string>();
+  const add = (item: HistorySession | null | undefined) => {
+    if (!item || !item.id) return;
+    const key = item.id;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(item);
+  };
+  if (pinned) add(pinned);
+  for (const item of primary) add(item);
+  for (const item of fallback) add(item);
+  return out;
+}
+
+export function filterResumeHistory(
+  items: readonly HistorySession[],
+  query: string,
+  toolFilter: string,
+): HistorySession[] {
+  const needle = query.trim().toLowerCase();
+  const normalizedTool = toolFilter.trim().toLowerCase();
+  return items.filter((item) => {
+    if (
+      normalizedTool &&
+      normalizedTool !== 'all' &&
+      item.toolId.toLowerCase() !== normalizedTool
+    ) {
+      return false;
+    }
+    if (!needle) return true;
+    const hay = `${item.title ?? ''} ${item.toolId ?? ''} ${item.cwd ?? ''} ${item.model ?? ''} ${item.projectId ?? ''}`.toLowerCase();
+    return hay.includes(needle);
+  });
+}
+
+/**
+ * Pure parent directory computation for the Custom Directory browser (".." navigation).
+ * Supports POSIX (`/srv/project/cliora` -> `/srv/project` -> `/`) and Windows (`C:\a\b` -> `C:\a`).
+ */
+export function computeParentDirectory(currentPath: string): string | null {
+  const trimmed = currentPath.trim();
+  if (!trimmed || trimmed === '/' || trimmed === '~') return null;
+
+  // Windows drive root check (e.g. "C:\", "C:/")
+  if (/^[a-zA-Z]:[\\/]?$/.test(trimmed)) return null;
+
+  const isWin = trimmed.includes('\\') && !trimmed.includes('/');
+  const sep = isWin ? '\\' : '/';
+  const withoutTrailing = trimmed.replace(/[\\/]+$/, '');
+  const lastSep = withoutTrailing.lastIndexOf(sep);
+  if (lastSep < 0) return null;
+  if (lastSep === 0) return sep;
+  const parent = withoutTrailing.slice(0, lastSep);
+  if (/^[a-zA-Z]:$/.test(parent)) {
+    return `${parent}${sep}`;
+  }
+  return parent;
+}
+
+export type NewSessionRequestDraft = {
+  toolId: string;
+  interaction: RemoteLaunchInteraction;
+  targetId: string;
+  locationKind: LauncherLocationKind;
+  projectId: string | null;
+  workspaceId: string | null;
+  repositoryId: string | null;
+  directory: string | null;
+  worktreeChoice: 'current' | 'existing' | 'create';
+  existingWorktreePath: string | null;
+  worktreeBase: RemoteWorktreeBase | null;
+  worktreeBranch: string;
+  presetId: string | null;
+  permMode: RemoteLaunchMode;
+  initialPrompt: string;
+  attachments: readonly RemoteAcpAttachment[];
+  acpInitialSettings: readonly RemoteAcpInitialSetting[];
+  catalogEntry: RemoteAcpConfigCatalogEntry | null;
+};
+
+export function buildNewSessionRequest(draft: NewSessionRequestDraft): RemoteLaunchRequest {
+  const isLocal = draft.targetId === 'local';
+  const isAcp = draft.interaction === 'acp';
+  const trimmedPrompt = draft.initialPrompt.trim();
+  const sanitizedSettings = isAcp
+    ? sanitizePreLaunchSettings(draft.acpInitialSettings, draft.catalogEntry)
+    : [];
+
+  const req: RemoteLaunchRequest = {
+    tool_id: draft.toolId,
+    interaction: draft.interaction,
+    project_id: draft.locationKind === 'project' ? draft.projectId || null : null,
+    workspace_id: draft.locationKind === 'workspace' ? draft.workspaceId || null : null,
+    repository_id: draft.locationKind === 'workspace' ? draft.repositoryId || null : null,
+    directory: draft.directory?.trim() || null,
+    worktree_path:
+      isLocal && draft.worktreeChoice === 'existing' && draft.existingWorktreePath
+        ? draft.existingWorktreePath
+        : null,
+    worktree_mode: isLocal && draft.worktreeChoice === 'create' ? 'create' : null,
+    worktree_base:
+      isLocal && draft.worktreeChoice === 'create' ? draft.worktreeBase ?? { kind: 'default' } : null,
+    worktree_branch:
+      isLocal && draft.worktreeChoice === 'create' && draft.worktreeBranch.trim()
+        ? draft.worktreeBranch.trim()
+        : null,
+    target_id: isLocal ? null : draft.targetId,
+    preset_id: isAcp && draft.presetId ? draft.presetId : null,
+    mode: draft.permMode,
+    initial_prompt: trimmedPrompt ? trimmedPrompt : null,
+    resume_native_id: null,
+  };
+
+  if (isAcp && draft.attachments.length > 0) {
+    req.initial_attachments = [...draft.attachments];
+  }
+  if (isAcp && sanitizedSettings.length > 0) {
+    req.acp_initial_settings = sanitizedSettings;
+  }
+
+  return req;
+}
+
+export type ResumeSessionRequestDraft = {
+  session: HistorySession;
+  interaction: RemoteLaunchInteraction;
+  presetId: string | null;
+  permMode: RemoteLaunchMode;
+  followUpPrompt: string;
+  catalog: LaunchCatalogPayload | null;
+};
+
+export function buildResumeSessionRequest(draft: ResumeSessionRequestDraft): RemoteLaunchRequest {
+  const isRemote = isRemoteHistorySession(draft.session);
+  const allowFollowUp = supportsResumeFollowUpPrompt(draft.interaction, isRemote);
+  const trimmedPrompt = allowFollowUp ? draft.followUpPrompt.trim() : '';
+
+  return {
+    tool_id: draft.session.toolId,
+    interaction: draft.interaction,
+    project_id: draft.session.projectId ?? null,
+    workspace_id: null,
+    repository_id: null,
+    directory: draft.session.cwd ?? null,
+    worktree_path: null,
+    worktree_mode: null,
+    worktree_base: null,
+    worktree_branch: null,
+    target_id: resolveRemoteTargetIdForHistory(draft.session, draft.catalog),
+    preset_id: draft.interaction === 'acp' && draft.presetId ? draft.presetId : null,
+    mode: draft.permMode,
+    initial_prompt: trimmedPrompt ? trimmedPrompt : null,
+    resume_native_id: draft.session.nativeId ?? null,
+  };
+}
+
+/**
+ * Strips T2 extended fields for explicit user-confirmed basic fallback against an older desktop host.
+ */
+export function buildBasicCompatLaunchRequest(request: RemoteLaunchRequest): RemoteLaunchRequest {
+  return {
+    tool_id: request.tool_id,
+    interaction: request.interaction,
+    project_id: request.project_id ?? null,
+    directory: request.directory ?? null,
+    worktree_path: request.worktree_path ?? null,
+    target_id: request.target_id ?? null,
+    preset_id: request.preset_id ?? null,
+    mode: request.mode ?? 'normal',
+    initial_prompt: request.initial_prompt ?? null,
+    resume_native_id: request.resume_native_id ?? null,
+  };
+}
+
+export function hasExtendedLaunchFields(request: RemoteLaunchRequest): boolean {
+  return Boolean(
+    request.worktree_mode === 'create' ||
+      (request.initial_attachments && request.initial_attachments.length > 0) ||
+      (request.acp_initial_settings && request.acp_initial_settings.length > 0) ||
+      request.workspace_id,
+  );
+}
