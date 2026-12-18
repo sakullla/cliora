@@ -170,7 +170,6 @@ export function extractItemSearchTexts(
       if (item.title) parts.push(visibleControls(item.title));
       if (item.description) parts.push(visibleControls(item.description));
       if (item.summary) parts.push(visibleControls(item.summary));
-      if (item.stopReason) parts.push(visibleControls(item.stopReason));
       return parts;
     }
     case 'elicitation':
