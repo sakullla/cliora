@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
+  acpHasTopLevelTimelinePlan,
+  applyAcpEvent,
+  applyAcpEvents,
+} from '../../src/features/sessions/acpSession.ts';
+import {
   GROUPABLE_TOOL_KINDS,
   agentHeadIds,
   buildSegments,
@@ -2544,4 +2549,123 @@ test('R1: computeRailStatusFilters & matchesSessionStatusFilter enforce dynamic 
   const afterClose = computeRailStatusFilters([unreadChat], 'all', 'failed');
   assert.equal(afterClose.counts.failed, 0);
   assert.equal(afterClose.shouldReset, true);
+});
+
+test('R11: acpSession syncs snapshot.plans on live plan / plan_removed events and deduplicates top-level plans without hiding subagent plans', async () => {
+  const { readFileSync } = await import('node:fs');
+  const baseSnap = makeSnapshot([], { plans: [], plan: [], seq: 1 });
+  let state = applyAcpEvent(undefined, { sessionId: 'acp-1', seq: 1, kind: 'snapshot', snapshot: baseSnap });
+  assert.equal(acpHasTopLevelTimelinePlan(state.snapshot), false);
+
+  const entries5 = [
+    { content: 'Diagnose stats error and UI regressions', priority: 'high', status: 'in_progress' },
+    { content: 'Fix backend stats and URL/state bugs', priority: 'medium', status: 'pending' },
+    { content: 'Redesign dropdowns, dialogs, and controls', priority: 'medium', status: 'pending' },
+    { content: 'Polish views, cards, tables, and logs', priority: 'low', status: 'pending' },
+    { content: 'Verify Go, UI, contrast, and capture checks', priority: 'low', status: 'pending' },
+  ];
+
+  // 1. Live legacy `plan` event populates snapshot.plan; timeline has no plan yet so legacy fallback is allowed.
+  state = applyAcpEvent(state, { sessionId: 'acp-1', seq: 2, kind: 'plan', entries: entries5 });
+  assert.equal(state.snapshot.plan.length, 5);
+  assert.equal(state.snapshot.plans.length, 0);
+  assert.equal(acpHasTopLevelTimelinePlan(state.snapshot), false);
+
+  // 2. Live timeline `item(kind: 'plan')` syncs snapshot.plans and suppresses legacy snapshot.plan fallback.
+  const topPlan = {
+    kind: 'plan',
+    id: 'plan:p1',
+    planId: 'p1',
+    entries: entries5,
+    markdown: null,
+    turnId: 'turn-1',
+    subagent: null,
+  };
+  state = applyAcpEvent(state, { sessionId: 'acp-1', seq: 3, kind: 'item', item: topPlan });
+  assert.equal(state.snapshot.timeline.length, 1);
+  assert.equal(state.snapshot.plans.length, 1);
+  assert.equal(state.snapshot.plans[0].id, 'plan:p1');
+  assert.equal(acpHasTopLevelTimelinePlan(state.snapshot), true);
+
+  // 3. Updating the same plan replaces it in place in both timeline and plans, syncing snapshot.plan.
+  const progressed = entries5.map((entry, idx) => (idx === 0 ? { ...entry, status: 'completed' } : idx === 1 ? { ...entry, status: 'in_progress' } : entry));
+  state = applyAcpEvent(state, { sessionId: 'acp-1', seq: 4, kind: 'item', item: { ...topPlan, entries: progressed } });
+  assert.equal(state.snapshot.timeline.length, 1);
+  assert.equal(state.snapshot.plans.length, 1);
+  assert.equal(state.snapshot.plans[0].entries[0].status, 'completed');
+  assert.equal(state.snapshot.plan[0].status, 'completed');
+  assert.equal(acpHasTopLevelTimelinePlan(state.snapshot), true);
+
+  // 4. Subsequent legacy `plan` event never re-enables duplicate rendering while top-level timeline plan exists.
+  state = applyAcpEvent(state, { sessionId: 'acp-1', seq: 5, kind: 'plan', entries: progressed });
+  assert.equal(acpHasTopLevelTimelinePlan(state.snapshot), true);
+  assert.equal(state.snapshot.plans.length, 1);
+
+  // 5. Removing via `item(kind: 'plan_removed')` clears timeline, plans, and top-level plan entries together.
+  state = applyAcpEvent(state, {
+    sessionId: 'acp-1',
+    seq: 6,
+    kind: 'item',
+    item: { kind: 'plan_removed', id: 'plan:p1', planId: 'p1', subagent: null },
+  });
+  assert.equal(state.snapshot.timeline.length, 0);
+  assert.equal(state.snapshot.plans.length, 0);
+  assert.equal(state.snapshot.plan.length, 0);
+  assert.equal(acpHasTopLevelTimelinePlan(state.snapshot), false);
+
+  // 6. Batch folding with two plans + top-level `plan_removed` keeps remaining plan and rebuilds timeline index cleanly.
+  const planA = { kind: 'plan', id: 'plan:a', planId: 'a', entries: [{ content: 'Step A', priority: 'high', status: 'in_progress' }], markdown: null, turnId: 'turn-2', subagent: null };
+  const planB = { kind: 'plan', id: 'plan:b', planId: 'b', entries: [{ content: 'Step B', priority: 'medium', status: 'pending' }], markdown: null, turnId: 'turn-2', subagent: null };
+  state = applyAcpEvents(state, [
+    { sessionId: 'acp-1', seq: 7, kind: 'item', item: planA },
+    { sessionId: 'acp-1', seq: 8, kind: 'item', item: planB },
+    { sessionId: 'acp-1', seq: 9, kind: 'plan_removed', planId: 'a', subagent: null },
+    { sessionId: 'acp-1', seq: 10, kind: 'item', item: { ...planB, entries: [{ content: 'Step B', priority: 'medium', status: 'completed' }] } },
+  ]);
+  assert.deepEqual(state.snapshot.timeline.map((item) => item.id), ['plan:b']);
+  assert.deepEqual(state.snapshot.plans.map((item) => item.id), ['plan:b']);
+  assert.equal(state.snapshot.plan[0].status, 'completed');
+  assert.equal(acpHasTopLevelTimelinePlan(state.snapshot), true);
+
+  // 7. Subagent plan isolation: a subagent plan must not overwrite or suppress the main session's legacy snapshot.plan.
+  let subState = applyAcpEvent(undefined, {
+    sessionId: 'acp-1',
+    seq: 1,
+    kind: 'snapshot',
+    snapshot: makeSnapshot([], {
+      plans: [],
+      plan: [{ content: 'Main legacy step', priority: 'high', status: 'in_progress' }],
+      seq: 1,
+    }),
+  });
+  const subPlan = {
+    kind: 'plan',
+    id: 'subagent:child-1:plan:sp1',
+    planId: 'sp1',
+    entries: [{ content: 'Child step', priority: 'low', status: 'in_progress' }],
+    markdown: null,
+    turnId: 'turn-1',
+    subagent: 'child-1',
+  };
+  subState = applyAcpEvent(subState, { sessionId: 'acp-1', seq: 2, kind: 'item', item: subPlan });
+  assert.equal(subState.snapshot.plans.length, 1);
+  assert.equal(subState.snapshot.plans[0].subagent, 'child-1');
+  assert.equal(acpHasTopLevelTimelinePlan(subState.snapshot), false, 'subagent plan must not suppress main legacy plan');
+  assert.deepEqual(subState.snapshot.plan.map((entry) => entry.content), ['Main legacy step']);
+
+  subState = applyAcpEvent(subState, {
+    sessionId: 'acp-1',
+    seq: 3,
+    kind: 'item',
+    item: { kind: 'plan_removed', planId: 'sp1', subagent: 'child-1' },
+  });
+  assert.equal(subState.snapshot.plans.length, 0);
+  assert.deepEqual(subState.snapshot.plan.map((entry) => entry.content), ['Main legacy step']);
+
+  // 8. Both desktop AcpTimeline and mobile AcpSessionView guard legacy snapshot.plan with acpHasTopLevelTimelinePlan.
+  const desktopTimeline = readFileSync(new URL('../../src/features/sessions/acp/AcpTimeline.tsx', import.meta.url), 'utf8');
+  const mobileView = readFileSync(new URL('../../mobile-app/src/components/AcpSessionView.tsx', import.meta.url), 'utf8');
+  assert.match(desktopTimeline, /!acpHasTopLevelTimelinePlan\(snapshot\) && snapshot\.plan\.length > 0/);
+  assert.match(mobileView, /acpHasTopLevelTimelinePlan\(snapshot\)/);
+  assert.match(mobileView, /!hasTopLevelTimelinePlan && legacyPlanEntries\.length > 0/);
 });

@@ -126,107 +126,119 @@ details[open] > summary > .disclosure,
 }
 .commandCopy { flex: none; }
 
-/* Plan: crisp inline mission progress panel inside the timeline or subagent. */
+/* Plan: compact, high-readability checklist card inside the timeline or subagent. */
 .plan {
+  --plan-bg: var(--acp-surface);
   flex: none; width: 100%; max-width: var(--acp-column, 860px); margin-inline: auto; min-width: 0; overflow: auto;
-  padding: var(--space-1_5) var(--space-3);
-  border: 1px solid var(--line-strong);
+  padding: var(--space-1) var(--space-2_5);
+  border: 1px solid var(--line);
   border-radius: var(--acp-card-radius);
-  background: var(--acp-surface);
-  box-shadow: var(--shadow-xs);
+  background: var(--plan-bg);
+  box-shadow: none;
   font-size: var(--fs-micro);
   scrollbar-width: thin; scrollbar-color: var(--acp-thumb) transparent;
   transition: border-color var(--fast) var(--ease), background-color var(--fast) var(--ease);
 }
 .plan[data-finished]:not([open]) {
+  --plan-bg: color-mix(in srgb, var(--acp-surface-subtle) 42%, var(--acp-canvas));
   padding: var(--space-0_5) var(--space-2_5);
-  border-color: color-mix(in srgb, var(--line) 76%, transparent);
-  background: color-mix(in srgb, var(--acp-surface-subtle) 46%, var(--acp-canvas));
-  box-shadow: none;
+  border-color: color-mix(in srgb, var(--line) 74%, transparent);
 }
-.plan[data-finished]:not([open]) > .planHead { min-height: 24px; color: var(--text-2); }
+.plan[data-finished]:not([open]) > .planHead { min-height: 22px; color: var(--text-2); }
 .plan[data-finished]:not([open]):hover {
   border-color: color-mix(in srgb, var(--acp-done) 38%, var(--line));
-  background: color-mix(in srgb, var(--acp-surface) 85%, var(--acp-canvas));
+  background: color-mix(in srgb, var(--acp-surface) 82%, var(--acp-canvas));
 }
-.planHead { display: flex; align-items: center; gap: var(--space-2); min-width: 0; min-height: 26px; color: var(--text); font-weight: var(--fw-semibold); cursor: pointer; border-radius: var(--radius-sm); }
+.planHead { display: flex; align-items: center; gap: var(--space-1_5); min-width: 0; min-height: 24px; color: var(--text); font-weight: var(--fw-semibold); cursor: pointer; border-radius: var(--radius-xs); }
 /* A long plan scrolls inside its panel; the head (count and progress) stays put. */
 .plan[open] > .planHead {
-  position: sticky; top: calc(-1 * var(--space-1_5)); z-index: 1;
-  margin-top: calc(-1 * var(--space-1_5)); padding-top: var(--space-1_5);
+  position: sticky; top: calc(-1 * var(--space-1)); z-index: 1;
+  margin-top: calc(-1 * var(--space-1)); padding-top: var(--space-1); padding-bottom: 1px;
   /* Same fill as the panel: a summary inherits through the details' shadow slot, not the panel. */
-  border-radius: 0; background: var(--acp-surface);
+  border-radius: 0; background: var(--plan-bg);
 }
 .planIcon {
-  display: inline-grid; flex: none; place-items: center; width: 20px; height: 20px;
-  border-radius: var(--radius-sm);
-  background: color-mix(in srgb, var(--accent) 12%, var(--acp-surface-subtle));
-  color: var(--accent-ink);
+  display: inline-grid; flex: none; place-items: center; width: 15px; height: 15px;
+  color: var(--accent);
 }
-.plan[data-finished] .planIcon {
-  background: color-mix(in srgb, var(--acp-done) 14%, transparent);
-  color: var(--acp-done);
-}
+.plan[data-finished] .planIcon { color: var(--acp-done); }
+.plan[data-failed] .planIcon { color: var(--danger); }
 .planCount { flex: none; white-space: nowrap; font-variant-numeric: tabular-nums; letter-spacing: -.005em; }
 .planCurrent {
-  display: inline-flex; align-items: center; gap: var(--space-1_5);
-  flex: 1 1 auto; min-width: 0; color: var(--accent); font-weight: var(--fw-medium);
+  display: inline-flex; align-items: center; gap: var(--space-1);
+  flex: 1 1 auto; min-width: 0; color: var(--text-2); font-weight: var(--fw-medium);
 }
 .planCurrentDot {
-  flex: none; width: 6px; height: 6px; border-radius: 50%;
-  background: var(--accent);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 18%, transparent);
-  animation: acpPulse 1.4s ease-in-out infinite;
+  flex: none; width: 5px; height: 5px; border-radius: 50%;
+  background: var(--acp-running);
+  box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--acp-running) 20%, transparent);
+  animation: acpPulse 1.5s ease-in-out infinite;
 }
 .planCurrentText { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .planMeter {
-  position: relative; flex: 0 1 88px; height: 4px; min-width: 40px; margin-left: auto; overflow: hidden;
-  /* The track has to read as "of N" in both themes: --line is nearly invisible on the dark card. */
-  border-radius: var(--radius-pill); background: color-mix(in srgb, var(--text) 16%, transparent);
+  position: relative; flex: 0 1 76px; height: 4px; min-width: 40px; margin-left: auto; overflow: hidden;
+  /* Crisp track contrast in both light and dark themes. */
+  border-radius: var(--radius-pill); background: color-mix(in srgb, var(--text) 14%, transparent);
 }
 .planMeter > span { position: absolute; inset: 0 auto 0 0; border-radius: var(--radius-pill); background: var(--acp-running); transition: width var(--medium) var(--ease); }
 .plan[data-finished] .planMeter > span { background: var(--acp-done); }
-.planList { display: flex; flex-direction: column; gap: var(--space-0_5); margin: var(--space-1_5) 0 0; padding: var(--space-1_5) 0 0; border-top: 1px solid var(--line); list-style: none; }
+.plan[data-failed] .planMeter > span { background: var(--danger); }
+.planList { display: flex; flex-direction: column; gap: 1px; margin: var(--space-1) 0 0; padding: var(--space-1) 0 0; border-top: 1px solid color-mix(in srgb, var(--line) 70%, transparent); list-style: none; }
 .planList li {
-  position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); min-width: 0;
-  padding: var(--space-1_25) var(--space-2_5); border-radius: var(--radius-sm);
-  color: var(--text-2);
+  position: relative; display: flex; flex-wrap: nowrap; align-items: flex-start; gap: var(--space-1_5); min-width: 0;
+  padding: var(--space-0_75) var(--space-1_5) var(--space-0_75) var(--space-2); border-radius: var(--radius-xs);
+  color: var(--text-2); line-height: 1.4;
   transition: background-color var(--fast) var(--ease);
 }
 .planList li[data-status='in_progress'] {
-  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  background: color-mix(in srgb, var(--accent) 7%, transparent);
 }
 .planList li[data-status='in_progress']::before {
-  content: ''; position: absolute; left: 3px; top: 6px; bottom: 6px; width: 3px;
-  border-radius: var(--radius-pill); background: var(--accent);
+  content: ''; position: absolute; left: 2px; top: 4px; bottom: 4px; width: 2px;
+  border-radius: var(--radius-pill); background: var(--acp-running);
 }
-.planStatus { display: inline-grid; flex: none; place-items: center; align-self: center; width: 18px; height: 18px; border-radius: var(--radius-pill); background: var(--acp-surface-subtle); color: var(--text-3); }
-.planList li[data-status='in_progress'] .planStatus { background: color-mix(in srgb, var(--acp-running) 18%, transparent); color: var(--acp-running); }
-.planList li[data-status='completed'] .planStatus { background: color-mix(in srgb, var(--acp-done) 13%, transparent); color: var(--acp-done); }
-.planList li[data-status='skipped'] .planStatus { background: color-mix(in srgb, var(--text-3) 14%, transparent); color: var(--text-3); }
-.planList li[data-status='failed'] .planStatus { background: color-mix(in srgb, var(--danger) 16%, transparent); color: var(--danger); }
-.planList li[data-status='failed'] { background: color-mix(in srgb, var(--danger) 7%, transparent); }
-.planText { flex: 1 1 12em; min-width: 0; color: var(--text); overflow-wrap: anywhere; }
-.planList li[data-status='in_progress'] .planText { font-weight: var(--fw-medium); }
-.planList li[data-status='completed'] .planText { color: var(--text-3); text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--line) 90%, transparent); }
-.planList li[data-status='skipped'] .planText { color: var(--text-3); text-decoration: line-through; text-decoration-style: dashed; text-decoration-color: color-mix(in srgb, var(--line) 90%, transparent); }
+.planList li[data-status='failed'] {
+  background: color-mix(in srgb, var(--danger) 7%, transparent);
+}
+.planList li[data-status='failed']::before {
+  content: ''; position: absolute; left: 2px; top: 4px; bottom: 4px; width: 2px;
+  border-radius: var(--radius-pill); background: var(--danger);
+}
+.planStatus { display: inline-grid; flex: none; place-items: center; width: 14px; height: 17px; color: var(--text-3); }
+.planDot {
+  width: 7px; height: 7px; border-radius: 50%;
+  border: 1.5px solid color-mix(in srgb, var(--text-3) 54%, transparent);
+}
+.planPulseDot {
+  width: 7px; height: 7px; border-radius: 50%;
+  background: var(--acp-running);
+  box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--acp-running) 22%, transparent);
+  animation: acpPulse 1.5s ease-in-out infinite;
+}
+.planList li[data-status='in_progress'] .planStatus { color: var(--acp-running); }
+.planList li[data-status='completed'] .planStatus { color: var(--acp-done); }
+.planList li[data-status='skipped'] .planStatus { color: var(--text-3); opacity: .78; }
+.planList li[data-status='failed'] .planStatus { color: var(--danger); }
+.planText { flex: 1 1 auto; min-width: 0; color: var(--text-2); overflow-wrap: anywhere; }
+.planList li[data-status='in_progress'] .planText { color: var(--text); font-weight: var(--fw-medium); }
+.planList li[data-status='completed'] .planText { color: var(--text-3); text-decoration: line-through; text-decoration-color: color-mix(in srgb, var(--text-3) 48%, transparent); }
+.planList li[data-status='skipped'] .planText { color: var(--text-3); text-decoration: line-through; text-decoration-style: dashed; text-decoration-color: color-mix(in srgb, var(--text-3) 48%, transparent); }
 .planList li[data-status='failed'] .planText { color: var(--danger); font-weight: var(--fw-medium); }
-.planMeta { display: inline-flex; flex: none; align-items: center; gap: var(--space-1_5); margin-left: auto; }
-.planPriority { flex: none; padding: 0 var(--space-1_5); border-radius: var(--radius-pill); color: var(--text-3); line-height: 1.55; opacity: .68; }
-.planPriority[data-priority='high'] { background: color-mix(in srgb, var(--warning) 11%, transparent); color: var(--warning); opacity: 1; font-weight: var(--fw-medium); }
+.planMeta { display: inline-flex; flex: none; align-items: center; gap: var(--space-1); margin-left: auto; padding-left: var(--space-1); line-height: 17px; }
+.planPriority { flex: none; padding: 0 var(--space-1); border-radius: var(--radius-xs); color: var(--text-3); font-size: 11px; line-height: 1.45; white-space: nowrap; }
+.planPriority[data-priority='high'] { background: color-mix(in srgb, var(--warning) 11%, transparent); color: var(--warning); font-weight: var(--fw-medium); }
 .planList li[data-status='completed'] .planPriority,
 .planList li[data-status='skipped'] .planPriority { background: transparent; color: var(--text-3); opacity: .45; }
-.planState { flex: none; padding: 0 var(--space-1_5); border-radius: var(--radius-pill); color: var(--text-3); line-height: 1.55; opacity: .7; }
-.planList li[data-status='in_progress'] .planState { background: color-mix(in srgb, var(--acp-running) 14%, transparent); color: var(--acp-running); font-weight: var(--fw-semibold); opacity: 1; }
-.planList li[data-status='skipped'] .planState { background: color-mix(in srgb, var(--text-3) 12%, transparent); color: var(--text-3); opacity: 1; }
-.planList li[data-status='failed'] .planState { background: color-mix(in srgb, var(--danger) 14%, transparent); color: var(--danger); font-weight: var(--fw-semibold); opacity: 1; }
+.planState { flex: none; font-size: 11px; line-height: 1.45; white-space: nowrap; color: var(--text-3); }
+.planList li[data-status='in_progress'] .planState { color: var(--acp-running); font-weight: var(--fw-medium); }
+.planList li[data-status='skipped'] .planState { color: var(--text-3); opacity: .82; }
+.planList li[data-status='failed'] .planState { padding: 0 var(--space-1); border-radius: var(--radius-xs); background: color-mix(in srgb, var(--danger) 12%, transparent); color: var(--danger); font-weight: var(--fw-semibold); }
 .planSummaryBadge {
-  flex: none; padding: 0 var(--space-1_5); border-radius: var(--radius-pill);
-  font-size: var(--fs-micro); font-weight: var(--fw-medium); line-height: 1.5; white-space: nowrap;
+  flex: none; padding: 0 var(--space-1_25); border-radius: var(--radius-xs);
+  font-size: 11px; font-weight: var(--fw-medium); line-height: 1.45; white-space: nowrap;
 }
-.planSummaryBadge[data-tone='failed'] { background: color-mix(in srgb, var(--danger) 14%, transparent); color: var(--danger); }
+.planSummaryBadge[data-tone='failed'] { background: color-mix(in srgb, var(--danger) 12%, transparent); color: var(--danger); }
 .planSummaryBadge[data-tone='skipped'] { background: color-mix(in srgb, var(--text-3) 12%, transparent); color: var(--text-3); }
-.plan[data-failed] .planIcon { background: color-mix(in srgb, var(--danger) 14%, transparent); color: var(--danger); }
 
 /* A plan that is its own timeline entry (v2 keys plans by id) keeps its place in
    the conversation; the panel itself is the same as the pinned one. */
@@ -873,7 +885,7 @@ details[open] > summary > .disclosure,
 /* Inline v1 plan block rendered inside the scrollable timeline stream (R4). */
 .inlinePlanWrap {
   flex: none; width: 100%; max-width: var(--acp-column, 860px); min-width: 0;
-  margin: var(--space-4) auto 0;
+  margin: var(--space-2_5) auto 0;
 }
 .inlinePlanWrap .plan { max-height: none; }
 
@@ -2742,7 +2754,7 @@ button.autoApproveRow:hover .autoApproveSubject,
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .cursor, .cursor > span, .thoughtPulse, .planCurrentDot, .stepPulse, .stepStatus[data-active] > svg, .toolSpinner, .terminalSpinner, .emptySpinner > svg, [data-located], .runStatusPulse, .runStatusSpin, .subagentPulse, .dockReceiptDot { animation: none; }
+  .cursor, .cursor > span, .thoughtPulse, .planCurrentDot, .planPulseDot, .stepPulse, .stepStatus[data-active] > svg, .toolSpinner, .terminalSpinner, .emptySpinner > svg, [data-located], .runStatusPulse, .runStatusSpin, .subagentPulse, .dockReceiptDot { animation: none; }
   .cursor > span { opacity: .65; }
   .agentBody[data-typing] > [data-tone='chat'] > p:last-child::after { animation: none; opacity: .65; }
   .emptyAction:hover:not(:disabled) { transform: none; }

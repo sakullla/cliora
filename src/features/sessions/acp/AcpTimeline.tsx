@@ -8,7 +8,7 @@ import { writeClipboard } from '../../../lib/clipboard';
 import { displayPath } from '../../../lib/paths';
 import { isEditableTarget } from '../../../lib/shortcut';
 import type { AcpCompaction, AcpMediaRecord, AcpMessage as AcpMessageItem, AcpSessionSnapshot, AcpSubagentHistory, AcpTimelineItem } from '../../../types/acp';
-import { acpCardAnswerable, acpIsLive, acpNeedsLogin, acpTurnKey, streamingMessageId } from '../acpSession';
+import { acpCardAnswerable, acpHasTopLevelTimelinePlan, acpIsLive, acpNeedsLogin, acpTurnKey, streamingMessageId } from '../acpSession';
 import { AcpAccessCard, type AccessAnswer } from './AcpAccessCard';
 import { AcpAutoApproval } from './AcpAutoApproval';
 import { AcpCopyButton } from './AcpCopyButton';
@@ -2767,7 +2767,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
         })}
         </TimelineFollowContext.Provider>
       </div>
-      {(snapshot.plans ?? []).length === 0 && snapshot.plan.length > 0 && <div className={styles.inlinePlanWrap}>
+      {!acpHasTopLevelTimelinePlan(snapshot) && snapshot.plan.length > 0 && <div className={styles.inlinePlanWrap}>
         <AcpPlan entries={snapshot.plan} />
       </div>}
     </div>

@@ -94,7 +94,7 @@ export function AcpPlan({ entries }: { entries: AcpPlanEntry[] }) {
     }}
   >
     <summary className={styles.planHead}>
-      <Icon name="chevronRight" size={12} className={styles.disclosure} />
+      <Icon name="chevronRight" size={11} className={styles.disclosure} />
       <span className={styles.planIcon} aria-hidden="true"><Icon name={failed > 0 ? 'alert' : finished ? 'check' : 'list'} size={12} /></span>
       <span className={styles.planCount}>{t('sessions.acpPlan', { done, total: normalized.length })}</span>
       {failed > 0 && <span className={styles.planSummaryBadge} data-tone="failed" data-acp-plan-failed="">{t('sessions.acpPlanFailedCount', { count: failed })}</span>}
@@ -110,10 +110,15 @@ export function AcpPlan({ entries }: { entries: AcpPlanEntry[] }) {
     <ol className={styles.planList}>
       {normalized.map((entry, index) => {
         const showStateWord = entry.status === 'in_progress' || entry.status === 'failed' || entry.status === 'skipped';
+        const statusGlyph = entry.status === 'pending'
+          ? <span className={styles.planDot} />
+          : entry.status === 'in_progress'
+            ? <span className={styles.planPulseDot} />
+            : <Icon name={planStatusIcon(entry.status)} size={entry.status === 'completed' ? 12 : 11} />;
         return <li key={index} data-status={entry.status} data-priority={entry.priority}>
-          <span className={styles.planStatus}><Icon name={planStatusIcon(entry.status)} size={11} /></span>
+          <span className={styles.planStatus} aria-hidden="true">{statusGlyph}</span>
           <span className={styles.planText}>{entry.content}</span>
-          {/* The glyph tells done from waiting; active, failed, skipped, and open high-priority entries show concise pills. */}
+          {/* Concise semantic markers for active, failed, skipped, and open high-priority entries; full state stays available to screen readers. */}
           <span className={styles.planMeta}>
             {entry.priority === 'high' && entry.status !== 'completed' && entry.status !== 'skipped'
               ? <span className={styles.planPriority} data-priority={entry.priority}>{t(planPriorityKey(entry.priority))}</span>

@@ -1,4 +1,4 @@
-import type { AcpEvent, AcpSessionSnapshot, AcpTerminal, AcpTimelineItem, AcpUpdate } from '../../types/acp';
+import type { AcpEvent, AcpPlanItem, AcpSessionSnapshot, AcpTerminal, AcpTimelineItem, AcpUpdate } from '../../types/acp';
 import type { WorkbenchSession } from '../../types/launch';
 
 /** One conversation as the workbench renders it: the native snapshot, folded
@@ -186,6 +186,90 @@ function validItem(item: unknown): item is AcpTimelineItem {
   return !!item && typeof (item as { id?: unknown }).id === 'string' && typeof (item as { kind?: unknown }).kind === 'string';
 }
 
+function extractPlans(timeline: readonly AcpTimelineItem[]): AcpPlanItem[] {
+  return timeline.filter((item): item is Extract<AcpTimelineItem, { kind: 'plan' }> => item.kind === 'plan');
+}
+
+function upsertPlan(
+  plans: readonly AcpPlanItem[] | undefined,
+  timeline: readonly AcpTimelineItem[],
+  item: AcpPlanItem,
+): AcpPlanItem[] {
+  const current = Array.isArray(plans) ? plans : extractPlans(timeline);
+  const index = current.findIndex((entry) => entry.id === item.id);
+  if (index < 0) return [...current, item];
+  const next = current.slice();
+  next[index] = item;
+  return next;
+}
+
+type PlanRemovalTarget = {
+  id?: unknown;
+  planId?: unknown;
+  subagent?: unknown;
+};
+
+function matchesPlanRemoval(item: AcpPlanItem, target: PlanRemovalTarget): boolean {
+  const targetSubagent = typeof target.subagent === 'string' && target.subagent ? target.subagent : null;
+  const itemSubagent = item.subagent ?? null;
+  if (typeof target.planId === 'string' && target.planId) {
+    return item.planId === target.planId && itemSubagent === targetSubagent;
+  }
+  if (typeof target.id === 'string' && target.id) {
+    return item.id === target.id;
+  }
+  return false;
+}
+
+function removePlan(
+  snapshot: AcpSessionSnapshot,
+  base: AcpSessionSnapshot,
+  target: PlanRemovalTarget,
+): AcpSessionSnapshot {
+  const hasTarget = (typeof target.planId === 'string' && target.planId.length > 0)
+    || (typeof target.id === 'string' && target.id.length > 0);
+  if (!hasTarget) return snapshot;
+  const removedPlans: AcpPlanItem[] = [];
+  const nextTimeline = snapshot.timeline.filter((item) => {
+    if (item.kind === 'plan' && matchesPlanRemoval(item, target)) {
+      removedPlans.push(item);
+      return false;
+    }
+    return true;
+  });
+  const currentPlans = Array.isArray(snapshot.plans) ? snapshot.plans : extractPlans(snapshot.timeline);
+  const nextPlans = currentPlans.filter((entry) => {
+    if (matchesPlanRemoval(entry, target)) {
+      if (!removedPlans.some((removed) => removed.id === entry.id)) removedPlans.push(entry);
+      return false;
+    }
+    return true;
+  });
+  if (nextTimeline.length === snapshot.timeline.length && nextPlans.length === currentPlans.length) {
+    return base;
+  }
+  if (nextTimeline.length !== snapshot.timeline.length) buildIndex(nextTimeline);
+  const removedTopLevel = removedPlans.some((entry) => entry.subagent == null);
+  const nextPlan = removedTopLevel
+    ? nextPlans.filter((entry) => entry.subagent == null).flatMap((entry) => entry.entries)
+    : snapshot.plan;
+  return {
+    ...base,
+    timeline: nextTimeline,
+    plans: nextPlans,
+    plan: nextPlan,
+  };
+}
+
+/** Whether the timeline already carries a top-level (non-subagent) plan item,
+ *  in which case legacy `snapshot.plan` fallback must stay suppressed. */
+export function acpHasTopLevelTimelinePlan(
+  snapshot: Pick<AcpSessionSnapshot, 'timeline'>,
+): boolean {
+  return Array.isArray(snapshot.timeline)
+    && snapshot.timeline.some((item) => item.kind === 'plan' && item.subagent == null);
+}
+
 /**
  * Fold one ordered event into a conversation. A snapshot replaces the whole state
  * (it is what a view that mounts late reads); a chunk appends to exactly one message
@@ -239,8 +323,22 @@ function update(snapshot: AcpSessionSnapshot, event: AcpEvent, draft: Draft | nu
       return { ...base, timeline: upsertItem(snapshot.timeline, { kind: 'tool', ...event.call }, draft) };
     }
     case 'item': {
+      const raw = event.item as { kind?: unknown; id?: unknown; planId?: unknown; subagent?: unknown } | null | undefined;
+      if (raw && raw.kind === 'plan_removed') {
+        return removePlan(snapshot, base, raw);
+      }
       if (!validItem(event.item)) return snapshot;
-      return { ...base, timeline: upsertItem(snapshot.timeline, event.item, draft) };
+      const timeline = upsertItem(snapshot.timeline, event.item, draft);
+      if (event.item.kind === 'plan') {
+        const plans = upsertPlan(snapshot.plans, timeline, event.item);
+        return {
+          ...base,
+          timeline,
+          plans,
+          ...(event.item.subagent == null ? { plan: event.item.entries } : {}),
+        };
+      }
+      return { ...base, timeline };
     }
     case 'plan': {
       if (!Array.isArray(event.entries)) return snapshot;
@@ -307,8 +405,13 @@ function update(snapshot: AcpSessionSnapshot, event: AcpEvent, draft: Draft | nu
       if (!Array.isArray(event.suggestions)) return snapshot;
       return { ...base, suggestions: event.suggestions };
     }
-    default:
+    default: {
+      const raw = event as { kind?: unknown; id?: unknown; planId?: unknown; subagent?: unknown };
+      if (raw.kind === 'plan_removed') {
+        return removePlan(snapshot, base, raw);
+      }
       return snapshot;
+    }
   }
 }
 

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { acpIsLive, acpTurnActive } from '@cliora/features/sessions/acpSession';
+import { acpHasTopLevelTimelinePlan, acpIsLive, acpTurnActive } from '@cliora/features/sessions/acpSession';
 import { collectBatchablePermissions } from '@cliora/features/sessions/acp/acpBatchApproval';
 import {
   createAcpRateTracker,
@@ -11,7 +11,7 @@ import {
 } from '@cliora/features/sessions/acp/acpRate';
 import { searchAcpTimeline, type AcpFindMatch } from '@cliora/features/sessions/acp/acpSearch';
 import type { AcpRegenerateTarget } from '@cliora/features/sessions/acp/acpSummary';
-import { hasCompactCommand } from '@cliora/features/sessions/acp/acpView';
+import { hasCompactCommand, normalizePlanStatus } from '@cliora/features/sessions/acp/acpView';
 import type { AskUserQuestionItem } from '@cliora/features/sessions/acp/askUserModel';
 import {
   baseName,
@@ -1219,7 +1219,21 @@ export function AcpSessionView({
       snapshot.directory,
       toolDisplayName || formatShortSessionId(snapshot.id) || snapshot.id,
     );
-  const completedPlanCount = (snapshot.plan ?? []).filter((e) => e.status === 'completed').length;
+  const hasTopLevelTimelinePlan = useMemo(
+    () => acpHasTopLevelTimelinePlan(snapshot),
+    [snapshot],
+  );
+  const legacyPlanEntries = useMemo(
+    () =>
+      hasTopLevelTimelinePlan
+        ? []
+        : (snapshot.plan ?? []).map((entry) => ({
+            ...entry,
+            status: normalizePlanStatus(entry.status),
+          })),
+    [hasTopLevelTimelinePlan, snapshot.plan],
+  );
+  const completedPlanCount = legacyPlanEntries.filter((e) => e.status === 'completed').length;
   const stateKey = `wb.state.${snapshot.state}` as Parameters<typeof t>[0];
   const statusTone =
     snapshot.state === 'waiting_permission' || snapshot.state === 'auth_required'
@@ -1549,32 +1563,41 @@ export function AcpSessionView({
             />
           ) : (
             <div className="timeline-stack" data-testid="acp-timeline">
-              {/* Collapsible Top Plan Progress */}
-              {snapshot.plan?.length > 0 && (
+              {/* Collapsible Top Plan Progress (legacy fallback only when timeline has no top-level plan) */}
+              {!hasTopLevelTimelinePlan && legacyPlanEntries.length > 0 && (
                 <div className="card card--subtle" data-testid="acp-plan-card">
                   <button
                     type="button"
                     className="collapse-header"
+                    aria-expanded={planExpanded}
                     onClick={() => setPlanExpanded((p) => !p)}
                   >
                     <span>
                       {t('acp.planTitle', {
                         done: completedPlanCount,
-                        total: snapshot.plan.length,
+                        total: legacyPlanEntries.length,
                       })}
                     </span>
                     <span>{planExpanded ? '▾' : '▸'}</span>
                   </button>
                   {planExpanded && (
                     <ul className="plan-list">
-                      {snapshot.plan.map((entry, idx) => (
-                        <li key={idx} className={`plan-item plan-item--${entry.status}`}>
-                          <span>
+                      {legacyPlanEntries.map((entry, idx) => (
+                        <li
+                          key={idx}
+                          className={`plan-item plan-item--${entry.status}`}
+                          data-status={entry.status}
+                        >
+                          <span aria-hidden="true">
                             {entry.status === 'completed'
                               ? '✓'
                               : entry.status === 'in_progress'
                                 ? '●'
-                                : '○'}
+                                : entry.status === 'failed'
+                                  ? '✕'
+                                  : entry.status === 'skipped'
+                                    ? '⊘'
+                                    : '○'}
                           </span>
                           <span>{entry.content}</span>
                         </li>

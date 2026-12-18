@@ -1069,13 +1069,19 @@
    ========================================================================== */
 
 .inlinePlanRefined {
-  border-color: color-mix(in srgb, var(--line) 64%, transparent);
-  background: color-mix(in srgb, var(--acp-surface-subtle) 52%, var(--acp-canvas));
+  --plan-bg: color-mix(in srgb, var(--acp-surface-subtle) 50%, var(--acp-canvas));
+  border-color: color-mix(in srgb, var(--line) 72%, transparent);
+  background: var(--plan-bg);
   box-shadow: none;
 }
 
 .inlinePlanRefined[data-finished]:not([open]) {
-  background: color-mix(in srgb, var(--acp-surface-subtle) 36%, transparent);
+  --plan-bg: color-mix(in srgb, var(--acp-surface-subtle) 34%, transparent);
+  background: var(--plan-bg);
+}
+
+.inlinePlanRefined[data-failed] {
+  border-color: color-mix(in srgb, var(--danger) 30%, var(--line));
 }
 
 .inlineSubagentRefined {
