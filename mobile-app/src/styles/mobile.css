@@ -2910,10 +2910,14 @@ html[data-keyboard-open="true"] .sticky-dock {
   justify-content: center;
 }
 
-/* Bottom Sheets & Modals */
+/* Bottom Sheets & Modals (visualViewport-locked so soft keyboard never occludes sheets/footers) */
 .sheet-backdrop {
   position: fixed;
-  inset: 0;
+  top: var(--vvt, 0px);
+  left: 0;
+  right: 0;
+  bottom: auto;
+  height: var(--vvh, 100dvh);
   z-index: 40;
   background: var(--overlay);
   backdrop-filter: blur(3px);
@@ -2925,7 +2929,7 @@ html[data-keyboard-open="true"] .sticky-dock {
 .sheet {
   width: 100%;
   max-width: 480px;
-  max-height: 88dvh;
+  max-height: min(88dvh, calc(var(--vvh, 100dvh) - 12px));
   background: var(--surface);
   border-top: 1px solid var(--line-strong);
   border-top-left-radius: var(--radius-lg);
@@ -4772,6 +4776,39 @@ html[data-keyboard-open="true"] .sticky-dock {
 
 .launcher-sheet__footer {
   flex-shrink: 0;
+}
+
+/* Soft keyboard open on narrow mobile: hug visualViewport so composer + launch CTA stay reachable */
+html[data-keyboard-open="true"] .sheet--full {
+  max-height: var(--vvh, 100dvh);
+  height: var(--vvh, 100dvh);
+  border-top-left-radius: 0;
+  border-top-right-radius: 0;
+}
+
+html[data-keyboard-open="true"] .sheet--full .sheet__handle-bar {
+  display: none;
+}
+
+html[data-keyboard-open="true"] .launcher-sheet__header {
+  padding-top: 6px;
+  padding-bottom: 6px;
+}
+
+html[data-keyboard-open="true"] .launcher-sheet__tabs {
+  padding-bottom: 6px;
+}
+
+html[data-keyboard-open="true"] .launcher-sheet__body {
+  padding-top: 8px;
+  padding-bottom: 8px;
+  gap: 8px;
+}
+
+html[data-keyboard-open="true"] .launcher-sheet__footer,
+html[data-keyboard-open="true"] .sheet__footer {
+  padding-top: 8px;
+  padding-bottom: 8px;
 }
 
 /* Web Wide Centered Canvas (>=960px) */

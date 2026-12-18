@@ -2012,6 +2012,85 @@ test('launcherModels: launch readiness guards, PTY attachment block, resume help
   assert.equal(remotePtyResume.worktree_path, null);
   assert.equal(remotePtyResume.preset_id, null);
 
+  // 6b. Remote PTY resume readiness guard: typing follow-up in ACP then switching to Remote PTY blocks until switched back to ACP or cleared
+  const remoteAcpWithFollowUp = evaluateLaunchReadiness({
+    mode: 'resume',
+    capabilities: baseCaps,
+    targetId: 'prod-gpu',
+    interaction: 'acp',
+    permMode: 'normal',
+    adapter: acpAdapter,
+    toolId: 'claude',
+    hasLocation: true,
+    attachmentCount: 0,
+    worktreeChoice: 'current',
+    isGitRepo: false,
+    resumeSession: remoteHist,
+    resumeIsRemote: true,
+    resumeFollowUpPrompt: 'Continue training with lr=1e-4',
+  });
+  assert.equal(remoteAcpWithFollowUp.canSubmit, true);
+  assert.equal(remoteAcpWithFollowUp.blockers.length, 0);
+
+  const remotePtyWithFollowUp = evaluateLaunchReadiness({
+    mode: 'resume',
+    capabilities: baseCaps,
+    targetId: 'prod-gpu',
+    interaction: 'terminal',
+    permMode: 'normal',
+    adapter: acpAdapter,
+    toolId: 'claude',
+    hasLocation: true,
+    attachmentCount: 0,
+    worktreeChoice: 'current',
+    isGitRepo: false,
+    resumeSession: remoteHist,
+    resumeIsRemote: true,
+    resumeFollowUpPrompt: 'Continue training with lr=1e-4',
+  });
+  assert.equal(remotePtyWithFollowUp.canSubmit, false);
+  assert.equal(remotePtyWithFollowUp.blockers[0].code, 'remote_pty_followup_unsupported');
+  assert.equal(remotePtyWithFollowUp.blockers[0].action, 'switch_to_acp');
+
+  const remotePtyOnlyWithFollowUp = evaluateLaunchReadiness({
+    mode: 'resume',
+    capabilities: baseCaps,
+    targetId: 'prod-gpu',
+    interaction: 'terminal',
+    permMode: 'normal',
+    adapter: ptyOnlyAdapter,
+    toolId: 'aider',
+    hasLocation: true,
+    attachmentCount: 0,
+    worktreeChoice: 'current',
+    isGitRepo: false,
+    resumeSession: { ...remoteHist, toolId: 'aider' },
+    resumeIsRemote: true,
+    resumeFollowUpPrompt: 'Continue aider session',
+  });
+  assert.equal(remotePtyOnlyWithFollowUp.canSubmit, false);
+  assert.equal(remotePtyOnlyWithFollowUp.blockers[0].code, 'remote_pty_followup_unsupported');
+  assert.equal(remotePtyOnlyWithFollowUp.blockers[0].action, 'clear_followup');
+
+  const remotePtyClearedFollowUp = evaluateLaunchReadiness({
+    mode: 'resume',
+    capabilities: baseCaps,
+    targetId: 'prod-gpu',
+    interaction: 'terminal',
+    permMode: 'normal',
+    adapter: acpAdapter,
+    toolId: 'claude',
+    hasLocation: true,
+    attachmentCount: 0,
+    worktreeChoice: 'current',
+    isGitRepo: false,
+    resumeSession: remoteHist,
+    resumeIsRemote: true,
+    resumeFollowUpPrompt: '   ',
+  });
+  assert.equal(remotePtyClearedFollowUp.canSubmit, true);
+  assert.equal(remotePtyClearedFollowUp.blockers.length, 0);
+
   // 7. History merging/filtering and parent directory traversal
   const mergedHist = mergeHistorySessions([remoteHist], [remoteHist], null);
   assert.equal(mergedHist.length, 1);

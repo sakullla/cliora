@@ -241,6 +241,7 @@ export function SessionLauncher({
   // Unified resume state
   const [resumeQuery, setResumeQuery] = useState('');
   const [resumeToolFilter, setResumeToolFilter] = useState('all');
+  const [knownHistoryTools, setKnownHistoryTools] = useState<string[]>([]);
   const [remoteHistoryItems, setRemoteHistoryItems] = useState<HistorySession[]>([]);
   const [historyLoading, setHistoryLoading] = useState(false);
   const [selectedResume, setSelectedResume] = useState<HistorySession | null>(initialResumeSession);
@@ -261,6 +262,8 @@ export function SessionLauncher({
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
   const composingRef = useRef(false);
+  const dirRequestSeqRef = useRef(0);
+  const dirAutoBrowseKeyRef = useRef<string | null>(null);
 
   // Keep local catalog mirror synced with parent catalog
   useEffect(() => {
@@ -315,11 +318,18 @@ export function SessionLauncher({
     setAcpInitialSettings([]);
   }, [effectiveCatalog, hostId]);
 
+  const effectiveCatalogRef = useRef(effectiveCatalog);
+  effectiveCatalogRef.current = effectiveCatalog;
+
   // Sync deep-linked resume target (e.g. OverviewView -> History Detail -> Resume Session)
   useEffect(() => {
     if (initialResumeSession) {
+      const targetAdapter = normalizeCatalogAdapters(effectiveCatalogRef.current?.adapters).find(
+        (a) => a.id === initialResumeSession.toolId,
+      );
       setLaunchMode('resume');
       setSelectedResume(initialResumeSession);
+      setResumeInteraction(targetAdapter?.acpSupported === false ? 'terminal' : 'acp');
       setSubmitError(null);
       setCompatFallbackReq(null);
     } else if (initialMode === 'resume') {
@@ -529,6 +539,7 @@ export function SessionLauncher({
         setDirError(t('launch.customDirOffline'));
         return;
       }
+      const reqSeq = ++dirRequestSeqRef.current;
       setDirLoading(true);
       setDirError(null);
       setDirUnsupportedHost(false);
@@ -537,9 +548,11 @@ export function SessionLauncher({
           targetId: targetId === 'local' ? null : targetId,
           path: pathToLoad && pathToLoad.trim() ? pathToLoad.trim() : null,
         });
+        if (dirRequestSeqRef.current !== reqSeq) return;
         setDirListing(listing);
         setDirInput(listing.parent);
       } catch (err) {
+        if (dirRequestSeqRef.current !== reqSeq) return;
         if (isUnsupportedHostMethodError(err)) {
           setDirUnsupportedHost(true);
           setDirError(null);
@@ -547,7 +560,9 @@ export function SessionLauncher({
           setDirError(normalizeCommandError(err).message);
         }
       } finally {
-        setDirLoading(false);
+        if (dirRequestSeqRef.current === reqSeq) {
+          setDirLoading(false);
+        }
       }
     },
     [capabilities.isConnected, targetId, t],
@@ -555,20 +570,32 @@ export function SessionLauncher({
 
   // Reset directory listing when host changes
   useEffect(() => {
+    dirRequestSeqRef.current += 1;
+    dirAutoBrowseKeyRef.current = null;
     setDirListing(null);
+    setDirInput('');
     setDirError(null);
     setDirUnsupportedHost(false);
+    setDirLoading(false);
   }, [targetId]);
 
-  // Auto-browse home / default directory when opening Custom Directory tab
+  // Auto-browse home / default directory at most once per picker/tab entry + host target
   useEffect(() => {
-    if (activePicker?.kind !== 'location' || locationTab !== 'custom') return;
-    if (dirListing || dirLoading || dirUnsupportedHost) return;
+    if (activePicker?.kind !== 'location' || locationTab !== 'custom') {
+      dirAutoBrowseKeyRef.current = null;
+      return;
+    }
+    const autoKey = `${hostId ?? 'default'}:${targetId}`;
+    if (dirAutoBrowseKeyRef.current === autoKey) return;
+    if (dirListing || dirLoading || dirUnsupportedHost || dirError) return;
     const startPath =
       customDirectory.trim() ||
       (targetId === 'local' ? effectiveCatalog?.home_directory ?? null : null);
-    if (startPath) setDirInput(startPath);
+    if (startPath) {
+      setDirInput((prev) => (prev.trim() ? prev : startPath));
+    }
     if (capabilities.isConnected) {
+      dirAutoBrowseKeyRef.current = autoKey;
       void browseDirectory(startPath);
     }
   }, [
@@ -577,8 +604,10 @@ export function SessionLauncher({
     dirListing,
     dirLoading,
     dirUnsupportedHost,
-    customDirectory,
+    dirError,
+    hostId,
     targetId,
+    customDirectory,
     effectiveCatalog?.home_directory,
     capabilities.isConnected,
     browseDirectory,
@@ -601,13 +630,41 @@ export function SessionLauncher({
     [remoteHistoryItems, recentHistory, selectedResume],
   );
 
+  // Reset accumulated history tool chips when active desktop host changes
+  useEffect(() => {
+    setKnownHistoryTools([]);
+  }, [hostId]);
+
+  useEffect(() => {
+    const discovered = mergedHistory
+      .map((item) => item.toolId?.trim())
+      .filter((id): id is string => Boolean(id));
+    if (discovered.length === 0) return;
+    setKnownHistoryTools((prev) => {
+      const existing = new Set(prev);
+      let changed = false;
+      const next = [...prev];
+      for (const tool of discovered) {
+        if (!existing.has(tool)) {
+          existing.add(tool);
+          next.push(tool);
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [mergedHistory]);
+
   const historyToolOptions = useMemo(() => {
-    const tools = new Set<string>();
+    const tools = new Set<string>(knownHistoryTools);
     for (const item of mergedHistory) {
-      if (item.toolId) tools.add(item.toolId);
+      if (item.toolId?.trim()) tools.add(item.toolId.trim());
+    }
+    if (resumeToolFilter !== 'all') {
+      tools.add(resumeToolFilter);
     }
     return ['all', ...Array.from(tools)];
-  }, [mergedHistory]);
+  }, [knownHistoryTools, mergedHistory, resumeToolFilter]);
 
   const filteredHistory = useMemo(
     () => filterResumeHistory(mergedHistory, resumeQuery, resumeToolFilter),
@@ -620,6 +677,11 @@ export function SessionLauncher({
     [selectedResume],
   );
 
+  const selectedResumeAdapter = useMemo(
+    () => (selectedResume ? adapters.find((a) => a.id === selectedResume.toolId) ?? null : null),
+    [selectedResume, adapters],
+  );
+
   const readiness = useMemo(
     () =>
       evaluateLaunchReadiness({
@@ -628,7 +690,7 @@ export function SessionLauncher({
         targetId,
         interaction: launchMode === 'new' ? interaction : resumeInteraction,
         permMode: launchMode === 'new' ? permMode : resumePermMode,
-        adapter: launchMode === 'new' ? selectedAdapter : null,
+        adapter: launchMode === 'new' ? selectedAdapter : selectedResumeAdapter,
         toolId: launchMode === 'new' ? toolId : selectedResume?.toolId ?? '',
         hasLocation,
         attachmentCount: draftImages.length,
@@ -647,6 +709,7 @@ export function SessionLauncher({
       permMode,
       resumePermMode,
       selectedAdapter,
+      selectedResumeAdapter,
       toolId,
       selectedResume,
       hasLocation,
@@ -989,17 +1052,39 @@ export function SessionLauncher({
     }
   };
 
+  const resolveDefaultResumeInteraction = useCallback(
+    (session: HistorySession): RemoteLaunchInteraction => {
+      const adapter = adapters.find((a) => a.id === session.toolId) ?? null;
+      return adapter?.acpSupported === false ? 'terminal' : 'acp';
+    },
+    [adapters],
+  );
+
+  const handleSelectResumeCard = useCallback(
+    (session: HistorySession, switchToResumeMode: boolean) => {
+      setSelectedResume(session);
+      setResumeInteraction(resolveDefaultResumeInteraction(session));
+      setSubmitError(null);
+      setCompatFallbackReq(null);
+      if (switchToResumeMode) {
+        setLaunchMode('resume');
+      }
+    },
+    [resolveDefaultResumeInteraction],
+  );
+
   const handleQuickResumeCard = async (session: HistorySession) => {
     if (submitting || !capabilities.canLaunchNormal || !session.nativeId) return;
+    const nextInteraction = resolveDefaultResumeInteraction(session);
     const request = buildResumeSessionRequest({
       session,
-      interaction: 'acp',
+      interaction: nextInteraction,
       presetId: null,
       permMode: 'normal',
       followUpPrompt: '',
       catalog: effectiveCatalog,
     });
-    await executeLaunchRequest(request, 'acp', false);
+    await executeLaunchRequest(request, nextInteraction, false);
   };
 
   // Display labels for context chips
@@ -1240,12 +1325,23 @@ export function SessionLauncher({
                   <span>{t('launch.guard.remotePtyFollowUp')}</span>
                 </div>
                 <div className="launcher-guard-box__actions">
+                  {selectedResumeAdapter?.acpSupported !== false && (
+                    <button
+                      type="button"
+                      className="btn btn--xs btn--primary"
+                      onClick={() => setResumeInteraction('acp')}
+                      data-testid="launcher-guard-resume-switch-acp"
+                    >
+                      {t('launch.guard.switchToAcp')}
+                    </button>
+                  )}
                   <button
                     type="button"
-                    className="btn btn--xs btn--primary"
-                    onClick={() => setResumeInteraction('acp')}
+                    className="btn btn--xs btn--secondary"
+                    onClick={() => setResumeFollowUp('')}
+                    data-testid="launcher-guard-clear-followup"
                   >
-                    {t('launch.guard.switchToAcp')}
+                    {t('launch.guard.clearFollowUp')}
                   </button>
                 </div>
               </div>
@@ -1400,16 +1496,7 @@ export function SessionLauncher({
         data-testid={
           isFooterQuick ? `launcher-canvas-history-${item.id}` : `launcher-history-card-${item.id}`
         }
-        onClick={() => {
-          if (isFooterQuick) {
-            setSelectedResume(item);
-            setLaunchMode('resume');
-          } else {
-            setSelectedResume(item);
-            setSubmitError(null);
-            setCompatFallbackReq(null);
-          }
-        }}
+        onClick={() => handleSelectResumeCard(item, isFooterQuick)}
       >
         <div className="launcher-history-card__top">
           <span className="kind-tag kind-tag--acp">{toolLabel}</span>
@@ -2012,7 +2099,7 @@ export function SessionLauncher({
               <textarea
                 className="field__textarea"
                 rows={2}
-                value={canFollowUp ? resumeFollowUp : ''}
+                value={resumeFollowUp}
                 disabled={!canFollowUp}
                 onChange={(e) => setResumeFollowUp(e.target.value)}
                 placeholder={
@@ -2957,8 +3044,7 @@ export function SessionLauncher({
                 onClick={() => {
                   const sess = historyDetail.session;
                   setHistoryDetail(null);
-                  setSelectedResume(sess);
-                  setLaunchMode('resume');
+                  handleSelectResumeCard(sess, true);
                 }}
                 data-testid="launcher-history-detail-select-btn"
               >

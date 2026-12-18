@@ -1591,6 +1591,7 @@ function CompanionAppInner() {
           canReturnToSession={Boolean(activeAcpSnapshot || activePtySession)}
           onBackToSession={() => {
             setWideLauncherOpen(false);
+            setLauncherInitialMode('new');
             setResumeTarget(null);
           }}
           onOpenQuickSwitcher={() => {
@@ -2210,6 +2211,7 @@ function CompanionAppInner() {
         initialResumeSession={resumeTarget}
         onClose={() => {
           setLaunchSheetOpen(false);
+          setLauncherInitialMode('new');
           setResumeTarget(null);
         }}
         onAttachRemote={(entry) => void handleAttachRemote(entry)}

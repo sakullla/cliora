@@ -98,6 +98,9 @@ type HarnessOptions = {
   usageReportOverride?: Record<string, any>;
   unsupportedMethods?: string[];
   mockVisualViewport?: boolean;
+  failInitialListDirectories?: boolean;
+  extraHistorySessions?: Array<Record<string, any>>;
+  emptyOverviewHistoryCache?: boolean;
   redeemShortCodeOutcome?:
     | {
         ok: true;
@@ -705,7 +708,12 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
       usageCount: 4,
     };
 
-    const allSearchableHistory: any[] = [...recentHistory, searchedOnlyHistory, remoteHistorySession];
+    const allSearchableHistory: any[] = [
+      ...recentHistory,
+      searchedOnlyHistory,
+      remoteHistorySession,
+      ...(opts.extraHistorySessions ?? []),
+    ];
 
     const usageReport = opts.usageReportOverride ?? {
       generatedAt: 1765600000000,
@@ -1320,6 +1328,13 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
           };
         case 'list_directories': {
           const reqPath = String(params?.path ?? '').trim();
+          if (opts.failInitialListDirectories && (!reqPath || reqPath === '~' || reqPath === '/home/dev')) {
+            throw {
+              code: 'not_found',
+              message: 'Directory not found or host unreachable: /home/dev',
+              retryable: false,
+            };
+          }
           if (reqPath === '/nonexistent/path') {
             throw {
               code: 'not_found',
@@ -1380,6 +1395,33 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
           };
         }
         case 'launch_session': {
+          const isTerminal = params.request.interaction === 'terminal';
+          if (isTerminal) {
+            const newId = params.request.resume_native_id ? 'pty-resumed-1' : 'pty-launched-1';
+            extraPtySessions[newId] = {
+              id: newId,
+              toolId: params.request.tool_id,
+              projectId: params.request.project_id ?? null,
+              directory: params.request.worktree_path || params.request.directory || '/srv/project/cliora',
+              mode: params.request.mode ?? 'normal',
+              running: true,
+              exitCode: null,
+            };
+            return {
+              kind: 'launch_result',
+              payload: {
+                result: {
+                  toolId: params.request.tool_id,
+                  projectId: params.request.project_id ?? null,
+                  mode: params.request.mode ?? 'normal',
+                  terminal: 'workbench',
+                  interaction: 'terminal',
+                  status: 'session_started',
+                  sessionId: newId,
+                },
+              },
+            };
+          }
           const newId = params.request.resume_native_id ? 'acp-resumed-1' : 'acp-launched-1';
           extraAcpSessions[newId] = {
             ...acpSessionA,
@@ -1823,7 +1865,7 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
                 adapter_catalog: {},
                 quota_items: quotaItems,
                 usage_report: hostUsageReport,
-                recent_history: recentHistory,
+                recent_history: opts.emptyOverviewHistoryCache ? [] : recentHistory,
                 failures: [],
               },
             };
@@ -4451,6 +4493,226 @@ test('Older desktop host without list_directories degrades gracefully to manual 
   await page.getByTestId('launch-submit-btn').click();
   await expect(page.getByTestId('acp-session-view')).toBeVisible();
   await expect(page.getByTestId('acp-timeline')).toContainText('/srv/legacy/repo');
+
+  expect(pageErrors).toEqual([]);
+});
+
+test('Custom directory initial browse failure stops after 1 RPC, preserves typed path, and allows explicit retry (R5)', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+  await installMobileCompanionBridge(page, {
+    paired: true,
+    failInitialListDirectories: true,
+  });
+
+  await page.goto(baseUrl);
+  await page.getByTestId('workbench-quick-launch-btn').click();
+  await page.getByTestId('launcher-chip-location').click();
+  await page.getByTestId('launcher-loc-tab-custom').click();
+
+  await expect(page.getByTestId('launcher-custom-dir-error')).toContainText('Directory not found or host unreachable');
+
+  // Wait briefly to guarantee no infinite auto-browse retry loop fires
+  await page.waitForTimeout(350);
+  const initialCallCount = await page.evaluate(
+    () => (window as any).__MOBILE_TEST_CONTROL__.rpcLog.filter((r: any) => r.method === 'list_directories').length,
+  );
+  expect(initialCallCount).toBe(1);
+
+  // User types a corrected directory path; error remains readable and input is NOT reset
+  const dirInput = page.getByTestId('launcher-custom-dir-input');
+  await dirInput.fill('/home/dev/sandbox-repo');
+  await page.waitForTimeout(200);
+  await expect(dirInput).toHaveValue('/home/dev/sandbox-repo');
+  await expect(page.getByTestId('launcher-custom-dir-error')).toBeVisible();
+
+  const countBeforeManualRetry = await page.evaluate(
+    () => (window as any).__MOBILE_TEST_CONTROL__.rpcLog.filter((r: any) => r.method === 'list_directories').length,
+  );
+  expect(countBeforeManualRetry).toBe(1);
+
+  // Explicit Browse click retries cleanly and loads the valid Git directory
+  await page.getByTestId('launcher-custom-dir-go').click();
+  await expect(page.getByTestId('launcher-custom-dir-error')).toHaveCount(0);
+  await expect(page.getByTestId('launcher-custom-dir-git-badge')).toBeVisible();
+  const countAfterManualRetry = await page.evaluate(
+    () => (window as any).__MOBILE_TEST_CONTROL__.rpcLog.filter((r: any) => r.method === 'list_directories').length,
+  );
+  expect(countAfterManualRetry).toBe(2);
+
+  await page.getByTestId('launcher-custom-dir-select').click();
+  await expect(page.getByTestId('launcher-chip-location')).toContainText('sandbox-repo');
+  expect(pageErrors).toEqual([]);
+});
+
+test('Remote PTY resume follow-up guard avoids deadlock, preserves tool filter chips, and respects PTY-only quick resume (R7)', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await installMobileCompanionBridge(page, {
+    paired: true,
+    emptyOverviewHistoryCache: true,
+    extraHistorySessions: [
+      {
+        id: 'hist-aider-pty',
+        toolId: 'aider',
+        nativeId: 'nat-aider-42',
+        title: 'Refactor CLI flags with Aider',
+        cwd: '/srv/project/cliora',
+        model: 'gpt-4o',
+        projectId: 'proj-cliora',
+        startedAt: 1765570000000,
+        updatedAt: 1765575000000,
+        favorite: false,
+        partial: false,
+        stale: false,
+        messageCount: 6,
+        usageCount: 2,
+      },
+    ],
+  });
+
+  await page.goto(baseUrl);
+  await expect(page.getByTestId('session-launcher-canvas')).toBeVisible();
+  await page.getByTestId('launch-mode-resume').click();
+  await expect(page.getByTestId('launcher-resume-panel')).toBeVisible();
+
+  // 1. Selecting a tool filter chip preserves all previously discovered tool chips even with empty Overview cache
+  await expect(page.getByTestId('launcher-resume-tool-claude')).toBeVisible();
+  await expect(page.getByTestId('launcher-resume-tool-aider')).toBeVisible();
+  await page.getByTestId('launcher-resume-tool-aider').click();
+  await expect(page.getByTestId('launcher-history-card-hist-aider-pty')).toBeVisible();
+  await expect(page.getByTestId('launcher-resume-tool-claude')).toBeVisible();
+  await expect(page.getByTestId('launcher-resume-tool-all')).toBeVisible();
+
+  // 2. Quick-resuming a PTY-only tool (`aider`) uses `interaction: 'terminal'` (not hardcoded `'acp'`)
+  await page.getByTestId('launcher-history-quick-resume-hist-aider-pty').click();
+  await expect(page.getByTestId('pty-session-view')).toBeVisible();
+  const aiderLaunchReq = await page.evaluate(() => {
+    const calls = (window as any).__MOBILE_TEST_CONTROL__.rpcLog.filter(
+      (r: any) => r.method === 'launch_session',
+    );
+    return calls[calls.length - 1]?.params?.request;
+  });
+  expect(aiderLaunchReq.tool_id).toBe('aider');
+  expect(aiderLaunchReq.interaction).toBe('terminal');
+  expect(aiderLaunchReq.resume_native_id).toBe('nat-aider-42');
+
+  // 3. Remote PTY follow-up deadlock regression: type follow-up in ACP then switch to Remote PTY
+  await page.getByTestId('workbench-quick-launch-btn').click();
+  await page.getByTestId('launch-mode-resume').click();
+  await page.getByTestId('launcher-resume-tool-all').click();
+  await page.getByTestId('launcher-history-card-hist-remote-gpu').click();
+  await expect(page.getByTestId('launcher-resume-dock')).toBeVisible();
+
+  const followUpInput = page.getByTestId('launcher-resume-prompt');
+  await followUpInput.fill('Continue GPU checkpoint eval with lr=1e-4');
+  await expect(page.getByTestId('launch-submit-btn')).toBeEnabled();
+
+  // Switch to Remote PTY: textarea stays visibly populated (disabled), guard offers BOTH Switch to ACP & Clear Follow-up
+  await page.getByTestId('launcher-resume-interaction-pty').click();
+  await expect(followUpInput).toBeDisabled();
+  await expect(followUpInput).toHaveValue('Continue GPU checkpoint eval with lr=1e-4');
+  await expect(page.getByTestId('launcher-remote-pty-followup-guard')).toBeVisible();
+  await expect(page.getByTestId('launcher-guard-resume-switch-acp')).toBeVisible();
+  await expect(page.getByTestId('launcher-guard-clear-followup')).toBeVisible();
+  await expect(page.getByTestId('launch-submit-btn')).toBeDisabled();
+
+  // Switch back to ACP preserves text and unblocks submit
+  await page.getByTestId('launcher-guard-resume-switch-acp').click();
+  await expect(followUpInput).toBeEnabled();
+  await expect(followUpInput).toHaveValue('Continue GPU checkpoint eval with lr=1e-4');
+  await expect(page.getByTestId('launcher-remote-pty-followup-guard')).toHaveCount(0);
+  await expect(page.getByTestId('launch-submit-btn')).toBeEnabled();
+
+  // Switch to Remote PTY again and click Clear Follow-up -> unblocks Remote PTY submit cleanly
+  await page.getByTestId('launcher-resume-interaction-pty').click();
+  await expect(page.getByTestId('launcher-remote-pty-followup-guard')).toBeVisible();
+  await page.getByTestId('launcher-guard-clear-followup').click();
+  await expect(followUpInput).toHaveValue('');
+  await expect(page.getByTestId('launcher-remote-pty-followup-guard')).toHaveCount(0);
+  await expect(page.getByTestId('launch-submit-btn')).toBeEnabled();
+
+  await page.getByTestId('launch-submit-btn').click();
+  await expect(page.getByTestId('pty-session-view')).toBeVisible();
+  const remotePtyReq = await page.evaluate(() => {
+    const calls = (window as any).__MOBILE_TEST_CONTROL__.rpcLog.filter(
+      (r: any) => r.method === 'launch_session',
+    );
+    return calls[calls.length - 1]?.params?.request;
+  });
+  expect(remotePtyReq.interaction).toBe('terminal');
+  expect(remotePtyReq.resume_native_id).toBe('nat-remote-gpu-7');
+  expect(remotePtyReq.initial_prompt).toBeNull();
+
+  // 4. Returning from deep-linked Resume via Back button resets initialMode to 'new' on subsequent empty-stage entry
+  await page.getByTestId('nav-overview').click();
+  await page.getByTestId('overview-tab-history').click();
+  await page.getByTestId('history-search-input').fill('GPU');
+  await page.getByTestId('history-row-hist-remote-gpu').click();
+  await page.getByTestId('history-detail-resume-btn').click();
+  await expect(page.getByTestId('session-launcher-canvas')).toBeVisible();
+  await expect(page.getByTestId('launcher-resume-panel')).toBeVisible();
+  await page.getByTestId('launcher-back-to-session-btn').click();
+  await expect(page.getByTestId('pty-session-view')).toBeVisible();
+
+  await page.getByTestId('session-back-btn').click();
+  await expect(page.getByTestId('session-launcher-canvas')).toBeVisible();
+  await expect(page.getByTestId('launch-prompt-input')).toBeVisible();
+
+  expect(pageErrors).toEqual([]);
+});
+
+test('Mobile 390x844 narrow launcher sheet stays anchored to visualViewport when soft keyboard opens (R4)', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+  await page.setViewportSize({ width: 390, height: 844 });
+  await installMobileCompanionBridge(page, {
+    paired: true,
+    mockVisualViewport: true,
+  });
+
+  await page.goto(baseUrl);
+  await page.getByTestId('workbench-quick-launch-btn').click();
+  await expect(page.getByTestId('quick-launch-sheet')).toBeVisible();
+
+  // Simulate mobile soft keyboard open (visualViewport shrinks to 480px with 20px offsetTop)
+  await page.evaluate(() => (window as any).__MOBILE_TEST_CONTROL__.setVisualViewport(480, 20));
+  await expect(page.locator('html')).toHaveAttribute('data-keyboard-open', 'true');
+
+  const metrics = await page.evaluate(() => {
+    const backdrop = document.querySelector('.sheet-backdrop')!.getBoundingClientRect();
+    const sheet = document.querySelector('[data-testid="quick-launch-sheet"]')!.getBoundingClientRect();
+    const promptInput = document.querySelector('[data-testid="launch-prompt-input"]')!.getBoundingClientRect();
+    const submitBtn = document.querySelector('[data-testid="launch-submit-btn"]')!.getBoundingClientRect();
+    return {
+      backdropTop: backdrop.top,
+      backdropBottom: backdrop.bottom,
+      sheetTop: sheet.top,
+      sheetBottom: sheet.bottom,
+      promptTop: promptInput.top,
+      promptBottom: promptInput.bottom,
+      submitTop: submitBtn.top,
+      submitBottom: submitBtn.bottom,
+    };
+  });
+
+  // Visual viewport spans [20, 500]; backdrop, sheet, prompt input, and submit CTA must all stay within it
+  expect(metrics.backdropTop).toBeGreaterThanOrEqual(19.5);
+  expect(metrics.backdropBottom).toBeLessThanOrEqual(500.5);
+  expect(metrics.sheetTop).toBeGreaterThanOrEqual(19.5);
+  expect(metrics.sheetBottom).toBeLessThanOrEqual(500.5);
+  expect(metrics.promptTop).toBeGreaterThanOrEqual(19.5);
+  expect(metrics.promptBottom).toBeLessThanOrEqual(500.5);
+  expect(metrics.submitTop).toBeGreaterThanOrEqual(19.5);
+  expect(metrics.submitBottom).toBeLessThanOrEqual(500.5);
+  await assertNoHorizontalOverflow(page, 'mobile-launcher-sheet-keyboard-open');
+
+  // Dismiss soft keyboard restores normal layout cleanly
+  await page.evaluate(() => (window as any).__MOBILE_TEST_CONTROL__.setVisualViewport(844, 0));
+  await expect(page.locator('html')).toHaveAttribute('data-keyboard-open', 'false');
+  await assertNoHorizontalOverflow(page, 'mobile-launcher-sheet-keyboard-closed');
 
   expect(pageErrors).toEqual([]);
 });

@@ -749,6 +749,7 @@ export type LaunchBlockerAction =
   | 'switch_to_pty'
   | 'switch_to_acp'
   | 'clear_attachments'
+  | 'clear_followup'
   | 'switch_to_normal';
 
 export type LaunchBlocker = {
@@ -852,7 +853,10 @@ export function evaluateLaunchReadiness(input: LaunchReadinessInput): {
       input.interaction === 'terminal' &&
       input.resumeFollowUpPrompt.trim().length > 0
     ) {
-      blockers.push({ code: 'remote_pty_followup_unsupported', action: 'switch_to_acp' });
+      blockers.push({
+        code: 'remote_pty_followup_unsupported',
+        action: input.adapter?.acpSupported !== false ? 'switch_to_acp' : 'clear_followup',
+      });
     }
   }
 
