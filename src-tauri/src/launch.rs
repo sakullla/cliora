@@ -601,12 +601,24 @@ pub fn discover_remote_sessions(
                         .is_some_and(|tail| tail.starts_with('/'))
             })
             .max_by_key(|project| project.path.len());
-        let Some(project) = project else {
-            continue;
+        let project_id = match project {
+            Some(project) => project.id.clone(),
+            None => {
+                if let Some(existing) = rows
+                    .iter()
+                    .find(|row| row.entry.remote_session_id == item.id)
+                {
+                    existing.entry.project_id.clone()
+                } else if crate::remote::valid_remote_project_path(&item.directory) {
+                    format!("{id}{REMOTE_TARGET_DIR_SUFFIX}")
+                } else {
+                    continue;
+                }
+            }
         };
         let entry = RemoteSessionIndexEntry {
             remote_session_id: item.id,
-            project_id: project.id.clone(),
+            project_id,
             target_id: id.to_owned(),
             tool_id: item.tool_id,
             directory: item.directory,
@@ -657,7 +669,7 @@ pub fn remember_remote_session(
     mode: LaunchMode,
     remote_session_id: &str,
 ) -> Result<(), String> {
-    record_remote_session(db, project_id, tool_id, mode, remote_session_id, None)
+    record_remote_session(db, project_id, tool_id, mode, remote_session_id, None, None)
 }
 
 pub(crate) fn record_remote_session(
@@ -666,30 +678,59 @@ pub(crate) fn record_remote_session(
     tool_id: &str,
     mode: LaunchMode,
     remote_session_id: &str,
-    resumed: Option<(&str, &Path)>,
+    directory: Option<&Path>,
+    native_id: Option<&str>,
 ) -> Result<(), String> {
-    let project_key = project_id.strip_prefix("remote:").unwrap_or(project_id);
-    let project = crate::remote::list_projects(db, None).map_err(|error| error.to_string())?.into_iter().find(|item| item.id == project_key)
-        .ok_or_else(|| "远程项目不存在".to_owned())?;
-    let now = SystemTime::now().duration_since(UNIX_EPOCH).map(|value| value.as_millis() as u64).unwrap_or_default();
+    let resolved = resolve_remote_project_ref(db, project_id, true)?;
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|value| value.as_millis() as u64)
+        .unwrap_or_default();
+    let explicit_directory = directory
+        .map(|path| path.to_string_lossy().into_owned())
+        .map(|path| path.trim().to_owned())
+        .filter(|path| !path.is_empty());
     db.with_connection(|conn| {
         let tx = conn.transaction().map_err(|error| error.to_string())?;
-        let current: Option<String> = tx.query_row(
-            "SELECT data FROM remote_session_index WHERE target_id = ?1 AND remote_session_id = ?2",
-            rusqlite::params![project.target_id, remote_session_id], |row| row.get(0),
-        ).optional().map_err(|error| error.to_string())?;
+        let current: Option<String> = tx
+            .query_row(
+                "SELECT data FROM remote_session_index WHERE target_id = ?1 AND remote_session_id = ?2",
+                rusqlite::params![resolved.target.id, remote_session_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|error| error.to_string())?;
         let mut entry = if let Some(value) = current {
-            let entry: RemoteSessionIndexEntry = serde_json::from_str(&value).map_err(|error| error.to_string())?;
-            if entry.project_id != project_key || entry.tool_id != tool_id {
+            let mut entry: RemoteSessionIndexEntry =
+                serde_json::from_str(&value).map_err(|error| error.to_string())?;
+            if entry.project_id != resolved.project_key || entry.tool_id != tool_id {
                 return Err("远程会话身份与所选项目或工具不匹配".into());
+            }
+            if entry.directory.trim().is_empty() {
+                if let Some(dir) = explicit_directory
+                    .or_else(|| resolved.saved_project.as_ref().map(|p| p.path.clone()))
+                {
+                    entry.directory = dir;
+                }
+            }
+            if entry.native_id.is_none() {
+                entry.native_id = native_id.map(str::to_owned);
             }
             entry
         } else {
+            let entry_directory = explicit_directory
+                .or_else(|| resolved.saved_project.as_ref().map(|p| p.path.clone()))
+                .ok_or_else(|| "远程路径无效".to_owned())?;
             RemoteSessionIndexEntry {
-                remote_session_id: remote_session_id.to_owned(), project_id: project_key.to_owned(),
-                target_id: project.target_id, tool_id: tool_id.to_owned(),
-                directory: resumed.map(|(_, path)| path.to_string_lossy().into_owned()).unwrap_or(project.path),
-                mode, started_at: now, last_seen_at: now, native_id: resumed.map(|(id, _)| id.to_owned()),
+                remote_session_id: remote_session_id.to_owned(),
+                project_id: resolved.project_key,
+                target_id: resolved.target.id,
+                tool_id: tool_id.to_owned(),
+                directory: entry_directory,
+                mode,
+                started_at: now,
+                last_seen_at: now,
+                native_id: native_id.map(str::to_owned),
             }
         };
         entry.last_seen_at = now;
@@ -698,9 +739,55 @@ pub(crate) fn record_remote_session(
             "INSERT INTO remote_session_index (target_id, remote_session_id, data) VALUES (?1, ?2, ?3)
              ON CONFLICT(target_id, remote_session_id) DO UPDATE SET data = excluded.data, revision = remote_session_index.revision + 1",
             rusqlite::params![entry.target_id, entry.remote_session_id, value],
-        ).map_err(|error| error.to_string())?;
+        )
+        .map_err(|error| error.to_string())?;
         tx.commit().map_err(|error| error.to_string())
     })
+}
+
+/// Resolved remote target and optional saved `RemoteProject` for a `remote:<key>` id.
+pub(crate) struct ResolvedRemoteProject {
+    pub project_key: String,
+    pub target: crate::remote::RemoteTarget,
+    pub saved_project: Option<crate::remote::RemoteProject>,
+}
+
+/// Resolve a `remote:<key>` (or bare `<key>`) project id by checking saved `remote_projects`
+/// first, then falling back to `<target_id>:dir` against `remote_targets`.
+pub(crate) fn resolve_remote_project_ref(
+    db: &Database,
+    project_id: &str,
+    require_enabled: bool,
+) -> Result<ResolvedRemoteProject, String> {
+    let project_key = project_id.strip_prefix("remote:").unwrap_or(project_id);
+    let saved_project = crate::remote::list_projects(db, None)
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .find(|item| item.id == project_key);
+    let targets = crate::remote::list_targets(db).map_err(|error| error.to_string())?;
+    if let Some(project) = saved_project {
+        let target = targets
+            .into_iter()
+            .find(|item| item.id == project.target_id && (!require_enabled || item.enabled))
+            .ok_or_else(|| "远程目标不可用".to_owned())?;
+        return Ok(ResolvedRemoteProject {
+            project_key: project.id.clone(),
+            target,
+            saved_project: Some(project),
+        });
+    }
+    if let Some(target_id) = project_key.strip_suffix(REMOTE_TARGET_DIR_SUFFIX) {
+        let target = targets
+            .into_iter()
+            .find(|item| item.id == target_id && (!require_enabled || item.enabled))
+            .ok_or_else(|| "远程目标不可用".to_owned())?;
+        return Ok(ResolvedRemoteProject {
+            project_key: project_key.to_owned(),
+            target,
+            saved_project: None,
+        });
+    }
+    Err("远程项目不存在".to_owned())
 }
 
 fn remote_project_key(project_id: Option<&str>) -> Option<&str> {
@@ -894,27 +981,11 @@ fn remote_launch_plan(
     };
     crate::remote::ensure_enabled(db)
         .map_err(|error| LaunchPlanError::new(LaunchStage::ProjectDirectory, error.to_string()))?;
-    let targets = crate::remote::list_targets(db)
-        .map_err(|error| LaunchPlanError::new(LaunchStage::ProjectDirectory, error.to_string()))?;
-    let saved_project = crate::remote::list_projects(db, None)
-        .map_err(|error| LaunchPlanError::new(LaunchStage::ProjectDirectory, error.to_string()))?
-        .into_iter()
-        .find(|item| item.id == project_key);
-    let (project, target) = if let Some(project) = saved_project {
-        let target = targets
-            .into_iter()
-            .find(|item| item.id == project.target_id && item.enabled)
-            .ok_or_else(|| {
-                LaunchPlanError::new(LaunchStage::ProjectDirectory, "远程目标不可用".into())
-            })?;
-        (project, target)
-    } else if let Some(target_id) = project_key.strip_suffix(REMOTE_TARGET_DIR_SUFFIX) {
-        let target = targets
-            .into_iter()
-            .find(|item| item.id == target_id && item.enabled)
-            .ok_or_else(|| {
-                LaunchPlanError::new(LaunchStage::ProjectDirectory, "远程目标不可用".into())
-            })?;
+    let resolved = resolve_remote_project_ref(db, project_key, true)
+        .map_err(|error| LaunchPlanError::new(LaunchStage::ProjectDirectory, error))?;
+    let project = if let Some(project) = resolved.saved_project {
+        project
+    } else {
         let directory = request
             .directory
             .as_deref()
@@ -934,22 +1005,25 @@ fn remote_launch_plan(
             .rsplit('/')
             .find(|segment| !segment.is_empty())
             .unwrap_or(directory);
-        let ad_hoc = crate::remote::RemoteProject {
-            id: project_key.to_owned(),
-            target_id: target.id.clone(),
+        crate::remote::RemoteProject {
+            id: resolved.project_key,
+            target_id: resolved.target.id.clone(),
             name: name.chars().take(120).collect(),
             path: directory.to_owned(),
             preferred_tool: None,
             updated_at: 0,
-        };
-        (ad_hoc, target)
-    } else {
-        return Err(LaunchPlanError::new(
-            LaunchStage::ProjectDirectory,
-            "远程项目不存在".into(),
-        ));
+        }
     };
-    remote_terminal_plan(db, registry, request, login, project, target, additional_directories).map(Some)
+    remote_terminal_plan(
+        db,
+        registry,
+        request,
+        login,
+        project,
+        resolved.target,
+        additional_directories,
+    )
+    .map(Some)
 }
 
 /// One remote launch on a resolved project and host. A history resume plans
@@ -5614,5 +5688,197 @@ b".into()),
                 err.message
             );
         }
+    }
+
+    #[test]
+    fn record_and_remember_remote_session_persist_actual_directory_for_custom_and_subdir_launches() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = Database::open(&temp.path().join("app.db")).unwrap();
+        db.update_preferences(|prefs| prefs.remote_ssh_enabled = true)
+            .unwrap();
+
+        let bare_target = crate::remote::save_target(
+            &db,
+            crate::remote::RemoteTarget {
+                id: "t-bare".into(),
+                name: "Bare".into(),
+                host: "10.0.0.40".into(),
+                port: 22,
+                user: "dev".into(),
+                auth_method: "key".into(),
+                identity_file: None,
+                ssh_config: None,
+                default_path: Some("/opt".into()),
+                enabled: true,
+                created_at: 0,
+                updated_at: 0,
+            },
+        )
+        .unwrap();
+        let proj_target = crate::remote::save_target(
+            &db,
+            crate::remote::RemoteTarget {
+                id: "t-proj".into(),
+                name: "Proj".into(),
+                host: "10.0.0.41".into(),
+                port: 22,
+                user: "dev".into(),
+                auth_method: "key".into(),
+                identity_file: None,
+                ssh_config: None,
+                default_path: Some("/srv".into()),
+                enabled: true,
+                created_at: 0,
+                updated_at: 0,
+            },
+        )
+        .unwrap();
+        let disabled_target = crate::remote::save_target(
+            &db,
+            crate::remote::RemoteTarget {
+                id: "t-off".into(),
+                name: "Off".into(),
+                host: "10.0.0.42".into(),
+                port: 22,
+                user: "dev".into(),
+                auth_method: "key".into(),
+                identity_file: None,
+                ssh_config: None,
+                default_path: None,
+                enabled: false,
+                created_at: 0,
+                updated_at: 0,
+            },
+        )
+        .unwrap();
+        let saved_proj = crate::remote::save_project(
+            &db,
+            crate::remote::RemoteProject {
+                id: "rp-root".into(),
+                target_id: proj_target.id.clone(),
+                name: "RootRepo".into(),
+                path: "/srv/app".into(),
+                preferred_tool: None,
+                updated_at: 0,
+            },
+        )
+        .unwrap();
+
+        let registry = Registry::builtins();
+
+        // 1. Bare target custom-directory Terminal launch (`remote:t-bare:dir`):
+        //    plan_envelope -> record_remote_session -> remember_remote_session -> list_remote_sessions.
+        let mut custom_env = envelope();
+        custom_env.request.tool_id = "codex".into();
+        custom_env.request.project_id =
+            Some(format!("remote:{}{}", bare_target.id, REMOTE_TARGET_DIR_SUFFIX));
+        custom_env.request.directory = Some("/opt/custom-term".into());
+        custom_env.request.interaction = Some(InteractionMode::Terminal);
+        custom_env.request.remote_intent = Some(RemoteLaunchIntent::New);
+
+        let custom_plan = plan_envelope(&db, &registry, temp.path(), custom_env).unwrap();
+        assert_eq!(custom_plan.directory, Path::new("/opt/custom-term"));
+        let custom_sid = custom_plan
+            .remote_session_id
+            .as_deref()
+            .expect("remote_session_id");
+        let custom_pid = custom_plan.project_id.as_deref().expect("project_id");
+
+        record_remote_session(
+            &db,
+            custom_pid,
+            "codex",
+            custom_plan.mode,
+            custom_sid,
+            Some(custom_plan.directory.as_path()),
+            custom_plan.resume_native_id.as_deref(),
+        )
+        .expect("record custom remote dir session");
+        remember_remote_session(&db, custom_pid, "codex", custom_plan.mode, custom_sid)
+            .expect("remember custom remote dir session preserves directory");
+
+        // 2. Saved project subdirectory override (`remote:rp-root` + `/srv/app/services/billing`):
+        //    record_remote_session persists `/srv/app/services/billing` (not `/srv/app`),
+        //    and remember_remote_session preserves it.
+        let mut sub_env = envelope();
+        sub_env.request.tool_id = "claude_code".into();
+        sub_env.request.project_id = Some(format!("remote:{}", saved_proj.id));
+        sub_env.request.directory = Some("/srv/app/services/billing".into());
+        sub_env.request.interaction = Some(InteractionMode::Terminal);
+        sub_env.request.remote_intent = Some(RemoteLaunchIntent::New);
+
+        let sub_plan = plan_envelope(&db, &registry, temp.path(), sub_env).unwrap();
+        assert_eq!(sub_plan.directory, Path::new("/srv/app/services/billing"));
+        let sub_sid = sub_plan
+            .remote_session_id
+            .as_deref()
+            .expect("sub remote_session_id");
+        let sub_pid = sub_plan.project_id.as_deref().expect("sub project_id");
+
+        record_remote_session(
+            &db,
+            sub_pid,
+            "claude_code",
+            sub_plan.mode,
+            sub_sid,
+            Some(sub_plan.directory.as_path()),
+            sub_plan.resume_native_id.as_deref(),
+        )
+        .expect("record saved project subdir session");
+        remember_remote_session(&db, sub_pid, "claude_code", sub_plan.mode, sub_sid)
+            .expect("remember saved project subdir session preserves subdir");
+
+        // Verify list_remote_sessions exposes both entries with exact launched directories.
+        let listed = list_remote_sessions(&db).expect("list_remote_sessions");
+        let custom_row = listed
+            .iter()
+            .find(|row| row.remote_session_id == custom_sid)
+            .expect("custom dir session listed");
+        assert_eq!(custom_row.target_id, bare_target.id);
+        assert_eq!(
+            custom_row.project_id,
+            format!("{}{}", bare_target.id, REMOTE_TARGET_DIR_SUFFIX)
+        );
+        assert_eq!(custom_row.directory, "/opt/custom-term");
+
+        let sub_row = listed
+            .iter()
+            .find(|row| row.remote_session_id == sub_sid)
+            .expect("subdir session listed");
+        assert_eq!(sub_row.target_id, proj_target.id);
+        assert_eq!(sub_row.project_id, saved_proj.id);
+        assert_eq!(sub_row.directory, "/srv/app/services/billing");
+
+        // 3. Disabled target and unknown non-`:dir` project keys are rejected cleanly.
+        let disabled_err = record_remote_session(
+            &db,
+            &format!("remote:{}{}", disabled_target.id, REMOTE_TARGET_DIR_SUFFIX),
+            "codex",
+            LaunchMode::Normal,
+            "cliora-off-1",
+            Some(Path::new("/opt/off")),
+            None,
+        )
+        .expect_err("disabled target must be rejected");
+        assert!(disabled_err.contains("不可用"), "got: {disabled_err}");
+
+        let missing_err = record_remote_session(
+            &db,
+            "remote:missing-project",
+            "codex",
+            LaunchMode::Normal,
+            "cliora-miss-1",
+            Some(Path::new("/opt/miss")),
+            None,
+        )
+        .expect_err("unknown project key must fail");
+        assert!(missing_err.contains("远程项目不存在"), "got: {missing_err}");
+
+        // Cleanup via forget_remote_session removes the ad-hoc session row.
+        forget_remote_session(&db, &bare_target.id, custom_sid).unwrap();
+        let after_forget = list_remote_sessions(&db).unwrap();
+        assert!(after_forget
+            .iter()
+            .all(|row| row.remote_session_id != custom_sid));
     }
 }

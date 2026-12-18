@@ -4952,18 +4952,20 @@ fn remote_git_context(app: &AppHandle, session: &LiveRemoteSession) -> Result<Op
     };
     let db = app.state::<AppState>().database(app)?;
     crate::remote::ensure_enabled(&db).map_err(|error| native_error(error.to_string()))?;
-    let project = crate::remote::list_projects(&db, None)
-        .map_err(|error| native_error(error.to_string()))?
-        .into_iter()
-        .find(|item| item.id == project_id)
-        .ok_or_else(|| native_error("远程项目不可用".into()))?;
-    let target = crate::remote::target(&db, &project.target_id).map_err(|error| native_error(error.to_string()))?;
-    if !target.enabled {
+    let resolved = crate::launch::resolve_remote_project_ref(&db, project_id, false)
+        .map_err(|_| native_error("远程项目不可用".into()))?;
+    if !resolved.target.enabled {
         return Ok(None);
     }
-    let directory = if session.directory.is_empty() { project.path.clone() } else { session.directory.clone() };
+    let directory = if !session.directory.is_empty() {
+        session.directory.clone()
+    } else if let Some(project) = resolved.saved_project {
+        project.path
+    } else {
+        return Ok(None);
+    };
     let context = crate::remote::operations::Context::local(crate::remote::operations::Kind::Read, std::time::Duration::from_secs(8));
-    crate::remote::operations::scoped(context, || crate::remote::git_context::read(&target, &directory))
+    crate::remote::operations::scoped(context, || crate::remote::git_context::read(&resolved.target, &directory))
         .map_err(|error| native_error(error.to_string()))
 }
 
@@ -5128,15 +5130,12 @@ fn live_remote_origin(db: &Database, session: &LiveRemoteSession) -> Result<laun
         if !crate::twiglane::remote_review::id(&session.remote_session_id) {
             return Err(crate::twiglane::api_error("target_changed"));
         }
-        let project = crate::remote::list_projects(db, None)
-            .map_err(|error| native_error(error.to_string()))?
-            .into_iter()
-            .find(|item| item.id == project_id)
-            .ok_or_else(|| crate::twiglane::api_error("target_changed"))?;
+        let resolved = crate::launch::resolve_remote_project_ref(db, project_id, false)
+            .map_err(|_| crate::twiglane::api_error("target_changed"))?;
         return Ok(launch::RemoteSessionIndexEntry {
             remote_session_id: session.remote_session_id.clone(),
-            project_id: project.id,
-            target_id: project.target_id,
+            project_id: resolved.project_key,
+            target_id: resolved.target.id,
             tool_id: session.tool_id.clone(),
             directory: session.directory.clone(),
             mode: session.mode,
@@ -5165,15 +5164,14 @@ fn bound_remote_origin(db: &Database, binding: &crate::remote::twiglane_review::
     if !crate::twiglane::remote_review::id(&binding.remote_session) {
         return Err(crate::twiglane::api_error("target_changed"));
     }
-    let project = crate::remote::list_projects(db, Some(&binding.target_id))
-        .map_err(|error| native_error(error.to_string()))?
-        .into_iter()
-        .find(|item| item.id == binding.project_id)
+    let resolved = crate::launch::resolve_remote_project_ref(db, &binding.project_id, false)
+        .ok()
+        .filter(|resolved| resolved.target.id == binding.target_id)
         .ok_or_else(|| crate::twiglane::api_error("target_changed"))?;
     let origin = launch::RemoteSessionIndexEntry {
         remote_session_id: binding.remote_session.clone(),
-        project_id: project.id,
-        target_id: project.target_id,
+        project_id: resolved.project_key,
+        target_id: resolved.target.id,
         tool_id: binding.tool_id.clone(),
         directory: binding.directory.clone(),
         mode: crate::adapters::LaunchMode::Normal,
@@ -5659,7 +5657,9 @@ pub async fn close_workbench_session(window: tauri::WebviewWindow, operation: Op
         let remote_project_id = crate::session_host::list().into_iter().find(|item| item.id == session_id)
             .and_then(|item| item.project_id).and_then(|id| id.strip_prefix("remote:").map(str::to_owned));
         let remote_target_id = remote_project_id.as_deref().and_then(|project_id| {
-            crate::remote::list_projects(&database, None).ok()?.into_iter().find(|item| item.id == project_id).map(|item| item.target_id)
+            crate::launch::resolve_remote_project_ref(&database, project_id, false)
+                .ok()
+                .map(|resolved| resolved.target.id)
         });
         if let Some(target_id) = remote_target_id.as_deref() {
             let target = enabled_target(&database, target_id)?;
@@ -5781,17 +5781,30 @@ pub(crate) fn upload_session_files_core(
             crate::remote::upload_records::RECORD_LIMIT
         )));
     }
-    let project = crate::remote::list_projects(database, None)
-        .map_err(|error| native_error(error.to_string()))?
-        .into_iter()
-        .find(|item| item.id == project_key)
-        .ok_or_else(|| native_error("远程项目不存在".into()))?;
+    let resolved = crate::launch::resolve_remote_project_ref(database, project_key, false)
+        .map_err(native_error)?;
+    let upload_dir = resolved
+        .saved_project
+        .as_ref()
+        .map(|p| p.path.clone())
+        .or_else(|| {
+            crate::launch::list_remote_sessions(database)
+                .ok()?
+                .into_iter()
+                .find(|entry| {
+                    entry.target_id == resolved.target.id
+                        && entry.remote_session_id == remote_session_id
+                        && !entry.directory.trim().is_empty()
+                })
+                .map(|entry| entry.directory)
+        })
+        .ok_or_else(|| native_error("远程路径无效".into()))?;
     let staged = if inline_files.is_empty() { None } else { Some(stage_inline_uploads(&std::env::temp_dir(), inline_files)?) };
-    let target = enabled_target(database, &project.target_id)?;
+    let target = enabled_target(database, &resolved.target.id)?;
     bind_remote_target(&target)?;
     let mut local_paths: Vec<String> = local_paths.to_vec();
     if let Some(staged) = &staged { local_paths.extend(staged.paths.clone()); }
-    let result = crate::remote::uploads::upload_files_tracked(&target, &project.path, &local_paths);
+    let result = crate::remote::uploads::upload_files_tracked(&target, &upload_dir, &local_paths);
     drop(staged);
     match result {
         Ok(claimed) => {
@@ -5910,18 +5923,13 @@ pub(crate) fn recover_session_uploads(
     Ok(())
 }
 
-/// Resolve a `remote:<project>` id to its enabled target.
+/// Resolve a `remote:<project>` (or `remote:<target>:dir`) id to its enabled target.
 fn project_target(database: &Database, project_id: &str) -> Result<crate::remote::RemoteTarget, String> {
     let key = project_id
         .strip_prefix("remote:")
         .ok_or_else(|| "仅远程项目的会话支持上传回收".to_owned())?;
-    let target_id = crate::remote::list_projects(database, None)
-        .map_err(|error| error.to_string())?
-        .into_iter()
-        .find(|project| project.id == key)
-        .map(|project| project.target_id)
-        .ok_or_else(|| "远程项目不存在".to_owned())?;
-    enabled_target(database, &target_id).map_err(|error| error.message)
+    let resolved = crate::launch::resolve_remote_project_ref(database, key, false)?;
+    enabled_target(database, &resolved.target.id).map_err(|error| error.message)
 }
 
 /// Trigger point two: an explicit absence signal of the reattach command was
@@ -6308,9 +6316,16 @@ fn launch_now_reported(
     if let (Some(project_id), Some(remote_session_id)) =
         (project_id.as_deref(), plan.remote_session_id.as_deref().filter(|_|plan.interaction == launch::InteractionMode::Terminal))
     {
-        launch::record_remote_session(&db, project_id, &launch_tool_id, plan.mode, remote_session_id,
-            plan.resume_native_id.as_deref().map(|native| (native, plan.directory.as_path())))
-            .map_err(|message| LaunchFailure::new(LaunchStage::Terminal, native_error(message)))?;
+        launch::record_remote_session(
+            &db,
+            project_id,
+            &launch_tool_id,
+            plan.mode,
+            remote_session_id,
+            Some(plan.directory.as_path()),
+            plan.resume_native_id.as_deref(),
+        )
+        .map_err(|message| LaunchFailure::new(LaunchStage::Terminal, native_error(message)))?;
     }
     let planned_directory = plan.directory.display().to_string();
     reporter.stage(crate::git_worktree::STAGE_STARTING, Some(planned_directory.clone()), None, None, None);
@@ -10260,4 +10275,85 @@ pub async fn mobile_remote_reclaim_pty_width(
 #[tauri::command]
 pub async fn mobile_remote_list_pty_grids() -> Result<Vec<mobile_protocol::PtyGridState>, ApiError> {
     blocking(|| Ok(crate::session_host::list_grid_states())).await
+}
+
+#[cfg(test)]
+mod remote_project_ref_tests {
+    use super::project_target;
+    use crate::database::Database;
+
+    #[test]
+    fn project_target_resolves_saved_projects_and_custom_target_dir_keys() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = Database::open(&temp.path().join("app.db")).unwrap();
+        db.update_preferences(|prefs| prefs.remote_ssh_enabled = true)
+            .unwrap();
+
+        let enabled = crate::remote::save_target(
+            &db,
+            crate::remote::RemoteTarget {
+                id: "ssh-en".into(),
+                name: "Enabled".into(),
+                host: "10.0.0.50".into(),
+                port: 22,
+                user: "dev".into(),
+                auth_method: "key".into(),
+                identity_file: None,
+                ssh_config: None,
+                default_path: Some("/srv".into()),
+                enabled: true,
+                created_at: 0,
+                updated_at: 0,
+            },
+        )
+        .unwrap();
+        let disabled = crate::remote::save_target(
+            &db,
+            crate::remote::RemoteTarget {
+                id: "ssh-dis".into(),
+                name: "Disabled".into(),
+                host: "10.0.0.51".into(),
+                port: 22,
+                user: "dev".into(),
+                auth_method: "key".into(),
+                identity_file: None,
+                ssh_config: None,
+                default_path: None,
+                enabled: false,
+                created_at: 0,
+                updated_at: 0,
+            },
+        )
+        .unwrap();
+        let proj = crate::remote::save_project(
+            &db,
+            crate::remote::RemoteProject {
+                id: "rp-en".into(),
+                target_id: enabled.id.clone(),
+                name: "SavedApp".into(),
+                path: "/srv/app".into(),
+                preferred_tool: None,
+                updated_at: 0,
+            },
+        )
+        .unwrap();
+
+        let from_saved = project_target(&db, &format!("remote:{}", proj.id))
+            .expect("resolve saved remote project");
+        assert_eq!(from_saved.id, enabled.id);
+
+        let from_custom_dir = project_target(
+            &db,
+            &format!("remote:{}{}", enabled.id, crate::launch::REMOTE_TARGET_DIR_SUFFIX),
+        )
+        .expect("resolve custom target dir key");
+        assert_eq!(from_custom_dir.id, enabled.id);
+
+        assert!(project_target(
+            &db,
+            &format!("remote:{}{}", disabled.id, crate::launch::REMOTE_TARGET_DIR_SUFFIX),
+        )
+        .is_err());
+        assert!(project_target(&db, "remote:missing-project").is_err());
+    }
 }
