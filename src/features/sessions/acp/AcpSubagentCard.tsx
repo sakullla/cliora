@@ -31,6 +31,23 @@ import styles from './acp.module.css';
 import inspectorStyles from './AcpInspector.module.css';
 
 const SUBAGENT_HISTORY_PAGE_SIZE = 30;
+const NORMAL_STOP_REASONS = new Set(['end_turn', 'completed', 'done', 'success', 'stop', 'natural', 'finished']);
+
+function abnormalStopReasonKey(reason: string | null | undefined): string | null {
+  const normalized = (reason ?? '').trim().toLowerCase();
+  if (!normalized || NORMAL_STOP_REASONS.has(normalized)) return null;
+  if (normalized === 'cancelled' || normalized === 'canceled' || normalized === 'aborted') return 'sessions.acpSubagentStopCancelled';
+  if (normalized === 'failed' || normalized === 'error') return 'sessions.acpSubagentStopFailed';
+  if (normalized === 'limit' || normalized === 'max_tokens' || normalized === 'max_turns' || normalized === 'timeout' || normalized === 'timed_out') return 'sessions.acpSubagentStopLimit';
+  if (normalized === 'disconnected') return 'sessions.acpSubagentStopDisconnected';
+  if (normalized === 'refusal') return 'sessions.acpSubagentStopRefusal';
+  return 'sessions.acpSubagentStopAbnormal';
+}
+
+function sameWorkspaceDir(a: string, b: string): boolean {
+  const norm = (value: string) => value.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+  return Boolean(a && b && norm(a) === norm(b));
+}
 
 type SubagentSegment = Extract<TimelineSegment, { kind: 'subagent' }>;
 
@@ -78,6 +95,7 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
   locatedId = null,
   searchQuery = '',
   searchCase = false,
+  embedded = false,
 }: {
   segment: SubagentSegment;
   snapshot: AcpTimelineRowState;
@@ -109,11 +127,13 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
   locatedId?: string | null;
   searchQuery?: string;
   searchCase?: boolean;
+  /** True when rendered nested inside a turn's unified AcpProcess block (R5). */
+  embedded?: boolean;
 }) {
   const { t } = useTranslation();
   const bodyId = useId();
   const headRef = useRef<HTMLButtonElement | null>(null);
-  const { item, children } = segment;
+  const { item, children, dispatch } = segment;
 
   const [choice, setChoice] = useViewMemory<boolean | null>(`subagent:${item.id}`, null);
   const [busy, setBusy] = useState(false);
@@ -238,16 +258,16 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
     return { stepCount: steps, activeToolTitle: activeTitle, latestChildText: latestText };
   }, [effectiveChildren]);
 
-  const title = item.title || item.role || t('sessions.acpSubagentFallback');
+  const title = item.title || item.role || dispatch?.summary || t('sessions.acpSubagentFallback');
   const childToolName = item.title || item.role || toolName;
   const workspaceText = (item.workspace || item.cwd || '').trim();
   const headerTag = (item.agentType || (item.role && item.role !== title ? item.role : '') || '').trim();
   const factEntries = useMemo(() => {
     const facts: Array<{ id: 'role' | 'type' | 'model' | 'workspace'; label: string; value: string; title?: string }> = [];
-    if (item.role?.trim()) facts.push({ id: 'role', label: t('sessions.acpSubagentRole'), value: item.role.trim() });
-    if (item.agentType?.trim()) facts.push({ id: 'type', label: t('sessions.acpSubagentType'), value: item.agentType.trim() });
+    if (item.role?.trim() && item.role.trim() !== title) facts.push({ id: 'role', label: t('sessions.acpSubagentRole'), value: item.role.trim() });
+    if (item.agentType?.trim() && item.agentType.trim() !== headerTag) facts.push({ id: 'type', label: t('sessions.acpSubagentType'), value: item.agentType.trim() });
     if (item.model?.trim()) facts.push({ id: 'model', label: t('sessions.acpSubagentModel'), value: item.model.trim() });
-    if (workspaceText) {
+    if (workspaceText && !sameWorkspaceDir(workspaceText, snapshot.directory)) {
       facts.push({
         id: 'workspace',
         label: t('sessions.acpSubagentWorkspace'),
@@ -256,11 +276,16 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
       });
     }
     return facts;
-  }, [item.role, item.agentType, item.model, workspaceText, snapshot.directory, t]);
+  }, [item.role, item.agentType, item.model, workspaceText, snapshot.directory, title, headerTag, t]);
+  const dispatchPreview = dispatch?.summary && dispatch.summary !== title ? dispatch.summary : '';
   const livePreview = activeToolTitle
     || summaryView.text
     || latestChildText
-    || (item.description ? previewText(item.description) : '');
+    || (item.description ? previewText(item.description) : '')
+    || dispatchPreview;
+  const abnormalStopKey = abnormalStopReasonKey(item.stopReason);
+  const dispatchFindActive = !!dispatch && activeFindItemId === dispatch.id;
+  const dispatchLocated = !!dispatch && locatedId === dispatch.id;
   // No reported state is not worth a badge that says so on every row.
   const stateKey = subagentStateKey(item.state);
   const stateLabel = isFailed
@@ -460,6 +485,7 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
     data-state={item.state ?? undefined}
     data-subagent-status={visualState}
     data-open={open || undefined}
+    data-embedded={embedded || undefined}
     data-find-hit={isFindActive ? 'active' : undefined}
     data-located={isLocated || undefined}
     aria-label={title}
@@ -502,8 +528,18 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
           <span className={styles.subagentFactValue}>{visibleControls(fact.value)}</span>
         </span>)}
       </div>}
+      {dispatch && dispatch.text.trim() && <div
+        className={styles.subagentDispatch}
+        data-item-id={dispatch.id}
+        data-acp-subagent-dispatch={dispatch.id}
+        data-find-hit={dispatchFindActive ? 'active' : undefined}
+        data-located={dispatchLocated || undefined}
+      >
+        <span className={styles.subagentDispatchLabel}>{t('sessions.acpSubagentDispatchLabel')}</span>
+        <p className={styles.subagentDispatchBody}>{renderRuns(dispatch.text, searchQuery, searchCase)}</p>
+      </div>}
       {item.description && <p className={styles.subagentDesc}>{renderRuns(item.description, searchQuery, searchCase)}</p>}
-      {item.summary && !children.length && <p className={styles.subagentSummary}>{renderRuns(item.summary, searchQuery, searchCase)}</p>}
+      {item.summary && !children.length && <p className={styles.subagentSummary}>{renderRuns(summaryView.text || item.summary, searchQuery, searchCase)}</p>}
       {item.plan.length > 0 && <div className={styles.subagentPlanWrap} aria-label={t('sessions.acpSubagentPlan')}>
         <AcpPlan entries={item.plan} />
       </div>}
@@ -555,10 +591,9 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
             : t('sessions.acpSubagentHistoryLoadMore', { loaded: loadedItems.length, total: Math.max(loadedTotal, loadedItems.length) })}
         </button>
       </div>}
-      {item.stopReason && <p className={styles.note}>{t('sessions.acpSubagentStopped', { reason: item.stopReason })}</p>}
-      <div className={styles.subagentFoot}>
-        <span className={styles.note}>{t('sessions.acpSubagentReadOnly')}</span>
-        {stopper && <button
+      {abnormalStopKey && <p className={styles.subagentStopNote} data-acp-subagent-stop-reason="">{t(abnormalStopKey)}</p>}
+      {stopper && <div className={styles.subagentFoot}>
+        <button
           type="button"
           className={styles.action}
           data-variant="quiet"
@@ -573,8 +608,8 @@ export const AcpSubagentCard = memo(function AcpSubagentCard({
           }}
         >
           {t('sessions.acpCancelItem')}
-        </button>}
-      </div>
+        </button>
+      </div>}
       {failure && <p className={styles.error} role="alert">{failure}</p>}
     </div>}
   </section>;

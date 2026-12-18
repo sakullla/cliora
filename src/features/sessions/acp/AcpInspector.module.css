@@ -645,17 +645,6 @@
 
 /* ---------- Conversation outline (ADR-7) ---------- */
 
-.outlineBar {
-  display: flex;
-  flex: none;
-  justify-content: flex-end;
-}
-
-.outlineFilter[aria-pressed='true'] {
-  border-color: color-mix(in srgb, var(--accent) 50%, var(--line-strong));
-  color: var(--accent);
-}
-
 .outlineList {
   display: flex;
   flex-direction: column;

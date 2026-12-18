@@ -23,10 +23,10 @@
 .composerCard {
   position: relative; z-index: 1;
   display: flex; flex-direction: column; min-width: 0;
-  border: 1px solid var(--control-line);
+  border: 1px solid color-mix(in srgb, var(--control-line) 86%, transparent);
   border-radius: var(--radius-xl);
   background: var(--acp-surface);
-  box-shadow: var(--shadow-card);
+  box-shadow: var(--shadow-sm);
   transition: border-color var(--fast) var(--ease), box-shadow var(--medium) var(--ease);
 }
 .composerCard:hover { border-color: var(--control-line-hover); }
@@ -1873,15 +1873,24 @@
 }
 .historyEmptyText { margin: 0; color: var(--text-2); font-size: var(--fs-caption); }
 .historyError { margin: 0; color: var(--danger); font-size: var(--fs-caption); overflow-wrap: anywhere; }
+.historyErrorBanner {
+  display: flex; align-items: flex-start; gap: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid color-mix(in srgb, var(--danger) 30%, var(--line));
+  border-radius: var(--radius);
+  background: color-mix(in srgb, var(--danger) 7%, var(--surface));
+  color: var(--danger); font-size: var(--fs-caption); line-height: 1.45; overflow-wrap: anywhere;
+}
+.historyErrorBanner > svg { flex: none; margin-top: var(--space-0_5); }
 .historyList {
-  display: flex; flex-direction: column; margin: 0; padding: var(--space-1); list-style: none;
-  gap: var(--space-0_5); overflow: hidden;
-  border: 1px solid color-mix(in srgb, var(--line) 85%, transparent); border-radius: var(--radius-lg);
+  display: flex; flex-direction: column; margin: 0; padding: var(--space-1_5); list-style: none;
+  gap: var(--space-1); overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--line) 82%, transparent); border-radius: var(--radius-lg);
   background: var(--surface);
 }
 .historyRow {
   position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); min-width: 0;
-  padding: var(--space-2_5) var(--space-3); border-radius: var(--radius-sm);
+  padding: var(--space-2_5) var(--space-3); border-radius: var(--radius);
   transition: background-color var(--fast) var(--ease);
 }
 .historyRow:hover,
@@ -1891,20 +1900,38 @@
   border-radius: var(--radius-pill); background: var(--accent);
 }
 .historyRow[data-current] { background: color-mix(in srgb, var(--accent-soft) 52%, var(--surface)); }
+.historyRow[data-open-elsewhere] { background: color-mix(in srgb, var(--info) 7%, var(--surface)); }
 .historyRow + .historyRow { border-top: 0; }
 .historyCopy { display: flex; flex: 1 1 16em; flex-direction: column; gap: var(--space-1); min-width: 0; }
 .historyTitleRow { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); min-width: 0; }
 .historyTitle { color: var(--text); font-size: var(--fs-control); font-weight: var(--fw-semibold); line-height: 1.35; overflow-wrap: anywhere; }
-.historyMeta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-3); color: var(--text-3); font-size: var(--fs-micro); }
+.historyMeta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2_5); color: var(--text-3); font-size: var(--fs-micro); }
 .historyMetaItem { display: inline-flex; align-items: center; gap: var(--space-1); min-width: 0; }
 .historyMetaItem > svg { flex: none; opacity: .72; }
 .historyPath { min-width: 0; font-family: var(--font-mono); overflow-wrap: anywhere; }
+.historyCopyIdBtn {
+  appearance: none; box-shadow: none;
+  display: inline-grid; flex: none; place-items: center; width: 22px; height: 22px; min-height: 0;
+  padding: 0; border: 0; border-radius: var(--radius-xs);
+  background: transparent; color: var(--text-3); cursor: pointer;
+  opacity: .72;
+  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease), opacity var(--fast) var(--ease);
+}
+.historyRow:hover .historyCopyIdBtn,
+.historyCopyIdBtn:focus-visible,
+.historyCopyIdBtn[data-copied] { opacity: 1; }
+.historyCopyIdBtn:hover:not(:disabled) { background: var(--row-hover); color: var(--text); box-shadow: none; }
+.historyCopyIdBtn[data-copied] { color: var(--accent); }
+.historyCopyIdBtn:focus-visible { outline: var(--focus-ring); outline-offset: 1px; }
 .historyBadge {
   display: inline-flex; flex: none; align-items: center; gap: var(--space-1);
   padding: 1px var(--space-2); border-radius: var(--radius-pill);
   background: var(--accent-soft); color: var(--accent); font-size: 11px; font-weight: var(--fw-semibold); line-height: 1.4;
 }
-.historyBadgeDot { flex: none; width: 5px; height: 5px; border-radius: 50%; background: var(--accent); }
+.historyBadgeOpen {
+  background: color-mix(in srgb, var(--info) 12%, transparent); color: var(--info);
+}
+.historyBadgeDot { flex: none; width: 5px; height: 5px; border-radius: 50%; background: currentColor; }
 .historyAsk {
   display: inline-block; margin-top: var(--space-0_5); padding: var(--space-1) var(--space-2);
   border-radius: var(--radius-sm); background: color-mix(in srgb, var(--danger) 10%, transparent);
@@ -2047,6 +2074,6 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .composerCard, .button, .toolButton, .contextMenuItem, .contextMenuIcon, .iconButton, .settingsTrigger, .settingsMoreButton, .settingPill, .settingTrigger, .settingsInline .setting[data-type='boolean'], .pickerClose, .pickerFilterBox, .pickerFilterClear, .pickerOption, .menuOption, .menuTab, .historyFilterBox, .historyRow, .trayPreviewButton, .trayInsertRef, .trayRemove, .contextRingBtn, .contextRingAction, .telemetryBarFill, .queueItem, .queueActions, .fieldInput, .askNoteTextarea, .choiceCard, .askHeadAction, .askExpandButton, .askIconAction, .askTab, .askSectionBtn, .askStepChip, .customSwitchRow, .customSegmentOption, .customChoiceCard, .endedErrorChevron, .suggestionChip, .customSwitchRow input[type='checkbox'][role='switch'].settingSwitch, .customSwitchRow input[type='checkbox'][role='switch'].settingSwitch::after, .setting input[type='checkbox'][role='switch'].settingSwitch, .setting input[type='checkbox'][role='switch'].settingSwitch::after, .form input[type='checkbox'][role='switch'], .form input[type='checkbox'][role='switch']::after { transition: none; }
+  .composerCard, .button, .toolButton, .contextMenuItem, .contextMenuIcon, .iconButton, .settingsTrigger, .settingsMoreButton, .settingPill, .settingTrigger, .settingsInline .setting[data-type='boolean'], .pickerClose, .pickerFilterBox, .pickerFilterClear, .pickerOption, .menuOption, .menuTab, .historyFilterBox, .historyRow, .historyCopyIdBtn, .trayPreviewButton, .trayInsertRef, .trayRemove, .contextRingBtn, .contextRingAction, .telemetryBarFill, .queueItem, .queueActions, .fieldInput, .askNoteTextarea, .choiceCard, .askHeadAction, .askExpandButton, .askIconAction, .askTab, .askSectionBtn, .askStepChip, .customSwitchRow, .customSegmentOption, .customChoiceCard, .endedErrorChevron, .suggestionChip, .customSwitchRow input[type='checkbox'][role='switch'].settingSwitch, .customSwitchRow input[type='checkbox'][role='switch'].settingSwitch::after, .setting input[type='checkbox'][role='switch'].settingSwitch, .setting input[type='checkbox'][role='switch'].settingSwitch::after, .form input[type='checkbox'][role='switch'], .form input[type='checkbox'][role='switch']::after { transition: none; }
   .trayReading::after, .trayItem[data-arrived], .actionDockPulse, .buttonSpinner, .queuePendingSpinner, .queuePendingBar::after, .rateDot { animation: none; }
 }

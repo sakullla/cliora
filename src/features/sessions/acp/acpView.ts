@@ -1092,6 +1092,122 @@ export function evaluateScrollFollowTransition(input: ScrollFollowInput): Scroll
   return { atBottom: false, snapToBottom: false, clearFollowHold: false };
 }
 
+/** Single atomic programmatic follow-bottom epoch (R7): replaces single-write prevTop tracking
+ *  so repeated writes in one frame, tab/page switches, and rapid streaming bursts never allow
+ *  delayed browser scroll events to flip auto-follow back off. */
+export type FollowBurstState = {
+  epoch: number;
+  floorTop: number;
+  expiresAt: number;
+  settling: boolean;
+  jumpGestureAt: number;
+};
+
+export function createFollowBurstState(): FollowBurstState {
+  return {
+    epoch: 0,
+    floorTop: 0,
+    expiresAt: -Infinity,
+    settling: false,
+    jumpGestureAt: -Infinity,
+  };
+}
+
+export function beginFollowBurst(
+  state: FollowBurstState,
+  params: {
+    now: number;
+    currentTop: number;
+    durationMs: number;
+    settling: boolean;
+    isJumpGesture?: boolean;
+  },
+): FollowBurstState {
+  const active = state.settling || params.now < state.expiresAt;
+  return {
+    epoch: state.epoch + 1,
+    floorTop: active ? Math.min(state.floorTop, params.currentTop) : params.currentTop,
+    expiresAt: Math.max(active ? state.expiresAt : -Infinity, params.now + params.durationMs),
+    settling: state.settling || params.settling,
+    jumpGestureAt: params.isJumpGesture ? params.now : state.jumpGestureAt,
+  };
+}
+
+export function recordFollowWrite(
+  state: FollowBurstState,
+  params: { now: number; beforeTop: number; graceMs: number },
+): FollowBurstState {
+  const active = state.settling || params.now < state.expiresAt;
+  return {
+    epoch: state.epoch,
+    floorTop: active ? Math.min(state.floorTop, params.beforeTop) : params.beforeTop,
+    expiresAt: Math.max(active ? state.expiresAt : -Infinity, params.now + params.graceMs),
+    settling: state.settling,
+    jumpGestureAt: state.jumpGestureAt,
+  };
+}
+
+export function settleFollowBurst(
+  state: FollowBurstState,
+  params: { now: number; tailGraceMs: number },
+): FollowBurstState {
+  return {
+    epoch: state.epoch,
+    floorTop: state.floorTop,
+    expiresAt: Math.max(params.now + params.tailGraceMs, Math.min(state.expiresAt, params.now + params.tailGraceMs)),
+    settling: false,
+    jumpGestureAt: state.jumpGestureAt,
+  };
+}
+
+export function clearFollowBurst(state: FollowBurstState): FollowBurstState {
+  return {
+    epoch: state.epoch + 1,
+    floorTop: 0,
+    expiresAt: -Infinity,
+    settling: false,
+    jumpGestureAt: -Infinity,
+  };
+}
+
+export function isFollowBurstActive(
+  state: FollowBurstState,
+  params: { now: number; userUp: boolean; scrollbarDrag: boolean },
+): boolean {
+  if (params.userUp || params.scrollbarDrag) return false;
+  return state.settling || params.now < state.expiresAt;
+}
+
+export function shouldIgnoreJumpInertia(
+  state: FollowBurstState,
+  params: { now: number; deltaY: number; graceMs?: number; threshold?: number },
+): boolean {
+  const graceMs = params.graceMs ?? 300;
+  const threshold = params.threshold ?? 12;
+  return params.deltaY < 0
+    && params.now - state.jumpGestureAt < graceMs
+    && Math.abs(params.deltaY) < threshold;
+}
+
+export function evaluateConvergenceStep(params: {
+  distance: number;
+  lastRowMounted: boolean;
+  heightDelta: number;
+  stableFrames: number;
+  totalFrames: number;
+  streaming: boolean;
+  maxFrames?: number;
+}): { done: boolean; nextStable: number } {
+  const arrived = params.distance <= 2 && params.lastRowMounted;
+  const settledFrame = arrived && (params.streaming || Math.abs(params.heightDelta) <= 1);
+  const nextStable = settledFrame ? params.stableFrames + 1 : 0;
+  const maxFrames = params.maxFrames ?? 48;
+  return {
+    done: nextStable >= 3 || params.totalFrames >= maxFrames,
+    nextStable,
+  };
+}
+
 /**
  * Returns true when the browser currently holds a non-empty text selection inside `container`
  * (or anywhere when `container` is omitted), used to avoid accidental collapses on text selection (R6).

@@ -20,15 +20,14 @@
 }
 .acpMain {
   display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; min-width: 0;
-  gap: var(--space-2); padding: var(--space-2_5) var(--space-4) var(--space-3);
+  gap: var(--space-2); padding: var(--space-3) var(--space-4) var(--space-3);
 }
-/* The zero-height layer on the timeline's bottom edge (ADR-3). "Back to latest" hangs
-   8px above it, centred, so it floats over the end of the log and never over the status
-   row or the input card below. The negative margin takes back the column gap, and only
-   the pill itself takes the pointer. It stacks above the log's edge fades but below the
-   input card (z-index 4), so a popover opened from the input covers the pill. */
+/* The zero-height layer on the timeline's bottom edge (ADR-3, R7). "Back to latest" hangs
+   8px above it, centred, so it floats cleanly over the end of the log. Raising z-index
+   above .bottomDock (4) guarantees the pill is never occluded by the bottom dock while
+   staying far below fixed composer popovers (z 30+) and the drag-drop overlay (z 8). */
 .floatDock {
-  position: relative; z-index: 3; flex: none; height: 0; min-height: 0;
+  position: relative; z-index: 5; flex: none; height: 0; min-height: 0;
   margin-top: calc(-1 * var(--space-2));
   pointer-events: none;
 }

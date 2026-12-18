@@ -30,8 +30,7 @@ import type {
   AcpWorktreeFileDiff,
 } from '../../../types/acp';
 import { AcpDiffDrawer, type AcpDiffDrawerReview } from './AcpDiffDrawer';
-import { useSessionBookmarks } from './bookmarksModel';
-import { bookmarkedTurns, extractTurnOutline, type TurnOutlineItem, type TurnOutlineStatus } from './turnOutlineModel';
+import { extractTurnOutline, type TurnOutlineStatus } from './turnOutlineModel';
 import { displayPath, fileChipParts } from './acpView';
 import {
   createChangedFilesExtractor,
@@ -104,43 +103,23 @@ function hasMainPrompt(timeline: readonly AcpTimelineItem[]): boolean {
 /**
  * The conversation outline: one row per turn (number, prompt, state when not plainly
  * done, line changes). A click brings the turn's prompt to the top of the log, the same
- * way Alt+↑/↓ does; with "only bookmarks" it lists the turns holding a bookmark and a
- * click goes to the first bookmarked message in it.
+ * way Alt+↑/↓ does.
  */
 const InspectorOutline = memo(function InspectorOutline({
   snapshot,
   activeTurnId,
   onLocateTurn,
-  onLocateItem,
 }: {
   snapshot: AcpSessionSnapshot;
   activeTurnId: string | null;
   onLocateTurn: (itemId: string) => void;
-  onLocateItem: (itemId: string) => void;
 }) {
   const { t } = useTranslation();
-  const bookmarks = useSessionBookmarks(snapshot.id);
-  const [onlyBookmarks, setOnlyBookmarks] = useState(false);
   const turns = useMemo(() => extractTurnOutline(snapshot), [snapshot]);
-  const marked = useMemo(() => bookmarkedTurns(turns, new Set(bookmarks)), [turns, bookmarks]);
-  const filtering = onlyBookmarks && marked.length > 0;
-  const rows: readonly (TurnOutlineItem & { bookmarkItemId?: string })[] = filtering ? marked : turns;
 
   return <div className={styles.body} data-acp-outline="">
-    {marked.length > 0 && <div className={styles.outlineBar}>
-      <button
-        type="button"
-        className={`${styles.retryBtn} ${styles.outlineFilter}`}
-        data-acp-outline-bookmarks=""
-        aria-pressed={filtering}
-        onClick={() => setOnlyBookmarks(!filtering)}
-      >
-        <Icon name="star" size={12} />
-        <span>{t('sessions.acpOutlineOnlyBookmarks', { count: marked.length })}</span>
-      </button>
-    </div>}
     <ol className={styles.outlineList} aria-label={t('sessions.acpOutlineTab')}>
-      {rows.map((turn) => <li key={turn.itemId}>
+      {turns.map((turn) => <li key={turn.itemId}>
         <button
           type="button"
           className={styles.outlineRow}
@@ -148,9 +127,7 @@ const InspectorOutline = memo(function InspectorOutline({
           data-status={turn.status}
           aria-current={activeTurnId === turn.itemId ? 'true' : undefined}
           title={turn.prompt || undefined}
-          onClick={() => (filtering && turn.bookmarkItemId && turn.bookmarkItemId !== turn.itemId
-            ? onLocateItem(turn.bookmarkItemId)
-            : onLocateTurn(turn.itemId))}
+          onClick={() => onLocateTurn(turn.itemId)}
         >
           <span className={styles.outlineIndex}>{turn.index}</span>
           <span className={styles.outlinePrompt}>{turn.prompt || t('sessions.acpOutlineAttachmentsOnly', { count: turn.attachmentCount })}</span>
@@ -828,7 +805,6 @@ export const AcpInspector = memo(function AcpInspector({
                 snapshot={snapshot}
                 activeTurnId={activeTurnId}
                 onLocateTurn={onLocateTurn}
-                onLocateItem={onLocateItem}
               />
             )}
 

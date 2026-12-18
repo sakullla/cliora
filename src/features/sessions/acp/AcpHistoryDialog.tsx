@@ -39,6 +39,7 @@ export function AcpHistoryDialog({
   open,
   snapshot,
   toolName,
+  openNativeIds,
   onClose,
   onList,
   onDelete,
@@ -50,6 +51,8 @@ export function AcpHistoryDialog({
   open: boolean;
   snapshot: AcpSessionSnapshot;
   toolName: string;
+  /** Native session ids currently open in other live ACP panes of the same host/tool (R8). */
+  openNativeIds?: ReadonlySet<string>;
   onClose: () => void;
   onList: (cursor: string | null) => Promise<AcpNativeSessionPage>;
   onDelete: (nativeId: string) => Promise<void>;
@@ -370,7 +373,10 @@ export function AcpHistoryDialog({
           {onNewConversation && <Button size="sm" variant="primary" disabled={!!busy} onClick={() => void startNew()} icon={<Icon name="plus" size={12} />}>{t('sessions.acpNewConversation')}</Button>}
         </div>
         {forkFallbackSection}
-        {rowError && <p className={styles.historyError} role="alert">{rowError}</p>}
+        {rowError && <div className={styles.historyErrorBanner} role="alert" data-acp-history-error="">
+          <Icon name="alert" size={13} aria-hidden="true" />
+          <span>{rowError}</span>
+        </div>}
       </> : <>
         {loadError && <div className={styles.historyNote} role="alert">
           <span>{t('sessions.acpHistoryFailed', { reason: loadError })}</span>
@@ -380,7 +386,10 @@ export function AcpHistoryDialog({
           <span>{t('sessions.acpHistoryCancelled')}</span>
           <Button size="sm" variant="secondary" onClick={() => void load(sessions.length ? cursor : null)}>{t('sessions.acpHistoryRetry')}</Button>
         </div>}
-        {rowError && <p className={styles.historyError} role="alert">{rowError}</p>}
+        {rowError && <div className={styles.historyErrorBanner} role="alert" data-acp-history-error="">
+          <Icon name="alert" size={13} aria-hidden="true" />
+          <span>{rowError}</span>
+        </div>}
         {!loadError && !loading && !cancelled && !sessions.length && <div className={styles.historyEmpty} role="status">
           <span className={styles.historyEmptyIcon} aria-hidden="true"><Icon name="clock" size={18} /></span>
           <p className={styles.historyEmptyText}>{t('sessions.acpHistoryEmpty')}</p>
@@ -445,13 +454,29 @@ export function AcpHistoryDialog({
             const title = item.title ? visibleControls(item.title) : t('sessions.acpHistoryUntitled');
             const updated = when(item.updatedAt, i18n.language);
             const asking = confirm === item.nativeId;
-            return <li key={item.nativeId} className={styles.historyRow} data-native-id={item.nativeId} data-current={item.current || undefined} data-active={idx === activeIdx || undefined} onMouseMove={() => { if (activeIdx !== idx) setActiveIdx(idx); }}>
+            const isCurrent = Boolean(item.current);
+            const isOpenElsewhere = !isCurrent && Boolean(item.nativeId && openNativeIds?.has(item.nativeId));
+            const isCopied = copiedId === item.nativeId;
+            return <li
+              key={item.nativeId}
+              className={styles.historyRow}
+              data-native-id={item.nativeId}
+              data-acp-history-native-id={item.nativeId || undefined}
+              data-current={isCurrent || undefined}
+              data-open-elsewhere={isOpenElsewhere || undefined}
+              data-active={idx === activeIdx || undefined}
+              onMouseMove={() => { if (activeIdx !== idx) setActiveIdx(idx); }}
+            >
               <div className={styles.historyCopy}>
                 <div className={styles.historyTitleRow}>
                   <strong className={styles.historyTitle}>{title}</strong>
-                  {item.current && <span className={styles.historyBadge}>
+                  {isCurrent && <span className={styles.historyBadge}>
                     <span className={styles.historyBadgeDot} aria-hidden="true" />
                     {t('sessions.acpHistoryCurrent')}
+                  </span>}
+                  {isOpenElsewhere && <span className={`${styles.historyBadge} ${styles.historyBadgeOpen}`} data-acp-history-open-badge="">
+                    <span className={styles.historyBadgeDot} aria-hidden="true" />
+                    {t('sessions.acpHistoryOpenElsewhere')}
                   </span>}
                 </div>
                 <span className={styles.historyMeta}>
@@ -459,44 +484,29 @@ export function AcpHistoryDialog({
                     <Icon name="clock" size={11} aria-hidden="true" />
                     <span>{t('sessions.acpHistoryUpdated', { time: updated })}</span>
                   </span>}
-                  {item.nativeId && <span className={`${styles.historyMetaItem} ${styles.historyPath}`} data-acp-history-native-id={item.nativeId} title={item.nativeId}>
-                    <span>ID: {item.nativeId}</span>
-                    <button
-                      type="button"
-                      data-acp-history-copy-id={item.nativeId}
-                      aria-label={isZh ? `复制原生会话 ID ${item.nativeId}` : `Copy native session ID ${item.nativeId}`}
-                      title={isZh ? '复制原生会话 ID' : 'Copy native session ID'}
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: '3px',
-                        padding: '0 4px',
-                        minHeight: '18px',
-                        border: 'none',
-                        borderRadius: '4px',
-                        background: 'transparent',
-                        color: copiedId === item.nativeId ? 'var(--accent)' : 'var(--text-3)',
-                        fontSize: 'inherit',
-                        cursor: 'pointer',
-                      }}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        void writeClipboard(item.nativeId).then((ok) => {
-                          if (!ok) return;
-                          setCopiedId(item.nativeId);
-                          window.clearTimeout(idCopyTimer.current);
-                          idCopyTimer.current = window.setTimeout(() => setCopiedId(null), 1600);
-                        });
-                      }}
-                    >
-                      <Icon name={copiedId === item.nativeId ? 'check' : 'copy'} size={11} aria-hidden="true" />
-                      <span>{copiedId === item.nativeId ? t('sessions.acpCopied') : (isZh ? '复制' : 'Copy')}</span>
-                    </button>
-                  </span>}
                   {item.cwd && <span className={`${styles.historyMetaItem} ${styles.historyPath}`} title={displayPath(item.cwd)}>
                     <Icon name="folder" size={11} aria-hidden="true" />
                     <span>{displayPath(item.cwd)}</span>
                   </span>}
+                  {item.nativeId && <button
+                    type="button"
+                    className={styles.historyCopyIdBtn}
+                    data-acp-history-copy-id={item.nativeId}
+                    data-copied={isCopied || undefined}
+                    aria-label={t('sessions.acpHistoryCopyIdAria', { id: item.nativeId })}
+                    title={isCopied ? t('sessions.acpCopied') : `${t('sessions.acpHistoryCopyId')} (${item.nativeId})`}
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      void writeClipboard(item.nativeId).then((ok) => {
+                        if (!ok) return;
+                        setCopiedId(item.nativeId);
+                        window.clearTimeout(idCopyTimer.current);
+                        idCopyTimer.current = window.setTimeout(() => setCopiedId(null), 1600);
+                      });
+                    }}
+                  >
+                    <Icon name={isCopied ? 'check' : 'copy'} size={11} aria-hidden="true" />
+                  </button>}
                 </span>
                 {asking && <span className={styles.historyAsk} role="status">{t('sessions.acpHistoryDeleteAsk', { title })}</span>}
               </div>
@@ -505,12 +515,20 @@ export function AcpHistoryDialog({
                   <Button size="sm" variant="danger" disabled={!!busy} onClick={() => void remove(item)}>{t('sessions.acpHistoryDeleteConfirm')}</Button>
                   <Button size="sm" variant="secondary" disabled={!!busy} onClick={() => setConfirm(null)}>{t('sessions.acpHistoryDeleteCancel')}</Button>
                 </> : <>
-                  {/* The conversation this dialog was opened from is already here: its
-                      badge says so, and no disabled primary button competes with the rows
-                      that can really be resumed. */}
-                  {!item.current && <Button size="sm" variant="primary" disabled={!!busy} onClick={() => void resume(item)} icon={<Icon name="refresh" size={12} />}>{t('sessions.acpHistoryResume')}</Button>}
+                  {/* The conversation this dialog was opened from is already here; a session
+                      open in another tab offers a direct switch instead of a conflicting launch. */}
+                  {!isCurrent && <Button
+                    size="sm"
+                    variant={isOpenElsewhere ? 'secondary' : 'primary'}
+                    disabled={!!busy}
+                    data-acp-history-action={isOpenElsewhere ? 'switch' : 'resume'}
+                    onClick={() => void resume(item)}
+                    icon={<Icon name={isOpenElsewhere ? 'arrowUpRight' : 'refresh'} size={12} />}
+                  >
+                    {isOpenElsewhere ? t('sessions.acpHistorySwitchTo') : t('sessions.acpHistoryResume')}
+                  </Button>}
                   {supportsFork && onFork && <Button size="sm" variant="secondary" disabled={!!busy} data-acp-history-fork="" onClick={() => void fork(item)} icon={<Icon name="branch" size={12} />}>{busy === `fork:${item.nativeId}` ? (isZh ? '分叉中…' : 'Forking…') : (isZh ? '分叉为新会话' : 'Fork')}</Button>}
-                  {deletable && !item.current && <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => setConfirm(item.nativeId)} icon={<Icon name="trash" size={12} />}>{t('sessions.acpHistoryDelete')}</Button>}
+                  {deletable && !isCurrent && !isOpenElsewhere && <Button size="sm" variant="ghost" disabled={!!busy} onClick={() => setConfirm(item.nativeId)} icon={<Icon name="trash" size={12} />}>{t('sessions.acpHistoryDelete')}</Button>}
                 </>}
               </div>
             </li>;

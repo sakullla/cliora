@@ -31,8 +31,8 @@ export type TurnOutlineItem = {
 
 /**
  * How a turn is brought into view: the prompt at the top of the log, without moving
- * focus. The outline, bookmark jumps and Alt+↑/↓ share it, so every way of stepping
- * between turns lands in the same place and pins the same active turn.
+ * focus. The outline and Alt+↑/↓ share it, so every way of stepping between turns
+ * lands in the same place and pins the same active turn.
  */
 export const TURN_SCROLL_OPTIONS = Object.freeze({ focus: false, align: 'start' as const });
 
@@ -166,21 +166,4 @@ export function extractTurnOutline(
       itemIds: bucket.items.map((item) => item.id),
     };
   });
-}
-
-/** A turn holding bookmarks, and the first bookmarked item in it (where a click goes). */
-export type BookmarkedTurn = TurnOutlineItem & { bookmarkItemId: string; bookmarkCount: number };
-
-/** The turns that hold at least one bookmarked message, in conversation order. */
-export function bookmarkedTurns(
-  turns: readonly TurnOutlineItem[],
-  bookmarks: ReadonlySet<string>,
-): BookmarkedTurn[] {
-  if (!bookmarks.size) return [];
-  const result: BookmarkedTurn[] = [];
-  for (const turn of turns) {
-    const marked = turn.itemIds.filter((id) => bookmarks.has(id));
-    if (marked.length) result.push({ ...turn, bookmarkItemId: marked[0], bookmarkCount: marked.length });
-  }
-  return result;
 }

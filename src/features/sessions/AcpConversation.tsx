@@ -61,7 +61,6 @@ import {
   type AcpRewindContextValue,
   type AcpRewindMode,
 } from './acp/rewindModel';
-import { bookmarkJumpDelta, bookmarksInTimeline, cycleBookmark, readBookmarks } from './acp/bookmarksModel';
 import { TURN_SCROLL_OPTIONS } from './acp/turnOutlineModel';
 import { AcpPendingBar } from './acp/AcpPendingBar';
 import { AcpUnsentQueue } from './acp/AcpQueue.tsx';
@@ -291,6 +290,8 @@ type AcpConversationProps = {
   bridge: MutableRefObject<AcpConversationBridge>;
   /** Shared handle registry populated on mount/unmount. */
   handles?: MutableRefObject<Map<string, AcpConversationHandle>>;
+  /** Native session ids currently open in live ACP panes on the same host/tool (R8). */
+  openNativeIds?: ReadonlySet<string>;
 };
 
 /**
@@ -390,6 +391,7 @@ export const AcpConversation = memo(forwardRef<AcpConversationHandle, AcpConvers
   && prev.canReattachRemote === next.canReattachRemote
   && prev.bridge === next.bridge
   && prev.handles === next.handles
+  && prev.openNativeIds === next.openNativeIds
 ));
 
 const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationProps & {
@@ -414,6 +416,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   canReattachRemote = false,
   bridge,
   handles,
+  openNativeIds,
 }, ref) {
   const { t, i18n } = useTranslation();
   const snapshot = conversation.snapshot;
@@ -1431,23 +1434,11 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     return executeRewindRef.current(message, mode, preview);
   }, [rewindMessage]);
 
-  // ADR-7: one way of bringing a turn to the top, shared by the outline, bookmark jumps
-  // and Alt+↑/↓ (the timeline's own jumpTurn uses the same options).
+  // ADR-7: one way of bringing a turn to the top, shared by the outline and Alt+↑/↓
+  // (the timeline's own jumpTurn uses the same options).
   const scrollToTurn = useCallback((itemId: string) => {
     timelineRef.current?.scrollToItem(itemId, TURN_SCROLL_OPTIONS);
   }, []);
-  const lastBookmarkRef = useRef<string | null>(null);
-  const jumpBookmark = useCallback((delta: -1 | 1): boolean => {
-    const timeline = snapshotRef.current.timeline;
-    const ordered = bookmarksInTimeline(timeline, readBookmarks(sessionId));
-    const next = cycleBookmark(ordered, lastBookmarkRef.current, delta);
-    if (!next) return false;
-    lastBookmarkRef.current = next;
-    const item = timeline.find((entry) => entry.id === next);
-    if (item?.kind === 'message' && item.role === 'user' && !item.subagent) scrollToTurn(next);
-    else timelineRef.current?.scrollToItem(next, { focus: false });
-    return true;
-  }, [sessionId, scrollToTurn]);
 
   useEffect(() => {
     if (!live || login || !viewActive) setDragOver(false);
@@ -1804,15 +1795,6 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
           if (timelineRef.current?.jumpTurn(event.key === 'ArrowUp' ? -1 : 1)) {
             event.preventDefault();
           }
-          return;
-        }
-        // ADR-7: Alt+B / Alt+Shift+B walk the bookmarks, wrapping around.
-        const bookmarkDelta = bookmarkJumpDelta(event.nativeEvent);
-        if (bookmarkDelta) {
-          if (isEditableTarget(event.target)) return;
-          const target = event.target as HTMLElement | null;
-          if (target?.closest('[data-acp-diff-drawer], [role="menu"], [role="listbox"]')) return;
-          if (jumpBookmark(bookmarkDelta)) event.preventDefault();
         }
       }}
       onDragOver={(event) => {
@@ -2052,7 +2034,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
       </div>}
     </div>
     {diagnosticsOpen && createPortal(<AcpDiagnosticsDialog open={diagnosticsOpen} snapshot={snapshot} toolName={toolName} onClose={() => setDiagnosticsOpen(false)} onReconnect={onReconnect} onResumeHistory={onResumeHistory} />, document.body)}
-    {historyOpen && createPortal(<AcpHistoryDialog open={historyOpen} snapshot={snapshot} toolName={toolName} onClose={() => { setHistoryOpen(false); void onCancelHistory?.(); }} onList={onNativeSessions} onDelete={onDeleteNativeSession} onResume={onResumeNative} onNewConversation={onNewConversation} onFork={supportsFork ? (sourceNativeId) => handleForkSession(sourceNativeId, null) : undefined} onNewWithSummary={(summaryPrompt) => handleNewWithSummary(summaryPrompt)} />, document.body)}
+    {historyOpen && createPortal(<AcpHistoryDialog open={historyOpen} snapshot={snapshot} toolName={toolName} openNativeIds={openNativeIds} onClose={() => { setHistoryOpen(false); void onCancelHistory?.(); }} onList={onNativeSessions} onDelete={onDeleteNativeSession} onResume={onResumeNative} onNewConversation={onNewConversation} onFork={supportsFork ? (sourceNativeId) => handleForkSession(sourceNativeId, null) : undefined} onNewWithSummary={(summaryPrompt) => handleNewWithSummary(summaryPrompt)} />, document.body)}
     {rewindMessage && <AcpRewindDialog
       key={rewindMessage.id}
       prompt={visibleMessageText(rewindMessage)}

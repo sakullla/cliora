@@ -17,9 +17,7 @@ import { mediaFailure, readAcpMedia, useAcpMedia } from './acpMediaCache';
 import { TimelineFollowContext, useRevealOnce, useViewMemory } from './acpRenderCache';
 import { splitMatchRuns } from './acpSearch';
 import { acpCanForkAt } from './acpSummary';
-import { toggleBookmark, useMessageBookmarked } from './bookmarksModel';
 import { AcpRewindContext, rewindableMessage } from './rewindModel';
-import { AcpSessionIdChip } from './AcpToolBody';
 import { classifyAcpMessage, computeFoldAnchorScrollTop, hasNonEmptySelectionIn, inlineRuns, parseSessionMessageMeta, previewText, visibleControls, visibleMessageText, type SessionMetaKind } from './acpView';
 import styles from './acp.module.css';
 
@@ -427,9 +425,8 @@ export const AcpMessage = memo(function AcpMessage({
   // Called on every render, before the per-role returns below, so the hook order
   // never depends on the message's role.
   const sessionId = useContext(AcpSessionContext);
-  // ADR-6/7: "回到此处" on the person's prompts, and a local bookmark on any message.
+  // ADR-6: "回到此处" on the person's prompts.
   const rewind = useContext(AcpRewindContext);
-  const bookmarked = useMessageBookmarked(sessionId, message.id);
   const classification = useMemo(() => classifyAcpMessage(message), [message]);
   // A session-to-session message reads by its role and decision, not its raw ids (R7).
   const sessionMeta = useMemo(
@@ -667,17 +664,6 @@ export const AcpMessage = memo(function AcpMessage({
   >
     <Icon name="records" size={12} />
   </button> : null);
-  const bookmarkButton = (className: string) => (sessionId && (role === 'user' || role === 'agent') ? <button
-    type="button"
-    className={className}
-    data-acp-bookmark=""
-    aria-pressed={bookmarked}
-    aria-label={t(bookmarked ? 'sessions.acpBookmarkRemove' : 'sessions.acpBookmarkAdd')}
-    title={t(bookmarked ? 'sessions.acpBookmarkRemove' : 'sessions.acpBookmarkAdd')}
-    onClick={() => toggleBookmark(sessionId, message.id)}
-  >
-    <Icon name="star" size={12} />
-  </button> : null);
 
   // Structured collapsible card for `role === 'session'` dispatches or long command/skill envelopes (R6).
   if (classification.category === 'session' || (classification.collapsible && (classification.category === 'command' || classification.category === 'skill'))) {
@@ -687,16 +673,6 @@ export const AcpMessage = memo(function AcpMessage({
       : classification.category === 'skill'
         ? t('sessions.acpMessageBadgeSkill')
         : t('sessions.acpMessageBadgeCommand');
-    // The route reads as short ids that copy whole; the original text stays in the body.
-    const senderId = sessionMeta?.sender ?? null;
-    const recipientId = sessionMeta?.recipient ?? null;
-    const route = senderId && recipientId
-      ? <><AcpSessionIdChip id={senderId} /><span className={styles.structuredRouteArrow} aria-hidden="true"> → </span><AcpSessionIdChip id={recipientId} /></>
-      : senderId
-        ? <>{t('sessions.acpMessageFrom', { sender: '' }).trim()} <AcpSessionIdChip id={senderId} /></>
-        : recipientId
-          ? <>{t('sessions.acpMessageTo', { recipient: '' }).trim()} <AcpSessionIdChip id={recipientId} /></>
-          : null;
     const metaChips = sessionMeta?.chips ?? [];
     const headSummary = sessionMeta ? sessionMeta.summary : classification.summary;
     const showReuse = role === 'user' && canReuse && !!onReuse && message.text.trim().length > 0;
@@ -749,7 +725,6 @@ export const AcpMessage = memo(function AcpMessage({
             {renderRuns(headSummary, searchQuery, searchCase)}
           </span>}
         </button>
-        {route && <span className={styles.structuredRoute} data-acp-message-route="">{route}</span>}
         <div className={styles.structuredActions}>
           {showReuse && <button
             type="button"
@@ -774,7 +749,6 @@ export const AcpMessage = memo(function AcpMessage({
           </button>}
           {forkable && editResendButton(styles.iconAction)}
           {role === 'user' && rewindButton(styles.iconAction)}
-          {bookmarkButton(styles.iconAction)}
           {message.text && <AcpCopyButton text={message.text} label={t('sessions.acpCopyMessage')} />}
         </div>
       </div>
@@ -866,7 +840,7 @@ export const AcpMessage = memo(function AcpMessage({
           </li>)}
         </ul>}
       </div>
-      {(copy || showReuse || showBranch || forkable || showRewind || sessionId) && <div className={styles.messageTools}>
+      {(copy || showReuse || showBranch || forkable || showRewind) && <div className={styles.messageTools}>
         {showReuse && <button
           type="button"
           className={`${styles.iconAction} ${styles.messageAction}`}
@@ -890,7 +864,6 @@ export const AcpMessage = memo(function AcpMessage({
         </button>}
         {forkable && editResendButton(`${styles.iconAction} ${styles.messageAction}`)}
         {rewindButton(`${styles.iconAction} ${styles.messageAction}`)}
-        {bookmarkButton(`${styles.iconAction} ${styles.messageAction}`)}
         {copy}
       </div>}
     </div>;
@@ -925,8 +898,7 @@ export const AcpMessage = memo(function AcpMessage({
   >
     <Icon name="quote" size={12} />
   </button> : null;
-  const bookmark = role === 'agent' && !streaming ? bookmarkButton(`${styles.iconAction} ${styles.messageAction}`) : null;
-  const replyTools = (copy || quote || bookmark) ? <>{quote}{bookmark}{copy}</> : null;
+  const replyTools = (copy || quote) ? <>{quote}{copy}</> : null;
 
   const plain = <PlainBody text={message.text} query={searchQuery} caseSensitive={searchCase} />;
   return <div
@@ -955,6 +927,6 @@ export const AcpMessage = memo(function AcpMessage({
       <AcpInboundImages messageId={message.id} media={media} />
       {openError && <p className={styles.error} role="alert">{openError}</p>}
     </div>
-    {!head && replyTools && <div className={styles.messageFooterTools} data-acp-message-actions="" data-bookmarked={(bookmark && bookmarked) || undefined}>{replyTools}</div>}
+    {!head && replyTools && <div className={styles.messageFooterTools} data-acp-message-actions="">{replyTools}</div>}
   </div>;
 });

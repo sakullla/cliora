@@ -30,19 +30,28 @@ import { splitMatchRuns } from './acpSearch';
 import { acpRegenerateTarget, acpRetryTarget, type AcpRegenerateTarget, type AcpRetryTarget } from './acpSummary';
 import type { AcpMessageEdit } from './AcpMessage';
 import {
+  beginFollowBurst,
+  clearFollowBurst,
+  createFollowBurstState,
   elicitationDecisionKey,
   elicitationResolvedSummary,
   elicitationResolvedTitleKey,
+  evaluateConvergenceStep,
   evaluateScrollFollowTransition,
+  isFollowBurstActive,
   pendingApprovalItems,
   previewText,
+  recordFollowWrite,
+  settleFollowBurst,
+  shouldIgnoreJumpInertia,
   visibleControls,
+  type FollowBurstState,
 } from './acpView';
 import { TURN_SCROLL_OPTIONS } from './turnOutlineModel';
 
 export { acpRetryTarget, type AcpRetryTarget };
 import type { ChangedFileEntry } from './changedFilesModel';
-import { agentHeadIds, createSegmentBuilder, isAutoApprovalCode, groupIdByItem, locateTimelineAnchor, processEntries, segmentFirstItemId, segmentKey, segmentOptions, type ProcessActivity, type TimelineSegment } from './timelineModel';
+import { agentHeadIds, createSegmentBuilder, isAutoApprovalCode, groupIdByItem, locateTimelineAnchor, processRichEntries, segmentFirstItemId, segmentKey, segmentOptions, type ProcessActivity, type TimelineSegment } from './timelineModel';
 import styles from './acp.module.css';
 
 const MarkdownView = lazy(() => import('../../../components/MarkdownView').then((module) => ({ default: memo(module.default) })));
@@ -76,14 +85,16 @@ const REVEAL_FRAMES = 90;
  *  session, and a timeline mounted again restarts its counters: the scope keeps a new
  *  reveal from matching one an earlier mount applied. */
 let revealScopes = 0;
-/** How many frames a jump to the latest output re-checks virtualized row heights after jumping. */
-const CONVERGE_FRAMES = 32;
-/** How long an explicit jump-to-latest guards against stale/layout scroll events while converging. */
-const JUMP_PIN_MS = 600;
+/** How many frames a jump or visibility restore re-checks virtualized row heights. */
+const CONVERGE_FRAMES = 48;
+/** How long an explicit jump-to-latest or tab-switch restore guards against stale scroll events. */
+const JUMP_PIN_MS = 700;
 /** Brief window after a programmatic follow-bottom write so async pre-write scroll events cannot break follow. */
-const FOLLOW_WRITE_GRACE_MS = 80;
-/** Window right after jumpToLatest during which tiny residual trackpad inertia ticks are ignored. */
-const JUMP_INERTIA_GRACE_MS = 250;
+const FOLLOW_WRITE_GRACE_MS = 120;
+/** Window right after jumpToLatest during which residual trackpad inertia ticks are ignored. */
+const JUMP_INERTIA_GRACE_MS = 300;
+/** Maximum upward wheel delta (px) treated as residual trackpad inertia during JUMP_INERTIA_GRACE_MS. */
+const JUMP_INERTIA_THRESHOLD = 12;
 /** Frames a detail-view switch keeps the reading position while rows re-measure (ADR-4). */
 const DETAIL_SETTLE_FRAMES = 40;
 /** Frames a detail-view switch keeps the reading position while rows re-measure (ADR-5). */
@@ -231,8 +242,8 @@ function guessSegment(segment: TimelineSegment): number {
     case 'toolGroup': return 36;
     case 'subagent': return 44;
     case 'process': {
-      if (segment.ended && !segment.interrupted) return 38;
-      return 64 + 28 * Math.min(processEntries(segment).length, 9);
+      if (!segment.interrupted) return 38;
+      return 64 + 28 * Math.min(processRichEntries(segment).length, 9);
     }
     default: break;
   }
@@ -897,14 +908,28 @@ const SegmentRow = memo(function SegmentRow({
         return <AcpProcess
           segment={segment}
           snapshot={snapshot}
+          toolName={toolName}
+          renderMarkdown={renderMarkdown}
           streamingId={streamingId}
+          busyKey={busyKey}
+          onAnswer={handlers.onAnswer}
+          onAnswerAccess={handlers.onAnswerAccess}
           onKillTerminal={handlers.onKillTerminal}
           onCancelWorkItem={handlers.onCancelWorkItem}
           onOpenPath={onOpenPath}
+          onOpenExternal={onOpenExternal}
+          onRespondElicitation={handlers.onRespondElicitation}
+          onRespondUrlElicitation={handlers.onRespondUrlElicitation}
+          onOpenUrlElicitation={handlers.onOpenUrlElicitation}
+          onLoadSubagentHistory={handlers.onLoadSubagentHistory}
+          dockedAskUser={dockedAskUser}
+          dockedApprovals={dockedApprovals}
+          onFocusActionDock={canFocusActionDock ? handlers.onFocusActionDock : undefined}
           onOpenDiff={handlers.onOpenDiff}
           onLocateItem={handlers.onLocateItem}
           forceOpen={forced}
           locateNonce={locateNonce}
+          revealRevision={revealRevision}
           activeFindItemId={activeFindItemId}
           locatedId={locatedId}
           searchQuery={searchQuery}
@@ -1137,12 +1162,12 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
   /** A row left auto-follow on the reader's behalf (suspendFollow): being at the bottom
    *  does not resume it until the reader scrolls themselves (R4). */
   const followHoldRef = useRef(false);
-  /** Short non-blocking convergence RAF loop after jumpToLatest while virtual rows measure. */
+  /** Short non-blocking convergence RAF loop after jumpToLatest or visibility restore. */
   const pinFrameRef = useRef(0);
-  /** Grace deadline for an explicit jumpToLatest so queued/layout scroll events cannot disengage it. */
-  const jumpPinUntilRef = useRef(-Infinity);
-  /** Most recent programmatic scrollToBottomNow write, used to recognize stale pre-write scroll events (R4). */
-  const lastFollowWriteRef = useRef<{ at: number; prevTop: number }>({ at: -Infinity, prevTop: 0 });
+  /** Single atomic Programmatic Follow Epoch tracking burst window, floorTop, settling, and jump gesture time (R7). */
+  const followBurstRef = useRef<FollowBurstState>(createFollowBurstState());
+  /** Timestamp of the most recent pointer-down jumpToLatest so the trailing click never double-fires. */
+  const lastJumpPointerAtRef = useRef(-Infinity);
   /** Single RAF lock for programmatic bottom writes (R3). */
   const followRafRef = useRef(0);
   /** The scroll position & dimensions left behind by the last scroll event or follow write. */
@@ -1181,6 +1206,8 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
   }, [timeline]);
   const last = timeline[timeline.length - 1];
   const running = snapshot.state === 'running';
+  const runningRef = useRef(running);
+  runningRef.current = running;
   const live = acpIsLive(snapshot);
   const endedTurnId = useMemo(() => (live ? null : unfinishedTurnEnd(snapshot.timeline)?.turnItemId ?? null), [live, snapshot.timeline]);
   const login = acpNeedsLogin(snapshot);
@@ -1203,7 +1230,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
   const pendingList = snapshot.pending;
   const [buildSegments] = useState(createSegmentBuilder);
   const rawSegments = useMemo(
-    () => buildSegments(timeline, segmentOptions({ state: snapshot.state, pending: pendingList })),
+    () => buildSegments(timeline, { ...segmentOptions({ state: snapshot.state, pending: pendingList }), unifiedProcess: true }),
     [buildSegments, timeline, snapshot.state, pendingList],
   );
   const { segments: mergedSegments, noticeByTurnItemId, turnKeyByNoticeId } = useMemo(
@@ -1399,7 +1426,14 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
     getScrollElement: () => logRef.current,
     observeElementRect: (instance, callback) => {
       viewportRectRef.current = callback;
-      return observeElementRect(instance, callback);
+      // Ignore zero-height / zero-width transitions while hidden (display:none) so
+      // the virtualizer's scrollRect is never polluted with {0, 0} on tab/page switches (R7).
+      return observeElementRect(instance, (rect) => {
+        if (rect.height <= 0 || rect.width <= 0) return;
+        const el = instance.scrollElement;
+        if (el && (el.clientHeight <= 0 || el.clientWidth <= 0)) return;
+        callback(rect);
+      });
     },
     observeElementOffset: (instance, callback) => {
       viewportOffsetRef.current = callback;
@@ -1407,7 +1441,8 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
       // in between (display:none) reads 0 there: that is not where the reader is, and taking
       // it would make the next row adjustment after the switch back land at the top (R4).
       return observeElementOffset(instance, (offset, isScrolling) => {
-        if (instance.scrollElement && instance.scrollElement.clientHeight === 0) return;
+        const el = instance.scrollElement;
+        if (el && (el.clientHeight <= 0 || el.clientWidth <= 0)) return;
         callback(offset, isScrolling);
       });
     },
@@ -1426,19 +1461,20 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
       };
       // A display:none or zero-height pane reports every row as zero during hide/unmount.
       // Preserve its real measurements so virtualizer never applies a huge negative delta to scrollTop.
-      if (!activeRef.current || !logRef.current || logRef.current.clientHeight === 0) {
+      if (!activeRef.current || !logRef.current || logRef.current.clientHeight <= 0 || logRef.current.clientWidth <= 0) {
         return fallback();
       }
       if (box) {
         const measured = Math.round(box.blockSize * 4) / 4;
         return measured > 0 ? measured : fallback();
       }
-      if (!entry) {
-        const cached = instance.itemSizeCache.get(instance.options.getItemKey(instance.indexFromElement(element)));
-        if (cached !== undefined && cached > 0) return cached;
+      // On initial mount (entry === undefined), measure real DOM height immediately so
+      // jumpToLatest and tab-switch restore never under-estimate getTotalSize() with stale cache (R7).
+      if (element.isConnected) {
+        const rectHeight = Math.round(element.getBoundingClientRect().height * 4) / 4;
+        if (rectHeight > 0) return rectHeight;
       }
-      const rectHeight = Math.round(element.getBoundingClientRect().height * 4) / 4;
-      return rectHeight > 0 ? rectHeight : fallback();
+      return fallback();
     },
     gap: metrics.gap,
     scrollMargin: metrics.margin,
@@ -1468,7 +1504,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
     const log = logRef.current;
     if (!log) return;
     const rect = log.getBoundingClientRect();
-    if (rect.height > 0) viewportRectRef.current?.({ width: Math.round(rect.width), height: Math.round(rect.height) });
+    if (rect.height > 0 && rect.width > 0) viewportRectRef.current?.({ width: Math.round(rect.width), height: Math.round(rect.height) });
   }, [active, renderRows]);
   // A shown short conversation grows from its viewport window to the whole conversation,
   // one FULL_RENDER_STEP per idle slice, so the switch itself paints at once.
@@ -1488,10 +1524,14 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
     const timer = window.setTimeout(step, 24);
     return () => window.clearTimeout(timer);
   }, [active, renderRows, following, fullFrom, segmentCount]);
-  /** Synchronously writes scrollTop to bottom and keeps tracking refs and virtualizer offset aligned (R4). */
+  /** Synchronously writes scrollTop to bottom and keeps tracking refs and virtualizer offset aligned (R4, R7). */
   const scrollToBottomNow = useCallback((node: HTMLDivElement) => {
     const beforeTop = node.scrollTop;
-    lastFollowWriteRef.current = { at: performance.now(), prevTop: beforeTop };
+    followBurstRef.current = recordFollowWrite(followBurstRef.current, {
+      now: performance.now(),
+      beforeTop,
+      graceMs: FOLLOW_WRITE_GRACE_MS,
+    });
     node.scrollTo({ top: node.scrollHeight, behavior: 'instant' });
     const maxTop = Math.max(0, node.scrollHeight - node.clientHeight);
     if (node.scrollTop < maxTop - 1) node.scrollTop = node.scrollHeight;
@@ -1543,7 +1583,11 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
     writeTimelineSizes(sessionId, measured.reverse());
   }, [sessionId]);
   virtualizer.shouldAdjustScrollPositionOnItemSizeChange ??= (item, _delta, instance) => {
-    if (followRef.current || pinFrameRef.current !== 0 || performance.now() < jumpPinUntilRef.current) return false;
+    if (
+      followRef.current
+      || pinFrameRef.current !== 0
+      || isFollowBurstActive(followBurstRef.current, { now: performance.now(), userUp: false, scrollbarDrag: scrollbarDragRef.current })
+    ) return false;
     const offset = logRef.current?.scrollTop ?? 0;
     // Never let virtualizer overwrite DOM scrollTop from a stale cached scrollOffset (e.g. 0
     // on initial mount or after a pane switch), which would teleport the timeline back to top.
@@ -1797,17 +1841,33 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
 
   /** The pane was shown before it had a size: the restore waits for the first real one. */
   const restorePendingRef = useRef(false);
-  /** Restores the saved scroll position (the bottom when following) and syncs refs. */
+  /** Tracks whether the last layout commit already restored an active pane, so content-growth
+   *  writes never race with visibility restoration in the same frame (R7). */
+  const activeRestoredRef = useRef(false);
+  /** Restores the saved scroll position (the bottom with convergence when following) and syncs refs. */
   const restorePosition = useCallback((node: HTMLDivElement) => {
-    // A pane not laid out yet (no height) would lose the write: retry once it has one (R4).
-    if (node.clientHeight === 0) {
+    // A pane not laid out yet (no height/width) would lose the write: retry once it has one (R4, R7).
+    if (node.clientHeight <= 0 || node.clientWidth <= 0) {
       restorePendingRef.current = true;
       return;
     }
     restorePendingRef.current = false;
+    const rect = node.getBoundingClientRect();
+    if (rect.height > 0 && rect.width > 0) {
+      viewportRectRef.current?.({ width: Math.round(rect.width), height: Math.round(rect.height) });
+    }
     const saved = anchorRef.current;
     if (followRef.current || !saved.key) {
+      const now = performance.now();
+      followBurstRef.current = beginFollowBurst(followBurstRef.current, {
+        now,
+        currentTop: node.scrollTop,
+        durationMs: JUMP_PIN_MS,
+        settling: true,
+      });
       scrollToBottomNow(node);
+      rememberPosition(node, true);
+      convergeBottom();
     } else {
       // A regroup may have renamed the segment read last: find it by its item (R4).
       const found = locateAnchor(saved);
@@ -1833,17 +1893,8 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
     // rows measured before that event adjust the scroll from this position (R4).
     viewportOffsetRef.current?.(node.scrollTop, false);
     queueMicrotask(() => node.dispatchEvent(new Event('scroll')));
-  }, [locateAnchor, scrollToBottomNow]);
-
-  // Coming back to a hidden pane (or mounting again): restore scroll position and sync refs.
-  useLayoutEffect(() => {
-    const node = logRef.current;
-    if (!node || !active) {
-      restorePendingRef.current = false;
-      return;
-    }
-    restorePosition(node);
-  }, [active, restorePosition]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [locateAnchor, rememberPosition, scrollToBottomNow]);
 
   // Keep following synchronously as timeline content grows (messages, tools, subagents, terminals, rekeys).
   const lastItemTail = (() => {
@@ -1865,13 +1916,28 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
   const terminalTail = terminals?.length
     ? terminals.reduce((sum, entry) => sum + entry.output.length, 0)
     : 0;
+  // Unified visibility-restore & content-growth follow effect (R7):
+  // - On false -> true (or initial mount), runs restorePosition once (entering followBurst +
+  //   convergeBottom when following, or restoring the exact reading anchor when scrolled up)
+  //   without a competing second write in the same frame.
+  // - While already active and following, snaps synchronously as content grows.
   useLayoutEffect(() => {
     const node = logRef.current;
-    if (!node || !active || !followRef.current || scrollbarDragRef.current || node.clientHeight === 0) return;
+    if (!node || !active) {
+      activeRestoredRef.current = false;
+      restorePendingRef.current = false;
+      return;
+    }
+    if (!activeRestoredRef.current) {
+      activeRestoredRef.current = true;
+      restorePosition(node);
+      return;
+    }
+    if (!followRef.current || scrollbarDragRef.current || node.clientHeight <= 0 || node.clientWidth <= 0) return;
     if (performance.now() - upIntentRef.current < USER_SCROLL_WINDOW_MS) return;
     scrollToBottomNow(node);
     scheduleFollowBottom();
-  }, [active, snapshot.seq, timeline.length, segments.length, keyVersion, lastItemTail, terminalTail, scrollToBottomNow, scheduleFollowBottom]);
+  }, [active, snapshot.seq, timeline.length, segments.length, keyVersion, lastItemTail, terminalTail, restorePosition, scrollToBottomNow, scheduleFollowBottom]);
 
   // A host trim drops the oldest entries: keep scrolled-up reading position anchored.
   const firstKey = segments.length ? segmentKey(segments[0]) : null;
@@ -1899,8 +1965,8 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
     const innerNode = innerRef.current;
     if (!logNode || !innerNode || typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(() => {
-      if (logNode.clientHeight === 0) return;
-      // The pane was shown before it had a size: restore the position now that it has one.
+      if (logNode.clientHeight <= 0 || logNode.clientWidth <= 0) return;
+      // The pane was shown before it had a size: restore the position (with convergence when following) now that it has one (R7).
       if (restorePendingRef.current && activeRef.current) {
         restorePosition(logNode);
         return;
@@ -2193,24 +2259,24 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
     }
     if (pinFrameRef.current) window.cancelAnimationFrame(pinFrameRef.current);
     pinFrameRef.current = 0;
-    jumpPinUntilRef.current = -Infinity;
+    followBurstRef.current = clearFollowBurst(followBurstRef.current);
     if (followRafRef.current) {
       window.cancelAnimationFrame(followRafRef.current);
       followRafRef.current = 0;
     }
   }
 
+  /** Idempotent jump to latest (R7): never self-cancels an active convergence pin,
+   *  arms the atomic Programmatic Follow Epoch, and locks onto the newest bottom immediately. */
   const jumpToLatest = useCallback(() => {
     const node = logRef.current;
     if (!node) return;
-    const wasFollowing = followRef.current;
-    // Only arm the multi-frame convergence pin when jumping from a scrolled-up state;
-    // an already-following viewport is already synced by scrollToBottomNow/ResizeObserver
-    // and must not ignore a subsequent upward scroll for JUMP_PIN_MS.
-    const needsConvergence = !wasFollowing;
     readerTookOver();
     pinnedActiveTurnRef.current = null;
-    stopPin();
+    if (detailFrameRef.current) {
+      window.cancelAnimationFrame(detailFrameRef.current);
+      detailFrameRef.current = 0;
+    }
     if (revealRef.current) {
       window.cancelAnimationFrame(revealRef.current.frame);
       revealRef.current = null;
@@ -2219,9 +2285,13 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
     upIntentRef.current = -Infinity;
     const now = performance.now();
     downIntentRef.current = now;
-    if (needsConvergence) {
-      jumpPinUntilRef.current = now + JUMP_PIN_MS;
-    }
+    followBurstRef.current = beginFollowBurst(followBurstRef.current, {
+      now,
+      currentTop: node.scrollTop,
+      durationMs: JUMP_PIN_MS,
+      settling: true,
+      isJumpGesture: true,
+    });
     setFocusedKey(null);
     if (innerRef.current?.contains(document.activeElement) && document.activeElement instanceof HTMLElement) {
       document.activeElement.blur();
@@ -2232,9 +2302,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
     scrollToBottomNow(node);
     scheduleFollowBottom();
     rememberPosition(node, true);
-    if (needsConvergence) {
-      convergeBottom();
-    }
+    convergeBottom();
     scheduleActiveTurnReport();
   }, [readerTookOver, rememberPosition, scrollToBottomNow, scheduleFollowBottom, scheduleActiveTurnReport]);
 
@@ -2284,10 +2352,11 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
 
   useImperativeHandle(ref, () => ({ scrollToItem, jumpToLatest, jumpTurn }), [scrollToItem, jumpToLatest, jumpTurn]);
 
-  /** Short non-blocking measurement convergence after jumpToLatest (R4):
-   *  keeps syncing to bottom while unmeasured virtual rows mount and measure,
-   *  without blocking useLayoutEffect, ResizeObserver, or genuine user upward scrolls. */
+  /** Short non-blocking measurement convergence after jumpToLatest or visibility restore (R4, R7):
+   *  keeps syncing to bottom while unmeasured virtual rows mount and measure, without timing out
+   *  follow protection during continuous streaming or blocking genuine user upward scrolls. */
   function convergeBottom() {
+    if (pinFrameRef.current) return;
     let lastHeight = -1;
     let stable = 0;
     let frames = 0;
@@ -2298,16 +2367,32 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
         || performance.now() - upIntentRef.current < USER_SCROLL_WINDOW_MS) {
         return;
       }
+      if (target.clientHeight <= 0 || target.clientWidth <= 0) {
+        restorePendingRef.current = true;
+        return;
+      }
       scrollToBottomNow(target);
       const distance = target.scrollHeight - target.scrollTop - target.clientHeight;
       const lastIndex = segmentsRef.current.length - 1;
       const lastRowMounted = lastIndex < 0 || Boolean(innerRef.current?.querySelector(`[data-acp-row][data-index="${lastIndex}"]`));
-      const arrived = distance <= 2 && lastRowMounted;
-      stable = arrived && Math.abs(target.scrollHeight - lastHeight) <= 1 ? stable + 1 : 0;
+      const heightDelta = lastHeight < 0 ? 0 : target.scrollHeight - lastHeight;
       lastHeight = target.scrollHeight;
       frames += 1;
-      if (stable >= 3 || frames >= CONVERGE_FRAMES) {
-        jumpPinUntilRef.current = -Infinity;
+      const step = evaluateConvergenceStep({
+        distance,
+        lastRowMounted,
+        heightDelta,
+        stableFrames: stable,
+        totalFrames: frames,
+        streaming: runningRef.current,
+        maxFrames: CONVERGE_FRAMES,
+      });
+      stable = step.nextStable;
+      if (step.done) {
+        followBurstRef.current = settleFollowBurst(followBurstRef.current, {
+          now: performance.now(),
+          tailGraceMs: FOLLOW_WRITE_GRACE_MS,
+        });
         rememberPosition(target, true);
         return;
       }
@@ -2486,22 +2571,20 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
     data-acp-jump-latest=""
     data-has-unread={(unread > 0 || unreadChars > 0) || undefined}
     data-unread-chars={unreadChars > 0 ? unreadChars : undefined}
-    onMouseDown={(event) => {
-      if (event.button !== 0) return;
-      event.preventDefault();
-      if (!followRef.current) jumpToLatest();
-    }}
-    // Jump on press: streaming output keeps resizing the label (count, size, "streaming"),
-    // and a target that moves before release would swallow the click.
+    // Jump on primary pointer press so streaming counter updates never swallow the release;
+    // trailing click within 400ms is deduplicated while keyboard (detail === 0) and touch still fire (R7).
     onPointerDown={(event) => {
       if (event.button !== 0 || event.pointerType === 'touch') return;
       event.preventDefault();
+      lastJumpPointerAtRef.current = performance.now();
       jumpToLatest();
     }}
     onClick={(event) => {
-      if (!followRef.current || event.detail === 0 || (event.nativeEvent as PointerEvent).pointerType === 'touch') {
-        jumpToLatest();
+      const pointerType = (event.nativeEvent as PointerEvent).pointerType;
+      if (event.detail !== 0 && pointerType !== 'touch' && performance.now() - lastJumpPointerAtRef.current < 400) {
+        return;
       }
+      jumpToLatest();
     }}
   >
     <Icon name="arrowDown" size={13} />
@@ -2550,8 +2633,13 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
             return;
           }
           const now = performance.now();
-          // Ignore tiny residual macOS trackpad momentum ticks immediately after an explicit jumpToLatest click.
-          if (now < jumpPinUntilRef.current && now - downIntentRef.current < JUMP_INERTIA_GRACE_MS && Math.abs(event.deltaY) < 4) {
+          // Ignore residual macOS trackpad momentum ticks immediately after an explicit jumpToLatest click (R7).
+          if (shouldIgnoreJumpInertia(followBurstRef.current, {
+            now,
+            deltaY: event.deltaY,
+            graceMs: JUMP_INERTIA_GRACE_MS,
+            threshold: JUMP_INERTIA_THRESHOLD,
+          })) {
             return;
           }
           pinnedActiveTurnRef.current = null;
@@ -2672,10 +2760,11 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
           userDown,
           scrollbarDrag: scrollbarDragRef.current,
           pinning: pinFrameRef.current !== 0
-            || now < jumpPinUntilRef.current
-            || (!userUp && !scrollbarDragRef.current
-              && now - lastFollowWriteRef.current.at < FOLLOW_WRITE_GRACE_MS
-              && Math.abs(clampedTop - lastFollowWriteRef.current.prevTop) <= 4),
+            || isFollowBurstActive(followBurstRef.current, {
+              now,
+              userUp,
+              scrollbarDrag: scrollbarDragRef.current,
+            }),
           slack: FOLLOW_SLACK,
         });
         if (decision.clearFollowHold) {

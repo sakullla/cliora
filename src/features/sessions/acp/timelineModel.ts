@@ -10,6 +10,31 @@ export type ProcessElicitationItem = Extract<AcpTimelineItem, { kind: 'elicitati
 /** Full ordered desktop process entry union including folded resolved non-URL elicitations. */
 export type ProcessEntry = ProcessItem | ProcessElicitationItem;
 
+/** A same-round role="session" dispatch message merged into its target subagent (R5). */
+export type MergedSubagentDispatch = {
+  id: string;
+  summary: string;
+  text: string;
+};
+
+/** A subagent announcement and every timeline item owned by its child session (R6). */
+export type SubagentSegment = {
+  kind: 'subagent';
+  /** Keyed by the subagent item's id (`item.id`), stable while child items arrive. */
+  id: string;
+  item: AcpSubagentItem;
+  /** Child timeline items (`child.subagent === item.sessionId`), in arrival order. */
+  children: AcpTimelineItem[];
+  /** Same-round role="session" dispatch message merged into this subagent, when present (R5). */
+  dispatch?: MergedSubagentDispatch;
+};
+
+/** A completed/settled compaction folded into a turn's work process (R5). */
+export type ProcessCompactionEntry = Extract<AcpTimelineItem, { kind: 'compaction' }>;
+
+/** Full ordered desktop unified-process entry union including folded subagents and compactions (R5). */
+export type ProcessRichEntry = ProcessEntry | SubagentSegment | ProcessCompactionEntry;
+
 export type ToolGroupKindCount = {
   kind: AcpToolKind;
   count: number;
@@ -34,6 +59,8 @@ export type ProcessSummary = {
   failed: number;
   /** Distinct files a diff or an edit/delete/move call touched. */
   files: number;
+  /** Subagents folded inside this work process; absent when none. */
+  subagents?: number;
 };
 
 /** What the open turn is doing now, told on the last line of its process. */
@@ -72,6 +99,8 @@ export type TimelineSegment =
       items: ProcessItem[];
       /** Ordered full process entries including folded resolved non-URL elicitations when present. */
       entries?: ProcessEntry[];
+      /** Ordered desktop unified-process entries including folded subagents and compactions when present. */
+      richEntries?: ProcessRichEntry[];
       /** The turn has ended (or can no longer continue). */
       ended: boolean;
       /** Ended by a stop or a lost connection, or with a call still running: stays open. */
@@ -86,21 +115,17 @@ export type TimelineSegment =
        *  outside-directory access card): they wait, they do not run. */
       awaiting: string[];
     }
-  | {
-      /** A subagent announcement and every timeline item owned by its child session (R6). */
-      kind: 'subagent';
-      /** Keyed by the subagent item's id (`item.id`), stable while child items arrive. */
-      id: string;
-      item: AcpSubagentItem;
-      /** Child timeline items (`child.subagent === item.sessionId`), in arrival order. */
-      children: AcpTimelineItem[];
-    };
+  | SubagentSegment;
 
 export type SegmentOptions = {
   /** A turn is in flight, so the last round has not ended yet. */
   turnOpen?: boolean;
   /** Request ids still waiting for an answer; a tool call that waits stays outside its process. */
   pending?: Iterable<string>;
+  /** Desktop unified process folding: merges same-round subagents, completed compactions
+   *  and unmatched session dispatches into each turn's process summary while keeping
+   *  subagents with live blocking cards visible outside (R5). */
+  unifiedProcess?: boolean;
 };
 
 /** Read-only / lookup tool kinds eligible for consecutive completed grouping (R3). */
@@ -246,13 +271,50 @@ export function processEntries(segment: Extract<TimelineSegment, { kind: 'proces
   return segment.entries ?? segment.items;
 }
 
-/** Count a process: steps by kind (tools first-seen, then merged thoughts), failures and changed files. */
-export function summarizeProcess(items: readonly ProcessEntry[]): ProcessSummary {
+/** Ordered rich entries of a process segment, including folded subagents and settled compactions (R5). */
+export function processRichEntries(segment: Extract<TimelineSegment, { kind: 'process' }>): readonly ProcessRichEntry[] {
+  return segment.richEntries ?? segment.entries ?? segment.items;
+}
+
+/** Whether a subagent carries an active pending approval, access, or question card that must never be hidden. */
+export function subagentHasPendingBlockingCard(
+  children: readonly AcpTimelineItem[],
+  pending: ReadonlySet<string>,
+): boolean {
+  if (!pending.size) return false;
+  for (const child of children) {
+    const req = waitingRequest(child);
+    if (req && pending.has(req)) return true;
+  }
+  return false;
+}
+
+/** Count a process: steps by kind (tools first-seen, then merged thoughts), failures, changed files and folded subagents. */
+export function summarizeProcess(items: readonly ProcessRichEntry[]): ProcessSummary {
   const tools = new Map<AcpToolKind, number>();
   const files = new Set<string>();
   let thoughts = 0;
   let failed = 0;
+  let subagents = 0;
+  const collectToolFiles = (call: AcpToolCall, kind: AcpToolKind) => {
+    for (const piece of call.content ?? []) {
+      if (piece.type === 'diff' && piece.path) files.add(piece.path);
+    }
+    if (FILE_KINDS.has(kind)) {
+      for (const location of call.locations ?? []) if (location.path) files.add(location.path);
+    }
+  };
   for (const item of items) {
+    if (item.kind === 'subagent') {
+      subagents += 1;
+      if (item.item.state === 'failed' || item.item.stopReason === 'failed') failed += 1;
+      for (const child of item.children) {
+        if (child.kind !== 'tool') continue;
+        const kind: AcpToolKind = KNOWN_KINDS.has(child.toolKind ?? '') ? child.toolKind : 'other';
+        collectToolFiles(child, kind);
+      }
+      continue;
+    }
     if (item.kind === 'message') {
       if (item.role === 'thought') thoughts += 1;
       continue;
@@ -265,12 +327,7 @@ export function summarizeProcess(items: readonly ProcessEntry[]): ProcessSummary
       tools.set(kind, (tools.get(kind) ?? 0) + 1);
     }
     if (item.status === 'failed') failed += 1;
-    for (const piece of item.content ?? []) {
-      if (piece.type === 'diff' && piece.path) files.add(piece.path);
-    }
-    if (FILE_KINDS.has(kind)) {
-      for (const location of item.locations ?? []) if (location.path) files.add(location.path);
-    }
+    collectToolFiles(item, kind);
   }
   const kinds: ProcessKindCount[] = [];
   let steps = thoughts;
@@ -279,7 +336,49 @@ export function summarizeProcess(items: readonly ProcessEntry[]): ProcessSummary
     steps += count;
   }
   if (thoughts) kinds.push({ kind: 'thought', count: thoughts });
-  return { steps, kinds, failed, files: files.size };
+  return subagents > 0
+    ? { steps, kinds, failed, files: files.size, subagents }
+    : { steps, kinds, failed, files: files.size };
+}
+
+/** Compact one-line summary of a merged role="session" dispatch text. */
+function compactDispatchSummary(text: string): string {
+  const normalized = text.replace(/\r\n?/g, '\n').trim();
+  if (!normalized) return '';
+  if (normalized.startsWith('{') && normalized.endsWith('}')) {
+    try {
+      const parsed = JSON.parse(normalized) as Record<string, unknown>;
+      for (const key of ['summary', 'goal', 'task', 'prompt', 'message', 'title']) {
+        const value = parsed[key];
+        if (typeof value === 'string' && value.trim()) {
+          const single = value.replace(/\s+/g, ' ').trim();
+          return single.length > 120 ? `${single.slice(0, 119)}…` : single;
+        }
+      }
+    } catch {
+      // Fall through to plain-text line extraction.
+    }
+  }
+  for (const rawLine of normalized.split('\n')) {
+    const line = rawLine.replace(/^#+\s*/, '').replace(/^[-*]\s+/, '').replace(/\s+/g, ' ').trim();
+    if (!line || /^[{}\[\],`"-]+$/.test(line)) continue;
+    return line.length > 120 ? `${line.slice(0, 119)}…` : line;
+  }
+  const fallback = normalized.replace(/\s+/g, ' ').trim();
+  return fallback.length > 120 ? `${fallback.slice(0, 119)}…` : fallback;
+}
+
+function idsMatchSubagent(candidate: string | null | undefined, subagent: AcpSubagentItem): boolean {
+  const id = (candidate ?? '').trim();
+  if (!id) return false;
+  const targets = [subagent.sessionId, subagent.referenceSessionId]
+    .map((value) => (value ?? '').trim())
+    .filter(Boolean);
+  for (const target of targets) {
+    if (target === id) return true;
+    if (id.length >= 6 && (target.startsWith(id) || id.startsWith(target))) return true;
+  }
+  return false;
 }
 
 function normalizedPath(path: string): string {
@@ -352,6 +451,7 @@ type Round = {
 export function buildSegments(timeline: readonly AcpTimelineItem[], options: SegmentOptions = {}): TimelineSegment[] {
   const turnOpen = options.turnOpen ?? false;
   const pending = new Set(options.pending ?? []);
+  const unifiedProcess = options.unifiedProcess ?? false;
   const count = timeline.length;
 
   // Map every announced subagent sessionId so its child items nest into its segment
@@ -382,6 +482,119 @@ export function buildSegments(timeline: readonly AcpTimelineItem[], options: Seg
   const starts: number[] = [];
   for (let index = 0; index < count; index += 1) if (startsRound(timeline[index])) starts.push(index);
 
+  // Merge same-round role="session" dispatch messages into their target subagents (R5).
+  const dispatchBySubagent = new Map<number, MergedSubagentDispatch>();
+  const suppressedDispatches = new Set<number>();
+  const matchDispatchesInRange = (rangeStart: number, rangeEnd: number) => {
+    const dispatches: number[] = [];
+    const subagents: number[] = [];
+    for (let index = rangeStart; index < rangeEnd; index += 1) {
+      if (nestedChild.has(index)) continue;
+      const item = timeline[index];
+      if (item.kind === 'subagent') subagents.push(index);
+      else if (item.kind === 'message' && item.role === 'session' && ownSubagent(item) == null) dispatches.push(index);
+    }
+    if (!dispatches.length || !subagents.length) return;
+    const claimedSubagents = new Set<number>();
+    const unmatchedDispatches: number[] = [];
+    // Pass 1: exact / prefix id match on recipient (priority) or sender against subagent sessionId / referenceSessionId.
+    for (const msgIdx of dispatches) {
+      const msg = timeline[msgIdx] as AcpMessageItem;
+      let matched = -1;
+      for (const subIdx of subagents) {
+        if (claimedSubagents.has(subIdx)) continue;
+        const sub = timeline[subIdx] as AcpSubagentItem;
+        if (idsMatchSubagent(msg.recipient, sub)) {
+          matched = subIdx;
+          break;
+        }
+      }
+      if (matched < 0) {
+        for (const subIdx of subagents) {
+          if (claimedSubagents.has(subIdx)) continue;
+          const sub = timeline[subIdx] as AcpSubagentItem;
+          if (idsMatchSubagent(msg.sender, sub)) {
+            matched = subIdx;
+            break;
+          }
+        }
+      }
+      if (matched >= 0) {
+        claimedSubagents.add(matched);
+        suppressedDispatches.add(msgIdx);
+        dispatchBySubagent.set(matched, {
+          id: msg.id,
+          summary: compactDispatchSummary(msg.text),
+          text: msg.text,
+        });
+      } else {
+        unmatchedDispatches.push(msgIdx);
+      }
+    }
+    // Pass 2: fallback to nearest unclaimed subagent in the same round (preferring the next subagent).
+    const hasInterveningReply = (from: number, to: number) => {
+      const lo = Math.min(from, to) + 1;
+      const hi = Math.max(from, to);
+      for (let i = lo; i < hi; i += 1) {
+        if (nestedChild.has(i)) continue;
+        const entry = timeline[i];
+        if (entry.kind === 'message' && (entry.role === 'agent' || entry.role === 'user') && ownSubagent(entry) == null) {
+          return true;
+        }
+      }
+      return false;
+    };
+    for (const msgIdx of unmatchedDispatches) {
+      const msg = timeline[msgIdx] as AcpMessageItem;
+      let matched = -1;
+      for (const subIdx of subagents) {
+        if (subIdx <= msgIdx || claimedSubagents.has(subIdx)) continue;
+        if (!hasInterveningReply(msgIdx, subIdx)) {
+          matched = subIdx;
+          break;
+        }
+      }
+      if (matched < 0) {
+        for (let i = subagents.length - 1; i >= 0; i -= 1) {
+          const subIdx = subagents[i];
+          if (subIdx >= msgIdx || claimedSubagents.has(subIdx)) continue;
+          if (!hasInterveningReply(subIdx, msgIdx)) {
+            matched = subIdx;
+            break;
+          }
+        }
+      }
+      if (matched >= 0) {
+        claimedSubagents.add(matched);
+        suppressedDispatches.add(msgIdx);
+        dispatchBySubagent.set(matched, {
+          id: msg.id,
+          summary: compactDispatchSummary(msg.text),
+          text: msg.text,
+        });
+      }
+    }
+  };
+  if (subagentSessions.size > 0) {
+    const firstEnd = starts.length ? starts[0] : count;
+    if (firstEnd > 0) matchDispatchesInRange(0, firstEnd);
+    for (let round = 0; round < starts.length; round += 1) {
+      const end = round + 1 < starts.length ? starts[round + 1] : count;
+      matchDispatchesInRange(starts[round] + 1, end);
+    }
+  }
+
+  // Subagents holding an active pending blocking card stay visible outside collapsed processes (R5).
+  const subagentBlocking = new Set<number>();
+  if (unifiedProcess && pending.size > 0 && subagentSessions.size > 0) {
+    for (let index = 0; index < count; index += 1) {
+      const item = timeline[index];
+      if (item.kind !== 'subagent') continue;
+      const children = childrenBySession.get(item.sessionId) ?? [];
+      if (subagentHasPendingBlockingCard(children, pending)) subagentBlocking.add(index);
+    }
+  }
+
   const startup = new Set<number>();
   if (starts.length) {
     for (let index = 0; index < starts[0]; index += 1) {
@@ -403,30 +616,56 @@ export function buildSegments(timeline: readonly AcpTimelineItem[], options: Seg
     hasFollowingRound: boolean,
   ) => {
     let lastTool = -1;
+    let lastAgentWork = -1;
+    let firstMainReply = -1;
+    let lastPreReplySoftWork = -1;
     let firstNonEmptyTurnId = baseTurnId;
     let reason: AcpTurnReason | '' = '';
     let ended = hasFollowingRound || !turnOpen;
     let waiting = false;
     for (let index = bodyStart; index < end; index += 1) {
+      if (nestedChild.has(index) || suppressedDispatches.has(index)) continue;
       const item = timeline[index];
       const request = waitingRequest(item);
       if (request && pending.has(request)) waiting = true;
       if (!member(item)) continue;
       if (!firstNonEmptyTurnId && item.turnId) firstNonEmptyTurnId = item.turnId;
-      if (item.kind === 'tool') lastTool = index;
+      if (item.kind === 'tool') {
+        lastTool = index;
+        lastAgentWork = index;
+      } else if (unifiedProcess) {
+        if (item.kind === 'subagent' && !subagentBlocking.has(index)) {
+          lastAgentWork = index;
+        } else if (item.kind === 'message' && item.role === 'session') {
+          lastAgentWork = index;
+        } else if (item.kind === 'message' && item.role === 'agent') {
+          if (firstMainReply < 0) firstMainReply = index;
+        } else if (
+          firstMainReply < 0
+          && (
+            (item.kind === 'message' && item.role === 'thought')
+            || (item.kind === 'compaction' && item.status !== 'running' && item.status !== 'failed')
+          )
+        ) {
+          lastPreReplySoftWork = index;
+        }
+      }
       if (item.kind === 'turn') { reason = item.reason; ended = true; }
     }
     const effectiveTurnId = firstNonEmptyTurnId;
+    const lastWork = unifiedProcess
+      ? (lastAgentWork >= 0 ? lastAgentWork : lastPreReplySoftWork)
+      : lastTool;
     const last = lastTool >= 0 ? timeline[lastTool] : null;
     const interrupted = ended && (reason === 'cancelled' || reason === 'disconnected' || (last?.kind === 'tool' && toolActive(last)));
 
-    // Thoughts, host auto-approval notices, and resolved non-URL elicitations right after
-    // the last tool call (before any reply text) are still part of the work: they join the
-    // process instead of dangling below it. Nested child-session items are ignored here too.
-    let processEnd = lastTool;
-    if (lastTool >= 0) {
-      for (let index = lastTool + 1; index < end; index += 1) {
-        if (nestedChild.has(index)) continue;
+    // Thoughts, host auto-approval notices, resolved non-URL elicitations, and (in unified
+    // desktop mode) settled compactions right after the last work item (before any reply text)
+    // join the process instead of dangling below it.
+    let processEnd = lastWork;
+    if (lastWork >= 0) {
+      for (let index = lastWork + 1; index < end; index += 1) {
+        if (nestedChild.has(index) || suppressedDispatches.has(index)) continue;
         const item = timeline[index];
         const trailingThought = member(item) && item.kind === 'message' && item.role === 'thought';
         const trailingAutoApproval = item.kind === 'notice' && isAutoApprovalCode(item.code)
@@ -435,32 +674,48 @@ export function buildSegments(timeline: readonly AcpTimelineItem[], options: Seg
           && item.kind === 'elicitation'
           && item.decision !== 'pending'
           && item.mode !== 'url';
-        if (!trailingThought && !trailingAutoApproval && !trailingResolvedElicitation) break;
+        const trailingCompaction = unifiedProcess
+          && member(item)
+          && item.kind === 'compaction'
+          && item.status !== 'running'
+          && item.status !== 'failed';
+        if (!trailingThought && !trailingAutoApproval && !trailingResolvedElicitation && !trailingCompaction) break;
         processEnd = index;
       }
     }
     const roundIndex = rounds.length;
     let lastProcessed: ProcessEntry | null = null;
     for (let index = bodyStart; index <= processEnd; index += 1) {
-      if (nestedChild.has(index)) continue;
+      if (nestedChild.has(index) || suppressedDispatches.has(index)) continue;
       const item = timeline[index];
       const quietHostNotice = item.kind === 'notice' && item.level !== 'error'
         && ownSubagent(item) == null && (baseTurnId === '' || item.turnId === effectiveTurnId || item.turnId === '');
       if (!member(item) && !quietHostNotice) continue;
       const resolvedElicitation = item.kind === 'elicitation' && item.decision !== 'pending' && item.mode !== 'url';
+      const foldedSubagent = unifiedProcess && item.kind === 'subagent' && !subagentBlocking.has(index);
+      const foldedCompaction = unifiedProcess && item.kind === 'compaction' && item.status !== 'running' && item.status !== 'failed';
+      const foldedSessionDispatch = unifiedProcess && item.kind === 'message' && item.role === 'session';
+      const interimAgent = item.kind === 'message' && item.role === 'agent' && (unifiedProcess ? index < lastAgentWork : true);
       const processable = quietHostNotice
         || resolvedElicitation
-        || (item.kind === 'message' && (item.role === 'agent' || item.role === 'thought'))
+        || foldedSubagent
+        || foldedCompaction
+        || foldedSessionDispatch
+        || interimAgent
+        || (item.kind === 'message' && item.role === 'thought')
         || (item.kind === 'tool' && !(item.permission && pending.has(item.permission.requestId)));
       if (!processable) continue;
       processOf[index] = roundIndex;
-      lastProcessed = item as ProcessEntry;
+      if (item.kind !== 'subagent' && item.kind !== 'compaction') {
+        lastProcessed = item as ProcessEntry;
+      }
     }
 
     let activity: ProcessActivity | null = null;
-    if (!ended && lastTool >= 0) {
+    if (!ended && lastWork >= 0) {
       let after: 'agent' | 'thought' | null = null;
-      for (let index = lastTool + 1; index < end; index += 1) {
+      for (let index = lastWork + 1; index < end; index += 1) {
+        if (nestedChild.has(index) || suppressedDispatches.has(index)) continue;
         const item = timeline[index];
         if (!member(item) || item.kind !== 'message') continue;
         if (item.role === 'agent') after = 'agent';
@@ -475,6 +730,7 @@ export function buildSegments(timeline: readonly AcpTimelineItem[], options: Seg
     }
     let waitingCards = 0;
     for (let index = bodyStart; index < end; index += 1) {
+      if (nestedChild.has(index)) continue;
       const item = timeline[index];
       if (item.kind === 'tool' && member(item) && item.permission && pending.has(item.permission.requestId)) waitingCards += 1;
     }
@@ -494,7 +750,7 @@ export function buildSegments(timeline: readonly AcpTimelineItem[], options: Seg
     const orphanTurns: string[] = [];
     const seenOrphanTurns = new Set<string>();
     for (let index = 0; index < prefixEnd; index += 1) {
-      if (nestedChild.has(index) || startup.has(index)) continue;
+      if (nestedChild.has(index) || startup.has(index) || suppressedDispatches.has(index)) continue;
       const item = timeline[index];
       if (item.kind === 'tool' && ownSubagent(item) == null && item.turnId !== '' && !seenOrphanTurns.has(item.turnId)) {
         seenOrphanTurns.add(item.turnId);
@@ -505,7 +761,7 @@ export function buildSegments(timeline: readonly AcpTimelineItem[], options: Seg
       const orphanTurnId = orphanTurns[t];
       let firstIdx = -1;
       for (let index = 0; index < prefixEnd; index += 1) {
-        if (nestedChild.has(index) || startup.has(index)) continue;
+        if (nestedChild.has(index) || startup.has(index) || suppressedDispatches.has(index)) continue;
         const item = timeline[index];
         if (ownSubagent(item) == null && item.turnId === orphanTurnId) {
           firstIdx = index;
@@ -530,15 +786,25 @@ export function buildSegments(timeline: readonly AcpTimelineItem[], options: Seg
     registerProcessSpan(start + 1, end, turnId, member, round + 1 < starts.length);
   }
 
+  const makeSubagentSegment = (item: AcpSubagentItem, sourceIndex: number): SubagentSegment => {
+    const children = childrenBySession.get(item.sessionId) ?? [];
+    childrenBySession.delete(item.sessionId);
+    const dispatch = dispatchBySubagent.get(sourceIndex);
+    return dispatch
+      ? { kind: 'subagent', id: item.id, item, children, dispatch }
+      : { kind: 'subagent', id: item.id, item, children };
+  };
+
   const segments: TimelineSegment[] = [];
   const tails = new Map<number, number>();
   let run: AcpToolItem[] = [];
   let chunk: ProcessItem[] = [];
   let chunkEntries: ProcessEntry[] = [];
+  let chunkRichEntries: ProcessRichEntry[] = [];
   let chunkRound = -1;
   let opening: AcpMessageItem[] = [];
   // Entries that arrived inside an open process; they follow it once it closes.
-  let held: AcpTimelineItem[] = [];
+  let held: Array<{ item: AcpTimelineItem; index: number }> = [];
 
   const flushRun = () => {
     if (!run.length) return;
@@ -558,33 +824,35 @@ export function buildSegments(timeline: readonly AcpTimelineItem[], options: Seg
     run = [];
   };
   const flushChunk = () => {
-    if (!chunkEntries.length) return;
-    if (!chunk.length) {
+    if (!chunkRichEntries.length) return;
+    const hasRich = chunkRichEntries.some((entry) => entry.kind === 'subagent' || entry.kind === 'compaction');
+    if (!chunk.length && !hasRich) {
       const soloEntries = chunkEntries;
       chunkEntries = [];
+      chunkRichEntries = [];
       chunkRound = -1;
-      for (const entry of soloEntries) place(entry);
+      for (const entry of soloEntries) place(entry, -1);
       const after = held;
       held = [];
-      for (const item of after) place(item);
+      for (const entry of after) place(entry.item, entry.index);
       flushRun();
       return;
     }
     const round = rounds[chunkRound];
     tails.set(chunkRound, segments.length);
-    const summary = summarizeProcess(chunk);
+    const summary = summarizeProcess(chunkRichEntries);
     // A batch approval holds the round's calls outside the process; the count says
     // how many cards the work has, not 0 (D6). Counted once per round.
     const waiting = round.waiting;
     round.waiting = 0;
     const awaiting = round.awaiting.size ? chunk.filter((item) => round.awaiting.has(item.id)).map((item) => item.id) : [];
     const hasElicitations = chunkEntries.length !== chunk.length;
-    segments.push({
-      kind: 'process',
-      id: `process:${chunk[0].id}`,
+    const base = {
+      kind: 'process' as const,
       turnId: round.turnId,
       items: chunk,
       ...(hasElicitations ? { entries: chunkEntries } : {}),
+      ...(hasRich ? { richEntries: chunkRichEntries } : {}),
       ended: round.ended,
       interrupted: round.interrupted,
       reason: round.reason,
@@ -592,13 +860,19 @@ export function buildSegments(timeline: readonly AcpTimelineItem[], options: Seg
       activity: null,
       summary: waiting ? { ...summary, steps: summary.steps + waiting, waiting } : summary,
       awaiting,
-    });
+    };
+    if (chunk.length) {
+      segments.push({ ...base, id: `process:${chunk[0].id}` });
+    } else {
+      segments.push({ ...base, id: `process:${chunkRichEntries[0].id}` });
+    }
     chunk = [];
     chunkEntries = [];
+    chunkRichEntries = [];
     chunkRound = -1;
     const after = held;
     held = [];
-    for (const item of after) place(item);
+    for (const entry of after) place(entry.item, entry.index);
     flushRun();
   };
   const flushOpening = () => {
@@ -607,12 +881,10 @@ export function buildSegments(timeline: readonly AcpTimelineItem[], options: Seg
     opening = [];
   };
 
-  function place(item: AcpTimelineItem) {
+  function place(item: AcpTimelineItem, sourceIndex: number) {
     if (item.kind === 'subagent') {
       flushRun();
-      const children = childrenBySession.get(item.sessionId) ?? [];
-      childrenBySession.delete(item.sessionId);
-      segments.push({ kind: 'subagent', id: item.id, item, children });
+      segments.push(makeSubagentSegment(item, sourceIndex));
     } else if (item.kind === 'tool' && isGroupableTool(item)) {
       const prev = run[run.length - 1];
       if (prev && (prev.turnId !== item.turnId || (prev.subagent ?? null) !== (item.subagent ?? null))) flushRun();
@@ -624,9 +896,9 @@ export function buildSegments(timeline: readonly AcpTimelineItem[], options: Seg
   }
 
   for (let index = 0; index < count; index += 1) {
-    // Nested child-session items live inside their subagent segment and never break
-    // an open work process or startup group in the main timeline.
-    if (nestedChild.has(index)) continue;
+    // Nested child-session items and merged dispatches live inside their subagent segment
+    // and never break an open work process or startup group in the main timeline.
+    if (nestedChild.has(index) || suppressedDispatches.has(index)) continue;
     const item = timeline[index];
     if (startup.has(index)) {
       flushRun();
@@ -639,17 +911,24 @@ export function buildSegments(timeline: readonly AcpTimelineItem[], options: Seg
     if (round >= 0) {
       flushRun();
       if (chunkRound !== round) flushChunk();
-      chunkEntries.push(item as ProcessEntry);
-      if (item.kind !== 'elicitation') chunk.push(item as ProcessItem);
+      if (item.kind === 'subagent') {
+        chunkRichEntries.push(makeSubagentSegment(item, index));
+      } else if (item.kind === 'compaction') {
+        chunkRichEntries.push(item);
+      } else {
+        chunkRichEntries.push(item as ProcessEntry);
+        chunkEntries.push(item as ProcessEntry);
+        if (item.kind !== 'elicitation') chunk.push(item as ProcessItem);
+      }
       chunkRound = round;
       continue;
     }
     if (chunkRound >= 0 && index < processEndOf[chunkRound]) {
-      held.push(item);
+      held.push({ item, index });
       continue;
     }
     flushChunk();
-    place(item);
+    place(item, index);
   }
   flushOpening();
   flushChunk();
@@ -802,14 +1081,36 @@ export function segmentKey(segment: TimelineSegment): string {
  *  the segment but never the item (R4). */
 export function segmentFirstItemId(segment: TimelineSegment): string | null {
   if (segment.kind === 'item' || segment.kind === 'subagent') return segment.item.id;
-  if (segment.kind === 'process') return processEntries(segment)[0]?.id ?? null;
+  if (segment.kind === 'process') {
+    const first = processRichEntries(segment)[0];
+    if (!first) return null;
+    return first.kind === 'subagent' ? first.item.id : first.id;
+  }
   return segment.items[0]?.id ?? null;
 }
 
 function segmentItemIds(segment: TimelineSegment): string[] {
   if (segment.kind === 'item') return [segment.item.id];
-  if (segment.kind === 'subagent') return [segment.item.id, ...segment.children.map((child) => child.id)];
-  if (segment.kind === 'process') return processEntries(segment).map((item) => item.id);
+  if (segment.kind === 'subagent') {
+    return [
+      segment.item.id,
+      ...(segment.dispatch ? [segment.dispatch.id] : []),
+      ...segment.children.map((child) => child.id),
+    ];
+  }
+  if (segment.kind === 'process') {
+    const ids: string[] = [];
+    for (const entry of processRichEntries(segment)) {
+      if (entry.kind === 'subagent') {
+        ids.push(entry.item.id);
+        if (entry.dispatch) ids.push(entry.dispatch.id);
+        for (const child of entry.children) ids.push(child.id);
+      } else {
+        ids.push(entry.id);
+      }
+    }
+    return ids;
+  }
   return segment.items.map((item) => item.id);
 }
 
@@ -862,6 +1163,30 @@ function sameActivity(a: ProcessActivity | null, b: ProcessActivity | null): boo
   return a.kind !== 'running' || (b.kind === 'running' && a.title === b.title);
 }
 
+function sameDispatch(a: MergedSubagentDispatch | undefined, b: MergedSubagentDispatch | undefined): boolean {
+  if (a === b) return true;
+  if (!a || !b) return false;
+  return a.id === b.id && a.text === b.text && a.summary === b.summary;
+}
+
+function sameRichEntries(a: readonly ProcessRichEntry[], b: readonly ProcessRichEntry[]): boolean {
+  if (a === b) return true;
+  if (a.length !== b.length) return false;
+  for (let index = 0; index < a.length; index += 1) {
+    const left = a[index];
+    const right = b[index];
+    if (left === right) continue;
+    if (left.kind === 'subagent' && right.kind === 'subagent') {
+      if (left.id !== right.id || left.item !== right.item || !sameItems(left.children, right.children) || !sameDispatch(left.dispatch, right.dispatch)) {
+        return false;
+      }
+      continue;
+    }
+    return false;
+  }
+  return true;
+}
+
 /** Two segments render the same: same kind and key, the very same item objects and the
  *  same turn state. Counts and summaries derive from the items, so they match too. */
 export function sameSegment(a: TimelineSegment, b: TimelineSegment): boolean {
@@ -870,12 +1195,14 @@ export function sameSegment(a: TimelineSegment, b: TimelineSegment): boolean {
     case 'item': return b.kind === 'item' && a.item === b.item;
     case 'toolGroup': return b.kind === 'toolGroup' && a.id === b.id && a.turnId === b.turnId && a.subagent === b.subagent && sameItems(a.items, b.items);
     case 'startup': return b.kind === 'startup' && a.id === b.id && sameItems(a.items, b.items);
-    case 'subagent': return b.kind === 'subagent' && a.id === b.id && a.item === b.item && sameItems(a.children, b.children);
+    case 'subagent': return b.kind === 'subagent' && a.id === b.id && a.item === b.item && sameItems(a.children, b.children) && sameDispatch(a.dispatch, b.dispatch);
     case 'process': return b.kind === 'process' && a.id === b.id && a.turnId === b.turnId && a.ended === b.ended
       && a.interrupted === b.interrupted && a.reason === b.reason && a.tail === b.tail
       && sameActivity(a.activity, b.activity) && sameItems(a.items, b.items)
       && sameItems(processEntries(a), processEntries(b))
-      && a.summary.steps === b.summary.steps && a.awaiting.length === b.awaiting.length
+      && sameRichEntries(processRichEntries(a), processRichEntries(b))
+      && a.summary.steps === b.summary.steps && (a.summary.subagents ?? 0) === (b.summary.subagents ?? 0)
+      && a.awaiting.length === b.awaiting.length
       && a.awaiting.every((id, index) => id === b.awaiting[index]);
     default: return false;
   }
@@ -923,11 +1250,12 @@ export function createSegmentBuilder(): SegmentBuilder {
   let lastTimeline: readonly AcpTimelineItem[] | null = null;
   let lastPendingKey = '';
   let lastTurnOpen = false;
+  let lastUnifiedProcess = false;
   let result: TimelineSegment[] = [];
-  let prefix: { split: number; items: readonly AcpTimelineItem[]; pendingKey: string; segments: TimelineSegment[] } | null = null;
+  let prefix: { split: number; items: readonly AcpTimelineItem[]; pendingKey: string; unifiedProcess: boolean; segments: TimelineSegment[] } | null = null;
 
-  function prefixValid(timeline: readonly AcpTimelineItem[], split: number, pendingKey: string): boolean {
-    if (!prefix || prefix.split !== split || prefix.pendingKey !== pendingKey) return false;
+  function prefixValid(timeline: readonly AcpTimelineItem[], split: number, pendingKey: string, unifiedProcess: boolean): boolean {
+    if (!prefix || prefix.split !== split || prefix.pendingKey !== pendingKey || prefix.unifiedProcess !== unifiedProcess) return false;
     const items = prefix.items;
     for (let index = 0; index < split; index += 1) if (timeline[index] !== items[index]) return false;
     return true;
@@ -937,7 +1265,8 @@ export function createSegmentBuilder(): SegmentBuilder {
     const pendingList = [...(options.pending ?? [])];
     const pendingKey = pendingList.join('\u0000');
     const turnOpen = options.turnOpen ?? false;
-    if (timeline === lastTimeline && pendingKey === lastPendingKey && turnOpen === lastTurnOpen) return result;
+    const unifiedProcess = options.unifiedProcess ?? false;
+    if (timeline === lastTimeline && pendingKey === lastPendingKey && turnOpen === lastTurnOpen && unifiedProcess === lastUnifiedProcess) return result;
 
     let split = -1;
     for (let index = timeline.length - 1; index >= 0; index -= 1) {
@@ -953,16 +1282,16 @@ export function createSegmentBuilder(): SegmentBuilder {
     let next: TimelineSegment[];
     let reused = 0;
     if (split > 0 && earlier && !hasCrossSplitSubagent(timeline, split)) {
-      if (!prefixValid(timeline, split, pendingKey)) {
+      if (!prefixValid(timeline, split, pendingKey, unifiedProcess)) {
         const items = timeline.slice(0, split);
-        prefix = { split, items, pendingKey, segments: buildSegments(items, { turnOpen: false, pending: pendingList }) };
+        prefix = { split, items, pendingKey, unifiedProcess, segments: buildSegments(items, { turnOpen: false, pending: pendingList, unifiedProcess }) };
       } else {
         reused = prefix!.segments.length;
       }
-      next = [...prefix!.segments, ...buildSegments(timeline.slice(split), { turnOpen, pending: pendingList })];
+      next = [...prefix!.segments, ...buildSegments(timeline.slice(split), { turnOpen, pending: pendingList, unifiedProcess })];
     } else {
       prefix = null;
-      next = buildSegments(timeline, { turnOpen, pending: pendingList });
+      next = buildSegments(timeline, { turnOpen, pending: pendingList, unifiedProcess });
     }
 
     const previous = new Map<string, TimelineSegment>();
@@ -981,6 +1310,7 @@ export function createSegmentBuilder(): SegmentBuilder {
     lastTimeline = timeline;
     lastPendingKey = pendingKey;
     lastTurnOpen = turnOpen;
+    lastUnifiedProcess = unifiedProcess;
     if (!unchanged) result = next;
     return result;
   };
@@ -1019,17 +1349,29 @@ export function agentHeadIds(segments: readonly TimelineSegment[]): Set<string> 
   return heads;
 }
 
-/** Map every folded or nested item (startup, process, tool group, subagent child) to its enclosing segment id. */
+/** Map every folded or nested item (startup, process, tool group, subagent dispatch & children) to its enclosing segment id. */
 export function groupIdByItem(segments: readonly TimelineSegment[]): Map<string, string> {
   const map = new Map<string, string>();
   for (const segment of segments) {
     if (segment.kind === 'item') continue;
-    const members = segment.kind === 'subagent'
-      ? segment.children
-      : segment.kind === 'process'
-        ? processEntries(segment)
-        : segment.items;
-    for (const item of members) map.set(item.id, segment.id);
+    if (segment.kind === 'subagent') {
+      if (segment.dispatch) map.set(segment.dispatch.id, segment.id);
+      for (const child of segment.children) map.set(child.id, segment.id);
+      continue;
+    }
+    if (segment.kind === 'process') {
+      for (const entry of processRichEntries(segment)) {
+        if (entry.kind === 'subagent') {
+          map.set(entry.item.id, segment.id);
+          if (entry.dispatch) map.set(entry.dispatch.id, segment.id);
+          for (const child of entry.children) map.set(child.id, segment.id);
+        } else {
+          map.set(entry.id, segment.id);
+        }
+      }
+      continue;
+    }
+    for (const item of segment.items) map.set(item.id, segment.id);
   }
   return map;
 }
