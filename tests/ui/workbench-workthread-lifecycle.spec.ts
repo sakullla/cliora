@@ -949,3 +949,109 @@ test('Regression: Split-view secondary pane context menu Open in IDE keeps popov
     ['acp-split-b', 'vscode', 'C:/repos/beta'],
   ]);
 });
+
+test('R7: Global Inbox hides trigger at 0 items across rail/collapsed/focus/launcher, stays reachable via Mod+Shift+I & Stage More submenu, and dynamically shows/hides cleanly even while open', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  await page.addInitScript(() => {
+    Object.assign(window, {
+      __moreSessions: [
+        { id: 's-bg', toolId: 'claude_code', projectId: null, directory: 'C:/work/bg', mode: 'normal', running: true, exitCode: null, startedAt: Date.now() - 20_000 },
+      ],
+    });
+  });
+
+  await installWorkbenchMock(page);
+  await page.addInitScript(() => {
+    const origInvoke = (window as unknown as { __TAURI_INTERNALS__: { invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> } }).__TAURI_INTERNALS__.invoke;
+    (window as unknown as { __TAURI_INTERNALS__: { invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> } }).__TAURI_INTERNALS__.invoke = async (cmd, args) => {
+      if (cmd === 'replay_workbench_session') {
+        const replayed = ((window as unknown as { __replayedIds?: string[] }).__replayedIds ??= []);
+        if (typeof args?.sessionId === 'string' && !replayed.includes(args.sessionId)) replayed.push(args.sessionId);
+      }
+      return origInvoke(cmd, args);
+    };
+  });
+
+  await page.goto('/');
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
+  await expect(page.locator('[data-session-id="s1"]')).toBeVisible();
+  await expect.poll(async () => page.evaluate(() => (window as unknown as { __replayedIds?: string[] }).__replayedIds ?? [])).toContain('s-bg');
+
+  // 0 items -> no [data-inbox-trigger] in expanded rail or collapsed slim rail.
+  await expect(page.locator('[data-inbox-trigger]')).toHaveCount(0);
+  await page.keyboard.press('Control+Shift+B');
+  await expect(page.locator('[data-rail-slim="true"]')).toBeVisible();
+  await expect(page.locator('[data-inbox-trigger]')).toHaveCount(0);
+  await page.keyboard.press('Control+Shift+B');
+  await expect(page.locator('[data-rail-slim="true"]')).toHaveCount(0);
+
+  // 0 items -> no [data-inbox-trigger] in focus mode stage bar.
+  await page.getByRole('button', { name: '专注模式' }).click();
+  await expect(page.locator('[data-inbox-trigger]')).toHaveCount(0);
+  await page.getByRole('button', { name: '退出专注模式' }).click();
+
+  // 0 items -> no [data-inbox-trigger] in narrow viewport stage bar.
+  await page.setViewportSize({ width: 720, height: 800 });
+  await expect(page.locator('[data-inbox-trigger]')).toHaveCount(0);
+  await page.setViewportSize({ width: 1360, height: 800 });
+
+  // 0 items -> no [data-inbox-trigger] on launcher chrome bar.
+  await page.getByRole('button', { name: '新建会话', exact: true }).click();
+  const launcher = page.locator('[data-workbench-launcher]');
+  await expect(launcher).toBeVisible();
+  await expect(page.locator('[data-inbox-trigger]')).toHaveCount(0);
+  await launcher.locator('[data-launcher-back]').click();
+  await expect(launcher).toHaveCount(0);
+
+  // 0 items -> Mod+Shift+I opens empty Global Inbox anchored stably at top-right of viewport.
+  await page.keyboard.press('Control+Shift+I');
+  const inbox = page.locator('[data-global-inbox]');
+  await expect(inbox).toBeVisible();
+  await expect(inbox.locator('[data-inbox-empty]')).toBeVisible();
+  const rectByShortcut = await inbox.boundingBox();
+  expect(rectByShortcut).not.toBeNull();
+  expect(rectByShortcut!.x + rectByShortcut!.width).toBeGreaterThan(1360 - 40);
+  expect(rectByShortcut!.y).toBeLessThanOrEqual(80);
+  await page.keyboard.press('Escape');
+  await expect(inbox).toHaveCount(0);
+
+  // 0 items -> Stage More -> More submenu -> Global Inbox opens empty panel cleanly at top-right.
+  const submenu = await openStageMoreSubmenu(page);
+  const inboxMenuItem = submenu.locator('[data-stage-menu-inbox]');
+  await expect(inboxMenuItem).toBeVisible();
+  await inboxMenuItem.click();
+  await expect(inbox).toBeVisible();
+  await expect(inbox.locator('[data-inbox-empty]')).toBeVisible();
+  const rectByMenu = await inbox.boundingBox();
+  expect(rectByMenu).not.toBeNull();
+  expect(rectByMenu!.x + rectByMenu!.width).toBeGreaterThan(1360 - 40);
+  await page.keyboard.press('Escape');
+  await expect(inbox).toHaveCount(0);
+
+  // Background session finishes -> inbox count becomes 1 -> trigger immediately appears with badge!
+  await page.evaluate(() => {
+    const w = window as unknown as { __output: (text: string, sessionId?: string) => void };
+    w.__output('background finished\r\n', 's-bg');
+  });
+  const trigger = page.locator('[data-inbox-trigger]').first();
+  await expect(trigger).toBeVisible();
+  await expect(trigger.locator('[data-inbox-count="1"]')).toBeVisible();
+
+  // Open panel via trigger, then mark all read while panel stays open -> trigger unmounts, panel falls back stably without error!
+  await trigger.click();
+  await expect(inbox).toBeVisible();
+  await inbox.locator('[data-inbox-mark-all]').click();
+  await expect(page.locator('[data-inbox-trigger]')).toHaveCount(0);
+  await expect(inbox).toBeVisible();
+  await expect(inbox.locator('[data-inbox-empty]')).toBeVisible();
+  const rectAfterZero = await inbox.boundingBox();
+  expect(rectAfterZero).not.toBeNull();
+  expect(rectAfterZero!.x).toBeGreaterThanOrEqual(8);
+  expect(rectAfterZero!.x + rectAfterZero!.width).toBeLessThanOrEqual(1360 - 4);
+  expect(rectAfterZero!.y).toBeGreaterThanOrEqual(8);
+  await page.keyboard.press('Escape');
+  await expect(inbox).toHaveCount(0);
+  expect(pageErrors).toEqual([]);
+});

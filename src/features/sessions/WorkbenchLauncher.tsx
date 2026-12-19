@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent as ReactClipboardEvent, type DragEvent as ReactDragEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ClipboardEvent as ReactClipboardEvent, type DragEvent as ReactDragEvent, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { open as openNativeDialog } from '@tauri-apps/plugin-dialog';
@@ -15,6 +15,8 @@ import { windowDragRegionProps, type WindowChrome } from '../../components/Windo
 import type {
   AcpEndpointSummary,
   AcpFileList,
+  AcpInitialSetting,
+  AcpInitialSettingSelector,
   AcpProtocolPreference,
   AcpSystemPromptMode,
   AcpWorktreeChanges,
@@ -35,6 +37,15 @@ import {
   type AcpPresetStore,
   type AcpServerDraft,
 } from './acpPresetModel';
+import {
+  acpConfigCatalogVersion,
+  launchInitialSettings,
+  readAcpConfigCatalog,
+  subscribeAcpConfigCatalog,
+  withInitialSetting,
+  type AcpCatalogSelector,
+  type AcpConfigCatalog,
+} from './acp/acpConfigCatalog';
 import {
   ACP_IMAGE_BYTES,
   ACP_IMAGE_LIMIT,
@@ -210,6 +221,9 @@ export type WorkbenchLauncherProps = {
   endpointRows: AcpEndpointSummary[];
   endpointId: string;
   onChangeEndpointId: (endpointId: string) => void;
+  /** Mode, model and thought level chosen before launch inside Advanced Settings. */
+  acpInitialSettings?: AcpInitialSetting[];
+  onSetAcpInitialSettings?: (settings: AcpInitialSetting[]) => void;
 
   // Optional extension hooks
   onReplaceAcpState?: (state: AcpAdvancedState) => void;
@@ -319,6 +333,8 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
     endpointRows,
     endpointId,
     onChangeEndpointId,
+    acpInitialSettings = EMPTY_SETTINGS,
+    onSetAcpInitialSettings,
     onReplaceAcpState,
     onPickAdditionalFolder,
     presetStore,
@@ -401,21 +417,35 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
   const toolLabel = selectedTool?.name ?? '';
   const activeEndpoint = endpointId ? endpointRows.find((item) => item.id === endpointId) ?? null : null;
   const toolDefaultProtocol = defaultAcpProtocol(selectedTool);
+  // The tool's remembered selectors decide whether the Advanced Settings modal offers
+  // session options at all; the main launcher canvas stays minimal with no inline strip.
+  const catalogVersion = useSyncExternalStore(subscribeAcpConfigCatalog, acpConfigCatalogVersion, acpConfigCatalogVersion);
+  const settingsCatalog = useMemo(
+    () => (open && selectedToolId ? readAcpConfigCatalog(selectedToolId, acpProtocol) : null),
+    // catalogVersion re-reads after a session records a new catalog in this window.
+    [open, selectedToolId, acpProtocol, catalogVersion],
+  );
+  const showSettingsEntry = conversation && launchAcp.usable && !!settingsCatalog && !!onSetAcpInitialSettings;
+  const shownInitialSettings = useMemo(
+    () => (showSettingsEntry && settingsCatalog ? launchInitialSettings(acpInitialSettings, settingsCatalog) : EMPTY_SETTINGS),
+    [showSettingsEntry, settingsCatalog, acpInitialSettings],
+  );
 
   const advancedSections = useMemo(
     () => [
       endpointOption ? t('sessions.advancedSectionEndpoint') : null,
+      showSettingsEntry ? t('sessions.launcherSettingsLabel') : null,
       acpOptions ? t('sessions.advancedSectionAcp') : null,
       (worktreeOptions && Boolean(prepareDirectory)) ? t('sessions.advancedSectionWorktree') : null,
       resumeOption ? t('sessions.advancedSectionResume') : null,
     ].filter((item): item is string => !!item),
-    [endpointOption, acpOptions, worktreeOptions, prepareDirectory, resumeOption, t],
+    [endpointOption, showSettingsEntry, acpOptions, worktreeOptions, prepareDirectory, resumeOption, t],
   );
 
   const showAdvancedDrawer = advancedOpen && advancedSections.length > 0;
   // The dialog is named after what it holds: only worktree fields means worktree settings.
   const advancedWorktreeOnly = worktreeOptions && !!prepareDirectory
-    && !endpointOption && !acpOptions && !resumeOption;
+    && !endpointOption && !showSettingsEntry && !acpOptions && !resumeOption;
   const acpManualDependency = launchAcp.capability?.entry?.dependency && !launchAcp.capability.entry.dependency.installer
     ? launchAcp.capability.entry.dependency.name
     : null;
@@ -440,6 +470,7 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
       additionalDirectories: acpDirectories,
       systemPromptText: acpPrompt,
       mcpServers: acpServers,
+      initialSettings: shownInitialSettings,
       worktreeOptions,
       hasCustomWorktree: !!(branchDraft.trim() || baseChoice || prepareCommand.trim()),
     }),
@@ -462,6 +493,7 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
       acpDirectories,
       acpPrompt,
       acpServers,
+      shownInitialSettings,
       worktreeOptions,
       branchDraft,
       baseChoice,
@@ -1640,6 +1672,9 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
           endpointRows={endpointRows}
           endpointId={endpointId}
           onChangeEndpointId={onChangeEndpointId}
+          settingsCatalog={showSettingsEntry ? settingsCatalog : null}
+          acpInitialSettings={acpInitialSettings}
+          onSetAcpInitialSettings={onSetAcpInitialSettings}
           acpDirectories={acpDirectories}
           acpDirectoryDraft={acpDirectoryDraft}
           onChangeAcpDirectoryDraft={onChangeAcpDirectoryDraft}
@@ -1686,10 +1721,38 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
   );
 }
 
+const EMPTY_SETTINGS: AcpInitialSetting[] = [];
 const EMPTY_QUICK_PROJECTS: LauncherQuickProject[] = [];
 const EMPTY_QUICK_SESSIONS: HistorySession[] = [];
 const EMPTY_ATTACHMENTS: ComposerAttachment[] = [];
 const EMPTY_COPY_FILES: string[] = [];
+
+const SELECTOR_LABEL: Record<AcpInitialSettingSelector, string> = {
+  mode: 'sessions.acpModeLabel',
+  model: 'sessions.acpModelLabel',
+  thought_level: 'sessions.acpThoughtLabel',
+};
+
+function buildSettingSelectOptions(
+  entry: AcpCatalogSelector,
+  current: string,
+  defaultLabel: string,
+): FilterSelectOption[] {
+  const options: FilterSelectOption[] = [
+    { value: '', label: defaultLabel },
+  ];
+  if (current && !entry.options.some((choice) => choice.value === current)) {
+    options.push({ value: current, label: current });
+  }
+  for (const choice of entry.options) {
+    options.push({
+      value: choice.value,
+      label: choice.name,
+      keywords: choice.value !== choice.name ? choice.value : undefined,
+    });
+  }
+  return options;
+}
 
 function LauncherAdvancedModal({
   acpOptions,
@@ -1699,6 +1762,9 @@ function LauncherAdvancedModal({
   endpointRows,
   endpointId,
   onChangeEndpointId,
+  settingsCatalog,
+  acpInitialSettings,
+  onSetAcpInitialSettings,
   acpDirectories,
   acpDirectoryDraft,
   onChangeAcpDirectoryDraft,
@@ -1747,6 +1813,9 @@ function LauncherAdvancedModal({
   endpointRows: AcpEndpointSummary[];
   endpointId: string;
   onChangeEndpointId: (endpointId: string) => void;
+  settingsCatalog: AcpConfigCatalog | null;
+  acpInitialSettings: AcpInitialSetting[];
+  onSetAcpInitialSettings?: (settings: AcpInitialSetting[]) => void;
   acpDirectories: string[];
   acpDirectoryDraft: string;
   onChangeAcpDirectoryDraft: (value: string) => void;
@@ -1928,6 +1997,8 @@ function LauncherAdvancedModal({
     return () => { cancelled = true; };
   }, [presetStore, acpOptions]);
 
+  const shownInitial = settingsCatalog ? launchInitialSettings(acpInitialSettings, settingsCatalog) : EMPTY_SETTINGS;
+
   return (
     <div className={styles.advancedModal} data-launcher-advanced-drawer="">
       {endpointOption && (
@@ -1947,6 +2018,46 @@ function LauncherAdvancedModal({
               ))}
             </select>
           </label>
+        </section>
+      )}
+
+      {settingsCatalog && onSetAcpInitialSettings && (
+        <section className={styles.advancedSection} data-launcher-advanced-settings="">
+          <div className={styles.advancedSectionHead}>
+            <span className={styles.advancedLabel}>{t('sessions.launcherSettingsLabel')}</span>
+            {shownInitial.length > 0 && (
+              <Button
+                size="sm"
+                variant="ghost"
+                data-launcher-settings-reset=""
+                onClick={() => onSetAcpInitialSettings([])}
+              >
+                {t('sessions.launcherSettingsReset')}
+              </Button>
+            )}
+          </div>
+          <div className={styles.advancedGrid}>
+            {settingsCatalog.selectors.map((entry) => {
+              const current = shownInitial.find((item) => item.selector === entry.selector)?.value ?? '';
+              const selectorLabel = t(SELECTOR_LABEL[entry.selector]);
+              const options = buildSettingSelectOptions(entry, current, t('sessions.launcherSettingsDefault'));
+              return (
+                <div key={entry.selector} className={styles.advancedField}>
+                  <span className={styles.advancedSubLabel}>{selectorLabel}</span>
+                  <FilterSelect
+                    label={selectorLabel}
+                    value={current}
+                    options={options}
+                    variant="setting"
+                    highlighted={Boolean(current)}
+                    triggerDetail={false}
+                    triggerData={{ 'data-launcher-setting': entry.selector }}
+                    onChange={(nextValue) => onSetAcpInitialSettings(withInitialSetting(acpInitialSettings, entry.selector, nextValue, entry.configId))}
+                  />
+                </div>
+              );
+            })}
+          </div>
         </section>
       )}
 
@@ -2422,7 +2533,7 @@ function LauncherAdvancedModal({
                   systemPromptMode: acpPromptMode,
                   mcpServers: acpServers,
                   endpointId,
-                  initialSettings: [],
+                  initialSettings: acpInitialSettings,
                 }, presetName.trim())).then((saved) => {
                   setPresets((cur) => [...cur.filter((p) => p.id !== saved.id), saved]);
                   setPresetName('');

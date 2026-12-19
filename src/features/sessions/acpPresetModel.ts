@@ -79,6 +79,7 @@ export type AcpServerValidationIssue = {
 };
 
 export type AdvancedSummaryBadgeKind =
+  | 'settings'
   | 'protocol'
   | 'dirs'
   | 'prompt'
@@ -107,6 +108,7 @@ export type LaunchSummaryBadgeKind =
   | 'mode_yolo'
   | 'place_worktree'
   | 'resume'
+  | 'settings'
   | 'protocol'
   | 'dirs'
   | 'prompt'
@@ -138,6 +140,7 @@ export type LaunchOverviewInput = {
   additionalDirectories: readonly string[];
   systemPromptText: string;
   mcpServers: readonly AcpServerDraft[];
+  initialSettings?: readonly AcpInitialSetting[];
   worktreeOptions: boolean;
   hasCustomWorktree: boolean;
 };
@@ -391,6 +394,7 @@ export function summarizeAdvancedConfig(input: {
   additionalDirectories: readonly string[];
   systemPromptText: string;
   mcpServers: readonly AcpServerDraft[];
+  initialSettings?: readonly AcpInitialSetting[];
   endpointId: string;
   worktreeOptions: boolean;
   hasCustomWorktree: boolean;
@@ -405,6 +409,11 @@ export function summarizeAdvancedConfig(input: {
     activeCount += 1;
   }
   if (input.acpOptions) {
+    const settingsCount = normalizeAcpInitialSettings(input.initialSettings ?? []).length;
+    if (settingsCount > 0) {
+      badges.push({ kind: 'settings', count: settingsCount });
+      activeCount += settingsCount;
+    }
     if (input.protocol !== input.defaultProtocol || input.protocol === 'auto') {
       badges.push({ kind: 'protocol' });
       if (input.protocol !== input.defaultProtocol) activeCount += 1;
@@ -448,6 +457,7 @@ export function summarizeLaunchOverview(input: LaunchOverviewInput): LaunchOverv
     additionalDirectories: input.additionalDirectories,
     systemPromptText: input.systemPromptText,
     mcpServers: input.mcpServers,
+    initialSettings: input.initialSettings,
     endpointId: input.endpointId,
     worktreeOptions: input.worktreeOptions,
     hasCustomWorktree: input.hasCustomWorktree,

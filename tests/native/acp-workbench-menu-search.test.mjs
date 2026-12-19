@@ -56,6 +56,8 @@ const STAGE_LABELS = {
   splitViewShortcut: 'Ctrl+Shift+D',
   continueOnMobile: '在手机上继续',
   continueOnMobileHint: '接力二维码提示',
+  globalInbox: '全局待办',
+  globalInboxShortcut: 'Ctrl+Shift+I',
   closeLabel: '关闭会话',
   closeHint: '关闭提示',
 };
@@ -147,6 +149,7 @@ test('buildStageMoreMenu produces a tiered <=8 level-1 menu with a More submenu,
   let toggledSplit = 0;
   let openedMobile = 0;
   let openedFind = 0;
+  let openedInbox = 0;
   const nodes = buildStageMoreMenu({
     isAcp: true,
     acpIsLive: true,
@@ -174,6 +177,7 @@ test('buildStageMoreMenu produces a tiered <=8 level-1 menu with a More submenu,
     splitActive: true,
     splitDisabled: false,
     canContinueOnMobile: true,
+    inboxCount: 2,
     labels: { ...STAGE_LABELS, archiveLabel: '归档会话', moreSubmenuLabel: '更多' },
     callbacks: {
       onRevokeGrants: () => { revoked += 1; },
@@ -183,6 +187,7 @@ test('buildStageMoreMenu produces a tiered <=8 level-1 menu with a More submenu,
       onToggleOutline: () => { toggledOutline += 1; },
       onToggleSplit: () => { toggledSplit += 1; },
       onContinueOnMobile: () => { openedMobile += 1; },
+      onOpenInbox: () => { openedInbox += 1; },
     },
   });
 
@@ -226,6 +231,13 @@ test('buildStageMoreMenu produces a tiered <=8 level-1 menu with a More submenu,
   assert.equal(byId.get('mobile-handoff')?.dataAttrs?.['data-stage-menu-mobile'], '');
   byId.get('mobile-handoff')?.onSelect?.();
   assert.equal(openedMobile, 1);
+
+  assert.equal(byId.get('global-inbox')?.dataAttrs?.['data-stage-menu-inbox'], '');
+  assert.equal(byId.get('global-inbox')?.icon, 'bell');
+  assert.equal(byId.get('global-inbox')?.shortcut, 'Ctrl+Shift+I');
+  assert.equal(byId.get('global-inbox')?.badge, 2);
+  byId.get('global-inbox')?.onSelect?.();
+  assert.equal(openedInbox, 1);
 
   assert.equal(byId.get('task-changes')?.dataAttrs?.['data-stage-menu-twiglane'], '');
 

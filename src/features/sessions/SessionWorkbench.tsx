@@ -69,6 +69,7 @@ import {
   remapAcpDraft,
   writeAcpDraft,
 } from './acp/acpDraftStorage';
+import { launchInitialSettings, readAcpConfigCatalog } from './acp/acpConfigCatalog';
 import { isAcpDetailChord, readAcpDetail, toggleAcpDetail } from './acp/acpDetailContext';
 import { clearDiffComments, remapDiffComments } from './acp/diffCommentsModel';
 import { clearDiffKept, remapDiffKept } from './acp/diffKeptModel';
@@ -88,6 +89,7 @@ import type {
   AcpAttachment,
   AcpEndpointSummary,
   AcpEvent,
+  AcpInitialSetting,
   AcpMcpServer,
   AcpProtocolPreference,
   AcpSessionEnvironment,
@@ -884,7 +886,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   const [inboxOpen, setInboxOpen] = useState(false);
   const inboxAnchorRef = useRef<HTMLElement | null>(null);
   const toggleInbox = useCallback((anchor?: HTMLElement | null) => {
-    if (anchor) inboxAnchorRef.current = anchor;
+    inboxAnchorRef.current = anchor ?? null;
     setInboxOpen((v) => !v);
   }, []);
   const inboxWaitSinceRef = useRef<Map<string, number>>(new Map());
@@ -1106,6 +1108,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   const [acpPrompt, setAcpPrompt] = useState('');
   const [acpPromptMode, setAcpPromptMode] = useState<AcpSystemPromptMode>('append');
   const [acpServers, setAcpServers] = useState<AcpServerDraft[]>([]);
+  // Mode, model and thought level of the next conversation. Empty keeps every agent
+  // default; the launcher's Advanced Settings modal only shows them once the tool has a catalog.
+  const [acpInitialSettings, setAcpInitialSettings] = useState<AcpInitialSetting[]>([]);
   const [inspectorPrefs, setInspectorPrefs] = useState<Record<string, boolean | null>>({});
   const [inspectorStates, setInspectorStates] = useState<Record<string, AcpInspectorSummary>>({});
   const [launchingNew, setLaunchingNew] = useState(false);
@@ -3847,6 +3852,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     setAcpPrompt('');
     setAcpPromptMode('append');
     setAcpServers([]);
+    setAcpInitialSettings([]);
     setInteractionChoice(prefill?.interaction ?? null);
     setNewDialogOpen(true);
   }
@@ -4189,6 +4195,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       )
         ? businessSelection
         : null;
+      const effectiveInitialSettings = !fallback && dialogInteraction === 'acp'
+        ? launchInitialSettings(acpInitialSettings, readAcpConfigCatalog(effectiveLaunchToolId, acpProtocol))
+        : [];
       const request: LaunchRequest = {
         ...(effectiveBusinessSelection ? { workspaceId: effectiveBusinessSelection.workspaceId, repositoryId: effectiveBusinessSelection.repositoryId } : {}),
         toolId: effectiveLaunchToolId,
@@ -4216,17 +4225,19 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           ...(acpDirectories.length ? { additionalDirectories: acpDirectories } : {}),
           ...(acpPrompt.trim() ? { systemPrompt: { text: acpPrompt.trim(), mode: acpPromptMode } } : {}),
           ...(acpServerSpecs().length ? { mcpServers: acpServerSpecs() } : {}),
+          ...(effectiveInitialSettings.length ? { acpInitialSettings: effectiveInitialSettings } : {}),
         } : {}),
       };
       const launchAcpEnv: AcpSessionEnvironment | null = !fallback && dialogInteraction === 'acp'
         ? (() => {
           const servers = acpServerSpecs();
-          const hasEnv = acpDirectories.length > 0 || !!acpPrompt.trim() || servers.length > 0;
+          const hasEnv = acpDirectories.length > 0 || !!acpPrompt.trim() || servers.length > 0 || effectiveInitialSettings.length > 0;
           if (!hasEnv) return null;
           return {
             ...(acpDirectories.length ? { additionalDirectories: [...acpDirectories] } : {}),
             ...(acpPrompt.trim() ? { systemPrompt: { text: acpPrompt.trim(), mode: acpPromptMode } } : {}),
             ...(servers.length ? { mcpServers: servers } : {}),
+            ...(effectiveInitialSettings.length ? { initialSettings: effectiveInitialSettings } : {}),
           };
         })()
         : null;
@@ -6950,12 +6961,12 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     selectedId,
   }).renderedIds, [railSessions, endedCollapsed, archivedCollapsed, collapsedProjects, railSearch, selectedId]);
   switchableSessionIdsRef.current = switchableSessionIds;
-  const railInboxSlot = <GlobalInboxTrigger
+  const railInboxSlot = globalInboxItems.length > 0 ? <GlobalInboxTrigger
     open={inboxOpen}
     compact
     items={globalInboxItems}
     onToggle={toggleInbox}
-  />;
+  /> : null;
   const rail = <SessionRail sessions={railSessions} total={scopedSessions.length} inboxSlot={railInboxSlot} collapsedProjects={collapsedProjects} onToggleProjectGroup={railToggleProjectGroup} onNewSessionForProject={railNewSessionForProject} renamingSessionId={renamingSessionId} onCommitRename={railCommitRename} onCancelRename={railCancelRename} running={runningCount} ended={endedCount} search={railSearch} selectedId={selectedId} narrow={false} slim={railDocked && railSlim} docked={railDocked} drawer={!railDocked} busy={!!busy} canLaunch={terminalTools.length > 0}
     endedCollapsed={endedCollapsed} archivedCollapsed={archivedCollapsed}
     onToggleEnded={toggleEndedCollapsed} onToggleArchived={toggleArchivedCollapsed} onSearch={setRailSearch} onSelect={railSelect} onNewSession={railNewSession} onOpenMenu={railOpenMenu} onRemove={railRemove} onClearEnded={railClearEnded} onClearArchived={railClearArchived} onToggleSlim={railToggleSlim} onReorder={railReorder} />;
@@ -7384,7 +7395,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                   </span>}
                   {current.running && writeRecoveryNeeded && <span className={styles.actionGroup}><Button variant="ghost" size="sm" className={`${styles.toolButton} ${styles.reattachBtn}`} aria-label={t('common.remoteWrite.open')} title={t('common.remoteWrite.unknown')} disabled={!!busy} onClick={() => requestWriteRecovery(remoteTargetId)} icon={<Icon name="alert" size={14} />}><span className={styles.toolLabel}>{t('common.remoteWrite.open')}</span></Button></span>}
                   <span ref={stageToolsAnchorRef} className={styles.actionGroup}>
-                    {(!railDocked || railSlim || focusMode) && (
+                    {globalInboxItems.length > 0 && (!railDocked || railSlim || focusMode) && (
                       <GlobalInboxTrigger
                         open={inboxOpen}
                         compact={tightFrame || compactFrame}
@@ -7835,7 +7846,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           }}
           windowChrome={stageWindowChrome}
           captionSlotRef={launcherOpen && wideShell ? captionSlotRef : undefined}
-          inboxSlot={(!showRail || !railDocked || railSlim || focusMode) ? (
+          inboxSlot={globalInboxItems.length > 0 && (!showRail || !railDocked || railSlim || focusMode) ? (
             <GlobalInboxTrigger
               open={inboxOpen}
               compact={tightFrame || compactFrame}
@@ -7982,6 +7993,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           endpointRows={endpointRows}
           endpointId={endpointId}
           onChangeEndpointId={(next) => { setEndpointId(next); setDialogError(''); }}
+          acpInitialSettings={acpInitialSettings}
+          onSetAcpInitialSettings={setAcpInitialSettings}
           onReplaceAcpState={(state) => {
             acpProtocolTouched.current = true;
             setAcpProtocol(state.protocol);
@@ -7990,6 +8003,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
             setAcpPromptMode(state.systemPromptMode);
             setAcpServers(state.mcpServers);
             setEndpointId(state.endpointId);
+            setAcpInitialSettings(state.initialSettings ?? []);
             setDialogError('');
           }}
           onPickAdditionalFolder={pickAdditionalAcpFolder}
@@ -8322,6 +8336,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           splitActive: !!split,
           splitDisabled: !split && !canSplitStage,
           canContinueOnMobile: nativeAvailable && !!onOpenMobileHandoff,
+          inboxCount: globalInboxItems.length,
           labels: {
             acpDetailView: t('sessions.acpDetailView'),
             acpDetailViewHint: t('sessions.acpDetailViewHint'),
@@ -8362,6 +8377,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
             splitViewShortcut: `${modLabel}+Shift+D`,
             continueOnMobile: t('sessions.continueOnMobile'),
             continueOnMobileHint: t('sessions.continueOnMobileHint'),
+            globalInbox: t('sessions.inboxTitle'),
+            globalInboxShortcut: `${modLabel}+Shift+I`,
             closeLabel: conversation ? t('sessions.acpCloseConversation') : session.running ? t('sessions.end') : t('sessions.closeTab'),
             closeHint: conversation ? t('sessions.acpCloseHint') : undefined,
           },
@@ -8423,6 +8440,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                 title: sessionTitle ? stableTitle(sessionTitle) : name,
               });
             },
+            onOpenInbox: () => toggleInbox(),
             onClose: () => { void endSession(session); },
           },
         });

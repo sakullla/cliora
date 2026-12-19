@@ -50,6 +50,8 @@ const LABELS = {
   splitViewShortcut: 'Ctrl+Shift+D',
   continueOnMobile: '在手机上继续',
   continueOnMobileHint: '接力二维码提示',
+  globalInbox: '全局待办',
+  globalInboxShortcut: 'Ctrl+Shift+I',
   closeLabel: '关闭会话',
   closeHint: '关闭提示',
 };
@@ -125,7 +127,7 @@ test('the stage More menu stays <= 8 level-1 entries, folds secondary items into
   assert.deepEqual(dividers, ['stage-group-session', 'stage-group-more', 'stage-group-danger']);
 
   assert.deepEqual(groupsOf(submenus[0].items), [
-    ['stage-open-ide', 'companion-terminal', 'acp-outline', 'stage-split', 'mobile-handoff'],
+    ['stage-open-ide', 'companion-terminal', 'acp-outline', 'stage-split', 'mobile-handoff', 'global-inbox'],
     ['clone-beside', 'acp-fork', 'acp-fallback-terminal'],
     ['pin-session', 'open-folder', 'task-changes', 'copy-path', 'acp-export', 'acp-diagnostics', 'acp-revoke-grants'],
     ['acp-detail-view', 'appearance', 'shortcuts'],
@@ -154,6 +156,7 @@ test('the stage More menu gives each entry its own unique icon across level 1 an
   assert.equal(icon.get('acp-outline'), 'quote');
   assert.equal(icon.get('stage-split'), 'columns');
   assert.equal(icon.get('mobile-handoff'), 'connections');
+  assert.equal(icon.get('global-inbox'), 'bell');
   assert.equal(icon.get('clone-beside'), 'splitPlus');
   assert.equal(icon.get('open-folder'), 'folderOpen');
   assert.equal(icon.get('copy-path'), 'copy');
@@ -191,7 +194,7 @@ test('terminal and remote variants stay <= 8 level-1 entries with clean More sub
   ]);
   const termMore = terminal.find((node) => node.kind === 'submenu');
   assert.deepEqual(groupsOf(termMore.items), [
-    ['stage-open-ide', 'companion-terminal', 'stage-split', 'mobile-handoff'],
+    ['stage-open-ide', 'companion-terminal', 'stage-split', 'mobile-handoff', 'global-inbox'],
     ['clone-beside'],
     ['pin-session', 'open-folder', 'task-changes', 'copy-path'],
     ['appearance', 'shortcuts'],
@@ -240,7 +243,7 @@ test('terminal and remote variants stay <= 8 level-1 entries with clean More sub
   ]);
   const remoteMore = remote.find((node) => node.kind === 'submenu');
   assert.deepEqual(groupsOf(remoteMore.items), [
-    ['acp-outline', 'stage-split', 'mobile-handoff'],
+    ['acp-outline', 'stage-split', 'mobile-handoff', 'global-inbox'],
     ['clone-beside', 'acp-summary', 'acp-fallback-terminal'],
     ['pin-session', 'task-changes', 'copy-path', 'acp-export', 'acp-diagnostics'],
     ['acp-detail-view', 'appearance', 'shortcuts'],
@@ -264,12 +267,13 @@ test('the session rail menu includes archive, drops duplicate delete-history, an
     assert.equal(icon.get('copy-path'), 'copy');
     assert.equal(icon.get('acp-revoke-grants'), 'shieldOff');
     assert.equal(icon.has('acp-delete-history'), false);
+    assert.equal(icon.has('global-inbox'), false);
   }
 });
 
 test('the menu icons exist in the shared icon set', () => {
   const iconSrc = readFileSync(new URL('../../src/components/Icon.tsx', import.meta.url), 'utf8');
-  for (const name of ['archive', 'folderOpen', 'shieldOff', 'gitCompare', 'more', 'splitPlus', 'search', 'arrowUpRight', 'tool', 'quote', 'columns', 'connections']) {
+  for (const name of ['archive', 'folderOpen', 'shieldOff', 'gitCompare', 'more', 'splitPlus', 'search', 'arrowUpRight', 'tool', 'quote', 'columns', 'connections', 'bell']) {
     assert.match(iconSrc, new RegExp(`'${name}'`), `IconName lacks ${name}`);
     assert.match(iconSrc, new RegExp(`\\n  ${name}: '`), `icon path for ${name} is missing`);
   }

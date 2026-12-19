@@ -194,6 +194,27 @@ test('summarizeAdvancedConfig counts non-default settings and produces ordered b
     { kind: 'mcp', count: 1 },
     { kind: 'worktree' },
   ]);
+
+  const withSettings = summarizeAdvancedConfig({
+    acpOptions: true,
+    defaultProtocol: 'v1',
+    protocol: 'v1',
+    additionalDirectories: [],
+    systemPromptText: '',
+    mcpServers: [],
+    initialSettings: [
+      { selector: 'model', configId: 'model', value: 'gpt-5-codex' },
+      { selector: 'thought_level', configId: 'thought_level', value: 'high' },
+      { selector: 'mode', value: '  ' },
+    ],
+    endpointId: '',
+    worktreeOptions: false,
+    hasCustomWorktree: false,
+    resumeOption: false,
+    resumeLatest: false,
+  });
+  assert.equal(withSettings.activeCount, 2);
+  assert.deepEqual(withSettings.badges, [{ kind: 'settings', count: 2 }]);
 });
 
 test('summarizeLaunchOverview projects collapsed trigger badges and override count accurately', () => {
@@ -254,12 +275,17 @@ test('summarizeLaunchOverview projects collapsed trigger badges and override cou
     hasCustomWorktree: false,
     additionalDirectories: ['/work/docs'],
     systemPromptText: 'Be brief',
+    initialSettings: [
+      { selector: 'model', configId: 'model', value: 'claude-opus-4-1' },
+      { selector: 'thought_level', configId: 'thought_level', value: 'high' },
+    ],
   });
-  assert.equal(customized.activeCount, 5);
+  assert.equal(customized.activeCount, 7);
   assert.deepEqual(customized.badges, [
     { kind: 'access_acp', tone: 'accent' },
     { kind: 'mode_yolo', tone: 'warning' },
     { kind: 'place_worktree', tone: 'accent' },
+    { kind: 'settings', tone: 'accent', count: 2 },
     { kind: 'dirs', tone: 'accent', count: 1 },
     { kind: 'prompt', tone: 'accent', count: undefined },
   ]);

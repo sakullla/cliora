@@ -81,9 +81,8 @@ export function GlobalInboxTrigger({
     [items],
   );
   const totalCount = items.length;
-  const triggerAria = totalCount > 0
-    ? t('sessions.inboxTriggerLabel', { count: totalCount })
-    : t('sessions.inboxTriggerEmpty');
+  if (totalCount === 0) return null;
+  const triggerAria = t('sessions.inboxTriggerLabel', { count: totalCount });
 
   return (
     <span className={styles.wrap}>
@@ -168,7 +167,20 @@ export function GlobalInboxPanel({
       window.removeEventListener('resize', updatePosition);
       window.removeEventListener('scroll', updatePosition, true);
     };
-  }, [open, anchorEl]);
+  }, [open, anchorEl, items.length]);
+
+  useEffect(() => {
+    if (!open) return;
+    panelRef.current?.focus({ preventScroll: true });
+  }, [open]);
+
+  useEffect(() => {
+    if (!open || items.length > 0) return;
+    const active = document.activeElement;
+    if (!active || active === document.body || !active.isConnected) {
+      panelRef.current?.focus({ preventScroll: true });
+    }
+  }, [open, items.length]);
 
   useEffect(() => {
     if (!open) return;
@@ -207,6 +219,7 @@ export function GlobalInboxPanel({
   return createPortal(
     <div
       ref={panelRef}
+      tabIndex={-1}
       className={styles.popover}
       role="dialog"
       aria-label={t('sessions.inboxTitle')}

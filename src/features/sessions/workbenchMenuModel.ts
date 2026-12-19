@@ -117,6 +117,8 @@ export type StageMoreMenuLabels = {
   splitViewShortcut?: string;
   continueOnMobile?: string;
   continueOnMobileHint?: string;
+  globalInbox?: string;
+  globalInboxShortcut?: string;
   closeLabel: string;
   closeHint?: string;
 };
@@ -153,6 +155,7 @@ export type StageMoreMenuCallbacks = {
   onToggleOutline?: () => void;
   onToggleSplit?: () => void;
   onContinueOnMobile?: () => void;
+  onOpenInbox?: () => void;
   onClose?: () => void;
 };
 
@@ -195,13 +198,14 @@ export type StageMoreMenuContext = {
   splitActive?: boolean;
   splitDisabled?: boolean;
   canContinueOnMobile?: boolean;
+  inboxCount?: number;
   labels: StageMoreMenuLabels;
   callbacks?: StageMoreMenuCallbacks;
 };
 
 export type SessionRowMenuLabels = Omit<
   StageMoreMenuLabels,
-  'taskChanges' | 'reviewHint' | 'menuAppearance' | 'menuShortcuts' | 'moreSubmenuLabel' | 'acpAutoApprove' | 'acpAutoApproveHint' | 'acpDetailView' | 'acpDetailViewHint' | 'findLabel' | 'findShortcut' | 'openInIde' | 'companionTerminal' | 'companionTerminalShortcut' | 'acpOutline' | 'acpOutlineShortcut' | 'splitView' | 'splitViewShortcut' | 'continueOnMobileHint'
+  'taskChanges' | 'reviewHint' | 'menuAppearance' | 'menuShortcuts' | 'moreSubmenuLabel' | 'acpAutoApprove' | 'acpAutoApproveHint' | 'acpDetailView' | 'acpDetailViewHint' | 'findLabel' | 'findShortcut' | 'openInIde' | 'companionTerminal' | 'companionTerminalShortcut' | 'acpOutline' | 'acpOutlineShortcut' | 'splitView' | 'splitViewShortcut' | 'continueOnMobileHint' | 'globalInbox' | 'globalInboxShortcut'
 > & {
   openBeside?: string;
   continueOnMobile?: string;
@@ -209,7 +213,7 @@ export type SessionRowMenuLabels = Omit<
 
 export type SessionRowMenuCallbacks = Omit<
   StageMoreMenuCallbacks,
-  'onTaskChanges' | 'onAppearance' | 'onShortcuts' | 'onToggleAutoApprove' | 'onToggleDetailView' | 'onFind' | 'onOpenInIde' | 'onToggleCompanionTerminal' | 'onToggleOutline' | 'onToggleSplit'
+  'onTaskChanges' | 'onAppearance' | 'onShortcuts' | 'onToggleAutoApprove' | 'onToggleDetailView' | 'onFind' | 'onOpenInIde' | 'onToggleCompanionTerminal' | 'onToggleOutline' | 'onToggleSplit' | 'onOpenInbox'
 > & {
   onOpenBeside?: () => void;
   onContinueOnMobile?: () => void;
@@ -217,7 +221,7 @@ export type SessionRowMenuCallbacks = Omit<
 
 export type SessionRowMenuContext = Omit<
   StageMoreMenuContext,
-  'reviewBusy' | 'labels' | 'callbacks' | 'autoApprove' | 'detailView' | 'findOpen' | 'canOpenInIde' | 'canCompanionTerminal' | 'companionOpen' | 'outlineOpen' | 'showSplit' | 'splitActive' | 'splitDisabled' | 'canContinueOnMobile'
+  'reviewBusy' | 'labels' | 'callbacks' | 'autoApprove' | 'detailView' | 'findOpen' | 'canOpenInIde' | 'canCompanionTerminal' | 'companionOpen' | 'outlineOpen' | 'showSplit' | 'splitActive' | 'splitDisabled' | 'canContinueOnMobile' | 'inboxCount'
 > & {
   canOpenBeside: boolean;
   labels: SessionRowMenuLabels;
@@ -461,6 +465,18 @@ export function buildStageMoreMenu(ctx: StageMoreMenuContext): WorkbenchMenuNode
       ariaDescription: labels.continueOnMobileHint,
       dataAttrs: { 'data-stage-menu-mobile': '' },
       onSelect: callbacks?.onContinueOnMobile,
+    });
+  }
+  if (labels.globalInbox) {
+    moreItems.push({
+      kind: 'action',
+      id: 'global-inbox',
+      label: labels.globalInbox,
+      icon: 'bell',
+      shortcut: labels.globalInboxShortcut,
+      badge: (ctx.inboxCount ?? 0) > 0 ? ctx.inboxCount : undefined,
+      dataAttrs: { 'data-stage-menu-inbox': '' },
+      onSelect: callbacks?.onOpenInbox,
     });
   }
   if (moreItems.length > 0) {
