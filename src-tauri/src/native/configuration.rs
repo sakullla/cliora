@@ -442,7 +442,7 @@ pub fn open_with_common(
         return Err("此 CLI 尚无专属配置编辑能力，请使用原有原文编辑入口".into());
     }
     let baseline_files = profile.files.clone();
-    Ok(refresh(
+    let draft = refresh(
         registry,
         ConfigurationDraft {
             session_id,
@@ -458,7 +458,27 @@ pub fn open_with_common(
             subject: None, context_id: None, project_path: None, descriptor: None,
             draft_connection: None, credential: None, catalog_support: None, credential_status: None, source_capabilities: Vec::new(), remote_target_id: None,
         },
-    ))
+    );
+    check_public_draft(registry, &draft)?;
+    Ok(draft)
+}
+
+/// Ordinary validation errors keep the editable document. A rejected private
+/// field must not be included in either the draft or its public baseline.
+pub(crate) fn check_public_draft(registry: &Registry, draft: &ConfigurationDraft) -> Result<(), String> {
+    if draft.issues.is_empty() { return Ok(()); }
+    let adapter = registry.get(&draft.profile.tool).ok_or("未注册的 CLI 适配器")?;
+    for (role, text) in &draft.profile.files {
+        let kind = adapter.file_kind(role)?;
+        // Syntax errors stay editable. Only reject credentials the adapter
+        // marks as private and explicitly excludes from ordinary drafts.
+        if let Ok(parsed) = format::parse(kind, text) {
+            if adapter.has_native_secret(role, &parsed) {
+                adapter.validate_draft(role, &parsed)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 pub fn replace_text(
@@ -467,7 +487,7 @@ pub fn replace_text(
     files: BTreeMap<String, String>,
 ) -> ConfigurationDraft {
     let previous = documents(registry, &draft.profile).ok();
-    draft.profile.files = files;
+    let previous_files = std::mem::replace(&mut draft.profile.files, files);
     draft.revision += 1;
     let coordination = (|| {
         profile::validate_registered_files(registry, &draft.profile.tool, &draft.profile.files)?;
@@ -498,6 +518,9 @@ pub fn replace_text(
     })();
     if let Err(error) = coordination {
         draft.issues = vec![issue(error)];
+        if check_public_draft(registry, &draft).is_err() {
+            draft.profile.files = previous_files;
+        }
         return draft;
     }
     refresh(registry, draft)

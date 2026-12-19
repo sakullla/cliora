@@ -2326,14 +2326,13 @@ mod tests {
             .unwrap()
             .is_empty());
         // The published catalog derives launchability from the port, and the
-        // default trait refuses selections for every other CLI.
+        // default trait refuses selections for CLIs without a flag.
         assert!(crate::adapters::PublishedDescriptor::from_adapter(&Antigravity).agent_launch_available);
         let grok = crate::adapters::Registry::builtins().get("grok").unwrap();
         assert!(!crate::adapters::PublishedDescriptor::from_adapter(grok).agent_launch_available);
         assert!(grok.launch_agent_args(Some("probe")).is_err());
         assert!(grok.launch_agent_args(None).unwrap().is_empty());
-        // Only antigravity has verified the flag so far: no other builtin
-        // publishes agent launchability.
+        // Each CLI publishes only its independently verified launch flag.
         let publishers: Vec<&str> = crate::adapters::Registry::builtins()
             .iter()
             .filter(|adapter| {
@@ -2341,7 +2340,7 @@ mod tests {
             })
             .map(crate::adapters::contract::CliAdapter::id)
             .collect();
-        assert_eq!(publishers, ["antigravity"]);
+        assert_eq!(publishers, ["antigravity", "copilot"]);
     }
 
     #[test]

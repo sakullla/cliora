@@ -182,10 +182,10 @@ impl CliAdapter for Copilot {
         }
     }
     fn has_native_secret(&self, _: &str, root: &Value) -> bool {
-        super::native_settings::contains_secret(root)
+        settings::SETTINGS.contains_secret(root)
     }
     fn validate_draft(&self, _: &str, root: &Value) -> Result<(), String> {
-        super::native_settings::validate_draft(root)
+        settings::SETTINGS.validate_draft(root)
     }
     fn inspect_values(&self, settings: &Value, _: &Value, _: &Value) -> InspectionFields {
         InspectionFields {

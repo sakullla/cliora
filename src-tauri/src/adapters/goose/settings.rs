@@ -38,6 +38,7 @@ fn available(root: &Value) -> Vec<String> {
         .collect()
 }
 pub static SETTINGS: Settings = Settings {
+    mcp_table: Some("extensions"),
     fields: &[
         Setting("provider", "当前供应商", "string", &[]),
         Setting("model", "供应商模型", "string", &[]),

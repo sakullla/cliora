@@ -217,7 +217,7 @@ fn timestamp() -> u64 {
         .map_or(0, |time| time.as_secs())
 }
 
-fn is_reference(value: &str) -> bool {
+pub(crate) fn is_reference(value: &str) -> bool {
     let value = value.strip_prefix("Bearer ").unwrap_or(value);
     let reference = value
         .strip_prefix("${")
@@ -231,7 +231,7 @@ fn is_reference(value: &str) -> bool {
     })
 }
 
-fn sensitive_key(name: &str) -> bool {
+pub(crate) fn sensitive_key(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     ["key", "token", "secret", "authorization", "password"]
         .iter()

@@ -7,6 +7,7 @@ use crate::native::{
     format::FileKind,
     profile::{Connection, RegisteredProfile},
 };
+use crate::resources::mcp;
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, io::Read, path::PathBuf};
 
@@ -17,41 +18,66 @@ pub struct Setting(
     pub &'static [&'static str],
 );
 pub struct Settings {
+    pub mcp_table: Option<&'static str>,
     pub fields: &'static [Setting],
     pub path: fn(&Value, &str) -> Option<Vec<String>>,
     pub check: fn(&Value, &str, &Value) -> bool,
     pub choices: fn(&Value) -> Vec<String>,
 }
-pub fn contains_secret(value: &Value) -> bool {
-    // Environment dictionaries from extensions can contain provider-specific
-    // credential names beyond the generic profile's literal key vocabulary.
-    fn literal(value: &Value) -> bool {
-        match value {
-            Value::Object(map) => map.iter().any(|(key, value)| {
-                let normalized = key.to_ascii_lowercase().replace(['_', '-'], "");
-                let credential = ["apikey", "token", "password", "secret", "authorization"]
-                    .iter()
-                    .any(|suffix| normalized.ends_with(suffix));
-                credential
-                    && value.as_str().is_some_and(|text| {
-                        !text.is_empty() && crate::native::profile::env_ref_name(text).is_none()
-                    })
-                    || literal(value)
-            }),
-            Value::Array(items) => items.iter().any(literal),
-            _ => false,
-        }
-    }
-    literal(value) || crate::native::profile::reject_plaintext_secrets(value).is_err()
-}
-
-pub fn validate_draft(root: &Value) -> Result<(), String> {
-    if !root.is_object() || contains_secret(root) {
-        return Err("原生配置必须是对象，凭据请交给 CLI 管理或改用环境变量引用".into());
-    }
-    Ok(())
-}
 impl Settings {
+    fn mcp_credential(&self, path: &[String]) -> bool {
+        let path = if path.first().is_some_and(|role| role == "settings") {
+            &path[1..]
+        } else {
+            path
+        };
+        matches!(path, [table, _, dictionary, key]
+            if self.mcp_table == Some(table.as_str())
+                && matches!(dictionary.as_str(), "envs" | "env" | "environment" | "headers" | "http_headers")
+                && mcp::sensitive_key(key))
+    }
+
+    pub fn contains_secret(&self, value: &Value) -> bool {
+        // Environment dictionaries from extensions can contain provider-specific
+        // credential names beyond the generic profile's literal key vocabulary.
+        fn literal(settings: &Settings, value: &Value, path: &mut Vec<String>) -> bool {
+            match value {
+                Value::Object(map) => map.iter().any(|(key, value)| {
+                    path.push(key.clone());
+                    let hidden = if settings.mcp_credential(path) {
+                        !settings.portable_reference_valid(path, value)
+                    } else {
+                        let normalized = key.to_ascii_lowercase().replace(['_', '-'], "");
+                        let credential = ["apikey", "token", "password", "secret", "authorization"]
+                            .iter()
+                            .any(|suffix| normalized.ends_with(suffix));
+                        credential
+                            && value.as_str().is_some_and(|text| {
+                                !text.is_empty()
+                                    && crate::native::profile::env_ref_name(text).is_none()
+                            })
+                            || literal(settings, value, path)
+                    };
+                    path.pop();
+                    hidden
+                }),
+                Value::Array(items) => items.iter().any(|v| literal(settings, v, path)),
+                _ => false,
+            }
+        }
+        literal(self, value, &mut vec![])
+            || crate::native::profile::reject_plaintext_secrets_with(value, &|path, text| {
+                self.mcp_credential(path) && mcp::is_reference(text)
+            })
+            .is_err()
+    }
+
+    pub fn validate_draft(&self, root: &Value) -> Result<(), String> {
+        if !root.is_object() || self.contains_secret(root) {
+            return Err("原生配置必须是对象，凭据请交给 CLI 管理或改用环境变量引用".into());
+        }
+        Ok(())
+    }
     fn resolved(&self, docs: &Documents, id: &str) -> Option<Vec<String>> {
         self.fields.iter().find(|f| f.0 == id)?;
         (self.path)(docs.get("settings").unwrap_or(&Value::Null), id)
@@ -75,6 +101,16 @@ impl Settings {
     }
 }
 impl ConfigurationAdapter for Settings {
+    fn portable_field_kind(&self, path: &[String]) -> PortableFieldKind {
+        if self.mcp_credential(path) {
+            PortableFieldKind::CredentialReference
+        } else {
+            PortableFieldKind::Unknown
+        }
+    }
+    fn portable_reference_valid(&self, path: &[String], value: &Value) -> bool {
+        self.mcp_credential(path) && value.as_str().is_some_and(mcp::is_reference)
+    }
     fn describe(&self, _: Scope) -> ConfigurationDescriptor {
         ConfigurationDescriptor {
             version: EDITING_VERSION,
@@ -165,7 +201,7 @@ impl ConfigurationAdapter for Settings {
         let Some(root) = docs.get("settings") else {
             return vec![];
         };
-        if !root.is_object() || contains_secret(root) {
+        if !root.is_object() || self.contains_secret(root) {
             return vec![ConfigurationIssue {
                 target: json!("settings"),
                 field: None,
@@ -336,6 +372,137 @@ mod tests {
             Ok(())
         }
     }
+    #[test]
+    fn goose_extension_secrets_stay_out_of_drafts_named_profiles_and_save_results() {
+        let registry = Registry::builtins();
+        let adapter = registry.get("goose").unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let db = Database::open(&temp.path().join("test.db")).unwrap();
+        let sessions = DraftSessions::default();
+        let store = Store::default();
+        let files = adapter.native_files(Scope::Global, temp.path(), None, true);
+        let path = Path::new(&files[0].path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let original = r#"GOOSE_MODE: approve
+extensions:
+  test:
+    type: stdio
+    envs:
+      AWS_SECRET_ACCESS_KEY: ENV_CANARY
+      PUBLIC_FLAG: keep
+      APP_TOKEN: ${APP_TOKEN}
+  web:
+    type: streamable_http
+    headers:
+      X-Secret-Value: HEADER_CANARY
+      Authorization: Bearer ${MY_TOKEN}
+      Accept: application/json
+"#;
+        fs::write(path, original).unwrap();
+        let request = |id: &str, subject, profile| ConfigurationBeginRequest {
+            tool_id: "goose".into(),
+            scope: Scope::Global,
+            project_path: None,
+            session_id: id.into(),
+            subject,
+            profile,
+            remote_target_id: None,
+            remote_common: None,
+            remote_files: BTreeMap::new(),
+        };
+        let draft = sessions
+            .begin(
+                &registry,
+                &db,
+                request("current", ConfigurationSubject::Current, None),
+                None,
+                files.clone(),
+                None,
+            )
+            .unwrap();
+        assert!(draft.issues.is_empty(), "{:?}", draft.issues);
+        for text in [
+            &draft.profile.files["settings"],
+            &draft.baseline_files["settings"],
+        ] {
+            assert!(!text.contains("CANARY"));
+            assert!(text.contains("PUBLIC_FLAG") && text.contains("application/json"));
+            assert!(text.contains("${APP_TOKEN}") && text.contains("Bearer ${MY_TOKEN}"));
+        }
+        assert!(!serde_json::to_string(&draft).unwrap().contains("CANARY"));
+        let mut named = draft.profile.clone();
+        named.files.insert("settings".into(), original.into());
+        assert!(sessions
+            .begin(
+                &registry,
+                &db,
+                request(
+                    "private",
+                    ConfigurationSubject::Profile,
+                    Some(named.clone())
+                ),
+                None,
+                vec![],
+                None
+            )
+            .is_err());
+        for (dictionary, key) in [
+            ("envs", "AWS_SECRET_ACCESS_KEY"),
+            ("headers", "X-Secret-Value"),
+        ] {
+            let raw =
+                format!("extensions:\n  test:\n    {dictionary}:\n      {key}: PRIVATE_CANARY\n");
+            let file = BTreeMap::from([("settings".into(), raw)]);
+            assert!(
+                crate::native::profile::validate_registered_files(&registry, "goose", &file)
+                    .is_err()
+            );
+        }
+        let public = sessions
+            .begin(
+                &registry,
+                &db,
+                request(
+                    "public",
+                    ConfigurationSubject::Profile,
+                    Some(draft.profile.clone()),
+                ),
+                None,
+                vec![],
+                None,
+            )
+            .unwrap();
+        let rejected = sessions.raw(&registry, public, named.files).unwrap();
+        assert!(!rejected.issues.is_empty());
+        assert!(!serde_json::to_string(&rejected).unwrap().contains("CANARY"));
+        assert!(sessions
+            .save_database(&registry, &db, &store, rejected)
+            .is_err());
+        let draft = sessions
+            .edit(
+                &registry,
+                draft,
+                ConfigurationAction {
+                    version: EDITING_VERSION,
+                    target: json!("settings"),
+                    operation: "set".into(),
+                    field: Some("GOOSE_MODE".into()),
+                    value: Some(json!("smart_approve")),
+                },
+            )
+            .unwrap();
+        let saved = sessions
+            .save_current(&registry, &db, &store, draft, &files)
+            .unwrap();
+        assert!(!serde_json::to_string(&saved).unwrap().contains("CANARY"));
+        let after =
+            crate::native::format::parse(FileKind::Yaml, &fs::read_to_string(path).unwrap())
+                .unwrap();
+        let before = crate::native::format::parse(FileKind::Yaml, original).unwrap();
+        assert_eq!(after["GOOSE_MODE"], "smart_approve");
+        assert_eq!(after["extensions"], before["extensions"]);
+    }
+
     #[test]
     fn current_settings_roundtrip_preserves_unknown_values_and_checks_backup_conflicts() {
         let registry = Registry::builtins();

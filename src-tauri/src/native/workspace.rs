@@ -491,6 +491,7 @@ impl DraftSessions {
             remote_target_id,
         };
         draft = refresh(registry, draft);
+        configuration::check_public_draft(registry, &draft)?;
         let mut record = Record {
             draft: draft.clone(),
             trusted_profile: trusted,

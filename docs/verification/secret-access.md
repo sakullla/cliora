@@ -4,7 +4,7 @@
 
 ## 当前结论
 
-矩阵列出全部声明了原生 MCP 配置映射（`CliAdapter::supports_mcp`，本仓库 19 个已注册 CLI 全部声明）的目标。「配置映射」列是验收记录 `mapping` 字段使用的标签：相对 home 的配置路径，加 `#` 顶层表（必要时再点出子表）；`[c]` 表示 `.json` 或 `.jsonc`，`XDG_CONFIG_HOME` 等原生覆盖仍由适配器拥有。标签来自适配器的 `mcp_location` 声明，不是文件契约本身，也不等于已经写入成功——原生路径与格式见 [技术参考](../reference.md)。
+矩阵列出全部声明了原生 MCP 配置映射（`CliAdapter::supports_mcp`，本仓库 21 个已注册 CLI 全部声明）的目标。「配置映射」列是验收记录 `mapping` 字段使用的标签：相对 home 的配置路径，加 `#` 顶层表（必要时再点出子表）；`[c]` 表示 `.json` 或 `.jsonc`，`XDG_CONFIG_HOME` 等原生覆盖仍由适配器拥有。标签来自适配器的 `mcp_location` 声明，不是文件契约本身，也不等于已经写入成功——原生路径与格式见 [技术参考](../reference.md)。
 
 | 目标 | 配置映射 | 协议 | 模型调用 | CLI 回退 | 平台 | 验证状态 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -14,9 +14,11 @@
 | codebuddy | `.codebuddy/.mcp.json#mcpServers` | 未实机运行 | 未实机运行 | 未实机运行 | 未验证 | unverified |
 | codex | `.codex/config.toml#mcp_servers` | 通过（`initialize` + `tools/list`，4 个工具） | 通过（`use_secret`，输出含哨兵与 `[redacted]`） | 通过（同一执行入口收到同一合成值） | macOS arm64（记录环境）；Windows/Linux 未验证 | verified |
 | command_code | `.commandcode/mcp.json#mcpServers` | 未实机运行 | 未实机运行 | 未实机运行 | 未验证 | unverified |
+| copilot | `.copilot/mcp-config.json#mcpServers` | 未实机运行 | 未实机运行 | 未实机运行 | 未验证 | unverified |
 | cursor | `.cursor/mcp.json#mcpServers` | 未实机运行 | 未实机运行 | 未实机运行 | 未验证 | unverified |
 | deepseek | `.dsh/profiles/desktop/cordis.patch.yml#insert` | 未实机运行 | 未实机运行 | 未实机运行 | 未验证 | unverified |
 | devin | `.config/devin/mcp_config.json#mcpServers` | 未实机运行 | 未实机运行 | 未实机运行 | 未验证 | unverified |
+| goose | `.config/goose/config.yaml#extensions`（Windows 使用 `%APPDATA%/Block/goose/config/config.yaml`） | 未实机运行 | 未实机运行 | 未实机运行 | 未验证 | unverified |
 | grok | `.grok/config.toml#mcp_servers` | 未实机运行 | 未实机运行 | 未实机运行 | 未验证 | unverified |
 | kimi_code | `.kimi-code/mcp.json#mcpServers` | 未实机运行 | 未实机运行 | 未实机运行 | 未验证 | unverified |
 | kiro | `.kiro/settings/mcp.json#mcpServers` | 未实机运行 | 未实机运行 | 未实机运行 | 未验证 | unverified |
@@ -28,7 +30,7 @@
 | qoder_cn | `.qoder-cn/settings.json#mcpServers` | 未实机运行 | 未实机运行 | 未实机运行 | 未验证 | unverified |
 | zcode | `.zcode/cli/config.json#mcp.servers` | 未实机运行 | 未实机运行 | 未实机运行 | 未验证 | unverified |
 
-`verified` 的含义：该目标在真实 CLI 会话中完成了原生条目落盘、`initialize`/`tools/list`、只含引用的提示词下的 `use_secret` 调用与同一执行入口的 CLI 回退，模型可见文本只有哨兵与 `[redacted]`，执行入口回执与合成值摘要一致。`unverified` 的含义：适配器拥有可写的 MCP 配置映射，但这些事实尚未全部被观察，`SecretMcpCapability` 保持 `unverified`，界面同时给出 CLI 回退说明。`supported` 只能由 `src-tauri/src/adapters/secret_access.rs` 里一条完整验收记录发布；目前只有 `codex` 一条记录，其余 18 个目标维持 `unverified`。映射存在、写入成功或工具契约离线检查通过，都不升级为兼容性证据。
+`verified` 的含义：该目标在真实 CLI 会话中完成了原生条目落盘、`initialize`/`tools/list`、只含引用的提示词下的 `use_secret` 调用与同一执行入口的 CLI 回退，模型可见文本只有哨兵与 `[redacted]`，执行入口回执与合成值摘要一致。`unverified` 的含义：适配器拥有可写的 MCP 配置映射，但这些事实尚未全部被观察，`SecretMcpCapability` 保持 `unverified`，界面同时给出 CLI 回退说明。`supported` 只能由 `src-tauri/src/adapters/secret_access.rs` 里一条完整验收记录发布；目前只有 `codex` 一条记录，其余 20 个目标维持 `unverified`。映射存在、写入成功或工具契约离线检查通过，都不升级为兼容性证据。
 
 数据目录尚未存在的目标（`minimax_code` 需要 `~/.minimax` 已存在，`open_code` 的 `mcp` 子表形状随主版本变化）在真机验收前要先确认目录与版本：缺少目录或版本不支持时 `mcp_location` 返回空，安装步骤应报「该目标未提供配置映射」，而不是写入别处。
 
@@ -146,9 +148,9 @@ node scripts/verify-secret-access.mjs --live
 ## 限制
 
 - 机器可读结果只记录目标、步骤、平台、布尔值、工具名与版本，不含配置路径、`mapping` 标签、合成值或请求/响应体；配置写入对象需与本文档的 codex 记录和 `ACCEPTANCES.mapping` 对照阅读。
-- 实机证据只覆盖 macOS arm64 上的 `codex-cli 0.171.0` 一次运行；模型工具选择稳定性、其它版本与 `claude_code` 等其余 18 个目标都没有通过记录。Windows 与 Linux 的原生配置写入、CLI 启动与协议均未验证。
+- 实机证据只覆盖 macOS arm64 上的 `codex-cli 0.171.0` 一次运行；模型工具选择稳定性、其它版本与 `claude_code` 等其余 20 个目标都没有通过记录。Windows 与 Linux 的原生配置写入、CLI 启动与协议均未验证。
 - `claude_code` 的协议与回退曾在真实会话中观察到，但模型调用被第三方网关当日额度阻断（429，零费用），因此按规则不升级为验收；额度重置或更换凭据后需重跑并回填记录。
 - 模型可能选择其他工具、改写参数或在输出里复述别的内容；一次成功不能证明稳定可用，失败也不自动等于适配器缺陷，需要按目标重复观察。
 - 遮蔽是文本层面的保护，不阻止获授权脚本主动外发（R9）。每次实际访问都检查安装和绑定，原值读取须具备相应的单次或当前工具会话授权（R3、R4）。
-- 矩阵按当前注册表的 19 个 CLI 统计（全部声明 `supports_mcp`）。新增适配器只要声明 MCP 映射，默认能力就是 `unverified`，必须另有一条完整验收记录才能发布 `supported`；`tests/adapter/sixth.rs` 的 `the_verification_document_lists_exactly_the_targets_that_declare_a_mapping` 会要求本表与注册表同步增删。
+- 矩阵按当前注册表的 21 个 CLI 统计（全部声明 `supports_mcp`）。新增适配器只要声明 MCP 映射，默认能力就是 `unverified`，必须另有一条完整验收记录才能发布 `supported`；`tests/adapter/sixth.rs` 的 `the_verification_document_lists_exactly_the_targets_that_declare_a_mapping` 会要求本表与注册表同步增删。
 - 本记录不包含真实密钥、私有原生配置或会话内容；所有标识与别名均为合成值。

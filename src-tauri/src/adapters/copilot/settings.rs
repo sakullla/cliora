@@ -8,6 +8,7 @@ use crate::adapters::{
 use std::collections::BTreeMap;
 
 pub static SETTINGS: Settings = Settings {
+    mcp_table: None,
     fields: &[
         Setting("model", "默认模型", "string", &[]),
         Setting(
