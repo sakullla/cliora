@@ -39,6 +39,7 @@ export default defineConfig({
           groups: [
             { name: 'vendor-react', test: /[\\/]node_modules[\\/](react|react-dom|scheduler)[\\/]/, priority: 30 },
             { name: 'vendor-crypto', test: /[\\/]node_modules[\\/]@noble[\\/]/, priority: 28 },
+            { name: 'vendor-codemirror', test: /[\\/]node_modules[\\/](@codemirror|@lezer)[\\/]/, priority: 26 },
             { name: 'vendor-xterm', test: /[\\/]node_modules[\\/]@xterm[\\/]/, priority: 25 },
           ],
         },

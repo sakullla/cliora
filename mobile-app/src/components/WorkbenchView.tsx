@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { displayPath } from '@cliora/lib/paths';
 import { useMobileI18n } from '../i18n/mobileI18n';
 import { canRedeemSameOriginShortCode } from '../lib/mobileClient';
 import {
@@ -22,7 +23,13 @@ import type {
   SecretApprovalReadonlyNotice,
   WorkbenchSession,
 } from '../types/companion';
-import { IconPhone, IconRefresh, IconShield } from './Icons';
+import { IconDesktop, IconPhone, IconRefresh, IconShield } from './Icons';
+
+export type CrossHostAttentionEntry = {
+  hostId: string;
+  hostName: string;
+  item: AttentionItem;
+};
 
 type WorkbenchViewProps = {
   activeHost: HostProfileSummary | null;
@@ -34,6 +41,7 @@ type WorkbenchViewProps = {
   activeSessionKind?: 'acp' | 'pty' | null;
   attention: AttentionItem[];
   secretNotices: SecretApprovalReadonlyNotice[];
+  otherHostsAttention?: CrossHostAttentionEntry[];
   acpSessions: AcpSessionSnapshot[];
   ptySessions: WorkbenchSession[];
   unattachedRemoteSessions: RemoteSessionIndexEntry[];
@@ -41,6 +49,7 @@ type WorkbenchViewProps = {
   attachingId: string | null;
   onOpenAcp: (sessionId: string) => void;
   onOpenPty: (sessionId: string) => void;
+  onOpenOtherHostAttention?: (hostId: string, item: AttentionItem) => void;
   onAttachRemote: (entry: RemoteSessionIndexEntry) => void;
   onOpenQuickLaunch: () => void;
   onOpenPair: () => void;
@@ -57,6 +66,7 @@ export function WorkbenchView({
   activeSessionKind = null,
   attention,
   secretNotices,
+  otherHostsAttention = [],
   acpSessions,
   ptySessions,
   unattachedRemoteSessions,
@@ -64,6 +74,7 @@ export function WorkbenchView({
   attachingId,
   onOpenAcp,
   onOpenPty,
+  onOpenOtherHostAttention,
   onAttachRemote,
   onOpenQuickLaunch,
   onOpenPair,
@@ -327,7 +338,7 @@ export function WorkbenchView({
         <>
           {/* Tiered Attention-Pinned Section (compact single-line bar when clear) */}
           <section className="section" data-testid="attention-section">
-            {visibleAttention.length === 0 ? (
+            {visibleAttention.length === 0 && otherHostsAttention.length === 0 ? (
               <div className="attention-clear-bar" data-testid="attention-clear-bar">
                 <div className="attention-clear-bar__status">
                   <span className="status-dot status-dot--ok" />
@@ -347,7 +358,9 @@ export function WorkbenchView({
                 <div className="section__header">
                   <h2 className="section__title">
                     {t('wb.attentionTitle')}
-                    <span className="pill pill--danger">{visibleAttention.length}</span>
+                    <span className="pill pill--danger">
+                      {visibleAttention.length + otherHostsAttention.length}
+                    </span>
                   </h2>
                   <button
                     type="button"
@@ -359,95 +372,187 @@ export function WorkbenchView({
                   </button>
                 </div>
 
-                <div className="card-list" data-testid="attention-list">
-                  {visibleAttention.map((item) => {
-                    const isSecret = item.kind === 'secret_desktop_only';
-                    const countdown = formatRemainingCountdown(item.expires_at, nowSecs);
-                    const badgeKey =
-                      item.kind === 'secret_desktop_only'
-                        ? 'wb.attn.secret_desktop_only'
-                        : item.kind === 'approval'
-                          ? 'wb.attn.approval'
+                {visibleAttention.length > 0 && (
+                  <div className="card-list" data-testid="attention-list">
+                    {visibleAttention.map((item) => {
+                      const isSecret = item.kind === 'secret_desktop_only';
+                      const countdown = formatRemainingCountdown(item.expires_at, nowSecs);
+                      const badgeKey =
+                        item.kind === 'secret_desktop_only'
+                          ? 'wb.attn.secret_desktop_only'
+                          : item.kind === 'approval'
+                            ? 'wb.attn.approval'
+                            : item.kind === 'answer'
+                              ? 'wb.attn.answer'
+                              : 'wb.attn.failure';
+                      const pillTone =
+                        isSecret || item.kind === 'failure'
+                          ? 'pill--danger'
                           : item.kind === 'answer'
-                            ? 'wb.attn.answer'
-                            : 'wb.attn.failure';
-                    const pillTone =
-                      isSecret || item.kind === 'failure'
-                        ? 'pill--danger'
-                        : item.kind === 'answer'
-                          ? 'pill--info'
-                          : 'pill--warning';
+                            ? 'pill--info'
+                            : 'pill--warning';
 
-                    const resolvedHost = resolveAttentionHost(item);
-                    const hostDisplay = resolvedHost.isRemote
-                      ? formatRemoteHostChipLabel(resolvedHost.hostLabel, resolvedHost.targetId)
-                      : t('common.local');
-                    const toolLabel = item.tool_id
-                      ? formatToolDisplayName(item.tool_id, launchCatalog?.adapters) || item.tool_id
-                      : '';
-                    return (
-                      <div
-                        key={item.item_id}
-                        className={`card attention-card attention-card--${item.kind}`}
-                        data-testid={`attention-card-${item.item_id}`}
-                        data-attention-kind={item.kind}
-                      >
-                        <div className="card__top">
-                          <span className={`pill ${pillTone}`}>
-                            {isSecret && <IconShield size={11} />}
-                            {t(badgeKey)}
-                          </span>
-                          <span className="pill pill--neutral">{hostDisplay}</span>
-                          {countdown && (
-                            <span className="meta-text">
-                              {t('wb.secretExpires', { time: countdown })}
+                      const resolvedHost = resolveAttentionHost(item);
+                      const hostDisplay = resolvedHost.isRemote
+                        ? formatRemoteHostChipLabel(resolvedHost.hostLabel, resolvedHost.targetId)
+                        : t('common.local');
+                      const toolLabel = item.tool_id
+                        ? formatToolDisplayName(item.tool_id, launchCatalog?.adapters) || item.tool_id
+                        : '';
+                      return (
+                        <div
+                          key={item.item_id}
+                          className={`card attention-card attention-card--${item.kind}`}
+                          data-testid={`attention-card-${item.item_id}`}
+                          data-attention-kind={item.kind}
+                        >
+                          <div className="card__top">
+                            <span className={`pill ${pillTone}`}>
+                              {isSecret && <IconShield size={11} />}
+                              {t(badgeKey)}
                             </span>
-                          )}
-                        </div>
-                        <div className="card__title">{item.title}</div>
-                        {item.project_name && <div className="meta-text">{item.project_name}</div>}
-                        <div className="card__summary">{item.summary}</div>
-
-                        {isSecret ? (
-                          <div
-                            className="secret-redline-box"
-                            data-testid={`secret-redline-${item.item_id}`}
-                          >
-                            <div className="secret-redline-box__aliases">
-                              {t('wb.secretAliases', {
-                                aliases: (item.secret_aliases ?? []).join(', ') || item.summary,
-                              })}
-                            </div>
-                            <div className="secret-redline-box__notice">
-                              {t('wb.secretCardNotice')}
-                            </div>
-                          </div>
-                        ) : (
-                          <div className="card__footer">
-                            <span className="meta-text">
-                              {toolLabel ? `${toolLabel} · ` : ''}
-                              {t('wb.pendingCount', { count: Math.max(1, item.pending_count) })}
-                            </span>
-                            {item.session_id && (
-                              <button
-                                type="button"
-                                className="btn btn--sm btn--secondary"
-                                onClick={() =>
-                                  item.session_kind === 'pty'
-                                    ? onOpenPty(item.session_id!)
-                                    : onOpenAcp(item.session_id!)
-                                }
-                                data-testid={`attention-open-${item.item_id}`}
-                              >
-                                {item.session_kind === 'pty' ? t('wb.kind.pty') : t('wb.kind.acp')} →
-                              </button>
+                            <span className="pill pill--neutral">{hostDisplay}</span>
+                            {countdown && (
+                              <span className="meta-text">
+                                {t('wb.secretExpires', { time: countdown })}
+                              </span>
                             )}
                           </div>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
+                          <div className="card__title">{item.title}</div>
+                          {item.project_name && <div className="meta-text">{item.project_name}</div>}
+                          <div className="card__summary">{item.summary}</div>
+
+                          {isSecret ? (
+                            <div
+                              className="secret-redline-box"
+                              data-testid={`secret-redline-${item.item_id}`}
+                            >
+                              <div className="secret-redline-box__aliases">
+                                {t('wb.secretAliases', {
+                                  aliases: (item.secret_aliases ?? []).join(', ') || item.summary,
+                                })}
+                              </div>
+                              <div className="secret-redline-box__notice">
+                                {t('wb.secretCardNotice')}
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="card__footer">
+                              <span className="meta-text">
+                                {toolLabel ? `${toolLabel} · ` : ''}
+                                {t('wb.pendingCount', { count: Math.max(1, item.pending_count) })}
+                              </span>
+                              {item.session_id && (
+                                <button
+                                  type="button"
+                                  className="btn btn--sm btn--secondary"
+                                  onClick={() =>
+                                    item.session_kind === 'pty'
+                                      ? onOpenPty(item.session_id!)
+                                      : onOpenAcp(item.session_id!)
+                                  }
+                                  data-testid={`attention-open-${item.item_id}`}
+                                >
+                                  {item.session_kind === 'pty' ? t('wb.kind.pty') : t('wb.kind.acp')} →
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {otherHostsAttention.length > 0 && (
+                  <div
+                    className="cross-host-attention-group"
+                    data-testid="cross-host-attention-section"
+                  >
+                    <div className="cross-host-attention-group__label">
+                      <IconDesktop size={12} />
+                      <span>{t('wb.otherHostsAttentionTitle')}</span>
+                      <span className="section__count">{otherHostsAttention.length}</span>
+                    </div>
+                    <div className="card-list">
+                      {otherHostsAttention.map((entry) => {
+                        const { item } = entry;
+                        const isSecret = item.kind === 'secret_desktop_only';
+                        const countdown = formatRemainingCountdown(item.expires_at, nowSecs);
+                        const badgeKey =
+                          item.kind === 'secret_desktop_only'
+                            ? 'wb.attn.secret_desktop_only'
+                            : item.kind === 'approval'
+                              ? 'wb.attn.approval'
+                              : item.kind === 'answer'
+                                ? 'wb.attn.answer'
+                                : 'wb.attn.failure';
+                        const pillTone =
+                          isSecret || item.kind === 'failure'
+                            ? 'pill--danger'
+                            : item.kind === 'answer'
+                              ? 'pill--info'
+                              : 'pill--warning';
+                        return (
+                          <div
+                            key={`${entry.hostId}:${item.item_id}`}
+                            className={`card attention-card attention-card--${item.kind}`}
+                            data-testid={`cross-host-attention-${entry.hostId}-${item.item_id}`}
+                            data-attention-kind={item.kind}
+                          >
+                            <div className="card__top">
+                              <span className="pill pill--accent">
+                                <IconDesktop size={10} />
+                                {entry.hostName}
+                              </span>
+                              <span className={`pill ${pillTone}`}>
+                                {isSecret && <IconShield size={11} />}
+                                {t(badgeKey)}
+                              </span>
+                              {countdown && (
+                                <span className="meta-text">
+                                  {t('wb.secretExpires', { time: countdown })}
+                                </span>
+                              )}
+                            </div>
+                            <div className="card__title">{item.title}</div>
+                            {item.summary && <div className="card__summary">{item.summary}</div>}
+                            {isSecret ? (
+                              <div className="secret-redline-box">
+                                <div className="secret-redline-box__aliases">
+                                  {t('wb.secretAliases', {
+                                    aliases: (item.secret_aliases ?? []).join(', ') || item.summary,
+                                  })}
+                                </div>
+                                <div className="secret-redline-box__notice">
+                                  {t('wb.secretCardNotice')}
+                                </div>
+                              </div>
+                            ) : (
+                              onOpenOtherHostAttention && (
+                                <div className="card__footer">
+                                  <span className="meta-text">
+                                    {t('wb.pendingCount', {
+                                      count: Math.max(1, item.pending_count),
+                                    })}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    className="btn btn--sm btn--secondary"
+                                    onClick={() => onOpenOtherHostAttention(entry.hostId, item)}
+                                    data-testid={`cross-host-attention-open-${entry.hostId}-${item.item_id}`}
+                                  >
+                                    {t('wb.otherHostSwitchOpen')} →
+                                  </button>
+                                </div>
+                              )
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </>
             )}
           </section>
@@ -508,7 +613,7 @@ export function WorkbenchView({
                         </span>
                       </div>
                       <div className="card__title">{title}</div>
-                      <div className="meta-text" title={session.directory}>
+                      <div className="meta-text" title={displayPath(session.directory)}>
                         {toolName}
                         {compactDir ? ` · ${compactDir}` : ''}
                       </div>
@@ -553,7 +658,7 @@ export function WorkbenchView({
                         </span>
                       </div>
                       <div className="card__title">{title}</div>
-                      <div className="meta-text" title={session.directory}>
+                      <div className="meta-text" title={displayPath(session.directory)}>
                         {toolName}
                         {compactDir ? ` · ${compactDir}` : ''}
                       </div>
@@ -608,7 +713,7 @@ export function WorkbenchView({
                       </div>
                       <div className="card__title">{title}</div>
                       {compactDir && (
-                        <div className="meta-text" title={entry.directory}>
+                        <div className="meta-text" title={displayPath(entry.directory)}>
                           {compactDir}
                         </div>
                       )}

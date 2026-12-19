@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { displayPath } from '@cliora/lib/paths';
 import { useMobileI18n } from '../i18n/mobileI18n';
 import { mobileApi, normalizeCommandError, remoteRpc } from '../lib/mobileClient';
 import {
@@ -443,7 +444,7 @@ export function OverviewView({
                     <span className="meta-text">{formatTimestamp(item.updatedAt)}</span>
                   </div>
                   <div className="card__title">{item.title || item.id}</div>
-                  {item.cwd && <div className="meta-text mono-wrap">{item.cwd}</div>}
+                  {item.cwd && <div className="meta-text mono-wrap">{displayPath(item.cwd)}</div>}
                 </button>
               ))}
             </div>
@@ -625,7 +626,7 @@ export function OverviewView({
                   historyDetail.session.toolId,
                   overview?.snapshot.adapter_catalog,
                 )}{' '}
-                · {historyDetail.session.cwd || '—'} ·{' '}
+                · {historyDetail.session.cwd ? displayPath(historyDetail.session.cwd) : '—'} ·{' '}
                 {formatCompactTokens(historyDetail.totals?.total)} tokens
               </div>
               {historyDetail.messages.map((msg) => {

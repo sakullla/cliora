@@ -42,6 +42,7 @@ import type {
   CompanionEvent,
   ConnectionStatus,
   DeviceIdentitySummary,
+  EndpointCandidate,
   HistorySession,
   HostProfileSummary,
   LaunchCatalogPayload,
@@ -62,7 +63,7 @@ import type {
   WorkbenchSnapshotPayload,
 } from './types/companion';
 import { ConnectionBanner } from './components/ConnectionBanner';
-import { WorkbenchView } from './components/WorkbenchView';
+import { WorkbenchView, type CrossHostAttentionEntry } from './components/WorkbenchView';
 import { AcpSessionView } from './components/AcpSessionView';
 import { PtySessionView } from './components/PtySessionView';
 import { OverviewView } from './components/OverviewView';
@@ -124,6 +125,13 @@ function CompanionAppInner() {
   const [activeHostId, setActiveHostId] = useState<string | null>(null);
   const [connectionStatus, setConnectionStatus] =
     useState<ConnectionStatus>(DEFAULT_CONNECTION_STATUS);
+  const [connectionStatusByHost, setConnectionStatusByHost] = useState<
+    Record<string, ConnectionStatus>
+  >({});
+  const [attentionByHost, setAttentionByHost] = useState<Record<string, AttentionItem[]>>({});
+  const [secretNoticesByHost, setSecretNoticesByHost] = useState<
+    Record<string, SecretApprovalReadonlyNotice[]>
+  >({});
 
   const [attention, setAttention] = useState<AttentionItem[]>([]);
   const [secretNotices, setSecretNotices] = useState<SecretApprovalReadonlyNotice[]>([]);
@@ -182,6 +190,12 @@ function CompanionAppInner() {
   acpSessionsRef.current = acpSessions;
   const connectionStatusRef = useRef<ConnectionStatus>(DEFAULT_CONNECTION_STATUS);
   connectionStatusRef.current = connectionStatus;
+  const connectionStatusByHostRef = useRef<Record<string, ConnectionStatus>>({});
+  connectionStatusByHostRef.current = connectionStatusByHost;
+  const attentionByHostRef = useRef<Record<string, AttentionItem[]>>({});
+  attentionByHostRef.current = attentionByHost;
+  const secretNoticesByHostRef = useRef<Record<string, SecretApprovalReadonlyNotice[]>>({});
+  secretNoticesByHostRef.current = secretNoticesByHost;
   const tRef = useRef(t);
   tRef.current = t;
   const identityRef = useRef<DeviceIdentitySummary | null>(null);
@@ -299,14 +313,67 @@ function CompanionAppInner() {
     [],
   );
 
+  const updateHostConnectionStatus = useCallback((status: ConnectionStatus) => {
+    const hid = status.hostId;
+    if (hid) {
+      setConnectionStatusByHost((prev) => {
+        const next = { ...prev, [hid]: status };
+        connectionStatusByHostRef.current = next;
+        return next;
+      });
+    }
+    if (!hid || hid === activeHostIdRef.current) {
+      setConnectionStatus(status);
+      connectionStatusRef.current = status;
+    }
+  }, []);
+
+  const syncHostAttentionFromRemote = useCallback(async (hostId: string) => {
+    try {
+      const res = await remoteRpc.attentionList(hostId);
+      const nextItems = res.items ?? [];
+      const nextSecrets = res.secret_notices ?? [];
+      setAttentionByHost((prev) => {
+        const next = { ...prev, [hostId]: nextItems };
+        attentionByHostRef.current = next;
+        return next;
+      });
+      setSecretNoticesByHost((prev) => {
+        const next = { ...prev, [hostId]: nextSecrets };
+        secretNoticesByHostRef.current = next;
+        return next;
+      });
+      if (activeHostIdRef.current === hostId) {
+        setAttention(nextItems);
+        setSecretNotices(nextSecrets);
+      }
+    } catch {
+      // Ignore transient background attention refresh errors
+    }
+  }, []);
+
   const loadWorkbench = useCallback(async (): Promise<WorkbenchSnapshotPayload | null> => {
     try {
       const requestedHostId = activeHostIdRef.current;
       const snap = await remoteRpc.workbenchSnapshot();
       if (activeHostIdRef.current !== requestedHostId) return null;
       if (snap.host_id && requestedHostId && snap.host_id !== requestedHostId) return null;
-      setAttention(snap.attention ?? []);
-      setSecretNotices(snap.secret_notices ?? []);
+      const nextAttention = snap.attention ?? [];
+      const nextSecrets = snap.secret_notices ?? [];
+      setAttention(nextAttention);
+      setSecretNotices(nextSecrets);
+      if (requestedHostId) {
+        setAttentionByHost((prev) => {
+          const next = { ...prev, [requestedHostId]: nextAttention };
+          attentionByHostRef.current = next;
+          return next;
+        });
+        setSecretNoticesByHost((prev) => {
+          const next = { ...prev, [requestedHostId]: nextSecrets };
+          secretNoticesByHostRef.current = next;
+          return next;
+        });
+      }
       const nextAcp: Record<string, AcpSessionSnapshot> = {};
       for (const s of snap.acp_sessions ?? []) {
         nextAcp[s.id] = s;
@@ -423,8 +490,7 @@ function CompanionAppInner() {
         activeHostIdRef.current = outcome.host.hostId;
         const status = await mobileApi.selectHost(outcome.host.hostId, true);
         if (activeHostIdRef.current !== outcome.host.hostId) return true;
-        setConnectionStatus(status);
-        connectionStatusRef.current = status;
+        updateHostConnectionStatus(status);
         setTab('workbench');
         if (status.state === 'connected') {
           const snap = await loadWorkbench();
@@ -467,11 +533,12 @@ function CompanionAppInner() {
 
     const runBootstrap = async () => {
       try {
-        const [ident, hostList, conn, caps] = await Promise.all([
+        const [ident, hostList, conn, caps, allStatuses] = await Promise.all([
           mobileApi.getDeviceIdentity(),
           mobileApi.listHosts(),
           mobileApi.getConnectionStatus(),
           mobileApi.nativeCapabilities(),
+          mobileApi.getAllConnectionStatuses().catch(() => null),
         ]);
         if (cancelled) return;
         setIdentity(ident);
@@ -479,6 +546,15 @@ function CompanionAppInner() {
         setHosts(hostList.hosts);
         hostsRef.current = hostList.hosts;
         setNativeCaps(caps);
+
+        if (allStatuses && typeof allStatuses === 'object') {
+          setConnectionStatusByHost(allStatuses);
+          connectionStatusByHostRef.current = allStatuses;
+        } else if (conn.hostId) {
+          const seeded = { [conn.hostId]: conn };
+          setConnectionStatusByHost(seeded);
+          connectionStatusByHostRef.current = seeded;
+        }
 
         // Consume `#pair=...&session=...&kind=...` immediately on launch (R2, ADR-2).
         // If hash pairing fails (e.g. expired/replayed/unreachable), fall through to restore
@@ -498,11 +574,11 @@ function CompanionAppInner() {
         if (shouldAutoConnectOnBootstrap(initialHostId, conn)) {
           const connectingStatus: ConnectionStatus = {
             ...conn,
+            hostId: initialHostId,
             state: 'reconnecting',
             attemptCount: Math.max(1, conn.attemptCount),
           };
-          setConnectionStatus(connectingStatus);
-          connectionStatusRef.current = connectingStatus;
+          updateHostConnectionStatus(connectingStatus);
           try {
             effectiveConn = await mobileApi.connect(initialHostId);
           } catch {
@@ -511,8 +587,36 @@ function CompanionAppInner() {
           if (cancelled || activeHostIdRef.current !== initialHostId) return;
         }
         if (cancelled || activeHostIdRef.current !== initialHostId) return;
-        setConnectionStatus(effectiveConn);
-        connectionStatusRef.current = effectiveConn;
+        updateHostConnectionStatus(effectiveConn);
+
+        // Concurrently connect other enabled desktop hosts in the bounded pool (R6)
+        const otherEnabledHosts = hostList.hosts.filter(
+          (h) => h.enabled !== false && h.hostId !== initialHostId,
+        );
+        if (otherEnabledHosts.length > 0) {
+          mobileApi
+            .connectEnabledHosts()
+            .then((statuses) => {
+              if (cancelled || !statuses || typeof statuses !== 'object') return;
+              setConnectionStatusByHost((prev) => {
+                const next = { ...prev, ...statuses };
+                connectionStatusByHostRef.current = next;
+                return next;
+              });
+              for (const [hid, st] of Object.entries(statuses)) {
+                if (hid !== activeHostIdRef.current && st.state === 'connected') {
+                  void syncHostAttentionFromRemote(hid);
+                }
+              }
+            })
+            .catch(() => {});
+        } else if (allStatuses) {
+          for (const [hid, st] of Object.entries(allStatuses)) {
+            if (hid !== initialHostId && st.state === 'connected') {
+              void syncHostAttentionFromRemote(hid);
+            }
+          }
+        }
 
         if (initialHostId && effectiveConn.state === 'connected') {
           await loadWorkbench();
@@ -573,7 +677,7 @@ function CompanionAppInner() {
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [hostMenuOpen]);
 
-  // Foreground resume hook for mobile OS wake-ups (R2)
+  // Foreground resume hook for mobile OS wake-ups (R2, R6 multi-host pool)
   useEffect(() => {
     const onVisibility = () => {
       const requestedHostId = activeHostIdRef.current;
@@ -582,20 +686,31 @@ function CompanionAppInner() {
           .notifyForeground()
           .then((status) => {
             if (activeHostIdRef.current !== requestedHostId) return;
-            setConnectionStatus(status);
-            connectionStatusRef.current = status;
+            updateHostConnectionStatus(status);
             if (status.state === 'connected') {
               void loadWorkbench();
             }
+            mobileApi
+              .getAllConnectionStatuses()
+              .then((all) => {
+                if (all && typeof all === 'object') {
+                  setConnectionStatusByHost((prev) => {
+                    const next = { ...prev, ...all };
+                    connectionStatusByHostRef.current = next;
+                    return next;
+                  });
+                }
+              })
+              .catch(() => {});
           })
           .catch(() => {});
       }
     };
     document.addEventListener('visibilitychange', onVisibility);
     return () => document.removeEventListener('visibilitychange', onVisibility);
-  }, [loadWorkbench]);
+  }, [loadWorkbench, updateHostConnectionStatus]);
 
-  // Live event bridge subscription
+  // Live event bridge subscription (multi-host concurrent pool aware)
   useEffect(() => {
     let cleanup: (() => void) | null = null;
     let active = true;
@@ -606,7 +721,17 @@ function CompanionAppInner() {
       switch (event.kind) {
         case 'connection_status_changed': {
           const next = event.payload;
+          if (next.hostId) {
+            setConnectionStatusByHost((prev) => {
+              const updated = { ...prev, [next.hostId!]: next };
+              connectionStatusByHostRef.current = updated;
+              return updated;
+            });
+          }
           if (next.hostId && activeHostIdRef.current && next.hostId !== activeHostIdRef.current) {
+            if (next.state === 'connected') {
+              void syncHostAttentionFromRemote(next.hostId);
+            }
             break;
           }
           setConnectionStatus(next);
@@ -619,7 +744,15 @@ function CompanionAppInner() {
         case 'host_switched': {
           if (event.payload.host_id !== activeHostIdRef.current) {
             setActiveHostId(event.payload.host_id);
+            activeHostIdRef.current = event.payload.host_id;
             clearHostScopedState();
+            const cachedConn = connectionStatusByHostRef.current[event.payload.host_id];
+            if (cachedConn) {
+              setConnectionStatus(cachedConn);
+              connectionStatusRef.current = cachedConn;
+            }
+            setAttention(attentionByHostRef.current[event.payload.host_id] ?? []);
+            setSecretNotices(secretNoticesByHostRef.current[event.payload.host_id] ?? []);
           }
           break;
         }
@@ -630,9 +763,22 @@ function CompanionAppInner() {
           break;
         }
         case 'subscribed': {
-          if (event.payload.host_id !== activeHostIdRef.current) return;
-          setAttention(event.payload.result.attention ?? []);
-          setSecretNotices(event.payload.result.secret_notices ?? []);
+          const evHostId = event.payload.host_id;
+          const nextAttn = event.payload.result.attention ?? [];
+          const nextSecrets = event.payload.result.secret_notices ?? [];
+          setAttentionByHost((prev) => {
+            const next = { ...prev, [evHostId]: nextAttn };
+            attentionByHostRef.current = next;
+            return next;
+          });
+          setSecretNoticesByHost((prev) => {
+            const next = { ...prev, [evHostId]: nextSecrets };
+            secretNoticesByHostRef.current = next;
+            return next;
+          });
+          if (evHostId !== activeHostIdRef.current) return;
+          setAttention(nextAttn);
+          setSecretNotices(nextSecrets);
           for (const catchup of event.payload.result.acp_catchups ?? []) {
             if (catchup.mode === 'full_snapshot') {
               setAcpSessions((prev) => ({
@@ -674,13 +820,118 @@ function CompanionAppInner() {
           break;
         }
         case 'remote_event': {
-          if (event.payload.host_id !== activeHostIdRef.current) return;
+          const evHostId = event.payload.host_id;
+          const isActiveHostEvent = evHostId === activeHostIdRef.current;
           const ev = event.payload.event;
+
+          // Cross-host events update per-host maps even when originating from a background host (R6)
+          if (ev.event === 'attention_updated') {
+            const nextItems = ev.data.items ?? [];
+            const nextSecrets = ev.data.secret_notices ?? [];
+            setAttentionByHost((prev) => {
+              const next = { ...prev, [evHostId]: nextItems };
+              attentionByHostRef.current = next;
+              return next;
+            });
+            setSecretNoticesByHost((prev) => {
+              const next = { ...prev, [evHostId]: nextSecrets };
+              secretNoticesByHostRef.current = next;
+              return next;
+            });
+            if (isActiveHostEvent) {
+              setAttention(nextItems);
+              setSecretNotices(nextSecrets);
+            }
+            break;
+          }
+          if (ev.event === 'secret_pending_readonly') {
+            setSecretNoticesByHost((prev) => {
+              const next = { ...prev, [evHostId]: [...(prev[evHostId] ?? []), ev.data] };
+              secretNoticesByHostRef.current = next;
+              return next;
+            });
+            if (isActiveHostEvent) {
+              setSecretNotices((prev) => [...prev, ev.data]);
+            }
+            break;
+          }
+          if (ev.event === 'secret_pending_cleared') {
+            if (ev.data.remaining === 0) {
+              setSecretNoticesByHost((prev) => {
+                const next = { ...prev, [evHostId]: [] };
+                secretNoticesByHostRef.current = next;
+                return next;
+              });
+              if (isActiveHostEvent) {
+                setSecretNotices([]);
+              }
+            }
+            break;
+          }
+          if (ev.event === 'device_policy_changed') {
+            setHosts((prev) =>
+              prev.map((h) =>
+                h.hostId === evHostId
+                  ? {
+                      ...h,
+                      permission: ev.data.permission,
+                      allowPersistentRules: ev.data.allow_persistent_rules,
+                    }
+                  : h,
+              ),
+            );
+            setConnectionStatusByHost((prev) => {
+              const cur = prev[evHostId];
+              if (!cur) return prev;
+              const next = {
+                ...prev,
+                [evHostId]: {
+                  ...cur,
+                  permission: ev.data.permission,
+                  allowPersistentRules: ev.data.allow_persistent_rules,
+                },
+              };
+              connectionStatusByHostRef.current = next;
+              return next;
+            });
+            if (isActiveHostEvent) {
+              setConnectionStatus((prev) => ({
+                ...prev,
+                permission: ev.data.permission,
+                allowPersistentRules: ev.data.allow_persistent_rules,
+              }));
+            }
+            break;
+          }
+          if (ev.event === 'host_shutting_down') {
+            setConnectionStatusByHost((prev) => {
+              const cur = prev[evHostId];
+              if (!cur) return prev;
+              const next = {
+                ...prev,
+                [evHostId]: {
+                  ...cur,
+                  state: 'host_offline' as const,
+                  activeTransport: null,
+                  reason: ev.data.reason,
+                },
+              };
+              connectionStatusByHostRef.current = next;
+              return next;
+            });
+            if (isActiveHostEvent) {
+              setConnectionStatus((prev) => ({
+                ...prev,
+                state: 'host_offline',
+                activeTransport: null,
+                reason: ev.data.reason,
+              }));
+            }
+            break;
+          }
+
+          if (!isActiveHostEvent) return;
           switch (ev.event) {
-            case 'attention_updated':
-              setAttention(ev.data.items ?? []);
-              setSecretNotices(ev.data.secret_notices ?? []);
-              break;
             case 'acp_event': {
               let liveRestoredId: string | null = null;
               setAcpSessions((prev) => {
@@ -769,38 +1020,6 @@ function CompanionAppInner() {
                 [ev.data.session_id]: ev.data,
               }));
               break;
-            case 'secret_pending_readonly':
-              setSecretNotices((prev) => [...prev, ev.data]);
-              break;
-            case 'secret_pending_cleared':
-              if (ev.data.remaining === 0) setSecretNotices([]);
-              break;
-            case 'device_policy_changed':
-              setConnectionStatus((prev) => ({
-                ...prev,
-                permission: ev.data.permission,
-                allowPersistentRules: ev.data.allow_persistent_rules,
-              }));
-              setHosts((prev) =>
-                prev.map((h) =>
-                  h.hostId === activeHostIdRef.current
-                    ? {
-                        ...h,
-                        permission: ev.data.permission,
-                        allowPersistentRules: ev.data.allow_persistent_rules,
-                      }
-                    : h,
-                ),
-              );
-              break;
-            case 'host_shutting_down':
-              setConnectionStatus((prev) => ({
-                ...prev,
-                state: 'host_offline',
-                activeTransport: null,
-                reason: ev.data.reason,
-              }));
-              break;
           }
           break;
         }
@@ -816,7 +1035,7 @@ function CompanionAppInner() {
       active = false;
       cleanup?.();
     };
-  }, [clearHostScopedState, loadWorkbench]);
+  }, [clearHostScopedState, loadWorkbench, syncHostAttentionFromRemote]);
 
   const activeHost = useMemo(
     () => hosts.find((h) => h.hostId === activeHostId) ?? null,
@@ -882,12 +1101,53 @@ function CompanionAppInner() {
     [effectivePermission, effectiveAllowPersistent, connectionStatus.state, activeSessionLive],
   );
 
-  const pinnedAttentionCount = useMemo(
+  const activePinnedAttentionCount = useMemo(
     () => buildPinnedAttentionList(attention, secretNotices, 'local').length,
     [attention, secretNotices],
   );
 
-  // Browser tab unread attention count badge (R5)
+  const attentionCountByHost = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const host of hosts) {
+      if (host.hostId === activeHostId) {
+        counts[host.hostId] = activePinnedAttentionCount;
+      } else if (host.enabled !== false) {
+        counts[host.hostId] = buildPinnedAttentionList(
+          attentionByHost[host.hostId] ?? [],
+          secretNoticesByHost[host.hostId] ?? [],
+          'local',
+        ).length;
+      } else {
+        counts[host.hostId] = 0;
+      }
+    }
+    return counts;
+  }, [hosts, activeHostId, activePinnedAttentionCount, attentionByHost, secretNoticesByHost]);
+
+  const otherHostsAttention = useMemo<CrossHostAttentionEntry[]>(() => {
+    const entries: CrossHostAttentionEntry[] = [];
+    for (const host of hosts) {
+      if (host.hostId === activeHostId || host.enabled === false) continue;
+      const pinned = buildPinnedAttentionList(
+        attentionByHost[host.hostId] ?? [],
+        secretNoticesByHost[host.hostId] ?? [],
+        'local',
+      );
+      for (const item of pinned) {
+        entries.push({
+          hostId: host.hostId,
+          hostName: host.hostName,
+          item,
+        });
+      }
+    }
+    return entries;
+  }, [hosts, activeHostId, attentionByHost, secretNoticesByHost]);
+
+  const otherHostsAttentionCount = otherHostsAttention.length;
+  const pinnedAttentionCount = activePinnedAttentionCount + otherHostsAttentionCount;
+
+  // Browser tab unread attention count badge (R5, R6 cross-host total)
   useEffect(() => {
     if (typeof document === 'undefined') return;
     document.title = formatUnreadDocumentTitle(pinnedAttentionCount, DEFAULT_DOCUMENT_TITLE);
@@ -910,13 +1170,19 @@ function CompanionAppInner() {
       clearHostScopedState();
       setActiveHostId(hostId);
       activeHostIdRef.current = hostId;
+      const cachedStatus = connectionStatusByHostRef.current[hostId];
+      if (cachedStatus) {
+        setConnectionStatus(cachedStatus);
+        connectionStatusRef.current = cachedStatus;
+      }
+      setAttention(attentionByHostRef.current[hostId] ?? []);
+      setSecretNotices(secretNoticesByHostRef.current[hostId] ?? []);
       try {
         const status = await mobileApi.selectHost(hostId, true);
         if (activeHostIdRef.current !== hostId) {
           return { status: null, snapshot: null };
         }
-        setConnectionStatus(status);
-        connectionStatusRef.current = status;
+        updateHostConnectionStatus(status);
         if (status.state === 'connected') {
           const snapshot = await loadWorkbench();
           if (activeHostIdRef.current !== hostId) {
@@ -949,7 +1215,7 @@ function CompanionAppInner() {
         return { status: null, snapshot: null };
       }
     },
-    [clearHostScopedState, loadWorkbench, showToast],
+    [clearHostScopedState, loadWorkbench, showToast, updateHostConnectionStatus],
   );
 
   const navigateFromNotificationRoute = useCallback(
@@ -1114,28 +1380,106 @@ function CompanionAppInner() {
     }
   }, [loadWorkbench, showToast, t]);
 
+  const handleConnectHost = useCallback(
+    async (targetHostId?: string | null) => {
+      const requestedHostId = targetHostId ?? activeHostIdRef.current;
+      if (!requestedHostId) return;
+      try {
+        const status = await mobileApi.connect(requestedHostId);
+        updateHostConnectionStatus(status);
+        if (status.state === 'connected') {
+          if (activeHostIdRef.current === requestedHostId) {
+            await loadWorkbench();
+          } else {
+            await syncHostAttentionFromRemote(requestedHostId);
+          }
+        }
+      } catch (err) {
+        if (activeHostIdRef.current === requestedHostId) {
+          showToast(normalizeCommandError(err).message);
+        }
+      }
+    },
+    [loadWorkbench, showToast, syncHostAttentionFromRemote, updateHostConnectionStatus],
+  );
+
   const handleConnect = async () => {
-    const requestedHostId = activeHostIdRef.current;
-    try {
-      const status = await mobileApi.connect(requestedHostId);
-      if (activeHostIdRef.current !== requestedHostId) return;
-      setConnectionStatus(status);
-      connectionStatusRef.current = status;
-      if (status.state === 'connected') {
-        await loadWorkbench();
-      }
-    } catch (err) {
-      if (activeHostIdRef.current === requestedHostId) {
-        showToast(normalizeCommandError(err).message);
-      }
-    }
+    await handleConnectHost(activeHostIdRef.current);
   };
 
+  const handleDisconnectHost = useCallback(
+    async (targetHostId?: string | null) => {
+      const requestedHostId = targetHostId ?? activeHostIdRef.current;
+      const status = await mobileApi.disconnect(requestedHostId);
+      updateHostConnectionStatus(status);
+    },
+    [updateHostConnectionStatus],
+  );
+
   const handleDisconnect = async () => {
-    const status = await mobileApi.disconnect();
-    setConnectionStatus(status);
-    connectionStatusRef.current = status;
+    await handleDisconnectHost(activeHostIdRef.current);
   };
+
+  const handleUpdateHostEndpoints = useCallback(
+    async (hostId: string, endpoints: EndpointCandidate[]): Promise<HostProfileSummary> => {
+      const updated = await mobileApi.updateHostEndpoints(hostId, endpoints);
+      setHosts((prev) => {
+        const next = prev.map((h) => (h.hostId === hostId ? updated : h));
+        hostsRef.current = next;
+        return next;
+      });
+      const status = await mobileApi.getConnectionStatus(hostId).catch(() => null);
+      if (status) {
+        updateHostConnectionStatus(status);
+        if (status.state === 'connected' && activeHostIdRef.current === hostId) {
+          void loadWorkbench();
+        }
+      }
+      return updated;
+    },
+    [loadWorkbench, updateHostConnectionStatus],
+  );
+
+  const handleToggleHostEnabled = useCallback(
+    async (hostId: string, enabled: boolean): Promise<HostProfileSummary> => {
+      try {
+        const updated = await mobileApi.setHostEnabled(hostId, enabled);
+        setHosts((prev) => {
+          const next = prev.map((h) => (h.hostId === hostId ? updated : h));
+          hostsRef.current = next;
+          return next;
+        });
+        if (!enabled) {
+          setAttentionByHost((prev) => {
+            const next = { ...prev, [hostId]: [] };
+            attentionByHostRef.current = next;
+            return next;
+          });
+          setSecretNoticesByHost((prev) => {
+            const next = { ...prev, [hostId]: [] };
+            secretNoticesByHostRef.current = next;
+            return next;
+          });
+        }
+        const status = await mobileApi.getConnectionStatus(hostId).catch(() => null);
+        if (status) {
+          updateHostConnectionStatus(status);
+          if (enabled && status.state === 'connected') {
+            if (activeHostIdRef.current === hostId) {
+              void loadWorkbench();
+            } else {
+              void syncHostAttentionFromRemote(hostId);
+            }
+          }
+        }
+        return updated;
+      } catch (err) {
+        showToast(normalizeCommandError(err).message);
+        throw err;
+      }
+    },
+    [loadWorkbench, showToast, syncHostAttentionFromRemote, updateHostConnectionStatus],
+  );
 
   const handleRemoveHost = async (hostId: string) => {
     try {
@@ -1144,11 +1488,31 @@ function CompanionAppInner() {
       hostsRef.current = list.hosts;
       setActiveHostId(list.activeHostId ?? null);
       activeHostIdRef.current = list.activeHostId ?? null;
+      setConnectionStatusByHost((prev) => {
+        if (!(hostId in prev)) return prev;
+        const next = { ...prev };
+        delete next[hostId];
+        connectionStatusByHostRef.current = next;
+        return next;
+      });
+      setAttentionByHost((prev) => {
+        if (!(hostId in prev)) return prev;
+        const next = { ...prev };
+        delete next[hostId];
+        attentionByHostRef.current = next;
+        return next;
+      });
+      setSecretNoticesByHost((prev) => {
+        if (!(hostId in prev)) return prev;
+        const next = { ...prev };
+        delete next[hostId];
+        secretNoticesByHostRef.current = next;
+        return next;
+      });
       if (hostId === activeHostId) {
         clearHostScopedState();
         const conn = await mobileApi.getConnectionStatus();
-        setConnectionStatus(conn);
-        connectionStatusRef.current = conn;
+        updateHostConnectionStatus(conn);
       }
     } catch (err) {
       showToast(normalizeCommandError(err).message);
@@ -1426,6 +1790,18 @@ function CompanionAppInner() {
     typeof navigator !== 'undefined' && /mac|iphone|ipad/i.test(navigator.platform || navigator.userAgent);
   const quickSwitchShortcutLabel = isMacPlatform ? '⌘K' : 'Ctrl+K';
 
+  const handleOpenOtherHostAttention = useCallback(
+    (hostId: string, item: AttentionItem) => {
+      void navigateFromNotificationRoute({
+        hostId,
+        sessionId: item.session_id ?? null,
+        sessionKind: item.session_kind ?? null,
+        kind: item.kind,
+      });
+    },
+    [navigateFromNotificationRoute],
+  );
+
   const renderWorkbench = (compactRail: boolean) => (
     <WorkbenchView
       activeHost={activeHost}
@@ -1437,6 +1813,7 @@ function CompanionAppInner() {
       activeSessionKind={activeSession?.kind ?? null}
       attention={attention}
       secretNotices={secretNotices}
+      otherHostsAttention={otherHostsAttention}
       acpSessions={Object.values(acpSessions)}
       ptySessions={Object.values(ptySessions)}
       unattachedRemoteSessions={unattachedRemote}
@@ -1444,6 +1821,7 @@ function CompanionAppInner() {
       attachingId={attachingId}
       onOpenAcp={(id) => void handleOpenAcp(id)}
       onOpenPty={handleOpenPty}
+      onOpenOtherHostAttention={handleOpenOtherHostAttention}
       onAttachRemote={(entry) => void handleAttachRemote(entry)}
       onOpenQuickLaunch={() => openLauncher('new', null)}
       onOpenPair={() => {
@@ -1557,9 +1935,15 @@ function CompanionAppInner() {
           hosts={hosts}
           activeHostId={activeHostId}
           connectionStatus={connectionStatus}
+          connectionStatusByHost={connectionStatusByHost}
+          attentionCountByHost={attentionCountByHost}
           onSelectHost={(id) => void handleSelectHost(id)}
           onConnect={() => void handleConnect()}
           onDisconnect={() => void handleDisconnect()}
+          onConnectHost={(id) => handleConnectHost(id)}
+          onDisconnectHost={(id) => handleDisconnectHost(id)}
+          onUpdateHostEndpoints={handleUpdateHostEndpoints}
+          onToggleHostEnabled={handleToggleHostEnabled}
           onRemoveHost={(id) => void handleRemoveHost(id)}
           onOpenPair={() => setPairSheetOpen(true)}
           onUpdateDeviceName={async (name) => {
@@ -1567,6 +1951,7 @@ function CompanionAppInner() {
             setIdentity(updated);
             showToast(t('common.save'));
           }}
+          onToast={showToast}
         />
       );
     }
@@ -1712,9 +2097,15 @@ function CompanionAppInner() {
         hosts={hosts}
         activeHostId={activeHostId}
         connectionStatus={connectionStatus}
+        connectionStatusByHost={connectionStatusByHost}
+        attentionCountByHost={attentionCountByHost}
         onSelectHost={(id) => void handleSelectHost(id)}
         onConnect={() => void handleConnect()}
         onDisconnect={() => void handleDisconnect()}
+        onConnectHost={(id) => handleConnectHost(id)}
+        onDisconnectHost={(id) => handleDisconnectHost(id)}
+        onUpdateHostEndpoints={handleUpdateHostEndpoints}
+        onToggleHostEnabled={handleToggleHostEnabled}
         onRemoveHost={(id) => void handleRemoveHost(id)}
         onOpenPair={() => setPairSheetOpen(true)}
         onUpdateDeviceName={async (name) => {
@@ -1722,6 +2113,7 @@ function CompanionAppInner() {
           setIdentity(updated);
           showToast(t('common.save'));
         }}
+        onToast={showToast}
       />
     );
   };
@@ -1767,6 +2159,14 @@ function CompanionAppInner() {
                     {effectivePermission === 'control' ? t('perm.control') : t('perm.readonly')}
                   </span>
                 </span>
+                {otherHostsAttentionCount > 0 && (
+                  <span
+                    className="pill pill--danger host-switcher-btn__badge"
+                    data-testid="host-switcher-other-badge"
+                  >
+                    +{otherHostsAttentionCount}
+                  </span>
+                )}
                 <span className="host-switcher-btn__caret">▾</span>
               </button>
               <div className="top-bar__actions">
@@ -1920,6 +2320,14 @@ function CompanionAppInner() {
                     {effectivePermission === 'control' ? t('perm.control') : t('perm.readonly')}
                   </span>
                 </span>
+                {otherHostsAttentionCount > 0 && (
+                  <span
+                    className="pill pill--danger host-switcher-btn__badge"
+                    data-testid="host-switcher-other-badge"
+                  >
+                    +{otherHostsAttentionCount}
+                  </span>
+                )}
                 <span className="host-switcher-btn__caret">▾</span>
               </button>
 
@@ -2014,20 +2422,63 @@ function CompanionAppInner() {
           }}
         >
           <div className="host-popover" data-testid="host-switcher-popover">
-            {hosts.map((host) => (
-              <button
-                key={host.hostId}
-                type="button"
-                className={`host-popover__item ${host.hostId === activeHostId ? 'is-active' : ''}`}
-                onClick={() => void handleSelectHost(host.hostId)}
-                data-testid={`quick-switch-host-${host.hostId}`}
-              >
-                <span>{host.hostName}</span>
-                <span className="pill pill--neutral">
-                  {host.permission === 'control' ? t('perm.control') : t('perm.readonly')}
-                </span>
-              </button>
-            ))}
+            {hosts.map((host) => {
+              const hostEnabled = host.enabled !== false;
+              const hostStatus =
+                connectionStatusByHost[host.hostId] ??
+                (host.hostId === activeHostId ? connectionStatus : null);
+              const dotTone = !hostEnabled
+                ? 'muted'
+                : hostStatus?.state === 'connected'
+                  ? 'ok'
+                  : hostStatus?.state === 'reconnecting'
+                    ? 'warn'
+                    : 'off';
+              const statusText = !hostEnabled
+                ? t('wb.hostStatus.disabled')
+                : hostStatus?.state === 'connected'
+                  ? hostStatus.activeTransport
+                    ? t(`transport.${hostStatus.activeTransport}` as Parameters<typeof t>[0])
+                    : t('wb.hostStatus.connected')
+                  : hostStatus?.state === 'reconnecting'
+                    ? t('wb.hostStatus.reconnecting')
+                    : t('wb.hostStatus.host_offline');
+              const hostPending = attentionCountByHost[host.hostId] ?? 0;
+              return (
+                <button
+                  key={host.hostId}
+                  type="button"
+                  className={`host-popover__item ${host.hostId === activeHostId ? 'is-active' : ''}`}
+                  onClick={() => void handleSelectHost(host.hostId)}
+                  data-testid={`quick-switch-host-${host.hostId}`}
+                >
+                  <span className="host-popover__lead">
+                    <span className={`status-dot status-dot--${dotTone}`} />
+                    <span className="host-popover__text">
+                      <span className="host-popover__name">{host.hostName}</span>
+                      <span className="host-popover__sub">{statusText}</span>
+                    </span>
+                  </span>
+                  <span className="host-popover__right">
+                    {hostPending > 0 && (
+                      <span
+                        className="pill pill--danger"
+                        data-testid={`quick-switch-host-badge-${host.hostId}`}
+                      >
+                        {hostPending}
+                      </span>
+                    )}
+                    <span className="pill pill--neutral">
+                      {!hostEnabled
+                        ? t('hosts.disabledBadge')
+                        : host.permission === 'control'
+                          ? t('perm.control')
+                          : t('perm.readonly')}
+                    </span>
+                  </span>
+                </button>
+              );
+            })}
             <button
               type="button"
               className="host-popover__item host-popover__item--pair"

@@ -68,6 +68,7 @@ export function IconCamera(props: IconProps) {
   );
 }
 
+/** @deprecated Removed in T5 once AcpSessionView voice cleanup lands. */
 export function IconMic(props: IconProps) {
   return (
     <BaseIcon {...props}>
@@ -427,6 +428,79 @@ export function IconMinimize(props: IconProps) {
       <polyline points="20 10 14 10 14 4" />
       <line x1="14" y1="10" x2="21" y2="3" />
       <line x1="3" y1="21" x2="10" y2="14" />
+    </BaseIcon>
+  );
+}
+
+export function IconBell(props: IconProps) {
+  return (
+    <BaseIcon {...props}>
+      <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
+      <path d="M13.73 21a2 2 0 0 1-3.46 0" />
+    </BaseIcon>
+  );
+}
+
+export function IconBookOpen(props: IconProps) {
+  return (
+    <BaseIcon {...props}>
+      <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z" />
+      <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z" />
+    </BaseIcon>
+  );
+}
+
+export function IconPlus(props: IconProps) {
+  return (
+    <BaseIcon {...props}>
+      <line x1="12" y1="5" x2="12" y2="19" />
+      <line x1="5" y1="12" x2="19" y2="12" />
+    </BaseIcon>
+  );
+}
+
+export function IconTrash(props: IconProps) {
+  return (
+    <BaseIcon {...props}>
+      <polyline points="3 6 5 6 21 6" />
+      <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+    </BaseIcon>
+  );
+}
+
+export function IconArrowUp(props: IconProps) {
+  return (
+    <BaseIcon {...props}>
+      <path d="M12 19V5" />
+      <path d="m5 12 7-7 7 7" />
+    </BaseIcon>
+  );
+}
+
+export function IconStar(props: IconProps) {
+  return (
+    <BaseIcon {...props}>
+      <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
+    </BaseIcon>
+  );
+}
+
+export function IconHardDrive(props: IconProps) {
+  return (
+    <BaseIcon {...props}>
+      <line x1="22" y1="12" x2="2" y2="12" />
+      <path d="M5.45 5.11 2 12v6a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2v-6l-3.45-6.89A2 2 0 0 0 16.76 4H7.24a2 2 0 0 0-1.79 1.11z" />
+      <line x1="6" y1="16" x2="6.01" y2="16" />
+      <line x1="10" y1="16" x2="10.01" y2="16" />
+    </BaseIcon>
+  );
+}
+
+export function IconSend(props: IconProps) {
+  return (
+    <BaseIcon {...props}>
+      <line x1="22" y1="2" x2="11" y2="13" />
+      <polygon points="22 2 15 22 11 13 2 9 22 2" />
     </BaseIcon>
   );
 }

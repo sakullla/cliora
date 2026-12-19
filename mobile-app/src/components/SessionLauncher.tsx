@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { displayPath } from '@cliora/lib/paths';
 import { useMobileI18n } from '../i18n/mobileI18n';
 import {
   isUnsupportedHostMethodError,
@@ -39,6 +40,7 @@ import {
   resolvePreferredToolForProject,
   resolveRemoteTargetIdForHistory,
   saveLauncherMru,
+  stripWindowsVerbatimPrefix,
   supportsResumeFollowUpPrompt,
   updatePreLaunchSetting,
   type LauncherLocationKind,
@@ -67,17 +69,18 @@ import type {
 } from '../types/companion';
 import {
   IconAlertTriangle,
+  IconBookOpen,
   IconBranch,
   IconCheck,
   IconChevronDown,
   IconChevronLeft,
   IconChevronRight,
   IconDesktop,
+  IconHardDrive,
   IconImage,
   IconLayers,
   IconLock,
   IconMessage,
-  IconMic,
   IconRefresh,
   IconSearch,
   IconSliders,
@@ -86,6 +89,7 @@ import {
   IconX,
 } from './Icons';
 import { MobileSheet } from './MobileSheet';
+import { PromptPickerSheet } from './PromptPickerSheet';
 
 type DraftLaunchImage = {
   id: string;
@@ -93,24 +97,6 @@ type DraftLaunchImage = {
   mimeType: string;
   dataBase64: string;
   size: number;
-};
-
-type SpeechResultLike = {
-  isFinal?: boolean;
-  0?: { transcript?: string };
-};
-
-type BrowserSpeechRecognition = {
-  lang: string;
-  interimResults: boolean;
-  maxAlternatives: number;
-  start: () => void;
-  stop: () => void;
-  onresult:
-    | ((event: { resultIndex?: number; results: ArrayLike<SpeechResultLike> }) => void)
-    | null;
-  onerror: ((event: { error?: string }) => void) | null;
-  onend: (() => void) | null;
 };
 
 type ActivePicker =
@@ -181,7 +167,7 @@ export function SessionLauncher({
   onAttachRemote,
   onLaunched,
 }: SessionLauncherProps) {
-  const { t, locale, formatTimestamp } = useMobileI18n();
+  const { t, formatTimestamp } = useMobileI18n();
 
   const [localCatalog, setLocalCatalog] = useState<LaunchCatalogPayload | null>(externalCatalog);
   const [fetchingCatalog, setFetchingCatalog] = useState(false);
@@ -218,13 +204,11 @@ export function SessionLauncher({
   const [worktreePreviewError, setWorktreePreviewError] = useState<string | null>(null);
   const [worktreeUnsupportedHost, setWorktreeUnsupportedHost] = useState(false);
 
-  // Composer prompt, attachments & voice
+  // Composer prompt & attachments
   const [initialPrompt, setInitialPrompt] = useState('');
   const [draftImages, setDraftImages] = useState<DraftLaunchImage[]>([]);
   const [composerError, setComposerError] = useState<string | null>(null);
-  const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
-  const [interimVoice, setInterimVoice] = useState('');
-  const [listening, setListening] = useState(false);
+  const [promptPickerOpen, setPromptPickerOpen] = useState(false);
 
   // Sub-picker sheets & search
   const [activePicker, setActivePicker] = useState<ActivePicker>(null);
@@ -260,7 +244,7 @@ export function SessionLauncher({
 
   const initializedHostRef = useRef<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
+  const promptTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const composingRef = useRef(false);
   const dirRequestSeqRef = useRef(0);
   const dirAutoBrowseKeyRef = useRef<string | null>(null);
@@ -339,21 +323,10 @@ export function SessionLauncher({
     }
   }, [initialResumeSession, initialMode]);
 
-  // Cleanup voice recognition on unmount
-  useEffect(() => {
-    return () => {
-      try {
-        recognitionRef.current?.stop();
-      } catch {
-        // ignore stop errors
-      }
-    };
-  }, []);
-
   // Canvas Escape shortcut to return to active session when no sub-sheet or detail modal is open
   useEffect(() => {
     if (variant !== 'canvas' || !canReturnToSession || !onBackToSession) return;
-    if (activePicker !== null || historyDetail !== null || detailLoading) return;
+    if (activePicker !== null || promptPickerOpen || historyDetail !== null || detailLoading) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.key !== 'Escape' || isImeComposing(event, composingRef.current)) {
         return;
@@ -364,7 +337,7 @@ export function SessionLauncher({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [variant, canReturnToSession, onBackToSession, activePicker, historyDetail, detailLoading]);
+  }, [variant, canReturnToSession, onBackToSession, activePicker, promptPickerOpen, historyDetail, detailLoading]);
 
   // Proactively fetch history list in Resume view or Web Canvas mode (R7)
   useEffect(() => {
@@ -439,9 +412,13 @@ export function SessionLauncher({
 
   // Resolved directory & Git worktree eligibility
   const resolvedDirectory = useMemo(() => {
-    if (locationKind === 'project') return selectedProject?.path?.trim() || '';
-    if (locationKind === 'workspace') return selectedWorkspaceRepo?.directory?.trim() || '';
-    return customDirectory.trim();
+    const raw =
+      locationKind === 'project'
+        ? selectedProject?.path?.trim() || ''
+        : locationKind === 'workspace'
+          ? selectedWorkspaceRepo?.directory?.trim() || ''
+          : customDirectory.trim();
+    return raw ? displayPath(stripWindowsVerbatimPrefix(raw)) : '';
   }, [locationKind, selectedProject, selectedWorkspaceRepo, customDirectory]);
 
   const availableWorktrees = useMemo<WorkbenchWorktree[]>(() => {
@@ -546,11 +523,23 @@ export function SessionLauncher({
       try {
         const listing = await remoteRpc.listDirectories({
           targetId: targetId === 'local' ? null : targetId,
-          path: pathToLoad && pathToLoad.trim() ? pathToLoad.trim() : null,
+          path: pathToLoad && pathToLoad.trim() ? stripWindowsVerbatimPrefix(pathToLoad.trim()) : null,
         });
         if (dirRequestSeqRef.current !== reqSeq) return;
-        setDirListing(listing);
-        setDirInput(listing.parent);
+        const cleanParent = displayPath(stripWindowsVerbatimPrefix(listing.parent));
+        const cleanItems = (listing.items ?? []).map((item) =>
+          displayPath(stripWindowsVerbatimPrefix(item)),
+        );
+        const cleanDrives = (listing.drives ?? []).map((d) =>
+          displayPath(stripWindowsVerbatimPrefix(d)),
+        );
+        setDirListing({
+          ...listing,
+          parent: cleanParent,
+          items: cleanItems,
+          drives: cleanDrives.length > 0 ? cleanDrives : undefined,
+        });
+        setDirInput(cleanParent);
       } catch (err) {
         if (dirRequestSeqRef.current !== reqSeq) return;
         if (isUnsupportedHostMethodError(err)) {
@@ -797,7 +786,7 @@ export function SessionLauncher({
   };
 
   const handleSelectCustomDirectory = (dirPath: string, isGit: boolean) => {
-    const clean = dirPath.trim();
+    const clean = displayPath(stripWindowsVerbatimPrefix(dirPath));
     if (!clean) return;
     setLocationKind('custom');
     setCustomDirectory(clean);
@@ -878,72 +867,28 @@ export function SessionLauncher({
     }
   };
 
-  // Voice dictation (R6)
-  const handleToggleVoice = () => {
-    setVoiceNotice(null);
-    if (listening) {
-      try {
-        recognitionRef.current?.stop();
-      } catch {
-        // ignore
+  // Read-only Prompt Library insertion (R5, R9)
+  const handleInsertPrompt = useCallback((body: string) => {
+    const trimmed = body.trim();
+    if (!trimmed) return;
+    setInitialPrompt((prev) => {
+      if (!prev.trim()) return trimmed;
+      const el = promptTextareaRef.current;
+      if (el && typeof el.selectionStart === 'number' && typeof el.selectionEnd === 'number') {
+        const start = el.selectionStart;
+        const end = el.selectionEnd;
+        const before = prev.slice(0, start);
+        const after = prev.slice(end);
+        const sepBefore = before.length > 0 && !before.endsWith('\n') ? '\n' : '';
+        const sepAfter = after.length > 0 && !after.startsWith('\n') ? '\n' : '';
+        return `${before}${sepBefore}${trimmed}${sepAfter}${after}`;
       }
-      setListening(false);
-      setInterimVoice('');
-      return;
-    }
-
-    const win = window as unknown as Record<string, unknown>;
-    const Ctor = (win.SpeechRecognition ?? win.webkitSpeechRecognition) as
-      | (new () => BrowserSpeechRecognition)
-      | undefined;
-
-    if (!Ctor) {
-      setVoiceNotice(t('acp.voiceFallback'));
-      return;
-    }
-
-    try {
-      const rec = new Ctor();
-      rec.lang = locale === 'zh' ? 'zh-CN' : 'en-US';
-      rec.interimResults = true;
-      rec.maxAlternatives = 1;
-      rec.onresult = (event) => {
-        let finalParts = '';
-        let interimParts = '';
-        const startIdx = event.resultIndex ?? 0;
-        for (let i = startIdx; i < event.results.length; i += 1) {
-          const res = event.results[i];
-          const text = res?.[0]?.transcript?.trim() ?? '';
-          if (!text) continue;
-          if (res.isFinal === false) {
-            interimParts = interimParts ? `${interimParts} ${text}` : text;
-          } else {
-            finalParts = finalParts ? `${finalParts} ${text}` : text;
-          }
-        }
-        setInterimVoice(interimParts);
-        if (finalParts) {
-          setInitialPrompt((prev) => (prev ? `${prev} ${finalParts}` : finalParts));
-        }
-      };
-      rec.onerror = () => {
-        setListening(false);
-        setInterimVoice('');
-        setVoiceNotice(t('acp.voiceFallback'));
-      };
-      rec.onend = () => {
-        setListening(false);
-        setInterimVoice('');
-      };
-      recognitionRef.current = rec;
-      setListening(true);
-      rec.start();
-    } catch {
-      setListening(false);
-      setInterimVoice('');
-      setVoiceNotice(t('acp.voiceFallback'));
-    }
-  };
+      return `${prev.trimEnd()}\n\n${trimmed}`;
+    });
+    window.requestAnimationFrame(() => {
+      promptTextareaRef.current?.focus();
+    });
+  }, []);
 
   // History detail reader modal (R7)
   const handleOpenHistoryDetail = async (session: HistorySession) => {
@@ -1665,6 +1610,7 @@ export function SessionLauncher({
           )}
 
           <textarea
+            ref={promptTextareaRef}
             className="launcher-composer__input"
             rows={variant === 'canvas' ? 4 : 3}
             value={initialPrompt}
@@ -1698,12 +1644,6 @@ export function SessionLauncher({
             data-testid="launch-prompt-input"
           />
 
-          {interimVoice && (
-            <div className="launcher-voice-interim" data-testid="launcher-voice-interim">
-              {t('acp.voice.interim', { text: interimVoice })}
-            </div>
-          )}
-
           <div className="launcher-composer__toolbar">
             <div className="launcher-composer__tools">
               <input
@@ -1727,13 +1667,13 @@ export function SessionLauncher({
               </button>
               <button
                 type="button"
-                className={`icon-btn icon-btn--xs ${listening ? 'is-accent' : ''}`}
-                onClick={handleToggleVoice}
-                aria-label={listening ? t('acp.voiceListening') : t('acp.voice')}
-                title={listening ? t('acp.voiceListening') : t('acp.voice')}
-                data-testid="launcher-voice-btn"
+                className="icon-btn icon-btn--xs"
+                onClick={() => setPromptPickerOpen(true)}
+                aria-label={t('prompt.pickerTitle')}
+                title={t('prompt.pickerTitle')}
+                data-testid="launcher-prompt-picker-btn"
               >
-                <IconMic size={15} />
+                <IconBookOpen size={15} />
               </button>
 
               <div className="launcher-interaction-pill" role="group" aria-label="Interaction mode">
@@ -1784,11 +1724,6 @@ export function SessionLauncher({
         {composerError && (
           <div className="notice-box notice-box--danger" role="alert" data-testid="launcher-composer-error">
             {composerError}
-          </div>
-        )}
-        {voiceNotice && (
-          <div className="notice-box notice-box--info" data-testid="launcher-voice-notice">
-            {voiceNotice}
           </div>
         )}
 
@@ -2260,16 +2195,28 @@ export function SessionLauncher({
             </div>
 
             {locationTab !== 'custom' && (
-              <div className="session-search-bar__input-wrap">
-                <IconSearch size={14} className="session-search-bar__icon" />
-                <input
-                  type="search"
-                  className="session-search-bar__input"
-                  value={pickerQuery}
-                  onChange={(e) => setPickerQuery(e.target.value)}
-                  placeholder={t('launch.locationSearchPlaceholder')}
-                  data-testid="launcher-location-search"
-                />
+              <div className="launcher-search-row">
+                <div className="session-search-bar__input-wrap">
+                  <IconSearch size={14} className="session-search-bar__icon" />
+                  <input
+                    type="search"
+                    className="session-search-bar__input"
+                    value={pickerQuery}
+                    onChange={(e) => setPickerQuery(e.target.value)}
+                    placeholder={t('launch.locationSearchPlaceholder')}
+                    data-testid="launcher-location-search"
+                  />
+                  {pickerQuery && (
+                    <button
+                      type="button"
+                      className="composer-menu__close"
+                      onClick={() => setPickerQuery('')}
+                      aria-label={t('common.close')}
+                    >
+                      <IconX size={13} />
+                    </button>
+                  )}
+                </div>
               </div>
             )}
 
@@ -2280,6 +2227,7 @@ export function SessionLauncher({
                 ) : (
                   filteredProjects.map((project) => {
                     const isSelected = locationKind === 'project' && projectId === project.id;
+                    const cleanPath = project.path ? displayPath(project.path) : '';
                     return (
                       <button
                         key={project.id}
@@ -2300,8 +2248,8 @@ export function SessionLauncher({
                               </span>
                             )}
                           </div>
-                          {project.path && (
-                            <span className="meta-text mono-wrap">{project.path}</span>
+                          {cleanPath && (
+                            <span className="meta-text mono-wrap">{cleanPath}</span>
                           )}
                         </div>
                         {isSelected && <IconCheck size={16} />}
@@ -2322,6 +2270,7 @@ export function SessionLauncher({
                       locationKind === 'workspace' &&
                       workspaceId === repo.workspaceId &&
                       repositoryId === repo.repositoryId;
+                    const cleanRepoDir = displayPath(repo.directory);
                     return (
                       <button
                         key={repo.key}
@@ -2335,7 +2284,7 @@ export function SessionLauncher({
                             <span className="pill pill--accent">{repo.workspaceName}</span>
                             <span className="switcher-item__title">{repo.repositoryName}</span>
                           </div>
-                          <span className="meta-text mono-wrap">{repo.directory}</span>
+                          <span className="meta-text mono-wrap">{cleanRepoDir}</span>
                         </div>
                         {isSelected && <IconCheck size={16} />}
                       </button>
@@ -2381,19 +2330,29 @@ export function SessionLauncher({
 
                 {dirUnsupportedHost && (
                   <div
-                    className="notice-box notice-box--info"
+                    className="launcher-dir-degraded"
                     data-testid="launcher-custom-dir-unsupported"
                   >
-                    <div>{t('launch.customDirUnsupportedHost')}</div>
-                    <button
-                      type="button"
-                      className="btn btn--xs btn--primary"
-                      disabled={!dirInput.trim()}
-                      onClick={() => handleSelectCustomDirectory(dirInput, false)}
-                      data-testid="launcher-custom-dir-use-typed"
-                    >
-                      {t('launch.customDirUseTyped')}
-                    </button>
+                    <div className="launcher-dir-degraded__head">
+                      <IconAlertTriangle size={14} className="launcher-dir-degraded__icon" />
+                      <span className="launcher-dir-degraded__title">
+                        {t('launch.customDirUnsupportedTitle')}
+                      </span>
+                    </div>
+                    <p className="launcher-dir-degraded__body">
+                      {t('launch.customDirUnsupportedHost')}
+                    </p>
+                    <div className="launcher-dir-degraded__actions">
+                      <button
+                        type="button"
+                        className="btn btn--sm btn--primary"
+                        disabled={!dirInput.trim()}
+                        onClick={() => handleSelectCustomDirectory(dirInput, false)}
+                        data-testid="launcher-custom-dir-use-typed"
+                      >
+                        {t('launch.customDirUseTyped')}
+                      </button>
+                    </div>
                   </div>
                 )}
 
@@ -2409,86 +2368,126 @@ export function SessionLauncher({
 
                 {dirLoading && <div className="muted-center">{t('common.loading')}</div>}
 
-                {dirListing && !dirLoading && (
-                  <>
-                    <div className="launcher-dir-current">
-                      <div className="launcher-dir-current__meta">
-                        <span className="mono-wrap launcher-dir-current__path">
-                          {dirListing.parent}
-                        </span>
-                        {dirListing.is_git_repo && (
-                          <span
-                            className="pill pill--ok"
-                            data-testid="launcher-custom-dir-git-badge"
-                          >
-                            {t('launch.customDirGitBadge')}
+                {dirListing && !dirLoading && (() => {
+                  const normalizedParent = displayPath(dirListing.parent);
+                  const drives = dirListing.drives ?? [];
+                  const activeDrivePrefix = normalizedParent.slice(0, 3).toUpperCase();
+                  return (
+                    <>
+                      {drives.length > 1 && (
+                        <div
+                          className="launcher-drives-bar"
+                          data-testid="launcher-custom-dir-drives"
+                        >
+                          <span className="launcher-drives-bar__label">
+                            <IconHardDrive size={12} />
+                            <span>{t('launch.customDirDrives')}</span>
                           </span>
-                        )}
-                      </div>
-                      <div className="launcher-dir-current__actions">
-                        {parentDir && (
+                          <div className="launcher-drives-bar__chips">
+                            {drives.map((drive) => {
+                              const cleanDrive = displayPath(drive);
+                              const isCurrentDrive =
+                                cleanDrive.toUpperCase() === activeDrivePrefix ||
+                                normalizedParent.toUpperCase().startsWith(cleanDrive.toUpperCase());
+                              return (
+                                <button
+                                  key={cleanDrive}
+                                  type="button"
+                                  className={`launcher-drive-btn ${isCurrentDrive ? 'is-active' : ''}`}
+                                  onClick={() => void browseDirectory(cleanDrive)}
+                                  aria-label={t('launch.customDirSwitchDrive', { drive: cleanDrive })}
+                                  data-testid={`launcher-drive-btn-${cleanDrive}`}
+                                >
+                                  {cleanDrive}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="launcher-dir-current">
+                        <div className="launcher-dir-current__meta">
+                          <span className="mono-wrap launcher-dir-current__path">
+                            {normalizedParent}
+                          </span>
+                          {dirListing.is_git_repo && (
+                            <span
+                              className="pill pill--ok"
+                              data-testid="launcher-custom-dir-git-badge"
+                            >
+                              {t('launch.customDirGitBadge')}
+                            </span>
+                          )}
+                        </div>
+                        <div className="launcher-dir-current__actions">
+                          {parentDir && (
+                            <button
+                              type="button"
+                              className="btn btn--xs btn--ghost"
+                              onClick={() => void browseDirectory(parentDir)}
+                              data-testid="launcher-custom-dir-up"
+                            >
+                              ↑ {t('launch.customDirUp')}
+                            </button>
+                          )}
                           <button
                             type="button"
-                            className="btn btn--xs btn--ghost"
-                            onClick={() => void browseDirectory(parentDir)}
-                            data-testid="launcher-custom-dir-up"
+                            className="btn btn--xs btn--primary"
+                            onClick={() =>
+                              handleSelectCustomDirectory(normalizedParent, dirListing.is_git_repo)
+                            }
+                            data-testid="launcher-custom-dir-select"
                           >
-                            ↑ {t('launch.customDirUp')}
+                            {t('launch.customDirUseCurrent')}
                           </button>
-                        )}
-                        <button
-                          type="button"
-                          className="btn btn--xs btn--primary"
-                          onClick={() =>
-                            handleSelectCustomDirectory(dirListing.parent, dirListing.is_git_repo)
-                          }
-                          data-testid="launcher-custom-dir-select"
-                        >
-                          {t('launch.customDirUseCurrent')}
-                        </button>
+                        </div>
                       </div>
-                    </div>
 
-                    {dirListing.truncated && (
-                      <div className="field__hint">{t('launch.customDirTruncated')}</div>
-                    )}
-
-                    <div className="switcher-list">
-                      {dirListing.items.length === 0 ? (
-                        <div className="card card--muted">{t('launch.customDirEmpty')}</div>
-                      ) : (
-                        dirListing.items.map((subdir) => {
-                          const name = extractDirectoryBasename(subdir, subdir);
-                          return (
-                            <button
-                              key={subdir}
-                              type="button"
-                              className="switcher-item"
-                              onClick={() => void browseDirectory(subdir)}
-                              data-testid={`launcher-custom-dir-item-${name}`}
-                            >
-                              <div className="switcher-item__main">
-                                <span className="switcher-item__title">{name}</span>
-                                <span className="meta-text mono-wrap">{subdir}</span>
-                              </div>
-                              <IconChevronRight size={14} />
-                            </button>
-                          );
-                        })
+                      {dirListing.truncated && (
+                        <div className="field__hint">{t('launch.customDirTruncated')}</div>
                       )}
-                    </div>
-                  </>
-                )}
 
-                {!dirListing && !dirLoading && !dirUnsupportedHost && dirInput.trim() && !capabilities.isConnected && (
-                  <button
-                    type="button"
-                    className="btn btn--sm btn--secondary"
-                    onClick={() => handleSelectCustomDirectory(dirInput, false)}
-                    data-testid="launcher-custom-dir-use-typed"
-                  >
-                    {t('launch.customDirUseTyped')}
-                  </button>
+                      <div className="switcher-list">
+                        {dirListing.items.length === 0 ? (
+                          <div className="card card--muted">{t('launch.customDirEmpty')}</div>
+                        ) : (
+                          dirListing.items.map((rawSubdir) => {
+                            const subdir = displayPath(rawSubdir);
+                            const name = extractDirectoryBasename(subdir, subdir);
+                            return (
+                              <button
+                                key={subdir}
+                                type="button"
+                                className="switcher-item"
+                                onClick={() => void browseDirectory(subdir)}
+                                data-testid={`launcher-custom-dir-item-${name}`}
+                              >
+                                <div className="switcher-item__main">
+                                  <span className="switcher-item__title">{name}</span>
+                                  <span className="meta-text mono-wrap">{subdir}</span>
+                                </div>
+                                <IconChevronRight size={14} />
+                              </button>
+                            );
+                          })
+                        )}
+                      </div>
+                    </>
+                  );
+                })()}
+
+                {!dirListing && !dirLoading && !dirUnsupportedHost && dirInput.trim() && (
+                  <div className="launcher-dir-degraded__actions">
+                    <button
+                      type="button"
+                      className="btn btn--sm btn--secondary"
+                      onClick={() => handleSelectCustomDirectory(dirInput, false)}
+                      data-testid="launcher-custom-dir-use-typed"
+                    >
+                      {t('launch.customDirUseTyped')}
+                    </button>
+                  </div>
                 )}
               </div>
             )}
@@ -2514,16 +2513,28 @@ export function SessionLauncher({
             </button>
           </div>
           <div className="sheet__body">
-            <div className="session-search-bar__input-wrap">
-              <IconSearch size={14} className="session-search-bar__icon" />
-              <input
-                type="search"
-                className="session-search-bar__input"
-                value={pickerQuery}
-                onChange={(e) => setPickerQuery(e.target.value)}
-                placeholder={t('launch.toolSearchPlaceholder')}
-                data-testid="launcher-tool-search"
-              />
+            <div className="launcher-search-row">
+              <div className="session-search-bar__input-wrap">
+                <IconSearch size={14} className="session-search-bar__icon" />
+                <input
+                  type="search"
+                  className="session-search-bar__input"
+                  value={pickerQuery}
+                  onChange={(e) => setPickerQuery(e.target.value)}
+                  placeholder={t('launch.toolSearchPlaceholder')}
+                  data-testid="launcher-tool-search"
+                />
+                {pickerQuery && (
+                  <button
+                    type="button"
+                    className="composer-menu__close"
+                    onClick={() => setPickerQuery('')}
+                    aria-label={t('common.close')}
+                  >
+                    <IconX size={13} />
+                  </button>
+                )}
+              </div>
             </div>
 
             <div className="switcher-list">
@@ -2642,7 +2653,7 @@ export function SessionLauncher({
                         </span>
                         <span className="pill pill--neutral">{t('launch.worktreeExisting')}</span>
                       </div>
-                      <span className="meta-text mono-wrap">{wt.path}</span>
+                      <span className="meta-text mono-wrap">{displayPath(wt.path)}</span>
                     </div>
                     {isSelected && <IconCheck size={16} />}
                   </button>
@@ -2826,15 +2837,28 @@ export function SessionLauncher({
           </div>
           <div className="sheet__body">
             {(effectiveCatalog?.presets?.length ?? 0) > 5 && (
-              <div className="session-search-bar__input-wrap">
-                <IconSearch size={14} className="session-search-bar__icon" />
-                <input
-                  type="search"
-                  className="session-search-bar__input"
-                  value={pickerQuery}
-                  onChange={(e) => setPickerQuery(e.target.value)}
-                  placeholder={t('launch.presetSearchPlaceholder')}
-                />
+              <div className="launcher-search-row">
+                <div className="session-search-bar__input-wrap">
+                  <IconSearch size={14} className="session-search-bar__icon" />
+                  <input
+                    type="search"
+                    className="session-search-bar__input"
+                    value={pickerQuery}
+                    onChange={(e) => setPickerQuery(e.target.value)}
+                    placeholder={t('launch.presetSearchPlaceholder')}
+                    data-testid="launcher-preset-search"
+                  />
+                  {pickerQuery && (
+                    <button
+                      type="button"
+                      className="composer-menu__close"
+                      onClick={() => setPickerQuery('')}
+                      aria-label={t('common.close')}
+                    >
+                      <IconX size={13} />
+                    </button>
+                  )}
+                </div>
               </div>
             )}
             <div className="switcher-list">
@@ -2908,16 +2932,28 @@ export function SessionLauncher({
               </div>
               <div className="sheet__body">
                 {activeConfigSelectorMeta.options.length > 6 && (
-                  <div className="session-search-bar__input-wrap">
-                    <IconSearch size={14} className="session-search-bar__icon" />
-                    <input
-                      type="search"
-                      className="session-search-bar__input"
-                      value={pickerQuery}
-                      onChange={(e) => setPickerQuery(e.target.value)}
-                      placeholder={t('launch.configSearchPlaceholder')}
-                      data-testid="launcher-config-search"
-                    />
+                  <div className="launcher-search-row">
+                    <div className="session-search-bar__input-wrap">
+                      <IconSearch size={14} className="session-search-bar__icon" />
+                      <input
+                        type="search"
+                        className="session-search-bar__input"
+                        value={pickerQuery}
+                        onChange={(e) => setPickerQuery(e.target.value)}
+                        placeholder={t('launch.configSearchPlaceholder')}
+                        data-testid="launcher-config-search"
+                      />
+                      {pickerQuery && (
+                        <button
+                          type="button"
+                          className="composer-menu__close"
+                          onClick={() => setPickerQuery('')}
+                          aria-label={t('common.close')}
+                        >
+                          <IconX size={13} />
+                        </button>
+                      )}
+                    </div>
                   </div>
                 )}
                 <div className="switcher-list">
@@ -3015,7 +3051,7 @@ export function SessionLauncher({
                     historyDetail.session.toolId,
                     effectiveCatalog?.adapters,
                   )}{' '}
-                  · {historyDetail.session.cwd || '—'} ·{' '}
+                  · {historyDetail.session.cwd ? displayPath(historyDetail.session.cwd) : '—'} ·{' '}
                   {formatCompactTokens(historyDetail.totals?.total)} tokens
                 </div>
                 {historyDetail.messages.map((msg) => {
@@ -3053,6 +3089,15 @@ export function SessionLauncher({
             </div>
           )}
         </MobileSheet>
+        {/* 8. Shared Read-Only Prompt Library Picker (R5, R9) */}
+        <PromptPickerSheet
+          open={promptPickerOpen}
+          hostId={hostId}
+          isConnected={capabilities.isConnected}
+          elevated={elevatedSubSheets}
+          onClose={() => setPromptPickerOpen(false)}
+          onInsert={handleInsertPrompt}
+        />
       </>
     );
   };
