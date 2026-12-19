@@ -7,6 +7,7 @@ import {
   groupIdByItem,
   processRichEntries,
   subagentHasPendingBlockingCard,
+  subagentIsLive,
 } from '../../src/features/sessions/acp/timelineModel.ts';
 import {
   beginFollowBurst,
@@ -84,7 +85,7 @@ const compaction = (id, status = 'completed', extra = {}) => ({
 
 /* ---------- R5: Mainline clarity, dispatch + subagent merging & unified process folding ---------- */
 
-test('R5: same-round role=session dispatch merges into its target subagent and folds into unified process', () => {
+test('R5/R15: completed subagents fold into unified process while live running subagents stay directly visible outside it', () => {
   const timeline = [
     user('u1', 'Audit auth flow'),
     thought('th1', 'Planning exploration'),
@@ -101,18 +102,20 @@ test('R5: same-round role=session dispatch merges into its target subagent and f
   const segments = buildSegments(timeline, { turnOpen: true, unifiedProcess: true });
   assert.deepEqual(
     segments.map((segment) => segment.kind),
-    ['item', 'process', 'item'],
-    'mainline shows only user prompt -> single unified process -> main agent reply',
+    ['item', 'process', 'subagent', 'item'],
+    'completed subagent folds into process while running subagent stays directly visible outside AcpProcess',
   );
   assert.equal(segments[0].item.id, 'u1');
-  assert.equal(segments[2].item.id, 'reply-1');
+  assert.equal(segments[2].id, 'sub:01a27e63');
+  assert.equal(segments[2].dispatch?.id, 'd2');
+  assert.equal(segments[3].item.id, 'reply-1');
 
   const proc = segments[1];
-  assert.equal(proc.summary.subagents, 2);
+  assert.equal(proc.summary.subagents, 1);
   const rich = processRichEntries(proc);
   assert.deepEqual(
     rich.map((entry) => (entry.kind === 'subagent' ? `subagent:${entry.id}` : entry.id)),
-    ['th1', 't1', 'subagent:sub:27', 'subagent:sub:01a27e63', 'cmp-1'],
+    ['th1', 't1', 'subagent:sub:27', 'cmp-1'],
   );
 
   const firstSub = rich[2];
@@ -121,25 +124,55 @@ test('R5: same-round role=session dispatch merges into its target subagent and f
   assert.match(firstSub.dispatch?.summary ?? '', /Explore src\/auth/);
   assert.deepEqual(firstSub.children.map((c) => c.id), ['ct1']);
 
-  const secondSub = rich[3];
-  assert.equal(secondSub.kind, 'subagent');
-  assert.equal(secondSub.dispatch?.id, 'd2');
-
-  // groupIdByItem maps folded subagents, their merged dispatch IDs, child steps, and compaction to the outer process.
+  // groupIdByItem maps folded subagents to the process, and live subagents' dispatch to the live subagent segment.
   const byItem = groupIdByItem(segments);
   assert.equal(byItem.get('sub:27'), proc.id);
   assert.equal(byItem.get('d1'), proc.id);
   assert.equal(byItem.get('ct1'), proc.id);
-  assert.equal(byItem.get('sub:01a27e63'), proc.id);
-  assert.equal(byItem.get('d2'), proc.id);
+  assert.equal(byItem.get('d2'), 'sub:01a27e63');
   assert.equal(byItem.get('cmp-1'), proc.id);
 
   // createSegmentBuilder stays identical to buildSegments under unifiedProcess: true.
   const builder = createSegmentBuilder();
   assert.deepEqual(builder(timeline, { turnOpen: true, unifiedProcess: true }), segments);
+
+  // Once the running subagent finishes (`idle`) in an ended round, BOTH subagents fold smoothly into AcpProcess.
+  const finishedTimeline = timeline.map((item) => (
+    item.id === 'sub:01a27e63' ? { ...item, state: 'idle', stopReason: 'end_turn' } : item
+  ));
+  const settledSegments = buildSegments(finishedTimeline, { turnOpen: false, unifiedProcess: true });
+  assert.deepEqual(settledSegments.map((s) => s.kind), ['item', 'process', 'item']);
+  assert.equal(settledSegments[1].summary.subagents, 2);
+  assert.deepEqual(
+    processRichEntries(settledSegments[1]).map((entry) => (entry.kind === 'subagent' ? `subagent:${entry.id}` : entry.id)),
+    ['th1', 't1', 'subagent:sub:27', 'subagent:sub:01a27e63', 'cmp-1'],
+  );
+  assert.deepEqual(builder(finishedTimeline, { turnOpen: false, unifiedProcess: true }), settledSegments);
 });
 
-test('R5: subagents with pending blocking approval/question cards stay visible outside collapsed process', () => {
+test('R15: freshly announced subagent with state=null stays visible during open round and folds once round ends', () => {
+  assert.equal(subagentIsLive({ state: 'running' }, true), true);
+  assert.equal(subagentIsLive({ state: 'requires_action' }, true), true);
+  assert.equal(subagentIsLive({ state: null }, false), true);
+  assert.equal(subagentIsLive({ state: null }, true), false);
+  assert.equal(subagentIsLive({ state: 'idle' }, false), false);
+  assert.equal(subagentIsLive({ state: 'completed' }, false), false);
+
+  const timeline = [
+    user('u1', 'Spawn background worker'),
+    tool('t1', { toolKind: 'read' }),
+    subagent('sub:new', 'child-new', { title: 'Fresh worker', state: null }),
+  ];
+  const openSegs = buildSegments(timeline, { turnOpen: true, unifiedProcess: true });
+  assert.ok(openSegs.some((s) => s.kind === 'subagent' && s.id === 'sub:new'), 'state=null in open round must stay outside AcpProcess');
+
+  const closedSegs = buildSegments(timeline, { turnOpen: false, unifiedProcess: true });
+  assert.equal(closedSegs.some((s) => s.kind === 'subagent'), false, 'state=null in ended round folds into AcpProcess');
+  const proc = closedSegs.find((s) => s.kind === 'process');
+  assert.equal(proc?.summary.subagents, 1);
+});
+
+test('R5/R15: subagents with pending blocking approval/question cards or requires_action stay visible outside collapsed process', () => {
   const pendingTool = tool('sub-ask', {
     subagent: 'child-block',
     status: 'pending',
@@ -167,8 +200,11 @@ test('R5: subagents with pending blocking approval/question cards stay visible o
   assert.equal(topSubagent.id, 'sub:block');
   assert.equal(topSubagent.dispatch?.id, 'd-block');
 
-  // Once the approval is answered (no longer pending), the subagent folds cleanly into the turn process.
-  const resolvedSegments = buildSegments(timeline, {
+  // Once the approval is answered AND the subagent settles to idle, it folds cleanly into the turn process.
+  const settledTimeline = timeline.map((item) => (
+    item.id === 'sub:block' ? { ...item, state: 'idle', stopReason: 'end_turn' } : item
+  ));
+  const resolvedSegments = buildSegments(settledTimeline, {
     turnOpen: true,
     pending: [],
     unifiedProcess: true,

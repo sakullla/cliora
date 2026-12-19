@@ -1619,3 +1619,306 @@ fn v2_idle_with_error_stop_reason_and_idle_cancel_heal_state_cleanly() {
     close(&snapshot.id).unwrap();
     worker.join().unwrap();
 }
+
+#[test]
+fn v2_subagent_permission_unpacks_subject_tool_call_survives_parent_turn_and_withdraws_cancel_on_null() {
+    let directory = temp_dir();
+    let (io, mut agent) = pair();
+    let (answer_tx, answer_rx) = std::sync::mpsc::channel::<Value>();
+    let worker = std::thread::spawn(move || {
+        v2_open(&mut agent, "v2-sub-root");
+        let p = agent.next_line();
+        assert_eq!(p["method"], "session/prompt");
+        reply(&agent, &p, json!({ "messageId": "u-1" }));
+
+        // Spawn child via subagent_spawned with cancel capability, then update title via child session_info_update.
+        update(
+            &agent,
+            "v2-sub-root",
+            json!({
+                "sessionUpdate": "subagent_spawned",
+                "sessionId": "sub-codex-1",
+                "capabilities": { "cancel": {} }
+            }),
+        );
+        update(
+            &agent,
+            "sub-codex-1",
+            json!({
+                "sessionUpdate": "session_info_update",
+                "title": "子任务：跑后端单测"
+            }),
+        );
+
+        // Child asks for v2 permission with nested subject.toolCall (no top-level toolCall).
+        agent.send(json!({
+            "jsonrpc": "2.0",
+            "id": 901,
+            "method": "session/request_permission",
+            "params": {
+                "sessionId": "sub-codex-1",
+                "description": "需要执行测试命令",
+                "subject": {
+                    "type": "tool_call",
+                    "toolCall": {
+                        "toolCallId": "sub-exec-42",
+                        "kind": "execute",
+                        "title": "cargo test --lib acp",
+                        "rawInput": { "command": "cargo test --lib acp" },
+                        "locations": [{ "path": "src-tauri/src/acp/mod.rs", "line": 120 }]
+                    }
+                },
+                "options": [
+                    { "optionId": "allow-once", "name": "允许一次", "kind": "allow_once" },
+                    { "optionId": "reject-once", "name": "拒绝", "kind": "reject_once" }
+                ]
+            }
+        }));
+
+        // Parent turn ends BEFORE user answers the child permission!
+        update(
+            &agent,
+            "v2-sub-root",
+            json!({ "sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn" }),
+        );
+
+        // The child's permission MUST NOT be cancelled by parent finish_turn; it receives the user's answer.
+        let answer = agent.next_line();
+        let _ = answer_tx.send(answer);
+
+        // Child withdraws cancel via {"cancel": null} and enters terminal idle via subagent_state_update.
+        update(
+            &agent,
+            "v2-sub-root",
+            json!({
+                "sessionUpdate": "subagent_update",
+                "sessionId": "sub-codex-1",
+                "capabilities": { "cancel": null }
+            }),
+        );
+        update(
+            &agent,
+            "v2-sub-root",
+            json!({
+                "sessionUpdate": "subagent_state_update",
+                "sessionId": "sub-codex-1",
+                "state": "idle",
+                "stopReason": "end_turn"
+            }),
+        );
+        agent.stay_connected();
+    });
+
+    let snapshot = open(v2_spec(directory.path()), io).unwrap();
+    prompt_with(&snapshot.id, "派生子任务执行测试", &[], None).unwrap();
+
+    // Wait until parent turn ended AND child permission card is still pending!
+    let waiting = wait_for(
+        || {
+            let current = snapshot_of(&snapshot.id);
+            let turn_ended = current.timeline.iter().any(|item| matches!(item, AcpTimelineItem::Turn(_)));
+            let sub_tool = tools(&current)
+                .into_iter()
+                .find(|call| call.subagent.as_deref() == Some("sub-codex-1") && call.permission.is_some());
+            if turn_ended {
+                sub_tool.map(|call| (current, call))
+            } else {
+                None
+            }
+        },
+        "父轮次结束后子任务权限卡仍保持待答",
+    );
+    let (snap_waiting, call) = waiting;
+    assert_eq!(snap_waiting.state, "waiting_permission");
+    assert_eq!(call.call_id, "sub-exec-42", "嵌套 subject.toolCall.toolCallId 必须解包");
+    assert_eq!(call.tool_kind, "execute", "嵌套 subject.toolCall.kind 必须保留为 execute");
+    assert_eq!(call.title, "cargo test --lib acp", "嵌套 subject.toolCall.title 必须保留");
+    assert!(
+        call.raw_input.as_deref().unwrap_or("").contains("cargo test --lib acp"),
+        "嵌套 subject.toolCall.rawInput 必须保留：{:?}",
+        call.raw_input
+    );
+    assert_eq!(call.locations.len(), 1);
+    assert_eq!(call.locations[0].path, "src-tauri/src/acp/mod.rs");
+
+    // Verify subagent card received title from child session_info_update & cancel capability.
+    let sub_before = snap_waiting
+        .timeline
+        .iter()
+        .find_map(|item| match item {
+            AcpTimelineItem::Subagent(s) if s.session_id == "sub-codex-1" => Some(s.clone()),
+            _ => None,
+        })
+        .expect("subagent card must exist");
+    assert_eq!(sub_before.title.as_deref(), Some("子任务：跑后端单测"));
+    assert_eq!(sub_before.capabilities, vec!["cancel".to_owned()]);
+    assert!(snap_waiting.info.title.is_none(), "子会话标题不得污染父会话标题");
+
+    // Answer the child permission -> agent receives selected allow-once (NOT cancelled!).
+    let req_id = call.permission.unwrap().request_id;
+    respond_permission(&snapshot.id, &req_id, Some("allow-once")).unwrap();
+    let wire_answer = answer_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(wire_answer["id"], 901);
+    assert_eq!(wire_answer["result"]["outcome"]["outcome"], "selected");
+    assert_eq!(wire_answer["result"]["outcome"]["optionId"], "allow-once");
+
+    // Wait for child terminal state and cancel withdrawal.
+    let settled = wait_for(
+        || {
+            let current = snapshot_of(&snapshot.id);
+            let sub = current.timeline.iter().find_map(|item| match item {
+                AcpTimelineItem::Subagent(s) if s.session_id == "sub-codex-1" => Some(s.clone()),
+                _ => None,
+            })?;
+            (sub.state.as_deref() == Some("idle") && sub.capabilities.is_empty()).then_some(sub)
+        },
+        "子任务撤回 cancel 能力并进入终态",
+    );
+    assert!(settled.capabilities.is_empty(), "capabilities: {{\"cancel\": null}} 必须撤回 cancel");
+    assert_eq!(snapshot_of(&snapshot.id).state, "ready");
+    close(&snapshot.id).unwrap();
+    worker.join().unwrap();
+}
+
+#[test]
+fn v2_subagent_terminal_state_withdraws_only_its_own_pending_and_registers_session_content_and_codex_tools() {
+    let directory = temp_dir();
+    let (io, mut agent) = pair();
+    let (cancel_tx, cancel_rx) = std::sync::mpsc::channel::<Value>();
+    let worker = std::thread::spawn(move || {
+        v2_open(&mut agent, "v2-multi-root");
+        let p = agent.next_line();
+        reply(&agent, &p, json!({ "messageId": "u-1" }));
+
+        // 1) Tool call emitting content: [{ type: "session", sessionId: "child-from-content" }]
+        update(
+            &agent,
+            "v2-multi-root",
+            json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "tc-spawn-content",
+                "title": "委托子会话",
+                "kind": "other",
+                "status": "in_progress",
+                "content": [{ "type": "session", "sessionId": "child-from-content" }]
+            }),
+        );
+        // 2) Codex collabAgentToolCall (spawnAgent with receiverThreadIds) + subAgentActivity
+        update(
+            &agent,
+            "v2-multi-root",
+            json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "tc-codex-collab",
+                "title": "collabAgentToolCall",
+                "status": "completed",
+                "rawInput": {
+                    "tool": "spawnAgent",
+                    "prompt": "Audit auth",
+                    "receiverThreadIds": ["child-codex-collab"],
+                    "agentsStates": { "child-codex-collab": { "status": "running" } }
+                }
+            }),
+        );
+        update(
+            &agent,
+            "v2-multi-root",
+            json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "tc-codex-activity",
+                "title": "subAgentActivity",
+                "status": "in_progress",
+                "rawInput": {
+                    "agentThreadId": "child-codex-collab",
+                    "agentPath": "/root/auth-auditor",
+                    "status": "running",
+                    "summary": "Checking middleware"
+                }
+            }),
+        );
+
+        // Both registered children send permission requests (must route to Scope::Child, NOT Scope::Foreign!).
+        agent.send(json!({
+            "jsonrpc": "2.0",
+            "id": 911,
+            "method": "session/request_permission",
+            "params": {
+                "sessionId": "child-from-content",
+                "subject": { "toolCall": { "toolCallId": "c1-perm", "kind": "execute", "title": "echo child1" } },
+                "options": [{ "optionId": "ok", "name": "允许", "kind": "allow_once" }]
+            }
+        }));
+        agent.send(json!({
+            "jsonrpc": "2.0",
+            "id": 912,
+            "method": "session/request_permission",
+            "params": {
+                "sessionId": "child-codex-collab",
+                "subject": { "toolCall": { "toolCallId": "c2-perm", "kind": "execute", "title": "echo child2" } },
+                "options": [{ "optionId": "ok", "name": "允许", "kind": "allow_once" }]
+            }
+        }));
+
+        // Child 1 enters terminal failed via child-scoped subagent_state_update -> withdraws ONLY 911!
+        update(
+            &agent,
+            "child-from-content",
+            json!({ "sessionUpdate": "subagent_state_update", "state": "failed" }),
+        );
+        let withdrawn = agent.next_line();
+        let _ = cancel_tx.send(withdrawn);
+
+        // Child 2's permission 912 stays open until answered.
+        let answered = agent.next_line();
+        assert_eq!(answered["id"], 912);
+        assert_eq!(answered["result"]["outcome"]["outcome"], "selected");
+
+        update(&agent, "child-codex-collab", json!({ "sessionUpdate": "state_update", "state": "idle" }));
+        update(&agent, "v2-multi-root", json!({ "sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn" }));
+        agent.stay_connected();
+    });
+
+    let mut start = v2_spec(directory.path());
+    start.tool_id = "codex".into();
+    let snapshot = open(start, io).unwrap();
+    prompt_with(&snapshot.id, "并行子任务", &[], None).unwrap();
+
+    // Child 1's permission 911 is automatically withdrawn when child-from-content fails.
+    let withdrawn = cancel_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(withdrawn["id"], 911);
+    assert_eq!(withdrawn["result"]["outcome"]["outcome"], "cancelled");
+
+    // Child 2's permission 912 MUST still be pending and answerable!
+    let c2_req_id = wait_for(
+        || {
+            let current = snapshot_of(&snapshot.id);
+            tools(&current)
+                .into_iter()
+                .find(|t| t.subagent.as_deref() == Some("child-codex-collab") && t.call_id == "c2-perm")
+                .and_then(|t| t.permission.map(|p| p.request_id))
+        },
+        "child-codex-collab 的待答授权未被误撤",
+    );
+    respond_permission(&snapshot.id, &c2_req_id, Some("ok")).unwrap();
+    wait_until_idle(&snapshot.id, Duration::from_secs(8)).unwrap();
+
+    let final_snap = snapshot_of(&snapshot.id);
+    assert!(
+        !final_snap.diagnostics.iter().any(|d| d.contains("收到其他会话的授权请求")),
+        "所有子会话均应路由至 Scope::Child，不得报 Foreign：{:?}",
+        final_snap.diagnostics
+    );
+    let collab_sub = final_snap
+        .timeline
+        .iter()
+        .find_map(|item| match item {
+            AcpTimelineItem::Subagent(s) if s.session_id == "child-codex-collab" => Some(s.clone()),
+            _ => None,
+        })
+        .expect("collab subagent card present");
+    assert_eq!(collab_sub.title.as_deref(), Some("auth-auditor"));
+    assert_eq!(collab_sub.state.as_deref(), Some("idle"));
+
+    close(&snapshot.id).unwrap();
+    worker.join().unwrap();
+}

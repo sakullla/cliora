@@ -4555,10 +4555,17 @@ pub async fn acp_fork_session(
         match target {
             crate::acp::ForkTarget::Endpoint(snapshot) => Ok(*snapshot),
             crate::acp::ForkTarget::Launch(envelope) => {
-                let forked = envelope.resume_native_id.clone().unwrap_or_default();
+                let cleanup_key = envelope
+                    .fork_source
+                    .as_ref()
+                    .and_then(|fork| fork.staging_id.clone())
+                    .or_else(|| envelope.resume_native_id.clone())
+                    .unwrap_or_default();
                 let launched = launch_now(&app, *envelope);
                 // Taken by the new conversation, or left by a launch that failed.
-                crate::acp::take_fork_attachments(&forked);
+                if !cleanup_key.is_empty() {
+                    crate::acp::take_fork_attachments(&cleanup_key);
+                }
                 let started = launched.map_err(|error| ApiError { code: FORK_START_FAILED, ..error })?;
                 let new_id = started
                     .session_id
@@ -6215,7 +6222,8 @@ fn launch_now_reported(
     let task_text = envelope.task_text;
     let worktree_options = envelope.worktree;
     let resume_native_id = envelope.resume_native_id;
-    let is_history_resume = resume_native_id.is_some() || request.session_id.is_some();
+    let fork_source = envelope.fork_source;
+    let is_history_resume = resume_native_id.is_some() || fork_source.is_some() || request.session_id.is_some();
     let attach_acp = request.interaction == Some(launch::InteractionMode::Acp) && matches!(request.remote_intent, Some(launch::RemoteLaunchIntent::Reattach{..}));
     let launch_tool_id = request.tool_id.clone();
     let launch_mode = request.mode;
@@ -6289,6 +6297,7 @@ fn launch_now_reported(
                     task_text,
                     worktree: worktree_options,
                     resume_native_id,
+                    fork_source: fork_source.clone(),
                     acp_terminal_login: envelope.acp_terminal_login,
                     protocol: envelope.protocol,
                     additional_directories: envelope.additional_directories,
@@ -6329,7 +6338,7 @@ fn launch_now_reported(
     }
     let planned_directory = plan.directory.display().to_string();
     reporter.stage(crate::git_worktree::STAGE_STARTING, Some(planned_directory.clone()), None, None, None);
-    let mut result = launch::spawn_with_baseline(&db, plan, attach_acp.then_some(None))
+    let mut result = launch::spawn_with_baseline_and_fork(&db, plan, attach_acp.then_some(None), fork_source)
         .map_err(|message| LaunchFailure::new(LaunchStage::Terminal, native_error(message)))?;
     if let (Some(project_id), Some(remote_session_id)) =
         (project_id.as_deref(), result.remote_session_id.as_deref().filter(|_| result.interaction == launch::InteractionMode::Terminal))

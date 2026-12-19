@@ -1809,11 +1809,10 @@ fn user_update(session: &str, message: Option<&str>, text: &str) -> Value {
     json!({ "jsonrpc": "2.0", "method": "session/update", "params": { "sessionId": session, "update": update } })
 }
 
-/// A v1 parent that declares fork, resume and images, answering the forks
-/// `answers` names in order: `Ok(id)` forks to `id`, `Err(message)` refuses.
+/// A v1 parent that declares fork, resume and images. Launch-based forks never
+/// send `session/fork` on the parent process; the new child process executes it.
 fn fork_parent(
     directory: &Path,
-    answers: Vec<Result<&'static str, &'static str>>,
 ) -> (String, std::thread::JoinHandle<Vec<Value>>) {
     let (io, mut agent) = pair();
     let worker = std::thread::spawn(move || {
@@ -1825,14 +1824,6 @@ fn fork_parent(
             } }),
         );
         create(&mut agent, "parent-1");
-        for answer in answers {
-            let fork = agent.next_line();
-            assert_eq!(fork["method"], "session/fork", "{fork}");
-            match answer {
-                Ok(forked) => reply(&agent, &fork, json!({ "sessionId": forked })),
-                Err(message) => refuse(&agent, &fork, -32603, message),
-            }
-        }
         drain(&mut agent)
     });
     let id = open(spec(directory), io).unwrap().id;
@@ -1842,13 +1833,17 @@ fn fork_parent(
 #[test]
 fn a_fork_with_an_edited_prompt_sends_it_with_its_pictures_once_the_fork_is_resumed() {
     let directory = temp_dir();
-    let (parent, worker) = fork_parent(directory.path(), vec![Ok("forked-edit-1")]);
+    let (parent, worker) = fork_parent(directory.path());
     let edited = AcpForkPrompt { text: "  改过的问题  ".into(), attachments: vec![image("image/png", png())] };
     let envelope = match fork_session_prepare(&parent, None, Some("u-7"), Some(edited)).unwrap() {
         ForkTarget::Launch(envelope) => envelope,
         ForkTarget::Endpoint(_) => panic!("本地会话应返回启动请求"),
     };
-    assert_eq!(envelope.resume_native_id.as_deref(), Some("forked-edit-1"));
+    assert!(envelope.resume_native_id.is_none());
+    let fork_source = envelope.fork_source.clone().expect("Launch fork must carry fork_source");
+    assert_eq!(fork_source.source_native_id, "parent-1");
+    assert_eq!(fork_source.message_id.as_deref(), Some("u-7"));
+    let staging_key = fork_source.staging_id.clone().expect("attachments must be staged under staging_id");
     assert_eq!(envelope.request.initial_prompt.as_deref(), Some("改过的问题"), "编辑后的文本作为首条提示");
     assert!(
         !format!("{envelope:?}").contains(&png()),
@@ -1856,10 +1851,11 @@ fn a_fork_with_an_edited_prompt_sends_it_with_its_pictures_once_the_fork_is_resu
     );
     close(&parent).unwrap();
     let frames = worker.join().unwrap();
+    assert!(frames.iter().all(|frame| frame["method"] != "session/fork"), "父进程不得发送 session/fork");
     assert!(frames.iter().all(|frame| frame["method"] != "session/prompt"), "原会话不发送提示");
 
-    // The conversation continuing the fork resumes it, then sends the prompt
-    // with the staged picture.
+    // The new child process executes session/fork itself, then sends the edited
+    // prompt with the staged picture.
     let child_directory = temp_dir();
     let (io, mut agent) = pair();
     let worker = std::thread::spawn(move || {
@@ -1870,10 +1866,11 @@ fn a_fork_with_an_edited_prompt_sends_it_with_its_pictures_once_the_fork_is_resu
                 "sessionCapabilities": { "fork": {}, "resume": {} },
             } }),
         );
-        let resume = agent.next_line();
-        assert_eq!(resume["method"], "session/resume");
-        assert_eq!(resume["params"]["sessionId"], "forked-edit-1");
-        reply(&agent, &resume, json!({}));
+        let fork = agent.next_line();
+        assert_eq!(fork["method"], "session/fork");
+        assert_eq!(fork["params"]["sessionId"], "parent-1");
+        assert_eq!(fork["params"]["messageId"], "u-7");
+        reply(&agent, &fork, json!({ "sessionId": "forked-edit-1" }));
         let prompt = agent.next_line();
         assert_eq!(prompt["method"], "session/prompt");
         reply(&agent, &prompt, json!({ "stopReason": "end_turn" }));
@@ -1881,10 +1878,10 @@ fn a_fork_with_an_edited_prompt_sends_it_with_its_pictures_once_the_fork_is_resu
         prompt
     });
     let mut start = spec(child_directory.path());
-    start.resume_native_id = envelope.resume_native_id.clone();
     start.initial_prompt = envelope.request.initial_prompt.clone();
-    let child = open(start, io).unwrap();
+    let child = open_fork(start, fork_source, io).unwrap();
     assert_eq!(child.resume, "resumed");
+    assert_eq!(child.native_session_id.as_deref(), Some("forked-edit-1"));
     wait_until_idle(&child.id, Duration::from_secs(8)).unwrap();
     let user = messages(&snapshot_of(&child.id)).into_iter().find(|message| message.role == "user").unwrap();
     assert_eq!(user.text, "改过的问题");
@@ -1895,7 +1892,7 @@ fn a_fork_with_an_edited_prompt_sends_it_with_its_pictures_once_the_fork_is_resu
     assert_eq!(prompt["params"]["sessionId"], "forked-edit-1");
     assert_eq!(blocks[0], json!({ "type": "text", "text": "改过的问题" }));
     assert_eq!(blocks[1], json!({ "type": "image", "mimeType": "image/png", "data": png() }));
-    assert!(take_fork_attachments("forked-edit-1").is_empty(), "暂存的图片只取一次");
+    assert!(take_fork_attachments(&staging_key).is_empty(), "暂存的图片只取一次");
 }
 
 #[test]
@@ -1903,7 +1900,7 @@ fn a_long_edited_prompt_beyond_the_argument_limit_forks_and_is_sent_whole() {
     // A long pasted block makes prompts past the 20 000-character argument limit
     // common; a fork sends them like any turn, up to the conversation limit.
     let directory = temp_dir();
-    let (parent, worker) = fork_parent(directory.path(), vec![Ok("forked-long-1")]);
+    let (parent, worker) = fork_parent(directory.path());
     let long = format!("开头\n{}\n结尾", "行".repeat(60_000));
     assert!(long.chars().count() > 20_000 && long.chars().count() <= MAX_PROMPT_CHARS);
     let edited = AcpForkPrompt { text: long.clone(), attachments: Vec::new() };
@@ -1911,6 +1908,7 @@ fn a_long_edited_prompt_beyond_the_argument_limit_forks_and_is_sent_whole() {
         ForkTarget::Launch(envelope) => envelope,
         ForkTarget::Endpoint(_) => panic!("本地会话应返回启动请求"),
     };
+    let fork_source = envelope.fork_source.clone().expect("fork_source");
     assert_eq!(envelope.request.initial_prompt.as_deref(), Some(long.as_str()));
     close(&parent).unwrap();
     worker.join().unwrap();
@@ -1922,9 +1920,11 @@ fn a_long_edited_prompt_beyond_the_argument_limit_forks_and_is_sent_whole() {
             &mut agent,
             json!({ "protocolVersion": 1, "agentCapabilities": { "sessionCapabilities": { "fork": {}, "resume": {} } } }),
         );
-        let resume = agent.next_line();
-        assert_eq!(resume["method"], "session/resume");
-        reply(&agent, &resume, json!({}));
+        let fork = agent.next_line();
+        assert_eq!(fork["method"], "session/fork");
+        assert_eq!(fork["params"]["sessionId"], "parent-1");
+        assert_eq!(fork["params"]["messageId"], "u-3");
+        reply(&agent, &fork, json!({ "sessionId": "forked-long-1" }));
         let prompt = agent.next_line();
         assert_eq!(prompt["method"], "session/prompt");
         reply(&agent, &prompt, json!({ "stopReason": "end_turn" }));
@@ -1932,9 +1932,8 @@ fn a_long_edited_prompt_beyond_the_argument_limit_forks_and_is_sent_whole() {
         prompt
     });
     let mut start = spec(child_directory.path());
-    start.resume_native_id = envelope.resume_native_id.clone();
     start.initial_prompt = envelope.request.initial_prompt.clone();
-    let child = open(start, io).unwrap();
+    let child = open_fork(start, fork_source, io).unwrap();
     wait_until_idle(&child.id, Duration::from_secs(8)).unwrap();
     let user = messages(&snapshot_of(&child.id)).into_iter().find(|message| message.role == "user").unwrap();
     assert_eq!(user.text, long, "时间线保留全文");
@@ -1946,12 +1945,14 @@ fn a_long_edited_prompt_beyond_the_argument_limit_forks_and_is_sent_whole() {
 #[test]
 fn a_fork_whose_session_does_not_resume_never_sends_the_edited_prompt() {
     let directory = temp_dir();
-    let (parent, worker) = fork_parent(directory.path(), vec![Ok("forked-edit-2")]);
+    let (parent, worker) = fork_parent(directory.path());
     let edited = AcpForkPrompt { text: "不要发到别处".into(), attachments: vec![image("image/png", png())] };
     let envelope = match fork_session_prepare(&parent, None, Some("u-1"), Some(edited)).unwrap() {
         ForkTarget::Launch(envelope) => envelope,
         ForkTarget::Endpoint(_) => panic!("本地会话应返回启动请求"),
     };
+    let fork_source = envelope.fork_source.clone().expect("fork_source");
+    let staging_key = fork_source.staging_id.clone().expect("staging_id");
     close(&parent).unwrap();
     worker.join().unwrap();
 
@@ -1960,29 +1961,28 @@ fn a_fork_whose_session_does_not_resume_never_sends_the_edited_prompt() {
     let worker = std::thread::spawn(move || {
         initialize(
             &mut agent,
-            json!({ "protocolVersion": 1, "agentCapabilities": { "sessionCapabilities": { "resume": {} } } }),
+            json!({ "protocolVersion": 1, "agentCapabilities": { "sessionCapabilities": { "fork": {}, "resume": {} } } }),
         );
-        let resume = agent.next_line();
-        assert_eq!(resume["method"], "session/resume");
-        refuse(&agent, &resume, -32002, "unknown session");
+        let fork = agent.next_line();
+        assert_eq!(fork["method"], "session/fork");
+        refuse(&agent, &fork, -32002, "unknown session");
         drain(&mut agent)
     });
     let mut start = spec(child_directory.path());
-    start.resume_native_id = envelope.resume_native_id.clone();
     start.initial_prompt = envelope.request.initial_prompt.clone();
-    let error = open(start, io).expect_err("分叉会话没有恢复时启动失败");
+    let error = open_fork(start, fork_source, io).expect_err("分叉失败时启动必须失败");
     assert!(error.contains("unknown session"), "{error}");
     let rest = worker.join().unwrap();
-    assert!(rest.iter().all(|frame| frame["method"] != "session/prompt"), "没有恢复就不发送编辑后的提示");
+    assert!(rest.iter().all(|frame| frame["method"] != "session/prompt"), "分叉失败就不发送编辑后的提示");
     assert!(rest.iter().all(|frame| frame["method"] != "session/new"), "不自动新建会话");
-    assert!(take_fork_attachments("forked-edit-2").is_empty(), "失败的启动也不留下暂存图片");
+    assert!(take_fork_attachments(&staging_key).is_empty(), "失败的启动也不留下暂存图片");
 }
 
 #[test]
 fn a_refused_fork_or_prompt_starts_nothing_and_keeps_nothing() {
     let directory = temp_dir();
-    let (parent, worker) = fork_parent(directory.path(), vec![Err("fork exploded")]);
-    // A prompt the fork could not send is refused before anything is forked.
+    let (parent, worker) = fork_parent(directory.path());
+    // A prompt the fork could not send is refused before anything is staged or launched.
     for (refused, code) in [
         (AcpForkPrompt { text: "   ".into(), attachments: Vec::new() }, Some(FORK_PROMPT_EMPTY)),
         (AcpForkPrompt { text: "图".into(), attachments: vec![image("image/bmp", png())] }, None),
@@ -1998,19 +1998,38 @@ fn a_refused_fork_or_prompt_starts_nothing_and_keeps_nothing() {
             None => assert!(matches!(error, ForkError::Fork(_)), "{error:?}"),
         }
     }
-    // The agent refuses the fork itself: nothing to launch, nothing staged.
+    // The child agent refuses session/fork itself: child fails cleanly, attachments are gone, parent stays ready.
     let edited = AcpForkPrompt { text: "改过".into(), attachments: vec![image("image/png", png())] };
-    let error = match fork_session_prepare(&parent, None, Some("u-1"), Some(edited)) {
-        Err(error) => error,
-        Ok(_) => panic!("分叉失败时不能启动新会话"),
+    let envelope = match fork_session_prepare(&parent, None, Some("u-1"), Some(edited)).unwrap() {
+        ForkTarget::Launch(env) => env,
+        ForkTarget::Endpoint(_) => panic!("expected launch target"),
     };
-    assert!(matches!(error, ForkError::Fork(_)), "{error:?}");
-    assert!(error.message().contains("fork exploded"), "{error:?}");
+    let fork_source = envelope.fork_source.clone().expect("fork_source");
+    let staging_key = fork_source.staging_id.clone().expect("staging_id");
+    let child_dir = temp_dir();
+    let (child_io, mut child_agent) = pair();
+    let child_worker = std::thread::spawn(move || {
+        initialize(
+            &mut child_agent,
+            json!({ "protocolVersion": 1, "agentCapabilities": { "sessionCapabilities": { "fork": {} } } }),
+        );
+        let fork = child_agent.next_line();
+        assert_eq!(fork["method"], "session/fork");
+        refuse(&child_agent, &fork, -32603, "fork exploded");
+        drain(&mut child_agent)
+    });
+    let mut start = spec(child_dir.path());
+    start.initial_prompt = envelope.request.initial_prompt.clone();
+    let error = open_fork(start, fork_source, child_io).expect_err("分叉失败时不能启动新会话");
+    assert!(error.contains("fork exploded"), "{error}");
+    assert!(take_fork_attachments(&staging_key).is_empty(), "失败的分叉不残留暂存附件");
+    child_worker.join().unwrap();
+
     assert_eq!(snapshot_of(&parent).state, "ready", "原会话不受影响");
     close(&parent).unwrap();
     let frames = worker.join().unwrap();
     let forks = frames.iter().filter(|frame| frame["method"] == "session/fork").count();
-    assert_eq!(forks, 0, "被拒绝的提示没有发出额外的 session/fork：{frames:?}");
+    assert_eq!(forks, 0, "父会话绝不发出 session/fork：{frames:?}");
 }
 
 #[test]
@@ -2785,13 +2804,17 @@ fn force_stop_does_not_double_settle_when_agent_replies_during_cancel_io() {
 
 #[test]
 fn fork_releases_auxiliary_session_while_parent_stays_live_so_process_two_resumes_under_exclusive_lock() {
-    use std::collections::HashSet;
+    use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
 
-    let locks: Arc<Mutex<HashSet<String>>> = Arc::new(Mutex::new(HashSet::new()));
+    // Simulate codex-acp's real per-process exclusive writer lock where `session/close`
+    // only detaches subscription without immediately releasing the underlying lock.
+    // Because Launch forks execute `session/fork` directly in the new child process,
+    // the parent never locks the forked session and zero occupancy error can occur.
+    let lock_owners: Arc<Mutex<HashMap<String, &'static str>>> = Arc::new(Mutex::new(HashMap::new()));
     let dir1 = temp_dir();
     let (io1, mut agent1) = pair();
-    let locks1 = Arc::clone(&locks);
+    let owners1 = Arc::clone(&lock_owners);
     let worker1 = std::thread::spawn(move || {
         initialize(
             &mut agent1,
@@ -2805,71 +2828,36 @@ fn fork_releases_auxiliary_session_while_parent_stays_live_so_process_two_resume
         );
         let new = agent1.next_line();
         assert_eq!(new["method"], "session/new");
-        locks1.lock().unwrap().insert("parent-live-1".into());
+        owners1.lock().unwrap().insert("parent-live-1".into(), "process-1");
         reply(&agent1, &new, json!({ "sessionId": "parent-live-1" }));
 
-        // Fork 1: creates & exclusively locks "forked-live-1", then MUST receive
-        // synchronous session/close("forked-live-1") before process 2 resumes it.
-        let fork1 = agent1.next_line();
-        assert_eq!(fork1["method"], "session/fork");
-        assert_eq!(fork1["params"]["sessionId"], "parent-live-1");
-        locks1.lock().unwrap().insert("forked-live-1".into());
-        reply(&agent1, &fork1, json!({ "sessionId": "forked-live-1" }));
-
-        let close_fork1 = agent1.next_line();
-        assert_eq!(close_fork1["method"], "session/close", "fork 必须同步释放新建的辅助会话：{close_fork1}");
-        assert_eq!(close_fork1["params"]["sessionId"], "forked-live-1");
-        std::thread::sleep(Duration::from_millis(30));
-        locks1.lock().unwrap().remove("forked-live-1");
-        reply(&agent1, &close_fork1, json!({}));
-
-        // Fork 2: agent answers -32002 (already closed) to session/close -> treated as safe release.
-        let fork2 = agent1.next_line();
-        assert_eq!(fork2["method"], "session/fork");
-        reply(&agent1, &fork2, json!({ "sessionId": "forked-already-gone" }));
-        let close_fork2 = agent1.next_line();
-        assert_eq!(close_fork2["method"], "session/close");
-        assert_eq!(close_fork2["params"]["sessionId"], "forked-already-gone");
-        refuse(&agent1, &close_fork2, -32002, "session not found");
-
-        // Fork 3 (adversarial): if an agent ever echoed the parent's own session id,
-        // release_auxiliary_session must NEVER close parent-live-1 itself.
-        let fork3 = agent1.next_line();
-        assert_eq!(fork3["method"], "session/fork");
-        reply(&agent1, &fork3, json!({ "sessionId": "parent-live-1" }));
-
-        // Final close of parent tab itself.
+        // Parent MUST NOT receive session/fork or session/close for forked sessions;
+        // the only RPC it sees before exit is its own close.
         let close_parent = agent1.next_line();
-        assert_eq!(close_parent["method"], "session/close");
+        assert_eq!(close_parent["method"], "session/close", "父进程不得调用 session/fork：{close_parent}");
         assert_eq!(close_parent["params"]["sessionId"], "parent-live-1");
-        locks1.lock().unwrap().remove("parent-live-1");
+        owners1.lock().unwrap().remove("parent-live-1");
         reply(&agent1, &close_parent, json!({}));
         drain(&mut agent1)
     });
 
     let parent = open(spec(dir1.path()), io1).unwrap();
-    assert!(locks.lock().unwrap().contains("parent-live-1"));
+    assert_eq!(lock_owners.lock().unwrap().get("parent-live-1"), Some(&"process-1"));
 
-    // Process 1 stays ALIVE during fork and while Process 2 resumes forked-live-1.
+    // Process 1 stays ALIVE during fork and while Process 2 forks & replays in-process.
     let envelope = match fork_session_prepare(&parent.id, None, None, None).unwrap() {
         ForkTarget::Launch(env) => env,
         ForkTarget::Endpoint(_) => panic!("expected launch target"),
     };
-    assert_eq!(envelope.resume_native_id.as_deref(), Some("forked-live-1"));
-    assert!(
-        !locks.lock().unwrap().contains("forked-live-1"),
-        "fork_session_prepare 返回前必须已等待 session/close 释放独占锁"
-    );
-    assert!(
-        locks.lock().unwrap().contains("parent-live-1"),
-        "绝不能误关父会话自身"
-    );
+    assert!(envelope.resume_native_id.is_none());
+    let fork_source = envelope.fork_source.clone().expect("expected AcpForkSource");
+    assert_eq!(fork_source.source_native_id, "parent-live-1");
     assert_eq!(snapshot_of(&parent.id).state, "ready");
 
-    // Process 2 immediately resumes forked-live-1 while Process 1 is STILL alive!
+    // Process 2 executes session/fork itself and replays history in the SAME process.
     let dir2 = temp_dir();
     let (io2, mut agent2) = pair();
-    let locks2 = Arc::clone(&locks);
+    let owners2 = Arc::clone(&lock_owners);
     let worker2 = std::thread::spawn(move || {
         initialize(
             &mut agent2,
@@ -2877,53 +2865,89 @@ fn fork_releases_auxiliary_session_while_parent_stays_live_so_process_two_resume
                 "protocolVersion": 1,
                 "agentCapabilities": {
                     "loadSession": true,
-                    "sessionCapabilities": { "resume": {}, "close": {} }
+                    "sessionCapabilities": { "fork": {}, "resume": {}, "close": {} }
                 }
             }),
         );
+        let fork = agent2.next_line();
+        assert_eq!(fork["method"], "session/fork");
+        assert_eq!(fork["params"]["sessionId"], "parent-live-1");
+        // Fork reads parent rollout read-only and grants exclusive ownership to process-2.
+        owners2.lock().unwrap().insert("forked-live-1".into(), "process-2");
+        reply(&agent2, &fork, json!({ "sessionId": "forked-live-1" }));
+
         let load = agent2.next_line();
         assert_eq!(load["method"], "session/load");
         let target = load["params"]["sessionId"].as_str().unwrap().to_owned();
-        let acquired = locks2.lock().unwrap().insert(target.clone());
-        if !acquired {
-            refuse(&agent2, &load, -32602, "Invalid request: This Codex session is in use by another Codex client");
-            return;
-        }
+        assert_eq!(target, "forked-live-1");
+        // Same process owns the lock -> zero cross-client conflict!
+        assert_eq!(owners2.lock().unwrap().get(&target), Some(&"process-2"));
+        agent2.send(json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "forked-live-1",
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "messageId": "replayed-1",
+                    "content": { "type": "text", "text": "同进程回放历史" }
+                }
+            }
+        }));
         reply(&agent2, &load, json!({}));
+
         let close_req = agent2.next_line();
         assert_eq!(close_req["method"], "session/close");
         assert_eq!(close_req["params"]["sessionId"], target);
-        locks2.lock().unwrap().remove(&target);
+        owners2.lock().unwrap().remove(&target);
         reply(&agent2, &close_req, json!({}));
     });
-    let mut start2 = spec(dir2.path());
-    start2.resume_native_id = envelope.resume_native_id.clone();
-    let child = open(start2, io2).expect("进程 1 释放分叉会话后，进程 2 应成功恢复");
+    let child = open_fork(spec(dir2.path()), fork_source.clone(), io2)
+        .expect("子进程直接执行 session/fork 并同进程回放不应撞锁");
     assert_eq!(child.resume, "loaded");
     assert_eq!(child.native_session_id.as_deref(), Some("forked-live-1"));
+    assert!(messages(&child).iter().any(|m| m.text.contains("同进程回放历史")));
     close(&child.id).unwrap();
     worker2.join().unwrap();
 
-    // Fork 2: -32002 on session/close is treated as clean release with no failure diagnostic.
-    let envelope2 = match fork_session_prepare(&parent.id, None, None, None).unwrap() {
-        ForkTarget::Launch(env) => env,
-        ForkTarget::Endpoint(_) => panic!("expected launch target"),
-    };
-    assert_eq!(envelope2.resume_native_id.as_deref(), Some("forked-already-gone"));
-    assert!(
-        !snapshot_of(&parent.id).diagnostics.iter().any(|d| d.contains("释放辅助会话失败")),
-        "-32002 应视为安全释放"
-    );
+    // Process 3 (non-fatal replay failure): if the agent refuses in-process replay after
+    // session/fork succeeded, the forked session MUST still remain usable.
+    let dir_noreplay = temp_dir();
+    let (io_nr, mut agent_nr) = pair();
+    let worker_nr = std::thread::spawn(move || {
+        initialize(
+            &mut agent_nr,
+            json!({
+                "protocolVersion": 1,
+                "agentCapabilities": {
+                    "loadSession": true,
+                    "sessionCapabilities": { "fork": {}, "close": {} }
+                }
+            }),
+        );
+        let fork = agent_nr.next_line();
+        assert_eq!(fork["method"], "session/fork");
+        reply(&agent_nr, &fork, json!({ "sessionId": "forked-noreplay-1" }));
+        let load = agent_nr.next_line();
+        assert_eq!(load["method"], "session/load");
+        refuse(&agent_nr, &load, -32601, "already loaded in this connection");
+        let close_req = agent_nr.next_line();
+        assert_eq!(close_req["method"], "session/close");
+        assert_eq!(close_req["params"]["sessionId"], "forked-noreplay-1");
+        reply(&agent_nr, &close_req, json!({}));
+    });
+    let child_nr = open_fork(spec(dir_noreplay.path()), fork_source, io_nr)
+        .expect("同进程回放被拒不应导致分叉启动失败");
+    assert_eq!(child_nr.native_session_id.as_deref(), Some("forked-noreplay-1"));
+    assert_eq!(child_nr.state, "ready");
+    close(&child_nr.id).unwrap();
+    worker_nr.join().unwrap();
 
-    // Fork 3: returning parent's own id never triggers session/close for parent.
-    let _ = fork_session_prepare(&parent.id, None, None, None).unwrap();
-    assert!(locks.lock().unwrap().contains("parent-live-1"));
-
-    // Real external client holding a lock must still surface the exact occupancy error.
-    locks.lock().unwrap().insert("external-occupied-1".into());
+    // Real external client holding a lock must still surface the exact occupancy error on plain resume.
+    lock_owners.lock().unwrap().insert("external-occupied-1".into(), "external-client");
     let dir3 = temp_dir();
     let (io3, mut agent3) = pair();
-    let locks3 = Arc::clone(&locks);
+    let owners3 = Arc::clone(&lock_owners);
     let worker3 = std::thread::spawn(move || {
         initialize(
             &mut agent3,
@@ -2938,7 +2962,7 @@ fn fork_releases_auxiliary_session_while_parent_stays_live_so_process_two_resume
         let load = agent3.next_line();
         assert_eq!(load["method"], "session/load");
         let target = load["params"]["sessionId"].as_str().unwrap().to_owned();
-        assert!(locks3.lock().unwrap().contains(&target));
+        assert_eq!(owners3.lock().unwrap().get(&target), Some(&"external-client"));
         refuse(&agent3, &load, -32602, "Invalid request: This Codex session is in use by another Codex client");
         drain(&mut agent3);
     });
@@ -3028,51 +3052,7 @@ fn fork_of_another_history_entry_never_leaks_current_session_cursor() {
             }
         }));
 
-        // 1) Cross-entry fork (no message_id): cursor MUST be omitted.
-        let fork_other_1 = agent.next_line();
-        assert_eq!(fork_other_1["method"], "session/fork");
-        assert_eq!(fork_other_1["params"]["sessionId"], "other-history-9");
-        assert!(fork_other_1["params"].get("cursor").is_none(), "跨条目分叉不得携带父会话 last_cursor：{fork_other_1}");
-        reply(&agent, &fork_other_1, json!({ "sessionId": "fork-other-a" }));
-        let close_a = agent.next_line();
-        assert_eq!(close_a["method"], "session/close");
-        assert_eq!(close_a["params"]["sessionId"], "fork-other-a");
-        reply(&agent, &close_a, json!({}));
-
-        // 2) Cross-entry fork (even with message_id matching current timeline): cursor MUST still be omitted.
-        let fork_other_2 = agent.next_line();
-        assert_eq!(fork_other_2["method"], "session/fork");
-        assert_eq!(fork_other_2["params"]["sessionId"], "other-history-9");
-        assert!(fork_other_2["params"].get("cursor").is_none(), "跨条目分叉不得携带父会话 message_cursor：{fork_other_2}");
-        reply(&agent, &fork_other_2, json!({ "sessionId": "fork-other-b" }));
-        let close_b = agent.next_line();
-        assert_eq!(close_b["method"], "session/close");
-        assert_eq!(close_b["params"]["sessionId"], "fork-other-b");
-        reply(&agent, &close_b, json!({}));
-
-        // 3) Fork current session explicitly (no message_id): MUST pass last_cursor.
-        let fork_self_latest = agent.next_line();
-        assert_eq!(fork_self_latest["method"], "session/fork");
-        assert_eq!(fork_self_latest["params"]["sessionId"], "parent-cur-1");
-        assert_eq!(fork_self_latest["params"]["cursor"], "cursor:parent-latest");
-        reply(&agent, &fork_self_latest, json!({ "sessionId": "fork-self-a" }));
-        let close_c = agent.next_line();
-        assert_eq!(close_c["method"], "session/close");
-        assert_eq!(close_c["params"]["sessionId"], "fork-self-a");
-        reply(&agent, &close_c, json!({}));
-
-        // 4) Fork current session at message u-1: MUST pass u-1's message_cursor.
-        let fork_self_msg = agent.next_line();
-        assert_eq!(fork_self_msg["method"], "session/fork");
-        assert_eq!(fork_self_msg["params"]["sessionId"], "parent-cur-1");
-        assert_eq!(fork_self_msg["params"]["messageId"], "u-1");
-        assert_eq!(fork_self_msg["params"]["cursor"], "cursor:parent-u1");
-        reply(&agent, &fork_self_msg, json!({ "sessionId": "fork-self-b" }));
-        let close_d = agent.next_line();
-        assert_eq!(close_d["method"], "session/close");
-        assert_eq!(close_d["params"]["sessionId"], "fork-self-b");
-        reply(&agent, &close_d, json!({}));
-
+        // Parent stays untouched until close; Launch forks carry AcpForkSource to child processes.
         let close_parent = agent.next_line();
         assert_eq!(close_parent["method"], "session/close");
         assert_eq!(close_parent["params"]["sessionId"], "parent-cur-1");
@@ -3087,10 +3067,73 @@ fn fork_of_another_history_entry_never_leaks_current_session_cursor() {
     prompt(&snap.id, "第二轮").unwrap();
     wait_until_idle(&snap.id, Duration::from_secs(8)).unwrap();
 
-    let _ = fork_session_prepare(&snap.id, Some("other-history-9"), None, None).unwrap();
-    let _ = fork_session_prepare(&snap.id, Some("other-history-9"), Some("u-1"), None).unwrap();
-    let _ = fork_session_prepare(&snap.id, Some("parent-cur-1"), None, None).unwrap();
-    let _ = fork_session_prepare(&snap.id, None, Some("u-1"), None).unwrap();
+    let extract_fork = |target: ForkTarget| match target {
+        ForkTarget::Launch(env) => env.fork_source.expect("expected AcpForkSource"),
+        ForkTarget::Endpoint(_) => panic!("expected launch fork"),
+    };
+    // 1) Cross-entry fork (no message_id): cursor MUST be omitted.
+    let f1 = extract_fork(fork_session_prepare(&snap.id, Some("other-history-9"), None, None).unwrap());
+    assert_eq!(f1.source_native_id, "other-history-9");
+    assert!(f1.cursor.is_none(), "跨条目分叉不得携带父会话 last_cursor：{f1:?}");
+
+    // 2) Cross-entry fork (even with message_id matching current timeline): cursor MUST still be omitted.
+    let f2 = extract_fork(fork_session_prepare(&snap.id, Some("other-history-9"), Some("u-1"), None).unwrap());
+    assert_eq!(f2.source_native_id, "other-history-9");
+    assert_eq!(f2.message_id.as_deref(), Some("u-1"));
+    assert!(f2.cursor.is_none(), "跨条目分叉不得携带父会话 message_cursor：{f2:?}");
+
+    // 3) Fork current session explicitly (no message_id): MUST pass last_cursor.
+    let f3 = extract_fork(fork_session_prepare(&snap.id, Some("parent-cur-1"), None, None).unwrap());
+    assert_eq!(f3.source_native_id, "parent-cur-1");
+    assert_eq!(f3.cursor.as_deref(), Some("cursor:parent-latest"));
+
+    // 4) Fork current session at message u-1: MUST pass u-1's message_cursor on the child wire.
+    let f4 = extract_fork(fork_session_prepare(&snap.id, None, Some("u-1"), None).unwrap());
+    assert_eq!(f4.source_native_id, "parent-cur-1");
+    assert_eq!(f4.message_id.as_deref(), Some("u-1"));
+    assert_eq!(f4.cursor.as_deref(), Some("cursor:parent-u1"));
+
+    // Verify child sends messageId + cursor on v2 session/fork and replays in-process.
+    let child_dir = temp_dir();
+    let (child_io, mut child_agent) = pair();
+    let child_worker = std::thread::spawn(move || {
+        let init = child_agent.next_line();
+        reply(
+            &child_agent,
+            &init,
+            json!({
+                "protocolVersion": 2,
+                "info": { "name": "cursor-forker", "version": "1.0.0" },
+                "capabilities": { "session": { "fork": {}, "resume": {} } }
+            }),
+        );
+        let fork_req = child_agent.next_line();
+        assert_eq!(fork_req["method"], "session/fork");
+        assert_eq!(fork_req["params"]["sessionId"], "parent-cur-1");
+        assert_eq!(fork_req["params"]["messageId"], "u-1");
+        assert_eq!(fork_req["params"]["cursor"], "cursor:parent-u1");
+        reply(&child_agent, &fork_req, json!({ "sessionId": "fork-self-b" }));
+        let resume_req = child_agent.next_line();
+        assert_eq!(resume_req["method"], "session/resume");
+        assert_eq!(resume_req["params"]["sessionId"], "fork-self-b");
+        assert_eq!(resume_req["params"]["replayFrom"], json!({ "type": "start" }));
+        reply(&child_agent, &resume_req, json!({ "sessionId": "fork-self-b" }));
+        child_agent.send(json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "fork-self-b",
+                "update": { "sessionUpdate": "replay_complete" }
+            }
+        }));
+        child_agent.stay_connected();
+    });
+    let mut child_start = spec(child_dir.path());
+    child_start.protocol = ProtocolPreference::Auto;
+    let forked_snap = open_fork(child_start, f4, child_io).unwrap();
+    assert_eq!(forked_snap.native_session_id.as_deref(), Some("fork-self-b"));
+    close(&forked_snap.id).unwrap();
+    child_worker.join().unwrap();
 
     close(&snap.id).unwrap();
     worker.join().unwrap();
@@ -3203,4 +3246,96 @@ fn load_subagent_history_releases_child_lock_so_another_process_can_open_it() {
 
     close(&parent.id).unwrap();
     worker1.join().unwrap();
+}
+
+#[test]
+fn load_subagent_history_never_resumes_or_closes_live_registered_subagent() {
+    let dir = temp_dir();
+    let (io, mut agent) = pair();
+    let worker = std::thread::spawn(move || {
+        let init = agent.next_line();
+        reply(
+            &agent,
+            &init,
+            json!({
+                "protocolVersion": 2,
+                "info": { "name": "codex-acp", "version": "2.12.1" },
+                "capabilities": { "session": { "resume": {}, "close": {} } }
+            }),
+        );
+        create(&mut agent, "v2-live-parent");
+        let p = agent.next_line();
+        assert_eq!(p["method"], "session/prompt");
+        reply(&agent, &p, json!({ "messageId": "u-live-1" }));
+        agent.send(json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "v2-live-parent",
+                "update": {
+                    "sessionUpdate": "subagent_update",
+                    "sessionId": "v2-live-child",
+                    "title": "Running explorer",
+                    "state": "running"
+                }
+            }
+        }));
+        agent.send(json!({
+            "jsonrpc": "2.0",
+            "method": "session/update",
+            "params": {
+                "sessionId": "v2-live-child",
+                "update": {
+                    "sessionUpdate": "agent_message_chunk",
+                    "messageId": "cm-live-1",
+                    "content": { "type": "text", "text": "正在排查子任务" }
+                }
+            }
+        }));
+        // Must NEVER receive session/resume, session/load, or session/close for v2-live-child.
+        let mut frames = Vec::new();
+        loop {
+            let frame = agent.next_line();
+            let is_close = frame["method"] == "session/close";
+            if is_close {
+                reply(&agent, &frame, json!({}));
+            }
+            frames.push(frame);
+            if is_close {
+                break;
+            }
+        }
+        frames
+    });
+
+    let mut start = spec(dir.path());
+    start.protocol = ProtocolPreference::Auto;
+    let snap = open(start, io).unwrap();
+    prompt(&snap.id, "启动子任务").unwrap();
+    wait_for(
+        || {
+            snapshot_of(&snap.id)
+                .timeline
+                .iter()
+                .any(|item| matches!(item, AcpTimelineItem::Message(m) if m.subagent.as_deref() == Some("v2-live-child")))
+                .then_some(())
+        },
+        "等待活子任务内联输出",
+    );
+
+    let history = load_subagent_history(&snap.id, "v2-live-child", Some(0), Some(10)).unwrap();
+    assert!(history.error.is_none(), "{history:?}");
+    assert_eq!(history.total_items, 1);
+    assert_eq!(history.items.len(), 1);
+
+    close(&snap.id).unwrap();
+    let frames = worker.join().unwrap();
+    assert!(
+        frames.iter().all(|f| f["method"] != "session/resume" && f["method"] != "session/load"),
+        "不得对活子会话发 session/resume 或 session/load：{frames:?}"
+    );
+    assert!(
+        frames.iter().all(|f| f["params"]["sessionId"] != "v2-live-child"),
+        "不得对活子会话发 session/close 或其他控制帧：{frames:?}"
+    );
 }

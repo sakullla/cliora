@@ -120,6 +120,7 @@ pub(crate) struct PendingAccess {
     pub request_id: String,
     pub item_id: String,
     pub turn_id: String,
+    pub subagent: Option<String>,
     pub kind: AccessKind,
     /// Raised by the user's own action, not by the agent.
     pub by_user: bool,
@@ -270,6 +271,7 @@ impl Session {
                     request_id: request_id.clone(),
                     item_id: id.clone(),
                     turn_id: turn_id.clone(),
+                    subagent: subagent.map(ToOwned::to_owned),
                     kind,
                     by_user,
                     rpc_id: rpc_id.cloned(),

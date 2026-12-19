@@ -44,6 +44,7 @@ pub(crate) struct PendingElicitation {
     pub request_id: String,
     pub item_id: String,
     pub turn_id: String,
+    pub subagent: Option<String>,
     pub schema: Value,
 }
 
@@ -55,6 +56,7 @@ pub(crate) struct PendingUrl {
     pub item_id: String,
     pub elicitation_id: String,
     pub turn_id: String,
+    pub subagent: Option<String>,
     /// Validated and kept in memory only: never published, logged or stored.
     pub url: String,
 }
@@ -457,6 +459,7 @@ impl Session {
                 request_id: request_id.clone(),
                 item_id: item_id.clone(),
                 turn_id: turn_id.clone(),
+                subagent: subagent.clone(),
                 schema: schema.clone(),
             });
             turn_id
@@ -553,6 +556,7 @@ impl Session {
                 item_id: item_id.clone(),
                 elicitation_id: elicitation_id.clone(),
                 turn_id: turn_id.clone(),
+                subagent: subagent.clone(),
                 url: safe.full,
             });
             turn_id

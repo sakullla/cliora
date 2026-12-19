@@ -196,12 +196,19 @@ export const AcpProcess = memo(function AcpProcess({
   const runningSubagentCount = useMemo(() => {
     let count = 0;
     for (const entry of entries) {
-      if (entry.kind === 'subagent' && (entry.item.state === 'running' || entry.item.state === 'requires_action')) {
+      if (
+        entry.kind === 'subagent'
+        && (
+          entry.item.state === 'running'
+          || entry.item.state === 'requires_action'
+          || (running && !entry.item.state)
+        )
+      ) {
         count += 1;
       }
     }
     return count;
-  }, [entries]);
+  }, [entries, running]);
   const totalSubagents = summary.subagents ?? 0;
 
   const changedFiles = useMemo(() => {

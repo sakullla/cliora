@@ -289,6 +289,21 @@ export function subagentHasPendingBlockingCard(
   return false;
 }
 
+/**
+ * Whether a subagent is still live and must stay directly visible outside a
+ * collapsed `AcpProcess` (R15): actively running, awaiting user action, or
+ * freshly announced in an open round before its first terminal state arrives.
+ */
+export function subagentIsLive(
+  item: Pick<AcpSubagentItem, 'state'>,
+  roundEnded: boolean,
+): boolean {
+  const state = item.state?.trim().toLowerCase() ?? '';
+  if (state === 'running' || state === 'requires_action') return true;
+  if (!state && !roundEnded) return true;
+  return false;
+}
+
 /** Count a process: steps by kind (tools first-seen, then merged thoughts), failures, changed files and folded subagents. */
 export function summarizeProcess(items: readonly ProcessRichEntry[]): ProcessSummary {
   const tools = new Map<AcpToolKind, number>();
@@ -644,6 +659,16 @@ export function buildSegments(timeline: readonly AcpTimelineItem[], options: Seg
     let firstNonEmptyTurnId = baseTurnId;
     let reason: AcpTurnReason | '' = '';
     let ended = hasFollowingRound || !turnOpen;
+    for (let index = bodyStart; index < end; index += 1) {
+      if (nestedChild.has(index) || suppressedDispatches.has(index)) continue;
+      const item = timeline[index];
+      if (member(item) && item.kind === 'turn') {
+        reason = item.reason;
+        ended = true;
+      }
+    }
+    const keepSubagentOutside = (index: number, item: AcpSubagentItem) =>
+      subagentBlocking.has(index) || subagentIsLive(item, ended);
     let waiting = false;
     for (let index = bodyStart; index < end; index += 1) {
       if (nestedChild.has(index) || suppressedDispatches.has(index)) continue;
@@ -656,7 +681,7 @@ export function buildSegments(timeline: readonly AcpTimelineItem[], options: Seg
         lastTool = index;
         lastAgentWork = index;
       } else if (unifiedProcess) {
-        if (item.kind === 'subagent' && !subagentBlocking.has(index)) {
+        if (item.kind === 'subagent' && !keepSubagentOutside(index, item)) {
           lastAgentWork = index;
         } else if (item.kind === 'message' && item.role === 'session') {
           lastAgentWork = index;
@@ -672,7 +697,6 @@ export function buildSegments(timeline: readonly AcpTimelineItem[], options: Seg
           lastPreReplySoftWork = index;
         }
       }
-      if (item.kind === 'turn') { reason = item.reason; ended = true; }
     }
     const effectiveTurnId = firstNonEmptyTurnId;
     const lastWork = unifiedProcess
@@ -689,6 +713,7 @@ export function buildSegments(timeline: readonly AcpTimelineItem[], options: Seg
       for (let index = lastWork + 1; index < end; index += 1) {
         if (nestedChild.has(index) || suppressedDispatches.has(index)) continue;
         const item = timeline[index];
+        if (unifiedProcess && item.kind === 'subagent' && keepSubagentOutside(index, item)) continue;
         const trailingThought = member(item) && item.kind === 'message' && item.role === 'thought';
         const trailingAutoApproval = item.kind === 'notice' && isAutoApprovalCode(item.code)
           && ownSubagent(item) == null && (baseTurnId === '' || item.turnId === effectiveTurnId || item.turnId === '');
@@ -714,7 +739,7 @@ export function buildSegments(timeline: readonly AcpTimelineItem[], options: Seg
         && ownSubagent(item) == null && (baseTurnId === '' || item.turnId === effectiveTurnId || item.turnId === '');
       if (!member(item) && !quietHostNotice) continue;
       const resolvedElicitation = item.kind === 'elicitation' && item.decision !== 'pending' && item.mode !== 'url';
-      const foldedSubagent = unifiedProcess && item.kind === 'subagent' && !subagentBlocking.has(index);
+      const foldedSubagent = unifiedProcess && item.kind === 'subagent' && !keepSubagentOutside(index, item);
       const foldedCompaction = unifiedProcess && item.kind === 'compaction' && item.status !== 'running' && item.status !== 'failed';
       const foldedSessionDispatch = unifiedProcess && item.kind === 'message' && item.role === 'session';
       const interimAgent = item.kind === 'message' && item.role === 'agent' && (unifiedProcess ? index < lastAgentWork : true);

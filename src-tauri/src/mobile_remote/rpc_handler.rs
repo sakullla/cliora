@@ -1797,6 +1797,7 @@ fn build_launch_envelope_with_workspace(
         worktree,
         acp_terminal_login: false,
         resume_native_id: envelope_resume_native_id,
+        fork_source: None,
         protocol,
         additional_directories,
         system_prompt,
@@ -1907,6 +1908,7 @@ pub(crate) fn build_attach_remote_envelope(
         worktree: crate::launch::WorktreeLaunchOptions::default(),
         acp_terminal_login: false,
         resume_native_id: None,
+        fork_source: None,
         protocol: None,
         additional_directories: Vec::new(),
         system_prompt: None,
@@ -2545,16 +2547,25 @@ fn finalize_fork_target(
             session: to_json(&*snapshot)?,
         }),
         crate::acp::ForkTarget::Launch(envelope) => {
-            let forked = envelope.resume_native_id.clone().unwrap_or_default();
+            let cleanup_key = envelope
+                .fork_source
+                .as_ref()
+                .and_then(|fork| fork.staging_id.clone())
+                .or_else(|| envelope.resume_native_id.clone())
+                .unwrap_or_default();
             let Some(app) = &ctx.app else {
-                crate::acp::take_fork_attachments(&forked);
+                if !cleanup_key.is_empty() {
+                    crate::acp::take_fork_attachments(&cleanup_key);
+                }
                 return Err(RpcErrorPayload::new(
                     ErrorCode::UnsupportedCapability,
                     "Desktop launch host is unavailable in headless test mode",
                 ));
             };
             let launched = crate::commands::launch_now(app, *envelope);
-            crate::acp::take_fork_attachments(&forked);
+            if !cleanup_key.is_empty() {
+                crate::acp::take_fork_attachments(&cleanup_key);
+            }
             let started = launched
                 .map_err(|err| RpcErrorPayload::new(ErrorCode::InvalidRequest, err.message))?;
             let new_id = started.session_id.ok_or_else(|| {
@@ -2947,7 +2958,13 @@ mod tests {
             task_text: None,
             worktree: crate::launch::WorktreeLaunchOptions::default(),
             acp_terminal_login: false,
-            resume_native_id: Some("native-fork-2".to_owned()),
+            resume_native_id: None,
+            fork_source: Some(crate::acp::AcpForkSource {
+                source_native_id: "native-fork-2".to_owned(),
+                message_id: None,
+                cursor: None,
+                staging_id: None,
+            }),
             protocol: None,
             additional_directories: Vec::new(),
             system_prompt: None,

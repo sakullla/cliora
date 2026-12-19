@@ -1064,9 +1064,10 @@ pub fn capabilities_of(update: &Value) -> Option<Vec<String>> {
                 .collect(),
         ),
         Some(Value::Object(map)) => Some(
-            map.keys()
+            map.iter()
+                .filter(|(_, value)| !value.is_null() && *value != &Value::Bool(false))
                 .take(MAX_TOOL_ENTRIES)
-                .map(|name| cap(name, 100).0)
+                .map(|(name, _)| cap(name, 100).0)
                 .collect(),
         ),
         // A withdrawn capability list is the empty list.
@@ -2141,7 +2142,15 @@ impl Timeline {
                         other.get("stopReason").and_then(Value::as_str),
                     ),
                 };
-                entry.state = state.map(|state| cap(state, 100).0);
+                entry.state = state.map(|state| {
+                    let normalized = match state.trim() {
+                        "requiresAction" => "requires_action",
+                        "canceled" => "cancelled",
+                        "error" => "failed",
+                        other => other,
+                    };
+                    cap(normalized, 100).0
+                });
                 if stop.is_some() || value.is_string() {
                     entry.stop_reason = stop.map(|stop| cap(stop, 100).0);
                 }
@@ -2179,8 +2188,14 @@ impl Timeline {
                         .filter_map(Value::as_str)
                         .map(|name| cap(name, 100).0)
                         .collect(),
-                    // An object publishes the marker names it holds.
-                    Value::Object(map) => map.keys().map(|key| cap(key, 100).0).collect(),
+                    // An object publishes the marker names whose value is active
+                    // (non-null, non-false); e.g. `{"cancel": null}` withdraws cancel.
+                    Value::Object(map) => map
+                        .iter()
+                        .filter(|(_, val)| !val.is_null() && *val != &Value::Bool(false))
+                        .take(MAX_TOOL_ENTRIES)
+                        .map(|(key, _)| cap(key, 100).0)
+                        .collect(),
                     _ => entry.capabilities.clone(),
                 };
                 entry.capabilities = names;

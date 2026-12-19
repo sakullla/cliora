@@ -1,9 +1,10 @@
 //! Codex (`codex-acp`) ACP protocol dialect normalization.
 //!
 //! Handles `request_user_input` user-question detection, `update_plan` -> 5-state
-//! Plan projection, `_meta.codex.subagent` -> Subagent projection,
-//! `thread/compacted` compaction settlement, and `_meta.quota.model_usage`
-//! attribution without any Codex ID branch in shared `src-tauri/src/acp/`.
+//! Plan projection, `_meta.codex.subagent` / `collabAgentToolCall` /
+//! `subAgentActivity` -> Subagent projection, `thread/compacted` compaction
+//! settlement, and `_meta.quota.model_usage` attribution without any Codex ID
+//! branch in shared `src-tauri/src/acp/`.
 
 use serde_json::Value;
 
@@ -18,6 +19,15 @@ const MAX_PLAN_ENTRIES: usize = 200;
 
 fn raw_input_object(update: &Value) -> Option<Value> {
     let raw = update.get("rawInput").or_else(|| update.get("input"))?;
+    match raw {
+        Value::Object(_) => Some(raw.clone()),
+        Value::String(text) => serde_json::from_str::<Value>(text).ok().filter(Value::is_object),
+        _ => None,
+    }
+}
+
+fn raw_output_object(update: &Value) -> Option<Value> {
+    let raw = update.get("rawOutput").or_else(|| update.get("output"))?;
     match raw {
         Value::Object(_) => Some(raw.clone()),
         Value::String(text) => serde_json::from_str::<Value>(text).ok().filter(Value::is_object),
@@ -50,11 +60,13 @@ fn tool_name(update: &Value) -> Option<String> {
 
 fn map_subagent_state(raw: Option<&str>) -> Option<String> {
     match raw?.trim().to_ascii_lowercase().as_str() {
-        "completed" | "done" | "idle" | "finished" => Some("idle".into()),
-        "failed" | "error" => Some("failed".into()),
-        "cancelled" | "canceled" | "aborted" => Some("cancelled".into()),
-        "in_progress" | "running" | "pending" | "active" => Some("running".into()),
-        "requires_action" | "waiting" => Some("requires_action".into()),
+        "completed" | "done" | "idle" | "finished" | "shutdown" => Some("idle".into()),
+        "failed" | "error" | "errored" => Some("failed".into()),
+        "cancelled" | "canceled" | "aborted" | "interrupted" => Some("cancelled".into()),
+        "in_progress" | "inprogress" | "running" | "pending" | "pendinginit" | "pending_init" | "active" => {
+            Some("running".into())
+        }
+        "requires_action" | "requiresaction" | "waiting" => Some("requires_action".into()),
         _ => None,
     }
 }
@@ -165,8 +177,272 @@ fn normalize_codex_subagent_meta(update: &Value, is_launcher_tool: bool) -> Opti
     })
 }
 
+fn session_ids_from_content(update: &Value) -> Vec<String> {
+    let Some(items) = update.get("content").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter(|item| item.get("type").and_then(Value::as_str) == Some("session"))
+        .filter_map(|item| str_any(item, &["sessionId", "session_id"]).map(ToOwned::to_owned))
+        .collect()
+}
+
+fn push_unique_id(list: &mut Vec<String>, candidate: &str) {
+    let trimmed = candidate.trim();
+    if !trimmed.is_empty() && !list.iter().any(|existing| existing == trimmed) {
+        list.push(trimmed.to_owned());
+    }
+}
+
+fn agent_path_title(path: &str) -> Option<String> {
+    let trimmed = path.trim().trim_matches('/');
+    if trimmed.is_empty() {
+        return None;
+    }
+    let label = trimmed.rsplit('/').next().unwrap_or(trimmed).trim();
+    (!label.is_empty()).then(|| cap(label, 300).0)
+}
+
+fn normalize_codex_subagent_activity(
+    update: &Value,
+    input: Option<&Value>,
+    output: Option<&Value>,
+    name: Option<&str>,
+) -> Option<AcpAdapterProjection> {
+    let is_named = matches!(name, Some("subagentactivity" | "sub_agent_activity"))
+        || input
+            .and_then(|v| str_any(v, &["type", "kind"]))
+            .is_some_and(|t| matches!(t.to_ascii_lowercase().as_str(), "subagentactivity" | "sub_agent_activity"));
+    let has_activity_fields = input.is_some_and(|v| {
+        str_any(v, &["agentThreadId", "agent_thread_id"]).is_some()
+            || (str_any(v, &["agentPath", "agent_path"]).is_some()
+                && str_any(v, &["threadId", "thread_id", "sessionId", "session_id"]).is_some())
+    });
+    if !is_named && !has_activity_fields {
+        return None;
+    }
+    let id_keys = ["agentThreadId", "agent_thread_id", "threadId", "thread_id", "sessionId", "session_id"];
+    let ref_id = input
+        .and_then(|v| str_any(v, &id_keys).map(ToOwned::to_owned))
+        .or_else(|| output.and_then(|v| str_any(v, &id_keys).map(ToOwned::to_owned)))
+        .or_else(|| session_ids_from_content(update).into_iter().next());
+    let session_id = ref_id
+        .clone()
+        .or_else(|| str_any(update, &["toolCallId"]).map(ToOwned::to_owned))?;
+    let title = input
+        .and_then(|v| str_any(v, &["title", "nickname", "agentName", "agent_name", "name"]))
+        .map(|s| cap(s, 300).0)
+        .or_else(|| input.and_then(|v| str_any(v, &["agentPath", "agent_path"])).and_then(agent_path_title))
+        .or_else(|| {
+            str_any(update, &["title"])
+                .filter(|t| !matches!(t.to_ascii_lowercase().as_str(), "subagentactivity" | "sub_agent_activity"))
+                .map(|s| cap(s, 300).0)
+        });
+    let state = input
+        .and_then(|v| str_any(v, &["state", "status"]))
+        .and_then(|s| map_subagent_state(Some(s)))
+        .or_else(|| output.and_then(|v| str_any(v, &["state", "status"])).and_then(|s| map_subagent_state(Some(s))))
+        .or_else(|| map_subagent_state(update.get("status").and_then(Value::as_str)));
+    let summary = input
+        .and_then(|v| str_any(v, &["summary", "activity", "message", "lastMessage", "last_message"]))
+        .or_else(|| output.and_then(|v| str_any(v, &["summary", "message", "result"])))
+        .map(|s| cap(s, 400).0);
+    let projection = AcpSubagentProjection {
+        session_id,
+        reference_session_id: ref_id,
+        title,
+        description: input
+            .and_then(|v| str_any(v, &["description", "prompt", "task"]))
+            .map(|s| cap(s, 1_000).0),
+        role: input.and_then(|v| str_any(v, &["role"])).map(ToOwned::to_owned),
+        agent_type: input
+            .and_then(|v| str_any(v, &["agentType", "agent_type", "subagentType", "subagent_type"]))
+            .map(ToOwned::to_owned),
+        model: input.and_then(|v| str_any(v, &["model"])).map(ToOwned::to_owned),
+        workspace: input.and_then(|v| str_any(v, &["workspace", "cwd"])).map(ToOwned::to_owned),
+        state,
+        summary,
+    };
+    Some(AcpAdapterProjection::SubagentPatch {
+        subagent: projection,
+        suppress_tool: true,
+    })
+}
+
+fn normalize_codex_collab_tool(
+    update: &Value,
+    input: Option<&Value>,
+    output: Option<&Value>,
+    name: Option<&str>,
+) -> Option<AcpAdapterProjection> {
+    let collab_tool = input
+        .and_then(|v| str_any(v, &["tool", "action"]))
+        .map(str::to_ascii_lowercase)
+        .or_else(|| name.map(ToOwned::to_owned));
+    let is_collab_named = matches!(
+        name,
+        Some(
+            "collabagenttoolcall"
+                | "collab_agent_tool_call"
+                | "spawnagent"
+                | "spawn_agent"
+                | "sendinput"
+                | "send_input"
+                | "closeagent"
+                | "close_agent"
+                | "resumeagent"
+                | "resume_agent"
+                | "waitagent"
+                | "wait_agent"
+        )
+    ) || input
+        .and_then(|v| str_any(v, &["type"]))
+        .is_some_and(|t| matches!(t.to_ascii_lowercase().as_str(), "collabagenttoolcall" | "collab_agent_tool_call"));
+    let has_collab_fields = [input, output].into_iter().flatten().any(|v| {
+        v.get("receiverThreadIds").is_some()
+            || v.get("receiver_thread_ids").is_some()
+            || v.get("receiverThreadId").is_some()
+            || v.get("receiver_thread_id").is_some()
+            || v.get("agentsStates").is_some()
+            || v.get("agents_states").is_some()
+    });
+    if !is_collab_named && !has_collab_fields {
+        return None;
+    }
+
+    let mut thread_ids: Vec<String> = Vec::new();
+    for source in [input, output].into_iter().flatten() {
+        for key in ["receiverThreadIds", "receiver_thread_ids"] {
+            if let Some(items) = source.get(key).and_then(Value::as_array) {
+                for item in items {
+                    if let Some(id) = item.as_str() {
+                        push_unique_id(&mut thread_ids, id);
+                    }
+                }
+            }
+        }
+        for key in [
+            "receiverThreadId",
+            "receiver_thread_id",
+            "agentThreadId",
+            "agent_thread_id",
+            "threadId",
+            "thread_id",
+            "sessionId",
+            "session_id",
+        ] {
+            if let Some(id) = source.get(key).and_then(Value::as_str) {
+                push_unique_id(&mut thread_ids, id);
+            }
+        }
+        for key in ["agentsStates", "agents_states"] {
+            if let Some(map) = source.get(key).and_then(Value::as_object) {
+                for tid in map.keys() {
+                    push_unique_id(&mut thread_ids, tid);
+                }
+            }
+        }
+    }
+    for sid in session_ids_from_content(update) {
+        push_unique_id(&mut thread_ids, &sid);
+    }
+
+    let ref_id = thread_ids.first().cloned();
+    let session_id = ref_id
+        .clone()
+        .or_else(|| str_any(update, &["toolCallId"]).map(ToOwned::to_owned))?;
+
+    let state_entry = ref_id.as_deref().and_then(|tid| {
+        [output, input].into_iter().flatten().find_map(|source| {
+            source
+                .get("agentsStates")
+                .or_else(|| source.get("agents_states"))
+                .and_then(Value::as_object)
+                .and_then(|map| map.get(tid))
+        })
+    });
+    let (entry_state, entry_summary) = match state_entry {
+        Some(Value::String(s)) => (map_subagent_state(Some(s)), None),
+        Some(Value::Object(_)) => {
+            let entry = state_entry.unwrap();
+            (
+                str_any(entry, &["status", "state"]).and_then(|s| map_subagent_state(Some(s))),
+                str_any(entry, &["message", "summary", "result"]).map(|s| cap(s, 400).0),
+            )
+        }
+        _ => (None, None),
+    };
+
+    let is_spawn = matches!(
+        collab_tool.as_deref(),
+        Some("spawnagent" | "spawn_agent" | "subagent" | "run_subagent")
+    );
+    let is_close = matches!(collab_tool.as_deref(), Some("closeagent" | "close_agent"));
+    let tool_status = update.get("status").and_then(Value::as_str);
+    let state = entry_state.or_else(|| {
+        if is_close && tool_status == Some("completed") {
+            Some("idle".into())
+        } else if is_spawn && matches!(tool_status, Some("completed" | "in_progress" | "pending") | None) {
+            Some("running".into())
+        } else {
+            map_subagent_state(tool_status)
+        }
+    });
+
+    let title = input
+        .and_then(|v| str_any(v, &["title", "nickname", "agentName", "agent_name", "name"]))
+        .map(|s| cap(s, 300).0)
+        .or_else(|| input.and_then(|v| str_any(v, &["agentPath", "agent_path"])).and_then(agent_path_title))
+        .or_else(|| {
+            str_any(update, &["title"])
+                .filter(|t| {
+                    !matches!(
+                        t.to_ascii_lowercase().as_str(),
+                        "collabagenttoolcall" | "collab_agent_tool_call" | "spawnagent" | "spawn_agent"
+                    )
+                })
+                .map(|s| cap(s, 300).0)
+        });
+    let description = input
+        .and_then(|v| str_any(v, &["prompt", "description", "instructions", "message", "task"]))
+        .map(|s| cap(s, 1_000).0);
+    let summary = entry_summary.or_else(|| {
+        output
+            .and_then(|v| str_any(v, &["summary", "message", "result"]))
+            .map(|s| cap(s, 400).0)
+    });
+    let projection = AcpSubagentProjection {
+        session_id,
+        reference_session_id: ref_id,
+        title,
+        description,
+        role: input.and_then(|v| str_any(v, &["role"])).map(ToOwned::to_owned),
+        agent_type: input
+            .and_then(|v| str_any(v, &["agentType", "agent_type", "subagentType", "subagent_type"]))
+            .map(ToOwned::to_owned),
+        model: input.and_then(|v| str_any(v, &["model"])).map(ToOwned::to_owned),
+        workspace: input.and_then(|v| str_any(v, &["workspace", "cwd"])).map(ToOwned::to_owned),
+        state,
+        summary,
+    };
+    let suppress_tool = is_spawn || thread_ids.len() <= 1;
+    if is_spawn {
+        Some(AcpAdapterProjection::SubagentRef {
+            subagent: projection,
+            suppress_tool,
+        })
+    } else {
+        Some(AcpAdapterProjection::SubagentPatch {
+            subagent: projection,
+            suppress_tool,
+        })
+    }
+}
+
 pub(crate) fn normalize_tool_call(update: &Value) -> Option<AcpAdapterProjection> {
     let input = raw_input_object(update);
+    let output = raw_output_object(update);
     let name = tool_name(update);
     if matches!(name.as_deref(), Some("update_plan")) {
         if let Some(inp) = input.as_ref() {
@@ -174,9 +450,15 @@ pub(crate) fn normalize_tool_call(update: &Value) -> Option<AcpAdapterProjection
         }
         return None;
     }
-    let is_launcher = matches!(name.as_deref(), Some("spawn_agent" | "subagent" | "run_subagent"));
+    let is_launcher = matches!(name.as_deref(), Some("spawn_agent" | "spawnagent" | "subagent" | "run_subagent"));
     if let Some(sub_proj) = normalize_codex_subagent_meta(update, is_launcher) {
         return Some(sub_proj);
+    }
+    if let Some(activity_proj) = normalize_codex_subagent_activity(update, input.as_ref(), output.as_ref(), name.as_deref()) {
+        return Some(activity_proj);
+    }
+    if let Some(collab_proj) = normalize_codex_collab_tool(update, input.as_ref(), output.as_ref(), name.as_deref()) {
+        return Some(collab_proj);
     }
     None
 }
@@ -214,4 +496,94 @@ pub(crate) fn extract_usage_meta(update: &Value) -> Option<AcpUsageMeta> {
         .or_else(|| quota.get("subagent_tokens"))
         .and_then(Value::as_u64);
     merge_usage_meta(None, Some(parsed))
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn collab_agent_spawn_and_wait_project_subagent_with_receiver_thread_and_states() {
+        let spawn = json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "collab-1",
+            "title": "collabAgentToolCall",
+            "kind": "other",
+            "status": "completed",
+            "_meta": { "codex": { "toolName": "collabAgentToolCall" } },
+            "rawInput": {
+                "tool": "spawnAgent",
+                "prompt": "Investigate failing cargo test",
+                "agentType": "explorer",
+                "receiverThreadIds": ["thread-sub-101"],
+                "agentsStates": {
+                    "thread-sub-101": { "status": "running", "message": "Scanning tests" }
+                }
+            }
+        });
+        match normalize_tool_call(&spawn) {
+            Some(AcpAdapterProjection::SubagentRef { subagent, suppress_tool }) => {
+                assert!(suppress_tool);
+                assert_eq!(subagent.session_id, "thread-sub-101");
+                assert_eq!(subagent.reference_session_id.as_deref(), Some("thread-sub-101"));
+                assert_eq!(subagent.agent_type.as_deref(), Some("explorer"));
+                assert_eq!(subagent.description.as_deref(), Some("Investigate failing cargo test"));
+                assert_eq!(subagent.state.as_deref(), Some("running"));
+                assert_eq!(subagent.summary.as_deref(), Some("Scanning tests"));
+            }
+            other => panic!("expected SubagentRef, got {other:?}"),
+        }
+
+        let wait_done = json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "collab-2",
+            "title": "collabAgentToolCall",
+            "status": "completed",
+            "rawInput": {
+                "tool": "wait",
+                "receiverThreadIds": ["thread-sub-101"],
+                "agentsStates": {
+                    "thread-sub-101": { "status": "completed", "message": "Found root cause" }
+                }
+            }
+        });
+        match normalize_tool_call(&wait_done) {
+            Some(AcpAdapterProjection::SubagentPatch { subagent, suppress_tool }) => {
+                assert!(suppress_tool);
+                assert_eq!(subagent.session_id, "thread-sub-101");
+                assert_eq!(subagent.state.as_deref(), Some("idle"));
+                assert_eq!(subagent.summary.as_deref(), Some("Found root cause"));
+            }
+            other => panic!("expected SubagentPatch, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn subagent_activity_projects_thread_id_and_agent_path() {
+        let activity = json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "act-1",
+            "title": "subAgentActivity",
+            "status": "in_progress",
+            "rawInput": {
+                "agentThreadId": "thread-act-9",
+                "agentPath": "/root/code-reviewer",
+                "status": "running",
+                "summary": "Reviewing PR diff"
+            }
+        });
+        match normalize_tool_call(&activity) {
+            Some(AcpAdapterProjection::SubagentPatch { subagent, suppress_tool }) => {
+                assert!(suppress_tool);
+                assert_eq!(subagent.session_id, "thread-act-9");
+                assert_eq!(subagent.reference_session_id.as_deref(), Some("thread-act-9"));
+                assert_eq!(subagent.title.as_deref(), Some("code-reviewer"));
+                assert_eq!(subagent.state.as_deref(), Some("running"));
+                assert_eq!(subagent.summary.as_deref(), Some("Reviewing PR diff"));
+            }
+            other => panic!("expected SubagentPatch, got {other:?}"),
+        }
+    }
 }

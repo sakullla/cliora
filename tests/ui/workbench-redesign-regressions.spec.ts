@@ -661,3 +661,93 @@ test('R12: launcher composer footer omits attach button, keeps prompts + hint + 
   }
   expect(pageErrors).toEqual([]);
 });
+
+test('R15: running and newly announced subagents stay directly visible outside collapsed AcpProcess and fold smoothly once completed', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  await installAcpMock(page, {
+    conversations: [
+      snapshot({
+        id: 'codex-sub-ui',
+        state: 'running',
+        timeline: [
+          userMessage('u1', '运行子任务并排查测试'),
+          toolItem('root-read-1', { title: '读取 Cargo.toml', toolKind: 'read', status: 'completed', turnId: 'turn-1' }),
+          {
+            kind: 'subagent',
+            id: 'sub:live-1',
+            sessionId: 'child-live-1',
+            parent: null,
+            title: '后端单测子任务',
+            description: '运行 cargo test',
+            state: 'running',
+            stopReason: null,
+            summary: '正在执行 cargo test --lib acp',
+            cwd: null,
+            additionalDirectories: null,
+            capabilities: ['cancel'],
+            plan: [],
+            config: [],
+            usage: null,
+            turnId: 'turn-1',
+          },
+          {
+            kind: 'subagent',
+            id: 'sub:fresh-2',
+            sessionId: 'child-fresh-2',
+            parent: null,
+            title: '刚宣告的审阅子任务',
+            description: null,
+            state: null,
+            stopReason: null,
+            summary: '',
+            cwd: null,
+            additionalDirectories: null,
+            capabilities: [],
+            plan: [],
+            config: [],
+            usage: null,
+            turnId: 'turn-1',
+          },
+          {
+            kind: 'subagent',
+            id: 'sub:done-3',
+            sessionId: 'child-done-3',
+            parent: null,
+            title: '已完成的检索子任务',
+            description: null,
+            state: 'idle',
+            stopReason: 'end_turn',
+            summary: '检索完成',
+            cwd: null,
+            additionalDirectories: null,
+            capabilities: [],
+            plan: [],
+            config: [],
+            usage: null,
+            turnId: 'turn-1',
+          },
+        ],
+      }),
+    ],
+  });
+
+  await openWorkbench(page);
+  const log = page.locator('[data-acp-body="codex-sub-ui"]').getByRole('log');
+
+  // AcpProcess is collapsed by default, yet both live running and newly announced (state: null in open turn)
+  // subagents MUST be directly visible outside AcpProcess without expanding it!
+  const proc = log.locator('[data-acp-process]').first();
+  await expect(proc).toBeVisible();
+  await expect(proc).not.toHaveAttribute('data-open', 'true');
+  await expect(log.locator('[data-acp-subagent="child-live-1"]')).toBeVisible();
+  await expect(log.locator('[data-acp-subagent="child-live-1"]')).toContainText('后端单测子任务');
+  await expect(log.locator('[data-acp-subagent="child-fresh-2"]')).toBeVisible();
+  await expect(log.locator('[data-acp-subagent="child-fresh-2"]')).toContainText('刚宣告的审阅子任务');
+
+  // Already-finished subagent is folded smoothly inside collapsed AcpProcess with subagent badge visible.
+  await expect(log.locator('[data-acp-subagent="child-done-3"]')).toHaveCount(0);
+  await expect(proc.locator('[data-acp-process-subagents]')).toBeVisible();
+  expect(pageErrors).toEqual([]);
+});

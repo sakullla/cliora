@@ -268,6 +268,10 @@ pub struct LaunchEnvelope {
     /// launch.
     #[serde(default)]
     pub resume_native_id: Option<String>,
+    /// Source specification when this ACP launch forks directly inside the new
+    /// child process (`session/fork`), avoiding cross-process session lock races.
+    #[serde(skip)]
+    pub fork_source: Option<crate::acp::AcpForkSource>,
     /// Protocol preference of this launch. Absent — and every launch and record
     /// written before this field — is v1 only, so an existing agent and an old
     /// record keep their exact handshake.
@@ -339,6 +343,7 @@ impl From<LaunchRequest> for LaunchEnvelope {
             worktree: WorktreeLaunchOptions::default(),
             acp_terminal_login: false,
             resume_native_id: None,
+            fork_source: None,
             protocol: None,
             additional_directories: Vec::new(),
             system_prompt: None,
@@ -371,6 +376,33 @@ fn conversation_resume(envelope: &mut LaunchEnvelope) -> Result<Option<String>, 
         None => envelope.request.interaction = Some(InteractionMode::Acp),
     }
     Ok(Some(native.to_owned()))
+}
+
+fn conversation_fork(envelope: &mut LaunchEnvelope) -> Result<Option<crate::acp::AcpForkSource>, LaunchPlanError> {
+    let Some(mut fork) = envelope.fork_source.clone() else {
+        return Ok(None);
+    };
+    let refuse = |message: &str| Err(LaunchPlanError::new(LaunchStage::Tool, message.into()));
+    let source = fork.source_native_id.trim().to_owned();
+    if source.is_empty() || source.chars().count() > 500 || source.chars().any(char::is_control) {
+        return refuse("要分叉的原生会话编号无效");
+    }
+    fork.source_native_id = source;
+    if envelope.resume_native_id.is_some() {
+        return refuse("分叉 ACP 会话不能同时指定恢复原生会话编号");
+    }
+    if envelope.request.session_id.is_some() || envelope.request.resume_latest {
+        return refuse("分叉 ACP 会话不能同时指定终端会话或恢复最近会话");
+    }
+    if envelope.worktree_intent != WorktreeIntent::Given {
+        return refuse("分叉 ACP 会话不能新建工作树");
+    }
+    match envelope.request.interaction {
+        Some(InteractionMode::Terminal) => return refuse("分叉 ACP 会话只能以 ACP 对话启动"),
+        Some(InteractionMode::Acp) => {}
+        None => envelope.request.interaction = Some(InteractionMode::Acp),
+    }
+    Ok(Some(fork))
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -2328,7 +2360,8 @@ pub fn plan_envelope_with_progress(
         initial_settings,
     };
     let resume = conversation_resume(&mut envelope)?;
-    let is_history_resume = resume.is_some() || envelope.request.session_id.is_some();
+    let fork = conversation_fork(&mut envelope)?;
+    let is_history_resume = resume.is_some() || fork.is_some() || envelope.request.session_id.is_some();
     if is_history_resume
         && envelope
             .request
@@ -2358,7 +2391,7 @@ pub fn plan_envelope_with_progress(
         let request = &envelope.request;
         if request.interaction != Some(InteractionMode::Terminal) || request.mode != LaunchMode::Normal
             || request.session_id.is_some() || request.resume_latest || request.agent.is_some()
-            || request.session_options.is_some() || request.initial_prompt.is_some() || !initial_attachments.is_empty() || resume.is_some()
+            || request.session_options.is_some() || request.initial_prompt.is_some() || !initial_attachments.is_empty() || resume.is_some() || fork.is_some()
             || envelope.worktree_intent != WorktreeIntent::Given
             || matches!(request.remote_intent, Some(RemoteLaunchIntent::Reattach { .. } | RemoteLaunchIntent::Resume { .. } | RemoteLaunchIntent::Conversation { .. })) {
             return Err(LaunchPlanError::new(LaunchStage::Tool, "登录需要在原目录新开普通终端".into()));
@@ -2408,6 +2441,9 @@ pub fn plan_envelope_with_progress(
             return Err(LaunchPlanError::new(LaunchStage::Tool, "initialAttachments：恢复既有会话不能同时发送初始附件".into()));
         }
         plan.resume_native_id = Some(native);
+    }
+    if fork.is_some() && plan.interaction != InteractionMode::Acp {
+        return Err(LaunchPlanError::new(LaunchStage::Tool, "此启动不是 ACP 对话，不能分叉原生会话".into()));
     }
     // A protocol preference or a session environment only means something to a
     // conversation. A terminal launch refuses them by field instead of
@@ -3719,7 +3755,20 @@ pub fn spawn(db: &Database, plan: LaunchPlan) -> Result<LaunchResult, String> {
     spawn_with_baseline(db, plan, None)
 }
 
-pub(crate) fn spawn_with_baseline(db: &Database, plan: LaunchPlan, restored: Option<Option<crate::session_baseline::SessionBaseline>>) -> Result<LaunchResult, String> {
+pub(crate) fn spawn_with_baseline(
+    db: &Database,
+    plan: LaunchPlan,
+    restored: Option<Option<crate::session_baseline::SessionBaseline>>,
+) -> Result<LaunchResult, String> {
+    spawn_with_baseline_and_fork(db, plan, restored, None)
+}
+
+pub(crate) fn spawn_with_baseline_and_fork(
+    db: &Database,
+    plan: LaunchPlan,
+    restored: Option<Option<crate::session_baseline::SessionBaseline>>,
+    fork_source: Option<crate::acp::AcpForkSource>,
+) -> Result<LaunchResult, String> {
     if let Some((id,context))=&plan.account_context { if Some(crate::accounts::get(db,id)?.version)!=plan.account_version {return Err("账号在计划后发生变化，请重新启动".into());} crate::accounts::validate_selected_context(db,id,&context.id)?; crate::accounts::context::check_path(&context.root)?; }
     // The stored connection key is read here, at injection time, and only
     // travels into the child process environment.
@@ -3741,10 +3790,10 @@ pub(crate) fn spawn_with_baseline(db: &Database, plan: LaunchPlan, restored: Opt
             spec.ssh_owner = Some((uuid::Uuid::parse_str(key).map_err(|_| "远端进程编号无效")?, restored.is_some()));
         }
         let reattaching = spec.ssh_owner.is_some_and(|(_, attaching)| attaching);
-        let snapshot = if plan.initial_attachments.is_empty() {
+        let snapshot = if plan.initial_attachments.is_empty() && fork_source.is_none() {
             crate::acp::start(spec, credential, restored)?
         } else {
-            crate::acp::start_with_attachments(spec, plan.initial_attachments.clone(), credential, restored)?
+            crate::acp::start_with_options(spec, plan.initial_attachments.clone(), fork_source, credential, restored)?
         };
         if let Some(mut saved) = saved {
             saved.id = snapshot.id.clone();
@@ -4470,6 +4519,7 @@ mod installed_desktop_launch {
             worktree: WorktreeLaunchOptions::default(),
             acp_terminal_login: false,
             resume_native_id: None,
+            fork_source: None,
             protocol: None,
             additional_directories: Vec::new(),
             system_prompt: None,
@@ -4500,6 +4550,7 @@ mod installed_desktop_launch {
             worktree: WorktreeLaunchOptions::default(),
             acp_terminal_login: false,
             resume_native_id: None,
+            fork_source: None,
             protocol: None,
             additional_directories: Vec::new(),
             system_prompt: None,
@@ -4579,6 +4630,7 @@ mod installed_desktop_launch {
             worktree: WorktreeLaunchOptions::default(),
             acp_terminal_login: false,
             resume_native_id: None,
+            fork_source: None,
             protocol: None,
             additional_directories: Vec::new(),
             system_prompt: None,
@@ -4636,6 +4688,7 @@ mod installed_desktop_launch {
             worktree: WorktreeLaunchOptions::default(),
             acp_terminal_login: false,
             resume_native_id: None,
+            fork_source: None,
             protocol: None,
             additional_directories: Vec::new(),
             system_prompt: None,
@@ -4693,6 +4746,7 @@ mod installed_desktop_launch {
             worktree: WorktreeLaunchOptions::default(),
             acp_terminal_login: false,
             resume_native_id: None,
+            fork_source: None,
             protocol: None,
             additional_directories: Vec::new(),
             system_prompt: None,
@@ -4858,6 +4912,7 @@ mod installed_desktop_launch {
             worktree: options,
             acp_terminal_login: false,
             resume_native_id: None,
+            fork_source: None,
             protocol: None,
             additional_directories: Vec::new(),
             system_prompt: None,
@@ -5026,6 +5081,7 @@ mod conversation_resume_tests {
             worktree: WorktreeLaunchOptions::default(),
             acp_terminal_login: false,
             resume_native_id: None,
+            fork_source: None,
             protocol: None,
             additional_directories: Vec::new(),
             system_prompt: None,

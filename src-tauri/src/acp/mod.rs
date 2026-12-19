@@ -261,6 +261,18 @@ static SESSIONS: LazyLock<Mutex<HashMap<String, Arc<Session>>>> =
 static FORK_ATTACHMENTS: LazyLock<Mutex<HashMap<String, Vec<AcpAttachment>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 
+/// Source specification for a Launch-based ACP fork executed directly by the
+/// new child process, eliminating cross-process exclusive-writer lock races.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AcpForkSource {
+    pub source_native_id: String,
+    pub message_id: Option<String>,
+    pub cursor: Option<String>,
+    /// Ephemeral key used to retrieve staged prompt attachments without
+    /// embedding binary payloads inside `LaunchEnvelope` / `LaunchPlan`.
+    pub staging_id: Option<String>,
+}
+
 /// The attachments a fork staged for the conversation continuing `native`.
 /// Taken once: a later conversation of the same session never sends them.
 pub(crate) fn take_fork_attachments(native: &str) -> Vec<AcpAttachment> {
@@ -1005,6 +1017,7 @@ struct PendingPermission {
     request_id: String,
     item_id: String,
     turn_id: String,
+    subagent: Option<String>,
     options: Vec<AcpPermissionOption>,
     /// The rule the card's secondary menu may save for it (ADR-9).
     rule_candidate: Option<permission_rules::AcpRuleCandidate>,
@@ -1240,6 +1253,9 @@ pub(crate) struct Session {
     /// The native session the launch asked to continue; kept so a login can
     /// retry it.
     resume_target: Option<String>,
+    /// Source specification when this child process forks directly from an
+    /// existing native session during `establish` (kept so a login can retry it).
+    fork_source: Option<AcpForkSource>,
     /// The launch's first prompt until it has been submitted (or dropped
     /// because the requested resume did not happen).
     initial_prompt: Mutex<Option<String>>,
@@ -1420,9 +1436,11 @@ impl Session {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn new(
         id: String,
         spec: &AcpStart,
+        fork_source: Option<AcpForkSource>,
         start: ConnectionStart,
         writer: Box<dyn Write + Send>,
         shutdown: Option<Box<dyn FnMut() + Send>>,
@@ -1431,6 +1449,11 @@ impl Session {
     ) -> Self {
         let target = spec.target();
         let ConnectionStart { version, generation, downgrade } = start;
+        let fork_attachment_key = fork_source
+            .as_ref()
+            .and_then(|fork| fork.staging_id.as_deref())
+            .or(spec.resume_native_id.as_deref());
+        let staged_attachments = fork_attachment_key.map(take_fork_attachments).unwrap_or_default();
         Self {
             id,
             ssh_owner: spec.ssh_owner,
@@ -1480,8 +1503,9 @@ impl Session {
             next_request: AtomicU64::new(0),
             auth_error: Mutex::new(None),
             resume_target: spec.resume_native_id.clone(),
+            fork_source,
             initial_prompt: Mutex::new(spec.initial_prompt.clone()),
-            initial_attachments: Mutex::new(spec.resume_native_id.as_deref().map(take_fork_attachments).unwrap_or_default()),
+            initial_attachments: Mutex::new(staged_attachments),
             initial_settings: Mutex::new(spec.session_environment.initial_settings.clone()),
             yolo_mode: spec.yolo_mode.clone(),
             replaying: AtomicBool::new(false),
@@ -2235,11 +2259,10 @@ impl Session {
             return;
         }
         // The conversation's own request needs a live turn. A child's request
-        // is accepted without one, because a child keeps working after its
-        // parent's turn ended; such a request carries no turn and stays open
-        // until it is answered, the user stops a turn, or the session ends. A child's request that arrives
-        // during a parent turn carries that turn's id, so it is withdrawn with
-        // the turn's other cards when that turn ends (see finish_turn).
+        // is accepted without one, because a child keeps working independently
+        // after its parent's turn ends; its pending lifecycle is tied to the
+        // child session itself (until answered, child terminal state, explicit
+        // stop, or session close), never cancelled by the parent's finish_turn.
         if options.is_empty() || (turn_id.is_empty() && subagent.is_none()) {
             let _ = self.answer_permission(&id, cancelled_outcome);
             self.notice("warning", "permission_orphaned", "该授权请求不对应进行中的轮次，已取消");
@@ -2356,6 +2379,7 @@ impl Session {
             request_id,
             item_id: call.id.clone(),
             turn_id,
+            subagent,
             options,
             rule_candidate,
         });
@@ -2563,7 +2587,9 @@ impl Session {
                     self.replay_complete();
                 }
             }
-            "subagent_update" => self.register_subagent(&update, child),
+            "subagent_update" | "subagent_spawned" | "subagent_state_update" => {
+                self.register_subagent(&update, child)
+            }
             "plan_update" | "plan_removed" | "compaction_update" | "compaction_summary_chunk" => {
                 self.apply_plan_or_compaction(kind, &update, child)
             }
@@ -3407,8 +3433,9 @@ impl Session {
                     let entry = timeline.patch_subagent(&target_session_id, owner.as_deref(), &turn_id, &Value::Object(patch));
                     (entry, migrated)
                 };
+                let final_state = entry.state.clone();
                 if let Some(cid) = call_id {
-                    self.record_projected_tool(subagent, Some(cid), &Value::Null, Some(target_session_id), suppress_tool);
+                    self.record_projected_tool(subagent, Some(cid), &Value::Null, Some(target_session_id.clone()), suppress_tool);
                 }
                 if migrated_provisional {
                     // The provisional item is gone; a snapshot is what removes it from live views.
@@ -3417,6 +3444,9 @@ impl Session {
                 } else {
                     self.emit_update(AcpUpdate::Item { item: AcpTimelineItem::Subagent(entry) });
                     self.trim_timeline();
+                }
+                if final_state.as_deref().is_some_and(is_terminal_background_state) {
+                    self.settle_subagent_terminal(&target_session_id, final_state.as_deref());
                 }
                 suppress_tool
             }
@@ -3509,6 +3539,9 @@ impl Session {
                                     &json!({ "state": mapped }),
                                 );
                                 self.emit_update(AcpUpdate::Item { item: AcpTimelineItem::Subagent(entry) });
+                                if is_terminal_background_state(mapped) {
+                                    self.settle_subagent_terminal(sub_id, Some(mapped));
+                                }
                             }
                         }
                         return;
@@ -3572,7 +3605,8 @@ impl Session {
                 _ => None,
             })
             .collect();
-        self.emit_update(AcpUpdate::Tool { call });
+        self.emit_update(AcpUpdate::Tool { call: call.clone() });
+        self.register_tool_session_refs(&call, subagent, &turn_id);
         if let Some(entry) = refreshed_subagent {
             self.emit_update(AcpUpdate::Item { item: AcpTimelineItem::Subagent(entry) });
         }
@@ -3628,11 +3662,71 @@ impl Session {
         };
         media.publish(self);
         let _order = self.order();
-        self.emit_update(AcpUpdate::Tool { call });
+        self.emit_update(AcpUpdate::Tool { call: call.clone() });
+        self.register_tool_session_refs(&call, subagent, &turn_id);
         if let Some(entry) = refreshed_subagent {
             self.emit_update(AcpUpdate::Item { item: AcpTimelineItem::Subagent(entry) });
         }
         self.trim_timeline();
+    }
+
+    /// Register child session ownership whenever a tool call emits
+    /// `content: [{ type: "session", sessionId }]` so subsequent child updates
+    /// and permission requests route to `Scope::Child` instead of `Scope::Foreign`.
+    fn register_tool_session_refs(&self, call: &AcpToolCall, owner: Option<&str>, turn_id: &str) {
+        let native = guard(&self.native_session_id).clone();
+        for piece in &call.content {
+            let AcpToolContent::Session { session_id } = piece else {
+                continue;
+            };
+            let child_id = session_id.trim();
+            if child_id.is_empty() || native.as_deref() == Some(child_id) || owner == Some(child_id) {
+                continue;
+            }
+            let parent = {
+                let mut children = guard(&self.children);
+                children
+                    .entry(child_id.to_owned())
+                    .or_insert_with(|| owner.map(ToOwned::to_owned))
+                    .clone()
+            };
+            let created = {
+                let mut timeline = guard(&self.timeline);
+                if timeline.get(&timeline::subagent_item_id(child_id)).is_some() {
+                    None
+                } else {
+                    let mut patch = serde_json::Map::new();
+                    if !call.title.trim().is_empty() {
+                        patch.insert("title".into(), Value::String(call.title.clone()));
+                    }
+                    let mapped_state = match call.status {
+                        "pending" | "in_progress" => Some("running"),
+                        "completed" => Some("idle"),
+                        "failed" => Some("failed"),
+                        "cancelled" => Some("cancelled"),
+                        _ => None,
+                    };
+                    if let Some(state) = mapped_state {
+                        patch.insert("state".into(), Value::String(state.to_owned()));
+                    }
+                    patch.insert("referenceSessionId".into(), Value::String(child_id.to_owned()));
+                    let entry = timeline.patch_subagent(
+                        child_id,
+                        parent.as_deref(),
+                        turn_id,
+                        &Value::Object(patch),
+                    );
+                    Some(entry)
+                }
+            };
+            if let Some(entry) = created {
+                let final_state = entry.state.clone();
+                self.emit_update(AcpUpdate::Item { item: AcpTimelineItem::Subagent(entry) });
+                if final_state.as_deref().is_some_and(is_terminal_background_state) {
+                    self.settle_subagent_terminal(child_id, final_state.as_deref());
+                }
+            }
+        }
     }
 
     /// The media records one tool update needs, in the order the timeline asks
@@ -3715,15 +3809,7 @@ impl Session {
             };
             self.emit_update(AcpUpdate::Item { item });
             if matches!(state, "idle" | "cancelled" | "failed") {
-                let compaction_status = match state {
-                    "cancelled" => "cancelled",
-                    "failed" => "failed",
-                    _ => "completed",
-                };
-                self.settle_running_compactions(Some(child), compaction_status);
-                if self.prune_background_item(child) {
-                    self.publish_status();
-                }
+                self.settle_subagent_terminal(child, Some(state));
             }
             return;
         }
@@ -4415,11 +4501,30 @@ impl Session {
                 };
                 self.emit_update(AcpUpdate::Item { item });
             }
-            "available_commands_update" | "current_mode_update" | "session_info_update" => {
+            "session_info_update" => {
+                if let Some(title_patch) = update.get("title") {
+                    if title_patch.is_null() || title_patch.as_str().is_some() {
+                        let owner = guard(&self.children).get(child).cloned().flatten();
+                        let turn_id = self.current_turn_id();
+                        let item = {
+                            let mut timeline = guard(&self.timeline);
+                            let entry = timeline.patch_subagent(
+                                child,
+                                owner.as_deref(),
+                                &turn_id,
+                                &json!({ "title": title_patch }),
+                            );
+                            AcpTimelineItem::Subagent(entry)
+                        };
+                        self.emit_update(AcpUpdate::Item { item });
+                    }
+                }
+            }
+            "available_commands_update" | "current_mode_update" => {
                 // Kept out of this conversation's own settings on purpose: a
                 // child's commands are not the parent's, and the parent's input
                 // must never offer them.
-                self.diagnostic("子会话的命令与标题更新不进入父会话");
+                self.diagnostic("子会话的命令与模式更新不进入父会话");
             }
             "prompt_suggestions_update" => {
                 // Child prompt suggestions stay isolated from the main composer.
@@ -4589,7 +4694,17 @@ impl Session {
     /// never move the child under another parent, make it its own parent or
     /// point it at the conversation itself.
     fn register_subagent(&self, update: &Value, owner: Option<&str>) {
-        let Some(child) = update.get("sessionId").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) else {
+        let update_kind = update.get("sessionUpdate").and_then(Value::as_str).unwrap_or_default();
+        let explicit_child = ["sessionId", "subagentSessionId", "childSessionId", "agentSessionId"]
+            .iter()
+            .find_map(|key| update.get(*key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()));
+        let Some(child) = explicit_child else {
+            if update_kind == "subagent_state_update" {
+                if let Some(child_from_scope) = owner {
+                    self.apply_state_update(update, Some(child_from_scope));
+                    return;
+                }
+            }
             self.diagnostic("子会话更新缺少会话编号，已忽略");
             return;
         };
@@ -4620,9 +4735,12 @@ impl Session {
                 .clone()
         };
         let _order = self.order();
-        let (item, migrated_provisional) = {
+        let (item, final_state, migrated_provisional) = {
             let mut timeline = guard(&self.timeline);
             let mut merged = update.as_object().cloned().unwrap_or_default();
+            if update_kind == "subagent_spawned" && !merged.contains_key("state") {
+                merged.insert("state".into(), Value::String("running".into()));
+            }
             let mut migrated = false;
             if let Some(prov_id) = reconciled_prov.as_deref() {
                 let prov_item_id = timeline::subagent_item_id(prov_id);
@@ -4632,13 +4750,17 @@ impl Session {
                 }
             }
             let entry = timeline.patch_subagent(child, parent.as_deref(), &turn_id, &Value::Object(merged));
-            (AcpTimelineItem::Subagent(entry), migrated)
+            let final_state = entry.state.clone();
+            (AcpTimelineItem::Subagent(entry), final_state, migrated)
         };
         if migrated_provisional {
             self.trim_timeline();
             self.publish();
         } else {
             self.emit_update(AcpUpdate::Item { item });
+        }
+        if final_state.as_deref().is_some_and(is_terminal_background_state) {
+            self.settle_subagent_terminal(child, final_state.as_deref());
         }
     }
 
@@ -5047,12 +5169,13 @@ impl Session {
                 *slot = None;
             }
         }
-        // A card of a finished turn can no longer be answered: the turn it
-        // belonged to is over, so it leaves the panel and the agent is told.
-        let mut withdrew = self.withdraw_permissions(|pending| pending.turn_id == turn_id);
-        withdrew |= self.withdraw_accesses(|pending| pending.turn_id == turn_id);
-        withdrew |= self.withdraw_elicitations(|pending| pending.turn_id == turn_id);
-        withdrew |= self.withdraw_urls(|pending| pending.turn_id == turn_id);
+        // Only withdraw the root conversation's own pending cards when the root
+        // turn ends; background subagents keep independent lifecycles until
+        // the subagent itself reaches a terminal state or the conversation stops.
+        let mut withdrew = self.withdraw_permissions(|pending| pending.subagent.is_none() && pending.turn_id == turn_id);
+        withdrew |= self.withdraw_accesses(|pending| pending.subagent.is_none() && pending.turn_id == turn_id);
+        withdrew |= self.withdraw_elicitations(|pending| pending.subagent.is_none() && pending.turn_id == turn_id);
+        withdrew |= self.withdraw_urls(|pending| pending.subagent.is_none() && pending.turn_id == turn_id);
         if withdrew {
             self.emit_pending();
         }
@@ -5094,6 +5217,33 @@ impl Session {
                 if let Some(session) = session { session.queue_after_turn(reason); }
             });
         }
+    }
+
+    /// Withdraw any lingering pending cards owned by a specific child subagent.
+    fn withdraw_subagent_pending(&self, child: &str) {
+        let mut withdrew = self.withdraw_permissions(|pending| pending.subagent.as_deref() == Some(child));
+        withdrew |= self.withdraw_accesses(|pending| pending.subagent.as_deref() == Some(child));
+        withdrew |= self.withdraw_elicitations(|pending| pending.subagent.as_deref() == Some(child));
+        withdrew |= self.withdraw_urls(|pending| pending.subagent.as_deref() == Some(child));
+        if withdrew {
+            self.emit_pending();
+            self.settle_status();
+        }
+    }
+
+    /// Settle compactions, background entries, and pending requests owned by a
+    /// subagent that just entered a terminal state (`idle`/`cancelled`/`failed`).
+    fn settle_subagent_terminal(&self, child: &str, state: Option<&str>) {
+        let compaction_status = match state.map(|s| s.trim().to_ascii_lowercase()).as_deref() {
+            Some("cancelled" | "canceled") => "cancelled",
+            Some("failed" | "error") => "failed",
+            _ => "completed",
+        };
+        self.settle_running_compactions(Some(child), compaction_status);
+        if self.prune_background_item(child) {
+            self.publish_status();
+        }
+        self.withdraw_subagent_pending(child);
     }
 
     fn cancel_turn(&self) -> Result<(), String> {
@@ -5769,13 +5919,52 @@ impl Session {
 /// object with `kind`/`id`, or a bare id). They are folded into the tool call
 /// this request addresses, so the view shows the tool or terminal the agent
 /// already reported instead of a second, differently named row.
+fn merge_subject_tool_call(tool: &mut Value, subject_tc: &Value) {
+    let (Some(dst), Some(src)) = (tool.as_object_mut(), subject_tc.as_object()) else {
+        return;
+    };
+    let synthetic_id = dst
+        .get("toolCallId")
+        .and_then(Value::as_str)
+        .is_some_and(|id| id.starts_with("permission-"));
+    for key in [
+        "toolCallId",
+        "kind",
+        "title",
+        "rawInput",
+        "content",
+        "locations",
+        "_meta",
+        "status",
+        "rawOutput",
+        "toolName",
+        "name",
+    ] {
+        if let Some(value) = src.get(key).filter(|v| !v.is_null()) {
+            let missing = !dst.contains_key(key)
+                || dst.get(key).is_some_and(Value::is_null)
+                || (key == "toolCallId" && synthetic_id);
+            if missing {
+                dst.insert(key.to_owned(), value.clone());
+            }
+        }
+    }
+}
+
 fn apply_permission_subject(tool: &mut Value, params: &Value) {
     let subject = params.get("subject").filter(|value| !value.is_null());
+    let subject_tc = subject
+        .and_then(|s| s.get("toolCall").or_else(|| s.get("tool_call")))
+        .filter(|value| value.is_object());
+    if let Some(tc) = subject_tc {
+        merge_subject_tool_call(tool, tc);
+    }
     let subject_id = subject
         .and_then(|subject| {
             subject
                 .as_str()
                 .or_else(|| subject.get("toolCallId").and_then(Value::as_str))
+                .or_else(|| subject_tc.and_then(|tc| tc.get("toolCallId")).and_then(Value::as_str))
                 .or_else(|| subject.get("subjectId").and_then(Value::as_str))
                 .or_else(|| subject.get("id").and_then(Value::as_str))
                 .or_else(|| subject.get("terminalId").and_then(Value::as_str))
@@ -5811,6 +6000,10 @@ fn apply_permission_subject(tool: &mut Value, params: &Value) {
 /// invented when the request did not carry one.
 fn permission_subject(params: &Value) -> Option<String> {
     let subject = params.get("subject").filter(|value| !value.is_null())?;
+    let subject_tc = subject
+        .get("toolCall")
+        .or_else(|| subject.get("tool_call"))
+        .filter(|value| value.is_object());
     let text = subject
         .as_str()
         .or_else(|| subject.get("title").and_then(Value::as_str))
@@ -5818,7 +6011,9 @@ fn permission_subject(params: &Value) -> Option<String> {
         .or_else(|| subject.get("path").and_then(Value::as_str))
         .or_else(|| subject.get("id").and_then(Value::as_str))
         .or_else(|| subject.get("toolCallId").and_then(Value::as_str))
-        .or_else(|| subject.get("terminalId").and_then(Value::as_str))?;
+        .or_else(|| subject.get("terminalId").and_then(Value::as_str))
+        .or_else(|| subject_tc.and_then(|tc| tc.get("title")).and_then(Value::as_str))
+        .or_else(|| subject_tc.and_then(|tc| tc.get("toolCallId")).and_then(Value::as_str))?;
     Some(timeline::cap(text, 500).0)
 }
 
@@ -6600,21 +6795,21 @@ pub(crate) fn fork_session_prepare(
         }
         None => None,
     };
-    let forked_native_id = session.fork_native_session(source_native_id, message_id).map_err(ForkError::Fork)?;
-    // Release the newly forked session from this live connection before another
-    // process or endpoint attempts to resume/load it, preventing self-occupancy
-    // errors on agents that hold an exclusive session lock per subscription.
-    session.release_auxiliary_session(&forked_native_id);
     let (initial_prompt, attachments) = match initial {
         Some(prompt) => (Some(prompt.text), prompt.attachments),
         None => (None, Vec::new()),
     };
-    if !attachments.is_empty() {
-        guard(&FORK_ATTACHMENTS).insert(forked_native_id.clone(), attachments);
-    }
     let inherited_settings = session.fork_inherited_settings();
     let preference = guard(&session.connection).preference;
     if let Some(link) = session.endpoint.clone() {
+        let forked_native_id = session.fork_native_session(source_native_id, message_id).map_err(ForkError::Fork)?;
+        // Release the newly forked session from this live connection before another
+        // endpoint connection attempts to resume/load it, preventing self-occupancy
+        // errors on agents that hold an exclusive session lock per subscription.
+        session.release_auxiliary_session(&forked_native_id);
+        if !attachments.is_empty() {
+            guard(&FORK_ATTACHMENTS).insert(forked_native_id.clone(), attachments);
+        }
         let mut spec = endpoint_spec();
         spec.protocol = preference;
         // A fork continues with auto-approval as it is now, not as it launched.
@@ -6628,6 +6823,18 @@ pub(crate) fn fork_session_prepare(
         take_fork_attachments(&forked_native_id);
         let snapshot = started.map_err(ForkError::Start)?;
         return Ok(ForkTarget::Endpoint(Box::new(snapshot)));
+    }
+    // Launch-based forks (local and SSH) never call `session/fork` in the parent
+    // process: the new child process executes `session/fork` itself during
+    // `establish`, owning the newly forked session from millisecond 0 without
+    // cross-process lock handoff races.
+    let mut fork_source = session
+        .prepare_fork_source(source_native_id, message_id)
+        .map_err(ForkError::Fork)?;
+    if !attachments.is_empty() {
+        let staging_id = uuid::Uuid::new_v4().to_string();
+        guard(&FORK_ATTACHMENTS).insert(staging_id.clone(), attachments);
+        fork_source.staging_id = Some(staging_id);
     }
     let directory = if session.directory.as_os_str().is_empty() {
         None
@@ -6652,12 +6859,13 @@ pub(crate) fn fork_session_prepare(
         task_text: None,
         worktree: crate::launch::WorktreeLaunchOptions::default(),
         acp_terminal_login: false,
-        resume_native_id: Some(forked_native_id),
+        resume_native_id: None,
+        fork_source: Some(fork_source),
         protocol: Some(preference),
         additional_directories: session.environment.additional_directories.clone(),
         system_prompt: session.environment.system_prompt.clone(),
         mcp_servers: session.environment.mcp_servers.clone(),
-        // Inherit the active permission mode (e.g. `plan` / `acceptEdits`) on fork.
+        // Inherit the active session settings (mode/model/thought_level) on fork.
         acp_initial_settings: inherited_settings,
         initial_attachments: Vec::new(),
     };
@@ -7072,10 +7280,23 @@ pub(crate) fn start_with_attachments(
     credential: Option<(String, String)>,
     restored: Option<Option<crate::session_baseline::SessionBaseline>>,
 ) -> Result<AcpSessionSnapshot, String> {
+    start_with_options(spec, initial_attachments, None, credential, restored)
+}
+
+/// Start a real conversation carrying optional launcher `initial_attachments`
+/// and/or a child-executed `AcpForkSource` (survives `auth_required` and v2->v1
+/// protocol retry without changing `AcpStart`).
+pub(crate) fn start_with_options(
+    spec: AcpStart,
+    initial_attachments: Vec<AcpAttachment>,
+    fork_source: Option<AcpForkSource>,
+    credential: Option<(String, String)>,
+    restored: Option<Option<crate::session_baseline::SessionBaseline>>,
+) -> Result<AcpSessionSnapshot, String> {
     let mut spec = spec;
     spec.credential = credential;
     let mut connect = |generation: u64| spawn_connected(&spec, generation);
-    open_negotiating_attachments(&spec, &initial_attachments, &mut connect, restored)
+    open_negotiating_with_options(&spec, &initial_attachments, fork_source.as_ref(), &mut connect, restored)
 }
 
 /// Start a conversation over a configured HTTP or WebSocket endpoint. Nothing
@@ -7105,6 +7326,15 @@ pub(crate) fn start_endpoint(
 #[cfg(test)]
 pub(crate) fn open(spec: AcpStart, io: AcpIo) -> Result<AcpSessionSnapshot, String> {
     open_with(spec, io, None, None)
+}
+
+/// Start a forked child session from an already connected stream pair (tests).
+#[cfg(test)]
+pub(crate) fn open_fork(spec: AcpStart, fork_source: AcpForkSource, io: AcpIo) -> Result<AcpSessionSnapshot, String> {
+    let remote = remote_project(spec.project_id.as_deref());
+    let mut slot = Some(Connected { io, secret_session: None, transport: SessionTransport::for_local(remote, 1) });
+    let mut connect = move |_generation: u64| slot.take().ok_or_else(|| "测试连接没有第二个 transport".to_string());
+    open_negotiating_with_options(&spec, &[], Some(&fork_source), &mut connect, None)
 }
 
 /// A test start that supplies a fresh stream pair per connection generation, so
@@ -7157,33 +7387,37 @@ fn open_negotiating(
     connect: &mut Connector<'_>,
     restored: Option<Option<crate::session_baseline::SessionBaseline>>,
 ) -> Result<AcpSessionSnapshot, String> {
-    open_negotiating_attachments(spec, &[], connect, restored)
+    open_negotiating_with_options(spec, &[], None, connect, restored)
 }
 
-fn open_negotiating_attachments(
+fn open_negotiating_with_options(
     spec: &AcpStart,
     initial_attachments: &[AcpAttachment],
+    fork_source: Option<&AcpForkSource>,
     connect: &mut Connector<'_>,
     restored: Option<Option<crate::session_baseline::SessionBaseline>>,
 ) -> Result<AcpSessionSnapshot, String> {
     let requested = WireVersion::requested(spec.protocol);
     // The attempt's session takes a fork's staged attachments; a retried attempt
     // gets them again (ADR-4).
-    let staged = spec.resume_native_id.as_deref().and_then(|native| guard(&FORK_ATTACHMENTS).get(native).cloned());
+    let fork_attachment_key = fork_source
+        .and_then(|fork| fork.staging_id.as_deref())
+        .or(spec.resume_native_id.as_deref());
+    let staged = fork_attachment_key.and_then(|key| guard(&FORK_ATTACHMENTS).get(key).cloned());
     let first = connect(1)?;
-    match open_attempt(spec, initial_attachments, first, restored.clone(), requested, 1, None) {
+    match open_attempt(spec, initial_attachments, fork_source.cloned(), first, restored.clone(), requested, 1, None) {
         Ok(snapshot) => Ok(snapshot),
         Err(OpenFailure::Retry(rejection)) => {
             if spec.protocol != ProtocolPreference::Auto || requested != WireVersion::V2 || !may_retry_v1(&rejection) {
                 return Err(no_common_version_message(&rejection));
             }
-            if let (Some(native), Some(attachments)) = (spec.resume_native_id.as_ref(), staged) {
-                guard(&FORK_ATTACHMENTS).insert(native.clone(), attachments);
+            if let (Some(key), Some(attachments)) = (fork_attachment_key, staged) {
+                guard(&FORK_ATTACHMENTS).insert(key.to_owned(), attachments);
             }
             // A fresh transport and process: the failed attempt is gone and
             // nothing was created on it.
             let second = connect(2)?;
-            match open_attempt(spec, initial_attachments, second, restored, WireVersion::V1, 2, Some(rejection.reason())) {
+            match open_attempt(spec, initial_attachments, fork_source.cloned(), second, restored, WireVersion::V1, 2, Some(rejection.reason())) {
                 Ok(snapshot) => Ok(snapshot),
                 Err(OpenFailure::Retry(rejection)) => Err(no_common_version_message(&rejection)),
                 Err(OpenFailure::Failed(message)) => Err(message),
@@ -7216,9 +7450,11 @@ fn no_common_version_message(rejection: &protocol::VersionRejection) -> String {
 /// first turn cannot be submitted — is failed and never registered: a launcher
 /// that shows an error must not leave a live session or agent behind, and a v1
 /// retry must not leave a failed tab from the attempt it replaced.
+#[allow(clippy::too_many_arguments)]
 fn open_attempt(
     spec: &AcpStart,
     initial_attachments: &[AcpAttachment],
+    fork_source: Option<AcpForkSource>,
     connected: Connected,
     restored: Option<Option<crate::session_baseline::SessionBaseline>>,
     requested: WireVersion,
@@ -7255,6 +7491,7 @@ fn open_attempt(
     let session = Arc::new(Session::new(
         id.clone(),
         spec,
+        fork_source,
         ConnectionStart { version: requested, generation, downgrade },
         writer,
         shutdown,
@@ -7507,6 +7744,54 @@ impl Session {
     /// `session/load`. A resume that cannot happen is a failure that keeps the
     /// original record and the reason: a fresh session is only ever opened by
     /// the user, and the launch's first prompt is never resent into it.
+    /// Validate fork capability, source session identity, environment plan, and
+    /// cursor anchor on the parent session without calling `session/fork` here.
+    fn prepare_fork_source(
+        &self,
+        source_native_id: Option<&str>,
+        message_id: Option<&str>,
+    ) -> Result<AcpForkSource, String> {
+        if !guard(&self.agent).session_capabilities.fork {
+            return Err("该 agent 没有声明会话分叉能力（sessionCapabilities.fork），无法执行协议分叉".into());
+        }
+        let current_native = guard(&self.native_session_id).clone();
+        let target_native = source_native_id
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(ToOwned::to_owned)
+            .or_else(|| current_native.clone())
+            .ok_or_else(|| "当前会话尚未分配协议会话编号，无法分叉".to_string())?;
+        let plan = self.environment_plan();
+        if plan.failed() {
+            let message = plan
+                .blocking
+                .iter()
+                .map(protocol::EnvironmentIssue::text)
+                .collect::<Vec<_>>()
+                .join("；");
+            return Err(format!("会话环境无法发送：{message}"));
+        }
+        let trimmed_message_id = message_id
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(ToOwned::to_owned);
+        let forking_current = current_native.as_deref() == Some(target_native.as_str());
+        let cursor = if forking_current {
+            match trimmed_message_id.as_deref() {
+                Some(id) => guard(&self.timeline).message_cursor(id),
+                None => guard(&self.last_cursor).clone(),
+            }
+        } else {
+            None
+        };
+        Ok(AcpForkSource {
+            source_native_id: target_native,
+            message_id: trimmed_message_id,
+            cursor,
+            staging_id: None,
+        })
+    }
+
     /// Returns whether the requested session was continued.
     fn establish(&self) -> Result<bool, SetupError> {
         if self.ssh_owner.is_some_and(|(_, attaching)| attaching) {
@@ -7518,7 +7803,121 @@ impl Session {
             *guard(&self.resume) = "loaded";
             return Ok(true);
         }
+        if let Some(fork) = self.fork_source.as_ref() {
+            return self.establish_fork(fork);
+        }
         self.establish_with(self.resume_target.clone())
+    }
+
+    /// Execute `session/fork` directly inside the newly launched child process,
+    /// then replay history in the same process when supported (non-fatal if the
+    /// agent does not support or refuses same-process replay).
+    fn establish_fork(&self, fork: &AcpForkSource) -> Result<bool, SetupError> {
+        let cwd = crate::launch::terminal_path(&self.directory).map_err(SetupError::Failed)?;
+        let plan = self.environment_plan();
+        if plan.failed() {
+            let message = plan
+                .blocking
+                .iter()
+                .map(protocol::EnvironmentIssue::text)
+                .collect::<Vec<_>>()
+                .join("；");
+            return Err(SetupError::Failed(format!("会话环境无法发送：{message}")));
+        }
+        for issue in &plan.skipped {
+            self.diagnostic(&issue.text());
+        }
+        if let Some(text) = plan.skipped_text() {
+            self.notice("warning", "environment_not_applied", format!("部分会话环境未发送：{text}"));
+        }
+        if !guard(&self.agent).session_capabilities.fork {
+            let reason = "该 agent 没有声明会话分叉能力（sessionCapabilities.fork），无法执行协议分叉";
+            self.diagnostic(reason);
+            return Err(SetupError::Failed(reason.to_owned()));
+        }
+        let fork_params = match self.version() {
+            WireVersion::V1 => protocol::v1::session_fork(
+                &fork.source_native_id,
+                &cwd,
+                &plan.wire,
+                fork.message_id.as_deref(),
+                fork.cursor.as_deref(),
+            ),
+            WireVersion::V2 => protocol::v2::session_fork(
+                &fork.source_native_id,
+                &cwd,
+                &plan.wire,
+                fork.message_id.as_deref(),
+                fork.cursor.as_deref(),
+            ),
+        };
+        let result = match self.request_raw("session/fork", fork_params, self.timeout) {
+            Ok(result) => result,
+            Err(error) if self.needs_login(&error, false) => return Err(SetupError::AuthRequired(error.message)),
+            Err(error) => {
+                *guard(&self.resume) = "failed";
+                let reason = format!("分叉会话失败：{}", error.message);
+                self.diagnostic(&reason);
+                return Err(SetupError::Failed(reason));
+            }
+        };
+        let forked_native_id = result
+            .get("sessionId")
+            .or_else(|| result.get("forkedSessionId"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(ToOwned::to_owned)
+            .ok_or_else(|| SetupError::Failed("agent 未返回分叉后的会话编号".into()))?;
+        self.apply_session_setup(&result);
+        self.set_native(Some(forked_native_id.clone()));
+        *guard(&self.resume) = "resumed";
+
+        // Same-process history replay: this process is the sole owner of
+        // `forked_native_id`, so replaying never collides with another client.
+        // If the agent does not support or rejects in-process replay, keep the
+        // established forked session alive without failing startup.
+        let replay_call = {
+            let agent = guard(&self.agent);
+            match self.version() {
+                WireVersion::V2 => agent
+                    .session_capabilities
+                    .resume
+                    .then_some(("session/resume", "resumed")),
+                WireVersion::V1 => agent
+                    .load_session
+                    .then_some(("session/load", "loaded")),
+            }
+        };
+        if let Some((method, outcome)) = replay_call {
+            *guard(&self.prompt_echo) = None;
+            guard(&self.prompt_echo_aliases).clear();
+            self.replaying.store(true, Ordering::SeqCst);
+            let replay_params = match method {
+                "session/load" => protocol::v1::session_load(&forked_native_id, &cwd, &plan.wire),
+                _ => self.resume_session_params(&forked_native_id, &cwd, &plan.wire, true),
+            };
+            let replay_result = self.request_raw(method, replay_params, self.timeout);
+            self.replaying.store(false, Ordering::SeqCst);
+            match replay_result {
+                Ok(replay_setup) => {
+                    self.apply_session_setup(&replay_setup);
+                    *guard(&self.resume) = outcome;
+                    if self.version() == WireVersion::V2 {
+                        self.replaying.store(true, Ordering::SeqCst);
+                    } else if method == "session/load" {
+                        self.settle_all_running_compactions("completed");
+                    }
+                }
+                Err(error) => {
+                    self.diagnostic(&format!(
+                        "分叉后同进程回放历史未完成（{method}）：{}；已保留分叉会话继续对话",
+                        error.message
+                    ));
+                }
+            }
+        }
+        Ok(true)
     }
 
     /// `establish` with the protocol session to continue named explicitly: a
@@ -7700,7 +8099,7 @@ impl Session {
         if prompt.is_none() && attachments.is_empty() {
             return Ok(());
         }
-        if self.resume_target.is_some() && !resumed {
+        if (self.resume_target.is_some() || self.fork_source.is_some()) && !resumed {
             self.notice("info", "prompt_not_sent", "原会话没有恢复，首条提示没有发送");
             return Ok(());
         }
@@ -7898,34 +8297,63 @@ impl Session {
         Ok(())
     }
 
-    /// Snapshot the active permission mode (`configOptions` category `"mode"` or
-    /// v1 `modes.currentModeId`) so a forked session inherits the parent's mode.
+    /// Snapshot the active session settings (`mode`, `model`, `thought_level`)
+    /// so a forked session inherits the parent's configuration.
     fn fork_inherited_settings(&self) -> Vec<AcpInitialSetting> {
         let config = guard(&self.config);
-        if let Some(option) = config.options.iter().find(|opt| {
-            opt.kind != "boolean"
-                && (opt.category.as_deref() == Some("mode")
-                    || matches!(opt.id.as_str(), "mode" | "permission_mode" | "approval_mode"))
-        }) {
+        let mut settings = Vec::new();
+        let find_option = |category: &str, ids: &[&str]| {
+            config.options.iter().find(|opt| {
+                opt.kind != "boolean"
+                    && (opt.category.as_deref() == Some(category) || ids.contains(&opt.id.as_str()))
+            })
+        };
+        if let Some(option) = find_option("mode", &["mode", "permission_mode", "approval_mode"]) {
             if let Some(value) = option.current_value.as_str().map(str::trim).filter(|v| !v.is_empty()) {
-                return vec![AcpInitialSetting {
+                settings.push(AcpInitialSetting {
                     selector: InitialSettingSelector::Mode,
                     config_id: Some(option.id.clone()),
                     value: value.to_owned(),
-                }];
+                });
             }
-        }
-        if let Some(modes) = config.modes.as_ref() {
+        } else if let Some(modes) = config.modes.as_ref() {
             let value = modes.current_mode_id.trim();
             if !value.is_empty() {
-                return vec![AcpInitialSetting {
+                settings.push(AcpInitialSetting {
                     selector: InitialSettingSelector::Mode,
                     config_id: None,
                     value: value.to_owned(),
-                }];
+                });
             }
         }
-        Vec::new()
+        if let Some(option) = find_option("model", &["model"]) {
+            if let Some(value) = option.current_value.as_str().map(str::trim).filter(|v| !v.is_empty()) {
+                settings.push(AcpInitialSetting {
+                    selector: InitialSettingSelector::Model,
+                    config_id: Some(option.id.clone()),
+                    value: value.to_owned(),
+                });
+            }
+        } else if let Some(models) = config.models.as_ref() {
+            let value = models.current_model_id.trim();
+            if !value.is_empty() {
+                settings.push(AcpInitialSetting {
+                    selector: InitialSettingSelector::Model,
+                    config_id: None,
+                    value: value.to_owned(),
+                });
+            }
+        }
+        if let Some(option) = find_option("thought_level", &["thought_level", "reasoning_effort", "effort"]) {
+            if let Some(value) = option.current_value.as_str().map(str::trim).filter(|v| !v.is_empty()) {
+                settings.push(AcpInitialSetting {
+                    selector: InitialSettingSelector::ThoughtLevel,
+                    config_id: Some(option.id.clone()),
+                    value: value.to_owned(),
+                });
+            }
+        }
+        settings
     }
 
     /// Request native `session/compact` when the agent declared
@@ -8252,7 +8680,39 @@ impl Session {
             .take(history::MAX_SUBAGENT_HISTORY_ITEMS)
             .cloned()
             .collect();
-        if !inline.is_empty() && !guard(&self.agent).load_session {
+        // Never send `session/resume`, `session/load`, or `session/close` for a
+        // child session that is registered and still live on this connection, or
+        // already streamed inline items into the timeline: doing so can block or
+        // prematurely close an active native subagent.
+        let is_live_registered_child = {
+            let registered = guard(&self.children).contains_key(child_id);
+            if registered {
+                let timeline = guard(&self.timeline);
+                let subagent_entry = timeline
+                    .get(&timeline::subagent_item_id(child_id))
+                    .and_then(|item| match item {
+                        AcpTimelineItem::Subagent(sub) => Some(sub),
+                        _ => None,
+                    })
+                    .or_else(|| {
+                        timeline.items().iter().rev().find_map(|item| match item {
+                            AcpTimelineItem::Subagent(sub)
+                                if sub.reference_session_id.as_deref() == Some(child_id) =>
+                            {
+                                Some(sub)
+                            }
+                            _ => None,
+                        })
+                    });
+                match subagent_entry {
+                    Some(sub) => subagent_is_active_state(sub.state.as_deref()),
+                    None => true,
+                }
+            } else {
+                false
+            }
+        };
+        if is_live_registered_child || !inline.is_empty() {
             return Ok(history::page_subagent_history(child_id, &inline, false, offset, limit, None));
         }
         if matches!(*guard(&self.state), "closed" | "failed" | "starting" | "auth_required") {
@@ -10472,7 +10932,8 @@ mod refinement_tests {
         close(&snap1.id).unwrap();
         worker1.join().unwrap();
 
-        // Case 2: agent declares fork -> sends session/fork and prepares LaunchEnvelope with forked id.
+        // Case 2: agent declares fork -> parent never calls session/fork; LaunchEnvelope carries AcpForkSource
+        // and the new child process executes session/fork directly.
         let dir2 = temp_dir();
         let (io2, mut agent2) = pair();
         let worker2 = std::thread::spawn(move || {
@@ -10488,26 +10949,52 @@ mod refinement_tests {
             );
             let created = agent2.next_line();
             reply(&agent2, &created, json!({ "sessionId": "v2-parent" }));
-            let fork_req = agent2.next_line();
-            assert_eq!(fork_req["method"], "session/fork");
-            assert_eq!(fork_req["params"]["sessionId"], "v2-parent");
-            assert_eq!(fork_req["params"]["messageId"], "msg-42");
-            reply(&agent2, &fork_req, json!({ "sessionId": "v2-forked-1" }));
-            let close_fork = agent2.next_line();
-            assert_eq!(close_fork["method"], "session/close");
-            assert_eq!(close_fork["params"]["sessionId"], "v2-forked-1");
-            reply(&agent2, &close_fork, json!({}));
+            let close_parent = agent2.next_line();
+            assert_eq!(close_parent["method"], "session/close", "父进程不应调用 session/fork，应直接等到关闭：{close_parent}");
+            assert_eq!(close_parent["params"]["sessionId"], "v2-parent");
+            reply(&agent2, &close_parent, json!({}));
             agent2.stay_connected();
         });
         let snap2 = open(v2_spec(dir2.path()), io2).unwrap();
         assert!(snap2.agent.session_capabilities.fork);
-        match fork_session_prepare(&snap2.id, None, Some("msg-42"), None).unwrap() {
+        let fork_source = match fork_session_prepare(&snap2.id, None, Some("msg-42"), None).unwrap() {
             ForkTarget::Launch(envelope) => {
-                assert_eq!(envelope.resume_native_id.as_deref(), Some("v2-forked-1"));
+                assert!(envelope.resume_native_id.is_none());
                 assert_eq!(envelope.request.interaction, Some(crate::launch::InteractionMode::Acp));
+                let fork = envelope.fork_source.expect("Launch fork must carry fork_source");
+                assert_eq!(fork.source_native_id, "v2-parent");
+                assert_eq!(fork.message_id.as_deref(), Some("msg-42"));
+                fork
             }
             ForkTarget::Endpoint(_) => panic!("本地会话应返回 LaunchEnvelope"),
-        }
+        };
+
+        // Child process executes session/fork itself while parent stays alive.
+        let dir3 = temp_dir();
+        let (io3, mut agent3) = pair();
+        let worker3 = std::thread::spawn(move || {
+            let init = agent3.next_line();
+            reply(
+                &agent3,
+                &init,
+                json!({
+                    "protocolVersion": 2,
+                    "info": { "name": "forker", "version": "1.0" },
+                    "capabilities": { "session": { "fork": {} } },
+                }),
+            );
+            let fork_req = agent3.next_line();
+            assert_eq!(fork_req["method"], "session/fork");
+            assert_eq!(fork_req["params"]["sessionId"], "v2-parent");
+            assert_eq!(fork_req["params"]["messageId"], "msg-42");
+            reply(&agent3, &fork_req, json!({ "sessionId": "v2-forked-1" }));
+            agent3.stay_connected();
+        });
+        let child_snap = open_fork(v2_spec(dir3.path()), fork_source, io3).unwrap();
+        assert_eq!(child_snap.native_session_id.as_deref(), Some("v2-forked-1"));
+        close(&child_snap.id).unwrap();
+        worker3.join().unwrap();
+
         close(&snap2.id).unwrap();
         worker2.join().unwrap();
     }
@@ -10990,16 +11477,7 @@ mod refinement_tests {
             assert_eq!(compact_req["params"]["sessionId"], "cc-root-1");
             reply(&agent, &compact_req, json!({ "summary": "Compacted Claude context" }));
 
-            // Fork carries cursor anchor from cursor_update.
-            let fork_req = agent.next_line();
-            assert_eq!(fork_req["method"], "session/fork");
-            assert_eq!(fork_req["params"]["messageId"], "u-1");
-            assert_eq!(fork_req["params"]["cursor"], "cursor:cc-u1");
-            reply(&agent, &fork_req, json!({ "sessionId": "cc-fork-2" }));
-            let close_fork = agent.next_line();
-            assert_eq!(close_fork["method"], "session/close");
-            assert_eq!(close_fork["params"]["sessionId"], "cc-fork-2");
-            reply(&agent, &close_fork, json!({}));
+            // Launch fork delegates session/fork to the new child process, so parent stays untouched until close.
             agent.stay_connected();
         });
 
@@ -11074,10 +11552,14 @@ mod refinement_tests {
         // Native session/compact succeeds.
         compact(&snap.id).unwrap();
 
-        // Fork passes cursor and inherits permission_mode = acceptEdits.
+        // Fork prepares AcpForkSource carrying cursor and inherits permission_mode = acceptEdits.
         let target = fork_session_prepare(&snap.id, None, Some("u-1"), None).unwrap();
         let ForkTarget::Launch(envelope) = target else { panic!("expected launch fork target") };
-        assert_eq!(envelope.resume_native_id.as_deref(), Some("cc-fork-2"));
+        assert!(envelope.resume_native_id.is_none());
+        let fork = envelope.fork_source.expect("expected fork_source");
+        assert_eq!(fork.source_native_id, "cc-root-1");
+        assert_eq!(fork.message_id.as_deref(), Some("u-1"));
+        assert_eq!(fork.cursor.as_deref(), Some("cursor:cc-u1"));
         assert_eq!(envelope.acp_initial_settings.len(), 1);
         assert_eq!(envelope.acp_initial_settings[0].selector, InitialSettingSelector::Mode);
         assert_eq!(envelope.acp_initial_settings[0].config_id.as_deref(), Some("permission_mode"));
