@@ -2948,7 +2948,7 @@ mod tests {
         write_copy_files(&db, &main, &[".env.local".into()]).unwrap();
 
         let cmd = if cfg!(windows) {
-            "if not exist .env.local exit /b 3 & echo step-one & echo warn-two 1>&2"
+            "(if not exist .env.local exit /b 3) & echo step-one & echo warn-two 1>&2"
         } else {
             "test -f .env.local && echo step-one && echo warn-two >&2"
         };
@@ -3060,7 +3060,7 @@ mod tests {
         assert!(run_git(&main, &["commit", "-q", "--allow-empty", "-m", "root"]));
 
         let cmd = if cfg!(windows) {
-            "for /L %i in (1,1,60) do @echo early-noise-line-%i-padding-padding-padding 1>&2 & echo FINAL_PREPARE_TAIL_ERROR 1>&2 & exit /b 9"
+            "(for /L %i in (1,1,60) do @echo early-noise-line-%i-padding-padding-padding 1>&2) & echo FINAL_PREPARE_TAIL_ERROR 1>&2 & exit /b 9"
         } else {
             "i=1; while [ $i -le 60 ]; do echo \"early-noise-line-$i-padding-padding-padding\" >&2; i=$((i+1)); done; echo FINAL_PREPARE_TAIL_ERROR >&2; exit 9"
         };

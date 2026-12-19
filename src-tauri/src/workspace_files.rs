@@ -138,6 +138,21 @@ fn validate_relative_segments(relative_path: &str) -> Result<Vec<String>, String
     Ok(segments)
 }
 
+// canonicalize adds a verbatim prefix on Windows. Convert only internally
+// resolved local drive paths back to input syntax before safe_fs checks them.
+// Leave UNC, device paths and non-Unicode names untouched so they fail closed.
+fn local_disk_path(path: &Path) -> &Path {
+    #[cfg(windows)]
+    if let Some(Component::Prefix(prefix)) = path.components().next() {
+        if matches!(prefix.kind(), std::path::Prefix::VerbatimDisk(_)) {
+            if let Some(disk) = path.to_str().and_then(|p| p.strip_prefix(r"\\?\")) {
+                return Path::new(disk);
+            }
+        }
+    }
+    path
+}
+
 fn resolve_inside_with_protected(
     root: &Path,
     relative_path: &str,
@@ -151,7 +166,7 @@ fn resolve_inside_with_protected(
     }
 
     let segments = validate_relative_segments(relative_path)?;
-    let mut candidate = canonical_root.clone();
+    let mut candidate = local_disk_path(&canonical_root).to_path_buf();
     for seg in &segments {
         candidate.push(seg);
     }
@@ -170,21 +185,32 @@ fn is_noise_name(name: &str) -> bool {
     NOISE_NAMES.contains(&name)
 }
 
+fn redirects_path(meta: &std::fs::Metadata) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        // Junctions also redirect traversal, but are not symbolic links.
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    }
+    #[cfg(not(windows))]
+    {
+        meta.file_type().is_symlink()
+    }
+}
+
 fn entry_within_root(
     canonical_root: &Path,
     entry_path: &Path,
     protected: &[PathBuf],
 ) -> Option<(PathBuf, bool)> {
     let symlink_meta = std::fs::symlink_metadata(entry_path).ok()?;
-    if symlink_meta.file_type().is_symlink() {
-        let canonical = std::fs::canonicalize(entry_path).ok()?;
-        if safe_fs::is_protected(&canonical, protected) {
+    if redirects_path(&symlink_meta) {
+        let Resolved::Inside(canonical) =
+            safe_fs::resolve_within_protected(canonical_root, local_disk_path(entry_path), protected).ok()?
+        else {
             return None;
-        }
-        let resolved = safe_fs::resolve_within_protected(canonical_root, &canonical, protected).ok()?;
-        if !resolved.inside() {
-            return None;
-        }
+        };
         let meta = std::fs::metadata(&canonical).ok()?;
         if meta.is_dir() {
             Some((canonical, true))
@@ -358,7 +384,7 @@ fn search_tree_protected(
             let Ok(sym_meta) = std::fs::symlink_metadata(&item_path) else {
                 continue;
             };
-            if sym_meta.file_type().is_symlink() {
+            if redirects_path(&sym_meta) {
                 continue;
             }
             if safe_fs::is_protected(&item_path, protected) {
@@ -661,6 +687,51 @@ fn read_file_protected(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn canonical_workspace_accepts_relative_files_but_not_verbatim_input() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let file = root.join("测试.txt");
+        std::fs::write(&file, "ok").unwrap();
+        let read = |name: &str| read_file_protected(&root, name, None, None, None, &[]);
+        assert_eq!(read("测试.txt").unwrap().content.as_deref(), Some("ok"));
+        assert!(read(file.to_str().unwrap()).is_err());
+        assert!(safe_fs::check_syntax(&file).is_err());
+        assert!(read("测试.txt:stream").is_err());
+        assert!(read("NUL.txt").is_err());
+        assert!(read("../测试.txt").is_err());
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn junctions_cannot_escape_or_loop_during_workspace_search() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("workspace");
+        let outside = temp.path().join("outside");
+        std::fs::create_dir(&root).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        std::fs::write(outside.join("needle-secret.txt"), "outside").unwrap();
+        std::fs::write(root.join("needle-local.txt"), "local").unwrap();
+        for (name, destination) in [("escape", &outside), ("loop", &root)] {
+            let result = std::process::Command::new("cmd.exe")
+                .current_dir(&root)
+                .args(["/D", "/C", "mklink", "/J", name])
+                .arg(destination)
+                .output()
+                .unwrap();
+            assert!(result.status.success(), "{result:?}");
+        }
+        let list = |path, query| list_tree_protected(&root, path, true, query, None, &[]);
+        assert!(list(None, None).unwrap().entries.iter().all(|e| e.name != "escape"));
+        assert!(list(Some("escape"), None).is_err());
+        assert!(read_file_protected(&root, "escape/needle-secret.txt", None, None, None, &[]).is_err());
+        let search = list(None, Some("needle")).unwrap();
+        assert!(!search.truncated);
+        assert_eq!(search.entries.len(), 1);
+        assert_eq!(search.entries[0].path, "needle-local.txt");
+    }
 
     #[test]
     fn list_tree_sorts_dirs_first_hides_noise_and_supports_search() {

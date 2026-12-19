@@ -342,6 +342,13 @@ pub fn read_metadata(path: &std::path::Path, kind: FileKind) -> Result<Value, St
         .map_err(|_| "无法解析原生状态，请检查 CLI 配置".into())
 }
 
+/// A read-only process launched from the user's home. No auth file can be adopted.
+pub fn status_context(id: &str, home: &std::path::Path) -> NativeContext {
+    let mut ctx = context(id, home.to_path_buf(), "");
+    ctx.auth_files.clear();
+    ctx
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -543,11 +550,4 @@ extensions:
             assert_eq!(fs::read_to_string(path).unwrap(),original);
         }
     }
-}
-
-/// A read-only process launched from the user's home. No auth file can be adopted.
-pub fn status_context(id: &str, home: &std::path::Path) -> NativeContext {
-    let mut ctx = context(id, home.to_path_buf(), "");
-    ctx.auth_files.clear();
-    ctx
 }

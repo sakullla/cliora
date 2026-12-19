@@ -549,6 +549,11 @@ test('quick jump sits above the page list and leaves the sidebar footer to theme
   await jump.click();
   await expect(page.getByRole('dialog', { name: '快速前往' })).toBeVisible();
   await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  // The active workbench owns Ctrl+K. Exercise the global shortcut on Home
+  // after navigation, independent of when the lazy workbench registers.
+  await nav.getByRole('button', { name: '首页', exact: true }).click();
+  await expect(page.getByRole('heading', { name: '首页', level: 1 })).toBeVisible();
   await page.keyboard.press('Control+K');
   await expect(page.getByRole('dialog', { name: '快速前往' })).toBeVisible();
 });
