@@ -43,6 +43,14 @@ fn request(tool: &str) -> LaunchRequest {
 fn copilot_and_goose_use_the_selected_native_acp_program_and_login_flow() {
     let temp = tempfile::tempdir().unwrap();
     let db = Database::open(&temp.path().join("app.db")).unwrap();
+    // Login plans need an external terminal even on headless Linux.
+    // The plan is inspected only, so no process is launched.
+    set_custom_terminal(
+        &db,
+        std::env::current_exe().unwrap().display().to_string(),
+        vec!["{script}".into()],
+    )
+    .unwrap();
     set_interaction(&db, "acp").unwrap();
     for (id, version, args, login) in [
         ("copilot", "1.0.129", vec!["--acp", "--stdio"], "login"),
@@ -61,6 +69,8 @@ fn copilot_and_goose_use_the_selected_native_acp_program_and_login_flow() {
         assert_eq!(command.args, args);
         assert_eq!(command.origin, AcpOrigin::Native.as_str());
         let plan = login_plan(&db, &registry, temp.path(), id, None).unwrap();
+        assert_eq!(plan.terminal, TerminalId::Custom);
+        assert_eq!(plan.executable, program);
         assert_eq!(plan.cli_args, [login]);
         assert_eq!(plan.interaction, InteractionMode::Terminal);
     }

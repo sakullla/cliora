@@ -1,8 +1,6 @@
 import { expect, freshPage, test } from './sharedPage';
 import { agentMessage, installAcpMock, openWorkbench, snapshot, toolItem } from './acpMock';
 
-const ARTIFACT_DIR = '/root/.gemini/antigravity-cli/brain/3fbeb279-d336-416f-b3fa-4b12495b3b04';
-
 test.describe('M3 Desktop Orchestration (R10 Grid, R11 Steer, R12 Side-chat, R13 Compare)', () => {
   freshPage('viewport resize tests 1440px -> 720px -> 1440px grid collapse & auto-restore');
 
@@ -47,7 +45,7 @@ test.describe('M3 Desktop Orchestration (R10 Grid, R11 Steer, R12 Side-chat, R13
     expect(overflowWide).toBeLessThanOrEqual(1);
 
     // Capture full-window screenshot of 4-pane mixed ACP+PTY grid.
-    await page.screenshot({ path: `${ARTIFACT_DIR}/m3-r10-grid-4pane.png`, fullPage: false });
+    await page.screenshot({ path: test.info().outputPath('m3-r10-grid-4pane.png'), fullPage: false });
 
     // Swap first pane and verify pane order changes cleanly.
     const beforeSwap = await page.locator('[data-pane-session]:visible').evaluateAll((nodes) =>
@@ -66,7 +64,7 @@ test.describe('M3 Desktop Orchestration (R10 Grid, R11 Steer, R12 Side-chat, R13
     const overflowNarrow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
     expect(overflowNarrow).toBeLessThanOrEqual(1);
 
-    await page.screenshot({ path: `${ARTIFACT_DIR}/m3-r10-grid-narrow-720.png`, fullPage: false });
+    await page.screenshot({ path: test.info().outputPath('m3-r10-grid-narrow-720.png'), fullPage: false });
 
     // Widen window back to 1440px -> automatically restores the 4-pane 2x2 grid!
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -214,7 +212,7 @@ test.describe('M3 Desktop Orchestration (R10 Grid, R11 Steer, R12 Side-chat, R13
     // Ephemeral side-chat MUST NOT clutter SessionRail!
     await expect(page.locator('[role="tab"][data-session-id]')).toHaveCount(2);
 
-    await page.screenshot({ path: `${ARTIFACT_DIR}/m3-r12-side-chat-fork.png`, fullPage: false });
+    await page.screenshot({ path: test.info().outputPath('m3-r12-side-chat-fork.png'), fullPage: false });
 
     // Closing ephemeral Side-chat cleans up the temporary subprocess via acp_close.
     await forkDrawer.locator('[data-side-chat-close]').click();
@@ -371,7 +369,7 @@ test.describe('M3 Desktop Orchestration (R10 Grid, R11 Steer, R12 Side-chat, R13
     await expect(page.locator('[data-acp-body=a-2] [data-item-id="tool:check"][data-located]')).toBeInViewport();
     await compareGroupEl.locator('[data-compare-group-summary]').click();
 
-    await page.screenshot({ path: `${ARTIFACT_DIR}/m3-r13-compare-summary.png`, fullPage: false });
+    await page.screenshot({ path: test.info().outputPath('m3-r13-compare-summary.png'), fullPage: false });
 
     // A real end event freezes the duration even if the drawer is reopened.
     await page.evaluate(() => (window as any).__acpSessionState('a1', { seq: 3, state: 'ready', lastTurnReason: 'end_turn' }));
