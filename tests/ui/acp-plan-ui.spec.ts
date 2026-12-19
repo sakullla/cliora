@@ -124,11 +124,10 @@ test('legacy snapshot.plan fallback renders when timeline only contains a subage
   await expect(legacyMain).toHaveCount(1);
   await expect(legacyMain).toContainText('Main session step 2');
 
-  // Expanding the turn process then subagent reveals the child plan inside the subagent card without affecting main plan.
-  const proc = body.locator('[data-acp-process]').first();
-  await expect(proc).toBeVisible();
-  await proc.locator('button').first().click();
+  // Under R15, a running subagent renders directly outside any collapsed process; expanding it reveals the child plan without affecting the main plan.
+  await expect(body.locator('[data-acp-process]')).toHaveCount(0);
   const subCard = body.locator('[data-acp-subagent="child-1"]');
+  await expect(subCard).toBeVisible();
   await subCard.locator('button').first().click();
   await expect(subCard.locator('[data-acp-plan]')).toHaveCount(1);
   await expect(subCard.locator('[data-acp-plan]')).toContainText('Subagent audit step');
