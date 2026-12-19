@@ -349,11 +349,10 @@ fn evaluate_workspace_safe_execute(tool: &Value, workspace_root: &Path) -> Profi
         };
     }
 
-    // Reject any path-like argument that escapes the workspace root.
+    // Reject any command argument (including `--flag=<path>`, attached short-flag paths,
+    // or relative symlinks) that escapes the workspace root.
     for arg in tokens.iter().skip(1) {
-        if looks_like_external_or_traversal_path(arg)
-            && !is_path_strictly_in_workspace(workspace_root, arg, false)
-        {
+        if !command_arg_stays_in_workspace(workspace_root, arg) {
             return ProfileDecision::RequireApproval {
                 reason_code: "outside_workspace",
             };
@@ -471,6 +470,28 @@ fn is_allowlisted_command(program: &str, args: &[String]) -> bool {
         {
             return false;
         }
+        // `rg --pre` / `--pre-glob` execute arbitrary preprocessors.
+        if program == "rg"
+            && args.iter().any(|a| {
+                a == "--pre"
+                    || a.starts_with("--pre=")
+                    || a == "--pre-glob"
+                    || a.starts_with("--pre-glob=")
+            })
+        {
+            return false;
+        }
+        // `sort -o` / `--output` writes to arbitrary files.
+        if program == "sort"
+            && args.iter().any(|a| {
+                a == "-o"
+                    || (a.starts_with("-o") && !a.starts_with("--"))
+                    || a == "--output"
+                    || a.starts_with("--output=")
+            })
+        {
+            return false;
+        }
         return true;
     }
 
@@ -481,7 +502,13 @@ fn is_allowlisted_command(program: &str, args: &[String]) -> bool {
                 "-delete" | "-exec" | "-execdir" | "-ok" | "-okdir" | "-fls" | "-fprint" | "-fprint0" | "-fprintf"
             )
         }),
-        "sed" => !args.iter().any(|a| a == "-i" || a.starts_with("-i") || a.starts_with("--in-place")),
+        "sed" => !args.iter().any(|a| {
+            a == "-i"
+                || a.starts_with("-i")
+                || a.starts_with("--in-place")
+                || a == "-f"
+                || a.starts_with("--file")
+        }),
         "git" => is_safe_git_command(args),
         "cargo" => is_safe_cargo_command(args),
         "npm" | "pnpm" | "yarn" => is_safe_node_pkg_command(args),
@@ -500,14 +527,20 @@ fn is_allowlisted_command(program: &str, args: &[String]) -> bool {
 }
 
 fn is_safe_git_command(args: &[String]) -> bool {
-    // Skip leading read-only flags like `-C <path>` (path already checked for workspace boundary) or `--no-pager`.
+    // Strict allowlist of leading git flags ONLY. Unknown leading flags
+    // (e.g. `-c`, `-ccore.fsmonitor=...`, `--config-env=...`, `--git-dir=...`,
+    // `--work-tree=...`, `--exec-path=...`) are always rejected.
     let mut idx = 0;
     while idx < args.len() {
         match args[idx].as_str() {
             "--no-pager" | "--paginate" => idx += 1,
-            "-C" => idx += 2,
-            "-c" => return false, // `-c core.fsmonitor=...` can execute arbitrary commands!
-            flag if flag.starts_with('-') => idx += 1,
+            "-C" => {
+                if idx + 1 >= args.len() {
+                    return false;
+                }
+                idx += 2;
+            }
+            flag if flag.starts_with('-') => return false,
             _ => break,
         }
     }
@@ -515,6 +548,15 @@ fn is_safe_git_command(args: &[String]) -> bool {
         return false;
     };
     let rest = &args[idx + 1..];
+    // Reject external diff helpers, textconv filters, and file output flags across all git subcommands.
+    if rest.iter().any(|a| {
+        a == "--ext-diff"
+            || a == "--textconv"
+            || a == "--output"
+            || a.starts_with("--output=")
+    }) {
+        return false;
+    }
     match sub {
         "status" | "diff" | "log" | "show" | "rev-parse" | "ls-files" | "ls-tree"
         | "describe" | "shortlog" | "blame" | "grep" | "merge-base" | "rev-list"
@@ -594,25 +636,26 @@ fn extract_paths(tool: &Value) -> Vec<String> {
     out
 }
 
-fn looks_like_external_or_traversal_path(arg: &str) -> bool {
+/// Validate one command argument against `workspace_root`, extracting path values
+/// from `--flag=<path>`, attached short flags (`-f/etc/passwd`, `-C../other`), and
+/// positional args (including relative symlinks pointing outside the workspace).
+fn command_arg_stays_in_workspace(workspace_root: &Path, arg: &str) -> bool {
     if arg.starts_with('-') {
-        // Check `--flag=/etc/passwd` or `-C../other`
         if let Some((_, val)) = arg.split_once('=') {
-            return looks_like_external_or_traversal_path(val);
+            if val.is_empty() {
+                return true;
+            }
+            return is_path_strictly_in_workspace(workspace_root, val, false);
         }
-        return false;
+        if !arg.starts_with("--") && arg.len() > 2 {
+            return is_path_strictly_in_workspace(workspace_root, &arg[2..], false);
+        }
+        return true;
     }
-    arg.starts_with('/')
-        || arg.starts_with('\\')
-        || arg.starts_with('~')
-        || arg == ".."
-        || arg.starts_with("../")
-        || arg.starts_with("..\\")
-        || arg.contains("/../")
-        || arg.contains("\\..\\")
-        || arg.ends_with("/..")
-        || arg.ends_with("\\..")
-        || (arg.len() >= 2 && arg.as_bytes()[0].is_ascii_alphabetic() && arg.as_bytes()[1] == b':')
+    if arg.is_empty() {
+        return true;
+    }
+    is_path_strictly_in_workspace(workspace_root, arg, false)
 }
 
 fn lexical_normalize(path: &Path) -> Option<PathBuf> {
@@ -637,7 +680,9 @@ fn resolve_canonical_with_missing_tail(path: &Path) -> Option<PathBuf> {
     let mut current = path.to_path_buf();
     let mut tail = Vec::new();
     loop {
-        if current.exists() {
+        // Use `symlink_metadata` so broken symlinks are caught and fail-closed
+        // instead of silently being popped as missing path components.
+        if current.symlink_metadata().is_ok() {
             let mut canon = std::fs::canonicalize(&current).ok()?;
             for part in tail.into_iter().rev() {
                 canon.push(part);
@@ -819,6 +864,21 @@ mod tests {
             "git clean -fd",
             "git branch -D main",
             "git -c core.fsmonitor=evil status",
+            "git -ccore.fsmonitor=evil status",
+            "git --config-env=core.fsmonitor=EVIL status",
+            "git --git-dir=/etc status",
+            "git --work-tree=/etc status",
+            "git --exec-path=/tmp status",
+            "git diff --ext-diff HEAD",
+            "git diff --output=out.patch HEAD",
+            "git diff --output out.patch HEAD",
+            "rg --pre=sh pattern src",
+            "rg --pre sh pattern src",
+            "rg --pre-glob=*.rs pattern src",
+            "sort -o out.txt src/main.rs",
+            "sort --output=out.txt src/main.rs",
+            "grep --file=/etc/passwd foo src",
+            "grep -f/etc/passwd foo src",
             "cat /etc/passwd",
             "ls ../outside",
             "git status && rm -rf .",
@@ -837,6 +897,27 @@ mod tests {
                     ProfileDecision::RequireApproval { .. }
                 ),
                 "WorkspaceSafe must block `{bad_cmd}`"
+            );
+        }
+
+        // Relative symlink argument inside allowlisted command must ALSO be blocked!
+        #[cfg(unix)]
+        {
+            let sym_cmd = json!({ "kind": "execute", "rawInput": { "command": "cat link.txt" } });
+            assert!(
+                matches!(
+                    evaluate(AcpPermissionProfile::WorkspaceSafe, &sym_cmd, dir.path(), false),
+                    ProfileDecision::RequireApproval { reason_code: "outside_workspace" }
+                ),
+                "WorkspaceSafe must block `cat link.txt` when link.txt symlinks outside workspace"
+            );
+            let flag_sym_cmd = json!({ "kind": "execute", "rawInput": { "command": "grep --file=link.txt foo src" } });
+            assert!(
+                matches!(
+                    evaluate(AcpPermissionProfile::WorkspaceSafe, &flag_sym_cmd, dir.path(), false),
+                    ProfileDecision::RequireApproval { reason_code: "outside_workspace" }
+                ),
+                "WorkspaceSafe must block `--file=link.txt` symlink escape"
             );
         }
     }
