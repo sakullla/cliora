@@ -365,6 +365,14 @@ pub struct RemoteLaunchRequest {
     pub resume_native_id: Option<String>,
 }
 
+/// An explicit choice bound to one live turn. Absent for legacy clients
+/// and for ordinary enqueue operations.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct TurnAction {
+    pub turn_id: String,
+    pub interrupt: bool,
+}
+
 /// All permitted mobile remote control RPC requests.
 ///
 /// Structurally excludes Prompt Secrets approval/read and desktop heavy-config writes (R10/R11).
@@ -509,6 +517,8 @@ pub enum RpcRequest {
     },
     AcpQueueAdd {
         session_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        action: Option<TurnAction>,
         text: String,
         #[serde(default)]
         attachments: Vec<RemoteAcpAttachment>,
@@ -528,6 +538,8 @@ pub enum RpcRequest {
     },
     AcpQueueSendNow {
         session_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        action: Option<TurnAction>,
         item_id: String,
     },
     AcpRewindCheckpoint {

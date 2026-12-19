@@ -1,5 +1,24 @@
 use std::collections::BTreeMap;
 
+#[test]
+fn turn_actions_preserve_the_selected_mode_and_accept_legacy_queue_messages() {
+    for (method, params) in [
+        ("acp_queue_add", serde_json::json!({"session_id": "s", "text": "test"})),
+        ("acp_queue_send_now", serde_json::json!({"session_id": "s", "item_id": "i"})),
+    ] {
+        let mut wire = serde_json::json!({"method": method, "params": params});
+        let legacy: RpcRequest = serde_json::from_value(wire.clone()).unwrap();
+        assert!(serde_json::to_value(legacy).unwrap()["params"].get("action").is_none());
+        for interrupt in [false, true] {
+            wire["params"]["action"] = serde_json::json!({"turn_id": "turn-1", "interrupt": interrupt});
+            let request: RpcRequest = serde_json::from_value(wire.clone()).unwrap();
+            assert_eq!(serde_json::to_value(request).unwrap()["params"]["action"], wire["params"]["action"]);
+        }
+        wire["params"]["action"] = serde_json::json!({"turn_id": "turn-1"});
+        assert!(serde_json::from_value::<RpcRequest>(wire).is_err());
+    }
+}
+
 use base64::engine::general_purpose::STANDARD as B64_STD;
 use base64::Engine as _;
 use mobile_protocol::{
@@ -1660,6 +1679,7 @@ fn rpc_method_names_match_serde_tags_for_all_variants() {
         },
         RpcRequest::AcpQueueAdd {
             session_id: "s".to_owned(),
+            action: None,
             text: "q".to_owned(),
             attachments: vec![],
         },
@@ -1678,6 +1698,7 @@ fn rpc_method_names_match_serde_tags_for_all_variants() {
         },
         RpcRequest::AcpQueueSendNow {
             session_id: "s".to_owned(),
+            action: None,
             item_id: "i".to_owned(),
         },
         RpcRequest::AcpRewindCheckpoint {

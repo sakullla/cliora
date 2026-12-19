@@ -432,6 +432,9 @@ pub struct AcpInsertion {
 #[derive(Clone, Debug, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct AcpForeground {
+    /// Only local owners can atomically check the target of a mid-turn action.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action_turn_id: Option<String>,
     pub state: &'static str,
     /// The reason the agent gave with its idle state, as it sent it.
     pub stop_reason: Option<String>,
@@ -442,6 +445,7 @@ pub struct AcpForeground {
 impl Default for AcpForeground {
     fn default() -> Self {
         Self {
+            action_turn_id: None,
             state: "unknown",
             stop_reason: None,
             insertion: AcpInsertion { state: "none", message_id: None, idempotency_key: None },
@@ -1942,6 +1946,10 @@ impl Session {
     }
 
     fn write_value(&self, value: &Value) -> Result<(), String> {
+        self.write_for_turn(value, None)
+    }
+
+    fn write_for_turn(&self, value: &Value, expected: Option<&str>) -> Result<(), String> {
         let mut frame = serde_json::to_vec(value).map_err(|error| format!("无法编码协议帧：{error}"))?;
         if self.ssh_owner.is_some() && frame.len() > MAX_HOSTED_FRAME_BYTES {
             return Err("ACP 消息超过远端会话的 32 MiB 上限，请减少附件后重试".into());
@@ -1951,6 +1959,11 @@ impl Session {
         let Some(writer) = writer.as_mut() else {
             return Err("会话已结束，无法继续对话".into());
         };
+        // A newer prompt cannot get on the wire between this check and the
+        // write. Never hold the turn lock during pipe I/O.
+        if expected.is_some_and(|id| self.current_turn_id() != id) {
+            return Err("当前轮次已变化，请重新选择发送方式".into());
+        }
         writer
             .write_all(&frame)
             .and_then(|()| writer.flush())
@@ -1965,11 +1978,20 @@ impl Session {
         method: &str,
         params: Value,
     ) -> Result<(u64, std::sync::mpsc::Receiver<Result<Value, RpcError>>), String> {
+        self.send_request_for_turn(method, params, None)
+    }
+
+    fn send_request_for_turn(
+        &self,
+        method: &str,
+        params: Value,
+        target: Option<&str>,
+    ) -> Result<(u64, std::sync::mpsc::Receiver<Result<Value, RpcError>>), String> {
         let id = self.next_request.fetch_add(1, Ordering::SeqCst) + 1;
         let (sender, receiver) = std::sync::mpsc::channel();
         guard(&self.requests).insert(id, Waiting { method: method.to_owned(), sender });
         let frame = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params });
-        if let Err(error) = self.write_value(&frame) {
+        if let Err(error) = self.write_for_turn(&frame, target) {
             guard(&self.requests).remove(&id);
             return Err(error);
         }
@@ -1984,7 +2006,11 @@ impl Session {
 
     /// One request with an explicit deadline, keeping the agent's error code.
     fn request_raw(&self, method: &str, params: Value, timeout: Duration) -> Result<Value, RpcError> {
-        let (id, receiver) = self.send_request(method, params).map_err(RpcError::local)?;
+        self.request_for_turn(method, params, timeout, None)
+    }
+
+    fn request_for_turn(&self, method: &str, params: Value, timeout: Duration, target: Option<&str>) -> Result<Value, RpcError> {
+        let (id, receiver) = self.send_request_for_turn(method, params, target).map_err(RpcError::local)?;
         let context = if self.remote() { crate::remote::operations::current() } else { None };
         let deadline = Instant::now() + timeout;
         loop {
@@ -5093,6 +5119,13 @@ impl Session {
             guard(&self.requests).remove(&prompt_request_id);
             return Ok(());
         }
+        if ended.is_none() && !stop_requested && self.ssh_owner.is_none() {
+            let _order = self.order();
+            if self.current_turn_id() == turn_id {
+                guard(&self.foreground).action_turn_id = Some(turn_id.clone());
+                self.publish_status();
+            }
+        }
         if let Some(reason) = ended {
             // The agent ended the turn before the write returned here: it is
             // over, and no cancel follows it.
@@ -5283,6 +5316,12 @@ impl Session {
                 settled.clear();
             }
             settled.insert(turn_id.to_owned());
+        }
+        {
+            let mut foreground = guard(&self.foreground);
+            if foreground.action_turn_id.as_deref() == Some(turn_id) {
+                foreground.action_turn_id = None;
+            }
         }
         *guard(&self.last_turn_reason) = reason;
         *guard(&self.stopping_since) = None;
@@ -9516,6 +9555,66 @@ mod refinement_tests {
         let created = agent.next_line();
         assert_eq!(created["method"], "session/new");
         reply(agent, &created, json!({ "sessionId": native }));
+    }
+
+    #[test]
+    fn checked_guidance_uses_native_or_one_confirmed_interrupt_for_the_bound_turn() {
+        for native in [false, true] {
+            let directory = temp_dir();
+            let (io, mut agent) = pair();
+            let worker = std::thread::spawn(move || {
+                let initialize = agent.next_line();
+                let caps = if native { json!({"steer": {}}) } else { json!({}) };
+                reply(&agent, &initialize, json!({
+                    "protocolVersion": 2,
+                    "info": {"name":"fixture-v2","version":"2.0.0"},
+                    "capabilities": {"session": caps}
+                }));
+                let created = agent.next_line();
+                reply(&agent, &created, json!({"sessionId":"guided"}));
+                let first = agent.next_line();
+                assert_eq!(first["method"], "session/prompt");
+                reply(&agent, &first, json!({"messageId":"u-1"}));
+                let action = agent.next_line();
+                if native {
+                    assert_eq!(action["method"], "session/steer");
+                    reply(&agent, &action, json!({}));
+                } else {
+                    assert_eq!(action["method"], "session/cancel");
+                    update(&agent, "guided", json!({"sessionUpdate":"state_update","state":"idle","stopReason":"cancelled"}));
+                    let next = agent.next_line();
+                    assert_eq!(next["method"], "session/prompt");
+                    assert_eq!(next["params"]["prompt"][0]["text"], "follow up");
+                    reply(&agent, &next, json!({"messageId":"u-2"}));
+                }
+                update(&agent, "guided", json!({"sessionUpdate":"state_update","state":"idle","stopReason":"end_turn"}));
+                agent.stay_connected();
+            });
+            let id = open(v2_spec(directory.path()), io).unwrap().id;
+            prompt(&id, "start").unwrap();
+            let target = snapshot_of(&id).foreground.action_turn_id.unwrap();
+            let guide = |turn_id: String, interrupt| queue(&id, queue::QueueOp::Guide {
+                turn_id,
+                interrupt,
+                prompt: queue::GuidePrompt::Draft {
+                    text: "follow up".into(),
+                    attachments: vec![],
+                    labels: vec![],
+                },
+            });
+            assert!(guide("previous".into(), !native).is_err());
+            assert!(guide(target.clone(), native).is_err());
+            assert!(snapshot_of(&id).queue.items.is_empty());
+            guide(target, !native).unwrap();
+            wait_for(|| {
+                let s = snapshot_of(&id);
+                (s.state == "ready" && s.queue.items.is_empty() && s.foreground.action_turn_id.is_none()
+                    && s.timeline.iter().any(|item| matches!(item, AcpTimelineItem::Message(m) if m.text == "follow up")))
+                    .then_some(())
+            }, "补充要求仅提交给选中的轮次");
+            close(&id).unwrap();
+            worker.join().unwrap();
+        }
     }
 
     fn png_attachment() -> (Vec<u8>, AcpAttachment) {

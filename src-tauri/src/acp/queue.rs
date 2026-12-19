@@ -195,10 +195,25 @@ impl QueueState {
     }
 }
 
+#[derive(Clone, Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum GuidePrompt {
+    Draft {
+        text: String,
+        #[serde(default)]
+        attachments: Vec<AcpAttachment>,
+        #[serde(default)]
+        labels: Vec<QueuedAttachment>,
+    },
+    Queued { id: String },
+}
+
 /// One change the person makes to the queue.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase", rename_all_fields = "camelCase")]
 pub enum QueueOp {
+    /// The caller has selected a specific mode for this turn only.
+    Guide { turn_id: String, interrupt: bool, prompt: GuidePrompt },
     /// Add a prompt at the end (Queue), or, when `immediate` is true, at the front as a Steer.
     Add {
         text: String,
@@ -350,6 +365,7 @@ fn promote_to_steer(state: &mut QueueState, id: &str) {
 /// Apply one change to a queue. Returns the prompt a `Remove` took out.
 pub fn apply(state: &mut QueueState, op: QueueOp) -> Result<Option<QueuedPrompt>, String> {
     match op {
+        QueueOp::Guide { .. } => return Err("中途操作需要校验当前轮次".into()),
         QueueOp::Add { text, attachments, labels, immediate } => {
             if text.trim().is_empty() && attachments.is_empty() {
                 return Err("提示词为空".into());
@@ -554,6 +570,9 @@ impl Session {
     /// native steer or send its head at once; a remote one is changed by its
     /// kernel, which answers with the whole queue.
     pub(super) fn queue_apply(self: &Arc<Self>, op: QueueOp) -> Result<QueueChange, String> {
+        if let QueueOp::Guide { turn_id, interrupt, prompt } = op {
+            return self.guide_turn(&turn_id, interrupt, prompt);
+        }
         if self.remote_queue() {
             return self.remote_queue_apply(op);
         }
@@ -577,6 +596,7 @@ impl Session {
 
     fn remote_queue_apply(self: &Arc<Self>, op: QueueOp) -> Result<QueueChange, String> {
         let wire = match &op {
+            QueueOp::Guide { .. } => return Err("远端会话请使用排队发送".into()),
             QueueOp::Add { text, attachments, labels, immediate } => {
                 let params = self.prepared_params(text, attachments)?;
                 let mut probe = guard(&self.queue).clone();
@@ -618,6 +638,78 @@ impl Session {
         let taken = reply.get_mut("taken").map(Value::take).filter(|value| !value.is_null())
             .and_then(|value| serde_json::from_value::<QueuedPrompt>(value).ok());
         Ok(QueueChange { queue: self.queue_view(), taken: taken.map(taken_prompt) })
+    }
+
+    /// Commit the prompt and claim the exact turn together. A second cancel IPC
+    /// from a disconnected client could otherwise interrupt a later prompt.
+    fn guide_turn(self: &Arc<Self>, target: &str, interrupt: bool, prompt: GuidePrompt) -> Result<QueueChange, String> {
+        if self.remote_queue() {
+            return Err("远端会话请使用排队发送".into());
+        }
+        let native = guard(&self.native_session_id).clone().ok_or("会话尚未连接")?;
+        let cancel_on_wire = {
+            let _order = self.order();
+            let mut next = guard(&self.queue).clone();
+            let op = match prompt {
+                GuidePrompt::Draft { text, attachments, labels } => {
+                    self.check_attachments(&attachments)?;
+                    QueueOp::AddSteer { text, attachments, labels }
+                }
+                GuidePrompt::Queued { id } => {
+                    if !next.items.iter().any(|item| item.id == id && !item.editing) {
+                        return Err("排队消息已变更，请刷新后重试".into());
+                    }
+                    QueueOp::Steer { id }
+                }
+            };
+            apply(&mut next, op)?;
+            checked_size(&next)?;
+            let pending = self.has_pending_approval();
+            let running = *guard(&self.state) == "running";
+            let supports_native = self.native_steer_supported();
+            let cancel = {
+                let mut slot = guard(&self.turn);
+                let turn = slot.as_mut().ok_or("当前轮次已结束")?;
+                let live = running && !turn.cancel_requested && turn.phase == super::TurnPhase::Sent;
+                check_guide(target, &turn.id, live, pending, supports_native, interrupt)?;
+                if interrupt {
+                    turn.cancel_requested = true;
+                }
+                *guard(&self.queue) = next.clone();
+                interrupt
+            };
+            if interrupt {
+                *guard(&self.state) = "stopping";
+                *guard(&self.stopping_since) = Some(super::now_epoch_ms());
+                self.publish_status();
+            }
+            self.queue_changed(&next);
+            cancel
+        };
+        if cancel_on_wire && self.current_turn_id() == target {
+            let params = match self.version() {
+                WireVersion::V1 => protocol::v1::cancel(&native),
+                WireVersion::V2 => protocol::v2::cancel(&native),
+            };
+            let frame = json!({ "jsonrpc": "2.0", "method": "session/cancel", "params": params });
+            if let Err(error) = self.write_for_turn(&frame, Some(target)) {
+                // The prompt is already durable. Report the failure on the
+                // queue instead of inviting a second, duplicate submission.
+                let _order = self.order();
+                if self.current_turn_id() != target {
+                    return Ok(QueueChange { queue: self.queue_view(), taken: None });
+                }
+                let mut queue = guard(&self.queue);
+                queue.pause();
+                queue.error = error;
+                let state = queue.clone();
+                drop(queue);
+                self.queue_changed(&state);
+            }
+        } else if !interrupt {
+            self.queue_dispatch_native_steer(Some(target.to_owned()));
+        }
+        Ok(QueueChange { queue: self.queue_view(), taken: None })
     }
 
     /// The kernel reported its queue (it sent a prompt or paused).
@@ -671,7 +763,7 @@ impl Session {
                 // Explicitly hold at head without cancelling or bypassing any pending approval.
             }
             SteerAction::NativeInject => {
-                self.queue_dispatch_native_steer();
+                self.queue_dispatch_native_steer(None);
             }
             SteerAction::SafeInterruptThenSend => {
                 // Marked at head (`immediate: true`, `intent: Steer`); the caller's
@@ -698,13 +790,15 @@ impl Session {
     }
 
     /// Inject a steering prompt at the next step boundary without cancelling the active turn.
-    fn queue_dispatch_native_steer(self: &Arc<Self>) {
+    fn queue_dispatch_native_steer(self: &Arc<Self>, target: Option<String>) {
         let session = Arc::clone(self);
         std::thread::spawn(move || {
             let head = {
                 let _order = session.order();
                 let mut queue = guard(&session.queue);
-                if session.has_pending_approval() || !session.native_steer_supported() || guard(&session.turn).is_none() {
+                if session.has_pending_approval() || !session.native_steer_supported()
+                    || guard(&session.turn).as_ref().is_none_or(|turn| turn.cancel_requested
+                        || target.as_ref().is_some_and(|id| id != &turn.id)) {
                     return;
                 }
                 if evaluate_steer(&queue, true, false, true) != SteerAction::NativeInject {
@@ -718,7 +812,7 @@ impl Session {
                 session.queue_changed(&state);
                 head
             };
-            if let Err(error) = session.inject_native_steer(&head.text, &head.attachments) {
+            if let Err(error) = session.inject_native_steer(&head.text, &head.attachments, target.as_deref()) {
                 let _order = session.order();
                 let mut queue = guard(&session.queue);
                 let mut restored = head;
@@ -735,7 +829,7 @@ impl Session {
     }
 
     /// Send `session/steer` on the wire while keeping the active turn alive.
-    fn inject_native_steer(&self, text: &str, attachments: &[AcpAttachment]) -> Result<(), String> {
+    fn inject_native_steer(&self, text: &str, attachments: &[AcpAttachment], target: Option<&str>) -> Result<(), String> {
         if self.has_pending_approval() {
             return Err("当前存在待处理审批或提问，中途纠偏已暂缓等待审批完成".into());
         }
@@ -746,13 +840,18 @@ impl Session {
             .ok_or("会话尚未建立，请先完成登录或等待连接")?;
         let turn_id = guard(&self.turn)
             .as_ref()
+            .filter(|turn| !turn.cancel_requested && target.is_none_or(|id| id == turn.id))
             .map(|turn| turn.id.clone())
             .ok_or("当前没有进行中的轮次")?;
+        if self.has_pending_approval() || !self.native_steer_supported() {
+            return Err("当前不能补充指导，请检查待处理请求及会话能力".into());
+        }
         let params = match self.version() {
             WireVersion::V1 => protocol::v1::session_steer(&native, &blocks),
             WireVersion::V2 => protocol::v2::session_steer(&native, &blocks),
         };
-        self.request("session/steer", params)?;
+        self.request_for_turn("session/steer", params, self.timeout, Some(&turn_id))
+            .map_err(|error| error.message)?;
         // Record the injected steer message in the active turn's timeline so the user sees it cleanly.
         let message_id = format!("{turn_id}-steer-{}", self.next_seq());
         let (capped, truncated) = timeline::cap(text, timeline::MAX_MESSAGE_CHARS);
@@ -819,6 +918,19 @@ impl Session {
     }
 }
 
+fn check_guide(target: &str, current: &str, running: bool, pending: bool, supports_native: bool, interrupt: bool) -> Result<(), String> {
+    if target.is_empty() || target != current || !running {
+        return Err("当前轮次已变化，请重新选择发送方式".into());
+    }
+    if pending {
+        return Err("请先处理待审批或提问".into());
+    }
+    if supports_native == interrupt {
+        return Err("会话能力已变化，请重新选择发送方式".into());
+    }
+    Ok(())
+}
+
 fn taken_prompt(item: QueuedPrompt) -> TakenPrompt {
     TakenPrompt { id: item.id, text: item.text, attachments: item.attachments, labels: item.labels }
 }
@@ -826,6 +938,17 @@ fn taken_prompt(item: QueuedPrompt) -> TakenPrompt {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn guidance_requires_the_same_live_turn_and_explicit_mode() {
+        for native in [true, false] {
+            assert!(check_guide("a", "a", true, false, native, !native).is_ok());
+            assert!(check_guide("a", "a", true, false, native, native).is_err());
+            assert!(check_guide("a", "b", true, false, native, !native).is_err());
+            assert!(check_guide("a", "a", true, true, native, !native).is_err());
+            assert!(check_guide("a", "a", false, false, native, !native).is_err());
+        }
+    }
 
     fn item(id: &str) -> QueuedPrompt {
         QueuedPrompt {

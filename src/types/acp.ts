@@ -768,6 +768,8 @@ export type AcpInsertion = {
  *  agent's own terminal states; every state this host does not define is
  *  reported as 'unknown' and settles nothing. */
 export type AcpForeground = {
+  /** Host-issued target for checked guidance. Missing on legacy or remote owners. */
+  actionTurnId?: string;
   state: 'unknown' | 'running' | 'requires_action' | 'idle' | 'cancelled' | 'failed';
   stopReason: string | null;
   insertion: AcpInsertion;
@@ -882,6 +884,9 @@ export type AcpQueuedPrompt = { id: string; text: string; attachments: AcpQueued
 export type AcpQueue = { items: AcpQueuedPrompt[]; paused: boolean; error: string };
 /** One change to the queue. */
 export type AcpQueueOp =
+  | { op: 'guide'; turnId: string; interrupt: boolean; prompt:
+      | { kind: 'queued'; id: string }
+      | { kind: 'draft'; text: string; attachments: AcpAttachment[]; labels: AcpQueuedAttachment[] } }
   | { op: 'add'; text: string; attachments: AcpAttachment[]; labels: AcpQueuedAttachment[]; immediate: boolean }
   | { op: 'addSteer'; text: string; attachments: AcpAttachment[]; labels: AcpQueuedAttachment[] }
   | { op: 'update'; id: string; text: string }

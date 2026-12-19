@@ -17,7 +17,7 @@ use serde_json::{json, Value};
 use tauri::AppHandle;
 
 use crate::acp::checkpoint::AcpHunkRange;
-use crate::acp::queue::{QueueOp, QueuedAttachment};
+use crate::acp::queue::{GuidePrompt, QueueOp, QueuedAttachment};
 use crate::acp::AcpAttachment;
 use crate::adapters::LaunchMode;
 use crate::credentials::{AppCredentialStore, CredentialStore};
@@ -439,21 +439,21 @@ fn dispatch_blocking(ctx: &RpcContext, request: RpcRequest) -> Result<RpcRespons
         }
         RpcRequest::AcpQueueAdd {
             session_id,
+            action,
             text,
             attachments,
         } => {
             let labels = build_queue_labels(&attachments);
             let mapped = map_attachments(&attachments);
-            crate::acp::queue(
-                &session_id,
-                QueueOp::Add {
-                    text,
-                    attachments: mapped,
-                    labels,
-                    immediate: false,
+            let op = match action {
+                Some(action) => QueueOp::Guide {
+                    turn_id: action.turn_id,
+                    interrupt: action.interrupt,
+                    prompt: GuidePrompt::Draft { text, attachments: mapped, labels },
                 },
-            )
-            .map_err(map_session_error)?;
+                None => QueueOp::Add { text, attachments: mapped, labels, immediate: false },
+            };
+            crate::acp::queue(&session_id, op).map_err(map_session_error)?;
             Ok(RpcResponse::ActionAck(ActionAckPayload {
                 settled: true,
                 already_settled: false,
@@ -496,10 +496,18 @@ fn dispatch_blocking(ctx: &RpcContext, request: RpcRequest) -> Result<RpcRespons
         }
         RpcRequest::AcpQueueSendNow {
             session_id,
+            action,
             item_id,
         } => {
-            crate::acp::queue(&session_id, QueueOp::SendNow { id: item_id })
-                .map_err(map_session_error)?;
+            let op = match action {
+                Some(action) => QueueOp::Guide {
+                    turn_id: action.turn_id,
+                    interrupt: action.interrupt,
+                    prompt: GuidePrompt::Queued { id: item_id },
+                },
+                None => QueueOp::SendNow { id: item_id },
+            };
+            crate::acp::queue(&session_id, op).map_err(map_session_error)?;
             Ok(RpcResponse::ActionAck(ActionAckPayload {
                 settled: true,
                 already_settled: false,
