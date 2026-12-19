@@ -8,8 +8,9 @@ use mobile_protocol::{
     AuditEventKind, AuditOutcome, DevicePermission, ElicitationAction, ErrorCode,
     HostStatusPayload, LaunchCatalogPayload, OverviewSnapshotPayload, PtyWidthOwner,
     RemoteAcpAttachment, RemoteAcpForkPrompt, RemoteLaunchInteraction, RemoteLaunchMode,
-    RemoteLaunchRequest, RewindTarget, RpcErrorPayload, RpcRequest, RpcResponse, RpcResult,
-    SubscribeResult, TransportKind, WorkbenchSnapshotPayload, PROTOCOL_NAME,
+    RemoteLaunchRequest, RemoteNotifyChannelStatus, RemotePromptDocument, RemotePromptSummary,
+    RewindTarget, RpcErrorPayload, RpcRequest, RpcResponse, RpcResult, SubscribeResult,
+    TransportKind, WorkbenchSnapshotPayload, PROTOCOL_NAME,
 };
 use serde_json::{json, Value};
 use tauri::AppHandle;
@@ -18,6 +19,7 @@ use crate::acp::checkpoint::AcpHunkRange;
 use crate::acp::queue::{QueueOp, QueuedAttachment};
 use crate::acp::AcpAttachment;
 use crate::adapters::LaunchMode;
+use crate::credentials::{AppCredentialStore, CredentialStore};
 use crate::database::Database;
 use crate::history::HistoryFilter;
 use crate::mobile_remote::attention::{
@@ -25,7 +27,10 @@ use crate::mobile_remote::attention::{
     RemoteProjectHostMap,
 };
 use crate::mobile_remote::events::acp_catch_up;
-use crate::mobile_remote::storage::{get_device, load_config, record_audit, unix_now_secs};
+use crate::mobile_remote::notify::{redact_url_for_error, send_test_channel};
+use crate::mobile_remote::storage::{
+    get_device, list_notify_channels, load_config, record_audit, unix_now_secs,
+};
 
 /// Execution context for one authenticated remote RPC call.
 #[derive(Clone)]
@@ -39,6 +44,12 @@ pub struct RpcContext {
 
 /// Dispatch an already-authorized `RpcRequest` and return a typed `RpcResult`.
 pub async fn dispatch_rpc(ctx: RpcContext, request: RpcRequest) -> RpcResult {
+    if let RpcRequest::NotifyChannelTest { channel_id } = request {
+        return match handle_notify_channel_test(&ctx, &channel_id).await {
+            Ok(response) => RpcResult::Ok { data: response },
+            Err(error) => RpcResult::Err { error },
+        };
+    }
     match tokio::task::spawn_blocking(move || dispatch_blocking(&ctx, request)).await {
         Ok(Ok(response)) => RpcResult::Ok { data: response },
         Ok(Err(error)) => RpcResult::Err { error },
@@ -158,6 +169,21 @@ fn dispatch_blocking(ctx: &RpcContext, request: RpcRequest) -> Result<RpcRespons
             Ok(RpcResponse::AcpFiles {
                 files: to_json(&list)?,
             })
+        }
+        RpcRequest::AcpSubagentHistory {
+            session_id,
+            child_session_id,
+            offset,
+            limit,
+        } => {
+            let history = crate::acp::load_subagent_history(
+                &session_id,
+                &child_session_id,
+                offset,
+                limit,
+            )
+            .map_err(map_session_error)?;
+            Ok(RpcResponse::AcpSubagentHistory(to_json(&history)?))
         }
 
         // --- ACP Control ---
@@ -722,6 +748,17 @@ fn dispatch_blocking(ctx: &RpcContext, request: RpcRequest) -> Result<RpcRespons
             handle_overview_history_detail(ctx, &session_id, source.as_deref())
         }
         RpcRequest::OverviewUsageReport { days } => handle_overview_usage_report(ctx, days),
+
+        // --- Read-Only Prompts (R5, R9) ---
+        RpcRequest::PromptsList { query, limit } => handle_prompts_list(ctx, query, limit),
+        RpcRequest::PromptsGet { id } => handle_prompts_get(ctx, &id),
+
+        // --- Offline Notification Channels Status & Diagnostic Test (R6, R9, R11) ---
+        RpcRequest::NotifyChannelsStatus => handle_notify_channels_status(ctx),
+        RpcRequest::NotifyChannelTest { .. } => Err(RpcErrorPayload::new(
+            ErrorCode::InternalError,
+            "NotifyChannelTest must be dispatched asynchronously",
+        )),
     }
 }
 
@@ -851,9 +888,72 @@ fn enrich_catalog_adapter(
     Some(val)
 }
 
+/// Strip Windows verbatim path prefixes (`\\?\` and `\\?\UNC\`) so paths displayed to mobile
+/// clients or passed into Git worktree / terminal launchers never carry raw `\\?\` syntax.
+pub(crate) fn normalize_display_path(raw: &str) -> String {
+    if let Some(after) = raw.strip_prefix(r"\\?\") {
+        if let Some(unc_tail) = after
+            .strip_prefix(r"UNC\")
+            .or_else(|| after.strip_prefix(r"unc\"))
+            .or_else(|| {
+                (after.len() >= 4
+                    && after.as_bytes()[..3].eq_ignore_ascii_case(b"unc")
+                    && after.as_bytes()[3] == b'\\')
+                    .then(|| &after[4..])
+            })
+        {
+            return format!(r"\\{unc_tail}");
+        }
+        return after.to_owned();
+    }
+    raw.to_owned()
+}
+
+fn normalize_workspace_paths(
+    mut workspace: crate::workspaces::Workspace,
+) -> crate::workspaces::Workspace {
+    if let Some(ref mut manifest_path) = workspace.manifest_path {
+        *manifest_path = normalize_display_path(manifest_path);
+    }
+    for repo in &mut workspace.repositories {
+        for loc in &mut repo.locations {
+            if let Some(ref mut path) = loc.path {
+                *path = normalize_display_path(path);
+            }
+            for wt in &mut loc.worktrees {
+                wt.path = normalize_display_path(&wt.path);
+            }
+        }
+    }
+    workspace
+}
+
+#[cfg_attr(not(windows), allow(dead_code))]
+fn enumerate_drives_with(mut is_accessible_dir: impl FnMut(&str) -> bool) -> Vec<String> {
+    (b'A'..=b'Z')
+        .filter_map(|letter| {
+            let root = format!("{}:\\", letter as char);
+            is_accessible_dir(&root).then_some(root)
+        })
+        .collect()
+}
+
+#[cfg(windows)]
+fn enumerate_local_drives() -> Vec<String> {
+    enumerate_drives_with(|root| std::fs::metadata(root).ok().is_some_and(|m| m.is_dir()))
+}
+
+#[cfg(not(windows))]
+fn enumerate_local_drives() -> Vec<String> {
+    Vec::new()
+}
+
 fn handle_launch_catalog(ctx: &RpcContext) -> Result<RpcResponse, RpcErrorPayload> {
     let mut projects = Vec::new();
-    for project in crate::projects::list(&ctx.db).unwrap_or_default() {
+    for mut project in crate::projects::list(&ctx.db).unwrap_or_default() {
+        if let Some(ref mut path) = project.path {
+            *path = normalize_display_path(path);
+        }
         let Ok(mut val) = serde_json::to_value(&project) else {
             continue;
         };
@@ -861,7 +961,10 @@ fn handle_launch_catalog(ctx: &RpcContext) -> Result<RpcResponse, RpcErrorPayloa
             obj.insert("isRemote".to_owned(), Value::Bool(false));
             if let Some(path) = project.path.as_deref().filter(|p| !p.trim().is_empty()) {
                 match crate::git_context::worktrees_checked(std::path::Path::new(path)) {
-                    Ok(worktrees) => {
+                    Ok(mut worktrees) => {
+                        for wt in &mut worktrees {
+                            wt.path = normalize_display_path(&wt.path);
+                        }
                         obj.insert(
                             "worktrees".to_owned(),
                             serde_json::to_value(worktrees).unwrap_or(Value::Array(Vec::new())),
@@ -881,6 +984,9 @@ fn handle_launch_catalog(ctx: &RpcContext) -> Result<RpcResponse, RpcErrorPayloa
     for rp in &remote_projects_all {
         if let Ok(mut val) = serde_json::to_value(rp) {
             if let Some(obj) = val.as_object_mut() {
+                if let Some(path_str) = obj.get("path").and_then(Value::as_str).map(normalize_display_path) {
+                    obj.insert("path".to_owned(), Value::String(path_str));
+                }
                 obj.insert("isRemote".to_owned(), Value::Bool(true));
                 obj.insert(
                     "remoteProjectKey".to_owned(),
@@ -896,6 +1002,7 @@ fn handle_launch_catalog(ctx: &RpcContext) -> Result<RpcResponse, RpcErrorPayloa
         .and_then(|host_id| crate::workspaces::list(&ctx.db, &host_id).ok())
         .unwrap_or_default()
         .into_iter()
+        .map(normalize_workspace_paths)
         .filter_map(|w| serde_json::to_value(w).ok())
         .collect();
     let presets = crate::acp_presets::list(&ctx.db)
@@ -964,7 +1071,7 @@ fn handle_launch_catalog(ctx: &RpcContext) -> Result<RpcResponse, RpcErrorPayloa
             Some(val)
         })
         .collect();
-    let home_directory = home.map(|p| p.to_string_lossy().into_owned());
+    let home_directory = home.map(|p| normalize_display_path(&p.to_string_lossy()));
     let acp_config_catalog = crate::acp::config_catalog::list(&ctx.db)
         .into_iter()
         .filter_map(|entry| serde_json::to_value(entry).ok())
@@ -983,7 +1090,8 @@ fn handle_launch_catalog(ctx: &RpcContext) -> Result<RpcResponse, RpcErrorPayloa
 }
 
 fn expand_local_path(raw: &str) -> Result<std::path::PathBuf, RpcErrorPayload> {
-    let trimmed = raw.trim();
+    let normalized = normalize_display_path(raw.trim());
+    let trimmed = normalized.as_str();
     if trimmed.is_empty() || trimmed == "~" {
         return dirs::home_dir().ok_or_else(|| {
             RpcErrorPayload::new(
@@ -1005,6 +1113,12 @@ fn expand_local_path(raw: &str) -> Result<std::path::PathBuf, RpcErrorPayload> {
         return Ok(home.join(tail));
     }
     Ok(std::path::PathBuf::from(trimmed))
+}
+
+fn remote_git_context_is_repo<E>(
+    result: Result<Option<crate::git_context::GitContext>, E>,
+) -> bool {
+    result.ok().flatten().is_some()
 }
 
 fn handle_list_directories(
@@ -1030,14 +1144,14 @@ fn handle_list_directories(
         let parent = path
             .map(str::trim)
             .filter(|p| !p.is_empty())
-            .map(str::to_owned)
+            .map(normalize_display_path)
             .or_else(|| {
                 target
                     .default_path
                     .as_deref()
                     .map(str::trim)
                     .filter(|p| !p.is_empty())
-                    .map(str::to_owned)
+                    .map(normalize_display_path)
             })
             .unwrap_or_else(|| {
                 crate::remote::list_projects(&ctx.db, Some(&target.id))
@@ -1057,11 +1171,18 @@ fn handle_list_directories(
             });
         let listing = crate::remote::list_directories(&target, &parent)
             .map_err(|err| RpcErrorPayload::new(ErrorCode::InvalidRequest, err.to_string()))?;
+        let is_git_repo =
+            remote_git_context_is_repo(crate::remote::git_context::read(&target, &listing.parent));
         return Ok(RpcResponse::Directories {
-            parent: listing.parent,
-            items: listing.items,
+            parent: normalize_display_path(&listing.parent),
+            items: listing
+                .items
+                .into_iter()
+                .map(|item| normalize_display_path(&item))
+                .collect(),
             truncated: listing.truncated,
-            is_git_repo: false,
+            is_git_repo,
+            drives: Vec::new(),
         });
     }
 
@@ -1070,26 +1191,33 @@ fn handle_list_directories(
     if !candidate.exists() {
         return Err(RpcErrorPayload::new(
             ErrorCode::NotFound,
-            format!("Directory does not exist: {}", candidate.display()),
+            format!(
+                "Directory does not exist: {}",
+                normalize_display_path(&candidate.to_string_lossy())
+            ),
         ));
     }
     let resolved = candidate.canonicalize().map_err(|err| {
         RpcErrorPayload::new(
             ErrorCode::InvalidRequest,
-            format!("Cannot access directory {}: {err}", candidate.display()),
+            format!(
+                "Cannot access directory {}: {err}",
+                normalize_display_path(&candidate.to_string_lossy())
+            ),
         )
     })?;
+    let resolved_display = normalize_display_path(&resolved.to_string_lossy());
     if !resolved.is_dir() {
         return Err(RpcErrorPayload::new(
             ErrorCode::InvalidRequest,
-            format!("Path is not a directory: {}", resolved.display()),
+            format!("Path is not a directory: {resolved_display}"),
         ));
     }
 
     let read_dir = std::fs::read_dir(&resolved).map_err(|err| {
         RpcErrorPayload::new(
             ErrorCode::InvalidRequest,
-            format!("Unable to read directory {}: {err}", resolved.display()),
+            format!("Unable to read directory {resolved_display}: {err}"),
         )
     })?;
 
@@ -1103,7 +1231,7 @@ fn handle_list_directories(
         if name.starts_with('.') {
             continue;
         }
-        let full = entry_path.to_string_lossy().into_owned();
+        let full = normalize_display_path(&entry_path.to_string_lossy());
         entries.push((name.to_ascii_lowercase(), name, full));
     }
     entries.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
@@ -1113,10 +1241,11 @@ fn handle_list_directories(
     let is_git_repo = crate::git_context::main_checkout(&resolved).is_some();
 
     Ok(RpcResponse::Directories {
-        parent: resolved.to_string_lossy().into_owned(),
+        parent: resolved_display,
         items,
         truncated,
         is_git_repo,
+        drives: enumerate_local_drives(),
     })
 }
 
@@ -1333,7 +1462,7 @@ fn resolve_workspace_binding(
         workspace_id: workspace.id.clone(),
         repository_id: repo.id.clone(),
         host_id: location.host_id.clone(),
-        directory: dir.to_owned(),
+        directory: normalize_display_path(dir),
         project_id: location.project_id.clone(),
         target_id: location.target_id.clone(),
     })
@@ -1395,7 +1524,11 @@ fn build_launch_envelope_with_workspace(
                 .collect();
             (
                 Some(preset.protocol),
-                preset.additional_directories,
+                preset
+                    .additional_directories
+                    .into_iter()
+                    .map(|dir| normalize_display_path(&dir))
+                    .collect(),
                 preset.system_prompt,
                 mcp_specs,
                 preset.initial_settings,
@@ -1464,7 +1597,7 @@ fn build_launch_envelope_with_workspace(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
         })
-        .map(str::to_owned);
+        .map(normalize_display_path);
     let mut target_id = request
         .target_id
         .as_deref()
@@ -1512,7 +1645,9 @@ fn build_launch_envelope_with_workspace(
         if let Some(raw_dir) = directory.as_deref() {
             if raw_dir == "~" || raw_dir.starts_with("~/") || raw_dir.starts_with("~\\") {
                 let expanded = expand_local_path(raw_dir)?;
-                directory = Some(expanded.to_string_lossy().into_owned());
+                directory = Some(normalize_display_path(&expanded.to_string_lossy()));
+            } else {
+                directory = Some(normalize_display_path(raw_dir));
             }
         }
     }
@@ -1705,7 +1840,7 @@ fn handle_launch_session(
                 workspace_id: binding.workspace_id,
                 repository_id: binding.repository_id,
                 host_id: binding.host_id,
-                directory: resolved_dir,
+                directory: normalize_display_path(&resolved_dir),
             },
         );
     }
@@ -2043,6 +2178,148 @@ fn handle_overview_usage_report(
     Ok(RpcResponse::OverviewUsageReport {
         report: to_json(&report)?,
         synced_at: unix_now_secs(),
+    })
+}
+
+fn handle_prompts_list(
+    ctx: &RpcContext,
+    query: Option<String>,
+    limit: Option<usize>,
+) -> Result<RpcResponse, RpcErrorPayload> {
+    let pq = crate::prompts::PromptQuery {
+        search: query.unwrap_or_default().trim().to_owned(),
+        include_other_scopes: true,
+        limit: limit.unwrap_or(40).clamp(1, 100),
+        ..Default::default()
+    };
+    let page = crate::prompts::query(&ctx.db, &pq)
+        .map_err(|err| RpcErrorPayload::new(ErrorCode::InternalError, err))?;
+    // Pure read-only template metadata; check full body with `secrets::parse_references`
+    // without ever touching `CredentialStore` or resolving any secret value (R5, R9).
+    let items = page
+        .items
+        .into_iter()
+        .map(|item| {
+            let has_secret_refs = match crate::prompts::get(&ctx.db, &item.id, None) {
+                Ok(doc) => !crate::secrets::parse_references(&doc.body).is_empty(),
+                Err(_) => !crate::secrets::parse_references(&item.preview).is_empty(),
+            };
+            RemotePromptSummary {
+                id: item.id,
+                title: item.title,
+                preview: item.preview,
+                tags: item.tags,
+                favorite: item.favorite,
+                updated_at: item.updated_at,
+                has_secret_refs,
+            }
+        })
+        .collect();
+    Ok(RpcResponse::PromptsList {
+        items,
+        total: page.total,
+    })
+}
+
+fn handle_prompts_get(ctx: &RpcContext, id: &str) -> Result<RpcResponse, RpcErrorPayload> {
+    let trimmed = id.trim();
+    if trimmed.is_empty() {
+        return Err(RpcErrorPayload::new(
+            ErrorCode::InvalidRequest,
+            "Prompt id is required",
+        ));
+    }
+    let doc = crate::prompts::get(&ctx.db, trimmed, None).map_err(|err| {
+        if err.contains("不存在") {
+            RpcErrorPayload::new(ErrorCode::NotFound, err)
+        } else {
+            RpcErrorPayload::new(ErrorCode::InternalError, err)
+        }
+    })?;
+    let has_secret_refs = !crate::secrets::parse_references(&doc.body).is_empty();
+    Ok(RpcResponse::PromptsGet(RemotePromptDocument {
+        id: doc.id,
+        title: doc.title,
+        body: doc.body,
+        tags: doc.tags,
+        updated_at: doc.updated_at,
+        has_secret_refs,
+    }))
+}
+
+fn sanitize_channel_error(raw_error: &str, raw_endpoint: &str, redacted_target: &str) -> String {
+    let trimmed_endpoint = raw_endpoint.trim();
+    if !trimmed_endpoint.is_empty() && raw_error.contains(trimmed_endpoint) {
+        return raw_error.replace(trimmed_endpoint, redacted_target);
+    }
+    raw_error.to_owned()
+}
+
+fn handle_notify_channels_status(ctx: &RpcContext) -> Result<RpcResponse, RpcErrorPayload> {
+    let cfg = load_config(&ctx.db)
+        .map_err(|err| RpcErrorPayload::new(ErrorCode::InternalError, err))?;
+    let records = list_notify_channels(&ctx.db)
+        .map_err(|err| RpcErrorPayload::new(ErrorCode::InternalError, err))?;
+    // Strictly redact endpoint URLs via `redact_url_for_error` and never touch `CredentialStore` (R6, R9).
+    let channels = records
+        .into_iter()
+        .map(|rec| {
+            let redacted_target = redact_url_for_error(&rec.endpoint_url);
+            let last_error = rec
+                .last_error
+                .map(|err| sanitize_channel_error(&err, &rec.endpoint_url, &redacted_target));
+            RemoteNotifyChannelStatus {
+                id: rec.channel_id,
+                name: rec.name,
+                kind: rec.kind,
+                enabled: rec.enabled,
+                redacted_target,
+                last_sent_at: rec.last_sent_at,
+                last_status: rec.last_status,
+                last_error,
+            }
+        })
+        .collect();
+    Ok(RpcResponse::NotifyChannelsStatus {
+        always_external: cfg.notify_always_external,
+        channels,
+    })
+}
+
+async fn handle_notify_channel_test(
+    ctx: &RpcContext,
+    channel_id: &str,
+) -> Result<RpcResponse, RpcErrorPayload> {
+    handle_notify_channel_test_with_creds(ctx, channel_id, &AppCredentialStore).await
+}
+
+async fn handle_notify_channel_test_with_creds(
+    ctx: &RpcContext,
+    channel_id: &str,
+    creds: &(dyn CredentialStore + Sync),
+) -> Result<RpcResponse, RpcErrorPayload> {
+    let trimmed = channel_id.trim();
+    if trimmed.is_empty() {
+        return Err(RpcErrorPayload::new(
+            ErrorCode::InvalidRequest,
+            "channel_id is required",
+        ));
+    }
+    let cfg = load_config(&ctx.db)
+        .map_err(|err| RpcErrorPayload::new(ErrorCode::InternalError, err))?;
+    let result = send_test_channel(&ctx.db, creds, trimmed, &cfg.host_id, &cfg.host_name)
+        .await
+        .map_err(|err| {
+            if err.contains("不存在") {
+                RpcErrorPayload::new(ErrorCode::NotFound, err)
+            } else {
+                RpcErrorPayload::new(ErrorCode::InternalError, err)
+            }
+        })?;
+    Ok(RpcResponse::NotifyChannelTest {
+        ok: result.ok,
+        status_code: result.status_code,
+        error: result.error,
     })
 }
 
@@ -2968,6 +3245,7 @@ mod tests {
                         items,
                         truncated,
                         is_git_repo,
+                        drives: _,
                     },
             } => {
                 let canon = root.path().canonicalize().unwrap();
@@ -3673,5 +3951,597 @@ mod tests {
         )
         .expect_err("remote PTY resume with non-empty initial_prompt must fail");
         assert_eq!(remote_err.code, ErrorCode::InvalidRequest);
+    }
+
+    #[tokio::test]
+    async fn normalize_display_path_and_drive_enumeration_strip_windows_verbatim_prefixes() {
+        use mobile_protocol::{RemoteLaunchInteraction, RemoteLaunchMode, RemoteLaunchRequest};
+
+        // 1. Direct verbatim prefix stripping across drive, root, UNC, mixed case, and POSIX paths.
+        assert_eq!(
+            super::normalize_display_path(r"\\?\C:\Users\dev\cliora"),
+            r"C:\Users\dev\cliora"
+        );
+        assert_eq!(super::normalize_display_path(r"\\?\C:\"), r"C:\");
+        assert_eq!(super::normalize_display_path(r"\\?\D:"), r"D:");
+        assert_eq!(
+            super::normalize_display_path(r"\\?\UNC\fileserver\share\repo"),
+            r"\\fileserver\share\repo"
+        );
+        assert_eq!(
+            super::normalize_display_path(r"\\?\unc\fileserver\share\repo"),
+            r"\\fileserver\share\repo"
+        );
+        assert_eq!(
+            super::normalize_display_path(r"\\?\Unc\fileserver\share"),
+            r"\\fileserver\share"
+        );
+        assert_eq!(super::normalize_display_path("/srv/app"), "/srv/app");
+        assert_eq!(
+            super::normalize_display_path(r"C:\Users\dev"),
+            r"C:\Users\dev"
+        );
+
+        // 2. `expand_local_path` strips verbatim prefixes on input.
+        assert_eq!(
+            super::expand_local_path(r"  \\?\C:\Users\dev\app  ")
+                .unwrap()
+                .to_string_lossy(),
+            r"C:\Users\dev\app"
+        );
+        assert_eq!(
+            super::expand_local_path(r"\\?\UNC\nas\code\proj")
+                .unwrap()
+                .to_string_lossy(),
+            r"\\nas\code\proj"
+        );
+
+        // 3. `enumerate_drives_with` produces canonical sorted drive roots.
+        let drives = super::enumerate_drives_with(|root| matches!(root, r"C:\" | r"D:\" | r"Z:\"));
+        assert_eq!(drives, vec![r"C:\".to_owned(), r"D:\".to_owned(), r"Z:\".to_owned()]);
+
+        // 3b. SSH remote git detection helper returns true on Some, degrades to false on None/Err.
+        assert!(super::remote_git_context_is_repo::<&str>(Ok(Some(
+            crate::git_context::GitContext {
+                branch: Some("main".to_owned()),
+                commit: None,
+                worktree: None,
+                repository: Some("cliora".to_owned()),
+                main_checkout: Some("/srv/cliora".to_owned()),
+            }
+        ))));
+        assert!(!super::remote_git_context_is_repo::<&str>(Ok(None)));
+        assert!(!super::remote_git_context_is_repo::<&str>(Err("ssh timeout")));
+
+        // 4. `build_launch_envelope` strips verbatim prefixes for both launch and resume inputs.
+        let db = setup_db_with_devices();
+        let launch_env = super::build_launch_envelope(
+            &db,
+            RemoteLaunchRequest {
+                tool_id: "claude_code".into(),
+                interaction: RemoteLaunchInteraction::Acp,
+                project_id: None,
+                workspace_id: None,
+                repository_id: None,
+                directory: Some(r"\\?\C:\Users\dev\repo".into()),
+                worktree_path: None,
+                worktree_mode: None,
+                worktree_base: None,
+                worktree_branch: None,
+                target_id: None,
+                preset_id: None,
+                mode: RemoteLaunchMode::Normal,
+                initial_prompt: None,
+                initial_attachments: Vec::new(),
+                acp_initial_settings: Vec::new(),
+                resume_native_id: None,
+            },
+        )
+        .expect("launch envelope");
+        assert_eq!(
+            launch_env.request.directory.as_deref(),
+            Some(r"C:\Users\dev\repo")
+        );
+
+        let resume_wt_env = super::build_launch_envelope(
+            &db,
+            RemoteLaunchRequest {
+                tool_id: "claude_code".into(),
+                interaction: RemoteLaunchInteraction::Acp,
+                project_id: None,
+                workspace_id: None,
+                repository_id: None,
+                directory: None,
+                worktree_path: Some(r"\\?\UNC\server\share\wt-1".into()),
+                worktree_mode: None,
+                worktree_base: None,
+                worktree_branch: None,
+                target_id: None,
+                preset_id: None,
+                mode: RemoteLaunchMode::Normal,
+                initial_prompt: None,
+                initial_attachments: Vec::new(),
+                acp_initial_settings: Vec::new(),
+                resume_native_id: Some("native-win-1".into()),
+            },
+        )
+        .expect("resume worktree envelope");
+        assert_eq!(
+            resume_wt_env.request.directory.as_deref(),
+            Some(r"\\server\share\wt-1")
+        );
+
+        // 5. `handle_launch_catalog` strips verbatim prefixes from persisted local projects,
+        // and `normalize_workspace_paths` strips manifest/location/worktree verbatim prefixes.
+        db.with_connection(|conn| {
+            conn.execute(
+                "INSERT INTO projects (id, name, path, preferred_tool, last_opened)
+                 VALUES ('proj-win', 'WinApp', ?1, NULL, 100)",
+                [r"\\?\C:\Users\dev\win-app"],
+            )
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+        })
+        .expect("insert verbatim project");
+        let ctx = make_ctx(Arc::clone(&db));
+        match dispatch_rpc(ctx, RpcRequest::LaunchCatalog).await {
+            RpcResult::Ok {
+                data: RpcResponse::LaunchCatalog(catalog),
+            } => {
+                let win_proj = catalog
+                    .projects
+                    .iter()
+                    .find(|p| p["id"] == "proj-win")
+                    .expect("win project present");
+                assert_eq!(win_proj["path"], r"C:\Users\dev\win-app");
+                assert!(
+                    !win_proj["path"].as_str().unwrap().starts_with(r"\\?\"),
+                    "catalog must never expose \\\\?\\ prefix"
+                );
+            }
+            other => panic!("expected LaunchCatalog, got {other:?}"),
+        }
+
+        let cleaned_ws = super::normalize_workspace_paths(crate::workspaces::Workspace {
+            id: "ws-win".to_owned(),
+            name: "Win Workspace".to_owned(),
+            revision: 1,
+            manifest_path: Some(r"\\?\C:\Users\dev\ws\manifest.json".to_owned()),
+            manifest_revision: Some(1),
+            error: None,
+            repositories: vec![crate::workspaces::WorkspaceRepository {
+                id: "repo-1".to_owned(),
+                name: "Repo".to_owned(),
+                favorite: false,
+                locations: vec![crate::workspaces::WorkspaceLocation {
+                    id: "loc-1".to_owned(),
+                    host_id: "host-1".to_owned(),
+                    path: Some(r"\\?\UNC\fileserver\share\repo".to_owned()),
+                    project_id: None,
+                    target_id: None,
+                    available: true,
+                    kind: "git".to_owned(),
+                    reason: None,
+                    worktrees: vec![crate::git_context::Worktree {
+                        name: "feat".to_owned(),
+                        branch: Some("feat".to_owned()),
+                        path: r"\\?\C:\Users\dev\wt\feat".to_owned(),
+                        current: false,
+                    }],
+                }],
+            }],
+        });
+        assert_eq!(
+            cleaned_ws.manifest_path.as_deref(),
+            Some(r"C:\Users\dev\ws\manifest.json")
+        );
+        assert_eq!(
+            cleaned_ws.repositories[0].locations[0].path.as_deref(),
+            Some(r"\\fileserver\share\repo")
+        );
+        assert_eq!(
+            cleaned_ws.repositories[0].locations[0].worktrees[0].path,
+            r"C:\Users\dev\wt\feat"
+        );
+    }
+
+    #[tokio::test]
+    async fn acp_subagent_history_authz_extracts_session_id_and_maps_missing_session() {
+        let db = setup_db_with_devices();
+        let req = RpcRequest::AcpSubagentHistory {
+            session_id: "acp-parent-7".to_owned(),
+            child_session_id: "acp-child-3".to_owned(),
+            offset: Some(0),
+            limit: Some(50),
+        };
+        assert_eq!(
+            crate::mobile_remote::authz::extract_session_id(&req),
+            Some("acp-parent-7")
+        );
+
+        let wire = serde_json::to_vec(&WireMessage::Request {
+            id: 301,
+            request: req.clone(),
+        })
+        .unwrap();
+        assert!(matches!(
+            parse_and_authorize(&db, "dev-ro", TransportKind::Lan, &wire),
+            Ok(AuthorizedWireMessage::Request { id: 301, .. })
+        ));
+        assert!(matches!(
+            parse_and_authorize(&db, "dev-ctl", TransportKind::Lan, &wire),
+            Ok(AuthorizedWireMessage::Request { id: 301, .. })
+        ));
+
+        let ctx = make_ctx(db);
+        match dispatch_rpc(ctx, req).await {
+            RpcResult::Err { error } => assert_eq!(error.code, ErrorCode::NotFound),
+            RpcResult::Ok { data } => panic!("expected NotFound for missing parent session, got {data:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn prompts_list_and_get_are_readonly_detect_secret_refs_without_decrypting() {
+        let db = setup_db_with_devices();
+        let secret_uuid = "11111111-1111-4111-8111-111111111111";
+        let secret_placeholder = format!("{{{{cliora-secret:{secret_uuid}}}}}");
+        let padding = "x".repeat(200);
+        let secret_body = format!("Deploy with care. {padding} Token: {secret_placeholder}");
+
+        let plain = crate::prompts::save(
+            &db,
+            &crate::prompts::PromptDraft {
+                id: None,
+                title: "Code Review".to_owned(),
+                body: "Review all changed hunks for edge cases.".to_owned(),
+                scope: crate::prompts::PromptScope::Global,
+                tags: vec!["review".to_owned()],
+                expected_version: None,
+            },
+        )
+        .expect("save plain prompt");
+        let with_secret = crate::prompts::save(
+            &db,
+            &crate::prompts::PromptDraft {
+                id: None,
+                title: "Deploy Prod".to_owned(),
+                body: secret_body.clone(),
+                scope: crate::prompts::PromptScope::Global,
+                tags: vec!["ops".to_owned()],
+                expected_version: None,
+            },
+        )
+        .expect("save secret-ref prompt");
+
+        // Both PromptsList and PromptsGet are ReadOnly and allowed for readonly + control devices.
+        let list_wire = serde_json::to_vec(&WireMessage::Request {
+            id: 401,
+            request: RpcRequest::PromptsList {
+                query: None,
+                limit: Some(20),
+            },
+        })
+        .unwrap();
+        assert!(parse_and_authorize(&db, "dev-ro", TransportKind::Lan, &list_wire).is_ok());
+        assert!(parse_and_authorize(&db, "dev-ctl", TransportKind::Lan, &list_wire).is_ok());
+
+        let get_wire = serde_json::to_vec(&WireMessage::Request {
+            id: 402,
+            request: RpcRequest::PromptsGet {
+                id: with_secret.id.clone(),
+            },
+        })
+        .unwrap();
+        assert!(parse_and_authorize(&db, "dev-ro", TransportKind::Lan, &get_wire).is_ok());
+
+        let ctx = make_ctx(Arc::clone(&db));
+
+        // PromptsList returns accurate `has_secret_refs` even when the secret ref appears past char 160.
+        match dispatch_rpc(
+            ctx.clone(),
+            RpcRequest::PromptsList {
+                query: None,
+                limit: None,
+            },
+        )
+        .await
+        {
+            RpcResult::Ok {
+                data: RpcResponse::PromptsList { items, total },
+            } => {
+                assert_eq!(total, 2);
+                assert_eq!(items.len(), 2);
+                let plain_item = items.iter().find(|i| i.id == plain.id).expect("plain item");
+                assert!(!plain_item.has_secret_refs);
+                let sec_item = items
+                    .iter()
+                    .find(|i| i.id == with_secret.id)
+                    .expect("secret item");
+                assert!(
+                    sec_item.has_secret_refs,
+                    "has_secret_refs must inspect full body beyond 160-char preview"
+                );
+            }
+            other => panic!("expected PromptsList, got {other:?}"),
+        }
+
+        // Filtered query matches by title.
+        match dispatch_rpc(
+            ctx.clone(),
+            RpcRequest::PromptsList {
+                query: Some("deploy".to_owned()),
+                limit: Some(10),
+            },
+        )
+        .await
+        {
+            RpcResult::Ok {
+                data: RpcResponse::PromptsList { items, total },
+            } => {
+                assert_eq!(total, 1);
+                assert_eq!(items[0].id, with_secret.id);
+            }
+            other => panic!("expected filtered PromptsList, got {other:?}"),
+        }
+
+        // PromptsGet returns raw template with unresolved placeholder intact.
+        match dispatch_rpc(
+            ctx.clone(),
+            RpcRequest::PromptsGet {
+                id: with_secret.id.clone(),
+            },
+        )
+        .await
+        {
+            RpcResult::Ok {
+                data: RpcResponse::PromptsGet(doc),
+            } => {
+                assert_eq!(doc.id, with_secret.id);
+                assert_eq!(doc.body, secret_body);
+                assert!(doc.body.contains(&secret_placeholder));
+                assert!(doc.has_secret_refs);
+            }
+            other => panic!("expected PromptsGet, got {other:?}"),
+        }
+
+        // Missing or empty prompt ID errors map cleanly.
+        match dispatch_rpc(
+            ctx.clone(),
+            RpcRequest::PromptsGet {
+                id: "no-such-prompt".to_owned(),
+            },
+        )
+        .await
+        {
+            RpcResult::Err { error } => assert_eq!(error.code, ErrorCode::NotFound),
+            other => panic!("expected NotFound, got {other:?}"),
+        }
+        match dispatch_rpc(
+            ctx,
+            RpcRequest::PromptsGet {
+                id: "   ".to_owned(),
+            },
+        )
+        .await
+        {
+            RpcResult::Err { error } => assert_eq!(error.code, ErrorCode::InvalidRequest),
+            other => panic!("expected InvalidRequest, got {other:?}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn notify_channels_status_redacts_secrets_and_test_enforces_control_async_dispatch() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let db = setup_db_with_devices();
+        let creds = DummyCreds::default();
+        save_config(
+            &db,
+            &creds,
+            MobileRemoteConfigUpdate {
+                notify_always_external: Some(true),
+                ..Default::default()
+            },
+        )
+        .expect("enable always_external");
+
+        // Spin up a one-shot localhost HTTP server returning 200 OK for the async dispatch test.
+        let ok_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ok_port = ok_listener.local_addr().unwrap().port();
+        let ok_server = tokio::spawn(async move {
+            if let Ok((mut stream, _)) = ok_listener.accept().await {
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf).await;
+                let _ = stream
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                    .await;
+            }
+        });
+
+        let secret_bark_key = "SUPER_SECRET_BARK_KEY_12345";
+        let secret_query_token = "TOPSECRET_QUERY_TOKEN_999";
+        let secret_bearer = "BEARER_CREDENTIAL_NEVER_LEAK";
+        let ok_url = format!("http://127.0.0.1:{ok_port}/{secret_bark_key}?token={secret_query_token}");
+
+        let ch_ok = crate::mobile_remote::storage::save_notify_channel(
+            &db,
+            &creds,
+            crate::mobile_remote::storage::NotifyChannelDraft {
+                channel_id: Some("ch-ok".to_owned()),
+                kind: mobile_protocol::NotifyChannelKind::Bark,
+                name: "Primary Bark".to_owned(),
+                endpoint_url: ok_url.clone(),
+                credential: None,
+                enabled: true,
+                events: vec![mobile_protocol::NotifyEventType::Approval],
+            },
+        )
+        .expect("save ok channel");
+        // Seed a legacy-style raw error containing the unredacted URL to verify defensive sanitization.
+        crate::mobile_remote::storage::record_notify_result(
+            &db,
+            &ch_ok.channel_id,
+            "failed",
+            Some(&format!("legacy error for {ok_url}")),
+            1_765_020_000,
+        )
+        .expect("record legacy error");
+
+        // Authz: NotifyChannelsStatus is ReadOnly; NotifyChannelTest is Control (blocked for readonly).
+        let status_wire = serde_json::to_vec(&WireMessage::Request {
+            id: 501,
+            request: RpcRequest::NotifyChannelsStatus,
+        })
+        .unwrap();
+        assert!(parse_and_authorize(&db, "dev-ro", TransportKind::Lan, &status_wire).is_ok());
+        assert!(parse_and_authorize(&db, "dev-ctl", TransportKind::Lan, &status_wire).is_ok());
+
+        let test_wire = serde_json::to_vec(&WireMessage::Request {
+            id: 502,
+            request: RpcRequest::NotifyChannelTest {
+                channel_id: ch_ok.channel_id.clone(),
+            },
+        })
+        .unwrap();
+        let ro_rej = match parse_and_authorize(&db, "dev-ro", TransportKind::Lan, &test_wire) {
+            Ok(_) => panic!("readonly must not call notify_channel_test"),
+            Err(rej) => rej,
+        };
+        assert_eq!(ro_rej.error.code, ErrorCode::ForbiddenReadOnly);
+        assert!(parse_and_authorize(&db, "dev-ctl", TransportKind::Lan, &test_wire).is_ok());
+
+        let ctx = make_ctx(Arc::clone(&db));
+
+        // 1. NotifyChannelsStatus returns redacted target and sanitized error without leaking URL/secrets.
+        match dispatch_rpc(ctx.clone(), RpcRequest::NotifyChannelsStatus).await {
+            RpcResult::Ok {
+                data:
+                    RpcResponse::NotifyChannelsStatus {
+                        always_external,
+                        channels,
+                    },
+            } => {
+                assert!(always_external);
+                assert_eq!(channels.len(), 1);
+                let ch = &channels[0];
+                assert_eq!(ch.id, "ch-ok");
+                assert_eq!(ch.name, "Primary Bark");
+                assert_eq!(ch.kind, mobile_protocol::NotifyChannelKind::Bark);
+                assert!(ch.enabled);
+                assert_eq!(
+                    ch.redacted_target,
+                    format!("http://127.0.0.1:{ok_port}/<redacted>?<redacted>")
+                );
+                let serialized = serde_json::to_string(&channels).unwrap();
+                assert!(!serialized.contains(secret_bark_key), "leaked path secret: {serialized}");
+                assert!(!serialized.contains(secret_query_token), "leaked query secret: {serialized}");
+                assert!(!serialized.contains(secret_bearer), "leaked credential: {serialized}");
+                assert!(
+                    ch.last_error
+                        .as_deref()
+                        .is_some_and(|e| e.contains("<redacted>") && !e.contains(secret_bark_key)),
+                    "last_error must be sanitized: {:?}",
+                    ch.last_error
+                );
+            }
+            other => panic!("expected NotifyChannelsStatus, got {other:?}"),
+        }
+
+        // 2. Async `dispatch_rpc(NotifyChannelTest)` awaits `send_test_channel` and returns status_code=200.
+        match dispatch_rpc(
+            ctx.clone(),
+            RpcRequest::NotifyChannelTest {
+                channel_id: "ch-ok".to_owned(),
+            },
+        )
+        .await
+        {
+            RpcResult::Ok {
+                data:
+                    RpcResponse::NotifyChannelTest {
+                        ok,
+                        status_code,
+                        error,
+                    },
+            } => {
+                assert!(ok);
+                assert_eq!(status_code, Some(200));
+                assert!(error.is_none());
+            }
+            other => panic!("expected NotifyChannelTest ok=true, got {other:?}"),
+        }
+        let _ = ok_server.await;
+
+        // 3. Test non-2xx HTTP 401 with stored credential via `handle_notify_channel_test_with_creds`.
+        let err_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let err_port = err_listener.local_addr().unwrap().port();
+        let err_server = tokio::spawn(async move {
+            if let Ok((mut stream, _)) = err_listener.accept().await {
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf).await;
+                let _ = stream
+                    .write_all(b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 4\r\n\r\ndeny")
+                    .await;
+            }
+        });
+        let err_url = format!("http://127.0.0.1:{err_port}/{secret_bark_key}?token={secret_query_token}");
+        crate::mobile_remote::storage::save_notify_channel(
+            &db,
+            &creds,
+            crate::mobile_remote::storage::NotifyChannelDraft {
+                channel_id: Some("ch-401".to_owned()),
+                kind: mobile_protocol::NotifyChannelKind::Webhook,
+                name: "Auth Webhook".to_owned(),
+                endpoint_url: err_url,
+                credential: Some(secret_bearer.to_owned()),
+                enabled: true,
+                events: vec![mobile_protocol::NotifyEventType::Failure],
+            },
+        )
+        .expect("save 401 channel");
+
+        match super::handle_notify_channel_test_with_creds(&ctx, "ch-401", &creds).await {
+            Ok(RpcResponse::NotifyChannelTest {
+                ok,
+                status_code,
+                error,
+            }) => {
+                assert!(!ok);
+                assert_eq!(status_code, Some(401));
+                let msg = error.expect("401 error message");
+                assert!(msg.contains("401"));
+                assert!(msg.contains("<redacted>"));
+                assert!(!msg.contains(secret_bark_key));
+                assert!(!msg.contains(secret_query_token));
+                assert!(!msg.contains(secret_bearer));
+            }
+            other => panic!("expected NotifyChannelTest 401 failure, got {other:?}"),
+        }
+        let _ = err_server.await;
+
+        // 4. Missing & blank channel_id map to NotFound / InvalidRequest.
+        match dispatch_rpc(
+            ctx.clone(),
+            RpcRequest::NotifyChannelTest {
+                channel_id: "missing-channel".to_owned(),
+            },
+        )
+        .await
+        {
+            RpcResult::Err { error } => assert_eq!(error.code, ErrorCode::NotFound),
+            other => panic!("expected NotFound, got {other:?}"),
+        }
+        match dispatch_rpc(
+            ctx,
+            RpcRequest::NotifyChannelTest {
+                channel_id: "   ".to_owned(),
+            },
+        )
+        .await
+        {
+            RpcResult::Err { error } => assert_eq!(error.code, ErrorCode::InvalidRequest),
+            other => panic!("expected InvalidRequest, got {other:?}"),
+        }
     }
 }

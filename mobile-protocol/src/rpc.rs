@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::authz::{AuthzTier, DevicePermission};
 use crate::error::RpcErrorPayload;
 use crate::identity::TransportKind;
+use crate::notify::NotifyChannelKind;
 
 /// Top-level message carried inside an authenticated `SessionCipher` encrypted frame.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -358,6 +359,15 @@ pub enum RpcRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         limit: Option<u32>,
     },
+    /// Lazily load bounded read-only history for a reference-backed subagent session (R5).
+    AcpSubagentHistory {
+        session_id: String,
+        child_session_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        offset: Option<usize>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<usize>,
+    },
 
     // --- ACP control operations (Control) ---
     AcpSendPrompt {
@@ -557,6 +567,28 @@ pub enum RpcRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         days: Option<u32>,
     },
+
+    // --- Read-only saved Prompt template insertion (R5, R9 — ReadOnly, never decrypts secrets) ---
+    /// List/search saved desktop prompt templates (read-only; method name intentionally avoids
+    /// `prompt_library` / `secret` substrings for older-host `unknown variant` compatibility).
+    PromptsList {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<usize>,
+    },
+    /// Fetch one saved desktop prompt template's raw text (unresolved placeholders only).
+    PromptsGet {
+        id: String,
+    },
+
+    // --- Offline external notification channel status & diagnostic test (R6, R9, R11) ---
+    /// Query desensitized status of configured desktop Webhook/ntfy/Bark channels (ReadOnly).
+    NotifyChannelsStatus,
+    /// Trigger one desensitized diagnostic test notification on a configured channel (Control).
+    NotifyChannelTest {
+        channel_id: String,
+    },
 }
 
 impl RpcRequest {
@@ -577,6 +609,7 @@ impl RpcRequest {
             Self::AcpListCheckpoints { .. } => "acp_list_checkpoints",
             Self::AcpPreviewRewind { .. } => "acp_preview_rewind",
             Self::AcpListFiles { .. } => "acp_list_files",
+            Self::AcpSubagentHistory { .. } => "acp_subagent_history",
             Self::AcpSendPrompt { .. } => "acp_send_prompt",
             Self::AcpStopTurn { .. } => "acp_stop_turn",
             Self::AcpForceStop { .. } => "acp_force_stop",
@@ -617,6 +650,10 @@ impl RpcRequest {
             Self::OverviewHistoryList { .. } => "overview_history_list",
             Self::OverviewHistoryDetail { .. } => "overview_history_detail",
             Self::OverviewUsageReport { .. } => "overview_usage_report",
+            Self::PromptsList { .. } => "prompts_list",
+            Self::PromptsGet { .. } => "prompts_get",
+            Self::NotifyChannelsStatus => "notify_channels_status",
+            Self::NotifyChannelTest { .. } => "notify_channel_test",
         }
     }
 
@@ -637,6 +674,7 @@ impl RpcRequest {
             | Self::AcpListCheckpoints { .. }
             | Self::AcpPreviewRewind { .. }
             | Self::AcpListFiles { .. }
+            | Self::AcpSubagentHistory { .. }
             | Self::PtyListSessions
             | Self::PtyReplay { .. }
             | Self::LaunchCatalog
@@ -646,7 +684,10 @@ impl RpcRequest {
             | Self::OverviewRefreshQuota { .. }
             | Self::OverviewHistoryList { .. }
             | Self::OverviewHistoryDetail { .. }
-            | Self::OverviewUsageReport { .. } => AuthzTier::ReadOnly,
+            | Self::OverviewUsageReport { .. }
+            | Self::PromptsList { .. }
+            | Self::PromptsGet { .. }
+            | Self::NotifyChannelsStatus => AuthzTier::ReadOnly,
 
             Self::AcpSendPrompt { .. }
             | Self::AcpStopTurn { .. }
@@ -674,7 +715,8 @@ impl RpcRequest {
             | Self::PtySetWidthMode { .. }
             | Self::PtyResize { .. }
             | Self::PtyClose { .. }
-            | Self::AttachRemoteSession { .. } => AuthzTier::Control,
+            | Self::AttachRemoteSession { .. }
+            | Self::NotifyChannelTest { .. } => AuthzTier::Control,
 
             Self::LaunchSession { request } => match request.mode {
                 RemoteLaunchMode::Yolo => AuthzTier::HighRiskPersistent,
@@ -719,6 +761,9 @@ pub fn classify_forbidden_raw_method(method: &str) -> Option<AuthzTier> {
         "ssh_target_write",
         "save_remote_target",
         "delete_remote_target",
+        "save_notify_channel",
+        "upsert_notify_channel",
+        "delete_notify_channel",
     ];
     if HEAVY_CONFIG_KEYWORDS
         .iter()
@@ -879,6 +924,58 @@ pub struct AcpUndoOutcomePayload {
     pub paths: Vec<String>,
 }
 
+/// Sanitized read-only prompt summary returned by `RpcRequest::PromptsList` (R5, R9).
+///
+/// Carries only template preview and metadata; never touches `CredentialStore` or resolves secrets.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RemotePromptSummary {
+    pub id: String,
+    pub title: String,
+    pub preview: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    #[serde(default)]
+    pub favorite: bool,
+    pub updated_at: u64,
+    #[serde(default)]
+    pub has_secret_refs: bool,
+}
+
+/// Sanitized read-only prompt document returned by `RpcRequest::PromptsGet` (R5, R9).
+///
+/// `body` contains only raw template text (including any unresolved `{{cliora-secret:<uuid>}}`
+/// placeholders); desktop never decrypts or returns secret values.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RemotePromptDocument {
+    pub id: String,
+    pub title: String,
+    pub body: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    pub updated_at: u64,
+    #[serde(default)]
+    pub has_secret_refs: bool,
+}
+
+/// Desensitized status of one configured desktop offline notification channel (R6, R9, R11).
+///
+/// Structurally omits raw `endpoint_url` and credentials; `redacted_target` carries only the
+/// redacted `scheme://host[:port]/<redacted>` summary.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RemoteNotifyChannelStatus {
+    pub id: String,
+    pub name: String,
+    pub kind: NotifyChannelKind,
+    pub enabled: bool,
+    pub redacted_target: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_sent_at: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_status: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+}
+
 /// Typed RPC responses matching `RpcRequest`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "payload", rename_all = "snake_case")]
@@ -916,6 +1013,7 @@ pub enum RpcResponse {
     AcpFiles {
         files: serde_json::Value,
     },
+    AcpSubagentHistory(serde_json::Value),
     AcpRewindPreview {
         preview: serde_json::Value,
     },
@@ -938,6 +1036,8 @@ pub enum RpcResponse {
         truncated: bool,
         #[serde(default)]
         is_git_repo: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        drives: Vec<String>,
     },
     WorktreeBasePreview {
         preview: serde_json::Value,
@@ -963,6 +1063,22 @@ pub enum RpcResponse {
     OverviewUsageReport {
         report: serde_json::Value,
         synced_at: u64,
+    },
+    PromptsList {
+        items: Vec<RemotePromptSummary>,
+        total: usize,
+    },
+    PromptsGet(RemotePromptDocument),
+    NotifyChannelsStatus {
+        always_external: bool,
+        channels: Vec<RemoteNotifyChannelStatus>,
+    },
+    NotifyChannelTest {
+        ok: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        status_code: Option<u16>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
     },
 }
 

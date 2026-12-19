@@ -216,6 +216,7 @@ pub fn extract_session_id(request: &RpcRequest) -> Option<&str> {
         | RpcRequest::AcpListCheckpoints { session_id }
         | RpcRequest::AcpPreviewRewind { session_id, .. }
         | RpcRequest::AcpListFiles { session_id, .. }
+        | RpcRequest::AcpSubagentHistory { session_id, .. }
         | RpcRequest::AcpSendPrompt { session_id, .. }
         | RpcRequest::AcpStopTurn { session_id }
         | RpcRequest::AcpForceStop { session_id }

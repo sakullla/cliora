@@ -15,10 +15,11 @@ use mobile_protocol::{
     PairResponse, PairingTicket, PairingTicketStore, ProtocolError, PtyGridState, PtyReplayPayload,
     PtyWidthOwner, PublicIdentity, RelayErrorCode, RelayFrame, RelayRegister, RelayRegistered,
     RelayRole, RemoteAcpAttachment, RemoteAuditEntry, RemoteEvent, RemoteLaunchInteraction,
-    RemoteLaunchMode, RemoteLaunchRequest, RewindTarget, RpcErrorPayload, RpcRequest, RpcResponse,
-    RpcResult, SecretApprovalReadonlyNotice, ServerHandshake, SessionKind, SubscribeResult,
-    TransportKind, WireMessage, WorkbenchSnapshotPayload, DEFAULT_RELAY_AUTH_SKEW_SECS,
-    MAX_FRAME_BYTES, MAX_PLAINTEXT_BYTES, MAX_RELAY_CONN_ID_LEN, PAIRING_URI_PREFIX, PROTOCOL_NAME,
+    RemoteLaunchMode, RemoteLaunchRequest, RemoteNotifyChannelStatus, RemotePromptDocument,
+    RemotePromptSummary, RewindTarget, RpcErrorPayload, RpcRequest, RpcResponse, RpcResult,
+    SecretApprovalReadonlyNotice, ServerHandshake, SessionKind, SubscribeResult, TransportKind,
+    WireMessage, WorkbenchSnapshotPayload, DEFAULT_RELAY_AUTH_SKEW_SECS, MAX_FRAME_BYTES,
+    MAX_PLAINTEXT_BYTES, MAX_RELAY_CONN_ID_LEN, PAIRING_URI_PREFIX, PROTOCOL_NAME,
     PROTOCOL_VERSION,
 };
 
@@ -1457,6 +1458,7 @@ fn rpc_event_attention_and_secret_notice_roundtrips() {
                     items: vec!["/Users/dev/app".to_owned(), "/Users/dev/docs".to_owned()],
                     truncated: false,
                     is_git_repo: true,
+                    drives: Vec::new(),
                 },
             },
         },
@@ -1847,7 +1849,205 @@ fn backward_compatible_launch_catalog_and_launch_request_serde() {
             items: vec!["/srv/app".to_owned()],
             truncated: false,
             is_git_repo: false,
+            drives: Vec::new(),
         }
     );
+}
+
+#[test]
+fn incremental_r2_r5_r6_rpcs_roundtrip_authz_and_legacy_host_compat() {
+    let readonly = AuthzPolicy::new(true, false, DevicePermission::Readonly, false);
+    let control_locked = AuthzPolicy::new(true, false, DevicePermission::Control, false);
+
+    // 1. ReadOnly incremental RPCs (AcpSubagentHistory, PromptsList, PromptsGet, NotifyChannelsStatus).
+    let readonly_cases: Vec<(RpcRequest, &str)> = vec![
+        (
+            RpcRequest::AcpSubagentHistory {
+                session_id: "acp-parent-1".to_owned(),
+                child_session_id: "acp-child-9".to_owned(),
+                offset: Some(10),
+                limit: Some(50),
+            },
+            "acp_subagent_history",
+        ),
+        (
+            RpcRequest::AcpSubagentHistory {
+                session_id: "acp-parent-1".to_owned(),
+                child_session_id: "acp-child-9".to_owned(),
+                offset: None,
+                limit: None,
+            },
+            "acp_subagent_history",
+        ),
+        (
+            RpcRequest::PromptsList {
+                query: Some("review".to_owned()),
+                limit: Some(25),
+            },
+            "prompts_list",
+        ),
+        (
+            RpcRequest::PromptsList {
+                query: None,
+                limit: None,
+            },
+            "prompts_list",
+        ),
+        (
+            RpcRequest::PromptsGet {
+                id: "prompt-1".to_owned(),
+            },
+            "prompts_get",
+        ),
+        (RpcRequest::NotifyChannelsStatus, "notify_channels_status"),
+    ];
+
+    for (idx, (req, expected_method)) in readonly_cases.into_iter().enumerate() {
+        assert_eq!(req.method_name(), expected_method);
+        assert_eq!(req.authz_tier(), AuthzTier::ReadOnly);
+        assert_eq!(
+            classify_forbidden_raw_method(expected_method),
+            None,
+            "method '{expected_method}' must never hit legacy forbidden redlines"
+        );
+        assert!(authorize(&readonly, req.authz_tier(), req.method_name()).is_ok());
+        assert!(authorize(&control_locked, req.authz_tier(), req.method_name()).is_ok());
+
+        let wire = WireMessage::Request {
+            id: (idx + 1) as u64,
+            request: req,
+        };
+        let encoded = serde_json::to_value(&wire).expect("serialize wire request");
+        assert_eq!(encoded["request"]["method"], expected_method);
+        let decoded: WireMessage =
+            serde_json::from_value(encoded).expect("deserialize wire request");
+        assert_eq!(decoded, wire);
+    }
+
+    // 2. NotifyChannelTest is Control tier (rejected for readonly, allowed for control).
+    let notify_test = RpcRequest::NotifyChannelTest {
+        channel_id: "ch-bark-1".to_owned(),
+    };
+    assert_eq!(notify_test.method_name(), "notify_channel_test");
+    assert_eq!(notify_test.authz_tier(), AuthzTier::Control);
+    assert_eq!(classify_forbidden_raw_method("notify_channel_test"), None);
+    assert_eq!(
+        authorize(&readonly, notify_test.authz_tier(), notify_test.method_name())
+            .expect_err("readonly must not trigger test notification")
+            .code,
+        ErrorCode::ForbiddenReadOnly
+    );
+    assert!(authorize(&control_locked, notify_test.authz_tier(), notify_test.method_name()).is_ok());
+    let notify_test_wire = WireMessage::Request {
+        id: 77,
+        request: notify_test,
+    };
+    let encoded_nt = serde_json::to_value(&notify_test_wire).unwrap();
+    assert_eq!(encoded_nt["request"]["method"], "notify_channel_test");
+    assert_eq!(
+        serde_json::from_value::<WireMessage>(encoded_nt).unwrap(),
+        notify_test_wire
+    );
+
+    // 3. Heavy-config probes for notify channel mutation remain structurally excluded & classified.
+    for forbidden_notify_write in [
+        "save_notify_channel",
+        "upsert_notify_channel",
+        "delete_notify_channel",
+        "prompt_library_save",
+    ] {
+        assert!(
+            serde_json::from_value::<RpcRequest>(serde_json::json!({
+                "method": forbidden_notify_write,
+                "params": {}
+            }))
+            .is_err()
+        );
+        assert_eq!(
+            classify_forbidden_raw_method(forbidden_notify_write),
+            Some(AuthzTier::ForbiddenHeavyConfig)
+        );
+    }
+
+    // 4. Response wire roundtrips (including Directories with Windows drives & skip_serializing_if).
+    let empty_drives = RpcResponse::Directories {
+        parent: "/srv/app".to_owned(),
+        items: vec!["/srv/app/src".to_owned()],
+        truncated: false,
+        is_git_repo: true,
+        drives: Vec::new(),
+    };
+    let empty_drives_val = serde_json::to_value(&empty_drives).unwrap();
+    assert!(
+        empty_drives_val["payload"].get("drives").is_none(),
+        "empty drives must be omitted for compact wire payload"
+    );
+
+    let responses = vec![
+        RpcResponse::Directories {
+            parent: r"C:\".to_owned(),
+            items: vec![r"C:\Users".to_owned()],
+            truncated: false,
+            is_git_repo: false,
+            drives: vec![r"C:\".to_owned(), r"D:\".to_owned()],
+        },
+        RpcResponse::AcpSubagentHistory(serde_json::json!({
+            "sessionId": "acp-child-9",
+            "items": [],
+            "truncated": false,
+            "totalItems": 0,
+            "nextOffset": null,
+            "error": null
+        })),
+        RpcResponse::PromptsList {
+            items: vec![RemotePromptSummary {
+                id: "p-1".to_owned(),
+                title: "Code Review".to_owned(),
+                preview: "Review diff carefully".to_owned(),
+                tags: vec!["review".to_owned()],
+                favorite: true,
+                updated_at: 1_765_010_000,
+                has_secret_refs: false,
+            }],
+            total: 1,
+        },
+        RpcResponse::PromptsGet(RemotePromptDocument {
+            id: "p-2".to_owned(),
+            title: "Deploy Helper".to_owned(),
+            body: "Use token {{cliora-secret:11111111-1111-4111-8111-111111111111}}".to_owned(),
+            tags: vec!["ops".to_owned()],
+            updated_at: 1_765_010_100,
+            has_secret_refs: true,
+        }),
+        RpcResponse::NotifyChannelsStatus {
+            always_external: true,
+            channels: vec![RemoteNotifyChannelStatus {
+                id: "ch-1".to_owned(),
+                name: "My Bark".to_owned(),
+                kind: NotifyChannelKind::Bark,
+                enabled: true,
+                redacted_target: "https://api.day.app/<redacted>".to_owned(),
+                last_sent_at: Some(1_765_010_200),
+                last_status: Some("ok".to_owned()),
+                last_error: None,
+            }],
+        },
+        RpcResponse::NotifyChannelTest {
+            ok: true,
+            status_code: Some(200),
+            error: None,
+        },
+    ];
+
+    for (idx, resp) in responses.into_iter().enumerate() {
+        let wire = WireMessage::Response {
+            id: (idx + 200) as u64,
+            result: RpcResult::Ok { data: resp },
+        };
+        let encoded = serde_json::to_value(&wire).expect("serialize wire response");
+        let decoded: WireMessage =
+            serde_json::from_value(encoded).expect("deserialize wire response");
+        assert_eq!(decoded, wire);
+    }
 }
 

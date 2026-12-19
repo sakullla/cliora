@@ -73,6 +73,8 @@ pub struct NotifyDeliveryResult {
     pub channel_id: String,
     pub ok: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status_code: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
     pub sent_at: u64,
 }
@@ -159,17 +161,34 @@ pub async fn deliver_to_channel(
     credential: Option<&str>,
     notification: &DesensitizedNotification,
 ) -> Result<(), String> {
+    deliver_to_channel_with_status(client, channel, credential, notification)
+        .await
+        .map(|_| ())
+        .map_err(|(_, err)| err)
+}
+
+/// Same as [`deliver_to_channel`], additionally returning the HTTP status code when the remote
+/// endpoint responded.
+async fn deliver_to_channel_with_status(
+    client: &reqwest::Client,
+    channel: &NotifyChannelRecord,
+    credential: Option<&str>,
+    notification: &DesensitizedNotification,
+) -> Result<u16, (Option<u16>, String)> {
     if notification.has_unsafe_content() {
-        return Err("通知载荷未通过脱敏安全检查，已中止发送".into());
+        return Err((None, "通知载荷未通过脱敏安全检查，已中止发送".into()));
     }
 
     let endpoint = channel.endpoint_url.trim();
     match url::Url::parse(endpoint) {
         Ok(parsed) if matches!(parsed.scheme(), "http" | "https") && parsed.host_str().is_some() => {}
         _ => {
-            return Err(format!(
-                "通知地址格式无效（仅支持 http/https）：{}",
-                redact_url_for_error(endpoint)
+            return Err((
+                None,
+                format!(
+                    "通知地址格式无效（仅支持 http/https）：{}",
+                    redact_url_for_error(endpoint)
+                ),
             ));
         }
     }
@@ -222,12 +241,13 @@ pub async fn deliver_to_channel(
     let response = req
         .send()
         .await
-        .map_err(|err| classify_reqwest_error(&err, endpoint))?;
+        .map_err(|err| (None, classify_reqwest_error(&err, endpoint)))?;
     let status = response.status();
+    let code = status.as_u16();
     if !status.is_success() {
-        return Err(classify_http_status(status, endpoint));
+        return Err((Some(code), classify_http_status(status, endpoint)));
     }
-    Ok(())
+    Ok(code)
 }
 
 /// Dispatch a desensitized notification across all enabled matching channels without ever blocking caller.
@@ -279,7 +299,7 @@ pub async fn dispatch_to_matching_channels(
             .ok()
             .flatten();
         let sent_at = unix_now_secs();
-        let res = deliver_to_channel(
+        let res = deliver_to_channel_with_status(
             &client,
             &channel,
             secret.as_ref().map(|s| s.as_str()),
@@ -287,20 +307,22 @@ pub async fn dispatch_to_matching_channels(
         )
         .await;
         match res {
-            Ok(()) => {
+            Ok(code) => {
                 let _ = record_notify_result(db, &channel.channel_id, "ok", None, sent_at);
                 results.push(NotifyDeliveryResult {
                     channel_id: channel.channel_id,
                     ok: true,
+                    status_code: Some(code),
                     error: None,
                     sent_at,
                 });
             }
-            Err(err) => {
+            Err((status_code, err)) => {
                 let _ = record_notify_result(db, &channel.channel_id, "failed", Some(&err), sent_at);
                 results.push(NotifyDeliveryResult {
                     channel_id: channel.channel_id,
                     ok: false,
+                    status_code,
                     error: Some(err),
                     sent_at,
                 });
@@ -338,7 +360,7 @@ pub async fn send_test_channel(
         .build()
         .map_err(|err| format!("无法初始化 HTTP 客户端：{err}"))?;
     let sent_at = unix_now_secs();
-    match deliver_to_channel(
+    match deliver_to_channel_with_status(
         &client,
         &channel,
         secret.as_ref().map(|s| s.as_str()),
@@ -346,20 +368,22 @@ pub async fn send_test_channel(
     )
     .await
     {
-        Ok(()) => {
+        Ok(code) => {
             let _ = record_notify_result(db, channel_id, "ok", None, sent_at);
             Ok(NotifyDeliveryResult {
                 channel_id: channel_id.to_owned(),
                 ok: true,
+                status_code: Some(code),
                 error: None,
                 sent_at,
             })
         }
-        Err(err) => {
+        Err((status_code, err)) => {
             let _ = record_notify_result(db, channel_id, "failed", Some(&err), sent_at);
             Ok(NotifyDeliveryResult {
                 channel_id: channel_id.to_owned(),
                 ok: false,
+                status_code,
                 error: Some(err),
                 sent_at,
             })
