@@ -131,6 +131,12 @@ type HarnessOptions = {
     }
   >;
   worktreeDiffFilesOverride?: Array<Record<string, any>>;
+  extraAdapters?: Array<Record<string, any>>;
+  gitDeliveryStatusOverride?: Record<string, any> | null;
+  mergeShouldConflict?: boolean;
+  lanDiscoveryHosts?: Array<Record<string, any>>;
+  webPushStatusOverride?: Record<string, any>;
+  nativeHistorySessions?: Array<Record<string, any>>;
   redeemShortCodeOutcome?:
     | {
         ok: true;
@@ -1348,6 +1354,7 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
                   yoloSupported: false,
                   launchSupported: true,
                 },
+                ...(opts.extraAdapters ?? []),
               ],
               remote_targets: [
                 {
@@ -1856,6 +1863,408 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
             payload: { ok: true, status_code: 200, error: null },
           };
         }
+        // --- M2 R2 Git Delivery ---
+        case 'git_delivery_status': {
+          const baseStatus = opts.gitDeliveryStatusOverride === null
+            ? { available: false, reason: 'not_a_git_repo', detachedHead: false, ahead: 0, behind: 0, isLinkedWorktree: false, stagedFiles: [], unstagedFiles: [], untrackedFiles: [], conflictedFiles: [], recentCommits: [] }
+            : {
+                available: true,
+                reason: null,
+                repoRoot: '/srv/project/cliora',
+                branch: 'feat/mobile-m2',
+                detachedHead: false,
+                headOid: 'abc1234def5678',
+                upstream: 'origin/feat/mobile-m2',
+                remoteName: 'origin',
+                remoteUrl: 'https://github.com/cliora/cliora.git',
+                ahead: 2,
+                behind: 1,
+                inProgressOp: null,
+                isLinkedWorktree: true,
+                mainCheckout: '/srv/project/cliora',
+                defaultBaseBranch: 'main',
+                stagedFiles: [{ path: 'src/staged.ts', code: 'M', origPath: null }],
+                unstagedFiles: [{ path: 'src/app.ts', code: 'M', origPath: null }],
+                untrackedFiles: [],
+                conflictedFiles: [],
+                recentCommits: [
+                  { oid: 'abc1234def5678', shortOid: 'abc1234', subject: 'feat: mobile M2', author: 'Dev', relativeTime: '5m ago' },
+                ],
+                prCli: 'gh',
+                webPrUrl: 'https://github.com/cliora/cliora/compare/main...feat/mobile-m2',
+                ...(opts.gitDeliveryStatusOverride ?? {}),
+              };
+          return { kind: 'git_delivery_status', payload: { status: baseStatus } };
+        }
+        case 'git_stage': {
+          if (hostA.permission !== 'control' || !hostA.allowPersistentRules) {
+            throw { code: 'forbidden', message: 'HighRiskPersistent required', retryable: false };
+          }
+          return {
+            kind: 'git_delivery_status',
+            payload: {
+              status: {
+                available: true,
+                branch: 'feat/mobile-m2',
+                detachedHead: false,
+                ahead: 2,
+                behind: 1,
+                isLinkedWorktree: true,
+                defaultBaseBranch: 'main',
+                remoteName: 'origin',
+                upstream: 'origin/feat/mobile-m2',
+                stagedFiles: params.unstage
+                  ? []
+                  : [
+                      { path: 'src/staged.ts', code: 'M', origPath: null },
+                      { path: 'src/app.ts', code: 'M', origPath: null },
+                    ],
+                unstagedFiles: params.unstage ? [{ path: 'src/app.ts', code: 'M', origPath: null }] : [],
+                untrackedFiles: [],
+                conflictedFiles: [],
+                recentCommits: [],
+                prCli: 'gh',
+                webPrUrl: 'https://github.com/cliora/cliora/compare/main...feat/mobile-m2',
+              },
+            },
+          };
+        }
+        case 'git_commit': {
+          if (hostA.permission !== 'control' || !hostA.allowPersistentRules) {
+            throw { code: 'forbidden', message: 'HighRiskPersistent required', retryable: false };
+          }
+          return {
+            kind: 'git_commit_result',
+            payload: {
+              result: {
+                oid: 'deadbeef1234',
+                shortOid: 'deadbee',
+                title: params.title,
+                status: {
+                  available: true,
+                  branch: 'feat/mobile-m2',
+                  detachedHead: false,
+                  ahead: 3,
+                  behind: 1,
+                  isLinkedWorktree: true,
+                  defaultBaseBranch: 'main',
+                  remoteName: 'origin',
+                  upstream: 'origin/feat/mobile-m2',
+                  stagedFiles: [],
+                  unstagedFiles: [],
+                  untrackedFiles: [],
+                  conflictedFiles: [],
+                  recentCommits: [
+                    { oid: 'deadbeef1234', shortOid: 'deadbee', subject: params.title, author: 'Dev', relativeTime: 'just now' },
+                  ],
+                  prCli: 'gh',
+                  webPrUrl: 'https://github.com/cliora/cliora/compare/main...feat/mobile-m2',
+                },
+              },
+            },
+          };
+        }
+        case 'git_push': {
+          if (hostA.permission !== 'control' || !hostA.allowPersistentRules) {
+            throw { code: 'forbidden', message: 'HighRiskPersistent required', retryable: false };
+          }
+          return {
+            kind: 'git_push_result',
+            payload: {
+              result: {
+                remote: params.remote || 'origin',
+                branch: 'feat/mobile-m2',
+                upstream: 'origin/feat/mobile-m2',
+                remoteUrl: 'https://github.com/cliora/cliora.git',
+                webPrUrl: 'https://github.com/cliora/cliora/compare/main...feat/mobile-m2',
+                output: 'pushed',
+                status: {
+                  available: true,
+                  branch: 'feat/mobile-m2',
+                  detachedHead: false,
+                  ahead: 0,
+                  behind: 0,
+                  isLinkedWorktree: true,
+                  defaultBaseBranch: 'main',
+                  remoteName: 'origin',
+                  upstream: 'origin/feat/mobile-m2',
+                  stagedFiles: [],
+                  unstagedFiles: [],
+                  untrackedFiles: [],
+                  conflictedFiles: [],
+                  recentCommits: [],
+                  prCli: 'gh',
+                  webPrUrl: 'https://github.com/cliora/cliora/compare/main...feat/mobile-m2',
+                },
+              },
+            },
+          };
+        }
+        case 'git_merge_worktree': {
+          if (hostA.permission !== 'control' || !hostA.allowPersistentRules) {
+            throw { code: 'forbidden', message: 'HighRiskPersistent required', retryable: false };
+          }
+          const isConflict = Boolean(opts.mergeShouldConflict) && !params.keep_conflicts;
+          return {
+            kind: 'git_merge_worktree_result',
+            payload: {
+              result: {
+                outcome: isConflict
+                  ? 'conflictAborted'
+                  : params.keep_conflicts
+                    ? 'conflictKept'
+                    : 'merged',
+                mode: params.mode,
+                sourceBranch: 'feat/mobile-m2',
+                targetBranch: params.target_branch || 'main',
+                conflictedFiles: isConflict || params.keep_conflicts ? ['src/app.ts'] : [],
+                conflictDirectory: params.keep_conflicts ? '/srv/project/cliora' : null,
+                aborted: isConflict,
+                agentHandoffPrompt: params.keep_conflicts ? 'Please resolve conflict in src/app.ts' : null,
+                message: isConflict ? 'Conflict aborted cleanly' : 'Merged into main',
+                status: {
+                  available: true,
+                  branch: 'feat/mobile-m2',
+                  detachedHead: false,
+                  ahead: 0,
+                  behind: 0,
+                  isLinkedWorktree: true,
+                  defaultBaseBranch: 'main',
+                  stagedFiles: [],
+                  unstagedFiles: [],
+                  untrackedFiles: [],
+                  conflictedFiles: [],
+                  recentCommits: [],
+                  prCli: 'gh',
+                  webPrUrl: null,
+                },
+              },
+            },
+          };
+        }
+        case 'git_create_pr': {
+          if (hostA.permission !== 'control' || !hostA.allowPersistentRules) {
+            throw { code: 'forbidden', message: 'HighRiskPersistent required', retryable: false };
+          }
+          return {
+            kind: 'git_create_pr_result',
+            payload: {
+              result: {
+                created: true,
+                cliUsed: 'gh',
+                prUrl: 'https://github.com/cliora/cliora/pull/42',
+                fallbackWebUrl: null,
+                branch: 'feat/mobile-m2',
+                message: 'PR #42 created',
+              },
+            },
+          };
+        }
+        // --- M2 R3 Workspace Read-Only Files ---
+        case 'workspace_list_tree': {
+          const rel = params.relative_path || '';
+          const q = (params.query || '').toLowerCase();
+          const allEntries =
+            rel === 'src'
+              ? [
+                  { name: 'app.ts', path: 'src/app.ts', kind: 'file', sizeBytes: 180, hasChildren: null },
+                  { name: 'logo.png', path: 'src/logo.png', kind: 'file', sizeBytes: 4096, hasChildren: null },
+                  { name: 'huge.log', path: 'src/huge.log', kind: 'file', sizeBytes: 3_500_000, hasChildren: null },
+                ]
+              : [
+                  { name: 'src', path: 'src', kind: 'dir', sizeBytes: null, hasChildren: true },
+                  { name: 'README.md', path: 'README.md', kind: 'file', sizeBytes: 64, hasChildren: null },
+                ];
+          const filtered = q
+            ? allEntries.filter((e) => e.name.toLowerCase().includes(q) || e.path.toLowerCase().includes(q))
+            : allEntries;
+          return {
+            kind: 'workspace_tree',
+            payload: {
+              tree: {
+                root: '/srv/project/cliora',
+                relativePath: rel,
+                entries: filtered,
+                truncated: false,
+                showHidden: Boolean(params.show_hidden),
+              },
+            },
+          };
+        }
+        case 'workspace_read_file': {
+          const p = params.relative_path;
+          if (p.endsWith('.png')) {
+            return {
+              kind: 'workspace_file',
+              payload: {
+                file: {
+                  path: p,
+                  status: 'binary',
+                  content: null,
+                  sizeBytes: 4096,
+                  truncated: false,
+                  language: null,
+                  reason: 'binary_file',
+                },
+              },
+            };
+          }
+          if (p.endsWith('.log')) {
+            return {
+              kind: 'workspace_file',
+              payload: {
+                file: {
+                  path: p,
+                  status: 'tooLarge',
+                  content: null,
+                  sizeBytes: 3_500_000,
+                  truncated: true,
+                  language: null,
+                  reason: 'exceeds_limit',
+                },
+              },
+            };
+          }
+          return {
+            kind: 'workspace_file',
+            payload: {
+              file: {
+                path: p,
+                status: 'ok',
+                content: [
+                  'export function bootMobile() {',
+                  '  const targetToken = "cliora_needle";',
+                  '  const count = 42;',
+                  '  return { targetToken, count };',
+                  '}',
+                ].join('\n'),
+                sizeBytes: 180,
+                totalLines: 5,
+                startLine: 1,
+                endLine: 5,
+                truncated: false,
+                language: 'typescript',
+                reason: null,
+              },
+            },
+          };
+        }
+        // --- M2 R6 Session Maintenance ---
+        case 'acp_compact': {
+          if (hostA.permission !== 'control') {
+            throw { code: 'forbidden', message: 'Read-only device cannot compact', retryable: false };
+          }
+          return { kind: 'action_ack', payload: { settled: true, already_settled: false, detail: 'native' } };
+        }
+        case 'acp_rename_session': {
+          if (hostA.permission !== 'control') {
+            throw { code: 'forbidden', message: 'Read-only device cannot rename', retryable: false };
+          }
+          if (params.session_id === acpSessionA.id) {
+            acpSessionA.customTitle = params.title || null;
+          }
+          return { kind: 'action_ack', payload: { settled: true, already_settled: false } };
+        }
+        case 'acp_set_archived': {
+          if (hostA.permission !== 'control') {
+            throw { code: 'forbidden', message: 'Read-only device cannot archive', retryable: false };
+          }
+          if (params.session_id === acpSessionA.id) {
+            acpSessionA.archived = Boolean(params.archived);
+          }
+          return { kind: 'action_ack', payload: { settled: true, already_settled: false } };
+        }
+        case 'acp_history_list': {
+          const list = opts.nativeHistorySessions ?? [
+            { sessionId: 'native-active-1', title: 'Current Active Thread', updatedAt: '2026-12-19 06:00' },
+            { sessionId: 'native-old-2', title: 'Old Refactoring Thread', updatedAt: '2026-12-18 18:00' },
+          ];
+          return {
+            kind: 'acp_history_list',
+            payload: {
+              page: {
+                sessions: list,
+                nextCursor: null,
+                activeNativeId: 'native-active-1',
+              },
+            },
+          };
+        }
+        case 'acp_history_delete': {
+          if (hostA.permission !== 'control') {
+            throw { code: 'forbidden', message: 'Read-only device cannot delete history', retryable: false };
+          }
+          if (params.native_id === 'native-active-1') {
+            throw { code: 'conflict', message: 'Cannot delete active session', retryable: false };
+          }
+          return { kind: 'action_ack', payload: { settled: true, already_settled: false } };
+        }
+        // --- M2 R9 Web Push ---
+        case 'web_push_status': {
+          return {
+            kind: 'web_push_status',
+            payload: {
+              enabled: true,
+              supported: true,
+              vapid_public_key: 'BEl62iUYgUivxIkv69yViEuiBIa-Ib9-SkvMeAtA3LFgDzkrxZJjSgSnfckjBJuBkr3qBUYIHBQFLXYp5Nksh8U',
+              subscribed: false,
+              subscription_count: 0,
+              companion_entry_url: 'https://studio.tailnet.ts.net',
+              relay_push_available: true,
+              ...(opts.webPushStatusOverride ?? {}),
+            },
+          };
+        }
+        case 'web_push_subscribe': {
+          return {
+            kind: 'web_push_status',
+            payload: {
+              enabled: true,
+              supported: true,
+              vapid_public_key: 'BEl62iUYgUivxIkv69yViEuiBIa-Ib9-SkvMeAtA3LFgDzkrxZJjSgSnfckjBJuBkr3qBUYIHBQFLXYp5Nksh8U',
+              subscribed: true,
+              subscription_count: 1,
+              companion_entry_url: 'https://studio.tailnet.ts.net',
+              relay_push_available: true,
+            },
+          };
+        }
+        case 'web_push_unsubscribe': {
+          return {
+            kind: 'web_push_status',
+            payload: {
+              enabled: true,
+              supported: true,
+              vapid_public_key: 'BEl62iUYgUivxIkv69yViEuiBIa-Ib9-SkvMeAtA3LFgDzkrxZJjSgSnfckjBJuBkr3qBUYIHBQFLXYp5Nksh8U',
+              subscribed: false,
+              subscription_count: 0,
+              companion_entry_url: 'https://studio.tailnet.ts.net',
+              relay_push_available: true,
+            },
+          };
+        }
+        // --- M2 R14 Permission Profile ---
+        case 'acp_set_permission_profile': {
+          if (hostA.permission !== 'control') {
+            throw { code: 'forbidden', message: 'Read-only device cannot change permission profile', retryable: false };
+          }
+          const nextProfile = params.profile;
+          if (nextProfile !== 'manual' && !hostA.allowPersistentRules) {
+            throw { code: 'forbidden', message: 'HighRiskPersistent required to upgrade profile', retryable: false };
+          }
+          if (params.session_id === acpSessionA.id) {
+            acpSessionA.permissionProfile = nextProfile;
+            acpSessionA.autoApprove = nextProfile === 'auto_yolo';
+          }
+          return {
+            kind: 'acp_permission_profile',
+            payload: {
+              session_id: params.session_id,
+              profile: nextProfile,
+              locked: false,
+            },
+          };
+        }
         default:
           throw { code: 'not_found', message: `Unhandled RPC ${method}`, retryable: false };
       }
@@ -2082,7 +2491,21 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
               nativeNotifications: true,
               cameraQrScanner: false,
               photoPicker: true,
+              lanDiscovery: Boolean(opts.lanDiscoveryHosts && opts.lanDiscoveryHosts.length > 0),
             };
+          case 'mobile_discover_lan_hosts':
+            return opts.lanDiscoveryHosts ?? [];
+          case 'mobile_apply_discovered_host_route': {
+            const target = hosts.find((h) => h.hostId === args.hostId);
+            if (!target) {
+              throw { code: 'not_found', message: 'Unpaired host', retryable: false };
+            }
+            target.endpoints = [
+              { kind: 'lan', url: args.wsUrl, priority: 0 },
+              ...target.endpoints.filter((ep: any) => ep.url !== args.wsUrl),
+            ];
+            return { ...target, endpoints: [...target.endpoints] };
+          }
           case 'mobile_list_hosts':
             return { activeHostId, hosts: hosts.map((h) => ({ ...h, endpoints: [...h.endpoints] })) };
           case 'mobile_get_connection_status': {
@@ -4036,7 +4459,7 @@ test('Workbench Windows path titles, UUID noise reduction, compact clear-attenti
   expect(pageErrors).toEqual([]);
 });
 
-test('long mobile ACP history mounts recent messages and reveals older search hits without losing drafts', async ({ page }) => {
+test('long mobile ACP history virtualizes 400 messages and reveals older search hits without losing drafts', async ({ page }) => {
   const timeline = Array.from({ length: 400 }, (_, index) => ({
     kind: 'message',
     id: `history-${index}`,
@@ -4054,13 +4477,22 @@ test('long mobile ACP history mounts recent messages and reveals older search hi
   });
   await page.goto(baseUrl);
   await page.getByTestId('acp-session-card-acp-main').click();
+  await expect(page.getByTestId('acp-virtual-list')).toHaveAttribute('data-virtualized', 'true');
   await expect(page.getByTestId('acp-msg-history-399')).toBeInViewport();
   await expect(page.getByTestId('acp-msg-history-0')).toHaveCount(0);
   const messages = page.locator('[data-item-id^="history-"]');
-  const initial = await messages.count();
-  await page.getByTestId('acp-load-earlier').click();
-  await expect.poll(() => messages.count()).toBeGreaterThan(initial);
-  await expect(page.getByTestId('acp-msg-history-0')).toHaveCount(0);
+  const initialMounted = await messages.count();
+  // Virtualizer mounts only viewport + overscan rows, never all 400 DOM nodes
+  expect(initialMounted).toBeGreaterThan(0);
+  expect(initialMounted).toBeLessThan(60);
+
+  // User scroll-up escapes sticky auto-follow and surfaces jump-to-bottom FAB
+  await page.locator('.session-scroll').evaluate((el) => {
+    el.scrollTop = Math.max(0, el.scrollTop - 1600);
+    el.dispatchEvent(new Event('scroll'));
+  });
+  await expect(page.getByTestId('acp-scroll-bottom-btn')).toBeVisible();
+
   await page.getByTestId('acp-composer-input').fill('unfinished');
   await page.getByTestId('session-more-btn').click();
   await page.getByTestId('acp-menu-search').click();
@@ -5898,6 +6330,346 @@ test('R6 & R9: multi-host concurrent Attention & isolation, host endpoint editor
   await page.getByTestId('nav-hosts').click();
   await expect(page.getByTestId('host-push-unsupported-host-studio')).toBeVisible();
   await assertNoHorizontalOverflow(page, 'r6-hosts-legacy-push-fallback');
+
+  expect(pageErrors).toEqual([]);
+});
+
+test('M2 R5: Virtualized timeline & Rich Markdown (GFM table, task list, lazy Mermaid + toggle + fallback, lazy KaTeX + fallback) at 390x844 & 1280x800 light/dark', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  const richMarkdown = [
+    '### M2 Rich Markdown Verification',
+    '',
+    '- [x] Virtualized ACP timeline ready',
+    '- [ ] Verify Mermaid & KaTeX fallback',
+    '',
+    '| Column Alpha | Column Beta | Column Gamma | Column Delta | Column Epsilon |',
+    '| :--- | :---: | ---: | :--- | :--- |',
+    '| very_long_identifier_token_alpha | 123.45 | 99.9% | mobile_companion_table | local_scroll_only |',
+    '',
+    'Inline energy formula $E = mc^2$ and currency $100 and $200 stay text.',
+    '',
+    '$$',
+    '\\sum_{i=1}^{n} i = \\frac{n(n+1)}{2}',
+    '$$',
+    '',
+    '$$',
+    '\\frac{1}{',
+    '$$',
+    '',
+    '```mermaid',
+    'flowchart LR',
+    '  Phone[Mobile PWA] --> Relay[Self-Hosted Relay]',
+    '  Relay --> Desktop[Cliora Host]',
+    '```',
+    '',
+    '```mermaid',
+    'flowchart INVALID {{{ ???',
+    '```',
+  ].join('\n');
+
+  const timeline = [
+    ...Array.from({ length: 210 }, (_, idx) => ({
+      kind: 'message',
+      id: `m2-hist-${idx}`,
+      role: idx % 2 ? 'agent' : 'user',
+      text: idx === 4 ? 'm2_early_search_target' : `History entry #${idx}`,
+      turnId: `t-${Math.floor(idx / 2)}`,
+      truncated: false,
+      subagent: null,
+      protocolBound: true,
+    })),
+    {
+      kind: 'message',
+      id: 'm2-rich-msg',
+      role: 'agent',
+      text: richMarkdown,
+      turnId: 't-rich',
+      truncated: false,
+      subagent: null,
+      protocolBound: true,
+    },
+  ];
+
+  await installMobileCompanionBridge(page, {
+    paired: true,
+    emptyAttention: true,
+    acpMainOverride: { state: 'ready', pending: [], timeline },
+  });
+
+  await page.goto(baseUrl);
+  await page.getByTestId('acp-session-card-acp-main').click();
+  await expect(page.getByTestId('acp-virtual-list')).toHaveAttribute('data-virtualized', 'true');
+  const renderedRows = await page.locator('[data-acp-virtual-row]').count();
+  expect(renderedRows).toBeLessThan(60);
+
+  // Rich Markdown blocks render cleanly at 390x844 light
+  const richCard = page.getByTestId('acp-msg-m2-rich-msg');
+  await expect(richCard).toBeVisible();
+  await expect(richCard.getByTestId('md-task-list')).toBeVisible();
+  await expect(richCard.getByTestId('md-task-item')).toHaveCount(2);
+  await expect(richCard.getByTestId('md-table-wrap')).toBeVisible();
+  await expect(richCard.getByTestId('md-math-inline').locator('.katex')).toBeVisible();
+  await expect(richCard.getByTestId('md-math-display').locator('.katex')).toBeVisible();
+  await expect(richCard.getByTestId('md-math-display-fallback')).toContainText('\\frac{1}{');
+  await expect(richCard).toContainText('$100 and $200');
+
+  // Lazy Mermaid renders sanitized SVG & toggles to source cleanly; invalid Mermaid falls back safely
+  const mermaidBlocks = richCard.getByTestId('md-mermaid-block');
+  await expect(mermaidBlocks).toHaveCount(2);
+  await expect(mermaidBlocks.nth(0).getByTestId('md-mermaid-diagram').locator('svg')).toBeVisible({ timeout: 10000 });
+  await mermaidBlocks.nth(0).getByTestId('md-mermaid-view-source').click();
+  await expect(mermaidBlocks.nth(0).getByTestId('md-mermaid-source')).toContainText('Mobile PWA');
+  await mermaidBlocks.nth(0).getByTestId('md-mermaid-view-diagram').click();
+  await expect(mermaidBlocks.nth(0).getByTestId('md-mermaid-diagram').locator('svg')).toBeVisible();
+  await expect(mermaidBlocks.nth(1).getByTestId('md-mermaid-fallback')).toBeVisible({ timeout: 10000 });
+
+  await assertNoHorizontalOverflow(page, 'm2-r5-rich-390-light');
+
+  // Search jumps smoothly from bottom of 211-item virtualized list to early item #4
+  await page.getByTestId('session-more-btn').click();
+  await page.getByTestId('acp-menu-search').click();
+  await page.getByTestId('acp-search-input').fill('m2_early_search_target');
+  await expect(page.getByTestId('acp-msg-m2-hist-4')).toBeInViewport();
+  await expect(page.getByTestId('acp-msg-m2-hist-4').locator('mark.acp-search-mark')).toContainText('m2_early_search_target');
+
+  // Close search before resizing to 1280x800 wide dark theme with zero overflow
+  await page.getByTestId('acp-search-close-btn').click();
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.getByTestId('session-more-btn').click();
+  await page.getByTestId('session-theme-toggle').click();
+  await page.keyboard.press('Escape');
+  await assertNoHorizontalOverflow(page, 'm2-r5-rich-1280-dark');
+
+  expect(pageErrors).toEqual([]);
+});
+
+test('M2 R2 & R3: Git Delivery HighRiskPersistent lock/unlock, worktree conflict handoff & Read-Only File Browser line-range quote', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  // 1. Standard Control WITHOUT HighRiskPersistent: Git status visible, write buttons locked
+  await installMobileCompanionBridge(page, {
+    paired: true,
+    permission: 'control',
+    allowPersistentRules: false,
+    emptyAttention: true,
+  });
+  await page.goto(baseUrl);
+  await page.getByTestId('acp-session-card-acp-main').click();
+  await page.getByTestId('session-more-btn').click();
+  await page.getByTestId('acp-menu-diff').click();
+
+  await expect(page.getByTestId('git-delivery-section')).toBeVisible();
+  await expect(page.getByTestId('git-branch-name')).toContainText('feat/mobile-m2');
+  await expect(page.getByTestId('git-ahead-behind')).toContainText('↑2 ↓1');
+  await page.getByTestId('git-actions-toggle-btn').click();
+  await expect(page.getByTestId('git-high-risk-locked-notice')).toBeVisible();
+  await expect(page.getByTestId('git-commit-submit-btn')).toBeDisabled();
+  await expect(page.getByTestId('git-push-btn')).toBeDisabled();
+  await assertNoHorizontalOverflow(page, 'm2-r2-locked-390');
+
+  // 2. Control WITH HighRiskPersistent: Stage, Commit, Push, Worktree Merge conflict abort + handoff, PR & R3 Files
+  await installMobileCompanionBridge(page, {
+    paired: true,
+    permission: 'control',
+    allowPersistentRules: true,
+    mergeShouldConflict: true,
+    emptyAttention: true,
+  });
+  await page.goto(baseUrl);
+  await page.getByTestId('acp-session-card-acp-main').click();
+  await page.getByTestId('session-more-btn').click();
+  await page.getByTestId('acp-menu-diff').click();
+
+  await page.getByTestId('git-actions-toggle-btn').click();
+  await expect(page.getByTestId('git-high-risk-locked-notice')).toHaveCount(0);
+  await page.getByTestId('git-stage-all-btn').click();
+  await page.getByTestId('git-commit-title-input').fill('feat: ship M2 mobile delivery');
+  await page.getByTestId('git-commit-submit-btn').click();
+  await expect(page.getByTestId('mobile-toast')).toContainText('deadbee');
+  await page.getByTestId('git-push-btn').click();
+  await expect(page.getByTestId('mobile-toast')).toContainText('feat/mobile-m2');
+
+  // Merge conflict aborts cleanly, lists conflicted files, and allows handoff to agent
+  await page.getByTestId('git-merge-submit-btn').click();
+  await expect(page.getByTestId('git-merge-conflict-box')).toBeVisible();
+  await expect(page.getByTestId('git-merge-conflict-box')).toContainText('src/app.ts');
+  await page.getByTestId('git-keep-conflicts-btn').click();
+
+  // R3 Read-Only Workspace File Browser + line-range @src/app.ts:L2-L4 insertion
+  await page.getByTestId('session-more-btn').click();
+  await page.getByTestId('acp-menu-files').click();
+  await expect(page.getByTestId('acp-files-panel')).toBeVisible();
+  await page.getByTestId('file-tree-dir-src').click();
+  await expect(page.getByTestId('file-tree-file-src/app.ts')).toBeVisible();
+
+  // Binary and oversized guards
+  await page.getByTestId('file-tree-file-src/logo.png').click();
+  await expect(page.getByTestId('files-binary-notice')).toBeVisible();
+  await page.getByTestId('files-back-to-tree-btn').click();
+  await page.getByTestId('file-tree-file-src/huge.log').click();
+  await expect(page.getByTestId('files-too-large-notice')).toBeVisible();
+  await page.getByTestId('files-back-to-tree-btn').click();
+
+  // Open source file, search inside, select L2-L4, quote into composer
+  await page.getByTestId('file-tree-file-src/app.ts').click();
+  await expect(page.getByTestId('files-code-lines')).toBeVisible();
+  await page.getByTestId('files-in-file-search').fill('cliora_needle');
+  await expect(page.getByTestId('files-search-count')).toContainText('1 / 1');
+  await page.getByTestId('files-line-2').click();
+  await page.getByTestId('files-line-4').click();
+  await expect(page.getByTestId('files-selected-ref')).toHaveText('@src/app.ts:L2-L4');
+  await page.getByTestId('files-quote-range-btn').click();
+  await expect(page.getByTestId('acp-composer-input')).toHaveValue('@src/app.ts:L2-L4 ');
+  await assertNoHorizontalOverflow(page, 'm2-r3-files-390');
+
+  // Verify wide 1280x800 inspector has Files tab too
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.getByTestId('acp-inspector-tab-files').click();
+  await expect(page.getByTestId('acp-files-panel')).toBeVisible();
+  await assertNoHorizontalOverflow(page, 'm2-r3-files-1280');
+
+  expect(pageErrors).toEqual([]);
+});
+
+test('M2 R6, R14 & R16: Session compact/rename/archive/history delete, Permission Profile emergency brake & read-only custom agent badge', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  await installMobileCompanionBridge(page, {
+    paired: true,
+    permission: 'control',
+    allowPersistentRules: false,
+    emptyAttention: true,
+    acpMainOverride: {
+      state: 'ready',
+      pending: [],
+      permissionProfile: 'workspace_safe',
+      permissionProfileLocked: false,
+      autoApprove: false,
+      autoApproveToggle: true,
+    },
+    extraAdapters: [
+      {
+        descriptor: { id: 'custom-stdio-bot', name: 'My Custom Stdio Agent' },
+        installed: true,
+        acpSupported: true,
+        yoloSupported: false,
+        launchSupported: true,
+        custom: true,
+      },
+    ],
+  });
+
+  await page.goto(baseUrl);
+  await page.getByTestId('acp-session-card-acp-main').click();
+  await page.getByTestId('session-more-btn').click();
+
+  // R14: Under Control without HighRiskPersistent, upgrading to Auto-YOLO is locked,
+  // while emergency brake downgrade from Workspace Safe -> Manual IS enabled!
+  await expect(page.getByTestId('acp-profile-opt-auto_yolo')).toBeDisabled();
+  await expect(page.getByTestId('acp-profile-opt-manual')).toBeEnabled();
+  await page.getByTestId('acp-profile-emergency-brake').click();
+  await expect(page.getByTestId('acp-profile-opt-workspace_safe')).toBeDisabled();
+
+  // R6: Compact, Rename, Native History Delete, Archive
+  await page.getByTestId('acp-menu-compact').click();
+  await page.getByTestId('session-more-btn').click();
+  await page.getByTestId('acp-menu-rename').click();
+  await page.getByTestId('acp-rename-input').fill('Sprint 42 Audit');
+  await page.getByTestId('acp-rename-save-btn').click();
+  await expect(page.getByTestId('session-header-title')).toHaveText('Sprint 42 Audit');
+
+  await page.getByTestId('session-more-btn').click();
+  await page.getByTestId('acp-menu-agent-history').click();
+  await expect(page.getByTestId('acp-history-item-native-active-1')).toBeVisible();
+  await expect(page.getByTestId('acp-history-delete-native-active-1')).toHaveCount(0);
+  await page.getByTestId('acp-history-delete-native-old-2').click();
+  await page.getByTestId('acp-history-confirm-delete-native-old-2').click();
+  await expect(page.getByTestId('acp-history-item-native-old-2')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+
+  await page.getByTestId('session-more-btn').click();
+  await page.getByTestId('acp-menu-archive').click();
+  await page.getByTestId('session-back-btn').click();
+  // Archived session is tucked behind toggle on Workbench
+  await expect(page.getByTestId('wb-toggle-archived-btn')).toBeVisible();
+  await page.getByTestId('wb-toggle-archived-btn').click();
+  await expect(page.getByTestId('acp-archived-badge-acp-main')).toBeVisible();
+
+  // R16: Read-only Custom stdio ACP Agent selectable in Launcher with Custom badge (zero edit/delete controls)
+  await page.getByTestId('workbench-quick-launch-btn').click();
+  await page.getByTestId('launcher-chip-tool').click();
+  await expect(page.getByTestId('launcher-custom-badge-custom-stdio-bot')).toBeVisible();
+  await assertNoHorizontalOverflow(page, 'm2-r6-r14-r16-390');
+
+  expect(pageErrors).toEqual([]);
+});
+
+test('M2 R7, R8 & R9: sw.js served cleanly, LAN discovery route update, Route HTTPS guidance, Web Push UI & deep-link jump to Layer-1 dock', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  // 1. Verify /sw.js is served from dist/ with cache safety rules
+  const swResp = await page.request.get(`${baseUrl}/sw.js`);
+  expect(swResp.status()).toBe(200);
+  const swText = await swResp.text();
+  expect(swText).toContain('cliora-pwa-shell-');
+  expect(swText).toContain('CLIORA_NOTIFICATION_CLICK');
+
+  // 2. R9 Deep-link URL (`?hostId=host-studio&sessionId=acp-main&kind=approval`) jumps straight to Layer-1 approval dock
+  await installMobileCompanionBridge(page, {
+    paired: true,
+    permission: 'control',
+    lanDiscoveryHosts: [
+      {
+        hostId: 'host-studio',
+        hostName: 'Studio-Linux',
+        ip: '192.168.1.88',
+        port: 37219,
+        wsUrl: 'ws://192.168.1.88:37219/ws',
+        matchedHostId: 'host-studio',
+        isPaired: true,
+        ipChanged: true,
+      },
+      {
+        hostId: 'host-unknown-lan',
+        hostName: 'Stranger-MacBook',
+        ip: '192.168.1.99',
+        port: 37219,
+        wsUrl: 'ws://192.168.1.99:37219/ws',
+        matchedHostId: null,
+        isPaired: false,
+        ipChanged: false,
+      },
+    ],
+  });
+  await page.goto(`${baseUrl}/?hostId=host-studio&sessionId=acp-main&kind=approval`);
+  await expect(page.getByTestId('acp-session-view')).toBeVisible();
+  await expect(page.getByTestId('acp-action-dock')).toBeVisible();
+  // Deep-link params are scrubbed from URL cleanly
+  expect(page.url()).not.toContain('sessionId=');
+
+  // 3. R8 LAN Discovery & Route Editor HTTPS Guidance + R9 Web Push Panel in HostsView
+  await page.getByTestId('session-back-btn').click();
+  await page.getByTestId('nav-hosts').click();
+  await expect(page.getByTestId('host-webpush-panel-host-studio')).toBeVisible();
+
+  await page.getByTestId('hosts-lan-discover-btn').click();
+  await expect(page.getByTestId('hosts-lan-discover-results')).toBeVisible();
+  await expect(page.getByTestId('lan-update-route-host-studio')).toBeVisible();
+  // Unpaired LAN host NEVER gets an update/connect bypass button
+  await expect(page.getByTestId('lan-update-route-host-unknown-lan')).toHaveCount(0);
+  await page.getByTestId('lan-update-route-host-studio').click();
+  await expect(page.getByTestId('mobile-toast')).toContainText('Studio-Linux');
+
+  // Route Editor displays origin & Tailscale HTTPS setup guidance
+  await page.getByTestId('edit-host-routes-btn-host-studio').click();
+  await expect(page.getByTestId('host-routes-guidance')).toBeVisible();
+  await expect(page.getByTestId('host-routes-use-origin-btn')).toBeVisible();
+  await assertNoHorizontalOverflow(page, 'm2-r8-r9-hosts-390');
 
   expect(pageErrors).toEqual([]);
 });

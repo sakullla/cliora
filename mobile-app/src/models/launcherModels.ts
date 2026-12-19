@@ -160,6 +160,8 @@ export type NormalizedCatalogAdapter = {
   launchSupported: boolean;
   launchReason: string | null;
   remoteAcpRefusal: string | null;
+  /** R16 read-only custom stdio ACP agent marker from desktop `LaunchCatalog`. */
+  custom?: boolean;
 };
 
 type RawDescriptorLike = {
@@ -254,6 +256,7 @@ export function normalizeCatalogAdapters(
       launchSupported,
       launchReason,
       remoteAcpRefusal,
+      custom: Boolean(raw.custom),
     });
   }
 

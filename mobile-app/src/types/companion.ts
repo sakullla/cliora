@@ -46,7 +46,7 @@ import type {
   AcpRevertResult,
   AcpReviewFileDiff,
   AcpSessionConfig,
-  AcpSessionSnapshot,
+  AcpSessionSnapshot as BaseAcpSessionSnapshot,
   AcpSubagentHistory,
   AcpTimelineItem,
   AcpToolCall,
@@ -90,7 +90,6 @@ export type {
   AcpRevertResult,
   AcpReviewFileDiff,
   AcpSessionConfig,
-  AcpSessionSnapshot,
   AcpSubagentHistory,
   AcpTimelineItem,
   AcpToolCall,
@@ -146,6 +145,17 @@ export type {
   WorktreeBasePreview,
 };
 
+/** R14 Shared-Service Tiered Permission Profile (`src-tauri/src/acp/permission_profile.rs`). */
+export type AcpPermissionProfile = 'manual' | 'workspace_safe' | 'auto_yolo';
+
+/** Mobile companion view of `AcpSessionSnapshot` with M2/M4 optional fields (graceful fallback on older hosts). */
+export type AcpSessionSnapshot = BaseAcpSessionSnapshot & {
+  permissionProfile?: AcpPermissionProfile;
+  permissionProfileLocked?: boolean;
+  customTitle?: string | null;
+  archived?: boolean;
+};
+
 /** Mirrors `mobile_protocol::RpcResponse::Directories` with optional Windows logical `drives`. */
 export type DirectoryListingPayload = BaseDirectoryListingPayload & {
   drives?: string[];
@@ -164,6 +174,167 @@ export type NativeCapabilities = {
   nativeNotifications: boolean;
   cameraQrScanner: boolean;
   photoPicker: boolean;
+  lanDiscovery?: boolean;
+};
+
+/** Mirrors R8 `mobile_discover_lan_hosts` entry (`mobile-app/src-tauri/`). */
+export type DiscoveredLanHost = {
+  hostId: string;
+  hostName: string;
+  ip: string;
+  port: number;
+  wsUrl: string;
+  matchedHostId?: string | null;
+  isPaired: boolean;
+  ipChanged: boolean;
+};
+
+// --- R2 Git Delivery Types (`src-tauri/src/git_delivery.rs`, camelCase) ---
+
+export type GitInProgressOp = 'merge' | 'rebase' | 'cherryPick' | 'revert' | 'bisect';
+export type GitPrCliKind = 'gh' | 'glab';
+export type GitMergeMode = 'merge' | 'squash' | 'rebase';
+export type GitMergeOutcome = 'merged' | 'rebased' | 'conflictAborted' | 'conflictKept';
+
+export type GitStatusFile = {
+  path: string;
+  code: string;
+  origPath?: string | null;
+};
+
+export type GitCommitSummary = {
+  oid: string;
+  shortOid: string;
+  subject: string;
+  author: string;
+  relativeTime: string;
+};
+
+export type GitDeliveryStatus = {
+  available: boolean;
+  reason?: string | null;
+  repoRoot?: string | null;
+  branch?: string | null;
+  detachedHead: boolean;
+  headOid?: string | null;
+  upstream?: string | null;
+  remoteName?: string | null;
+  remoteUrl?: string | null;
+  ahead: number;
+  behind: number;
+  inProgressOp?: GitInProgressOp | null;
+  isLinkedWorktree: boolean;
+  mainCheckout?: string | null;
+  defaultBaseBranch?: string | null;
+  stagedFiles: GitStatusFile[];
+  unstagedFiles: GitStatusFile[];
+  untrackedFiles: GitStatusFile[];
+  conflictedFiles: string[];
+  recentCommits: GitCommitSummary[];
+  prCli?: GitPrCliKind | null;
+  webPrUrl?: string | null;
+};
+
+export type GitCommitResult = {
+  oid: string;
+  shortOid: string;
+  title: string;
+  status: GitDeliveryStatus;
+};
+
+export type GitPushResult = {
+  remote: string;
+  branch: string;
+  upstream?: string | null;
+  remoteUrl?: string | null;
+  webPrUrl?: string | null;
+  output: string;
+  status: GitDeliveryStatus;
+};
+
+export type GitMergeWorktreeResult = {
+  outcome: GitMergeOutcome;
+  mode: GitMergeMode;
+  sourceBranch: string;
+  targetBranch: string;
+  conflictedFiles: string[];
+  conflictDirectory?: string | null;
+  aborted: boolean;
+  agentHandoffPrompt?: string | null;
+  message: string;
+  status: GitDeliveryStatus;
+};
+
+export type GitCreatePrResult = {
+  created: boolean;
+  cliUsed?: GitPrCliKind | null;
+  prUrl?: string | null;
+  fallbackWebUrl?: string | null;
+  branch: string;
+  message: string;
+};
+
+// --- R3 Workspace Read-Only File Tree & Code Viewer Types (`src-tauri/src/workspace_files.rs`, camelCase) ---
+
+export type WorkspaceEntryKind = 'dir' | 'file';
+
+export type WorkspaceTreeEntry = {
+  name: string;
+  path: string;
+  kind: WorkspaceEntryKind;
+  sizeBytes?: number | null;
+  hasChildren?: boolean | null;
+};
+
+export type WorkspaceTreeListing = {
+  root: string;
+  relativePath: string;
+  entries: WorkspaceTreeEntry[];
+  truncated: boolean;
+  showHidden: boolean;
+};
+
+export type WorkspaceFileStatus = 'ok' | 'binary' | 'tooLarge';
+
+export type WorkspaceFileContent = {
+  path: string;
+  status: WorkspaceFileStatus;
+  content?: string | null;
+  sizeBytes: number;
+  totalLines?: number | null;
+  startLine?: number | null;
+  endLine?: number | null;
+  truncated: boolean;
+  language?: string | null;
+  reason?: string | null;
+};
+
+// --- R6 Native Agent History List Types ---
+
+export type AcpNativeSessionSummary = {
+  sessionId: string;
+  title?: string | null;
+  cwd?: string | null;
+  updatedAt?: string | null;
+  messageCount?: number | null;
+};
+
+export type AcpHistoryListPage = {
+  sessions: AcpNativeSessionSummary[];
+  nextCursor?: string | null;
+  activeNativeId?: string | null;
+};
+
+// --- R9 Self-Hosted Web Push (VAPID) Status Payload (snake_case) ---
+
+export type WebPushStatusPayload = {
+  enabled: boolean;
+  supported: boolean;
+  vapid_public_key?: string | null;
+  subscribed: boolean;
+  subscription_count: number;
+  companion_entry_url?: string | null;
+  relay_push_available: boolean;
 };
 
 /** Mirrors `mobile-app/src-tauri/src/storage.rs::DeviceIdentitySummary`. */
@@ -298,6 +469,9 @@ export type CatalogAdapter = {
     reason?: string;
   };
   launchSupported?: boolean;
+  /** R16 read-only custom stdio ACP agent marker from desktop `LaunchCatalog`. */
+  custom?: boolean;
+  source?: string | null;
 };
 
 /** Mirrors `mobile_protocol::LaunchCatalogPayload`. */
@@ -591,7 +765,80 @@ export type RpcRequest =
   | { method: 'prompts_list'; params: { query?: string | null; limit?: number | null } }
   | { method: 'prompts_get'; params: { id: string } }
   | { method: 'notify_channels_status' }
-  | { method: 'notify_channel_test'; params: { channel_id: string } };
+  | { method: 'notify_channel_test'; params: { channel_id: string } }
+  // R2 Git Delivery
+  | { method: 'git_delivery_status'; params: { session_id: string } }
+  | {
+      method: 'git_stage';
+      params: { session_id: string; paths?: string[] | null; unstage?: boolean };
+    }
+  | {
+      method: 'git_commit';
+      params: { session_id: string; title: string; body?: string | null; stage_all?: boolean };
+    }
+  | {
+      method: 'git_push';
+      params: { session_id: string; remote?: string | null; set_upstream?: boolean };
+    }
+  | {
+      method: 'git_merge_worktree';
+      params: {
+        session_id: string;
+        mode: GitMergeMode;
+        target_branch?: string | null;
+        keep_conflicts?: boolean;
+        squash_message?: string | null;
+      };
+    }
+  | {
+      method: 'git_create_pr';
+      params: {
+        session_id: string;
+        title: string;
+        body?: string | null;
+        base_branch?: string | null;
+        draft?: boolean;
+      };
+    }
+  // R3 Workspace Read-Only Files
+  | {
+      method: 'workspace_list_tree';
+      params: {
+        session_id: string;
+        relative_path?: string | null;
+        show_hidden?: boolean;
+        query?: string | null;
+        limit?: number | null;
+      };
+    }
+  | {
+      method: 'workspace_read_file';
+      params: {
+        session_id: string;
+        relative_path: string;
+        start_line?: number | null;
+        max_lines?: number | null;
+        max_bytes?: number | null;
+      };
+    }
+  // R6 Session Maintenance
+  | { method: 'acp_compact'; params: { session_id: string } }
+  | { method: 'acp_rename_session'; params: { session_id: string; title: string } }
+  | { method: 'acp_set_archived'; params: { session_id: string; archived: boolean } }
+  | { method: 'acp_history_list'; params: { session_id: string; cursor?: string | null } }
+  | { method: 'acp_history_delete'; params: { session_id: string; native_id: string } }
+  // R9 Web Push (VAPID)
+  | { method: 'web_push_status' }
+  | {
+      method: 'web_push_subscribe';
+      params: { endpoint: string; p256dh: string; auth: string; label?: string | null };
+    }
+  | { method: 'web_push_unsubscribe'; params: { endpoint?: string | null } }
+  // R14 Permission Profile
+  | {
+      method: 'acp_set_permission_profile';
+      params: { session_id: string; profile: AcpPermissionProfile };
+    };
 
 /** Mirrors `mobile_protocol::RpcResponse` (`#[serde(tag = "kind", content = "payload", rename_all = "snake_case")]`). */
 export type RpcResponse =
@@ -630,7 +877,25 @@ export type RpcResponse =
   | { kind: 'prompts_list'; payload: { items: RemotePromptSummary[]; total: number } }
   | { kind: 'prompts_get'; payload: RemotePromptDocument }
   | { kind: 'notify_channels_status'; payload: NotifyChannelsStatusPayload }
-  | { kind: 'notify_channel_test'; payload: NotifyChannelTestPayload };
+  | { kind: 'notify_channel_test'; payload: NotifyChannelTestPayload }
+  // R2 Git Delivery
+  | { kind: 'git_delivery_status'; payload: { status: GitDeliveryStatus } }
+  | { kind: 'git_commit_result'; payload: { result: GitCommitResult } }
+  | { kind: 'git_push_result'; payload: { result: GitPushResult } }
+  | { kind: 'git_merge_worktree_result'; payload: { result: GitMergeWorktreeResult } }
+  | { kind: 'git_create_pr_result'; payload: { result: GitCreatePrResult } }
+  // R3 Workspace Read-Only Files
+  | { kind: 'workspace_tree'; payload: { tree: WorkspaceTreeListing } }
+  | { kind: 'workspace_file'; payload: { file: WorkspaceFileContent } }
+  // R6 Session Maintenance
+  | { kind: 'acp_history_list'; payload: { page: AcpHistoryListPage } }
+  // R9 Web Push (VAPID)
+  | { kind: 'web_push_status'; payload: WebPushStatusPayload }
+  // R14 Permission Profile
+  | {
+      kind: 'acp_permission_profile';
+      payload: { session_id: string; profile: AcpPermissionProfile; locked: boolean };
+    };
 
 /** Mirrors `mobile_protocol::RemoteEvent` (`#[serde(tag = "event", content = "data", rename_all = "snake_case")]`). */
 export type RemoteEvent =
@@ -645,7 +910,12 @@ export type RemoteEvent =
   | { event: 'secret_pending_readonly'; data: SecretApprovalReadonlyNotice }
   | { event: 'secret_pending_cleared'; data: { remaining: number } }
   | { event: 'device_policy_changed'; data: { permission: DevicePermission; allow_persistent_rules: boolean } }
-  | { event: 'host_shutting_down'; data: { reason: string } };
+  | { event: 'host_shutting_down'; data: { reason: string } }
+  | { event: 'session_meta_updated'; data: { session_id: string; custom_title?: string | null; archived: boolean } }
+  | {
+      event: 'acp_permission_profile_changed';
+      data: { session_id: string; profile: AcpPermissionProfile; locked: boolean };
+    };
 
 /** Mirrors `mobile-app/src-tauri/src/connection.rs::CompanionEvent`. */
 export type CompanionEvent =

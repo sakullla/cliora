@@ -20,6 +20,7 @@ import type {
   CompanionEvent,
   ConnectionStatus,
   DeviceIdentitySummary,
+  DiscoveredLanHost,
   HostListResponse,
   HostProfileSummary,
   HostSyncCursors,
@@ -431,6 +432,13 @@ export class WebCompanionEngine {
           ) as T;
         case 'mobile_native_capabilities':
           return this.nativeCapabilities() as T;
+        case 'mobile_discover_lan_hosts':
+          return this.discoverLanHosts() as T;
+        case 'mobile_apply_discovered_host_route':
+          return (await this.applyDiscoveredHostRoute(
+            String(args.hostId ?? ''),
+            String(args.wsUrl ?? ''),
+          )) as T;
         default:
           throw new ProtocolEngineError('invalid_request', `Unknown mobile command '${cmd}'`);
       }
@@ -854,7 +862,31 @@ export class WebCompanionEngine {
       nativeNotifications: hasNotifApi,
       cameraQrScanner: false,
       photoPicker: true,
+      lanDiscovery: false,
     };
+  }
+
+  /** Browser runtime cannot run raw UDP mDNS; gracefully returns empty list (R8). */
+  discoverLanHosts(): DiscoveredLanHost[] {
+    return [];
+  }
+
+  /** Updates a paired host's primary LAN endpoint safely; never bypasses pairing for unknown hosts (R8). */
+  async applyDiscoveredHostRoute(hostId: string, wsUrl: string): Promise<HostProfileSummary> {
+    const existing = this.store.getHost(hostId);
+    if (!existing) {
+      throw new ProtocolEngineError('not_found', `Host '${hostId}' is not paired`);
+    }
+    const trimmed = wsUrl.trim();
+    if (!trimmed.startsWith('ws://') && !trimmed.startsWith('wss://')) {
+      throw new ProtocolEngineError('invalid_request', 'Discovered endpoint must use ws:// or wss://');
+    }
+    const others = existing.endpoints.filter((ep) => ep.url !== trimmed);
+    const merged: EndpointCandidate[] = [
+      { kind: 'lan', url: trimmed, priority: 0 },
+      ...others.map((ep, idx) => ({ ...ep, priority: idx + 1 })),
+    ];
+    return await this.updateHostEndpoints(hostId, merged);
   }
 
   /** Cleanly close all active sockets and timers across all host slots (useful on unload/tests). */

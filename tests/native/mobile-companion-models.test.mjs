@@ -27,6 +27,7 @@ import {
   describeConnectionBanner,
   encodeUtf8Base64,
   evaluateOfflineCacheFreshness,
+  evaluatePermissionProfileSwitch,
   extractDirectoryBasename,
   filterHistoryItems,
   formatCompactCount,
@@ -38,6 +39,7 @@ import {
   formatShortSessionId,
   formatToolDisplayName,
   formatUnreadDocumentTitle,
+  formatWorkspaceLineRangeMention,
   getPtyWidthMode,
   hunkToRemoteHunkRange,
   isLanOnlyEndpoints,
@@ -52,12 +54,14 @@ import {
   normalizeRouteOutcome,
   parseInlineMarkdown,
   parseLightweightMarkdown,
+  parseTaskListItem,
   parseThemePreference,
   PTY_ACCESSORY_KEY_ITEMS,
   ptyBytesPastEnd,
   resolveEffectiveConnectionState,
   resolveMobileTheme,
   resolveNotificationNavigationTarget,
+  resolveSessionPermissionProfile,
   resolveSessionRemoteHost,
   saveSessionDraft,
   shouldAutoConnectOnBootstrap,
@@ -68,6 +72,14 @@ import {
   transitionConnectionStatus,
   validateImageAttachment,
 } from '../../mobile-app/src/models/companionModels.ts';
+import {
+  arrayBufferToBase64Url,
+  buildDeepLinkUrl,
+  classifySwRequestCachePolicy,
+  evaluateWebPushContextSupport,
+  parseDeepLinkParams,
+  urlBase64ToUint8Array,
+} from '../../mobile-app/src/lib/pwaServiceWorker.ts';
 import {
   buildBasicCompatLaunchRequest,
   buildLauncherMruStorageKey,
@@ -2272,4 +2284,229 @@ test('R1 & R2: strips Windows verbatim prefixes, handles mixed slashes/UNC paren
   assert.ok(!OPTIONAL_ANDROID_FEATURES.includes('android.hardware.microphone'));
   assert.ok(!('NSMicrophoneUsageDescription' in REQUIRED_IOS_PLIST_STRINGS));
   assert.ok(!('NSSpeechRecognitionUsageDescription' in REQUIRED_IOS_PLIST_STRINGS));
+});
+
+test('M2 R5: Rich Markdown parser handles GFM task lists, display/inline KaTeX math with currency guards, and unclosed streaming blocks', () => {
+  // GFM task lists
+  assert.deepEqual(parseTaskListItem('[ ] Todo item'), { checked: false, text: 'Todo item' });
+  assert.deepEqual(parseTaskListItem('[x] Done item'), { checked: true, text: 'Done item' });
+  assert.deepEqual(parseTaskListItem('[X] Done upper'), { checked: true, text: 'Done upper' });
+  assert.equal(parseTaskListItem('Regular bullet'), null);
+
+  // Display math (single-line & multi-line) + streaming unclosed fallback
+  const md = [
+    'Before $E = mc^2$ and currency $100 and $200 with code `$x^2$`.',
+    '',
+    '$$',
+    '\\sum_{i=1}^n i = \\frac{n(n+1)}{2}',
+    '$$',
+    '',
+    '$$a^2 + b^2 = c^2$$',
+    '',
+    '$$',
+    'unclosed_streaming_math',
+  ].join('\n');
+
+  const blocks = parseLightweightMarkdown(md);
+  assert.equal(blocks[0].type, 'paragraph');
+  assert.deepEqual(blocks[1], { type: 'math', latex: '\\sum_{i=1}^n i = \\frac{n(n+1)}{2}' });
+  assert.deepEqual(blocks[2], { type: 'math', latex: 'a^2 + b^2 = c^2' });
+  // Unclosed display math stays plain paragraph instead of crashing or swallowing
+  assert.equal(blocks[3].type, 'paragraph');
+  assert.ok(blocks[3].text.includes('unclosed_streaming_math'));
+
+  // Inline math with currency guard
+  const tokens = parseInlineMarkdown(blocks[0].type === 'paragraph' ? blocks[0].text : '');
+  assert.ok(tokens.some((tok) => tok.type === 'math' && tok.text === 'E = mc^2'));
+  assert.ok(tokens.some((tok) => tok.type === 'code' && tok.text === '$x^2$'));
+  // Currency `$100 and $200` MUST NOT become math
+  assert.equal(
+    tokens.some((tok) => tok.type === 'math' && tok.text.includes('100')),
+    false,
+  );
+});
+
+test('M2 R2/R3/R14/R16: Permission profile emergency brake, Git write high-risk gate, line-range mention, and custom agent badge', () => {
+  // R3 line-range mention formatting
+  assert.equal(formatWorkspaceLineRangeMention('src/App.tsx', 12), '@src/App.tsx:L12');
+  assert.equal(formatWorkspaceLineRangeMention('/src/App.tsx', 12, 25), '@src/App.tsx:L12-L25');
+  assert.equal(formatWorkspaceLineRangeMention('src/App.tsx', 25, 12), '@src/App.tsx:L12-L25');
+
+  // R2 & R14 capabilities
+  const ctrlBasic = deriveCapabilities({
+    permission: 'control',
+    allowPersistentRules: false,
+    connectionState: 'connected',
+  });
+  const ctrlHighRisk = deriveCapabilities({
+    permission: 'control',
+    allowPersistentRules: true,
+    connectionState: 'connected',
+  });
+  const readonlyCaps = deriveCapabilities({
+    permission: 'readonly',
+    allowPersistentRules: true,
+    connectionState: 'connected',
+  });
+
+  assert.equal(ctrlBasic.canGitWrite, false);
+  assert.equal(ctrlBasic.canUpgradePermissionProfile, false);
+  assert.equal(ctrlBasic.canDowngradePermissionProfile, true);
+  assert.equal(ctrlBasic.canManageSession, true);
+  assert.equal(ctrlHighRisk.canGitWrite, true);
+  assert.equal(ctrlHighRisk.canUpgradePermissionProfile, true);
+  assert.equal(readonlyCaps.canGitWrite, false);
+  assert.equal(readonlyCaps.canDowngradePermissionProfile, false);
+  assert.equal(readonlyCaps.canManageSession, false);
+
+  // R14 emergency brake downgrade vs gated upgrade
+  assert.equal(resolveSessionPermissionProfile({ autoApprove: false }), 'manual');
+  assert.equal(resolveSessionPermissionProfile({ autoApprove: true }), 'auto_yolo');
+  assert.equal(
+    resolveSessionPermissionProfile({ permissionProfile: 'workspace_safe', autoApprove: false }),
+    'workspace_safe',
+  );
+
+  // Emergency brake: downgrade WorkspaceSafe -> Manual is ALWAYS allowed under Control
+  assert.deepEqual(
+    evaluatePermissionProfileSwitch({
+      current: 'workspace_safe',
+      target: 'manual',
+      capabilities: ctrlBasic,
+    }),
+    { allowed: true },
+  );
+  // Upgrade Manual -> WorkspaceSafe blocked without HighRiskPersistent
+  assert.deepEqual(
+    evaluatePermissionProfileSwitch({
+      current: 'manual',
+      target: 'workspace_safe',
+      capabilities: ctrlBasic,
+    }),
+    { allowed: false, reason: 'high_risk_locked' },
+  );
+  // Upgrade allowed with HighRiskPersistent
+  assert.deepEqual(
+    evaluatePermissionProfileSwitch({
+      current: 'manual',
+      target: 'workspace_safe',
+      capabilities: ctrlHighRisk,
+    }),
+    { allowed: true },
+  );
+  // Locked runtime adapter refuses switch
+  assert.deepEqual(
+    evaluatePermissionProfileSwitch({
+      current: 'auto_yolo',
+      target: 'manual',
+      capabilities: ctrlHighRisk,
+      locked: true,
+    }),
+    { allowed: false, reason: 'locked' },
+  );
+  // Readonly cannot switch
+  assert.deepEqual(
+    evaluatePermissionProfileSwitch({
+      current: 'workspace_safe',
+      target: 'manual',
+      capabilities: readonlyCaps,
+    }),
+    { allowed: false, reason: 'readonly' },
+  );
+
+  // R16 read-only custom stdio agent normalization
+  const normalized = normalizeCatalogAdapters([
+    { id: 'custom-local-bot', name: 'Local Bot', installed: true, acp: true, custom: true },
+    { id: 'claude', name: 'Claude Code', installed: true, acp: true },
+  ]);
+  assert.equal(normalized[0].custom, true);
+  assert.equal(normalized[1].custom, false);
+});
+
+test('M2 R7/R9: PWA Service Worker cache safety policy, deep-link routing, and Web Push HTTPS guard', () => {
+  const origin = 'https://studio.tailnet.ts.net';
+
+  // Allowed static shell assets
+  assert.equal(
+    classifySwRequestCachePolicy({ url: `${origin}/assets/index-abc.js`, origin, method: 'GET' }),
+    'cache_first_asset',
+  );
+  assert.equal(
+    classifySwRequestCachePolicy({ url: `${origin}/icons/icon-192.png`, origin, method: 'GET' }),
+    'network_first_static',
+  );
+  assert.equal(
+    classifySwRequestCachePolicy({ url: `${origin}/manifest.webmanifest`, origin, method: 'GET' }),
+    'network_first_static',
+  );
+  assert.equal(
+    classifySwRequestCachePolicy({ url: `${origin}/`, origin, method: 'GET', mode: 'navigate' }),
+    'navigate_shell',
+  );
+
+  // Strictly forbidden: pairing tickets, short codes, #pair=, /api/*, /ws, POST, auth headers, cross-origin, sw.js
+  for (const forbidden of [
+    { url: `${origin}/api/pair-code`, method: 'POST' },
+    { url: `${origin}/api/pair-code`, method: 'GET' },
+    { url: `${origin}/api/push/subscribe`, method: 'POST' },
+    { url: `${origin}/ws`, method: 'GET' },
+    { url: `${origin}/#pair=secret-ticket-payload`, method: 'GET', mode: 'navigate' },
+    { url: `${origin}/?pair=secret-ticket`, method: 'GET', mode: 'navigate' },
+    { url: `${origin}/?ticket=abc`, method: 'GET', mode: 'navigate' },
+    { url: `${origin}/assets/index.js`, method: 'GET', hasAuthorizationHeader: true },
+    { url: 'https://evil.example.com/assets/index.js', method: 'GET' },
+    { url: `${origin}/sw.js`, method: 'GET' },
+  ]) {
+    assert.equal(
+      classifySwRequestCachePolicy({ origin, ...forbidden }),
+      'skip',
+      `Expected SW cache policy to SKIP ${forbidden.method} ${forbidden.url}`,
+    );
+  }
+
+  // Deep-link round-trip
+  const dlUrl = buildDeepLinkUrl({
+    hostId: 'host-studio',
+    sessionId: 'acp-main',
+    sessionKind: 'acp',
+    kind: 'approval',
+  });
+  assert.equal(dlUrl, '/?hostId=host-studio&sessionId=acp-main&sessionKind=acp&kind=approval');
+  assert.deepEqual(parseDeepLinkParams(dlUrl.slice(1)), {
+    hostId: 'host-studio',
+    sessionId: 'acp-main',
+    sessionKind: 'acp',
+    kind: 'approval',
+  });
+  assert.equal(parseDeepLinkParams('?foo=bar'), null);
+
+  // Web Push HTTPS context check
+  assert.deepEqual(
+    evaluateWebPushContextSupport({
+      protocol: 'http:',
+      hostname: '192.168.1.20',
+      isSecureContext: false,
+      hasServiceWorker: true,
+      hasPushManager: true,
+      hasNotification: true,
+    }),
+    { supported: false, reason: 'insecure_http' },
+  );
+  assert.deepEqual(
+    evaluateWebPushContextSupport({
+      protocol: 'https:',
+      hostname: 'studio.tailnet.ts.net',
+      isSecureContext: true,
+      hasServiceWorker: true,
+      hasPushManager: true,
+      hasNotification: true,
+    }),
+    { supported: true, reason: 'ok' },
+  );
+
+  // Base64url VAPID key conversion round-trip
+  const sampleBytes = new Uint8Array([4, 1, 2, 3, 250, 251, 252, 253, 254, 255]);
+  const b64u = arrayBufferToBase64Url(sampleBytes.buffer);
+  assert.ok(!b64u.includes('+') && !b64u.includes('/') && !b64u.includes('='));
+  assert.deepEqual(Array.from(urlBase64ToUint8Array(b64u)), Array.from(sampleBytes));
 });

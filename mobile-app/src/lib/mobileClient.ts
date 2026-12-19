@@ -5,7 +5,9 @@ import type {
   AcpCancelWorkItemKind,
   AcpCheckpointList,
   AcpFileList,
+  AcpHistoryListPage,
   AcpHunkRevertOutcomePayload,
+  AcpPermissionProfile,
   AcpRevertOutcomePayload,
   AcpRevertPreview,
   AcpReviewFileDiff,
@@ -23,8 +25,15 @@ import type {
   ConnectionStatus,
   DeviceIdentitySummary,
   DirectoryListingPayload,
+  DiscoveredLanHost,
   ElicitationAction,
   EndpointCandidate,
+  GitCommitResult,
+  GitCreatePrResult,
+  GitDeliveryStatus,
+  GitMergeMode,
+  GitMergeWorktreeResult,
+  GitPushResult,
   HistoryDetail,
   HistorySession,
   HostListResponse,
@@ -58,7 +67,10 @@ import type {
   RpcResponse,
   SecretApprovalReadonlyNotice,
   UsageReport,
+  WebPushStatusPayload,
   WorkbenchSnapshotPayload,
+  WorkspaceFileContent,
+  WorkspaceTreeListing,
   WorktreeBase,
   WorktreeBasePreview,
 } from '../types/companion';
@@ -607,6 +619,18 @@ export const mobileApi = {
     }),
 
   nativeCapabilities: () => callNative<NativeCapabilities>('mobile_native_capabilities'),
+
+  discoverLanHosts: (timeoutMs?: number) =>
+    callNative<DiscoveredLanHost[]>(
+      'mobile_discover_lan_hosts',
+      timeoutMs != null ? { timeoutMs } : undefined,
+    ),
+
+  applyDiscoveredHostRoute: (hostId: string, wsUrl: string) =>
+    callNative<HostProfileSummary>('mobile_apply_discovered_host_route', {
+      hostId,
+      wsUrl,
+    }),
 };
 
 // --- Typed RPC convenience helpers ---
@@ -1216,5 +1240,300 @@ export const remoteRpc = {
         hostId,
       ),
       'notify_channel_test',
+    ),
+
+  // --- R2 Git Delivery ---
+  gitDeliveryStatus: async (
+    sessionId: string,
+    hostId?: string | null,
+  ): Promise<GitDeliveryStatus> =>
+    expectKind(
+      await mobileApi.sendRpc(
+        { method: 'git_delivery_status', params: { session_id: sessionId } },
+        hostId,
+      ),
+      'git_delivery_status',
+    ).status,
+
+  gitStage: async (
+    sessionId: string,
+    options?: { paths?: string[] | null; unstage?: boolean; hostId?: string | null },
+  ): Promise<GitDeliveryStatus> =>
+    expectKind(
+      await mobileApi.sendRpc(
+        {
+          method: 'git_stage',
+          params: {
+            session_id: sessionId,
+            paths: options?.paths ?? null,
+            unstage: Boolean(options?.unstage),
+          },
+        },
+        options?.hostId,
+      ),
+      'git_delivery_status',
+    ).status,
+
+  gitCommit: async (
+    sessionId: string,
+    params: { title: string; body?: string | null; stageAll?: boolean; hostId?: string | null },
+  ): Promise<GitCommitResult> =>
+    expectKind(
+      await mobileApi.sendRpc(
+        {
+          method: 'git_commit',
+          params: {
+            session_id: sessionId,
+            title: params.title,
+            body: params.body ?? null,
+            stage_all: Boolean(params.stageAll),
+          },
+        },
+        params.hostId,
+      ),
+      'git_commit_result',
+    ).result,
+
+  gitPush: async (
+    sessionId: string,
+    params?: { remote?: string | null; setUpstream?: boolean; hostId?: string | null },
+  ): Promise<GitPushResult> =>
+    expectKind(
+      await mobileApi.sendRpc(
+        {
+          method: 'git_push',
+          params: {
+            session_id: sessionId,
+            remote: params?.remote ?? null,
+            set_upstream: Boolean(params?.setUpstream),
+          },
+        },
+        params?.hostId,
+      ),
+      'git_push_result',
+    ).result,
+
+  gitMergeWorktree: async (
+    sessionId: string,
+    params: {
+      mode: GitMergeMode;
+      targetBranch?: string | null;
+      keepConflicts?: boolean;
+      squashMessage?: string | null;
+      hostId?: string | null;
+    },
+  ): Promise<GitMergeWorktreeResult> =>
+    expectKind(
+      await mobileApi.sendRpc(
+        {
+          method: 'git_merge_worktree',
+          params: {
+            session_id: sessionId,
+            mode: params.mode,
+            target_branch: params.targetBranch ?? null,
+            keep_conflicts: Boolean(params.keepConflicts),
+            squash_message: params.squashMessage ?? null,
+          },
+        },
+        params.hostId,
+      ),
+      'git_merge_worktree_result',
+    ).result,
+
+  gitCreatePr: async (
+    sessionId: string,
+    params: {
+      title: string;
+      body?: string | null;
+      baseBranch?: string | null;
+      draft?: boolean;
+      hostId?: string | null;
+    },
+  ): Promise<GitCreatePrResult> =>
+    expectKind(
+      await mobileApi.sendRpc(
+        {
+          method: 'git_create_pr',
+          params: {
+            session_id: sessionId,
+            title: params.title,
+            body: params.body ?? null,
+            base_branch: params.baseBranch ?? null,
+            draft: Boolean(params.draft),
+          },
+        },
+        params.hostId,
+      ),
+      'git_create_pr_result',
+    ).result,
+
+  // --- R3 Workspace Read-Only Files ---
+  workspaceListTree: async (
+    sessionId: string,
+    params?: {
+      relativePath?: string | null;
+      showHidden?: boolean;
+      query?: string | null;
+      limit?: number | null;
+      hostId?: string | null;
+    },
+  ): Promise<WorkspaceTreeListing> =>
+    expectKind(
+      await mobileApi.sendRpc(
+        {
+          method: 'workspace_list_tree',
+          params: {
+            session_id: sessionId,
+            relative_path: params?.relativePath ?? null,
+            show_hidden: Boolean(params?.showHidden),
+            query: params?.query ?? null,
+            limit: params?.limit ?? null,
+          },
+        },
+        params?.hostId,
+      ),
+      'workspace_tree',
+    ).tree,
+
+  workspaceReadFile: async (
+    sessionId: string,
+    relativePath: string,
+    params?: {
+      startLine?: number | null;
+      maxLines?: number | null;
+      maxBytes?: number | null;
+      hostId?: string | null;
+    },
+  ): Promise<WorkspaceFileContent> =>
+    expectKind(
+      await mobileApi.sendRpc(
+        {
+          method: 'workspace_read_file',
+          params: {
+            session_id: sessionId,
+            relative_path: relativePath,
+            start_line: params?.startLine ?? null,
+            max_lines: params?.maxLines ?? null,
+            max_bytes: params?.maxBytes ?? null,
+          },
+        },
+        params?.hostId,
+      ),
+      'workspace_file',
+    ).file,
+
+  // --- R6 Session Maintenance ---
+  acpCompact: async (sessionId: string, hostId?: string | null): Promise<ActionAckPayload> =>
+    expectKind(
+      await mobileApi.sendRpc(
+        { method: 'acp_compact', params: { session_id: sessionId } },
+        hostId,
+      ),
+      'action_ack',
+    ),
+
+  acpRenameSession: async (
+    sessionId: string,
+    title: string,
+    hostId?: string | null,
+  ): Promise<ActionAckPayload> =>
+    expectKind(
+      await mobileApi.sendRpc(
+        { method: 'acp_rename_session', params: { session_id: sessionId, title } },
+        hostId,
+      ),
+      'action_ack',
+    ),
+
+  acpSetArchived: async (
+    sessionId: string,
+    archived: boolean,
+    hostId?: string | null,
+  ): Promise<ActionAckPayload> =>
+    expectKind(
+      await mobileApi.sendRpc(
+        { method: 'acp_set_archived', params: { session_id: sessionId, archived } },
+        hostId,
+      ),
+      'action_ack',
+    ),
+
+  acpHistoryList: async (
+    sessionId: string,
+    cursor?: string | null,
+    hostId?: string | null,
+  ): Promise<AcpHistoryListPage> =>
+    expectKind(
+      await mobileApi.sendRpc(
+        { method: 'acp_history_list', params: { session_id: sessionId, cursor: cursor ?? null } },
+        hostId,
+      ),
+      'acp_history_list',
+    ).page,
+
+  acpHistoryDelete: async (
+    sessionId: string,
+    nativeId: string,
+    hostId?: string | null,
+  ): Promise<ActionAckPayload> =>
+    expectKind(
+      await mobileApi.sendRpc(
+        { method: 'acp_history_delete', params: { session_id: sessionId, native_id: nativeId } },
+        hostId,
+      ),
+      'action_ack',
+    ),
+
+  // --- R9 Self-Hosted Web Push (VAPID) ---
+  webPushStatus: async (hostId?: string | null): Promise<WebPushStatusPayload> =>
+    expectKind(
+      await mobileApi.sendRpc({ method: 'web_push_status' }, hostId),
+      'web_push_status',
+    ),
+
+  webPushSubscribe: async (
+    params: { endpoint: string; p256dh: string; auth: string; label?: string | null },
+    hostId?: string | null,
+  ): Promise<WebPushStatusPayload> =>
+    expectKind(
+      await mobileApi.sendRpc(
+        {
+          method: 'web_push_subscribe',
+          params: {
+            endpoint: params.endpoint,
+            p256dh: params.p256dh,
+            auth: params.auth,
+            label: params.label ?? null,
+          },
+        },
+        hostId,
+      ),
+      'web_push_status',
+    ),
+
+  webPushUnsubscribe: async (
+    endpoint?: string | null,
+    hostId?: string | null,
+  ): Promise<WebPushStatusPayload> =>
+    expectKind(
+      await mobileApi.sendRpc(
+        { method: 'web_push_unsubscribe', params: { endpoint: endpoint ?? null } },
+        hostId,
+      ),
+      'web_push_status',
+    ),
+
+  // --- R14 Shared-Service Permission Profile ---
+  acpSetPermissionProfile: async (
+    sessionId: string,
+    profile: AcpPermissionProfile,
+    hostId?: string | null,
+  ): Promise<{ session_id: string; profile: AcpPermissionProfile; locked: boolean }> =>
+    expectKind(
+      await mobileApi.sendRpc(
+        { method: 'acp_set_permission_profile', params: { session_id: sessionId, profile } },
+        hostId,
+      ),
+      'acp_permission_profile',
     ),
 };

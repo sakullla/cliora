@@ -13,6 +13,11 @@ import {
   subscribeLocalNotifications,
   type WebHashPairingLaunch,
 } from './lib/mobileClient';
+import {
+  consumeWindowDeepLinkParams,
+  registerPwaServiceWorker,
+  type PwaSwHandle,
+} from './lib/pwaServiceWorker';
 import { useMobileViewport } from './hooks/useMobileViewport';
 import { useWideLayout } from './hooks/useWideLayout';
 import {
@@ -167,6 +172,8 @@ function CompanionAppInner() {
   const [quickSwitcherIndex, setQuickSwitcherIndex] = useState(0);
   const [toast, setToast] = useState<string | null>(null);
   const [inAppNotification, setInAppNotification] = useState<LocalNotificationPayload | null>(null);
+  const [pwaUpdateAvailable, setPwaUpdateAvailable] = useState(false);
+  const pwaSwRef = useRef<PwaSwHandle | null>(null);
 
   const toastTimerRef = useRef<number | null>(null);
   const notifTimerRef = useRef<number | null>(null);
@@ -585,6 +592,26 @@ function CompanionAppInner() {
           if (paired || cancelled) return;
         }
 
+        // Consume R9 desensitized deep-link params (`?hostId=...&sessionId=...`) from Web Push or external notifications.
+        const pendingDeepLink = consumeWindowDeepLinkParams();
+        if (pendingDeepLink && (pendingDeepLink.hostId || pendingDeepLink.sessionId)) {
+          const targetHostId =
+            pendingDeepLink.hostId && hostList.hosts.some((h) => h.hostId === pendingDeepLink.hostId)
+              ? pendingDeepLink.hostId
+              : hostList.activeHostId ?? hostList.hosts[0]?.hostId ?? null;
+          if (targetHostId) {
+            setBootstrapping(false);
+            await navigateFromNotificationRouteRef.current({
+              hostId: targetHostId,
+              sessionId: pendingDeepLink.sessionId,
+              sessionKind: pendingDeepLink.sessionKind,
+              kind: pendingDeepLink.kind ?? 'approval',
+            });
+            if (cancelled) return;
+            return;
+          }
+        }
+
         const initialHostId = hostList.activeHostId ?? null;
         setActiveHostId(initialHostId);
         activeHostIdRef.current = initialHostId;
@@ -926,6 +953,41 @@ function CompanionAppInner() {
                 setSecretNotices([]);
               }
             }
+            break;
+          }
+          if (ev.event === 'session_meta_updated' && isActiveHostEvent) {
+            setAcpSessions((prev) => {
+              const cur = prev[ev.data.session_id];
+              if (!cur) return prev;
+              const next = {
+                ...prev,
+                [ev.data.session_id]: {
+                  ...cur,
+                  customTitle: ev.data.custom_title ?? null,
+                  archived: Boolean(ev.data.archived),
+                },
+              };
+              acpSessionsRef.current = next;
+              return next;
+            });
+            break;
+          }
+          if (ev.event === 'acp_permission_profile_changed' && isActiveHostEvent) {
+            setAcpSessions((prev) => {
+              const cur = prev[ev.data.session_id];
+              if (!cur) return prev;
+              const next = {
+                ...prev,
+                [ev.data.session_id]: {
+                  ...cur,
+                  permissionProfile: ev.data.profile,
+                  permissionProfileLocked: Boolean(ev.data.locked),
+                  autoApprove: ev.data.profile === 'auto_yolo',
+                },
+              };
+              acpSessionsRef.current = next;
+              return next;
+            });
             break;
           }
           if (ev.event === 'device_policy_changed') {
@@ -1459,10 +1521,33 @@ function CompanionAppInner() {
       else unsub();
     });
 
+    // R7 & R9: Register PWA Service Worker in Web/PWA runtime for offline shell, safe updates, and Web Push clicks
+    const swHandle = registerPwaServiceWorker({
+      enabled: isWebCompanionRuntime(),
+      onUpdateAvailable: () => {
+        if (active) setPwaUpdateAvailable(true);
+      },
+      onNotificationClick: (route) => {
+        if (!active) return;
+        const resolvedHostId =
+          route.hostId || activeHostIdRef.current || hostsRef.current[0]?.hostId || '';
+        if (!resolvedHostId) return;
+        void navigateFromNotificationRouteRef.current({
+          hostId: resolvedHostId,
+          sessionId: route.sessionId,
+          sessionKind: route.sessionKind,
+          kind: route.kind ?? 'approval',
+        });
+      },
+    });
+    pwaSwRef.current = swHandle;
+
     return () => {
       active = false;
       cleanupNotif?.();
       cleanupAction?.();
+      swHandle.unsubscribe();
+      pwaSwRef.current = null;
     };
   }, [showInAppNotification]);
 
@@ -2120,6 +2205,13 @@ function CompanionAppInner() {
             setIdentity(updated);
             showToast(t('common.save'));
           }}
+          lanDiscoverySupported={Boolean(nativeCaps?.lanDiscovery)}
+          onApplyDiscoveredRoute={async (targetHostId, wsUrl) => {
+            const updated = await mobileApi.applyDiscoveredHostRoute(targetHostId, wsUrl);
+            setHosts((prev) => prev.map((h) => (h.hostId === updated.hostId ? updated : h)));
+            await handleConnectHost(targetHostId);
+            return updated;
+          }}
           onToast={showToast}
         />
       );
@@ -2281,6 +2373,13 @@ function CompanionAppInner() {
           const updated = await mobileApi.updateDeviceName(name);
           setIdentity(updated);
           showToast(t('common.save'));
+        }}
+        lanDiscoverySupported={Boolean(nativeCaps?.lanDiscovery)}
+        onApplyDiscoveredRoute={async (targetHostId, wsUrl) => {
+          const updated = await mobileApi.applyDiscoveredHostRoute(targetHostId, wsUrl);
+          setHosts((prev) => prev.map((h) => (h.hostId === updated.hostId ? updated : h)));
+          await handleConnectHost(targetHostId);
+          return updated;
         }}
         onToast={showToast}
       />
@@ -2841,6 +2940,34 @@ function CompanionAppInner() {
         onAttachRemote={(entry) => void handleAttachRemote(entry)}
         onLaunched={(res, inter) => void handleLaunched(res, inter)}
       />
+
+      {pwaUpdateAvailable && (
+        <div
+          className="pwa-update-banner"
+          role="status"
+          data-testid="pwa-update-banner"
+        >
+          <span>{t('pwa.updateAvailable')}</span>
+          <div className="pwa-update-banner__actions">
+            <button
+              type="button"
+              className="btn btn--xs btn--ghost"
+              onClick={() => setPwaUpdateAvailable(false)}
+              data-testid="pwa-update-dismiss-btn"
+            >
+              {t('pwa.dismissBtn')}
+            </button>
+            <button
+              type="button"
+              className="btn btn--xs btn--primary"
+              onClick={() => pwaSwRef.current?.applyUpdate()}
+              data-testid="pwa-update-reload-btn"
+            >
+              {t('pwa.reloadBtn')}
+            </button>
+          </div>
+        </div>
+      )}
 
       {toast && (
         <div className="toast" role="status" data-testid="mobile-toast">
