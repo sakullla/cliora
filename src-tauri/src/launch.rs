@@ -1278,7 +1278,7 @@ fn remote_terminal_plan(
     };
     launch_args.extend(agent_args);
     if let Some(prompt) = request.initial_prompt.as_deref().map(str::trim).filter(|value| !value.is_empty()) {
-        launch_args.extend(adapter.initial_prompt_args(prompt));
+        adapter.append_initial_prompt(&mut launch_args, prompt);
     }
     let windows = crate::twiglane::remote_review::windows_path(&session_directory);
     let remote_command = if windows {
@@ -3111,7 +3111,7 @@ fn plan_with_stage_at(
             // command line it would be read as an argument.
             plan_prompt = Some(prompt.to_owned());
         } else {
-            cli_args.extend(adapter.initial_prompt_args(prompt));
+            adapter.append_initial_prompt(&mut cli_args, prompt);
         }
     }
     #[cfg(windows)]

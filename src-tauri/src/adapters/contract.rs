@@ -1653,6 +1653,7 @@ pub fn remote_version_from_output(
     if !adapter.remote_version_identity(os, &basename, &lower) {
         return None;
     }
+    let output = adapter.version_text(output);
     if let Some(version) = output
         .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+')))
         .map(|token| token.trim_start_matches('v'))
@@ -2108,6 +2109,8 @@ pub trait CliAdapter: Sync {
         serde_json::from_str::<Value>(text).ok()?.get("version")?.as_str().map(str::to_owned)
     }
     fn version_identity(&self, basename: &str, output: &str) -> bool;
+    /// Select the version-bearing portion of a verified native banner.
+    fn version_text<'a>(&self, output: &'a str) -> &'a str { output }
     /// Noninteractive version probes may disable adapter-owned startup work.
     /// These overrides never apply to interactive launches or user configuration.
     fn version_probe_environment(&self) -> &'static [(&'static str, &'static str)] { &[] }
@@ -2550,6 +2553,10 @@ pub trait CliAdapter: Sync {
     /// use this: their first turn goes over the protocol.
     fn initial_prompt_args(&self, prompt: &str) -> Vec<String> {
         vec![prompt.to_owned()]
+    }
+    /// A CLI may require a different interactive subcommand for a first turn.
+    fn append_initial_prompt(&self, args: &mut Vec<String>, prompt: &str) {
+        args.extend(self.initial_prompt_args(prompt));
     }
     /// Correlates a local tool subprocess with host-supplied MCP call metadata.
     /// The subprocess claim alone cannot authorize a read.
@@ -3295,7 +3302,7 @@ pub trait CliAdapter: Sync {
             management: ManagementCapabilities {
                 accounts: self.accounts().is_some_and(|adapter| {
                     let capability = adapter.capability();
-                    capability.managed_login || capability.import_native
+                    capability.managed_login || capability.import_native || adapter.show_native_logins()
                 }),
                 mcp: self.supports_mcp(),
                 skills: self.supports_skills(),

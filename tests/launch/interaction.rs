@@ -40,6 +40,33 @@ fn request(tool: &str) -> LaunchRequest {
 }
 
 #[test]
+fn copilot_and_goose_use_the_selected_native_acp_program_and_login_flow() {
+    let temp = tempfile::tempdir().unwrap();
+    let db = Database::open(&temp.path().join("app.db")).unwrap();
+    set_interaction(&db, "acp").unwrap();
+    for (id, version, args, login) in [
+        ("copilot", "1.0.129", vec!["--acp", "--stdio"], "login"),
+        ("goose", "1.64.0", vec!["acp"], "configure"),
+    ] {
+        let (mut installation, program) = fixture_installation(temp.path(), id);
+        installation.version = Some(version.into());
+        let registry = Registry::builtins().with_fixture_installation_at(id, version, installation.path.clone());
+        let adapter = registry.get(id).unwrap();
+        let (mode, command) = resolve_interaction(
+            &db, &request(id), LaunchForm::Terminal, adapter, temp.path(), &installation, Some(version),
+        ).unwrap();
+        assert_eq!(mode, InteractionMode::Acp);
+        let command = command.unwrap();
+        assert_eq!(command.program, program);
+        assert_eq!(command.args, args);
+        assert_eq!(command.origin, AcpOrigin::Native.as_str());
+        let plan = login_plan(&db, &registry, temp.path(), id, None).unwrap();
+        assert_eq!(plan.cli_args, [login]);
+        assert_eq!(plan.interaction, InteractionMode::Terminal);
+    }
+}
+
+#[test]
 fn kimi_uses_its_declared_device_login_in_the_workbench() {
     let temp = tempfile::tempdir().unwrap();
     let db = Database::open(&temp.path().join("app.db")).unwrap();
@@ -352,7 +379,7 @@ fn every_registered_acp_entry_declares_the_client_yolo_form() {
         .iter()
         .filter_map(|adapter| adapter.acp().entry.map(|entry| (adapter.id(), entry)))
         .collect();
-    assert_eq!(entries.len(), 19, "{:?}", entries.iter().map(|(id, _)| *id).collect::<Vec<_>>());
+    assert_eq!(entries.len(), registry.iter().count(), "{:?}", entries.iter().map(|(id, _)| *id).collect::<Vec<_>>());
     let mut client_count = 0usize;
     for (id, entry) in &entries {
         if *id == "antigravity" {
@@ -366,7 +393,7 @@ fn every_registered_acp_entry_declares_the_client_yolo_form() {
             client_count += 1;
         }
     }
-    assert_eq!(client_count, 18);
+    assert_eq!(client_count, entries.len() - 1);
     // The registry publishes the declaration, so the UI reads it instead of a CLI id.
     let descriptors = serde_json::to_value(registry.descriptors()).unwrap();
     let published = descriptors
@@ -383,7 +410,7 @@ fn every_registered_acp_entry_declares_the_client_yolo_form() {
             assert_eq!(descriptor["acp"]["entry"]["yolo"], expected);
         })
         .count();
-    assert_eq!(published, 19);
+    assert_eq!(published, entries.len());
 }
 
 #[test]

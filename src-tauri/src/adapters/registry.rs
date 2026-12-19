@@ -30,6 +30,8 @@ impl Registry {
                 &CURSOR,
                 &MINIMAX_CODE,
                 &OMP,
+                &COPILOT,
+                &GOOSE,
             ],
             #[cfg(test)]
             fixture_installations: BTreeMap::new(),

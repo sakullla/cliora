@@ -18,6 +18,8 @@ import { kiroUiAdapter } from './kiro';
 import { cursorUiAdapter } from './cursor';
 import { minimaxCodeUiAdapter } from './minimax_code';
 import { ompUiAdapter } from './omp';
+import { copilotUiAdapter } from './copilot';
+import { gooseUiAdapter } from './goose';
 import type { ToolUiAdapter } from './contract';
 
 const specialized = new Map<string, ToolUiAdapter>([
@@ -40,6 +42,8 @@ const specialized = new Map<string, ToolUiAdapter>([
   [cursorUiAdapter.id, cursorUiAdapter],
   [minimaxCodeUiAdapter.id, minimaxCodeUiAdapter],
   [ompUiAdapter.id, ompUiAdapter],
+  [copilotUiAdapter.id, copilotUiAdapter],
+  [gooseUiAdapter.id, gooseUiAdapter],
 ]);
 
 export function uiAdapterFor(id: string): ToolUiAdapter {

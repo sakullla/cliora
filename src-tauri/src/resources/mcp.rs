@@ -636,7 +636,7 @@ pub(crate) fn redact_mcp_value(value: &Value) -> Value {
         return value.clone();
     };
     let mut map = object.clone();
-    for field in ["env", "environment", "headers", "http_headers"] {
+    for field in ["env", "environment", "envs", "headers", "http_headers"] {
         if let Some(Value::Object(entries)) = map.get_mut(field) {
             entries.retain(|key, item| {
                 !(sensitive_key(key) && item.as_str().is_some_and(|text| !is_reference(text)))
@@ -1306,7 +1306,7 @@ fn merge_protected(existing: &Value, fields: &[&str]) -> serde_json::Map<String,
 /// Only literal secrets. References and ordinary values stay out of the credential copy.
 fn retained_secret_document(existing: &Value) -> Value {
     let mut root = serde_json::Map::new();
-    let env = merge_protected(existing, &["env", "environment"]);
+    let env = merge_protected(existing, &["env", "environment", "envs"]);
     let headers = merge_protected(existing, &["headers", "http_headers"]);
     if !env.is_empty() {
         root.insert("env".into(), Value::Object(env));
@@ -1393,7 +1393,7 @@ fn merge_missing_secrets(
     };
     let mut added = false;
     for (field, defined, aliases) in [
-        ("env", &definition.env, &["env", "environment"][..]),
+        ("env", &definition.env, &["env", "environment", "envs"][..]),
         ("headers", &definition.headers, &["headers", "http_headers"][..]),
     ] {
         let Some(incoming) = retained.get(field).and_then(Value::as_object) else {
@@ -1457,7 +1457,7 @@ fn prune_retained(
 ) -> Option<Value> {
     let mut root = serde_json::Map::new();
     for (field, defined, aliases) in [
-        ("env", &definition.env, &["env", "environment"][..]),
+        ("env", &definition.env, &["env", "environment", "envs"][..]),
         ("headers", &definition.headers, &["headers", "http_headers"][..]),
     ] {
         let Some(entries) = retained.get(field).and_then(Value::as_object) else {

@@ -43,6 +43,10 @@ pub trait AccountAdapter: Sync {
     fn discovery_needs_executable(&self) -> bool {
         true
     }
+    /// Publish the read-only discovery page even without adoption or managed login.
+    fn show_native_logins(&self) -> bool {
+        false
+    }
     /// Login and logout still resolve an executable. Status reads can opt out.
     fn observation_needs_executable(&self) -> bool {
         true

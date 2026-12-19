@@ -466,6 +466,7 @@ pub(crate) fn version_from_output(adapter: &dyn CliAdapter, path: &Path, output:
     if !identity {
         return None;
     }
+    let output = adapter.version_text(output);
     if let Some(version) = output.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+')))
         .map(|token| token.trim_start_matches('v'))
         .find(|token| semver::Version::parse(token).is_ok())

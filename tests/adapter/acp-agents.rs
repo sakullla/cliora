@@ -1,4 +1,4 @@
-//! ACP entry declarations for the 19 registered agents.
+//! ACP entry declarations for all registered agents.
 //!
 //! Each adapter owns its program, arguments, environment policy and version
 //! line; the shared host resolves the launch through `CliAdapter::acp_command`
@@ -22,10 +22,10 @@ use crate::native::apply::NativeSecrets;
 use crate::native::format::FileKind;
 use crate::native::profile::{Connection, RegisteredProfile};
 
-const AGENTS: [&str; 19] = [
+const AGENTS: [&str; 21] = [
     "open_code", "codex", "claude_code", "grok", "pi", "omp", "cursor", "kimi_code", "qoder_cn",
     "zcode", "deepseek", "codebuddy", "mimo_code", "minimax_code", "cline", "devin",
-    "command_code", "antigravity", "kiro",
+    "command_code", "antigravity", "kiro", "copilot", "goose",
 ];
 
 /// A program name plus the platform suffix the resolver would create.
@@ -152,6 +152,25 @@ impl CliAdapter for AcpFixture {
 }
 
 #[test]
+fn native_acp_handshake_fixtures_do_not_publish_interactive_acceptance() {
+    let registry = Registry::builtins();
+    for record in [
+        include_str!("../fixtures/copilot/acp-initialize.json"),
+        include_str!("../fixtures/goose/acp-initialize.json"),
+    ] {
+        let fixture: serde_json::Value = serde_json::from_str(record).unwrap();
+        let adapter = registry.get(fixture["cli"].as_str().unwrap()).unwrap();
+        let acp = adapter.acp_for_version(fixture["agentInfo"]["version"].as_str());
+        assert_eq!(fixture["protocolVersion"], 1);
+        assert_eq!((acp.state, acp.evidence), ("unverified", "handshake"));
+        let entry = acp.entry.unwrap();
+        assert_eq!(serde_json::json!(entry.args), fixture["args"]);
+        assert_eq!(Some(entry.capabilities.resume), fixture["agentCapabilities"]["loadSession"].as_bool());
+        assert_eq!(adapter.acp_for_version(Some("2.0.0")).state, "unsupported");
+    }
+}
+
+#[test]
 fn every_registered_agent_declares_its_acp_route() {
     let registry = Registry::builtins();
     assert_eq!(
@@ -215,7 +234,7 @@ fn acp_entry_points_match_the_checked_upstream_commands() {
     let registry = Registry::builtins();
     // executable, args — from the 2026-11-26 ACP registry, upstream docs, the
     // local --help output, or the recorded initialize handshake.
-    let expected: [(&str, &str, &[&str]); 19] = [
+    let expected: [(&str, &str, &[&str]); AGENTS.len()] = [
         ("open_code", "opencode", &["acp"]),
         ("codex", "codex-acp", &[]),
         ("claude_code", "claude-agent-acp", &[]),
@@ -235,6 +254,8 @@ fn acp_entry_points_match_the_checked_upstream_commands() {
         ("command_code", if cfg!(windows) { "cmdc" } else { "cmd" }, &["acp"]),
         ("antigravity", "agy", &["acp"]),
         ("kiro", "kiro-cli", &["acp"]),
+        ("copilot", "copilot", &["--acp", "--stdio"]),
+        ("goose", "goose", &["acp"]),
     ];
     for (id, executable, args) in expected {
         let entry = registry.get(id).unwrap().acp().entry.unwrap();
