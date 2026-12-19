@@ -50,6 +50,7 @@ import { useMobileI18n, type MobileMessageKey } from '../i18n/mobileI18n';
 import { isUnsupportedHostMethodError, normalizeCommandError, remoteRpc } from '../lib/mobileClient';
 import { computeDiffLineNumberDigits, type CapabilitySet } from '../models/companionModels';
 import type { AcpCancelWorkItemKind } from '../types/companion';
+import { MobileSheet } from './MobileSheet';
 import { copyTextToClipboard } from './clipboard';
 import {
   IconAlertTriangle,
@@ -121,6 +122,7 @@ export type AcpTimelineCardsProps = {
   hostId?: string | null;
   scrollContainerRef?: RefObject<HTMLDivElement | null>;
   followBottomRef?: MutableRefObject<boolean>;
+  initialOffset?: number;
   searchQuery?: string;
   activeSearchItemId?: string | null;
   searchMatchedItemIds?: ReadonlySet<string>;
@@ -133,6 +135,7 @@ export type AcpTimelineCardsProps = {
     subagent?: string | null,
   ) => void;
   onKillTerminal: (terminalId: string) => void;
+  onQuote: (text: string) => void;
   onForkAtMessage: (message: AcpMessage) => void;
   onEditResendMessage: (message: AcpMessage) => void;
   onRegenerate: (target: AcpRegenerateTarget) => void;
@@ -452,6 +455,7 @@ export function AcpTimelineCards({
   hostId,
   scrollContainerRef,
   followBottomRef,
+  initialOffset = 0,
   searchQuery = '',
   activeSearchItemId = null,
   searchMatchedItemIds,
@@ -460,6 +464,7 @@ export function AcpTimelineCards({
   onOpenDiffFile,
   onCancelWorkItem,
   onKillTerminal,
+  onQuote,
   onForkAtMessage,
   onEditResendMessage,
   onRegenerate,
@@ -472,6 +477,16 @@ export function AcpTimelineCards({
   const [subagentHistoryMap, setSubagentHistoryMap] = useState<
     Record<string, SubagentHistoryState>
   >({});
+  const [messageActionsId, setMessageActionsId] = useState<string | null>(null);
+  const selectedMessage = messageActionsId
+    ? snapshot.timeline.find((item): item is AcpMessage & { kind: 'message' } => item.kind === 'message' && item.id === messageActionsId)
+    : undefined;
+  const press = useRef<{ x: number; y: number; timer: number } | null>(null);
+  const cancelPress = () => {
+    if (press.current) window.clearTimeout(press.current.timer);
+    press.current = null;
+  };
+  useEffect(() => cancelPress, []);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [lightbox, setLightbox] = useState<{ src: string; alt: string } | null>(null);
   const [tickNow, setTickNow] = useState<number>(() => Date.now());
@@ -526,6 +541,7 @@ export function AcpTimelineCards({
 
   const virtualizer = useVirtualizer({
     count: segments.length,
+    initialOffset,
     getScrollElement: () => scrollContainerRef?.current ?? null,
     estimateSize: (index) => estimateSegmentHeight(segments[index]),
     getItemKey: (index) => segmentKey(segments[index]),
@@ -756,7 +772,7 @@ export function AcpTimelineCards({
               {renderSearchMarkedText(item.title || item.callId, searchQuery)}
             </span>
             {item.status !== 'completed' && (
-              <span className={`pill pill--${statusTone}`}>{item.status}</span>
+              <span className={`pill pill--${statusTone}`}>{t('acp.tool.' + item.status as MobileMessageKey)}</span>
             )}
             <span className="tool-capsule__chev">
               {isOpen ? <IconChevronDown size={13} /> : <IconChevronRight size={13} />}
@@ -1008,6 +1024,31 @@ export function AcpTimelineCards({
         className={`${articleClass}${itemSearchClass(item.id)}`}
         data-testid={`acp-msg-${item.id}`}
         data-item-id={item.id}
+        onPointerDown={(event) => {
+          cancelPress();
+          if (!showCopy || compact || event.pointerType === 'mouse' || !event.isPrimary
+            || (event.target as HTMLElement).closest('button, a, pre, img')) return;
+          press.current = {
+            x: event.clientX, y: event.clientY,
+            timer: window.setTimeout(() => {
+              press.current = null;
+              setMessageActionsId(item.id);
+            }, 520),
+          };
+        }}
+        onPointerMove={(event) => {
+          const start = press.current;
+          if (start && Math.hypot(event.clientX - start.x, event.clientY - start.y) > 9) cancelPress();
+        }}
+        onPointerUp={cancelPress}
+        onPointerCancel={cancelPress}
+        onContextMenu={(event) => {
+          if (!showCopy || compact || (event.target as HTMLElement).closest('button, a, pre, img')
+            || window.getSelection()?.toString()) return;
+          event.preventDefault();
+          cancelPress();
+          setMessageActionsId(item.id);
+        }}
       >
         <div className="msg-bubble__meta">
           <div className="msg-bubble__meta-left">
@@ -1031,6 +1072,10 @@ export function AcpTimelineCards({
                 {isCopied ? <IconCheck size={12} /> : <IconCopy size={12} />}
                 <span>{isCopied ? t('common.copied') : t('acp.msg.copyAll')}</span>
               </button>
+            )}
+            {showCopy && !compact && (
+              <button type="button" className="msg-action-btn" aria-label={t('acp.msg.actions')}
+                data-testid={'msg-actions-' + item.id} onClick={() => setMessageActionsId(item.id)}>•••</button>
             )}
             {showForkActions && (
               <>
@@ -1867,6 +1912,40 @@ export function AcpTimelineCards({
         segments.map(renderSegment)
       )}
 
+      {selectedMessage && (
+        <MobileSheet open onClose={() => setMessageActionsId(null)} testId="message-actions"
+          label={t('acp.msg.actions')}>
+          <div className="sheet__header">
+            <h2 className="sheet__title">{t('acp.msg.actions')}</h2>
+            <button className="btn btn--ghost" type="button" onClick={() => setMessageActionsId(null)}>{t('common.close')}</button>
+          </div>
+          <div className="sheet__body">
+            <button className="btn btn--secondary" type="button" onClick={() => {
+              setMessageActionsId(null);
+              void handleCopyMessage(selectedMessage.id, visibleMessageText(selectedMessage));
+            }}>{t('acp.msg.copyAll')}</button>
+            {capabilities.canWriteSession && (
+              <button className="btn btn--secondary" type="button" data-testid="message-quote"
+                onClick={() => {
+                  setMessageActionsId(null);
+                  onQuote(visibleMessageText(selectedMessage));
+                }}>{t('acp.msg.quote')}</button>
+            )}
+            {capabilities.canWriteSession && canFork && acpCanForkAt(selectedMessage) && (
+              <>
+                <button className="btn btn--secondary" type="button" disabled={Boolean(busyAction)}
+                  onClick={() => { setMessageActionsId(null); onEditResendMessage(selectedMessage); }}>
+                  {t('acp.msg.editResend')}
+                </button>
+                <button className="btn btn--secondary" type="button" disabled={Boolean(busyAction)}
+                  onClick={() => { setMessageActionsId(null); onForkAtMessage(selectedMessage); }}>
+                  {t('acp.msg.forkHere')}
+                </button>
+              </>
+            )}
+          </div>
+        </MobileSheet>
+      )}
       {lightbox && (
         <div
           className="media-lightbox"

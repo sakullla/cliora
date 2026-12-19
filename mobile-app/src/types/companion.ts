@@ -929,7 +929,7 @@ export type CompanionEvent =
 export type AppTab = 'workbench' | 'overview' | 'hosts';
 
 export type ActiveSessionRoute =
-  | { kind: 'acp'; sessionId: string }
+  | { kind: 'acp'; sessionId: string; attention?: { kind: 'approval' | 'answer' } }
   | { kind: 'pty'; sessionId: string };
 
 /** Strictly normalized session kind carried by local notifications (`notifications.rs`). */

@@ -12,6 +12,7 @@ import {
   subscribeBrowserWebPush,
   unsubscribeBrowserWebPush,
 } from '../lib/pwaServiceWorker';
+import { notificationKinds, notificationEnabled, setNotificationEnabled } from '../lib/notificationPreferences';
 import { normalizeRouteOutcome } from '../models/companionModels';
 import type {
   ConnectionStatus,
@@ -701,6 +702,18 @@ export function HostsView({
                       </button>
                     </div>
                   )}
+
+                  <details className="local-alert-settings" data-testid={'notif-settings-' + host.hostId}>
+                    <summary>{t('notif.settings')}</summary>
+                    {notificationKinds.map((kind) => (
+                      <label key={kind}>
+                        <input type="checkbox" defaultChecked={notificationEnabled(host.hostId, kind)}
+                          onChange={(event) => setNotificationEnabled(host.hostId, kind, event.currentTarget.checked)}
+                          data-testid={'notif-setting-' + host.hostId + '-' + kind} />
+                        {t(`notif.${kind}`)}
+                      </label>
+                    ))}
+                  </details>
 
                   {/* Offline Push Coverage Panel (R6, R9) */}
                   <div

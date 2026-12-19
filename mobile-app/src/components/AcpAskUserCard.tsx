@@ -17,6 +17,8 @@ import { IconCheck, IconSparkles } from './Icons';
 export type AcpAskUserCardProps = {
   sessionId: string;
   items: readonly AskUserQuestionItem[];
+  questionDrafts: Record<string, string>;
+  setQuestionDrafts: React.Dispatch<React.SetStateAction<Record<string, string>>>;
   pendingSet: ReadonlySet<string>;
   capabilities: CapabilitySet;
   disabled?: boolean;
@@ -32,6 +34,8 @@ export type AcpAskUserCardProps = {
 export function AcpAskUserCard({
   sessionId,
   items,
+  questionDrafts,
+  setQuestionDrafts,
   pendingSet,
   capabilities,
   disabled = false,
@@ -51,7 +55,6 @@ export function AcpAskUserCard({
   const [activeStepKey, setActiveStepKey] = useState<string | null>(
     () => steps[0]?.stepKey ?? null,
   );
-  const [questionDrafts, setQuestionDrafts] = useState<Record<string, string>>({});
   const [missingIds, setMissingIds] = useState<ReadonlySet<string>>(() => new Set());
   const [submitting, setSubmitting] = useState(false);
 

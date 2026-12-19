@@ -1737,6 +1737,13 @@ export function SessionLauncher({
         )}
 
         {/* Lightweight Options Strip: Pre-launch Mode/Model/Thought, ACP Preset, Normal/YOLO */}
+        <details className="launcher-advanced" data-testid="launcher-advanced">
+          <summary>
+            <IconSliders size={15} />
+            <span>{t('launch.advanced')}</span>
+            <strong>{permMode === 'yolo' ? t('launch.permYolo') : t('launch.permNormal')}</strong>
+            <IconChevronDown size={15} />
+          </summary>
         <div className="launcher-options-bar" data-testid="launcher-options-bar">
           {interaction === 'acp' && toolConfigCatalog && toolConfigCatalog.selectors.length > 0 && (
             <div className="launcher-config-chips" data-testid="launcher-config-chips">
@@ -1812,6 +1819,8 @@ export function SessionLauncher({
             </div>
           )}
         </div>
+
+        </details>
 
         {/* Inline Pre-Flight Guards */}
         {renderGuards()}

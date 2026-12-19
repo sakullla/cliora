@@ -11,6 +11,7 @@ type MobileSheetProps = {
   elevated?: boolean;
   role?: 'dialog' | 'alertdialog';
   testId?: string;
+  label?: string;
   children: React.ReactNode;
 };
 
@@ -27,16 +28,39 @@ export function MobileSheet({
   elevated = false,
   role = 'dialog',
   testId,
+  label,
   children,
 }: MobileSheetProps) {
   const sheetId = useId();
+  const dialog = useRef<HTMLDivElement | null>(null);
   const [dragOffsetY, setDragOffsetY] = useState(0);
   const startYRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (!open) return;
+    const previous = document.activeElement;
+    const sheet = dialog.current;
     openSheetStack.push(sheetId);
+    if (sheet && !sheet.contains(previous)) sheet.focus({ preventScroll: true });
+    const trap = (event: KeyboardEvent) => {
+      if (event.key !== 'Tab' || !sheet || openSheetStack.at(-1) !== sheetId) return;
+      const targets = Array.from(sheet.querySelectorAll<HTMLElement>(
+        'button:enabled, input:enabled, textarea:enabled, select:enabled, a[href], summary, [tabindex="0"]',
+      )).filter((target) => target.getClientRects().length && target.tabIndex !== -1);
+      const first = targets[0] ?? sheet;
+      const last = targets.at(-1) ?? sheet;
+      if (document.activeElement === (event.shiftKey ? first : last)
+        || !sheet.contains(document.activeElement) || document.activeElement === sheet) {
+        event.preventDefault();
+        (event.shiftKey ? last : first).focus();
+      }
+    };
+    window.addEventListener('keydown', trap, true);
     return () => {
+      window.removeEventListener('keydown', trap, true);
+      if (openSheetStack.at(-1) === sheetId && previous instanceof HTMLElement && previous.isConnected) {
+        previous.focus({ preventScroll: true });
+      }
       const idx = openSheetStack.lastIndexOf(sheetId);
       if (idx >= 0) {
         openSheetStack.splice(idx, 1);
@@ -94,6 +118,9 @@ export function MobileSheet({
   return (
     <div
       className={`sheet-backdrop ${elevated ? 'sheet-backdrop--elevated' : ''}`}
+      ref={dialog}
+      tabIndex={-1}
+      aria-label={label}
       role={role}
       aria-modal="true"
       data-testid={testId}

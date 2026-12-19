@@ -241,16 +241,12 @@ self.addEventListener('push', (event) => {
   }
 
   const hostId = String(payload.host_id || payload.hostId || '').trim();
-  const hostName = String(payload.host_name || payload.hostName || '').trim();
   const sessionId = String(payload.session_id || payload.sessionId || '').trim();
   const sessionKind = String(payload.session_kind || payload.sessionKind || '').trim() || 'acp';
   const kind = String(payload.event_type || payload.kind || 'approval').trim();
-  const title =
-    String(payload.title || '').trim() ||
-    (hostName ? `Cliora · ${hostName}` : 'Cliora');
-  const body =
-    String(payload.body || '').trim() ||
-    (payload.session_title ? String(payload.session_title) : 'Session needs your attention');
+  // The push payload may include user-authored text. Never mirror it onto the lock screen.
+  const title = 'Cliora';
+  const body = 'Open Cliora to review activity.';
 
   const url = sanitizeSameOriginDeepLink(
     payload.click_url || payload.url,

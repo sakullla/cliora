@@ -2278,6 +2278,7 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
       emit,
       emitLocalNotification,
       emitLocalNotificationAction,
+      getSessionSnapshot: (id: string) => structuredClone(findAcp(id)),
       setVisualViewport: (height: number, offsetTop = 0) => {
         if (!fakeVisualViewport) return;
         fakeVisualViewport.height = height;
@@ -2817,11 +2818,19 @@ test('Attention pinning order, Prompt Secrets red line, and unattached SSH sessi
   await page.goto(baseUrl);
   await expect(page.getByTestId('attention-list')).toBeVisible();
 
-  // Verify strict priority order: secret_desktop_only > approval > answer > failure
+  // The actionable requests share a local session. A same-id remote failure stays separate.
   const kinds = await page
     .locator('[data-testid^="attention-card-"]')
     .evaluateAll((els) => els.map((el) => el.getAttribute('data-attention-kind')));
-  expect(kinds).toEqual(['secret_desktop_only', 'approval', 'answer', 'failure']);
+  expect(kinds).toEqual(['approval', 'failure', 'secret_desktop_only']);
+  const group = page.getByTestId('attention-card-attn-approval');
+  await expect(group.getByTestId('attention-open-attn-answer')).toBeVisible();
+  await expect(group.getByTestId('attention-open-attn-approval')).toContainText('2');
+  await group.getByTestId('attention-open-attn-answer').click();
+  await expect(page.getByTestId('approval-sheet')).toBeVisible();
+  await expect(page.getByTestId('approval-sheet').locator('.dock-card').first()).toContainText('Choose target');
+  await page.getByTestId('acp-review-close').click();
+  await page.getByTestId('session-back-btn').click();
 
   // Prompt Secrets card displays aliases + desktop-only notice and ZERO approve buttons
   const secretCard = page.locator('[data-attention-kind="secret_desktop_only"]').first();
@@ -2867,14 +2876,18 @@ test('ACP conversation: collapsible steps, sticky Layer-1 dock, Prompt Secrets r
   await expect(page.getByTestId('tool-body-tool-1')).toContainText('cargo test --lib');
 
   // Sticky Action Dock verifies Prompt Secrets red line (0 buttons), locked persistent rule, allow_always/reject_always & autoApprove (now inside `···` menu)
+  await expect(page.getByTestId('batch-allow-btn')).toHaveCount(0);
+  await page.getByTestId('acp-dock-collapse-btn').click();
   const secretDockCard = page.getByTestId('dock-secret-redline-card');
   await expect(secretDockCard).toContainText('PROD_OPENAI_KEY');
   await expect(secretDockCard.locator('button')).toHaveCount(0);
+  await page.getByTestId('acp-review-close').click();
   await page.getByTestId('session-more-btn').click();
   await expect(page.getByTestId('acp-settings-menu')).toBeVisible();
   await expect(page.getByTestId('acp-auto-approve-btn')).toBeDisabled();
   await page.keyboard.press('Escape');
   await expect(page.getByTestId('acp-settings-menu')).toHaveCount(0);
+  await page.getByTestId('acp-dock-collapse-btn').click();
   await expect(page.getByTestId('perm-rule-req-perm-1')).toBeDisabled();
   await expect(page.getByTestId('perm-opt-req-perm-1-allow-always-1')).toBeDisabled();
   await expect(page.getByTestId('perm-opt-req-perm-1-reject-always-1')).toBeDisabled();
@@ -2884,6 +2897,12 @@ test('ACP conversation: collapsible steps, sticky Layer-1 dock, Prompt Secrets r
   // Batch allow 2 ordinary permissions
   await expect(page.getByTestId('batch-allow-btn')).toBeVisible();
   await page.getByTestId('batch-allow-btn').click();
+  const preview = page.getByTestId('approval-preview');
+  await expect(preview.locator('.dock-card')).toHaveCount(2);
+  await expect(preview).toContainText('Run cargo test');
+  await expect(preview).toContainText('Read src/authz.rs');
+  await expect(preview).not.toContainText('PROD_OPENAI_KEY');
+  await page.getByTestId('batch-confirm-btn').click();
   await expect(page.getByTestId('dock-perm-req-perm-1')).toHaveCount(0);
 
   // Out-of-directory access confirmation
@@ -2895,6 +2914,7 @@ test('ACP conversation: collapsible steps, sticky Layer-1 dock, Prompt Secrets r
   await page.getByTestId('el-field-note').fill('mobile-verified');
   await page.getByTestId('el-accept-req-el-1').click();
   await expect(page.getByTestId('dock-elicitation-req-el-1')).toHaveCount(0);
+  await page.getByTestId('acp-review-close').click();
   const elCall = await page.evaluate(() =>
     (window as any).__MOBILE_TEST_CONTROL__.rpcLog.find((r: any) => r.method === 'acp_respond_elicitation'),
   );
@@ -3097,6 +3117,7 @@ test('Quick Launch & History Resume sheet respects locked YOLO, eliminates nativ
   await page.getByTestId('workbench-quick-launch-btn').click();
   await expect(page.getByTestId('quick-launch-sheet')).toBeVisible();
   await expect(page.getByTestId('quick-launch-sheet').locator('select')).toHaveCount(0);
+  await page.getByTestId('launcher-advanced').locator('summary').click();
   await expect(page.getByTestId('launch-perm-yolo')).toBeDisabled();
   await assertNoHorizontalOverflow(page, 'quick-launch-sheet');
 
@@ -3350,7 +3371,8 @@ test('Local notification banner & OS notification action navigate to target host
 
   const secretBanner = page.getByTestId('local-notification-banner');
   await expect(secretBanner).toHaveAttribute('data-notification-kind', 'secret_desktop_only');
-  await expect(secretBanner).toContainText('PROD_OPENAI_KEY');
+  await expect(secretBanner).not.toContainText('PROD_OPENAI_KEY');
+  await expect(secretBanner).toContainText('请回桌面审批密钥');
   await page.getByTestId('local-notification-open-btn').click();
 
   await expect(page.getByTestId('workbench-view')).toBeVisible();
@@ -3724,11 +3746,14 @@ test('ACP Markdown code blocks, image thumbnails, collapsible approval dock, PTY
   // Collapsible approval dock in main ACP session
   await page.getByTestId('session-back-btn').click();
   await page.getByTestId('acp-session-card-acp-main').click();
-  await expect(page.getByTestId('dock-perm-req-perm-1')).toBeVisible();
   await page.getByTestId('acp-dock-collapse-btn').click();
+  await expect(page.getByTestId('dock-perm-req-perm-1')).toBeVisible();
+  await page.getByTestId('acp-review-close').click();
   await expect(page.getByTestId('dock-perm-req-perm-1')).toHaveCount(0);
   await page.getByTestId('acp-dock-collapse-btn').click();
   await expect(page.getByTestId('dock-perm-req-perm-1')).toBeVisible();
+
+  await page.getByTestId('acp-review-close').click();
 
   // PTY clipboard failure reports error toast instead of fake "已复制"
   await page.getByTestId('session-back-btn').click();
@@ -4020,6 +4045,9 @@ test('Immersive session shell hides global chrome, switches sessions in-place, a
   expect(acpVpMetrics.shellBottom).toBeLessThanOrEqual(528.5);
   expect(acpVpMetrics.headerTop).toBeGreaterThanOrEqual(23.5);
   expect(acpVpMetrics.composerBottom).toBeLessThanOrEqual(528.5);
+  await expect(page.getByTestId('acp-dock-collapse-btn')).toContainText('5');
+  await expect(page.getByTestId('batch-allow-btn')).toHaveCount(0);
+  await expect.poll(() => page.locator('.session-scroll').evaluate((el) => el.clientHeight)).toBeGreaterThan(180);
   await assertNoHorizontalOverflow(page, 'immersive-acp-keyboard-open');
 
   // Dismiss keyboard
@@ -4493,6 +4521,15 @@ test('long mobile ACP history virtualizes 400 messages and reveals older search 
   });
   await expect(page.getByTestId('acp-scroll-bottom-btn')).toBeVisible();
 
+  const readingTop = await page.locator('.session-scroll').evaluate((el) => el.scrollTop);
+  await page.getByTestId('session-switcher-btn').click();
+  await page.getByTestId('session-switch-item-pty-pty-main').click();
+  await page.getByTestId('session-switcher-btn').click();
+  await page.getByTestId('session-switch-item-acp-acp-main').click();
+  await expect.poll(() => page.locator('.session-scroll').evaluate((el) => el.scrollTop))
+    .toBeGreaterThan(readingTop - 300);
+  await expect(page.getByTestId('acp-scroll-bottom-btn')).toBeVisible();
+
   await page.getByTestId('acp-composer-input').fill('unfinished');
   await page.getByTestId('session-more-btn').click();
   await page.getByTestId('acp-menu-search').click();
@@ -4748,10 +4785,13 @@ test('390x844 mobile ACP full chat features: process folding, Markdown tables/co
   await expect(page.getByTestId('acp-compaction-cmp-1')).toBeVisible();
 
   // 3. Dedicated AskUserQuestion card in action dock
+  await page.getByTestId('acp-dock-collapse-btn').click();
   await expect(page.getByTestId('acp-ask-user-card')).toBeVisible();
   await page.getByTestId('ask-user-opt-req-ask-1-fast').click();
   await page.getByTestId('ask-user-submit-btn').click();
   await expect(page.getByTestId('acp-ask-user-card')).toHaveCount(0);
+
+  if (await page.getByTestId('acp-review-close').count()) await page.getByTestId('acp-review-close').click();
 
   // 4. Context chip + hover/tap popover + /compact trigger
   await expect(page.getByTestId('acp-context-chip')).toBeVisible();
@@ -4934,7 +4974,7 @@ test('1280x800 Web wide-screen 3-pane workbench, collapsible Diff/Queue inspecto
   await expect(page.getByTestId('workbench-view')).toHaveAttribute('data-rail-mode', 'true');
 
   // 2. Unread browser document.title badge reflects pending attention + secret notices (4 items)
-  await expect.poll(() => page.title()).toBe('(4) Cliora');
+  await expect.poll(() => page.title()).toBe('(3) Cliora');
   await assertNoHorizontalOverflow(page, 'wide-1280-empty-light-zh');
 
   // 3. Selecting an ACP session in the left rail opens 3-pane view: Left Rail + Center Chat + Right Diff/Queue Inspector Drawer
@@ -5089,7 +5129,8 @@ test('1280x800 Web wide-screen 3-pane workbench, collapsible Diff/Queue inspecto
     });
   });
   await expect(page.getByTestId('local-notification-banner')).toBeVisible();
-  await expect(page.getByTestId('local-notification-banner')).toContainText('Main session needs approval');
+  await expect(page.getByTestId('local-notification-banner')).toContainText('待审批');
+  await expect(page.getByTestId('local-notification-banner')).not.toContainText('Mobile Authz Refactor');
   await page.getByTestId('local-notification-dismiss-btn').click();
 
   // 7. English locale with pending attention > 0: verify left-rail nav buttons never clip across 960x800, 1280x800 & 1440x900
@@ -5097,7 +5138,7 @@ test('1280x800 Web wide-screen 3-pane workbench, collapsible Diff/Queue inspecto
   await page.getByTestId('header-theme-toggle').click();
   await page.getByTestId('header-lang-toggle').click();
   await expect(page.locator('html')).toHaveAttribute('lang', 'en');
-  await expect(page.getByTestId('nav-attention-badge')).toHaveText('4');
+  await expect(page.getByTestId('nav-attention-badge')).toHaveText('3');
 
   for (const vp of [
     { width: 960, height: 800 },
@@ -5174,6 +5215,7 @@ test('Mobile 390x844 Prompt-First Launcher: MRU, capability guards, custom dir/w
   await expect(page.getByTestId('quick-launch-sheet')).toBeVisible();
   await expect(page.getByTestId('quick-launch-sheet').locator('select')).toHaveCount(0);
 
+  await page.getByTestId('launcher-advanced').locator('summary').click();
   // 1. Pre-launch mode/model/thought_level chips appear for `claude` (catalog exists)
   await expect(page.getByTestId('launcher-config-mode')).toBeVisible();
   await expect(page.getByTestId('launcher-config-model')).toBeVisible();
@@ -5790,6 +5832,7 @@ test('R2: all 4 launcher picker search bars stay single-line fixed height, Windo
   await assertCompactPickerSearch('launcher-tool-picker', 'launcher-tool-search', 'tool');
   await page.keyboard.press('Escape');
 
+  await page.getByTestId('launcher-advanced').locator('summary').click();
   // 3. ACP Preset Picker search bar fixed height (>5 presets)
   await page.getByTestId('launcher-chip-preset').click();
   await assertCompactPickerSearch('launcher-preset-picker', 'launcher-preset-search', 'preset');
@@ -6649,6 +6692,9 @@ test('M2 R7, R8 & R9: sw.js served cleanly, LAN discovery route update, Route HT
   await page.goto(`${baseUrl}/?hostId=host-studio&sessionId=acp-main&kind=approval`);
   await expect(page.getByTestId('acp-session-view')).toBeVisible();
   await expect(page.getByTestId('acp-action-dock')).toBeVisible();
+  await expect(page.getByTestId('approval-sheet')).toBeVisible();
+  await page.getByTestId('acp-review-close').click();
+  await expect(page.getByTestId('approval-sheet')).toHaveCount(0);
   // Deep-link params are scrubbed from URL cleanly
   expect(page.url()).not.toContain('sessionId=');
 
@@ -6672,4 +6718,105 @@ test('M2 R7, R8 & R9: sw.js served cleanly, LAN discovery route update, Route HT
   await assertNoHorizontalOverflow(page, 'm2-r8-r9-hosts-390');
 
   expect(pageErrors).toEqual([]);
+});
+
+test('mobile review keeps drafts, validates the exact batch and ignores stale reconnect snapshots', async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 740 });
+  await installMobileCompanionBridge(page, { paired: true });
+  await page.goto(baseUrl);
+  await page.getByTestId('acp-session-card-acp-main').click();
+  const dock = page.getByTestId('acp-dock-collapse-btn');
+  await dock.click();
+  await page.getByTestId('el-field-note').fill('Keep this note');
+  await page.keyboard.press('Escape');
+  await expect(dock).toBeFocused();
+  await dock.click();
+  await expect(page.getByTestId('el-field-note')).toHaveValue('Keep this note');
+  await page.getByTestId('batch-allow-btn').click();
+  await expect(page.getByTestId('batch-confirm-btn')).toBeEnabled();
+  await page.evaluate(() => {
+    const ctl = (window as any).__MOBILE_TEST_CONTROL__;
+    const original = ctl.getSessionSnapshot('acp-main');
+    for (const seq of [24, 12]) {
+      const snapshot = { ...original, seq };
+      if (seq === 24) snapshot.pending = original.pending.filter((id: string) => id !== 'req-perm-1');
+      ctl.emit({ kind: 'subscribed', payload: { host_id: 'host-studio', result: {
+        acp_catchups: [{ mode: 'full_snapshot', session_id: snapshot.id, latest_seq: seq, snapshot }],
+      } } });
+    }
+  });
+  await expect(page.getByTestId('batch-confirm-btn')).toBeDisabled();
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('batch-allow-btn')).toHaveCount(0);
+  expect(await page.evaluate(() => (window as any).__MOBILE_TEST_CONTROL__.rpcLog
+    .filter((entry: any) => entry.method === 'acp_respond_batch_permission'))).toEqual([]);
+  await assertNoHorizontalOverflow(page, '360px-review');
+});
+
+test('message actions quote into existing draft, reading density persists and Web rail folds', async ({ page }) => {
+  await page.setViewportSize({ width: 430, height: 880 });
+  await installMobileCompanionBridge(page, { paired: true });
+  await page.goto(baseUrl);
+  await page.getByTestId('acp-session-card-acp-main').click();
+  await page.getByTestId('acp-composer-input').fill('draft');
+  await page.getByTestId('msg-actions-m-user-1').click();
+  await page.getByTestId('message-quote').click();
+  await expect(page.getByTestId('acp-composer-input')).toHaveValue(/draft\s+> Refactor remote authz/);
+  await page.getByTestId('session-more-btn').click();
+  await page.getByTestId('acp-density').click();
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('acp-timeline')).toHaveAttribute('data-density', 'compact');
+  await assertNoHorizontalOverflow(page, '430px-compact');
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.getByTestId('wide-rail-toggle').click();
+  await expect(page.getByTestId('wide-left-rail')).toBeHidden();
+  await page.getByTestId('wide-rail-toggle').click();
+  await expect(page.getByTestId('wide-left-rail')).toBeVisible();
+  await expect(page.getByTestId('acp-timeline')).toHaveAttribute('data-density', 'compact');
+  await assertNoHorizontalOverflow(page, '1280px-unfolded');
+});
+
+test('PTY write uncertainty retains the line and drops control on permission downgrade', async ({ page }) => {
+  await installMobileCompanionBridge(page, { paired: true, unsupportedMethods: ['pty_write_input'] });
+  await page.goto(baseUrl);
+  await page.getByTestId('pty-session-card-pty-main').click();
+  const input = page.getByTestId('pty-command-input');
+  await input.fill('check my output');
+  await input.press('Enter');
+  await expect(page.locator('.pty-body [role="alert"]')).toContainText('核对终端结果');
+  await expect(input).toHaveValue('check my output');
+  await page.getByTestId('pty-key-ctrl').click();
+  await page.evaluate(() => (window as any).__MOBILE_TEST_CONTROL__.setDevicePolicy('readonly', false));
+  await expect(input).toBeDisabled();
+  await expect(page.getByTestId('pty-key-ctrl')).toHaveAttribute('aria-pressed', 'false');
+  await page.getByTestId('session-more-btn').click();
+  await expect(page.getByTestId('pty-width-mobile-btn')).toBeDisabled();
+  expect(await page.evaluate(() => (window as any).__MOBILE_TEST_CONTROL__.rpcLog
+    .filter((entry: any) => entry.method === 'pty_write_input').length)).toBe(1);
+});
+
+test('per-host event switches and duplicate suppression protect notification previews', async ({ page }) => {
+  await installMobileCompanionBridge(page, { paired: true });
+  await page.goto(baseUrl);
+  await page.getByTestId('nav-hosts').click();
+  await page.getByTestId('notif-settings-host-studio').locator('summary').click();
+  await page.getByTestId('notif-setting-host-studio-completed').uncheck();
+  const notify = (kind: string, timestamp: number) => page.evaluate(([kind, timestamp]) => {
+    (window as any).__MOBILE_TEST_CONTROL__.emitLocalNotification({
+      hostId: 'host-studio', hostName: 'Studio-Linux', id: 'same', kind, timestamp,
+      title: 'private caption', body: 'private body',
+    });
+  }, [kind, timestamp] as const);
+  const banner = page.getByTestId('local-notification-banner');
+  await notify('completed', 2);
+  await expect(banner).toHaveCount(0);
+  await notify('approval', 3);
+  await expect(banner).toBeVisible();
+  await expect(banner).not.toContainText('private');
+  await page.getByTestId('local-notification-dismiss-btn').click();
+  await notify('approval', 3);
+  await notify('approval', 1);
+  await expect(banner).toHaveCount(0);
+  await notify('approval', 4);
+  await expect(banner).toBeVisible();
 });

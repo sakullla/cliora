@@ -4,6 +4,8 @@ import { useMobileI18n } from '../i18n/mobileI18n';
 import { canRedeemSameOriginShortCode } from '../lib/mobileClient';
 import {
   buildPinnedAttentionList,
+  groupAttention,
+  type AttentionGroup,
   buildRemoteHostLookup,
   extractDirectoryBasename,
   formatCompactPath,
@@ -23,12 +25,12 @@ import type {
   SecretApprovalReadonlyNotice,
   WorkbenchSession,
 } from '../types/companion';
-import { IconDesktop, IconPhone, IconRefresh, IconShield } from './Icons';
+import { IconChevronRight, IconDesktop, IconPhone, IconPlus, IconRefresh, IconShield } from './Icons';
 
 export type CrossHostAttentionEntry = {
   hostId: string;
   hostName: string;
-  item: AttentionItem;
+  item: AttentionGroup;
 };
 
 type WorkbenchViewProps = {
@@ -47,7 +49,7 @@ type WorkbenchViewProps = {
   unattachedRemoteSessions: RemoteSessionIndexEntry[];
   launchCatalog?: LaunchCatalogPayload | null;
   attachingId: string | null;
-  onOpenAcp: (sessionId: string) => void;
+  onOpenAcp: (sessionId: string, kind?: 'approval' | 'answer') => void;
   onOpenPty: (sessionId: string) => void;
   onOpenOtherHostAttention?: (hostId: string, item: AttentionItem) => void;
   onAttachRemote: (entry: RemoteSessionIndexEntry) => void;
@@ -82,13 +84,18 @@ export function WorkbenchView({
 }: WorkbenchViewProps) {
   const { t } = useMobileI18n();
   const [hostFilter, setHostFilter] = useState<string>('all');
+  const [stage, setStage] = useState<'all' | 'running' | 'finished'>('all');
   const [showArchived, setShowArchived] = useState(false);
   const [nowSecs, setNowSecs] = useState<number>(() => Math.floor(Date.now() / 1000));
 
+  const hasCountdown = secretNotices.length > 0 || attention.some((item) => item.expires_at)
+    || otherHostsAttention.some(({ item }) => item.expires_at);
   useEffect(() => {
+    if (!hasCountdown) return;
+    setNowSecs(Math.floor(Date.now() / 1000));
     const id = window.setInterval(() => setNowSecs(Math.floor(Date.now() / 1000)), 1000);
     return () => window.clearInterval(id);
-  }, []);
+  }, [hasCountdown]);
 
   const pinnedAttention = useMemo(
     () => buildPinnedAttentionList(attention, secretNotices, 'local'),
@@ -138,7 +145,7 @@ export function WorkbenchView({
   const resolveAttentionHost = (item: AttentionItem) =>
     resolveSessionRemoteHost(
       {
-        id: item.session_id,
+        // Session ids from other execution targets may collide.
         targetId: item.target_id,
         hostLabel: item.host_label,
       },
@@ -202,7 +209,7 @@ export function WorkbenchView({
   };
 
   const visibleAttention = useMemo(
-    () => pinnedAttention.filter((item) => matchesHostFilter(resolveAttentionHost(item))),
+    () => groupAttention(pinnedAttention.filter((item) => matchesHostFilter(resolveAttentionHost(item)))),
     [pinnedAttention, hostFilter, remoteHostLookup],
   );
 
@@ -216,7 +223,7 @@ export function WorkbenchView({
     [filteredAcpByHost],
   );
 
-  const visibleAcp = useMemo(
+  const availableAcp = useMemo(
     () =>
       showArchived
         ? filteredAcpByHost
@@ -224,10 +231,19 @@ export function WorkbenchView({
     [filteredAcpByHost, showArchived],
   );
 
-  const visiblePty = useMemo(
+  const availablePty = useMemo(
     () => ptySessions.filter((s) => matchesHostFilter(resolvePtyHost(s))),
     [ptySessions, hostFilter, remoteHostLookup],
   );
+
+  const isRunning = (session: AcpSessionSnapshot) =>
+    session.state === 'running' || session.state === 'starting' || session.state === 'stopping';
+  const isFinished = (session: AcpSessionSnapshot) =>
+    session.state === 'ready' || session.state === 'closed' || session.state === 'failed';
+  const visibleAcp = stage === 'all' ? availableAcp : availableAcp.filter(stage === 'running' ? isRunning : isFinished);
+  const visiblePty = stage === 'all' ? availablePty : availablePty.filter((session) => session.running === (stage === 'running'));
+  const runningCount = availableAcp.filter(isRunning).length + availablePty.filter((session) => session.running).length;
+  const finishedCount = availableAcp.filter(isFinished).length + availablePty.filter((session) => !session.running).length;
 
   const visibleUnattached = useMemo(
     () => unattachedRemoteSessions.filter((r) => matchesHostFilter(resolveUnattachedHost(r))),
@@ -295,9 +311,61 @@ export function WorkbenchView({
     acpSessions.length === 0 &&
     ptySessions.length === 0;
 
+  const otherTasks = hostFilter === 'all' ? otherHostsAttention : [];
+  const taskCount = visibleAttention.length + otherTasks.length;
+  const renderTask = (item: AttentionGroup, remote?: CrossHostAttentionEntry) => {
+    const isSecret = item.kind === 'secret_desktop_only';
+    const countdown = formatRemainingCountdown(item.expires_at, nowSecs);
+    const target = resolveAttentionHost(item);
+    const environment = target.isRemote
+      ? formatRemoteHostChipLabel(target.hostLabel, target.targetId)
+      : t('common.local');
+    const testId = remote ? `cross-host-attention-${remote.hostId}-${item.item_id}` : `attention-card-${item.item_id}`;
+    const source = [remote?.hostName, environment, item.project_name].filter(Boolean).join(' · ');
+    const tool = item.tool_id && (formatToolDisplayName(item.tool_id, launchCatalog?.adapters) || item.tool_id);
+    return (
+      <article key={testId} data-testid={testId} data-attention-kind={item.kind}
+        className={`task-entry task-entry--${item.kind}`}>
+        <div className="task-entry__source">
+          {isSecret ? <IconShield size={15} /> : <span className="task-entry__dot" />}
+          <span>{isSecret ? t('wb.attn.secret_desktop_only') : item.title}</span>
+          {isSecret && countdown && <small>{t('wb.secretExpires', { time: countdown })}</small>}
+        </div>
+        <div className="task-entry__meta">{[source, tool].filter(Boolean).join(' · ')}</div>
+        {isSecret ? (
+          <details className="task-entry__secret" data-testid={`secret-redline-${item.item_id}`}>
+            <summary>{t('wb.secretAliases', { aliases: item.secret_aliases?.join(', ') || item.summary })}</summary>
+            <div>{t('wb.secretCardNotice')}</div>
+          </details>
+        ) : item.requests.map((request) => {
+          const label = request.kind === 'approval' ? t('wb.attn.approval')
+            : request.kind === 'answer' ? t('wb.attn.answer') : t('wb.attn.failure');
+          const id = request.session_id;
+          return (
+            <button key={request.item_id} type="button" className="task-entry__action"
+              disabled={!id || Boolean(remote && !onOpenOtherHostAttention)}
+              data-testid={remote ? `cross-host-attention-open-${remote.hostId}-${request.item_id}` : `attention-open-${request.item_id}`}
+              onClick={() => {
+                if (!id) return;
+                if (remote) onOpenOtherHostAttention?.(remote.hostId, request);
+                else if (request.session_kind === 'pty') onOpenPty(id);
+                else onOpenAcp(id, request.kind === 'approval' || request.kind === 'answer' ? request.kind : undefined);
+              }}>
+              <span>
+                <strong>{label}{request.pending_count > 1 ? ` · ${request.pending_count}` : ''}</strong>
+                {request.summary && <span>{request.summary}</span>}
+              </span>
+              {id && <IconChevronRight size={16} />}
+            </button>
+          );
+        })}
+      </article>
+    );
+  };
+
   return (
     <div
-      className={`view-stack ${compactRail ? 'view-stack--rail' : ''}`}
+      className={`view-stack task-hub ${compactRail ? 'view-stack--rail' : ''}`}
       data-testid="workbench-view"
       data-rail-mode={compactRail ? 'true' : 'false'}
     >
@@ -307,14 +375,23 @@ export function WorkbenchView({
         </div>
       )}
 
+      <header className="task-hub__header">
+        <h1>{t('wb.taskCenter')}</h1>
+        <button type="button" className="btn btn--primary" onClick={onOpenQuickLaunch}
+          data-testid="workbench-quick-launch-btn">
+          <IconPlus size={16} /> {t('wb.quickLaunch')}
+        </button>
+      </header>
+
       <div className="toolbar-row">
         <div className="toolbar-row__scroll">
-          <div className="chip-scroll" role="tablist" aria-label="Host filter">
+          <div className="chip-scroll" role="group" aria-label={t('wb.hostFilter')}>
             {hostFilterOptions.map((option) => (
               <button
                 key={option.id}
                 type="button"
                 className={`chip ${hostFilter === option.id ? 'is-active' : ''}`}
+                aria-pressed={hostFilter === option.id}
                 onClick={() => setHostFilter(option.id)}
                 data-testid={`host-filter-${option.id}`}
               >
@@ -350,223 +427,31 @@ export function WorkbenchView({
         </div>
       ) : (
         <>
-          {/* Tiered Attention-Pinned Section (compact single-line bar when clear) */}
           <section className="section" data-testid="attention-section">
-            {visibleAttention.length === 0 && otherHostsAttention.length === 0 ? (
+            {taskCount === 0 ? (
               <div className="attention-clear-bar" data-testid="attention-clear-bar">
                 <div className="attention-clear-bar__status">
                   <span className="status-dot status-dot--ok" />
                   <span className="attention-clear-bar__text">{t('wb.attentionClearCompact')}</span>
                 </div>
-                <button
-                  type="button"
-                  className="btn btn--sm btn--primary"
-                  onClick={onOpenQuickLaunch}
-                  data-testid="workbench-quick-launch-btn"
-                >
-                  + {t('wb.quickLaunch')}
-                </button>
               </div>
             ) : (
               <>
-                <div className="section__header">
-                  <h2 className="section__title">
-                    {t('wb.attentionTitle')}
-                    <span className="pill pill--danger">
-                      {visibleAttention.length + otherHostsAttention.length}
-                    </span>
-                  </h2>
-                  <button
-                    type="button"
-                    className="btn btn--sm btn--primary"
-                    onClick={onOpenQuickLaunch}
-                    data-testid="workbench-quick-launch-btn"
-                  >
-                    + {t('wb.quickLaunch')}
-                  </button>
+                <h2 className="section__title">
+                  {t('wb.attentionTitle')} <span className="section__count">{taskCount}</span>
+                </h2>
+                <div className="task-list" data-testid="attention-list">
+                  {visibleAttention.filter((item) => item.kind !== 'secret_desktop_only').map((item) => renderTask(item))}
+                  {otherTasks.length > 0 && (
+                    <div className="cross-host-attention-group" data-testid="cross-host-attention-section">
+                      <div className="cross-host-attention-group__label">
+                        <IconDesktop size={14} /> {t('wb.otherHostsAttentionTitle')} · {otherTasks.length}
+                      </div>
+                      {otherTasks.map((entry) => renderTask(entry.item, entry))}
+                    </div>
+                  )}
+                  {visibleAttention.filter((item) => item.kind === 'secret_desktop_only').map((item) => renderTask(item))}
                 </div>
-
-                {visibleAttention.length > 0 && (
-                  <div className="card-list" data-testid="attention-list">
-                    {visibleAttention.map((item) => {
-                      const isSecret = item.kind === 'secret_desktop_only';
-                      const countdown = formatRemainingCountdown(item.expires_at, nowSecs);
-                      const badgeKey =
-                        item.kind === 'secret_desktop_only'
-                          ? 'wb.attn.secret_desktop_only'
-                          : item.kind === 'approval'
-                            ? 'wb.attn.approval'
-                            : item.kind === 'answer'
-                              ? 'wb.attn.answer'
-                              : 'wb.attn.failure';
-                      const pillTone =
-                        isSecret || item.kind === 'failure'
-                          ? 'pill--danger'
-                          : item.kind === 'answer'
-                            ? 'pill--info'
-                            : 'pill--warning';
-
-                      const resolvedHost = resolveAttentionHost(item);
-                      const hostDisplay = resolvedHost.isRemote
-                        ? formatRemoteHostChipLabel(resolvedHost.hostLabel, resolvedHost.targetId)
-                        : t('common.local');
-                      const toolLabel = item.tool_id
-                        ? formatToolDisplayName(item.tool_id, launchCatalog?.adapters) || item.tool_id
-                        : '';
-                      return (
-                        <div
-                          key={item.item_id}
-                          className={`card attention-card attention-card--${item.kind}`}
-                          data-testid={`attention-card-${item.item_id}`}
-                          data-attention-kind={item.kind}
-                        >
-                          <div className="card__top">
-                            <span className={`pill ${pillTone}`}>
-                              {isSecret && <IconShield size={11} />}
-                              {t(badgeKey)}
-                            </span>
-                            <span className="pill pill--neutral">{hostDisplay}</span>
-                            {countdown && (
-                              <span className="meta-text">
-                                {t('wb.secretExpires', { time: countdown })}
-                              </span>
-                            )}
-                          </div>
-                          <div className="card__title">{item.title}</div>
-                          {item.project_name && <div className="meta-text">{item.project_name}</div>}
-                          <div className="card__summary">{item.summary}</div>
-
-                          {isSecret ? (
-                            <div
-                              className="secret-redline-box"
-                              data-testid={`secret-redline-${item.item_id}`}
-                            >
-                              <div className="secret-redline-box__aliases">
-                                {t('wb.secretAliases', {
-                                  aliases: (item.secret_aliases ?? []).join(', ') || item.summary,
-                                })}
-                              </div>
-                              <div className="secret-redline-box__notice">
-                                {t('wb.secretCardNotice')}
-                              </div>
-                            </div>
-                          ) : (
-                            <div className="card__footer">
-                              <span className="meta-text">
-                                {toolLabel ? `${toolLabel} · ` : ''}
-                                {t('wb.pendingCount', { count: Math.max(1, item.pending_count) })}
-                              </span>
-                              {item.session_id && (
-                                <button
-                                  type="button"
-                                  className="btn btn--sm btn--secondary"
-                                  onClick={() =>
-                                    item.session_kind === 'pty'
-                                      ? onOpenPty(item.session_id!)
-                                      : onOpenAcp(item.session_id!)
-                                  }
-                                  data-testid={`attention-open-${item.item_id}`}
-                                >
-                                  {item.session_kind === 'pty' ? t('wb.kind.pty') : t('wb.kind.acp')} →
-                                </button>
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-
-                {otherHostsAttention.length > 0 && (
-                  <div
-                    className="cross-host-attention-group"
-                    data-testid="cross-host-attention-section"
-                  >
-                    <div className="cross-host-attention-group__label">
-                      <IconDesktop size={12} />
-                      <span>{t('wb.otherHostsAttentionTitle')}</span>
-                      <span className="section__count">{otherHostsAttention.length}</span>
-                    </div>
-                    <div className="card-list">
-                      {otherHostsAttention.map((entry) => {
-                        const { item } = entry;
-                        const isSecret = item.kind === 'secret_desktop_only';
-                        const countdown = formatRemainingCountdown(item.expires_at, nowSecs);
-                        const badgeKey =
-                          item.kind === 'secret_desktop_only'
-                            ? 'wb.attn.secret_desktop_only'
-                            : item.kind === 'approval'
-                              ? 'wb.attn.approval'
-                              : item.kind === 'answer'
-                                ? 'wb.attn.answer'
-                                : 'wb.attn.failure';
-                        const pillTone =
-                          isSecret || item.kind === 'failure'
-                            ? 'pill--danger'
-                            : item.kind === 'answer'
-                              ? 'pill--info'
-                              : 'pill--warning';
-                        return (
-                          <div
-                            key={`${entry.hostId}:${item.item_id}`}
-                            className={`card attention-card attention-card--${item.kind}`}
-                            data-testid={`cross-host-attention-${entry.hostId}-${item.item_id}`}
-                            data-attention-kind={item.kind}
-                          >
-                            <div className="card__top">
-                              <span className="pill pill--accent">
-                                <IconDesktop size={10} />
-                                {entry.hostName}
-                              </span>
-                              <span className={`pill ${pillTone}`}>
-                                {isSecret && <IconShield size={11} />}
-                                {t(badgeKey)}
-                              </span>
-                              {countdown && (
-                                <span className="meta-text">
-                                  {t('wb.secretExpires', { time: countdown })}
-                                </span>
-                              )}
-                            </div>
-                            <div className="card__title">{item.title}</div>
-                            {item.summary && <div className="card__summary">{item.summary}</div>}
-                            {isSecret ? (
-                              <div className="secret-redline-box">
-                                <div className="secret-redline-box__aliases">
-                                  {t('wb.secretAliases', {
-                                    aliases: (item.secret_aliases ?? []).join(', ') || item.summary,
-                                  })}
-                                </div>
-                                <div className="secret-redline-box__notice">
-                                  {t('wb.secretCardNotice')}
-                                </div>
-                              </div>
-                            ) : (
-                              onOpenOtherHostAttention && (
-                                <div className="card__footer">
-                                  <span className="meta-text">
-                                    {t('wb.pendingCount', {
-                                      count: Math.max(1, item.pending_count),
-                                    })}
-                                  </span>
-                                  <button
-                                    type="button"
-                                    className="btn btn--sm btn--secondary"
-                                    onClick={() => onOpenOtherHostAttention(entry.hostId, item)}
-                                    data-testid={`cross-host-attention-open-${entry.hostId}-${item.item_id}`}
-                                  >
-                                    {t('wb.otherHostSwitchOpen')} →
-                                  </button>
-                                </div>
-                              )
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
               </>
             )}
           </section>
@@ -592,6 +477,15 @@ export function WorkbenchView({
               )}
             </div>
 
+            <div className="task-filter" role="group" aria-label={t('wb.sessionsTitle')}>
+              {(['all', 'running', 'finished'] as const).map((key) => (
+                <button key={key} type="button" aria-pressed={stage === key}
+                  data-testid={`task-filter-${key}`} onClick={() => setStage(key)}>
+                  {key === 'all' ? t('common.all') : key === 'running'
+                    ? `${t('wb.state.running')} · ${runningCount}` : `${t('wb.finished')} · ${finishedCount}`}
+                </button>
+              ))}
+            </div>
             {visibleAcp.length + visiblePty.length === 0 ? (
               <div className="card card--muted">{t('wb.sessionsEmpty')}</div>
             ) : (

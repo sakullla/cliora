@@ -2529,6 +2529,8 @@ test('R1/R6: WebCompanionEngine omits voiceDictation, validates/reconnects endpo
     assert.ok(betaNotif, 'expected local notification from background host B');
     assert.equal(betaNotif.hostId, hostB.hostId);
     assert.equal(betaNotif.hostName, 'Beta Workstation');
+    assert.equal(betaNotif.title, 'Cliora');
+    assert.equal(betaNotif.body, '');
 
     // Explicit hostId RPC routing targets Host B while Host A remains active
     const explicitB = await engine.invoke('mobile_send_rpc', {

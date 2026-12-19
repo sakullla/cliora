@@ -38,6 +38,7 @@ import type {
   SecretApprovalReadonlyNotice,
   SubscribeResult,
 } from '../../types/companion.ts';
+import { notificationEnabled } from '../notificationPreferences.ts';
 import { shouldSuppressSessionNotification } from '../../models/companionModels.ts';
 import { ProtocolEngineError, WebSessionCipher } from './crypto.ts';
 import { unixNowSecs } from './encoding.ts';
@@ -802,6 +803,7 @@ export class WebCompanionEngine {
   ): boolean {
     const hostId = hostIdOverride?.trim() || this.currentActiveHostId() || 'local';
     const hostName = hostNameOverride?.trim() || this.resolveHostName(hostId);
+    if (!notificationEnabled(hostId, kind ?? 'info')) return false;
     const normalizedKind = normalizeNotificationSessionKind(sessionKind);
     const payload: LocalNotificationPayload = {
       id: `web-notif-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -829,7 +831,7 @@ export class WebCompanionEngine {
         'Notification' in globalThis &&
         globalThis.Notification?.permission === 'granted'
       ) {
-        const notif = new globalThis.Notification(title, { body });
+        const notif = new globalThis.Notification('Cliora', { body: 'Open Cliora to review activity.' });
         notif.onclick = () => {
           const route: LocalNotificationRoute = {
             hostId,
@@ -1666,6 +1668,11 @@ export class WebCompanionEngine {
 
     switch (event.event) {
       case 'acp_event': {
+        if (hostSync.isCompletingTurn(event.data.session_id, event.data.seq, event.data.payload)) {
+          this.dispatchAttentionNotificationIfAllowed(hostId, {
+            kind: 'completed', sessionId: event.data.session_id, sessionKind: 'acp',
+          });
+        }
         const ended = hostSync.recordAcpEvent(
           event.data.session_id,
           event.data.seq,
@@ -1841,8 +1848,6 @@ export class WebCompanionEngine {
   private dispatchAttentionNotificationIfAllowed(
     hostId: string,
     input: {
-      title: string;
-      body: string;
       kind: string;
       sessionId: string | null;
       sessionKind: NotificationSessionKind | null;
@@ -1863,8 +1868,8 @@ export class WebCompanionEngine {
       return false;
     }
     return this.dispatchLocalNotification(
-      input.title,
-      input.body,
+      'Cliora',
+      '',
       input.kind,
       input.sessionId,
       input.sessionKind,
@@ -1900,8 +1905,6 @@ export class WebCompanionEngine {
       }
 
       this.dispatchAttentionNotificationIfAllowed(hostId, {
-        title: item.title || item.kind,
-        body: item.summary || '',
         kind: item.kind,
         sessionId: item.session_id ?? null,
         sessionKind: normalizeNotificationSessionKind(item.session_kind),
@@ -1915,8 +1918,6 @@ export class WebCompanionEngine {
       if (prevSeenSecrets.has(key) || notifiedSecretKeys.has(key)) continue;
 
       this.dispatchAttentionNotificationIfAllowed(hostId, {
-        title: notice.source || 'Prompt Secrets',
-        body: (notice.aliases ?? []).join(', '),
         kind: 'secret_desktop_only',
         sessionId: notice.session_id ?? null,
         sessionKind: 'secret_prompt',
@@ -1939,8 +1940,6 @@ export class WebCompanionEngine {
     seen.add(key);
 
     this.dispatchAttentionNotificationIfAllowed(hostId, {
-      title: notice.source || 'Prompt Secrets',
-      body: (notice.aliases ?? []).join(', '),
       kind: 'secret_desktop_only',
       sessionId: notice.session_id ?? null,
       sessionKind: 'secret_prompt',

@@ -18,10 +18,14 @@ import {
   registerPwaServiceWorker,
   type PwaSwHandle,
 } from './lib/pwaServiceWorker';
+import { knownNotificationKind, notificationEnabled } from './lib/notificationPreferences';
 import { useMobileViewport } from './hooks/useMobileViewport';
 import { useWideLayout } from './hooks/useWideLayout';
 import {
   buildPinnedAttentionList,
+  groupAttention,
+  preferRecentSnapshot,
+  uniqueSecretNotices,
   classifyPairingError,
   DEFAULT_DOCUMENT_TITLE,
   deriveCapabilities,
@@ -70,7 +74,7 @@ import type {
 import { ConnectionBanner } from './components/ConnectionBanner';
 import { WorkbenchView, type CrossHostAttentionEntry } from './components/WorkbenchView';
 import { AcpSessionView } from './components/AcpSessionView';
-import { PtySessionView } from './components/PtySessionView';
+import { PtySessionView, type PtyReadingPosition } from './components/PtySessionView';
 import { OverviewView } from './components/OverviewView';
 import { HostsView } from './components/HostsView';
 import { PairingSheet } from './components/PairingSheet';
@@ -79,6 +83,7 @@ import { SessionLauncher } from './components/SessionLauncher';
 import {
   IconAutoTheme,
   IconBolt,
+  IconChevronRight,
   IconChart,
   IconDesktop,
   IconMoon,
@@ -114,6 +119,7 @@ function isImeEventComposing(
 function CompanionAppInner() {
   useMobileViewport();
   const isWide = useWideLayout();
+  const [railCollapsed, setRailCollapsed] = useState(false);
   const { t, locale, toggleLocale } = useMobileI18n();
   const { themePreference, cycleTheme } = useMobileTheme();
   const [tab, setTab] = useState<AppTab>('workbench');
@@ -176,6 +182,9 @@ function CompanionAppInner() {
   const pwaSwRef = useRef<PwaSwHandle | null>(null);
 
   const toastTimerRef = useRef<number | null>(null);
+  const acpPositions = useRef(new Map<string, number>());
+  const ptyPositions = useRef(new Map<string, { current: PtyReadingPosition | null }>());
+  const lastNotifications = useRef(new Map<string, number>());
   const notifTimerRef = useRef<number | null>(null);
   const quickSwitcherComposingRef = useRef(false);
   const quickSwitcherInputRef = useRef<HTMLInputElement | null>(null);
@@ -223,7 +232,14 @@ function CompanionAppInner() {
   }, []);
 
   const showInAppNotification = useCallback((payload: LocalNotificationPayload) => {
-    setInAppNotification(payload);
+    const key = JSON.stringify([payload.hostId, payload.kind, payload.id]);
+    const recent = lastNotifications.current;
+    if ((recent.get(key) ?? -1) >= payload.timestamp) return;
+    recent.set(key, payload.timestamp);
+    if (recent.size > 128) recent.delete(recent.keys().next().value!);
+    const host = hostsRef.current.find((h) => h.hostId === payload.hostId);
+    if (!host || host.enabled === false || !notificationEnabled(payload.hostId, payload.kind)) return;
+    setInAppNotification({ ...payload, hostName: host.hostName, title: '', body: '' });
     if (notifTimerRef.current) {
       window.clearTimeout(notifTimerRef.current);
     }
@@ -232,6 +248,20 @@ function CompanionAppInner() {
       setInAppNotification(null);
     }, 10_000);
   }, []);
+
+  useEffect(() => {
+    if (!overview || overview.fromCache || overview.hostId !== activeHostId) return;
+    const depleted = overview.snapshot.quota_items.some((item) =>
+      item.supported && item.enabled !== false && item.status === 'ok'
+      && item.cache?.success?.result.metrics.some((metric) => !metric.unlimited
+        && (metric.remaining === 0 || (metric.sourcePercent ?? 0) >= 100)));
+    if (depleted) {
+      showInAppNotification({
+        id: 'quota', kind: 'quota', hostId: overview.hostId, hostName: overview.hostName,
+        title: '', body: '', timestamp: overview.cachedAt,
+      });
+    }
+  }, [overview, activeHostId, showInAppNotification]);
 
   useEffect(() => {
     return () => {
@@ -358,7 +388,7 @@ function CompanionAppInner() {
     try {
       const res = await remoteRpc.attentionList(hostId);
       const nextItems = res.items ?? [];
-      const nextSecrets = res.secret_notices ?? [];
+      const nextSecrets = uniqueSecretNotices(res.secret_notices ?? []);
       setAttentionByHost((prev) => {
         const next = { ...prev, [hostId]: nextItems };
         attentionByHostRef.current = next;
@@ -385,7 +415,7 @@ function CompanionAppInner() {
       if (activeHostIdRef.current !== requestedHostId) return null;
       if (snap.host_id && requestedHostId && snap.host_id !== requestedHostId) return null;
       const nextAttention = snap.attention ?? [];
-      const nextSecrets = snap.secret_notices ?? [];
+      const nextSecrets = uniqueSecretNotices(snap.secret_notices ?? []);
       setAttention(nextAttention);
       setSecretNotices(nextSecrets);
       if (requestedHostId) {
@@ -402,7 +432,7 @@ function CompanionAppInner() {
       }
       const nextAcp: Record<string, AcpSessionSnapshot> = {};
       for (const s of snap.acp_sessions ?? []) {
-        nextAcp[s.id] = s;
+        nextAcp[s.id] = preferRecentSnapshot(acpSessionsRef.current[s.id], s);
       }
       setAcpSessions(nextAcp);
       acpSessionsRef.current = nextAcp;
@@ -437,10 +467,11 @@ function CompanionAppInner() {
     async (sessionId: string): Promise<AcpSessionSnapshot | null> => {
       const requestedHostId = activeHostIdRef.current;
       try {
-        const snap = await remoteRpc.acpGetSnapshot(sessionId);
-        if (activeHostIdRef.current !== requestedHostId) return null;
+        const received = await remoteRpc.acpGetSnapshot(sessionId);
+        if (activeHostIdRef.current !== requestedHostId || received.id !== sessionId) return null;
+        const snap = preferRecentSnapshot(acpSessionsRef.current[sessionId], received);
         setAcpSessions((prev) => {
-          const next = { ...prev, [snap.id]: snap };
+          const next = { ...prev, [snap.id]: preferRecentSnapshot(prev[snap.id], snap) };
           acpSessionsRef.current = next;
           return next;
         });
@@ -779,12 +810,19 @@ function CompanionAppInner() {
         case 'connection_status_changed': {
           const next = event.payload;
           if (next.hostId) {
+            const previous = connectionStatusByHostRef.current[next.hostId];
             setConnectionStatusByHost((prev) => {
               const updated = { ...prev, [next.hostId!]: next };
               connectionStatusByHostRef.current = updated;
               return updated;
             });
             if (next.state === 'host_offline') {
+              if (previous && previous.state !== 'host_offline' && next.reason !== 'disconnected') {
+                showInAppNotification({
+                  id: 'disconnected', kind: 'disconnected', hostId: next.hostId,
+                  hostName: next.hostName ?? '', title: '', body: '', timestamp: Date.now(),
+                });
+              }
               clearHostAttention(next.hostId);
             }
           }
@@ -848,7 +886,7 @@ function CompanionAppInner() {
           const subHost = hostsRef.current.find((h) => h.hostId === evHostId);
           if (subHost?.enabled === false) return;
           const nextAttn = event.payload.result.attention ?? [];
-          const nextSecrets = event.payload.result.secret_notices ?? [];
+          const nextSecrets = uniqueSecretNotices(event.payload.result.secret_notices ?? []);
           setAttentionByHost((prev) => {
             const next = { ...prev, [evHostId]: nextAttn };
             attentionByHostRef.current = next;
@@ -864,16 +902,22 @@ function CompanionAppInner() {
           setSecretNotices(nextSecrets);
           for (const catchup of event.payload.result.acp_catchups ?? []) {
             if (catchup.mode === 'full_snapshot') {
-              setAcpSessions((prev) => ({
-                ...prev,
-                [catchup.session_id]: catchup.snapshot,
-              }));
+              if (catchup.snapshot.id !== catchup.session_id) continue;
+              setAcpSessions((prev) => {
+                const snap = preferRecentSnapshot(prev[catchup.session_id], catchup.snapshot);
+                if (prev[snap.id] === snap) return prev;
+                const next = { ...prev, [snap.id]: snap };
+                acpSessionsRef.current = next;
+                return next;
+              });
             } else if (catchup.mode === 'delta') {
               setAcpSessions((prev) => {
                 const snapshot = prev[catchup.session_id];
                 const current = applyAcpEvents(snapshot ? { snapshot } : undefined, catchup.events);
                 if (!current || current.snapshot === snapshot) return prev;
-                return { ...prev, [catchup.session_id]: current.snapshot };
+                const next = { ...prev, [catchup.session_id]: current.snapshot };
+                acpSessionsRef.current = next;
+                return next;
               });
             }
           }
@@ -912,7 +956,7 @@ function CompanionAppInner() {
             const evHost = hostsRef.current.find((h) => h.hostId === evHostId);
             if (evHost?.enabled === false) break;
             const nextItems = ev.data.items ?? [];
-            const nextSecrets = ev.data.secret_notices ?? [];
+            const nextSecrets = uniqueSecretNotices(ev.data.secret_notices ?? []);
             setAttentionByHost((prev) => {
               const next = { ...prev, [evHostId]: nextItems };
               attentionByHostRef.current = next;
@@ -933,12 +977,12 @@ function CompanionAppInner() {
             const evHost = hostsRef.current.find((h) => h.hostId === evHostId);
             if (evHost?.enabled === false) break;
             setSecretNoticesByHost((prev) => {
-              const next = { ...prev, [evHostId]: [...(prev[evHostId] ?? []), ev.data] };
+              const next = { ...prev, [evHostId]: uniqueSecretNotices([...(prev[evHostId] ?? []), ev.data]) };
               secretNoticesByHostRef.current = next;
               return next;
             });
             if (isActiveHostEvent) {
-              setSecretNotices((prev) => [...prev, ev.data]);
+              setSecretNotices((prev) => uniqueSecretNotices([...prev, ev.data]));
             }
             break;
           }
@@ -1165,7 +1209,7 @@ function CompanionAppInner() {
       active = false;
       cleanup?.();
     };
-  }, [clearHostAttention, clearHostScopedState, loadWorkbench, syncHostAttentionFromRemote]);
+  }, [clearHostAttention, clearHostScopedState, loadWorkbench, syncHostAttentionFromRemote, showInAppNotification]);
 
   const activeHost = useMemo(
     () => hosts.find((h) => h.hostId === activeHostId) ?? null,
@@ -1265,7 +1309,7 @@ function CompanionAppInner() {
   const activePinnedAttentionCount = useMemo(
     () =>
       activeHostCanShowAttention
-        ? buildPinnedAttentionList(attention, secretNotices, 'local').length
+        ? groupAttention(buildPinnedAttentionList(attention, secretNotices, 'local')).length
         : 0,
     [activeHostCanShowAttention, attention, secretNotices],
   );
@@ -1276,11 +1320,11 @@ function CompanionAppInner() {
       if (host.hostId === activeHostId) {
         counts[host.hostId] = activePinnedAttentionCount;
       } else if (isHostConnectedForAttention(host, false)) {
-        counts[host.hostId] = buildPinnedAttentionList(
+        counts[host.hostId] = groupAttention(buildPinnedAttentionList(
           attentionByHost[host.hostId] ?? [],
           secretNoticesByHost[host.hostId] ?? [],
           'local',
-        ).length;
+        )).length;
       } else {
         counts[host.hostId] = 0;
       }
@@ -1299,11 +1343,11 @@ function CompanionAppInner() {
     const entries: CrossHostAttentionEntry[] = [];
     for (const host of hosts) {
       if (host.hostId === activeHostId || !isHostConnectedForAttention(host, false)) continue;
-      const pinned = buildPinnedAttentionList(
+      const pinned = groupAttention(buildPinnedAttentionList(
         attentionByHost[host.hostId] ?? [],
         secretNoticesByHost[host.hostId] ?? [],
         'local',
-      );
+      ));
       for (const item of pinned) {
         entries.push({
           hostId: host.hostId,
@@ -1406,7 +1450,6 @@ function CompanionAppInner() {
       const targetHostId = route.hostId?.trim() || '';
       const resolvedHostId = targetHostId || activeHostIdRef.current || '';
       let knownPtyIds = new Set(Object.keys(ptySessionsRef.current));
-      let knownAcpIds = new Set(Object.keys(acpSessionsRef.current));
       let isConnected = connectionStatusRef.current.state === 'connected';
 
       if (targetHostId && targetHostId !== activeHostIdRef.current) {
@@ -1431,12 +1474,11 @@ function CompanionAppInner() {
         }
         isConnected = status?.state === 'connected';
         knownPtyIds = new Set((snapshot?.pty_sessions ?? []).map((p) => p.id));
-        knownAcpIds = new Set((snapshot?.acp_sessions ?? []).map((s) => s.id));
       }
 
       const expectedHostId = resolvedHostId || activeHostIdRef.current;
       const target = resolveNotificationNavigationTarget(route, knownPtyIds);
-      setTab('workbench');
+      setTab(route.kind === 'quota' ? 'overview' : route.kind === 'disconnected' ? 'hosts' : 'workbench');
 
       if (target.screen === 'workbench' || !isConnected) {
         setActiveSession(null);
@@ -1461,14 +1503,14 @@ function CompanionAppInner() {
         return;
       }
 
+      const attention = route.kind === 'approval' || route.kind === 'answer'
+        ? { kind: route.kind as 'approval' | 'answer' } : undefined;
       const snap = await refreshAcpSnapshot(target.sessionId);
       if (expectedHostId && activeHostIdRef.current !== expectedHostId) {
         return;
       }
       if (snap && snap.id === target.sessionId) {
-        setActiveSession({ kind: 'acp', sessionId: target.sessionId });
-      } else if (knownAcpIds.has(target.sessionId) && acpSessionsRef.current[target.sessionId]) {
-        setActiveSession({ kind: 'acp', sessionId: target.sessionId });
+        setActiveSession({ kind: 'acp', sessionId: target.sessionId, attention });
       } else {
         setActiveSession(null);
       }
@@ -1771,11 +1813,11 @@ function CompanionAppInner() {
   };
 
   const handleOpenAcp = useCallback(
-    async (sessionId: string) => {
+    async (sessionId: string, kind?: 'approval' | 'answer') => {
       setWideLauncherOpen(false);
       setResumeTarget(null);
       setTab('workbench');
-      setActiveSession({ kind: 'acp', sessionId });
+      setActiveSession({ kind: 'acp', sessionId, attention: kind ? { kind } : undefined });
       if (connectionStatusRef.current.state === 'connected') {
         await refreshAcpSnapshot(sessionId);
       }
@@ -2071,7 +2113,7 @@ function CompanionAppInner() {
       unattachedRemoteSessions={unattachedRemote}
       launchCatalog={launchCatalog}
       attachingId={attachingId}
-      onOpenAcp={(id) => void handleOpenAcp(id)}
+      onOpenAcp={(id, kind) => void handleOpenAcp(id, kind)}
       onOpenPty={handleOpenPty}
       onOpenOtherHostAttention={handleOpenOtherHostAttention}
       onAttachRemote={(entry) => void handleAttachRemote(entry)}
@@ -2128,10 +2170,9 @@ function CompanionAppInner() {
               </span>
               <span className="notif-banner__cta">{t('notif.tapToOpen')}</span>
             </div>
-            <div className="notif-banner__title">{inAppNotification.title}</div>
-            {inAppNotification.body && (
-              <div className="notif-banner__body">{inAppNotification.body}</div>
-            )}
+            <div className="notif-banner__title">
+              {t(`notif.${knownNotificationKind(inAppNotification.kind)}`)}
+            </div>
           </button>
           <button
             type="button"
@@ -2253,7 +2294,9 @@ function CompanionAppInner() {
     if (activeAcpSnapshot) {
       return (
         <AcpSessionView
-          key={activeAcpSnapshot.id}
+          key={JSON.stringify([activeHostId, activeAcpSnapshot.id])}
+          readingPositions={acpPositions.current}
+          attentionTarget={activeSession?.kind === 'acp' ? activeSession.attention : undefined}
           snapshot={activeAcpSnapshot}
           secretNotices={secretNotices}
           capabilities={capabilities}
@@ -2277,9 +2320,13 @@ function CompanionAppInner() {
     }
 
     if (activePtySession) {
+      const key = JSON.stringify([activeHostId, activePtySession.id]);
+      const position = ptyPositions.current.get(key) ?? { current: null };
+      ptyPositions.current.set(key, position);
       return (
         <PtySessionView
-          key={activePtySession.id}
+          key={key}
+          readingPosition={position}
           session={activePtySession}
           grid={ptyGrids[activePtySession.id] ?? null}
           deviceId={identity?.deviceId ?? null}
@@ -2399,7 +2446,7 @@ function CompanionAppInner() {
       {isWide ? (
         <div className="wide-shell" data-testid="wide-workbench-shell">
           {/* Persistent Left Workbench Rail (>=960px) */}
-          <aside className="wide-rail" data-testid="wide-left-rail">
+          <aside className="wide-rail" id="task-rail" hidden={railCollapsed} data-testid="wide-left-rail">
             <div className="wide-rail__header">
               <button
                 type="button"
@@ -2554,6 +2601,11 @@ function CompanionAppInner() {
           </aside>
 
           {/* Center + Right Stage */}
+          <button type="button" className="wide-rail-toggle" aria-expanded={!railCollapsed}
+            aria-label={t('wb.toggleRail')} aria-controls="task-rail" title={t('wb.toggleRail')}
+            data-testid="wide-rail-toggle" onClick={() => setRailCollapsed((value) => !value)}>
+            <IconChevronRight size={16} />
+          </button>
           <div className="wide-stage" data-testid="wide-main-stage">
             {renderBanners()}
             <main className="app-main app-main--wide">{renderStageContent()}</main>

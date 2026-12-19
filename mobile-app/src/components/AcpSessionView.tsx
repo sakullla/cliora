@@ -140,7 +140,9 @@ export type AcpSessionSwitchItem = {
 };
 
 export type AcpSessionViewProps = {
+  readingPositions: Map<string, number>;
   snapshot: AcpSessionSnapshot;
+  attentionTarget?: { kind: 'approval' | 'answer' };
   secretNotices: SecretApprovalReadonlyNotice[];
   capabilities: CapabilitySet;
   worktreeRefreshToken: number;
@@ -259,9 +261,11 @@ function utilityRowRateSlack(row: HTMLElement): number {
 
 export function AcpSessionView({
   snapshot,
+  attentionTarget,
   secretNotices,
   capabilities,
   worktreeRefreshToken,
+  readingPositions,
   hostId,
   hostName,
   sessionSwitchItems = [],
@@ -312,7 +316,17 @@ export function AcpSessionView({
   const lastActivityAtRef = useRef<number>(Date.now());
 
   // Dock & scroll
-  const [dockCollapsed, setDockCollapsed] = useState(false);
+  const [reviewMode, setReviewMode] = useState<'approval' | 'answer' | 'all' | null>(null);
+  const [questionDrafts, setQuestionDrafts] = useState<Record<string, string>>({});
+  const [preview, setPreview] = useState<{ mode: 'allow' | 'reject'; fingerprint: string } | null>(null);
+  const closeReview = () => {
+    setReviewMode(null);
+    setPreview(null);
+  };
+  const [compact, setCompact] = useState(() => {
+    try { return localStorage.getItem('cliora.mobile.density') === 'compact'; }
+    catch { return false; }
+  });
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
 
   // Search, Outline, Export & Fork sheets (R4)
@@ -339,12 +353,13 @@ export function AcpSessionView({
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const utilityRowRef = useRef<HTMLDivElement | null>(null);
-  const nearBottomRef = useRef(true);
+  const readingKey = JSON.stringify([draftHostKey, snapshot.id]);
+  const nearBottomRef = useRef(!readingPositions.has(readingKey));
   const composingRef = useRef(false);
 
   const readingDisplayStyle = useMemo(
-    () => acpDisplayVars(acpFontSize, 'standard') as unknown as CSSProperties,
-    [acpFontSize],
+    () => acpDisplayVars(acpFontSize, compact ? 'compact' : 'relaxed') as unknown as CSSProperties,
+    [acpFontSize, compact],
   );
 
   const adjustAcpFontSize = useCallback((delta: number | 'reset') => {
@@ -485,6 +500,21 @@ export function AcpSessionView({
 
   const showChatPane = isWide || subTab === 'chat';
 
+  useLayoutEffect(() => {
+    if (!showChatPane) return;
+    const el = scrollRef.current;
+    if (!el) return;
+    const saved = readingPositions.get(readingKey);
+    if (saved !== undefined) {
+      el.scrollTop = saved;
+      setShowScrollToBottom(true);
+    }
+    return () => {
+      if (nearBottomRef.current) readingPositions.delete(readingKey);
+      else readingPositions.set(readingKey, el.scrollTop);
+    };
+  }, [readingKey, readingPositions, showChatPane]);
+
   useEffect(() => {
     if (!showChatPane) {
       setShowScrollToBottom(false);
@@ -586,8 +616,12 @@ export function AcpSessionView({
   const { userQuestionItems, standardPendingItems } = useMemo(() => {
     const questions: AskUserQuestionItem[] = [];
     const standard: AcpTimelineItem[] = [];
+    const seen = new Set<string>();
     for (const item of snapshot.timeline) {
-      if (item.kind === 'tool' && item.permission && pendingSet.has(item.permission.requestId)) {
+      const request = item.kind === 'tool' ? item.permission?.requestId
+        : item.kind === 'access' || item.kind === 'elicitation' ? item.requestId : null;
+      if (!request || seen.has(request) || !pendingSet.has(request)) continue;
+      if (item.kind === 'tool' && item.permission) {
         if (item.permission.userQuestion) {
           questions.push(item as AskUserQuestionItem);
         } else {
@@ -607,7 +641,10 @@ export function AcpSessionView({
         pendingSet.has(item.requestId)
       ) {
         standard.push(item);
+      } else {
+        continue;
       }
+      seen.add(request);
     }
     return { userQuestionItems: questions, standardPendingItems: standard };
   }, [snapshot.timeline, pendingSet]);
@@ -624,6 +661,33 @@ export function AcpSessionView({
 
   const dockItemCount =
     userQuestionItems.length + standardPendingItems.length + relevantSecretNotices.length;
+
+  useEffect(() => {
+    if (attentionTarget && dockItemCount > 0) {
+      setSubTab('chat');
+      setMenuOpen(false);
+      setPreview(null);
+      setReviewMode(attentionTarget.kind);
+    }
+  }, [attentionTarget]);
+
+  useEffect(() => {
+    if (!dockItemCount) closeReview();
+    else if (!capabilities.canApproveStandard) setPreview(null);
+  }, [dockItemCount, capabilities.canApproveStandard]);
+
+  const reviewRows = reviewMode === 'answer'
+    ? [...standardPendingItems].sort((a, b) => Number(b.kind === 'elicitation') - Number(a.kind === 'elicitation'))
+    : standardPendingItems;
+  const batchEntries = (mode: 'allow' | 'reject') =>
+    (mode === 'allow' ? batchPlan.allowOnce : batchPlan.rejectOnce).map((entry) => {
+      const tool = standardPendingItems.find((item) => item.id === entry.itemId);
+      return { ...entry, subject: tool?.kind === 'tool' ? tool.permission?.subject : undefined,
+        description: tool?.kind === 'tool' ? tool.permission?.description : undefined };
+    });
+  const previewEntries = preview ? batchEntries(preview.mode) : [];
+  const batchCurrent = preview && preview.fingerprint === JSON.stringify(previewEntries)
+    && previewEntries.length > 1 && capabilities.canApproveStandard;
 
   // Slash & @ Mention triggers (R2)
   const canCompose = capabilities.canWriteSession && !authRequired;
@@ -1293,6 +1357,8 @@ export function AcpSessionView({
     optionId: string | null,
     cancelled = false,
   ) => {
+    if (busyAction || !pendingSet.has(requestId) || !capabilities.canApproveStandard) return;
+    setComposerError(null);
     setBusyAction(`perm-${requestId}`);
     try {
       const ack = await remoteRpc.acpRespondPermission(snapshot.id, requestId, optionId, cancelled);
@@ -1324,8 +1390,9 @@ export function AcpSessionView({
   };
 
   const handleBatchRespond = async (mode: 'allow' | 'reject') => {
-    const plan = mode === 'allow' ? batchPlan.allowOnce : batchPlan.rejectOnce;
-    if (plan.length < 2) return;
+    if (!batchCurrent || preview?.mode !== mode || busyAction) return;
+    const plan = previewEntries;
+    setComposerError(null);
     setBusyAction(`batch-${mode}`);
     try {
       const ack = await remoteRpc.acpRespondBatchPermission(
@@ -1339,9 +1406,12 @@ export function AcpSessionView({
       if (ack.already_settled) {
         onToast(t('acp.alreadySettled'));
       }
+      setPreview(null);
       await onRefreshSnapshot(snapshot.id);
     } catch (err) {
+      setPreview(null);
       setComposerError(formatRpcError(err));
+      await onRefreshSnapshot(snapshot.id).catch(() => {});
     } finally {
       setBusyAction(null);
     }
@@ -1699,7 +1769,7 @@ export function AcpSessionView({
             <div
               className="timeline-stack acp-reading-surface"
               style={readingDisplayStyle}
-              data-acp-font-size={acpFontSize}
+              data-acp-font-size={acpFontSize} data-density={compact ? 'compact' : 'comfortable'}
               data-testid="acp-timeline"
             >
               {/* Collapsible Top Plan Progress (legacy fallback only when timeline has no top-level plan) */}
@@ -1756,6 +1826,7 @@ export function AcpSessionView({
                 hostId={hostId}
                 scrollContainerRef={scrollRef}
                 followBottomRef={nearBottomRef}
+                initialOffset={readingPositions.get(readingKey)}
                 searchQuery={searchOpen ? searchQuery : ''}
                 activeSearchItemId={activeSearchMatch?.itemId ?? null}
                 searchMatchedItemIds={searchMatchedItemIds}
@@ -1766,6 +1837,11 @@ export function AcpSessionView({
                   void handleCancelWorkItem(kind, target, subagent)
                 }
                 onKillTerminal={(terminalId) => void handleKillTerminal(terminalId)}
+                onQuote={(text) => {
+                  const quote = text.trim().split('\n').map((line) => '> ' + line).join('\n');
+                  setDraftText((draft) => (draft ? draft + '\n\n' : '') + quote + '\n\n');
+                  window.requestAnimationFrame(() => textareaRef.current?.focus());
+                }}
                 onForkAtMessage={(msg) => void handleForkAtMessage(msg)}
                 onEditResendMessage={(msg) => {
                   setForkError(null);
@@ -1791,84 +1867,55 @@ export function AcpSessionView({
         )}
       </div>
 
-      {/* Authoritative Sticky Layer-1 Action Dock (R3, R4, R10) */}
       {showChatPane && dockItemCount > 0 && (
-        <div
-          className={`sticky-dock ${dockCollapsed ? 'sticky-dock--collapsed' : ''}`}
-          data-testid="acp-action-dock"
-        >
-          <div className="sticky-dock__header">
-            <div className="sticky-dock__header-left">
-              <span>{t('acp.dockTitle', { count: dockItemCount })}</span>
-              <button
-                type="button"
-                className="sticky-dock__toggle"
-                onClick={() => setDockCollapsed((c) => !c)}
-                aria-expanded={!dockCollapsed}
-                data-testid="acp-dock-collapse-btn"
-              >
-                {dockCollapsed ? t('common.expand') : t('common.collapse')}
-              </button>
+        <div className="review-dock" data-testid="acp-action-dock">
+          <button type="button" className="review-dock__button" data-testid="acp-dock-collapse-btn"
+            aria-expanded={Boolean(reviewMode)} aria-haspopup="dialog" onClick={() => setReviewMode('all')}>
+            <strong>{t('acp.dockTitle', { count: dockItemCount })}</strong>
+            <span>{t(relevantSecretNotices.length === dockItemCount ? 'wb.attn.secret_desktop_only' : 'acp.review.open')} →</span>
+          </button>
+          <MobileSheet open={Boolean(reviewMode)} onClose={closeReview} testId="approval-sheet"
+            label={t('acp.dockTitle', { count: dockItemCount })}>
+            <div className="sheet__header">
+              <h2 className="sheet__title">{t('acp.dockTitle', { count: dockItemCount })}</h2>
+              <button className="btn btn--sm btn--ghost" type="button" onClick={closeReview}
+                data-testid="acp-review-close">{t('acp.review.context')}</button>
             </div>
-            {batchPlan.hasBatchActions && capabilities.canApproveStandard && (
-              <div className="sticky-dock__batch">
-                {batchPlan.canBatchAllow && (
-                  <button
-                    type="button"
-                    className="btn btn--xs btn--primary"
-                    disabled={busyAction !== null}
-                    onClick={() => handleBatchRespond('allow')}
-                    data-testid="batch-allow-btn"
-                  >
-                    {t('acp.batchAllow', { count: batchPlan.allowOnce.length })}
-                  </button>
-                )}
-                {batchPlan.canBatchReject && (
-                  <button
-                    type="button"
-                    className="btn btn--xs btn--danger-outline"
-                    disabled={busyAction !== null}
-                    onClick={() => handleBatchRespond('reject')}
-                    data-testid="batch-reject-btn"
-                  >
-                    {t('acp.batchReject', { count: batchPlan.rejectOnce.length })}
-                  </button>
-                )}
-              </div>
-            )}
-          </div>
-
-          {!dockCollapsed && (
-            <div className="sticky-dock__cards">
-              {/* Prompt Secrets Red-Line Readonly Cards (NO approve buttons!) */}
-              {relevantSecretNotices.map((notice, idx) => (
-                <div
-                  key={`sec-${idx}-${notice.expires_at}`}
-                  className="dock-card dock-card--secret"
-                  data-testid="dock-secret-redline-card"
-                >
-                  <div className="card__top">
-                    <span className="pill pill--danger">{t('wb.attn.secret_desktop_only')}</span>
-                    <span className="meta-text">
-                      {formatRemainingCountdown(notice.expires_at, nowSecs)
-                        ? t('wb.secretExpires', {
-                            time: formatRemainingCountdown(notice.expires_at, nowSecs)!,
-                          })
-                        : ''}
-                    </span>
-                  </div>
-                  <div className="dock-card__title">
-                    {t('wb.secretAliases', { aliases: notice.aliases.join(', ') })}
-                  </div>
-                  <div className="secret-redline-box__notice">{t('wb.secretCardNotice')}</div>
+            <div className="review-target">
+              <strong>{title}</strong>
+              <span>{[hostName, snapshot.transport?.name, toolDisplayName, snapshot.directory].filter(Boolean).join(' · ')}</span>
+            </div>
+            {composerError && <div className="notice-box notice-box--danger" role="alert">{composerError}</div>}
+            {preview ? (
+              <>
+                <div className="sheet__body review-stack" data-testid="approval-preview">
+                  {batchCurrent ? previewEntries.map((entry) => (
+                    <div key={entry.requestId} className="dock-card">
+                      <strong>{entry.title}</strong>
+                      {entry.description && <span>{entry.description}</span>}
+                      {entry.subject && <code className="mono-wrap">{entry.subject}</code>}
+                    </div>
+                  )) : <div role="status">{t('acp.review.changed')}</div>}
                 </div>
-              ))}
-
+                <div className="sheet__footer">
+                  <button className="btn btn--secondary" type="button" disabled={Boolean(busyAction)}
+                    onClick={() => setPreview(null)}>{t('common.back')}</button>
+                  <button className={`btn ${preview.mode === 'allow' ? 'btn--primary' : 'btn--danger-outline'}`}
+                    type="button" disabled={!batchCurrent || Boolean(busyAction)}
+                    data-testid="batch-confirm-btn" onClick={() => void handleBatchRespond(preview.mode)}>
+                    {t(preview.mode === 'allow' ? 'acp.batchAllow' : 'acp.batchReject', { count: previewEntries.length })}
+                  </button>
+                </div>
+              </>
+            ) : (
+            <div className="sheet__body review-stack" key={reviewMode}>
               {/* Dedicated Multi-Step AskUserQuestion Card (R3) */}
               {userQuestionItems.length > 0 && (
                 <AcpAskUserCard
                   sessionId={snapshot.id}
                   items={userQuestionItems}
+                  questionDrafts={questionDrafts}
+                  setQuestionDrafts={setQuestionDrafts}
                   pendingSet={pendingSet}
                   capabilities={capabilities}
                   disabled={busyAction !== null}
@@ -1879,7 +1926,7 @@ export function AcpSessionView({
               )}
 
               {/* Standard Tool Permissions, Access Confirmations, Elicitations */}
-              {standardPendingItems.map((item) => {
+              {reviewRows.map((item) => {
                 if (item.kind === 'tool' && item.permission) {
                   const perm = item.permission;
                   return (
@@ -1909,6 +1956,7 @@ export function AcpSessionView({
                                       ? 'btn--danger-outline'
                                       : 'btn--secondary'
                                 }`}
+                                data-persistent={isPersistentOption}
                                 disabled={busyAction !== null || locked}
                                 title={locked ? t('acp.ruleLocked') : undefined}
                                 onClick={() =>
@@ -1933,6 +1981,7 @@ export function AcpSessionView({
                                   : undefined
                               }
                               onClick={() => handleAddPersistentRule(perm.requestId)}
+                              data-persistent="true"
                               data-testid={`perm-rule-${perm.requestId}`}
                             >
                               {!capabilities.canManagePersistentRules && <IconLock size={12} />}
@@ -2192,8 +2241,48 @@ export function AcpSessionView({
                 }
                 return null;
               })}
+              {/* Prompt Secrets Red-Line Readonly Cards (NO approve buttons!) */}
+              {relevantSecretNotices.map((notice, idx) => (
+                <div
+                  key={`sec-${idx}-${notice.expires_at}`}
+                  className="dock-card dock-card--secret"
+                  data-testid="dock-secret-redline-card"
+                >
+                  <div className="card__top">
+                    <span className="pill pill--danger">{t('wb.attn.secret_desktop_only')}</span>
+                    <span className="meta-text">
+                      {formatRemainingCountdown(notice.expires_at, nowSecs)
+                        ? t('wb.secretExpires', {
+                            time: formatRemainingCountdown(notice.expires_at, nowSecs)!,
+                          })
+                        : ''}
+                    </span>
+                  </div>
+                  <div className="dock-card__title">
+                    {t('wb.secretAliases', { aliases: notice.aliases.join(', ') })}
+                  </div>
+                  <div className="secret-redline-box__notice">{t('wb.secretCardNotice')}</div>
+                </div>
+              ))}
+
             </div>
-          )}
+            )}
+            {!preview && batchPlan.hasBatchActions && capabilities.canApproveStandard && (
+              <div className="sheet__footer review-batch">
+                {(['allow', 'reject'] as const).map((mode) => {
+                  const rows = batchEntries(mode);
+                  return rows.length < 2 ? null : (
+                    <button key={mode} type="button" className="btn btn--secondary btn--sm"
+                      disabled={busyAction !== null}
+                      onClick={() => setPreview({ mode, fingerprint: JSON.stringify(rows) })}
+                      data-testid={`batch-${mode}-btn`}>
+                      {t(mode === 'allow' ? 'acp.review.allow' : 'acp.review.reject', { count: rows.length })}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </MobileSheet>
         </div>
       )}
 
@@ -3039,6 +3128,15 @@ export function AcpSessionView({
           <div className="menu-group">
             <div className="menu-group__label">{t('acp.menu.reading')}</div>
             <div className="settings-group card">
+              <div className="settings-row">
+                <span className="settings-row__label">{t('acp.density')}</span>
+                <button type="button" className="btn btn--sm btn--secondary" data-testid="acp-density"
+                  onClick={() => {
+                    setCompact(!compact);
+                    try { localStorage.setItem('cliora.mobile.density', compact ? 'comfortable' : 'compact'); }
+                    catch { /* Private browsing still allows an in-memory preference. */ }
+                  }}>{t(compact ? 'acp.compactDensity' : 'acp.comfortableDensity')}</button>
+              </div>
               <div className="settings-row">
                 <span className="settings-row__label">{t('acp.menu.fontSize')}</span>
                 <div className="font-stepper" data-testid="acp-font-stepper">

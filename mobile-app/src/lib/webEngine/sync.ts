@@ -50,12 +50,22 @@ function extractAcpEndReason(payload: unknown): string | null {
 
 export class WebHostSyncState {
   private readonly acpCursors = new Map<string, number>();
+  private readonly activeTurns = new Set<string>();
   private readonly ptyOffsets = new Map<string, number>();
   private readonly ptyGrids = new Map<string, PtyGridState>();
   private readonly endedSessions = new Map<string, SessionEndedInfo>();
 
+  isCompletingTurn(sessionId: string, seq: number, payload: unknown): boolean {
+    const status = asRecord(asRecord(payload)?.status);
+    return seq > (this.acpCursors.get(sessionId) ?? -1)
+      && this.activeTurns.has(sessionId)
+      && status?.state === 'ready'
+      && (status.lastTurnReason ?? status.last_turn_reason) === 'end_turn';
+  }
+
   recordAcpEvent(sessionId: string, seq: number, payload: unknown, now: number): SessionEndedInfo | null {
     const prev = this.acpCursors.get(sessionId) ?? 0;
+    if (seq < prev) return null;
     if (seq > prev) {
       this.acpCursors.set(sessionId, seq);
     } else if (!this.acpCursors.has(sessionId)) {
@@ -81,6 +91,7 @@ export class WebHostSyncState {
     if (!sessionId) return null;
     const seq = typeof rec.seq === 'number' ? rec.seq : 0;
     const prev = this.acpCursors.get(sessionId) ?? 0;
+    if (seq < prev) return null;
     if (seq > prev || !this.acpCursors.has(sessionId)) {
       this.acpCursors.set(sessionId, Math.max(prev, seq));
     }
@@ -134,6 +145,11 @@ export class WebHostSyncState {
     endReason: string | null,
     now: number,
   ): SessionEndedInfo | null {
+    if (stateStr === 'running' || stateStr === 'stopping' || stateStr === 'waiting_permission') {
+      this.activeTurns.add(sessionId);
+    } else {
+      this.activeTurns.delete(sessionId);
+    }
     if (stateStr === 'ended' || stateStr === 'failed' || stateStr === 'closed' || stateStr === 'exited') {
       const reason = endReason ? `acp_${endReason}` : `acp_${stateStr}`;
       return this.markSessionEnded(sessionId, reason, null, now);
@@ -164,6 +180,7 @@ export class WebHostSyncState {
       }
     } else {
       const prev = this.acpCursors.get(payload.session_id) ?? 0;
+      if (payload.latest_seq < prev) return;
       if (payload.latest_seq > prev || !this.acpCursors.has(payload.session_id)) {
         this.acpCursors.set(payload.session_id, Math.max(prev, payload.latest_seq));
       }

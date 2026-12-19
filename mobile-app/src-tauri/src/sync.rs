@@ -54,9 +54,10 @@ impl HostSyncState {
         now: u64,
     ) -> Option<SessionEndedInfo> {
         let entry = self.acp_cursors.entry(session_id.to_owned()).or_insert(0);
-        if seq > *entry {
-            *entry = seq;
+        if seq < *entry {
+            return None;
         }
+        *entry = seq;
 
         if let Some(state_str) = extract_acp_state(payload) {
             return self.apply_acp_state(
@@ -77,9 +78,10 @@ impl HostSyncState {
             .and_then(Value::as_str)?;
         let seq = snapshot.get("seq").and_then(Value::as_u64).unwrap_or(0);
         let entry = self.acp_cursors.entry(session_id.to_owned()).or_insert(0);
-        if seq > *entry {
-            *entry = seq;
+        if seq < *entry {
+            return None;
         }
+        *entry = seq;
         let state_str = extract_acp_state(snapshot)?;
         self.apply_acp_state(
             session_id,
@@ -180,9 +182,10 @@ impl HostSyncState {
                 ..
             } => {
                 let entry = self.acp_cursors.entry(session_id.clone()).or_insert(0);
-                if *latest_seq > *entry {
-                    *entry = *latest_seq;
+                if *latest_seq < *entry {
+                    return;
                 }
+                *entry = *latest_seq;
                 if let Some(state_str) = extract_acp_state(snapshot) {
                     self.apply_acp_state(
                         session_id,
@@ -420,9 +423,14 @@ mod tests {
             )
             .is_none());
         assert!(state
-            .record_acp_event("acp-1", 7, &json!({}), 101)
+            .record_acp_event("acp-1", 7, &json!({"state": "closed"}), 101)
             .is_none());
         assert_eq!(state.acp_cursor("acp-1"), Some(10));
+
+        assert!(state
+            .record_acp_snapshot(&json!({"id":"acp-1", "seq":9, "state":"failed"}), 101)
+            .is_none());
+        assert!(!state.is_session_ended("acp-1"));
 
         // Catch-up delta advances cursor further.
         state.apply_acp_catchup(

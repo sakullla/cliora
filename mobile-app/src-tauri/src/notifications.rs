@@ -410,8 +410,9 @@ impl LocalNotificationDispatcher for TauriNotificationDispatcher {
             .notification()
             .builder()
             .id(notif_id)
-            .title(&payload.title)
-            .body(&payload.body)
+            // Never mirror project names, aliases, or free-form text on a lock screen.
+            .title("Cliora")
+            .body("Open Cliora to review activity.")
             .auto_cancel();
         for (key, value) in notification_routing_extras(&payload) {
             builder = builder.extra(key, value);
@@ -424,7 +425,7 @@ impl LocalNotificationDispatcher for TauriNotificationDispatcher {
 pub struct NotificationRouter {
     dispatcher: Arc<dyn LocalNotificationDispatcher>,
     seen: Mutex<HashMap<String, u64>>,
-    last_acp_states: Mutex<HashMap<String, String>>,
+    last_acp_states: Mutex<HashMap<String, (u64, String)>>,
 }
 
 impl NotificationRouter {
@@ -538,7 +539,11 @@ impl NotificationRouter {
             if map.len() > 256 {
                 map.clear();
             }
-            map.insert(state_key, next_state.to_owned())
+            if map.get(&state_key).is_some_and(|(last, _)| seq <= *last) {
+                return;
+            }
+            map.insert(state_key, (seq, next_state.to_owned()))
+                .map(|(_, state)| state)
         };
 
         let transitioned_from_active = matches!(

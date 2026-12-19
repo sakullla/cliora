@@ -52,7 +52,10 @@ export type PtySessionSwitchItem = {
   needsAttention?: boolean;
 };
 
+export type PtyReadingPosition = { left: number; top: number; line: number | null };
+
 type PtySessionViewProps = {
+  readingPosition: React.MutableRefObject<PtyReadingPosition | null>;
   session: WorkbenchSession;
   grid: PtyGridState | null;
   deviceId: string | null;
@@ -74,6 +77,7 @@ const ARROW_KEYS = new Set(['up', 'down', 'left', 'right']);
 const RESIZE_DEBOUNCE_MS = 180;
 
 export function PtySessionView({
+  readingPosition,
   session,
   grid,
   deviceId,
@@ -92,7 +96,15 @@ export function PtySessionView({
 }: PtySessionViewProps) {
   const { t } = useMobileI18n();
   const { themePreference, resolvedTheme, cycleTheme } = useMobileTheme();
-  const [fontSize, setFontSize] = useState(12);
+  const [fontSize, setFontSize] = useState(() => {
+    try {
+      const saved = Number(localStorage.getItem('cliora.mobile.ptyFontSize'));
+      if (Number.isInteger(saved) && saved >= 9 && saved <= 18) return saved;
+    } catch { /* private browsing */ }
+    return 12;
+  });
+  const [sending, setSending] = useState(false);
+  const submitting = useRef(false);
   const [truncated, setTruncated] = useState(false);
   const [ctrlArmed, setCtrlArmed] = useState(false);
   const [pressedKey, setPressedKey] = useState<string | null>(null);
@@ -161,14 +173,21 @@ export function PtySessionView({
     }
     const text = decoderRef.current.decode(bytes, { stream: true });
     if (text) {
-      termRef.current?.write(text);
+      const term = termRef.current;
+      const position = resetFirst ? readingPosition.current : null;
+      term?.write(text, () => {
+        if (!position || term !== termRef.current || !stageRef.current) return;
+        if (position.line !== null) term.scrollToLine(position.line);
+        stageRef.current.scrollTo(position.left, position.top);
+        updateScrollHints();
+      });
     }
     if (resetFirst) {
       setPlainTranscript(text.slice(-32000));
     } else if (text) {
       setPlainTranscript((prev) => (prev + text).slice(-32000));
     }
-  }, []);
+  }, [readingPosition, updateScrollHints]);
 
   const applyLiveChunkList = useCallback((chunks: readonly PtyLiveChunk[]) => {
     if (!chunks.length) return;
@@ -243,6 +262,7 @@ export function PtySessionView({
       minimumContrastRatio: contrastFloor(resolvedThemeRef.current),
     });
     term.open(hostEl);
+    const stage = stageRef.current;
     termRef.current = term;
     decoderRef.current = new TextDecoder('utf-8', { fatal: false });
     streamEndOffsetRef.current = null;
@@ -252,6 +272,13 @@ export function PtySessionView({
     lastAppliedReconnectSeqRef.current = reconnectReplay?.seq ?? 0;
 
     return () => {
+      if (stage && replayReadyRef.current) {
+        const { viewportY, baseY } = term.buffer.active;
+        readingPosition.current = {
+          left: stage.scrollLeft, top: stage.scrollTop,
+          line: viewportY < baseY ? viewportY : null,
+        };
+      }
       term.dispose();
       termRef.current = null;
     };
@@ -365,10 +392,11 @@ export function PtySessionView({
     setTruncated(false);
     setPlainTranscript('');
 
+    const initialReconnect = lastAppliedReconnectSeqRef.current;
     remoteRpc
       .ptyReplay(session.id, null)
       .then((replay) => {
-        if (cancelled) return;
+        if (cancelled || lastAppliedReconnectSeqRef.current !== initialReconnect) return;
         applyReplayPayload(replay, true);
         replayReadyRef.current = true;
         if (pendingLiveRef.current.length > 0) {
@@ -378,8 +406,10 @@ export function PtySessionView({
         }
       })
       .catch((err) => {
-        if (!cancelled) {
+        if (!cancelled && lastAppliedReconnectSeqRef.current === initialReconnect) {
           replayReadyRef.current = true;
+          applyLiveChunkList(pendingLiveRef.current);
+          pendingLiveRef.current = [];
           setError(normalizeCommandError(err).message);
         }
       });
@@ -418,16 +448,22 @@ export function PtySessionView({
 
   const sendRawSequence = useCallback(
     async (sequence: string) => {
-      if (!capabilities.canWritePty) return;
+      if (!capabilities.canWritePty) return false;
       setError(null);
       try {
         await remoteRpc.ptyWriteInput(session.id, encodeUtf8Base64(sequence));
+        return true;
       } catch (err) {
-        setError(normalizeCommandError(err).message);
+        setError(`${normalizeCommandError(err).message} · ${t('pty.verifyBeforeRetry')}`);
+        return false;
       }
     },
-    [capabilities.canWritePty, session.id],
+    [capabilities.canWritePty, session.id, t],
   );
+
+  useEffect(() => {
+    if (!capabilities.canWritePty) setCtrlArmed(false);
+  }, [capabilities.canWritePty]);
 
   const handleAccessoryPress = async (key: PtyAccessoryKey) => {
     setPressedKey(key);
@@ -440,20 +476,21 @@ export function PtySessionView({
   };
 
   const handleSendCommand = async () => {
-    if (!capabilities.canWritePty) return;
-    if (!commandInput) {
-      await sendRawSequence('\r');
-      return;
+    if (!capabilities.canWritePty || submitting.current) return;
+    submitting.current = true;
+    setSending(true);
+    try {
+      const sequence = ctrlArmed && commandInput.length === 1
+        ? buildPtyAccessorySequence(commandInput, true)
+        : commandInput + '\r';
+      if (await sendRawSequence(sequence)) {
+        setCtrlArmed(false);
+        setCommandInput((current) => current === commandInput ? '' : current);
+      }
+    } finally {
+      submitting.current = false;
+      setSending(false);
     }
-    let payload = commandInput;
-    if (ctrlArmed && commandInput.length === 1) {
-      payload = buildPtyAccessorySequence(commandInput, true);
-      setCtrlArmed(false);
-    } else {
-      payload = `${commandInput}\r`;
-    }
-    setCommandInput('');
-    await sendRawSequence(payload);
   };
 
   const handleSetWidthMode = async (takeControl: boolean) => {
@@ -484,17 +521,20 @@ export function PtySessionView({
     if (nextFont === fontSize) return;
     fontSizeRef.current = nextFont;
     setFontSize(nextFont);
+    try { localStorage.setItem('cliora.mobile.ptyFontSize', String(nextFont)); }
+    catch { /* keep the current zoom in memory */ }
     if (capabilities.canTakePtyWidth && shouldSendPtyResize(grid, deviceId, permission)) {
       scheduleResizeIfOwned(nextFont);
     }
   };
 
   const handleCopy = async () => {
-    if (!plainTranscript) {
+    const text = termRef.current?.getSelection() || plainTranscript;
+    if (!text) {
       onToast(t('pty.copyEmpty'));
       return;
     }
-    const ok = await copyTextToClipboard(plainTranscript);
+    const ok = await copyTextToClipboard(text);
     onToast(ok ? t('common.copied') : t('common.copyFailed'));
   };
 
@@ -701,6 +741,11 @@ export function PtySessionView({
               type="text"
               className="field__input pty-input"
               value={commandInput}
+              spellCheck={false}
+              autoComplete="off"
+              autoCorrect="off"
+              autoCapitalize="none"
+              aria-label={t('pty.inputPlaceholder')}
               onChange={(e) => setCommandInput(e.target.value)}
               onKeyDown={(e) => {
                 if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) {
@@ -715,7 +760,7 @@ export function PtySessionView({
             <button
               type="button"
               className="btn btn--sm btn--primary"
-              disabled={!capabilities.canWritePty}
+              disabled={!capabilities.canWritePty || sending}
               onClick={() => void handleSendCommand()}
               data-testid="pty-send-btn"
             >

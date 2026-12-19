@@ -16,7 +16,7 @@ import type {
   SecretApprovalReadonlyNotice,
   TransportKind,
 } from '../../../src/types/mobileRemote.ts';
-import type { AcpPromptCapabilities } from '../../../src/types/acp.ts';
+import type { AcpPromptCapabilities, AcpSessionSnapshot } from '../../../src/types/acp.ts';
 import type { HistorySession } from '../../../src/types/history.ts';
 import type { NumberedDiffRow } from '../../../src/lib/textDiff.ts';
 import { isLikelyInlineMath } from '../../../src/lib/mathGuard.ts';
@@ -86,6 +86,50 @@ export function buildPinnedAttentionList(
   });
 
   return sortAttentionItems(result);
+}
+
+export type AttentionGroup = AttentionItem & { requests: AttentionItem[] };
+
+/** Group within ONE paired desktop. Preserve the wire's canonical sort, but put
+ * actions the user can take on this device above read-only desktop reminders.
+ * A failure stays separate from a pending answer even on the same session. */
+export function groupAttention(items: readonly AttentionItem[]): AttentionGroup[] {
+  const unique = new Map<string, AttentionItem>();
+  for (const item of items) {
+    const id = JSON.stringify([item.target_id || item.host_label, item.session_kind, item.session_id, item.item_id]);
+    if ((unique.get(id)?.updated_at ?? -Infinity) < item.updated_at) unique.set(id, item);
+  }
+  const grouped = new Map<string, AttentionGroup>();
+  for (const item of sortAttentionItems([...unique.values()])) {
+    const merge = item.session_id && (item.kind === 'answer' || item.kind === 'approval');
+    const key = JSON.stringify([item.target_id || item.host_label, item.session_kind, item.session_id, merge ? null : item.item_id]);
+    const existing = grouped.get(key);
+    if (existing) {
+      existing.pending_count += Math.max(1, item.pending_count);
+      existing.requests.push(item);
+    } else {
+      grouped.set(key, { ...item, pending_count: Math.max(1, item.pending_count), requests: [item] });
+    }
+  }
+  return [...grouped.values()].sort((a, b) =>
+    Number(a.kind === 'secret_desktop_only') - Number(b.kind === 'secret_desktop_only'));
+}
+
+export function preferRecentSnapshot(
+  current: AcpSessionSnapshot | undefined,
+  incoming: AcpSessionSnapshot,
+): AcpSessionSnapshot {
+  return current?.id === incoming.id && current.seq > incoming.seq ? current : incoming;
+}
+
+export function uniqueSecretNotices(notices: readonly SecretApprovalReadonlyNotice[]) {
+  const seen = new Set<string>();
+  return notices.filter((notice) => {
+    const key = JSON.stringify([notice.session_id, notice.expires_at, notice.source, [...notice.aliases].sort()]);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }
 
 /** Formats remaining countdown seconds for expiring desktop-only secret approvals or permissions. */
