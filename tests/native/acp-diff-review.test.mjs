@@ -38,6 +38,7 @@ import {
   formatDiffReviewComments,
   markDiffCommentsSent,
   reviewReceipt,
+  mergeReviewDraft,
   reconcileReviewQueue,
   readDiffComments,
   reloadDiffCommentsFromStorage,
@@ -46,6 +47,16 @@ import {
   sanitizeCommentExcerpt,
   updateDiffComment,
 } from '../../src/features/sessions/acp/diffCommentsModel.ts';
+
+test('shortening a review replaces its old text and never consumes a verification request', () => {
+  const shorter = '## Diff Review (1 comment)\n先测试';
+  const old = shorter + '再提交';
+  const draft = mergeReviewDraft('前言\n\n' + old, '仅验证', 'verify', old);
+  assert.equal(draft, '前言\n\n' + old + '\n\n仅验证');
+  assert.equal(mergeReviewDraft(draft, shorter, 'review', old), '前言\n\n' + shorter + '\n\n仅验证');
+  assert.equal(mergeReviewDraft('仅验证', shorter, 'review'), '仅验证\n\n' + shorter);
+  assert.equal(mergeReviewDraft(old + '（手改）', shorter, 'review', old), null);
+});
 import {
   ACP_DIFF_KEPT_MAX_PER_SESSION,
   ACP_DIFF_KEPT_MAX_SESSIONS,

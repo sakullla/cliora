@@ -463,6 +463,23 @@ export function commentsToSend(comments: readonly AcpDiffComment[]): readonly Ac
   return comments.filter((item) => !item.sentAt && item.delivery !== 'queued' && item.delivery !== 'unknown');
 }
 
+/** A verification request is independent of the last inserted review block.
+ * Replace only a complete paragraph. A shortened note can be a prefix of
+ * its original text, and a manually edited draft must survive unchanged. */
+export function mergeReviewDraft(existing: string, markdown: string, kind: 'review' | 'verify', prior?: string) {
+  const block = markdown.trimEnd();
+  const body = existing.trimEnd();
+  if (!block.trim()) return null;
+  const complete = (text: string) => ('\n\n' + body + '\n\n').includes('\n\n' + text + '\n\n');
+  if (kind === 'review' && prior && complete(prior)) {
+    const offset = ('\n\n' + body).indexOf('\n\n' + prior);
+    return existing.slice(0, offset) + block + existing.slice(offset + prior.length);
+  }
+  if (complete(block)) return existing;
+  if (kind === 'review' && existing.includes('## Diff Review (')) return null;
+  return body ? `${body}\n\n${markdown}` : markdown;
+}
+
 function wrapInlineCode(text: string): string {
   let maxTicks = 0;
   for (const match of text.matchAll(/`+/g)) {

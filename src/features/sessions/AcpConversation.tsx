@@ -79,6 +79,7 @@ import {
   addDiffComment,
   clearDiffComments,
   reviewReceipt,
+  mergeReviewDraft,
   reconcileReviewQueue,
   removeDiffComment,
   updateDiffComment,
@@ -1011,25 +1012,19 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     reconcileReviewQueue(sessionId, snapshot);
   }, [sessionId, snapshot.queue, snapshot.timeline, snapshot.seq]);
   const insertedReview = useRef<{ id: string; block: string } | null>(null);
-  const insertDiffComments = useCallback((markdown: string): boolean => {
+  const insertDiffComments = useCallback((markdown: string, kind: 'review' | 'verify' = 'review'): boolean => {
     if (!markdown.trim()) return false;
     const composer = composerRef.current;
     const existing = composer ? composer.draftText() : readAcpDraft(sessionId);
     const prior = insertedReview.current;
     const block = markdown.trimEnd();
-    let next: string;
-    if (existing.includes(block)) next = existing;
-    else if (prior?.id === sessionId && existing.includes(prior.block)) {
-      next = existing.replace(prior.block, () => block);
-    } else if (existing.includes('## Diff Review (')) {
-      // A manually revised or restored block cannot safely be overwritten.
-      return false;
-    } else next = existing.trim() ? `${existing.trimEnd()}\n\n${markdown}` : markdown;
+    const next = mergeReviewDraft(existing, markdown, kind, prior?.id === sessionId ? prior.block : undefined);
+    if (next == null) return false;
     if (composer) {
       if (!composer.fillDraft(next, { allowHidden: true })) return false;
       composer.focus();
     } else writeAcpDraft(sessionId, next);
-    insertedReview.current = { id: sessionId, block };
+    if (kind === 'review') insertedReview.current = { id: sessionId, block };
     return true;
   }, [sessionId]);
   const diffCommentsValue = useMemo<AcpDiffCommentsContextValue>(() => ({
@@ -2019,7 +2014,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
             ? () => openGitDelivery() : undefined}
           onVerify={snapshot.state === 'ready' ? () => insertDiffComments(i18n.language.startsWith('zh')
             ? '请针对本轮修改执行相关测试，列出实际命令、结果与未验证项。不要提交或推送。'
-            : 'Run relevant checks for this turn. Report commands, outcomes and gaps. Do not commit or push.') : undefined}
+            : 'Run relevant checks for this turn. Report commands, outcomes and gaps. Do not commit or push.', 'verify') : undefined}
           onLocate={id => timelineRef.current?.scrollToItem(id, { focus: false })} />
         {timelineVisited && <AcpTimeline
           ref={timelineRef}
