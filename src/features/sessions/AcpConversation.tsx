@@ -78,7 +78,8 @@ import {
   AcpDiffCommentsContext,
   addDiffComment,
   clearDiffComments,
-  markDiffCommentsSent,
+  reviewReceipt,
+  reconcileReviewQueue,
   removeDiffComment,
   updateDiffComment,
   useSessionDiffComments,
@@ -1006,9 +1007,12 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
 
   // ADR-5: line-level diff review comments; "send all" only fills the composer draft.
   const diffComments = useSessionDiffComments(sessionId);
+  useEffect(() => {
+    reconcileReviewQueue(sessionId, snapshot);
+  }, [sessionId, snapshot.queue, snapshot.timeline, snapshot.seq]);
   const insertDiffComments = useCallback((markdown: string): boolean => {
     if (!markdown.trim()) return false;
-    const join = (existing: string) => (existing.trim() ? `${existing.replace(/\s+$/, '')}\n\n${markdown}` : markdown);
+    const join = (existing: string) => existing.includes(markdown.trimEnd()) ? existing : (existing.trim() ? `${existing.replace(/\s+$/, '')}\n\n${markdown}` : markdown);
     const composer = composerRef.current;
     if (composer) {
       if (!composer.fillDraft(join(composer.draftText()), { allowHidden: true })) return false;
@@ -1026,8 +1030,11 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     updateComment: (commentId, body) => updateDiffComment(sessionId, commentId, body),
     removeComment: (commentId) => removeDiffComment(sessionId, commentId),
     clearComments: () => clearDiffComments(sessionId),
-    markSent: (commentIds) => { markDiffCommentsSent(sessionId, commentIds); },
-    onInsertDraft: insertDiffComments,
+    onInsertDraft: (markdown) => {
+      if (!insertDiffComments(markdown)) return false;
+      reviewReceipt(sessionId, markdown, snapshot)('draft');
+      return true;
+    },
   }), [sessionId, diffComments, snapshot.directory, insertDiffComments]);
 
   // A finished turn may have rewritten the reviewed files.
@@ -1995,6 +2002,12 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
             setReference(null);
           }} />}
         <ActivitySummary key={snapshot.id} active={viewActive} snapshot={snapshot}
+          onReview={() => openChanges({ preferDiff: true })}
+          onGit={snapshot.directory && !snapshot.hasSshOwner && snapshot.transport?.target !== 'endpoint'
+            ? () => openGitDelivery() : undefined}
+          onVerify={snapshot.state === 'ready' ? () => insertDiffComments(i18n.language.startsWith('zh')
+            ? '请针对本轮修改执行相关测试，列出实际命令、结果与未验证项。不要提交或推送。'
+            : 'Run relevant checks for this turn. Report commands, outcomes and gaps. Do not commit or push.') : undefined}
           onLocate={id => timelineRef.current?.scrollToItem(id, { focus: false })} />
         {timelineVisited && <AcpTimeline
           ref={timelineRef}

@@ -1,3 +1,4 @@
+import { confirmAction } from '../../../lib/confirm';
 import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon, type IconName } from '../../../components/Icon';
@@ -636,17 +637,45 @@ export function AcpActionDock({
     return `${t('sessions.acpBatchResultPrefix')}${parts.join(' · ')}`;
   }
 
+  function reviewLine(current: AcpSessionSnapshot, id: string, option: string) {
+    if (!current.pending.includes(id)) return '';
+    const tool = current.timeline.find(item => item.kind === 'tool' && item.permission?.requestId === id);
+    if (tool?.kind !== 'tool' || !tool.permission?.options.some(item => item.optionId === option)) return '';
+    const details = [tool.permission.subject, tool.permission.description, tool.rawInput,
+      ...tool.locations.map(item => item.path + (item.line ? '#' + item.line : ''))].filter(Boolean);
+    if (!details.length) return '';
+    return visibleControls([tool.title || tool.callId, ...details].join('\n'));
+  }
+
   async function handleBatchApproval(mode: 'allow' | 'reject') {
     if (batchRunningRef.current || shortcutCtxRef.current.busyKey) return;
     const plan = mode === 'allow' ? batchPlan.allowOnce : batchPlan.rejectOnce;
     if (plan.length < 2) return;
+    const zh = i18n.language.startsWith('zh');
+    const lines = plan.map(item => reviewLine(snapshot, item.requestId, item.optionId));
+    if (lines.some(line => !line)) {
+      setExpiredNotice(zh ? '部分请求缺少目标信息，请逐项核对。' : 'Some targets are missing. Review each request separately.');
+      return;
+    }
+    const current = () => mountedRef.current && snapshotRef.current.id === snapshot.id && !shortcutCtxRef.current.busyKey;
+    const valid = (index: number) => current() && lines[index] === reviewLine(snapshotRef.current, plan[index].requestId, plan[index].optionId);
+    const label = t(mode === 'allow' ? 'sessions.acpBatchAllowOnce' : 'sessions.acpBatchRejectOnce', { count: plan.length });
+    if (!await confirmAction(lines.map((line, i) => (i + 1) + '. ' + line).join('\n\n'), current,
+      { title: t('sessions.acpBatchApprovalLabel'), confirmLabel: label })) return;
+    if (!plan.every((_, i) => valid(i))) {
+      setExpiredNotice(zh ? '请求已变化，请重新核对。' : 'Requests changed. Review again.');
+      return;
+    }
     batchRunningRef.current = true;
     setBatchRunning(true);
     setExpiredNotice('');
     setBatchResult(null);
     try {
       const result = await runBatchApproval(plan, {
-        isStillPending: (requestId) => snapshotRef.current.pending.includes(requestId),
+        isStillPending: (requestId) => {
+          const index = plan.findIndex(item => item.requestId === requestId);
+          return index >= 0 && valid(index);
+        },
         isCancelled: () => !mountedRef.current,
         onBeforeSubmit: (requestId) => { submittedRef.current.add(requestId); },
         onSubmitFailed: (requestId) => { submittedRef.current.delete(requestId); },

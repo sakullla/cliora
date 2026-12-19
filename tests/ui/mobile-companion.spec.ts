@@ -1878,6 +1878,9 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
         }
         // --- M2 R2 Git Delivery ---
         case 'git_delivery_status': {
+          if ((window as any).__gitStatus) {
+            return { kind: 'git_delivery_status', payload: { status: (window as any).__gitStatus } };
+          }
           const baseStatus = opts.gitDeliveryStatusOverride === null
             ? { available: false, reason: 'not_a_git_repo', detachedHead: false, ahead: 0, behind: 0, isLinkedWorktree: false, stagedFiles: [], unstagedFiles: [], untrackedFiles: [], conflictedFiles: [], recentCommits: [] }
             : {
@@ -1913,7 +1916,7 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
           if (hostA.permission !== 'control' || !hostA.allowPersistentRules) {
             throw { code: 'forbidden', message: 'HighRiskPersistent required', retryable: false };
           }
-          return {
+          const response = {
             kind: 'git_delivery_status',
             payload: {
               status: {
@@ -1941,12 +1944,14 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
               },
             },
           };
+          (window as any).__gitStatus = response.payload.status;
+          return response;
         }
         case 'git_commit': {
           if (hostA.permission !== 'control' || !hostA.allowPersistentRules) {
             throw { code: 'forbidden', message: 'HighRiskPersistent required', retryable: false };
           }
-          return {
+          const response = {
             kind: 'git_commit_result',
             payload: {
               result: {
@@ -1976,12 +1981,14 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
               },
             },
           };
+          (window as any).__gitStatus = response.payload.result.status;
+          return response;
         }
         case 'git_push': {
           if (hostA.permission !== 'control' || !hostA.allowPersistentRules) {
             throw { code: 'forbidden', message: 'HighRiskPersistent required', retryable: false };
           }
-          return {
+          const response = {
             kind: 'git_push_result',
             payload: {
               result: {
@@ -2012,13 +2019,15 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
               },
             },
           };
+          (window as any).__gitStatus = response.payload.result.status;
+          return response;
         }
         case 'git_merge_worktree': {
           if (hostA.permission !== 'control' || !hostA.allowPersistentRules) {
             throw { code: 'forbidden', message: 'HighRiskPersistent required', retryable: false };
           }
           const isConflict = Boolean(opts.mergeShouldConflict) && !params.keep_conflicts;
-          return {
+          const response = {
             kind: 'git_merge_worktree_result',
             payload: {
               result: {
@@ -2054,6 +2063,8 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
               },
             },
           };
+          (window as any).__gitStatus = response.payload.result.status;
+          return response;
         }
         case 'git_create_pr': {
           if (hostA.permission !== 'control' || !hostA.allowPersistentRules) {
@@ -6554,17 +6565,22 @@ test('M2 R2 & R3: Git Delivery HighRiskPersistent lock/unlock, worktree conflict
   await page.getByTestId('git-actions-toggle-btn').click();
   await expect(page.getByTestId('git-high-risk-locked-notice')).toHaveCount(0);
   await page.getByTestId('git-stage-all-btn').click();
+  await page.locator('[data-git-confirm] [data-confirm]').click();
   await page.getByTestId('git-commit-title-input').fill('feat: ship M2 mobile delivery');
   await page.getByTestId('git-commit-submit-btn').click();
+  await page.locator('[data-git-confirm] [data-confirm]').click();
   await expect(page.getByTestId('mobile-toast')).toContainText('deadbee');
   await page.getByTestId('git-push-btn').click();
+  await page.locator('[data-git-confirm] [data-confirm]').click();
   await expect(page.getByTestId('mobile-toast')).toContainText('feat/mobile-m2');
 
   // Merge conflict aborts cleanly, lists conflicted files, and allows handoff to agent
   await page.getByTestId('git-merge-submit-btn').click();
+  await page.locator('[data-git-confirm] [data-confirm]').click();
   await expect(page.getByTestId('git-merge-conflict-box')).toBeVisible();
   await expect(page.getByTestId('git-merge-conflict-box')).toContainText('src/app.ts');
   await page.getByTestId('git-keep-conflicts-btn').click();
+  await page.locator('[data-git-confirm] [data-confirm]').click();
 
   // R3 Read-Only Workspace File Browser + line-range @src/app.ts:L2-L4 insertion
   await page.getByTestId('session-more-btn').click();
@@ -7025,3 +7041,41 @@ test('activity retains desensitized completion, disconnect and quota records sep
   await expect(history.getByTestId('activity-entry')).toHaveCount(4);
   await assertNoHorizontalOverflow(page, 'mobile-notification-history');
 });
+
+for (const steer of [true, false]) {
+  test('running send combines queue and ' + (steer ? 'guidance' : 'confirmed interruption'), async ({ page }) => {
+    await page.setViewportSize({ width: 360, height: 800 });
+    await installMobileCompanionBridge(page, { paired: true });
+    await page.goto(baseUrl);
+    const card = page.getByTestId('acp-session-card-acp-main');
+    await expect(card).toBeVisible();
+    await page.evaluate((supports) => {
+      const ctl = (window as any).__MOBILE_TEST_CONTROL__;
+      const session = ctl.getSessionSnapshot('acp-main');
+      session.agent.sessionCapabilities.steer = supports;
+      session.foreground.actionTurnId = 'turn-verified';
+      ctl.mutateAcpSession(session.id, { state: 'running', foreground: session.foreground, pending: [], agent: session.agent, seq: 200 });
+    }, steer);
+    await card.click();
+    const input = page.getByTestId('acp-composer-input');
+    await input.fill('优先验证登录');
+    const send = page.getByTestId('acp-enqueue-btn');
+    await expect(send).toHaveText('排队发送');
+    await page.locator('[data-acp-switch-send]').click();
+    await expect(send).toHaveText(steer ? '补充指导' : '中断后发送');
+    await assertNoHorizontalOverflow(page, 'merged-send');
+    await send.click();
+    if (!steer) {
+      const dialog = page.locator('[data-acp-confirm-action]');
+      await dialog.getByText('取消').click();
+      await expect(input).toHaveValue('优先验证登录');
+      await send.click();
+      await dialog.locator('[data-confirm]').click();
+    }
+    await expect(input).toHaveValue('');
+    const calls = await page.evaluate(() => (window as any).__MOBILE_TEST_CONTROL__.rpcLog
+      .filter((r: any) => r.method === 'acp_queue_add' || r.method === 'acp_stop_turn'));
+    expect(calls).toHaveLength(1);
+    expect(calls[0].params.action).toEqual({ turn_id: 'turn-verified', interrupt: !steer });
+  });
+}

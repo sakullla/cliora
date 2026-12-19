@@ -1,3 +1,4 @@
+import { reviewStatus } from './diffCommentsModel';
 import { memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
@@ -760,7 +761,6 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
     const markdown = formatDiffReviewComments(batch, directory ?? commentsCtx.directory);
     if (!markdown) return;
     if (commentsCtx.onInsertDraft(markdown)) {
-      commentsCtx.markSent(batch.map((comment) => comment.id));
       setCommentsNotice('inserted');
     } else {
       setCommentsNotice('failed');
@@ -769,7 +769,7 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
 
   function handleCopyComments() {
     if (!commentsCtx) return;
-    const markdown = formatDiffReviewComments(commentsToSend(commentsCtx.comments), directory ?? commentsCtx.directory);
+    const markdown = formatDiffReviewComments(commentsCtx.comments, directory ?? commentsCtx.directory);
     if (!markdown) return;
     void writeClipboard(markdown).then((ok) => {
       setCopyCommentsResult(ok ? 'copied' : 'failed');
@@ -803,6 +803,7 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
           className={inspectorStyles.commentsBarBtn}
           data-tone="primary"
           data-acp-diff-comments-send=""
+          disabled={!commentsToSend(comments).length}
           title={t('sessions.acpDiffCommentsSendAllHint')}
           onClick={handleSendAllComments}
         >
@@ -848,7 +849,7 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
                 {relPath}:{comment.line}
               </button>
               : <span className={inspectorStyles.commentsPreviewPath} title={`${relPath}:${comment.line}`}>{relPath}:{comment.line}</span>}
-            {comment.sentAt ? <span className={inspectorStyles.commentsPreviewSent}>{t('sessions.acpDiffCommentSent')}</span> : null}
+            {comment.delivery && <span className={inspectorStyles.commentsPreviewSent}>{reviewStatus(comment.delivery, isZh)}</span>}
             <button
               type="button"
               className={inspectorStyles.miniIconBtn}

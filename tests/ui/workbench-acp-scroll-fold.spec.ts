@@ -16,7 +16,9 @@ test('R4a: clicking immediate send and queued send-now keep viewport pinned at b
   ];
 
   await installAcpMock(page, {
-    conversations: [snapshot({ id: 'a1', state: 'running', timeline: activeTimeline })],
+    conversations: [snapshot({ id: 'a1', state: 'running', timeline: activeTimeline,
+      foreground: { ...snapshot({ id: 'a1' }).foreground, actionTurnId: 'turn-live' },
+      agent: { ...snapshot({ id: 'a1' }).agent!, sessionCapabilities: { ...snapshot({ id: 'a1' }).agent!.sessionCapabilities, steer: false } } })],
   });
   await openWorkbench(page);
 
@@ -35,9 +37,11 @@ test('R4a: clicking immediate send and queued send-now keep viewport pinned at b
   // Type a new prompt and click "立即发送" (send-now) while the turn is running.
   const textarea = body.locator('[data-acp-input-wrap] textarea');
   await textarea.fill('立即打断并处理新任务 IMMEDIATE_SEND_MARKER');
-  const sendNow = body.locator('[data-acp-send-now]');
+  const sendNow = body.locator('[data-acp-switch-send]');
   await expect(sendNow).toBeVisible();
   await sendNow.click();
+  await body.locator('[data-acp-enqueue]').click();
+  await page.locator('[data-acp-confirm-action] [data-confirm]').click();
 
   // Focus must return to composer textarea rather than jumping to body/top when the button unmounts.
   await expect(textarea).toBeFocused();
@@ -108,6 +112,7 @@ test('R4a: clicking immediate send and queued send-now keep viewport pinned at b
   const queueNowBtn = body.locator('[data-acp-queue-now]').first();
   await expect(queueNowBtn).toBeVisible();
   await queueNowBtn.click();
+  await page.locator('[data-acp-confirm-action] [data-confirm]').click();
   await expect(page.locator('[data-acp-jump-latest]')).toHaveCount(0);
   const afterQueuedNow = await log.evaluate((el) => ({
     top: el.scrollTop,

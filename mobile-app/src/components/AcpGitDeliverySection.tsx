@@ -1,3 +1,4 @@
+import { useGitConfirmation } from '@cliora/components/useGitConfirmation';
 import { useCallback, useEffect, useState } from 'react';
 import { useMobileI18n } from '../i18n/mobileI18n';
 import {
@@ -31,7 +32,7 @@ export function AcpGitDeliverySection({
   onSendAgentPrompt,
   onToast,
 }: AcpGitDeliverySectionProps) {
-  const { t } = useMobileI18n();
+  const { t, locale } = useMobileI18n();
   const [status, setStatus] = useState<GitDeliveryStatus | null>(null);
   const [unsupported, setUnsupported] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -58,6 +59,8 @@ export function AcpGitDeliverySection({
   const [prBody, setPrBody] = useState('');
   const [prDraft, setPrDraft] = useState(false);
 
+  const review = useGitConfirmation(sessionId, status, capabilities.canGitWrite && !busy && !loading,
+    locale === 'zh', () => remoteRpc.gitDeliveryStatus(sessionId), setError);
   const loadStatus = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -212,6 +215,7 @@ export function AcpGitDeliverySection({
 
   return (
     <section className="card git-delivery-card" data-testid="git-delivery-section">
+      {review.prompt}
       <div className="git-delivery-card__head">
         <div className="git-delivery-card__branch">
           <IconBranch size={14} />
@@ -333,7 +337,7 @@ export function AcpGitDeliverySection({
                   type="button"
                   className="btn btn--xs btn--secondary"
                   disabled={!writeUnlocked || busy !== null || unstagedCount + untrackedCount === 0}
-                  onClick={() => void handleStage(null, false)}
+                  onClick={() => review.request('stage', '', () => handleStage(null, false), true)}
                   data-testid="git-stage-all-btn"
                 >
                   {!capabilities.canGitWrite && <IconLock size={11} />}
@@ -427,7 +431,7 @@ export function AcpGitDeliverySection({
                   !commitTitle.trim() ||
                   (stagedCount === 0 && !commitStageAll)
                 }
-                onClick={() => void handleCommit()}
+                onClick={() => review.request('commit', commitTitle, handleCommit, commitStageAll)}
                 data-testid="git-commit-submit-btn"
               >
                 {!capabilities.canGitWrite && <IconLock size={11} />}
@@ -439,7 +443,7 @@ export function AcpGitDeliverySection({
                   type="button"
                   className="btn btn--xs btn--secondary"
                   disabled={!writeUnlocked || busy !== null}
-                  onClick={() => void handlePush()}
+                  onClick={() => review.request('push', (status.remoteName ?? '') + ' · ↑' + status.ahead, handlePush)}
                   data-testid="git-push-btn"
                 >
                   {!capabilities.canGitWrite && <IconLock size={11} />}
@@ -493,7 +497,7 @@ export function AcpGitDeliverySection({
                 type="button"
                 className="btn btn--xs btn--secondary"
                 disabled={!writeUnlocked || busy !== null}
-                onClick={() => void handleMergeWorktree(false)}
+                onClick={() => review.request('merge', mergeMode + ' → ' + mergeTarget, () => handleMergeWorktree(false))}
                 data-testid="git-merge-submit-btn"
               >
                 {!capabilities.canGitWrite && <IconLock size={11} />}
@@ -517,7 +521,7 @@ export function AcpGitDeliverySection({
                     type="button"
                     className="btn btn--xs btn--primary"
                     disabled={!writeUnlocked || busy !== null}
-                    onClick={() => void handleMergeWorktree(true)}
+                    onClick={() => review.request('conflicts', mergeMode + ' → ' + mergeTarget, () => handleMergeWorktree(true))}
                     data-testid="git-keep-conflicts-btn"
                   >
                     {t('git.keepConflictsHandoff')}
@@ -564,7 +568,7 @@ export function AcpGitDeliverySection({
                     type="button"
                     className="btn btn--xs btn--primary"
                     disabled={!writeUnlocked || busy !== null || !prTitle.trim()}
-                    onClick={() => void handleCreatePr()}
+                    onClick={() => review.request('pr', prTitle + ' → ' + (status.defaultBaseBranch ?? ''), handleCreatePr)}
                     data-testid="git-pr-create-btn"
                   >
                     {!capabilities.canGitWrite && <IconLock size={11} />}

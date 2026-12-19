@@ -19,7 +19,7 @@
   color: var(--text);
 }
 .activitySummary {
-  display: flex; align-items: center; gap: var(--space-1); flex: none;
+  display: flex; align-items: center; gap: var(--space-1); flex: none; flex-wrap: wrap;
   max-width: var(--acp-column); width: 100%; min-width: 0; margin-inline: auto;
   border-radius: var(--radius-lg); background: var(--accent-soft); color: var(--accent-ink);
   font-size: var(--acp-fs-meta, 12px); font-variant-numeric: tabular-nums;

@@ -1,3 +1,4 @@
+import type { AcpSessionSnapshot } from '../../../types/acp';
 import { createContext, useCallback, useSyncExternalStore } from 'react';
 import { displayPath, visibleControls } from './acpView.ts';
 
@@ -32,7 +33,10 @@ export type AcpDiffComment = {
   codeExcerpt: string;
   body: string;
   createdAt: number;
-  /** When the comment was last put into the composer draft; null while unsent. */
+  delivery?: 'draft' | 'queued' | 'failed' | 'unknown' | 'sent';
+  /** Last user message before enqueue, so an older copy cannot confirm a retry. */
+  afterMessage?: string;
+  /** Only a host acknowledgement or a new user message confirms delivery. */
   sentAt?: number | null;
 };
 
@@ -53,7 +57,6 @@ export type AcpDiffCommentsContextValue = {
   updateComment: (commentId: string, body: string) => AcpDiffComment | null;
   removeComment: (commentId: string) => boolean;
   clearComments: () => void;
-  markSent: (commentIds: readonly string[]) => void;
   /** Puts the Markdown into the composer draft without sending; true when it landed. */
   onInsertDraft?: (markdown: string) => boolean;
 };
@@ -131,7 +134,14 @@ function sanitizeStoredComment(raw: unknown, seenIds: Set<string>): AcpDiffComme
   }
   seenIds.add(id);
 
-  return { id, path, side, line: Math.floor(record.line), lineKind, codeExcerpt, body, createdAt, sentAt };
+  return { id, path, side, line: Math.floor(record.line), lineKind, codeExcerpt, body, createdAt,
+    // Earlier builds used sentAt for insertion into a draft. Treat this as unverified.
+    sentAt: record.delivery === 'sent' ? sentAt : null,
+    delivery: record.delivery === 'sent' && sentAt ? 'sent'
+      : record.delivery === 'queued' || record.delivery === 'draft' || record.delivery === 'failed'
+        ? record.delivery : sentAt || record.delivery === 'unknown' ? 'unknown' : undefined,
+    afterMessage: typeof record.afterMessage === 'string' ? record.afterMessage : undefined,
+  };
 }
 
 function trimSessionsToLruLimit() {
@@ -303,7 +313,7 @@ export function updateDiffComment(sessionId: string, commentId: string, body: st
   if (!nextBody) return null;
   const index = existing.findIndex((item) => item.id === commentId);
   if (index < 0) return null;
-  const updated: AcpDiffComment = { ...existing[index], body: nextBody, sentAt: null };
+  const updated: AcpDiffComment = { ...existing[index], body: nextBody, sentAt: null, delivery: undefined, afterMessage: undefined };
   const next = existing.slice();
   next[index] = updated;
   commit(key, next);
@@ -322,7 +332,62 @@ export function removeDiffComment(sessionId: string, commentId: string): boolean
   return true;
 }
 
-/** Marks comments as put into the draft; they stay listed until cleared. */
+type Delivery = NonNullable<AcpDiffComment['delivery']>;
+type ReviewSnapshot = Pick<AcpSessionSnapshot, 'timeline' | 'directory' | 'queue'>;
+
+export function reviewStatus(delivery: Delivery, zh: boolean): string {
+  return (zh
+    ? { draft: '已加入草稿', queued: '已排队', sent: '已发送', failed: '发送失败', unknown: '结果未知，请核对对话' }
+    : { draft: 'Added to draft', queued: 'Queued', sent: 'Sent', failed: 'Send failed', unknown: 'Delivery unknown, check the chat' }
+  )[delivery];
+}
+
+function matchesReview(text: string, comment: AcpDiffComment, dir?: string | null) {
+  if (!text.includes('## Diff Review (')) return false;
+  const block = formatDiffReviewComments([comment], dir).split('\n').slice(2).join('\n').trimEnd().slice(3);
+  return text.split(/\n\d+\. /).some((part) => part === block || part.startsWith(block + '\n'));
+}
+
+export function reviewReceipt(id: string, text: string, snapshot: ReviewSnapshot) {
+  const pending = text.includes('## Diff Review (')
+    ? readDiffComments(id).filter((note) => matchesReview(text, note, snapshot.directory)) : [];
+  const afterMessage = pending.length
+    ? snapshot.timeline.slice().reverse().find((item) => item.kind === 'message' && item.role === 'user')?.id ?? '' : '';
+  return (delivery: Delivery) => {
+    if (!pending.length) return;
+    const current = readDiffComments(id);
+    const next = current.map((note) => pending.some((item) => item.id === note.id && item.body === note.body)
+      ? { ...note, delivery, afterMessage, sentAt: delivery === 'sent' ? Date.now() : null }
+      : note);
+    if (next.some((note, i) => note !== current[i])) commit(id, next);
+  };
+}
+
+/** Queue disappearance alone could mean removal, an edit or a disconnected host. */
+export function reconcileReviewQueue(id: string, snapshot: ReviewSnapshot) {
+  const notes = readDiffComments(id);
+  if (!notes.some((item) => item.delivery === 'queued' || item.delivery === 'unknown')) return;
+  const next = notes.map((item): AcpDiffComment => {
+    if (item.delivery !== 'queued' && item.delivery !== 'unknown') return item;
+    if (item.afterMessage == null) return item;
+    const queued = snapshot.queue?.items.some((entry) => matchesReview(entry.text, item, snapshot.directory));
+    if (queued) return item.delivery === 'queued' ? item : { ...item, delivery: 'queued' };
+    const index = item.afterMessage ? snapshot.timeline.findIndex((entry) => entry.id === item.afterMessage) : -1;
+    if (!item.afterMessage || index >= 0) {
+      for (let i = snapshot.timeline.length - 1; i > index; i--) {
+        const entry = snapshot.timeline[i];
+        if (entry.kind === 'message' && entry.role === 'user' && !entry.subagent &&
+            matchesReview(entry.text, item, snapshot.directory)) {
+          return { ...item, delivery: 'sent', sentAt: Date.now(), afterMessage: undefined };
+        }
+      }
+    }
+    return item.delivery === 'unknown' ? item : { ...item, delivery: 'unknown' };
+  });
+  if (next.some((item, i) => item !== notes[i])) commit(id, next);
+}
+
+
 export function markDiffCommentsSent(sessionId: string, commentIds: readonly string[], now = Date.now()): number {
   const key = sessionId.trim();
   if (!key || !commentIds.length) return 0;
@@ -334,7 +399,7 @@ export function markDiffCommentsSent(sessionId: string, commentIds: readonly str
   const next = existing.map((item) => {
     if (!ids.has(item.id)) return item;
     marked += 1;
-    return { ...item, sentAt: now };
+    return { ...item, delivery: 'sent' as const, sentAt: now };
   });
   if (!marked) return 0;
   commit(key, next);
@@ -393,10 +458,9 @@ export function countCommentsByPath(comments: readonly AcpDiffComment[], directo
   return counts;
 }
 
-/** The comments "send all" puts into the draft: the unsent ones, or all when every one was sent. */
+// Repeating a send requires an edit. A queued or ambiguous receipt must not be replayed.
 export function commentsToSend(comments: readonly AcpDiffComment[]): readonly AcpDiffComment[] {
-  const unsent = comments.filter((comment) => !comment.sentAt);
-  return unsent.length ? unsent : comments;
+  return comments.filter((item) => !item.sentAt && item.delivery !== 'queued' && item.delivery !== 'unknown');
 }
 
 function wrapInlineCode(text: string): string {

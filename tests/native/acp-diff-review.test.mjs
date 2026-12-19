@@ -37,6 +37,8 @@ import {
   countCommentsByPath,
   formatDiffReviewComments,
   markDiffCommentsSent,
+  reviewReceipt,
+  reconcileReviewQueue,
   readDiffComments,
   reloadDiffCommentsFromStorage,
   remapDiffComments,
@@ -526,8 +528,8 @@ test('send all marks comments as sent; later sends cover only new or edited comm
 
     assert.equal(markDiffCommentsSent(sid, [first.id, second.id], 1000), 2);
     assert.ok(readDiffComments(sid).every((item) => item.sentAt === 1000));
-    // Every comment already sent: send all repeats the full list instead of nothing.
-    assert.equal(commentsToSend(readDiffComments(sid)).length, 2);
+    // An acknowledged batch is never re-submitted by a second click.
+    assert.equal(commentsToSend(readDiffComments(sid)).length, 0);
 
     const third = addDiffComment(sid, { path: 'src/b.ts', side: 'old', line: 9, lineKind: 'context', codeExcerpt: 'c', body: 'third' });
     assert.deepEqual(commentsToSend(readDiffComments(sid)).map((item) => item.id), [third.id]);
@@ -755,4 +757,25 @@ test('kept hunk marks persist per session, cap at 256 per session and 40 session
     globalThis.window = prevWindow;
     reloadDiffKeptFromStorage();
   }
+});
+
+test('draft, queue removal and retry receipts never mark an edited comment or historical copy as delivered', () => {
+  const id = 'receipt';
+  const note = addDiffComment(id, { path: 'a.ts', side: 'new', line: 2, lineKind: 'add', codeExcerpt: 'a', body: 'first' });
+  const text = formatDiffReviewComments([note]);
+  const old = { kind: 'message', id: 'old', role: 'user', text };
+  const snapshot = { timeline: [old], queue: { items: [] } };
+  const receive = reviewReceipt(id, text, snapshot);
+  receive('draft');
+  assert.equal(readDiffComments(id)[0].sentAt, null);
+  receive('queued');
+  assert.equal(commentsToSend(readDiffComments(id)).length, 0);
+  reconcileReviewQueue(id, snapshot);
+  assert.equal(readDiffComments(id)[0].delivery, 'unknown');
+  reconcileReviewQueue(id, { ...snapshot, timeline: [old, { ...old, id: 'new' }] });
+  assert.equal(readDiffComments(id)[0].delivery, 'sent');
+  updateDiffComment(id, note.id, 'revised');
+  receive('sent');
+  assert.equal(readDiffComments(id)[0].sentAt, null);
+  clearDiffComments(id);
 });

@@ -65,10 +65,10 @@
 }
 /* The last fold (FOLD_WRAP in AcpComposer): when even the folded row does not fit, the
    buttons take a line of their own, and wrap again in a pane narrower than all three. */
-.actionsRow[data-fold='6'] { flex-wrap: wrap; }
-.actionsRow[data-fold='6'] .actionsRight,
-.actionsRow[data-fold='6'] .primary { flex-wrap: wrap; justify-content: flex-end; min-width: 0; }
-.actionsRow[data-fold='6'] .primary { flex: 0 1 auto; }
+.actionsRow[data-fold='5'] { flex-wrap: wrap; }
+.actionsRow[data-fold='5'] .actionsRight,
+.actionsRow[data-fold='5'] .primary { flex-wrap: wrap; justify-content: flex-end; min-width: 0; }
+.actionsRow[data-fold='5'] .primary { flex: 0 1 auto; }
 .tools { display: flex; flex: 1 1 auto; align-items: center; gap: var(--space-1); min-width: 0; }
 .toolIcons { display: inline-flex; flex: none; align-items: center; gap: var(--space-1); }
 .actionsRight { display: inline-flex; flex: 0 1 auto; align-items: center; gap: var(--space-1_5); margin-left: auto; min-width: 0; }

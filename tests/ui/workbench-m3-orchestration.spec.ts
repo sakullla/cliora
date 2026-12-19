@@ -84,6 +84,7 @@ test.describe('M3 Desktop Orchestration (R10 Grid, R11 Steer, R12 Side-chat, R13
       conversations: [
         snapshot({
           id: 'steer-native',
+          foreground: { ...snapshot({ id: 'a' }).foreground, actionTurnId: 'turn-1' },
           state: 'running',
           info: { title: '原生纠偏会话', updatedAt: null, usage: null },
           agent: {
@@ -132,9 +133,10 @@ test.describe('M3 Desktop Orchestration (R10 Grid, R11 Steer, R12 Side-chat, R13
     const nativeInput = page.locator('[data-acp-body="steer-native"] [data-acp-input-wrap] textarea');
     await expect(nativeInput).toBeVisible();
     await nativeInput.fill('请优先保留兼容路由');
-    const nativeSteerBtn = page.locator('[data-acp-body="steer-native"] [data-acp-steer]');
-    await expect(nativeSteerBtn).toHaveAttribute('data-steer-mode', 'native');
-    await nativeSteerBtn.click();
+    const native = page.locator('[data-acp-body="steer-native"]');
+    await native.locator('[data-acp-switch-send]').click();
+    await expect(native.locator('[data-acp-enqueue]')).toHaveText('补充指导');
+    await native.locator('[data-acp-enqueue]').click();
 
     await expect.poll(() => page.evaluate(() => (window as any).__acpTest.steered)).toEqual([['steer-native', '请优先保留兼容路由']]);
     expect(await page.evaluate(() => (window as any).__acpTest.cancels)).toEqual([]);
@@ -144,12 +146,10 @@ test.describe('M3 Desktop Orchestration (R10 Grid, R11 Steer, R12 Side-chat, R13
     const guardedInput = page.locator('[data-acp-body="steer-guarded"] [data-acp-input-wrap] textarea');
     await expect(guardedInput).toBeVisible();
     await guardedInput.fill('改为只删除临时缓存');
-    const guardedSteerBtn = page.locator('[data-acp-body="steer-guarded"] [data-acp-steer]');
-    await expect(guardedSteerBtn).toHaveAttribute('data-steer-blocked', 'true');
-    await guardedSteerBtn.click();
-
-    // Pending guard notice must be visible, permission card stays pending, and acp_cancel was NEVER called!
-    await expect(page.locator('[data-acp-body="steer-guarded"] [data-acp-queue-pending-guard]')).toBeVisible();
+    const guarded = page.locator('[data-acp-body="steer-guarded"]');
+    await expect(guarded.locator('[data-acp-switch-send]')).toHaveCount(0);
+    await guarded.locator('[data-acp-enqueue]').click();
+    await expect(guardedInput).toHaveValue('');
     expect(await page.evaluate(() => (window as any).__acpTest.cancels)).toEqual([]);
     expect(await page.evaluate(() => (window as any).__acpTest.answers)).toEqual([]);
   });

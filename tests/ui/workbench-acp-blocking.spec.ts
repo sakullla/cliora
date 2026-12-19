@@ -118,6 +118,11 @@ test('multiple concurrent ordinary permissions expose batch approval and resolve
   const batchBar = page.locator('[data-acp-batch-bar]');
   await expect(batchBar).toBeVisible();
   await page.locator('[data-acp-batch-allow]').click();
+  const confirmation = page.locator('dialog[open]').filter({ has: page.locator('#confirmation-message') });
+  await expect(confirmation).toContainText('src/a.ts');
+  await expect(confirmation).toContainText('src/b.ts');
+  expect(await page.evaluate(() => (window as any).__acpTest.answers)).toEqual([]);
+  await confirmation.getByRole('button', { name: /全部允许/ }).click();
 
   await expect.poll(() => page.evaluate(() => (window as any).__acpTest.answers)).toEqual([
     ['a1', 'p1', 'allow-once'],

@@ -1734,7 +1734,7 @@ export default {
   acpDiffFileCommentCount: 'Comments in this file: {{count}}',
   acpDiffCommentsCount: 'Comments: {{count}}',
   acpDiffCommentsSentCount: '{{count}} already sent',
-  acpDiffCommentsSendAll: 'Send all comments',
+  acpDiffCommentsSendAll: 'Add to draft',
   acpDiffCommentsSendAllHint: 'Puts the comments into the message box as Markdown; you review and send it',
   acpDiffCommentsCopy: 'Copy Markdown',
   acpDiffCommentsClear: 'Clear',

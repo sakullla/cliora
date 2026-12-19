@@ -1,0 +1,53 @@
+.group {
+  display: inline-flex;
+  flex: none;
+  align-items: stretch;
+  border-radius: 9px;
+  background: var(--accent, #087859);
+  color: var(--on-accent, white);
+  overflow: hidden;
+}
+.group > button, .dialog button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 32px;
+  padding: 0 11px;
+  border: none;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  color: inherit;
+  white-space: nowrap;
+  background: transparent;
+  cursor: pointer;
+}
+.group > button + button {
+  border-inline-start: 1px solid color-mix(in srgb, currentColor 26%, transparent);
+  padding: 0 8px;
+}
+.group[data-mobile] > button { min-height: 38px; min-width: 38px; padding-inline: 9px; }
+.group > button:hover { background: #0002; }
+.group > button:focus-visible { outline: 2px solid currentColor; outline-offset: -4px; }
+.group > button:disabled { opacity: .65; cursor: wait; }
+.dialog {
+  margin: auto;
+  padding: 22px;
+  border: 1px solid var(--border, #8884);
+  border-radius: 16px;
+  background: var(--surface, Canvas);
+  color: var(--text, CanvasText);
+  width: min(360px, 90vw);
+  box-shadow: 0 18px 60px #0002;
+}
+.dialog::backdrop { background: #10182266; }
+.dialog strong { font-size: 16px; }
+.dialog p { font-size: 14px; line-height: 1.6; margin: 10px 0 20px; }
+.dialog > div { display: flex; justify-content: end; gap: 10px; }
+.dialog button { min-height: 40px; border-radius: 9px; background: #8882; }
+.dialog button[data-confirm] { background: #b83730; color: white; }
+
+.dialog { max-height: 85dvh; overflow: auto; overflow-wrap: anywhere; }
+.dialog ul { max-height: 32dvh; overflow: auto; font: 12px/1.7 monospace; padding-inline-start: 18px; }
+.dialog li { white-space: pre-wrap; }
+

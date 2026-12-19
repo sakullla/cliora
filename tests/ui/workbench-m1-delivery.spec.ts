@@ -269,22 +269,29 @@ test('R1 Git Delivery Panel: stage, rule prefill commit, safe conflict abort + e
   await panel.locator('[data-git-stage-file="src/app.ts"]').click();
   await expect(panel.locator('[data-git-staged-file="src/app.ts"]')).toBeVisible();
   await panel.locator('[data-git-commit-submit]').click();
+  await page.locator('[data-git-confirm] [data-confirm]').click();
   await expect(panel.locator('[data-git-delivery-notice]')).toContainText('2222222');
-
-  // Merge tab: conflict auto-aborts and lists conflict file, then explicit secondary handoff keeps conflicts
-  await panel.locator('[data-git-delivery-tab="merge"]').click();
-  await panel.locator('[data-git-merge-run]').click();
-  await expect(panel.locator('[data-git-conflict-aborted]')).toBeVisible();
-  await expect(panel.locator('[data-git-conflict-files]')).toContainText('src/app.ts');
-
-  await panel.locator('[data-git-keep-conflicts-handoff]').click();
-  await expect(panel.locator('[data-git-conflict-kept]')).toBeVisible();
 
   // Push & PR tab: safe push + web PR fallback (since prCli is null)
   await panel.locator('[data-git-delivery-tab="pr"]').click();
   await panel.locator('[data-git-push-run]').click();
+  await page.locator('[data-git-confirm] [data-confirm]').click();
   await expect(panel.locator('[data-git-delivery-notice]')).toContainText('origin');
   await expect(panel.locator('[data-git-open-web-pr]')).toBeVisible();
+
+  // Merge tab: conflict auto-aborts and lists conflict file, then explicit secondary handoff keeps conflicts
+  await panel.locator('[data-git-delivery-tab="merge"]').click();
+  await panel.locator('[data-git-merge-run]').click();
+  await page.locator('[data-git-confirm] [data-confirm]').click();
+  await expect(panel.locator('[data-git-conflict-aborted]')).toBeVisible();
+  await expect(panel.locator('[data-git-conflict-files]')).toContainText('src/app.ts');
+
+  await panel.locator('[data-git-keep-conflicts-handoff]').click();
+  await page.locator('[data-git-confirm] [data-confirm]').click();
+  await expect(panel.locator('[data-git-conflict-kept]')).toBeVisible();
+  // A kept conflict prevents publishing until the worktree has been resolved.
+  await panel.locator('[data-git-delivery-tab="pr"]').click();
+  await expect(panel.locator('[data-git-push-run]')).toBeDisabled();
 });
 
 test('R3 Workspace File Browser: lazy tree, binary guard, code viewer, and @path:L12-L25 composer insertion', async ({ page }) => {

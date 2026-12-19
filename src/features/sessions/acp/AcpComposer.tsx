@@ -1,3 +1,6 @@
+import { reviewReceipt, reconcileReviewQueue } from './diffCommentsModel';
+import { useRunningSend } from '../../../components/RunningSend';
+import type { TurnAction } from '../../../lib/acpSendPolicy';
 import { forwardRef, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent } from 'react';
 import { displayPath } from '../../../lib/paths';
 import { createPortal } from 'react-dom';
@@ -63,14 +66,13 @@ const COMPACT_WINDOW = 760;
 
 /** How far the action row has folded to fit its card, one step at a time while it
  *  overflows: fewer pickers on the row, then the session menu, then the menu without
- *  its summary, then 立即发送 as its icon, and last the row wraps. A picker is shown
+ *  its summary, and last the row wraps. A picker is shown
  *  whole or folded, never squeezed to a stub, and nothing is ever clipped. */
 const FOLD_ONE_PICKER = 1;
 const FOLD_NO_PICKER = 2;
 const FOLD_MENU = 3;
 const FOLD_MENU_ICON = 4;
-const FOLD_SEND_NOW_ICON = 5;
-const FOLD_WRAP = 6;
+const FOLD_WRAP = 5;
 
 /** Whether the row, or any part of it, holds more than it shows. */
 function actionRowOverflows(row: HTMLElement): boolean {
@@ -424,6 +426,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   const historyTextRef = useRef<string | null>(null);
   /** What the last submit did, said once to whoever cannot see it happen. */
   const [announcement, setAnnouncement] = useState('');
+  const delivery = useRunningSend(snapshot, live && canSend && !hidden, isZh);
   const snapshotRef = useRef(snapshot);
   snapshotRef.current = snapshot;
   /** The prompt last sent from here, until its turn ends, with the turn ends that
@@ -1492,7 +1495,14 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     const before = turnEndIds();
     const users = userMessageIds(snapshotRef.current.timeline);
     const composedText = composePromptWithContexts(submittedImageText(text, items), items, { zh: isZh });
-    await onSend(composedText, attachmentPayload(items));
+    const receipt = reviewReceipt(sessionId, text, snapshotRef.current);
+    try {
+      await onSend(composedText, attachmentPayload(items));
+      receipt('sent');
+    } catch (error) {
+      receipt('failed');
+      throw error;
+    }
     const images = items.filter((item) => item.type === 'image').map((item, index) => ({
       name: item.name.replace(/^(图片|Image) \d+(?= · |$)/, (_, prefix: string) => `${prefix} ${index + 1}`),
       mimeType: item.mimeType,
@@ -1739,10 +1749,8 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     }
   }
 
-  /** Queues a prompt with the tray's attachments while a turn runs; sent now, it goes
-   *  first and the running turn is stopped. The host keeps the queue and sends its head
-   *  when the turn ends; only what was queued leaves the input and tray. */
-  async function enqueue(draftText: string, fromDraft: boolean, immediate: boolean) {
+  async function enqueue(draftText: string, fromDraft: boolean, action?: TurnAction) {
+    const immediate = Boolean(action);
     if (imagesBusyNow()) {
       if (fromDraft) { setBlocked('reading'); return; }
       throw new Error(t('sessions.acpImageReadingBusy'));
@@ -1784,12 +1792,17 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
       fileCount,
       totalBytes,
     });
+    const receipt = reviewReceipt(sessionId, text, snapshotRef.current);
     try {
       const outgoing = await prepareQueuedPromptText(submittedText);
-      await changeAcpQueue(sessionId, immediate
-        ? { op: 'addSteer', text: outgoing, attachments: attachmentPayload(items), labels: queuedLabels(fileItems) }
-        : { op: 'add', text: outgoing, attachments: attachmentPayload(items), labels: queuedLabels(fileItems), immediate: false });
+      const payload = { text: outgoing, attachments: attachmentPayload(items), labels: queuedLabels(fileItems) };
+      await changeAcpQueue(sessionId, action
+        ? { op: 'guide', ...action, prompt: { kind: 'draft', ...payload } }
+        : { op: 'add', ...payload, immediate: false });
+      receipt('queued');
+      reconcileReviewQueue(sessionId, snapshotRef.current);
     } catch (value) {
+      receipt('failed');
       if (fromDraft) { setError(errorText(value)); return; }
       throw value;
     } finally {
@@ -1806,7 +1819,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     setError('');
     setBlocked(null);
     setAnnouncement(immediate
-      ? t('sessions.acpSendAnnounceNow')
+      ? (isZh ? '已提交，等待主机处理' : 'Submitted to the host')
       : t('sessions.acpSendAnnounceQueued', { count: queueOf(snapshotRef.current).items.length + 1 }));
     if (fromDraft) {
       if (primaryRef.current?.contains(document.activeElement)) {
@@ -1825,13 +1838,6 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
       historyIndex.current = null;
       historyTextRef.current = null;
     }
-    const snap = snapshotRef.current;
-    const hasPendingApproval = snap.pending.length > 0 || snap.state === 'waiting_permission';
-    const nativeSteerSupported = Boolean(snap.agent?.sessionCapabilities?.steer);
-    if (immediate && live && !hasPendingApproval && !nativeSteerSupported) {
-      onImmediateSend?.();
-      onStop();
-    }
   }
 
   /** The person stops the turn. The host pauses the queue on that stop, unless its head
@@ -1844,7 +1850,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   /** Force-stop a stuck turn after the grace period expires (ADR-12). */
   function forceStopTurn() {
     setBlocked(null);
-    onForceStop?.();
+    if (onForceStop) delivery.confirmForce(onForceStop);
   }
 
   /** One change to the queue; a refusal is shown above the input. */
@@ -1889,22 +1895,18 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     setText(text, text.length);
   }
 
-  /** "Steer / Send now" on a queued prompt: promotes it to head; NEVER cancels/bypasses pending approvals,
-   *  and skips cancelling when the agent supports native mid-turn steering (R11). */
   function sendQueuedNow(entry: QueuedPrompt) {
-    const snap = snapshotRef.current;
-    const hasPendingApproval = snap.pending.length > 0 || snap.state === 'waiting_permission';
-    const nativeSteerSupported = Boolean(snap.agent?.sessionCapabilities?.steer);
-    if (!hasPendingApproval) onImmediateSend?.();
-    if (rootRef.current?.contains(document.activeElement) && document.activeElement !== inputRef.current) {
-      inputRef.current?.focus({ preventScroll: true });
+    if (!turnBusy && snapshot.state === 'ready' && !snapshot.pending.length) {
+      changeQueue({ op: 'sendNow', id: entry.id });
+      return;
     }
-    void changeAcpQueue(sessionId, { op: 'steer', id: entry.id }).then(() => {
-      if (!hasPendingApproval && !nativeSteerSupported) {
-        onImmediateSend?.();
-        if (turnBusy && live) onStop();
-      }
-    }).catch((value) => setError(errorText(value)));
+    if (!delivery.alternative) return;
+    delivery.request(delivery.alternative, (action) => {
+      if (!action) return;
+      onImmediateSend?.();
+      inputRef.current?.focus({ preventScroll: true });
+      changeQueue({ op: 'guide', ...action, prompt: { kind: 'queued', id: entry.id } });
+    });
   }
 
   // Pictures sent with a prompt bind to its message once the host publishes it.
@@ -2054,8 +2056,6 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     }
   }
 
-  /** Enter or the main button: sends when idle, queues while a turn runs; `now` (Ctrl/Cmd+Enter)
-   *  stops the running turn and sends this prompt next. */
   function submit(now = false) {
     if (!canSend) return;
     if (imagesBusyNow()) {
@@ -2064,7 +2064,8 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     }
     const trimmed = draftRef.current.trim();
     if (turnBusy) {
-      void enqueue(trimmed, true, now);
+      const choice = now && delivery.alternative ? delivery.alternative : delivery.selected;
+      delivery.request(choice, (action) => void enqueue(trimmed, true, action));
       return;
     }
     void send(trimmed, true, now).catch(() => {});
@@ -2074,7 +2075,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     addFiles: (files) => { void addFiles(files); },
     addPaths,
     submitText: async (text) => {
-      if (canSend && turnBusy) { await enqueue(text.trim(), false, false); return; }
+      if (canSend && turnBusy) { await enqueue(text.trim(), false); return; }
       await send(text.trim(), false);
     },
     submitPlainText,
@@ -2397,7 +2398,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   // setting (a longer model or mode name) starts again from the unfolded row, and the
   // layout effect folds it before paint.
   const settingsKey = useMemo(() => JSON.stringify(snapshot.config), [snapshot.config]);
-  const fitKey = `${composerWidth}|${live}|${phase.action}|${queueing}|${compact}|${isStopping}|${showForceStop}|${settingsKey}`;
+  const fitKey = `${composerWidth}|${live}|${phase.action}|${queueing}|${delivery.selected}|${delivery.alternative}|${compact}|${isStopping}|${showForceStop}|${settingsKey}`;
   const actionsRowRef = useRef<HTMLDivElement | null>(null);
   const [fit, setFit] = useState({ key: '', fold: 0 });
   const fold = fit.key === fitKey ? fit.fold : 0;
@@ -2408,7 +2409,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     const row = actionsRowRef.current;
     if (!row) return;
     const slack = actionsRowRateSlack(row);
-    const fits = fold > 0 ? false : nextRateFits(slack, rateFitsRef.current);
+    const fits = (compact && queueing) || fold > 0 ? false : nextRateFits(slack, rateFitsRef.current);
     if (fits !== rateFitsRef.current) {
       rateFitsRef.current = fits;
       setRateFits(fits);
@@ -2419,7 +2420,6 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
       setFit({ key: fitKey, fold: compact && fold < FOLD_MENU ? FOLD_MENU_ICON : fold + 1 });
     }
   });
-  const sendNowIconOnly = fold >= FOLD_SEND_NOW_ICON;
   /** Why the input cannot send right now, said while it holds: a picture still being
    *  read, or the reason a refused Enter gave. A send in flight is not announced here:
    *  its own button already says so, and a line above the card would move the card. */
@@ -2572,13 +2572,15 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     </p>}
     {/* What the last submit did, for whoever cannot see it happen. */}
     <p className={styles.srOnly} role="status" aria-live="polite" data-acp-send-status="">{announcement}</p>
+    {delivery.prompt}
     {live && <AcpQueue
       queue={queue}
       hasPendingApproval={snapshot.pending.length > 0 || snapshot.state === 'waiting_permission'}
       nativeSteerSupported={Boolean(snapshot.agent?.sessionCapabilities?.steer)}
       onChange={changeQueue}
       onEdit={(entry) => void editQueued(entry)}
-      onSendNow={sendQueuedNow}
+      onSendNow={delivery.alternative || (snapshot.state === 'ready' && !snapshot.pending.length) ? sendQueuedNow : undefined}
+      immediateLabel={delivery.alternative ? delivery.labels[delivery.alternative] : undefined}
       onResume={() => changeQueue({ op: 'resume' })}
       onClearAll={() => {
         for (const item of queue.items) changeQueue({ op: 'remove', id: item.id });
@@ -3149,39 +3151,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
               {phase.action === 'stop'
                 ? hasDraft && canSend
                   ? <>
-                      <button type="button" className={styles.button} data-variant="primary" data-acp-enqueue="" disabled={!!pendingEnqueue} aria-busy={(pendingEnqueue && !pendingEnqueue.immediate) || undefined} title={t('sessions.acpQueueHint', { mod: modLabel })} onClick={() => submit()}>{pendingEnqueue && !pendingEnqueue.immediate ? <><span className={styles.buttonSpinner} aria-hidden="true" />{t('sessions.acpQueueAdding')}</> : <><Icon name="plus" size={13} />{t('sessions.acpQueueAdd')}</>}</button>
-                      {/* Clear labelled Steer / Send now action with explicit native vs safe-interrupt vs pending-guard hint (R11). */}
-                      {(() => {
-                        const nativeSteer = Boolean(snapshot.agent?.sessionCapabilities?.steer);
-                        const pendingGuard = snapshot.pending.length > 0 || snapshot.state === 'waiting_permission';
-                        const steerLabel = nativeSteer ? t('sessions.acpSteerShort') : t('sessions.acpSendNowShort');
-                        const steerTitle = pendingGuard
-                          ? t('sessions.acpSteerPendingGuardHint')
-                          : nativeSteer
-                            ? t('sessions.acpSteerNativeHint', { mod: modLabel })
-                            : t('sessions.acpSendNowInterruptHint', { mod: modLabel });
-                        return (
-                          <button
-                            type="button"
-                            className={sendNowIconOnly ? `${styles.button} ${styles.buttonIcon}` : styles.button}
-                            data-variant="secondary"
-                            data-acp-send-now=""
-                            data-acp-steer=""
-                            data-steer-mode={nativeSteer ? 'native' : 'interruptFallback'}
-                            data-steer-blocked={pendingGuard ? 'true' : undefined}
-                            data-icon-only={sendNowIconOnly || undefined}
-                            disabled={!!pendingEnqueue}
-                            aria-busy={(pendingEnqueue && pendingEnqueue.immediate) || undefined}
-                            aria-label={pendingEnqueue && pendingEnqueue.immediate ? t('sessions.acpQueueSendingNow') : steerLabel}
-                            title={steerTitle}
-                            onClick={() => submit(true)}
-                          >
-                            {pendingEnqueue && pendingEnqueue.immediate
-                              ? <><span className={styles.buttonSpinner} aria-hidden="true" />{!sendNowIconOnly && <span>{t('sessions.acpQueueSendingNow')}</span>}</>
-                              : <><Icon name="arrowUp" size={12} />{!sendNowIconOnly && <span>{steerLabel}</span>}</>}
-                          </button>
-                        );
-                      })()}
+                      {delivery.control(() => submit(), !!pendingEnqueue)}
                       {stopButton}
                     </>
                   : stopButton

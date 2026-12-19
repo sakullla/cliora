@@ -93,7 +93,7 @@ function QueueEditor({ entry, onSave, onCancel, onMoveToInput }: {
  * the list is what the queue sends next, after this turn ends, and the heading says so.
  * A paused queue says why a send failed and waits for "continue sending".
  */
-export function AcpQueue({ queue, hasPendingApproval = false, nativeSteerSupported = false, onChange, onEdit, onSendNow, onResume, onClearAll }: {
+export function AcpQueue({ queue, hasPendingApproval = false, nativeSteerSupported = false, onChange, onEdit, onSendNow, immediateLabel, onResume, onClearAll }: {
   /** The queue the host holds for this session. */
   queue: AcpQueueState;
   /** Whether a permission approval, access prompt, or AskUserQuestion is currently open. */
@@ -104,7 +104,8 @@ export function AcpQueue({ queue, hasPendingApproval = false, nativeSteerSupport
   onChange: (op: AcpQueueOp) => void;
   /** Takes the entry out of the queue into the input. */
   onEdit: (entry: QueuedPrompt) => void;
-  onSendNow: (entry: QueuedPrompt) => void;
+  immediateLabel?: string;
+  onSendNow?: (entry: QueuedPrompt) => void;
   onResume: () => void;
   /** Clears every queued prompt when two or more wait in line. */
   onClearAll?: () => void;
@@ -219,18 +220,18 @@ export function AcpQueue({ queue, hasPendingApproval = false, nativeSteerSupport
             <button type="button" className={styles.trayRemove} data-acp-queue-edit="" aria-label={t('sessions.acpQueueEdit', { text: preview })} title={t('sessions.acpQueueEditInPlace')} onClick={() => onChange({ op: 'edit', id: entry.id })}>
               <Icon name="pencil" size={11} />
             </button>
-            {!isSteer && <button
+            {!isSteer && onSendNow && <button
               type="button"
               className={styles.trayRemove}
               data-acp-queue-now=""
               data-acp-queue-steer=""
               data-tone="accent"
-              aria-label={t('sessions.acpQueueSendNow', { text: preview })}
-              title={blockedByPending
+              aria-label={immediateLabel ? immediateLabel + ' · ' + preview : t('sessions.acpQueueSendNow', { text: preview })}
+              title={immediateLabel ?? (blockedByPending
                 ? t('sessions.acpSteerPendingGuardHint')
                 : effectiveSteerMode === 'native'
                   ? t('sessions.acpQueueSteerNativeHint')
-                  : t('sessions.acpQueueSendNowHint')}
+                  : t('sessions.acpQueueSendNowHint'))}
               onClick={() => onSendNow(entry)}
             >
               <Icon name="arrowUp" size={11} />

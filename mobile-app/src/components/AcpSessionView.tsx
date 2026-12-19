@@ -1,3 +1,6 @@
+import { reconcileReviewQueue, reviewReceipt } from '@cliora/features/sessions/acp/diffCommentsModel';
+import { useRunningSend } from '@cliora/components/RunningSend';
+import { forceStopAvailable, type TurnAction } from '@cliora/lib/acpSendPolicy';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { acpHasTopLevelTimelinePlan, acpIsLive, acpTurnActive } from '@cliora/features/sessions/acpSession';
 import { collectBatchablePermissions } from '@cliora/features/sessions/acp/acpBatchApproval';
@@ -102,7 +105,6 @@ import {
   IconMoon,
   IconMoreHorizontal,
   IconPanelRight,
-  IconPlus,
   IconRefresh,
   IconSearch,
   IconShield,
@@ -280,7 +282,7 @@ export function AcpSessionView({
   onRefreshSnapshot,
   onToast,
 }: AcpSessionViewProps) {
-  const { t } = useMobileI18n();
+  const { t, locale } = useMobileI18n();
   const { themePreference, cycleTheme } = useMobileTheme();
   const draftHostKey = hostId || hostName || 'default';
 
@@ -313,7 +315,6 @@ export function AcpSessionView({
   // Timers & force stop (R3)
   const [nowMs, setNowMs] = useState<number>(() => Date.now());
   const [stoppingSince, setStoppingSince] = useState<number | null>(null);
-  const [confirmForceStop, setConfirmForceStop] = useState(false);
   const lastActivityAtRef = useRef<number>(Date.now());
 
   // Dock & scroll
@@ -413,7 +414,6 @@ export function AcpSessionView({
       setStoppingSince((prev) => prev ?? Date.now());
     } else if (!turnActive) {
       setStoppingSince(null);
-      setConfirmForceStop(false);
     }
   }, [snapshot.state, turnActive]);
 
@@ -726,6 +726,10 @@ export function AcpSessionView({
 
   // Slash & @ Mention triggers (R2)
   const canCompose = capabilities.canWriteSession && !authRequired;
+  const delivery = useRunningSend(snapshot, sessionLive && canCompose, locale === 'zh');
+  const queueActionLabel = delivery.alternative
+    ? delivery.labels[delivery.alternative]
+    : snapshot.state === 'ready' && !snapshot.pending.length ? t('queue.sendNow') : undefined;
   const menuDismissed = menuDismissedAt === draftText;
   const activeSlash = useMemo(() => {
     if (!canCompose || menuDismissed || !(snapshot.commands?.length > 0)) return null;
@@ -926,39 +930,38 @@ export function AcpSessionView({
     [isWide],
   );
 
+  useEffect(() => {
+    reconcileReviewQueue(readingKey, snapshot);
+  }, [readingKey, snapshot.seq, snapshot.timeline, snapshot.queue]);
+  const reviewBusy = useRef(false);
   const handleSubmitReviewComments = useCallback(
-    async (markdown: string): Promise<boolean> => {
-      if (!capabilities.canWriteSession || !sessionLive || authRequired) return false;
+    async (markdown: string): Promise<'sent' | 'queued' | false> => {
+      if (reviewBusy.current || busyAction || !canCompose || !sessionLive || authRequired) return false;
+      reviewBusy.current = true;
       setBusyAction('review_comments');
       setComposerError(null);
+      const receipt = reviewReceipt(readingKey, markdown, snapshot);
       try {
-        if (turnActive) {
-          await remoteRpc.acpQueueAdd(snapshot.id, markdown, []);
-        } else {
-          await remoteRpc.acpSendPrompt(snapshot.id, markdown, []);
-        }
-        await onRefreshSnapshot(snapshot.id);
-        if (!isWide) {
-          setSubTab('chat');
-        }
-        return true;
+        if (turnActive) await remoteRpc.acpQueueAdd(snapshot.id, markdown, []);
+        else await remoteRpc.acpSendPrompt(snapshot.id, markdown, []);
+        const result = turnActive ? 'queued' : 'sent';
+        receipt(result);
+        // A failed refresh cannot undo an acknowledged submission.
+        void onRefreshSnapshot(snapshot.id).catch((error) => setComposerError(formatRpcError(error)));
+        if (!isWide) setSubTab('chat');
+        return result;
       } catch (err) {
-        setComposerError(formatRpcError(err));
+        const message = formatRpcError(err);
+        receipt(/timeout|timed out|disconnect|offline|network|超时|断开|离线|网络/i.test(message) ? 'unknown' : 'failed');
+        setComposerError(message);
+        onToast(message);
         return false;
       } finally {
+        reviewBusy.current = false;
         setBusyAction(null);
       }
     },
-    [
-      capabilities.canWriteSession,
-      sessionLive,
-      authRequired,
-      turnActive,
-      snapshot.id,
-      onRefreshSnapshot,
-      isWide,
-      formatRpcError,
-    ],
+    [authRequired, busyAction, canCompose, formatRpcError, isWide, onRefreshSnapshot, onToast, readingKey, sessionLive, snapshot, turnActive],
   );
 
   const buildAttachments = (): RemoteAcpAttachment[] => [
@@ -973,26 +976,40 @@ export function AcpSessionView({
     })),
   ];
 
-  const handleSend = async (asQueue: boolean) => {
+  const draftInFlight = useRef(false);
+  const submitDraft = () => {
+    if (busyAction || !canCompose || !sessionLive) return;
+    if (turnActive) delivery.request(delivery.selected, (action) => void handleSend(true, action));
+    else void handleSend(false);
+  };
+
+  const handleSend = async (asQueue: boolean, action?: TurnAction) => {
     const trimmed = draftText.trim();
     if (!trimmed && draftImages.length === 0 && draftFiles.length === 0) return;
+    if (draftInFlight.current) return;
+    draftInFlight.current = true;
     setBusyAction(asQueue ? 'queue' : 'send');
     setComposerError(null);
     try {
       const attachments = buildAttachments();
       if (asQueue) {
-        await remoteRpc.acpQueueAdd(snapshot.id, trimmed, attachments);
+        await remoteRpc.acpQueueAdd(snapshot.id, trimmed, attachments, action);
       } else {
         await remoteRpc.acpSendPrompt(snapshot.id, trimmed, attachments);
       }
-      setDraftText('');
-      setDraftImages([]);
-      setDraftFiles([]);
-      clearSessionDraft(draftHostKey, snapshot.id);
+      // Only consume the submitted draft. The user may have continued typing
+      // or added attachments while the host was acknowledging the request.
+      setDraftText(current => current === draftText ? '' : current);
+      setDraftImages(current => current.filter(item => !draftImages.some(sent => sent.id === item.id)));
+      setDraftFiles(current => current.filter(item => !draftFiles.some(sent => sent.id === item.id)));
+      if (loadSessionDraft(draftHostKey, snapshot.id) === draftText) {
+        clearSessionDraft(draftHostKey, snapshot.id);
+      }
       await onRefreshSnapshot(snapshot.id);
     } catch (err) {
       setComposerError(formatRpcError(err));
     } finally {
+      draftInFlight.current = false;
       setBusyAction(null);
     }
   };
@@ -1012,12 +1029,6 @@ export function AcpSessionView({
   };
 
   const handleForceStop = async () => {
-    if (!confirmForceStop) {
-      setConfirmForceStop(true);
-      window.setTimeout(() => setConfirmForceStop(false), 4500);
-      return;
-    }
-    setConfirmForceStop(false);
     setBusyAction('force_stop');
     setComposerError(null);
     try {
@@ -1226,11 +1237,17 @@ export function AcpSessionView({
     }
   };
 
-  const handleQueueSendNow = async (itemId: string) => {
+  const requestQueueNow = (id: string) => {
+    if (!queueActionLabel || busyAction || !canCompose) return;
+    if (!delivery.alternative) void handleQueueSendNow(id);
+    else delivery.request(delivery.alternative, (action) => void handleQueueSendNow(id, action));
+  };
+
+  const handleQueueSendNow = async (itemId: string, action?: TurnAction) => {
     setBusyAction(`q-send-${itemId}`);
     setComposerError(null);
     try {
-      await remoteRpc.acpQueueSendNow(snapshot.id, itemId);
+      await remoteRpc.acpQueueSendNow(snapshot.id, itemId, action);
       await onRefreshSnapshot(snapshot.id);
     } catch (err) {
       setComposerError(formatRpcError(err));
@@ -1561,11 +1578,8 @@ export function AcpSessionView({
           },
         ];
 
-  const showForceStop =
-    turnActive &&
-    capabilities.canWriteSession &&
-    (snapshot.state === 'stopping' ||
-      (stoppingSince !== null && nowMs - stoppingSince >= FORCE_STOP_UNLOCK_MS));
+  const showForceStop = turnActive && capabilities.canWriteSession &&
+    forceStopAvailable(stoppingSince, nowMs, FORCE_STOP_UNLOCK_MS);
 
   const hasDraftPayload = Boolean(
     draftText.trim() || draftImages.length > 0 || draftFiles.length > 0,
@@ -1597,6 +1611,7 @@ export function AcpSessionView({
       data-host-name={hostName ?? ''}
       data-wide-layout={isWide ? 'true' : 'false'}
     >
+      {delivery.prompt}
       {/* Single-Row Minimalist Quiet Studio Header (R4) */}
       <header className="session-header session-header--immersive" data-testid="acp-session-header">
         <div className="session-header__row">
@@ -1777,7 +1792,7 @@ export function AcpSessionView({
           )}
 
           {!isWide && subTab === 'diff' ? (
-            <AcpDiffRewindPanel
+            <AcpDiffRewindPanel commentKey={readingKey}
               sessionId={snapshot.id}
               directory={snapshot.directory}
               selectedFileRequest={selectedDiffRequest}
@@ -1795,7 +1810,7 @@ export function AcpSessionView({
               onToast={onToast}
             />
           ) : !isWide && subTab === 'queue' ? (
-            <AcpQueuePanel
+            <AcpQueuePanel onSendNow={requestQueueNow} sendNowLabel={queueActionLabel} sending={busyAction !== null}
               sessionId={snapshot.id}
               queue={snapshot.queue ?? { items: [], paused: false, error: '' }}
               capabilities={capabilities}
@@ -2333,7 +2348,7 @@ export function AcpSessionView({
             capabilities={capabilities}
             busyAction={busyAction}
             waitedMs={waitedMs}
-            onQueueSendNow={(id) => void handleQueueSendNow(id)}
+            onQueueSendNow={requestQueueNow} sendNowLabel={queueActionLabel}
             onQueueUpdate={(id, text) => handleQueueUpdate(id, text)}
             onQueueTogglePause={() => void handleQueueTogglePause()}
             onQueueRemove={(id) => void handleQueueRemove(id)}
@@ -2494,7 +2509,7 @@ export function AcpSessionView({
                   if (shouldSend) {
                     e.preventDefault();
                     if (canCompose && busyAction === null && hasDraftPayload) {
-                      void handleSend(turnActive);
+                      submitDraft();
                     }
                   }
                 }
@@ -2549,36 +2564,25 @@ export function AcpSessionView({
 
                 {turnActive && capabilities.canWriteSession ? (
                   <>
-                    {hasDraftPayload && (
-                      <button
-                        type="button"
-                        className="capsule-action-btn capsule-action-btn--enqueue"
-                        disabled={busyAction !== null}
-                        onClick={() => void handleSend(true)}
-                        aria-label={t('acp.enqueue')}
-                        data-testid="acp-enqueue-btn"
-                      >
-                        <IconPlus size={15} />
-                      </button>
-                    )}
+                    {hasDraftPayload && delivery.control(submitDraft, busyAction !== null || !canCompose, true)}
                     {showForceStop ? (
                       <button
                         type="button"
                         className="capsule-action-btn capsule-action-btn--danger-pill"
                         disabled={busyAction !== null}
-                        onClick={() => void handleForceStop()}
+                        onClick={() => delivery.confirmForce(() => void handleForceStop())}
                         data-testid="acp-force-stop-btn"
                       >
                         <IconStopCircle size={13} />
                         <span>
-                          {confirmForceStop ? t('acp.forceStopConfirm') : t('acp.forceStop')}
+                          {t('acp.forceStop')}
                         </span>
                       </button>
                     ) : (
                       <button
                         type="button"
                         className="capsule-action-btn capsule-action-btn--stop"
-                        disabled={busyAction !== null}
+                        disabled={busyAction !== null || snapshot.state === 'stopping'}
                         onClick={() => void handleStopTurn()}
                         aria-label={t('acp.stop')}
                         data-testid="acp-stop-btn"
@@ -2678,7 +2682,7 @@ export function AcpSessionView({
             </div>
             <div className="acp-inspector-drawer__body">
               {inspectorTab === 'diff' ? (
-                <AcpDiffRewindPanel
+                <AcpDiffRewindPanel commentKey={readingKey}
                   sessionId={snapshot.id}
                   directory={snapshot.directory}
                   selectedFileRequest={selectedDiffRequest}
@@ -2696,7 +2700,7 @@ export function AcpSessionView({
                   onToast={onToast}
                 />
               ) : inspectorTab === 'queue' ? (
-                <AcpQueuePanel
+                <AcpQueuePanel onSendNow={requestQueueNow} sendNowLabel={queueActionLabel} sending={busyAction !== null}
                   sessionId={snapshot.id}
                   queue={snapshot.queue ?? { items: [], paused: false, error: '' }}
                   capabilities={capabilities}

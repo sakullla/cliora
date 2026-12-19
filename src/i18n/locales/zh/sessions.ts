@@ -1734,7 +1734,7 @@ export default {
   acpDiffFileCommentCount: '本文件 {{count}} 条批注',
   acpDiffCommentsCount: '{{count}} 条批注',
   acpDiffCommentsSentCount: '其中 {{count}} 条已发送',
-  acpDiffCommentsSendAll: '发送全部批注',
+  acpDiffCommentsSendAll: '批注加入草稿',
   acpDiffCommentsSendAllHint: '把批注汇总成 Markdown 填入输入框，由你确认后发送',
   acpDiffCommentsCopy: '复制 Markdown',
   acpDiffCommentsClear: '清空',

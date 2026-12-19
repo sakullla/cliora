@@ -1,3 +1,4 @@
+import { reviewStatus } from './diffCommentsModel';
 import {
   Fragment,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -874,7 +875,7 @@ export function AcpDiff({
           return <div key={comment.id} className={styles.diffCommentCard} data-diff-comment-card={comment.id} data-sent={comment.sentAt ? '' : undefined}>
             <div className={styles.diffCommentCardHead}>
               <span className={styles.diffCommentLineTag} data-kind={comment.lineKind}>{commentLineLabel(comment.side, comment.line)}</span>
-              {comment.sentAt ? <span className={styles.diffCommentSentTag} data-diff-comment-sent="">{t('sessions.acpDiffCommentSent')}</span> : null}
+              {comment.delivery && <span className={styles.diffCommentSentTag} data-diff-comment-sent={comment.sentAt ? '' : undefined} data-delivery={comment.delivery}>{reviewStatus(comment.delivery, isZh)}</span>}
               <span className={styles.diffCommentCardActions}>
                 {!isEditing && <button
                   type="button"

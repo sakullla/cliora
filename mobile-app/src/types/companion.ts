@@ -728,11 +728,11 @@ export type RpcRequest =
       method: 'acp_respond_elicitation';
       params: { session_id: string; request_id: string; action: ElicitationAction; content?: Record<string, unknown> | null };
     }
-  | { method: 'acp_queue_add'; params: { session_id: string; text: string; attachments: RemoteAcpAttachment[] } }
+  | { method: 'acp_queue_add'; params: { session_id: string; action?: { turn_id: string; interrupt: boolean }; text: string; attachments: RemoteAcpAttachment[] } }
   | { method: 'acp_queue_update'; params: { session_id: string; item_id: string; text: string } }
   | { method: 'acp_queue_remove'; params: { session_id: string; item_id: string } }
   | { method: 'acp_queue_set_paused'; params: { session_id: string; paused: boolean } }
-  | { method: 'acp_queue_send_now'; params: { session_id: string; item_id: string } }
+  | { method: 'acp_queue_send_now'; params: { session_id: string; action?: { turn_id: string; interrupt: boolean }; item_id: string } }
   | { method: 'acp_rewind_checkpoint'; params: { session_id: string; target: RewindTarget; confirmed: boolean } }
   | { method: 'acp_undo_rewind'; params: { session_id: string; undo_id: string; confirmed: boolean } }
   | { method: 'acp_add_permission_rule'; params: { session_id: string; request_id: string } }

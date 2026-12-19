@@ -9,10 +9,13 @@ type AcpQueuePanelProps = {
   sessionId: string;
   queue: AcpQueue;
   capabilities: CapabilitySet;
+  sendNowLabel?: string;
+  onSendNow: (id: string) => void;
+  sending: boolean;
   onMutated: () => void;
 };
 
-export function AcpQueuePanel({ sessionId, queue, capabilities, onMutated }: AcpQueuePanelProps) {
+export function AcpQueuePanel({ sessionId, queue, capabilities, sendNowLabel, onSendNow, sending, onMutated }: AcpQueuePanelProps) {
   const { t } = useMobileI18n();
   const [newText, setNewText] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -150,17 +153,15 @@ export function AcpQueuePanel({ sessionId, queue, capabilities, onMutated }: Acp
                   <>
                     <div className="body-text">{item.text}</div>
                     <div className="action-row">
-                      <button
+                      {sendNowLabel && <button
                         type="button"
                         className="btn btn--xs btn--primary"
-                        disabled={busy || !capabilities.canWriteSession}
-                        onClick={() =>
-                          runAction(() => remoteRpc.acpQueueSendNow(sessionId, item.id))
-                        }
+                        disabled={busy || sending || !capabilities.canWriteSession}
+                        onClick={() => onSendNow(item.id)}
                         data-testid={`queue-send-now-${item.id}`}
                       >
-                        <IconBolt size={12} /> {t('queue.sendNow')}
-                      </button>
+                        <IconBolt size={12} /> {sendNowLabel}
+                      </button>}
                       <button
                         type="button"
                         className="btn btn--xs btn--ghost"

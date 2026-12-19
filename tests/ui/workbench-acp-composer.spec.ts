@@ -513,6 +513,9 @@ test('running turn supports queueing follow-ups, Stop, and 6-second Force-Stop e
   const forceBtn = page.locator('[data-acp-actions] button[data-variant="force-stop"]');
   await expect(forceBtn).toBeVisible();
   await forceBtn.click();
+  await expect(page.locator('[data-acp-confirm-action]')).toBeVisible();
+  expect(await page.evaluate(() => (window as any).__acpTest.forceStops)).toEqual([]);
+  await page.locator('[data-acp-confirm-action] [data-confirm]').click();
   await expect.poll(() => page.evaluate(() => (window as any).__acpTest.forceStops)).toEqual(['a1']);
 });
 
@@ -699,6 +702,8 @@ function queueingConversation() {
   return snapshot({
     id: 'a1',
     state: 'running',
+    foreground: { ...snapshot({ id: 'a1' }).foreground, actionTurnId: 'turn-1' },
+    agent: { ...snapshot({ id: 'a1' }).agent!, sessionCapabilities: { ...snapshot({ id: 'a1' }).agent!.sessionCapabilities, steer: false } },
     autoApprove: false,
     autoApproveToggle: true,
     info: { title: '排队与停止', updatedAt: null, usage: { used: 120_000, size: 200_000, cost: null } },
@@ -715,7 +720,7 @@ function queueingConversation() {
 }
 
 for (const width of [1360, 720]) {
-  test(`at ${width}px a running turn with a draft keeps 加入队列, 立即发送 and 停止 inside the card, with readable pickers and no key hints`, async ({ page }) => {
+  test(`at ${width}px a running turn with a draft keeps one switchable send action and 停止 inside the card, with readable pickers and no key hints`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
     await installAcpMock(page, { conversations: [queueingConversation()] });
     await openWorkbench(page);
@@ -723,15 +728,15 @@ for (const width of [1360, 720]) {
     const card = body.locator('[data-acp-composer-card]');
     await body.locator('[data-acp-input-wrap] textarea').fill('下一条跟进任务');
     const enqueue = card.locator('[data-acp-enqueue]');
-    const sendNow = card.locator('[data-acp-send-now]');
+    const sendNow = card.locator('[data-acp-switch-send]');
     const stop = card.locator('[data-acp-primary] button[data-variant="stop"]');
     await expect(enqueue).toBeVisible();
     await expect(sendNow).toBeVisible();
     await expect(stop).toBeVisible();
     await expect(page.locator('[data-acp-key-hint]')).toHaveCount(0);
 
-    // 立即发送 keeps its name for assistive technology even when it shows only its icon.
-    await expect(sendNow).toHaveAttribute('aria-label', '立即发送');
+    // The switch names the alternative but performs no RPC.
+    await expect(sendNow).toHaveAttribute('aria-label', '切换为中断后发送');
     const cardBox = (await card.boundingBox())!;
     const boxes = [await enqueue.boundingBox(), await sendNow.boundingBox(), await stop.boundingBox()].map((box) => box!);
     for (const box of boxes) {
@@ -740,7 +745,7 @@ for (const width of [1360, 720]) {
       expect(box.y).toBeGreaterThanOrEqual(cardBox.y);
       expect(box.y + box.height).toBeLessThanOrEqual(cardBox.y + cardBox.height);
     }
-    // The three buttons never overlap, and 停止 is never clipped by the row.
+    // The two actions and their switch never overlap, and 停止 is never clipped by the row.
     expect(boxes[0].x + boxes[0].width).toBeLessThanOrEqual(boxes[1].x + 0.5);
     expect(boxes[1].x + boxes[1].width).toBeLessThanOrEqual(boxes[2].x + 0.5);
     const row = await card.locator('[data-acp-actions-row]').evaluate((el) => ({ scroll: el.scrollWidth, client: el.clientWidth }));
@@ -764,7 +769,7 @@ for (const width of [1360, 720]) {
   });
 }
 
-test('a pane too narrow for the row folds the pickers, then 立即发送 to its icon, then wraps, and never clips 停止', freshPage('addInitScript narrows the input'), async ({ page }) => {
+test('a pane too narrow for the row folds the pickers, then wraps, and never clips 停止', freshPage('addInitScript narrows the input'), async ({ page }) => {
   await page.setViewportSize({ width: 1360, height: 900 });
   // A narrow pane, as in a split: the input itself is 340px wide.
   await page.addInitScript(() => addEventListener('DOMContentLoaded', () => {
@@ -781,10 +786,9 @@ test('a pane too narrow for the row folds the pickers, then 立即发送 to its 
   await expect(row).not.toHaveAttribute('data-fold', '6');
 
   await input.fill('下一条跟进任务');
-  const sendNow = card.locator('[data-acp-send-now]');
+  const sendNow = card.locator('[data-acp-switch-send]');
   const stop = card.locator('[data-acp-primary] button[data-variant="stop"]');
-  await expect(sendNow).toHaveAttribute('data-icon-only', 'true');
-  await expect(sendNow).toHaveAttribute('aria-label', '立即发送');
+  await expect(sendNow).toHaveAttribute('aria-label', '切换为中断后发送');
   await expect(sendNow).not.toContainText('立即发送');
   await expect(card.locator('[data-acp-settings="inline"]')).toHaveCount(0);
   const cardBox = (await card.boundingBox())!;
@@ -877,4 +881,24 @@ test('AcpContextRing surfaces quota/subagent usage metadata and invokes native s
   await expect(picker).toHaveCount(0);
   await expect(body.locator('[data-acp-input-wrap] textarea')).toHaveValue('{{cliora-secret:00000000-0000-0000-0000-000000000011}}');
   expect(await page.evaluate(() => (window as any).__acpTest.promptSecretQueries)).toBeGreaterThanOrEqual(1);
+});
+
+test('Switching, cancelling, then confirming an interrupt preserves the draft until confirmation', async ({ page }) => {
+  await installAcpMock(page, { conversations: [queueingConversation()] });
+  await openWorkbench(page);
+  const input = page.locator('[data-acp-body="a1"] [data-acp-input-wrap] textarea');
+  await input.fill('中断后补充');
+  const send = page.locator('[data-acp-enqueue]');
+  await expect(send).toHaveText('排队发送');
+  await page.locator('[data-acp-switch-send]').press('Enter');
+  await expect(send).toHaveText('中断后发送');
+  await send.click();
+  const dialog = page.locator('[data-acp-confirm-action]');
+  await dialog.getByText('取消').click();
+  await expect(input).toHaveValue('中断后补充');
+  expect(await page.evaluate(() => (window as any).__acpTest.cancels)).toEqual([]);
+  await send.click();
+  await dialog.locator('[data-confirm]').click();
+  await expect(input).toHaveValue('');
+  await expect.poll(() => page.evaluate(() => (window as any).__acpTest.cancels)).toEqual(['a1']);
 });

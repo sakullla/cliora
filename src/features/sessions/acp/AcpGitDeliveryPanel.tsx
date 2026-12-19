@@ -1,3 +1,4 @@
+import { useGitConfirmation } from '../../../components/useGitConfirmation';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
@@ -62,7 +63,7 @@ export const AcpGitDeliveryPanel = memo(function AcpGitDeliveryPanel({
   onGitChanged,
   onRequestCleanupWorktree,
 }: AcpGitDeliveryPanelProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [status, setStatus] = useState<GitDeliveryStatus | null>(null);
   const [loading, setLoading] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
@@ -98,6 +99,8 @@ export const AcpGitDeliveryPanel = memo(function AcpGitDeliveryPanel({
   const [prDraft, setPrDraft] = useState(false);
   const [prResult, setPrResult] = useState<GitCreatePrResult | null>(null);
 
+  const review = useGitConfirmation(directory, status, localSupported && !busyAction && !loading,
+    i18n.language.startsWith('zh'), () => native.gitDeliveryStatus(directory), setError);
   const loadStatus = useCallback(async () => {
     if (!localSupported || !nativeAvailable || !directory) return;
     setLoading(true);
@@ -357,6 +360,7 @@ export const AcpGitDeliveryPanel = memo(function AcpGitDeliveryPanel({
 
   return (
     <section className={styles.panel} data-variant={variant} data-git-delivery-panel="">
+      {review.prompt}
       <div className={styles.header}>
         <div className={styles.headerLeft}>
           <span className={styles.branchChip} data-git-delivery-branch="">
@@ -496,7 +500,7 @@ export const AcpGitDeliveryPanel = memo(function AcpGitDeliveryPanel({
                   className={styles.miniBtn}
                   data-git-stage-all=""
                   disabled={Boolean(busyAction)}
-                  onClick={() => { void handleStage(null); }}
+                  onClick={() => { review.request('stage', '', () => handleStage(null), true); }}
                 >
                   {t('sessions.gitDeliveryStageAll')}
                 </button>
@@ -596,7 +600,7 @@ export const AcpGitDeliveryPanel = memo(function AcpGitDeliveryPanel({
                   data-variant="primary"
                   data-git-commit-submit=""
                   disabled={Boolean(busyAction) || !canCommit || !commitTitle.trim()}
-                  onClick={() => { void handleCommit(); }}
+                  onClick={() => { review.request('commit', commitTitle, handleCommit, stageAllOnCommit); }}
                 >
                   <Icon name="check" size={11} />
                   <span>{busyAction === 'commit' ? t('sessions.gitDeliveryCommitting') : t('sessions.gitDeliveryCommitAction')}</span>
@@ -667,7 +671,7 @@ export const AcpGitDeliveryPanel = memo(function AcpGitDeliveryPanel({
               data-variant="primary"
               data-git-merge-run=""
               disabled={Boolean(busyAction) || status.detachedHead || !targetBranch.trim()}
-              onClick={() => { void handleMergeWorktree(false); }}
+              onClick={() => { review.request('merge', mergeMode + ' → ' + targetBranch, () => handleMergeWorktree(false)); }}
             >
               <Icon name="gitCompare" size={11} />
               <span>
@@ -711,7 +715,7 @@ export const AcpGitDeliveryPanel = memo(function AcpGitDeliveryPanel({
                     data-variant="danger"
                     data-git-keep-conflicts-handoff=""
                     disabled={Boolean(busyAction)}
-                    onClick={() => { void handleMergeWorktree(true); }}
+                    onClick={() => { review.request('conflicts', mergeMode + ' → ' + targetBranch, () => handleMergeWorktree(true)); }}
                   >
                     <Icon name="sparkle" size={11} />
                     <span>{t('sessions.gitDeliveryKeepConflictsHandoff')}</span>
@@ -741,9 +745,9 @@ export const AcpGitDeliveryPanel = memo(function AcpGitDeliveryPanel({
               className={styles.btn}
               data-variant="primary"
               data-git-push-run=""
-              disabled={Boolean(busyAction) || status.detachedHead || !status.remoteName || status.behind > 0}
+              disabled={Boolean(busyAction) || status.detachedHead || !!status.inProgressOp || !status.remoteName || status.behind > 0}
               title={status.behind > 0 ? t('sessions.gitDeliveryPushBehindBlocked') : undefined}
-              onClick={() => { void handlePush(); }}
+              onClick={() => { review.request('push', (status.remoteName ?? '') + ' · ↑' + status.ahead, handlePush); }}
             >
               <Icon name="upload" size={11} />
               <span>
@@ -820,7 +824,7 @@ export const AcpGitDeliveryPanel = memo(function AcpGitDeliveryPanel({
                 data-variant="primary"
                 data-git-create-pr-cli=""
                 disabled={Boolean(busyAction) || status.detachedHead || !prTitle.trim()}
-                onClick={() => { void handleCreatePr(); }}
+                onClick={() => { review.request('pr', prTitle + ' → ' + prBase, handleCreatePr); }}
               >
                 <Icon name="arrowUpRight" size={11} />
                 <span>

@@ -209,7 +209,7 @@ test('1360px desktop composer width keeps mode, model and thought_level directly
   assert.equal(fittedInlineBudget(settings, inlineSettingBudget(380, false), 120, null), 0);
 });
 
-test('T2 component contracts: lightweight process link, unified context chips, single + menu, 3-action queue, and labeled send-now', () => {
+test('T2 component contracts: lightweight process link, unified context chips, single + menu, 3-action queue, and switchable send', () => {
   const processSrc = readFileSync(new URL('../../src/features/sessions/acp/AcpProcess.tsx', import.meta.url), 'utf8');
   assert.doesNotMatch(processSrc, /<AcpChangedFilesStrip\b/);
   assert.doesNotMatch(processSrc, /processPulse|processLiveNow/);
@@ -229,8 +229,11 @@ test('T2 component contracts: lightweight process link, unified context chips, s
   assert.doesNotMatch(composerSrc, /data-acp-attach-mention=/);
   assert.doesNotMatch(composerSrc, /data-acp-prompt-trigger=/);
   assert.match(composerSrc, /addMenuBtnRef\.current\?\.focus\(\{ preventScroll: true \}\);\s*setAddMenuOpen\(false\);\s*promptPickerRef\.current\?\.open\(\);/);
-  assert.match(composerSrc, /acpSendNowInterruptHint/);
-  assert.doesNotMatch(composerSrc, /buttonIcon[^>\n]*data-acp-send-now=/);
+  assert.match(composerSrc, /delivery\.control\(/);
+  assert.doesNotMatch(composerSrc, /data-acp-send-now=/);
+  const control = readFileSync(new URL('../../src/components/RunningSend.tsx', import.meta.url), 'utf8');
+  assert.match(control, /data-acp-switch-send=/);
+  assert.match(control, /data-acp-confirm-action=/);
 
   const queueSrc = readFileSync(new URL('../../src/features/sessions/acp/AcpQueue.tsx', import.meta.url), 'utf8');
   assert.match(queueSrc, /data-acp-queue-edit=/);

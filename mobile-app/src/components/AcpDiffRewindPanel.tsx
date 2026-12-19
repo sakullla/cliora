@@ -13,7 +13,7 @@ import {
   commentsToSend,
   countCommentsByPath,
   formatDiffReviewComments,
-  markDiffCommentsSent,
+  reviewStatus,
   normalizeReviewPath,
   readDiffComments,
   removeDiffComment,
@@ -48,13 +48,14 @@ export type DiffFileJumpRequest = {
 };
 
 type AcpDiffRewindPanelProps = {
+  commentKey?: string;
   sessionId: string;
   directory?: string | null;
   selectedFileRequest?: DiffFileJumpRequest | null;
   capabilities: CapabilitySet;
   canSubmitComments?: boolean;
   refreshToken: number;
-  onSubmitReviewComments?: (markdown: string, commentIds: readonly string[]) => Promise<boolean>;
+  onSubmitReviewComments?: (markdown: string, commentIds: readonly string[]) => Promise<false | 'sent' | 'queued'>;
   onToast: (message: string) => void;
 };
 
@@ -126,6 +127,7 @@ function resolveMatchingFilePath(
 
 export function AcpDiffRewindPanel({
   sessionId,
+  commentKey = sessionId,
   directory,
   selectedFileRequest,
   capabilities,
@@ -134,7 +136,7 @@ export function AcpDiffRewindPanel({
   onSubmitReviewComments,
   onToast,
 }: AcpDiffRewindPanelProps) {
-  const { t, formatTimestamp } = useMobileI18n();
+  const { t, locale, formatTimestamp } = useMobileI18n();
   const [changes, setChanges] = useState<AcpWorktreeChanges | null>(null);
   const [checkpoints, setCheckpoints] = useState<AcpCheckpointList | null>(null);
   const [loading, setLoading] = useState(true);
@@ -153,8 +155,8 @@ export function AcpDiffRewindPanel({
   // Diff review comments (R5): subscribe using mobile-app's own React instance so
   // Vite never calls a React hook from the root repo's separate react package.
   const getSessionCommentsSnapshot = useCallback(
-    () => readDiffComments(sessionId),
-    [sessionId],
+    () => readDiffComments(commentKey),
+    [commentKey],
   );
   const sessionComments = useSyncExternalStore(
     subscribeDiffComments,
@@ -372,7 +374,7 @@ export function AcpDiffRewindPanel({
 
   const handleSaveComment = () => {
     if (!commentTarget || !commentBody.trim()) return;
-    const created = addDiffComment(sessionId, {
+    const created = addDiffComment(commentKey, {
       path: commentTarget.path,
       side: commentTarget.side,
       line: commentTarget.line,
@@ -388,7 +390,7 @@ export function AcpDiffRewindPanel({
 
   const handleSaveEditComment = (commentId: string) => {
     if (!editingCommentBody.trim()) return;
-    const updated = updateDiffComment(sessionId, commentId, editingCommentBody);
+    const updated = updateDiffComment(commentKey, commentId, editingCommentBody);
     if (updated) {
       setEditingCommentId(null);
       setEditingCommentBody('');
@@ -407,8 +409,7 @@ export function AcpDiffRewindPanel({
       const ids = toSend.map((c) => c.id);
       const ok = await onSubmitReviewComments(markdown, ids);
       if (ok) {
-        markDiffCommentsSent(sessionId, ids);
-        onToast(t('diff.comment.sentToast', { count: ids.length }));
+        onToast(ok === 'queued' ? reviewStatus(ok, locale === 'zh') : t('diff.comment.sentToast', { count: ids.length }));
       }
     } catch (err) {
       setError(normalizeCommandError(err).message);
@@ -430,6 +431,9 @@ export function AcpDiffRewindPanel({
             L{comment.line}
             {comment.side === 'old' ? ' (old)' : ''}
           </span>
+          {comment.delivery && !comment.sentAt && <span className="pill">
+            {reviewStatus(comment.delivery, locale === 'zh')}
+          </span>}
           {comment.sentAt && (
             <span className="pill pill--ok">
               <IconCheck size={10} />
@@ -452,7 +456,7 @@ export function AcpDiffRewindPanel({
             <button
               type="button"
               className="btn btn--xs btn--ghost"
-              onClick={() => removeDiffComment(sessionId, comment.id)}
+              onClick={() => removeDiffComment(commentKey, comment.id)}
               aria-label={t('common.delete')}
               data-testid={`diff-comment-delete-${comment.id}`}
             >
@@ -658,7 +662,7 @@ export function AcpDiffRewindPanel({
         onRefreshParent={() => void loadAll()}
         onSendAgentPrompt={
           onSubmitReviewComments
-            ? (promptText) => onSubmitReviewComments(promptText, [])
+            ? async (promptText) => Boolean(await onSubmitReviewComments(promptText, []))
             : undefined
         }
         onToast={onToast}
@@ -676,7 +680,7 @@ export function AcpDiffRewindPanel({
               <button
                 type="button"
                 className="btn btn--xs btn--ghost"
-                onClick={() => clearDiffComments(sessionId)}
+                onClick={() => clearDiffComments(commentKey)}
                 data-testid="diff-comments-clear-btn"
               >
                 {t('diff.comment.clearAll')}

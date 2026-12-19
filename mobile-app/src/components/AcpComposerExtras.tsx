@@ -43,6 +43,7 @@ export type AcpLayer2BarProps = {
   capabilities: CapabilitySet;
   busyAction: string | null;
   waitedMs: number;
+  sendNowLabel?: string;
   onQueueSendNow: (itemId: string) => void;
   onQueueUpdate: (itemId: string, text: string) => Promise<boolean>;
   onQueueTogglePause: () => void;
@@ -56,6 +57,7 @@ export function AcpLayer2Bar({
   capabilities,
   busyAction,
   waitedMs,
+  sendNowLabel,
   onQueueSendNow,
   onQueueUpdate,
   onQueueTogglePause,
@@ -232,7 +234,7 @@ export function AcpLayer2Bar({
             <div className="layer2-bar__queue-actions">
               {capabilities.canWriteSession && (
                 <>
-                  <button
+                  {sendNowLabel && <button
                     type="button"
                     className="btn btn--xs btn--primary"
                     disabled={busyAction !== null}
@@ -240,8 +242,8 @@ export function AcpLayer2Bar({
                     data-testid="layer2-queue-send-now"
                   >
                     <IconBolt size={11} />
-                    <span>{t('acp.layer2.steerNow')}</span>
-                  </button>
+                    <span>{sendNowLabel}</span>
+                  </button>}
                   <button
                     type="button"
                     className="btn btn--xs btn--ghost"

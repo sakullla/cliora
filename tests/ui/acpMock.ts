@@ -477,6 +477,13 @@ export async function installAcpMock(page: Page, config: Config = {}) {
       });
     };
     const applyQueue = (id: string, op: Record<string, any>) => {
+      if (op.op === 'guide') {
+        const live = find(id) as any;
+        if (live.state !== 'running' || live.pending?.length || live.foreground.actionTurnId !== op.turnId ||
+          live.agent?.sessionCapabilities?.steer !== !op.interrupt) throw new Error('stale action');
+        if (op.interrupt) state.cancels.push(id);
+        op = op.prompt.kind === 'draft' ? { ...op.prompt, op: 'addSteer' } : { op: 'steer', id: op.prompt.id };
+      }
       const snapshot = find(id) as any;
       const queue = queueOf(id);
       let items = [...queue.items];

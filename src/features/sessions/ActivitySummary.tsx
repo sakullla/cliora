@@ -9,6 +9,9 @@ type Props = {
   active: boolean;
   snapshot: AcpSessionSnapshot;
   onLocate: (id: string) => void;
+  onReview: () => void;
+  onVerify?: () => void;
+  onGit?: () => void;
 };
 
 function describe(items: AcpTimelineItem[], sinceAway: boolean) {
@@ -21,8 +24,9 @@ function describe(items: AcpTimelineItem[], sinceAway: boolean) {
   return { ...changes, first: first?.id, error: error?.id, sinceAway };
 }
 
-export function ActivitySummary({ active, snapshot, onLocate }: Props) {
-  const { t } = useTranslation();
+export function ActivitySummary({ active, snapshot, onLocate, onReview, onVerify, onGit }: Props) {
+  const { t, i18n } = useTranslation();
+  const zh = i18n.language.startsWith('zh');
   const [summary, setSummary] = useState<ReturnType<typeof describe>>(null);
   const cursor = useRef<ReturnType<typeof activityCursor> | null>(null);
   const lastTail = useRef(snapshot.timeline.at(-1)?.id);
@@ -59,6 +63,10 @@ export function ActivitySummary({ active, snapshot, onLocate }: Props) {
       {!!summary.files.length && <span title={summary.files.join('\n')}>{t('sessions.readFiles')} {summary.files.length}</span>}
       {!!summary.commands && <span>{t('sessions.readCommands')} {summary.commands}</span>}
     </button>
+    {!!summary.files.length && <button type="button" onClick={onReview}>{zh ? '审阅' : 'Review'}</button>}
+    {onVerify && !waiting && <button type="button" onClick={onVerify}
+      title={zh ? '在草稿中准备验证请求' : 'Draft a verification request'}>{zh ? '验证草稿' : 'Draft checks'}</button>}
+    {onGit && !!summary.files.length && <button type="button" onClick={onGit}>Git</button>}
     {summary.error && <button type="button" data-summary-error="" title={t('sessions.readErrorJump')}
       onClick={() => summary.error && onLocate(summary.error)}>
       <Icon name="alert" size={13} />{t('sessions.readErrors')} {summary.failures}

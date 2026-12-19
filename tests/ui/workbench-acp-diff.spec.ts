@@ -377,8 +377,10 @@ test('line comments can be added with Ctrl+Enter, edited and deleted, and "send 
   expect(draft).toContain('> `+ export const v2 = 20;`');
   expect(draft).toContain('请在注释里说明为什么改成 20');
   expect(await page.evaluate(() => (window as any).__acpTest.prompts.length)).toBe(0);
-  await expect(drawer.locator('[data-diff-comment-sent]')).toHaveCount(1);
-  await expect(drawer.locator('[data-acp-diff-comments-sent]')).toBeVisible();
+  await expect(drawer.locator('[data-diff-comment-sent]')).toHaveCount(0);
+  await expect(drawer.locator('[data-acp-diff-comments-sent]')).toHaveCount(0);
+  await drawer.locator('[data-acp-diff-comments-send]').click();
+  await expect(composer).toHaveValue(draft);
 
   // Clear removes every comment.
   await drawer.locator('[data-acp-diff-comments-clear]').click();

@@ -1,3 +1,4 @@
+import type { TurnAction } from '@cliora/lib/acpSendPolicy';
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import type {
@@ -903,11 +904,12 @@ export const remoteRpc = {
     sessionId: string,
     text: string,
     attachments: RemoteAcpAttachment[] = [],
+    action?: TurnAction,
   ): Promise<ActionAckPayload> =>
     expectKind(
       await mobileApi.sendRpc({
         method: 'acp_queue_add',
-        params: { session_id: sessionId, text, attachments },
+        params: { session_id: sessionId, text, attachments, ...(action && { action: { turn_id: action.turnId, interrupt: action.interrupt } }) },
       }),
       'action_ack',
     ),
@@ -939,11 +941,11 @@ export const remoteRpc = {
       'action_ack',
     ),
 
-  acpQueueSendNow: async (sessionId: string, itemId: string): Promise<ActionAckPayload> =>
+  acpQueueSendNow: async (sessionId: string, itemId: string, action?: TurnAction): Promise<ActionAckPayload> =>
     expectKind(
       await mobileApi.sendRpc({
         method: 'acp_queue_send_now',
-        params: { session_id: sessionId, item_id: itemId },
+        params: { session_id: sessionId, item_id: itemId, ...(action && { action: { turn_id: action.turnId, interrupt: action.interrupt } }) },
       }),
       'action_ack',
     ),
