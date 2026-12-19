@@ -10,10 +10,12 @@ import type {
   AcpRevertPreview,
   AcpReviewFileDiff,
   AcpSessionSnapshot,
+  AcpSubagentHistory,
   AcpUndoOutcomePayload,
   AcpWorktreeChanges,
   AcpWorktreeFileDiff,
   ActionAckPayload,
+  AttentionItem,
   BatchPermissionDecision,
   CommandError,
   CompanionEvent,
@@ -35,6 +37,8 @@ import type {
   LocalNotificationRoute,
   NativeCapabilities,
   NotificationSessionKind,
+  NotifyChannelsStatusPayload,
+  NotifyChannelTestPayload,
   OfflineOverviewCache,
   OverviewFailure,
   OverviewFetchResult,
@@ -47,9 +51,12 @@ import type {
   RemoteAcpAttachment,
   RemoteAcpForkPrompt,
   RemoteLaunchRequest,
+  RemotePromptDocument,
+  RemotePromptSummary,
   RewindTarget,
   RpcRequest,
   RpcResponse,
+  SecretApprovalReadonlyNotice,
   UsageReport,
   WorkbenchSnapshotPayload,
   WorktreeBase,
@@ -536,12 +543,26 @@ export const mobileApi = {
   updateHostEndpoints: (hostId: string, endpoints: EndpointCandidate[]) =>
     callNative<HostProfileSummary>('mobile_update_host_endpoints', { hostId, endpoints }),
 
+  setHostEnabled: (hostId: string, enabled: boolean) =>
+    callNative<HostProfileSummary>('mobile_set_host_enabled', { hostId, enabled }),
+
+  connectEnabledHosts: () =>
+    callNative<Record<string, ConnectionStatus>>('mobile_connect_enabled_hosts'),
+
   connect: (hostId?: string | null) =>
     callNative<ConnectionStatus>('mobile_connect', { hostId: hostId ?? null }),
 
-  disconnect: () => callNative<ConnectionStatus>('mobile_disconnect'),
+  disconnect: (hostId?: string | null) =>
+    callNative<ConnectionStatus>('mobile_disconnect', hostId ? { hostId } : undefined),
 
-  getConnectionStatus: () => callNative<ConnectionStatus>('mobile_get_connection_status'),
+  getConnectionStatus: (hostId?: string | null) =>
+    callNative<ConnectionStatus>(
+      'mobile_get_connection_status',
+      hostId ? { hostId } : undefined,
+    ),
+
+  getAllConnectionStatuses: () =>
+    callNative<Record<string, ConnectionStatus>>('mobile_get_all_connection_statuses'),
 
   getSessionConnectionState: (sessionId: string, hostId?: string | null) =>
     callNative<ConnectionState>('mobile_get_session_connection_state', {
@@ -551,7 +572,8 @@ export const mobileApi = {
 
   notifyForeground: () => callNative<ConnectionStatus>('mobile_notify_foreground'),
 
-  sendRpc: (request: RpcRequest) => callNative<RpcResponse>('mobile_send_rpc', { request }),
+  sendRpc: (request: RpcRequest, hostId?: string | null) =>
+    callNative<RpcResponse>('mobile_send_rpc', hostId ? { request, hostId } : { request }),
 
   getSyncCursors: (hostId?: string | null) =>
     callNative<HostSyncCursors>('mobile_get_sync_cursors', { hostId: hostId ?? null }),
@@ -573,6 +595,7 @@ export const mobileApi = {
     kind?: string | null,
     sessionId?: string | null,
     sessionKind?: NotificationSessionKind | null,
+    hostId?: string | null,
   ) =>
     callNative<boolean>('mobile_dispatch_local_notification', {
       title,
@@ -580,6 +603,7 @@ export const mobileApi = {
       kind: kind ?? null,
       sessionId: sessionId ?? null,
       sessionKind: sessionKind ?? null,
+      ...(hostId ? { hostId } : {}),
     }),
 
   nativeCapabilities: () => callNative<NativeCapabilities>('mobile_native_capabilities'),
@@ -604,11 +628,19 @@ function expectKind<K extends RpcResponse['kind']>(
 }
 
 export const remoteRpc = {
-  hostStatus: async (): Promise<HostStatusPayload> =>
-    expectKind(await mobileApi.sendRpc({ method: 'host_status' }), 'host_status'),
+  hostStatus: async (hostId?: string | null): Promise<HostStatusPayload> =>
+    expectKind(await mobileApi.sendRpc({ method: 'host_status' }, hostId), 'host_status'),
 
-  workbenchSnapshot: async (): Promise<WorkbenchSnapshotPayload> =>
-    expectKind(await mobileApi.sendRpc({ method: 'workbench_snapshot' }), 'workbench_snapshot'),
+  workbenchSnapshot: async (hostId?: string | null): Promise<WorkbenchSnapshotPayload> =>
+    expectKind(
+      await mobileApi.sendRpc({ method: 'workbench_snapshot' }, hostId),
+      'workbench_snapshot',
+    ),
+
+  attentionList: async (
+    hostId?: string | null,
+  ): Promise<{ items: AttentionItem[]; secret_notices: SecretApprovalReadonlyNotice[] }> =>
+    expectKind(await mobileApi.sendRpc({ method: 'attention_list' }, hostId), 'attention_list'),
 
   acpGetSnapshot: async (sessionId: string): Promise<AcpSessionSnapshot> =>
     expectKind(
@@ -644,6 +676,27 @@ export const remoteRpc = {
       }),
       'acp_files',
     ).files,
+
+  acpSubagentHistory: async (
+    sessionId: string,
+    childSessionId: string,
+    options?: { offset?: number | null; limit?: number | null; hostId?: string | null },
+  ): Promise<AcpSubagentHistory> =>
+    expectKind(
+      await mobileApi.sendRpc(
+        {
+          method: 'acp_subagent_history',
+          params: {
+            session_id: sessionId,
+            child_session_id: childSessionId,
+            offset: options?.offset ?? null,
+            limit: options?.limit ?? null,
+          },
+        },
+        options?.hostId,
+      ),
+      'acp_subagent_history',
+    ),
 
   acpSendPrompt: async (
     sessionId: string,
@@ -1120,5 +1173,48 @@ export const remoteRpc = {
         params: { days: days ?? null },
       }),
       'overview_usage_report',
+    ),
+
+  promptsList: async (params?: {
+    query?: string | null;
+    limit?: number | null;
+    hostId?: string | null;
+  }): Promise<{ items: RemotePromptSummary[]; total: number }> =>
+    expectKind(
+      await mobileApi.sendRpc(
+        {
+          method: 'prompts_list',
+          params: {
+            query: params?.query ?? null,
+            limit: params?.limit ?? null,
+          },
+        },
+        params?.hostId,
+      ),
+      'prompts_list',
+    ),
+
+  promptsGet: async (id: string, hostId?: string | null): Promise<RemotePromptDocument> =>
+    expectKind(
+      await mobileApi.sendRpc({ method: 'prompts_get', params: { id } }, hostId),
+      'prompts_get',
+    ),
+
+  notifyChannelsStatus: async (hostId?: string | null): Promise<NotifyChannelsStatusPayload> =>
+    expectKind(
+      await mobileApi.sendRpc({ method: 'notify_channels_status' }, hostId),
+      'notify_channels_status',
+    ),
+
+  notifyChannelTest: async (
+    channelId: string,
+    hostId?: string | null,
+  ): Promise<NotifyChannelTestPayload> =>
+    expectKind(
+      await mobileApi.sendRpc(
+        { method: 'notify_channel_test', params: { channel_id: channelId } },
+        hostId,
+      ),
+      'notify_channel_test',
     ),
 };

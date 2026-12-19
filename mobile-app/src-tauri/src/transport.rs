@@ -428,6 +428,7 @@ pub async fn pair_with_uri(
                     paired_at: pair_resp.paired_at,
                     last_connected_at: Some(now),
                     last_transport: Some(candidate.kind),
+                    enabled: true,
                 };
                 attempts.push(RouteAttemptSummary {
                     kind: candidate.kind,

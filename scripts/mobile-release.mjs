@@ -44,13 +44,11 @@ const RELAY_TARGET_BY_TRIPLE = new Map(
 export const REQUIRED_ANDROID_PERMISSIONS = Object.freeze([
   'android.permission.INTERNET',
   'android.permission.CAMERA',
-  'android.permission.RECORD_AUDIO',
   'android.permission.POST_NOTIFICATIONS',
 ]);
 
 export const OPTIONAL_ANDROID_FEATURES = Object.freeze([
   'android.hardware.camera',
-  'android.hardware.microphone',
 ]);
 
 export const REQUIRED_IOS_PLIST_STRINGS = Object.freeze({
@@ -60,10 +58,6 @@ export const REQUIRED_IOS_PLIST_STRINGS = Object.freeze({
     'Scan Cliora desktop pairing QR codes and capture photos to attach to ACP prompts.',
   NSPhotoLibraryUsageDescription:
     'Attach photos from your library to ACP prompts.',
-  NSMicrophoneUsageDescription:
-    'Capture voice dictation for ACP prompt input.',
-  NSSpeechRecognitionUsageDescription:
-    'Transcribe voice dictation for ACP prompt input.',
 });
 
 export function getMobileRelayTargetSpec(triple) {

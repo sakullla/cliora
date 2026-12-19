@@ -23,9 +23,14 @@ use mobile_protocol::{
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use url::Url;
 use zeroize::Zeroizing;
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+fn default_true() -> bool {
+    true
+}
 
 /// Current Unix epoch timestamp in seconds.
 pub fn unix_now_secs() -> u64 {
@@ -59,6 +64,9 @@ pub enum StoreError {
 
     #[error("host '{0}' not found")]
     HostNotFound(String),
+
+    #[error("invalid host endpoints: {0}")]
+    InvalidEndpoints(String),
 
     #[error("host overview cache mismatch: target host '{expected}', snapshot host '{actual}'")]
     HostCacheMismatch { expected: String, actual: String },
@@ -115,6 +123,8 @@ pub struct StoredHostProfile {
     pub last_connected_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_transport: Option<TransportKind>,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
 }
 
 impl std::fmt::Debug for StoredHostProfile {
@@ -134,6 +144,7 @@ impl std::fmt::Debug for StoredHostProfile {
             .field("paired_at", &self.paired_at)
             .field("last_connected_at", &self.last_connected_at)
             .field("last_transport", &self.last_transport)
+            .field("enabled", &self.enabled)
             .finish()
     }
 }
@@ -183,6 +194,7 @@ impl StoredHostProfile {
             paired_at: self.paired_at,
             last_connected_at: self.last_connected_at,
             last_transport: self.last_transport,
+            enabled: self.enabled,
         }
     }
 }
@@ -206,6 +218,8 @@ pub struct HostProfileSummary {
     pub last_connected_at: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_transport: Option<TransportKind>,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
 }
 
 /// Combined host list response including the currently active host selection.
@@ -498,7 +512,30 @@ impl MobileStore {
         let Some(host) = index.hosts.get_mut(host_id) else {
             return Err(StoreError::HostNotFound(host_id.to_owned()));
         };
-        host.endpoints = endpoints;
+        let has_relay_room = host
+            .relay_room_id
+            .as_deref()
+            .is_some_and(|room| !room.trim().is_empty());
+        let normalized = validate_and_normalize_endpoints(endpoints, has_relay_room)?;
+        host.endpoints = normalized;
+        let summary = host.to_summary();
+        self.save_hosts_index_locked(&index)?;
+        Ok(summary)
+    }
+
+    /// Enable or disable background/automatic connectivity for a paired desktop host.
+    pub fn set_host_enabled(
+        &self,
+        host_id: &str,
+        enabled: bool,
+    ) -> Result<HostProfileSummary, StoreError> {
+        validate_host_id(host_id)?;
+        let _guard = self.io_lock.lock().expect("store io_lock poisoned");
+        let mut index = self.load_hosts_index_locked()?;
+        let Some(host) = index.hosts.get_mut(host_id) else {
+            return Err(StoreError::HostNotFound(host_id.to_owned()));
+        };
+        host.enabled = enabled;
         let summary = host.to_summary();
         self.save_hosts_index_locked(&index)?;
         Ok(summary)
@@ -627,6 +664,61 @@ fn default_device_name() -> String {
     }
 }
 
+/// Strictly validate, deduplicate, and canonically sort host endpoint candidates (R6).
+pub fn validate_and_normalize_endpoints(
+    endpoints: Vec<EndpointCandidate>,
+    has_relay_room: bool,
+) -> Result<Vec<EndpointCandidate>, StoreError> {
+    if endpoints.is_empty() {
+        return Err(StoreError::InvalidEndpoints(
+            "at least one valid endpoint is required".to_owned(),
+        ));
+    }
+
+    let mut cleaned = Vec::with_capacity(endpoints.len());
+    for mut ep in endpoints {
+        let trimmed = ep.url.trim();
+        if trimmed.is_empty() {
+            return Err(StoreError::InvalidEndpoints(
+                "endpoint URL must not be empty".to_owned(),
+            ));
+        }
+        if trimmed.chars().any(char::is_whitespace) {
+            return Err(StoreError::InvalidEndpoints(format!(
+                "endpoint URL '{trimmed}' must not contain whitespace"
+            )));
+        }
+        let parsed = Url::parse(trimmed).map_err(|err| {
+            StoreError::InvalidEndpoints(format!("invalid endpoint URL '{trimmed}': {err}"))
+        })?;
+        if !matches!(parsed.scheme(), "ws" | "wss") {
+            return Err(StoreError::InvalidEndpoints(format!(
+                "endpoint URL '{trimmed}' must use ws:// or wss://"
+            )));
+        }
+        if parsed.host_str().is_none_or(|h| h.trim().is_empty()) {
+            return Err(StoreError::InvalidEndpoints(format!(
+                "endpoint URL '{trimmed}' must include a valid host"
+            )));
+        }
+        if ep.kind == TransportKind::Relay && !has_relay_room {
+            return Err(StoreError::InvalidEndpoints(
+                "relay endpoint requires a configured relay room on this host".to_owned(),
+            ));
+        }
+        ep.url = trimmed.to_owned();
+        cleaned.push(ep);
+    }
+
+    let prioritized = crate::transport::prioritize_endpoints(&cleaned);
+    if prioritized.is_empty() {
+        return Err(StoreError::InvalidEndpoints(
+            "at least one valid endpoint is required".to_owned(),
+        ));
+    }
+    Ok(prioritized)
+}
+
 /// Strictly validate `host_id` to prevent directory traversal or malformed cache isolation keys.
 pub fn validate_host_id(host_id: &str) -> Result<(), StoreError> {
     if host_id.is_empty()
@@ -698,6 +790,7 @@ mod tests {
             paired_at: 1_700_000_000,
             last_connected_at: None,
             last_transport: None,
+            enabled: true,
         }
     }
 
@@ -790,5 +883,66 @@ mod tests {
             store.load_overview_cache("host/nested"),
             Err(StoreError::InvalidHostId(_))
         ));
+    }
+
+    #[test]
+    fn validates_and_prioritizes_host_endpoints_and_defaults_enabled_true() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let store = MobileStore::open(dir.path().to_path_buf()).expect("open");
+
+        let mut host = sample_host("Studio Box");
+        host.relay_room_id = None;
+        let host_id = host.host_id.clone();
+        let summary = store.upsert_host(host, true).expect("upsert");
+        assert!(summary.enabled);
+
+        // Empty endpoint list rejected.
+        assert!(matches!(
+            store.update_host_endpoints(&host_id, vec![]),
+            Err(StoreError::InvalidEndpoints(_))
+        ));
+        // Non-ws/wss scheme rejected.
+        assert!(matches!(
+            store.update_host_endpoints(
+                &host_id,
+                vec![EndpointCandidate::new(TransportKind::Lan, "https://192.168.1.5/ws")]
+            ),
+            Err(StoreError::InvalidEndpoints(_))
+        ));
+        // Relay endpoint rejected when host has no relay_room_id.
+        assert!(matches!(
+            store.update_host_endpoints(
+                &host_id,
+                vec![EndpointCandidate::new(TransportKind::Relay, "wss://relay.example.com/ws")]
+            ),
+            Err(StoreError::InvalidEndpoints(_))
+        ));
+
+        // Valid endpoints are deduplicated and sorted via prioritize_endpoints (LAN before Tunnel).
+        let updated = store
+            .update_host_endpoints(
+                &host_id,
+                vec![
+                    EndpointCandidate::new(TransportKind::Tunnel, "wss://box.example.com/ws"),
+                    EndpointCandidate::new(TransportKind::Lan, " ws://192.168.1.25:37219/ws "),
+                    EndpointCandidate::new(TransportKind::Lan, "ws://192.168.1.25:37219/ws"),
+                ],
+            )
+            .expect("update valid endpoints");
+        assert_eq!(updated.endpoints.len(), 2);
+        assert_eq!(updated.endpoints[0].kind, TransportKind::Lan);
+        assert_eq!(updated.endpoints[0].url, "ws://192.168.1.25:37219/ws");
+        assert_eq!(updated.endpoints[1].kind, TransportKind::Tunnel);
+
+        // Toggle enabled flag persists cleanly.
+        let disabled = store.set_host_enabled(&host_id, false).expect("disable host");
+        assert!(!disabled.enabled);
+        assert!(!store.get_host(&host_id).unwrap().unwrap().enabled);
+
+        // Backward-compatibility: legacy JSON without `enabled` deserializes as `enabled: true`.
+        let mut legacy_value = serde_json::to_value(store.get_host(&host_id).unwrap().unwrap()).unwrap();
+        legacy_value.as_object_mut().unwrap().remove("enabled");
+        let legacy: StoredHostProfile = serde_json::from_value(legacy_value).expect("legacy deserialize");
+        assert!(legacy.enabled);
     }
 }

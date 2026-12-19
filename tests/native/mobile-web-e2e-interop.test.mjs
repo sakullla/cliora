@@ -1923,3 +1923,240 @@ test('Single-port HTTP + POST /api/pair-code short code + Direct Binary /ws E2EE
     await new Promise((resolve) => server.close(resolve));
   }
 });
+
+test('Real loopback Direct WS E2EE interop for T2 incremental RPCs (drives, subagent history, prompts, notify channels)', async () => {
+  const hostKp = WebIdentityKeyPair.generate();
+  const hostPub = hostKp.publicIdentity();
+  const hostId = hostPub.hostId();
+  const hostName = 'Interop T2 Desktop';
+  const now = Math.floor(Date.now() / 1000);
+
+  let serverPort = 0;
+  let ticket = null;
+  let pairedPub = null;
+
+  const server = http.createServer((_req, res) => {
+    res.writeHead(404);
+    res.end();
+  });
+
+  const wsServer = createMinimalBinaryWsServer(server, (peer) => {
+    let phase = 'init';
+    let serverHs = null;
+    let cipher = null;
+
+    peer.onBinary = (bytes) => {
+      if (phase === 'init') {
+        const msg = JSON.parse(bytesToUtf8(bytes));
+        if (msg.stage === 'pair_request') {
+          pairedPub = WebPublicIdentity.fromB64(msg.device_pubkey_b64);
+          const resp = signPairResponse(
+            hostKp,
+            ticket.ticket_id,
+            hostName,
+            pairedPub,
+            'control',
+            [{ kind: 'lan', url: `ws://127.0.0.1:${serverPort}/ws`, priority: 10 }],
+            null,
+            now,
+          );
+          peer.sendBinary(utf8ToBytes(JSON.stringify({ stage: 'pair_response', ...resp })));
+          return;
+        }
+        if (msg.stage === 'client_hello') {
+          const { handshake, serverHello } = WebServerHandshake.respond(
+            hostKp,
+            msg,
+            pairedPub,
+            'control',
+            false,
+          );
+          serverHs = handshake;
+          peer.sendBinary(utf8ToBytes(JSON.stringify({ stage: 'server_hello', ...serverHello })));
+          phase = 'await_finish';
+          return;
+        }
+      }
+      if (phase === 'await_finish') {
+        const msg = JSON.parse(bytesToUtf8(bytes));
+        cipher = serverHs.verifyClientFinish(msg).cipher;
+        phase = 'encrypted';
+        return;
+      }
+      if (phase === 'encrypted') {
+        const wire = cipher.decryptJson(bytes);
+        if (wire.type !== 'request') return;
+        const sendOk = (data) =>
+          peer.sendBinary(cipher.encryptJson({ type: 'response', id: wire.id, result: { status: 'ok', data } }));
+        switch (wire.request.method) {
+          case 'subscribe':
+            sendOk({ kind: 'subscribed', payload: { acp_catchups: [], pty_replays: [], attention: [], secret_notices: [] } });
+            break;
+          case 'list_directories':
+            sendOk({
+              kind: 'directories',
+              payload: {
+                parent: 'C:\\',
+                items: ['C:\\Users', 'C:\\Projects'],
+                truncated: false,
+                is_git_repo: false,
+                drives: ['C:\\', 'D:\\'],
+              },
+            });
+            break;
+          case 'acp_subagent_history':
+            sendOk({
+              kind: 'acp_subagent_history',
+              payload: {
+                sessionId: wire.request.params.child_session_id,
+                items: [{ kind: 'message', id: 'm1', role: 'agent', text: 'subagent ok' }],
+                truncated: false,
+                totalItems: 1,
+                nextOffset: null,
+                error: null,
+              },
+            });
+            break;
+          case 'prompts_list':
+            sendOk({
+              kind: 'prompts_list',
+              payload: {
+                items: [
+                  {
+                    id: 'pr-1',
+                    title: 'Safe Prompt',
+                    preview: 'Use {{cliora-secret:uuid-1}}',
+                    tags: ['ops'],
+                    favorite: false,
+                    updated_at: now,
+                    has_secret_refs: true,
+                  },
+                ],
+                total: 1,
+              },
+            });
+            break;
+          case 'prompts_get':
+            sendOk({
+              kind: 'prompts_get',
+              payload: {
+                id: wire.request.params.id,
+                title: 'Safe Prompt',
+                body: 'Run with {{cliora-secret:uuid-1}}',
+                tags: ['ops'],
+                updated_at: now,
+                has_secret_refs: true,
+              },
+            });
+            break;
+          case 'notify_channels_status':
+            sendOk({
+              kind: 'notify_channels_status',
+              payload: {
+                always_external: true,
+                channels: [
+                  {
+                    id: 'ntfy-1',
+                    name: 'Ntfy',
+                    kind: 'ntfy',
+                    enabled: true,
+                    redacted_target: 'https://ntfy.sh/<redacted>',
+                    last_sent_at: now,
+                    last_status: 'ok',
+                    last_error: null,
+                  },
+                ],
+              },
+            });
+            break;
+          case 'notify_channel_test':
+            sendOk({
+              kind: 'notify_channel_test',
+              payload: { ok: true, status_code: 200, error: null },
+            });
+            break;
+          default:
+            sendOk({ kind: 'action_ack', payload: { settled: true, already_settled: false } });
+            break;
+        }
+      }
+    };
+  });
+
+  let engine = null;
+  try {
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    serverPort = server.address().port;
+
+    ticket = issuePairingTicket(
+      hostKp,
+      hostName,
+      [{ kind: 'lan', url: `ws://127.0.0.1:${serverPort}/ws`, priority: 10 }],
+      {
+        relayRoomId: null,
+        relayRoomTokenB64: null,
+        nowSecs: now,
+        ttlSecs: 300,
+      },
+    );
+
+    engine = new WebCompanionEngine({
+      storage: new MemoryStorage(),
+      pageOrigin: { protocol: 'http:', host: `127.0.0.1:${serverPort}` },
+      autoReconnect: false,
+      heartbeatIntervalMs: 0,
+      consumeLocationHash: false,
+    });
+
+    await engine.invoke('mobile_pair_host', { uri: encodePairingUri(ticket) });
+    const status = await engine.invoke('mobile_connect', { hostId });
+    assert.equal(status.state, 'connected');
+
+    const dirs = await engine.invoke('mobile_send_rpc', {
+      hostId,
+      request: { method: 'list_directories', params: { target_id: null, path: 'C:\\' } },
+    });
+    assert.deepEqual(dirs.payload.drives, ['C:\\', 'D:\\']);
+
+    const sub = await engine.invoke('mobile_send_rpc', {
+      hostId,
+      request: {
+        method: 'acp_subagent_history',
+        params: { session_id: 'acp-1', child_session_id: 'child-9', offset: 0, limit: 20 },
+      },
+    });
+    assert.equal(sub.payload.sessionId, 'child-9');
+    assert.equal(sub.payload.totalItems, 1);
+
+    const plist = await engine.invoke('mobile_send_rpc', {
+      hostId,
+      request: { method: 'prompts_list', params: { query: 'Safe', limit: 10 } },
+    });
+    assert.equal(plist.payload.total, 1);
+    assert.equal(plist.payload.items[0].has_secret_refs, true);
+
+    const pdoc = await engine.invoke('mobile_send_rpc', {
+      hostId,
+      request: { method: 'prompts_get', params: { id: 'pr-1' } },
+    });
+    assert.ok(pdoc.payload.body.includes('{{cliora-secret:uuid-1}}'));
+
+    const nstatus = await engine.invoke('mobile_send_rpc', {
+      hostId,
+      request: { method: 'notify_channels_status' },
+    });
+    assert.equal(nstatus.payload.channels[0].redacted_target, 'https://ntfy.sh/<redacted>');
+
+    const ntest = await engine.invoke('mobile_send_rpc', {
+      hostId,
+      request: { method: 'notify_channel_test', params: { channel_id: 'ntfy-1' } },
+    });
+    assert.equal(ntest.payload.ok, true);
+  } finally {
+    engine?.dispose();
+    wsServer.closeAll();
+    if (server.listening) {
+      await new Promise((resolve) => server.close(resolve));
+    }
+  }
+});

@@ -12,6 +12,7 @@
 
 import type { EndpointCandidate, TransportKind } from '../../../../src/types/mobileRemote.ts';
 import type { RouteAttemptSummary } from '../../types/companion.ts';
+import { ProtocolEngineError } from './crypto.ts';
 
 const TRANSPORT_ORDER: Record<TransportKind, number> = {
   lan: 0,
@@ -85,6 +86,71 @@ export function prioritizeEndpoints(endpoints: readonly EndpointCandidate[]): En
     });
   }
   return out;
+}
+
+const VALID_TRANSPORT_KINDS = new Set<TransportKind>(['lan', 'tailscale', 'tunnel', 'relay']);
+
+/**
+ * Strictly validate, deduplicate, and canonically sort host endpoint candidates (R6).
+ * Mirrors `mobile-app/src-tauri/src/storage.rs::validate_and_normalize_endpoints`.
+ */
+export function validateAndNormalizeEndpoints(
+  endpoints: readonly EndpointCandidate[],
+  hasRelayRoom: boolean,
+): EndpointCandidate[] {
+  if (!Array.isArray(endpoints) || endpoints.length === 0) {
+    throw new ProtocolEngineError('invalid_request', 'At least one valid endpoint is required');
+  }
+
+  const cleaned: EndpointCandidate[] = [];
+  for (const ep of endpoints) {
+    if (!ep || typeof ep !== 'object') {
+      throw new ProtocolEngineError('invalid_request', 'Endpoint candidate must be an object');
+    }
+    if (!VALID_TRANSPORT_KINDS.has(ep.kind)) {
+      throw new ProtocolEngineError('invalid_request', `Unsupported endpoint kind '${String(ep.kind)}'`);
+    }
+    const trimmed = typeof ep.url === 'string' ? ep.url.trim() : '';
+    if (!trimmed) {
+      throw new ProtocolEngineError('invalid_request', 'Endpoint URL must not be empty');
+    }
+    if (/\s/.test(trimmed)) {
+      throw new ProtocolEngineError(
+        'invalid_request',
+        `Endpoint URL '${trimmed}' must not contain whitespace`,
+      );
+    }
+    const parsed = parseUrlSafe(trimmed);
+    if (!parsed || (parsed.protocol !== 'ws:' && parsed.protocol !== 'wss:')) {
+      throw new ProtocolEngineError(
+        'invalid_request',
+        `Endpoint URL '${trimmed}' must use ws:// or wss://`,
+      );
+    }
+    if (!parsed.hostname) {
+      throw new ProtocolEngineError(
+        'invalid_request',
+        `Endpoint URL '${trimmed}' must include a valid host`,
+      );
+    }
+    if (ep.kind === 'relay' && !hasRelayRoom) {
+      throw new ProtocolEngineError(
+        'invalid_request',
+        'Relay endpoint requires a configured relay room on this host',
+      );
+    }
+    cleaned.push({
+      kind: ep.kind,
+      url: trimmed,
+      priority: typeof ep.priority === 'number' && Number.isFinite(ep.priority) ? ep.priority : 0,
+    });
+  }
+
+  const prioritized = prioritizeEndpoints(cleaned);
+  if (prioritized.length === 0) {
+    throw new ProtocolEngineError('invalid_request', 'At least one valid endpoint is required');
+  }
+  return prioritized;
 }
 
 /**

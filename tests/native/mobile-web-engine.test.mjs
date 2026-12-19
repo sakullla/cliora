@@ -39,10 +39,13 @@ import {
   canRedeemSameOriginShortCode,
   consumePendingHashPairing,
   isUnsupportedHostMethodError,
+  mobileApi,
   redeemPairingShortCode as redeemClientShortCode,
   remoteRpc,
   runBarcodeScannerFlow,
 } from '../../mobile-app/src/lib/mobileClient.ts';
+import { MAX_CONCURRENT_HOSTS } from '../../mobile-app/src/lib/webEngine/engine.ts';
+import { validateAndNormalizeEndpoints } from '../../mobile-app/src/lib/webEngine/routing.ts';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const MOBILE_APP_DIR = path.resolve(__dirname, '../../mobile-app');
@@ -2295,6 +2298,378 @@ test('WebCompanionEngine handles new ACP RPC sync side effects and older-host un
     assert.equal(previewResp.payload.preview.proposedBranch, 'feat/mobile-launcher');
   } finally {
     engine.dispose();
+  }
+});
+
+test('R1/R6: WebCompanionEngine omits voiceDictation, validates/reconnects endpoints, isolates multi-host pool up to MAX_CONCURRENT_HOSTS, and tags background notifications with source hostId', async () => {
+  const registry = createMockWsRegistry();
+
+  function createMockHostServer(hostName, wsUrl, { relayRoomId = null } = {}) {
+    const hostKp = WebIdentityKeyPair.generate();
+    const hostPub = hostKp.publicIdentity();
+    const hostId = hostPub.hostId();
+    const now = Math.floor(Date.now() / 1000);
+    const endpoints = [{ kind: 'lan', url: wsUrl, priority: 10 }];
+    const ticket = issuePairingTicket(hostKp, hostName, endpoints, {
+      relayRoomId,
+      relayRoomTokenB64: relayRoomId ? encodeBase64(new Uint8Array(32).fill(7)) : null,
+      nowSecs: now,
+      ttlSecs: 300,
+    });
+    const deviceState = { pub: null, revoked: false };
+    let currentServerPeer = null;
+    let currentCipher = null;
+    let currentUrl = wsUrl;
+
+    function attachAt(url) {
+      currentUrl = url;
+      registry.register(url, (serverPeer) => {
+        let phase = 'init';
+        let serverHs = null;
+        let cipher = null;
+
+        serverPeer.onClientMessage = (bytes) => {
+          if (phase === 'init') {
+            const msg = JSON.parse(bytesToUtf8(bytes));
+            if (msg.stage === 'pair_request') {
+              deviceState.pub = WebPublicIdentity.fromB64(msg.device_pubkey_b64);
+              const pairResp = signPairResponse(
+                hostKp,
+                ticket.ticket_id,
+                hostName,
+                deviceState.pub,
+                'control',
+                [{ kind: 'lan', url: currentUrl, priority: 10 }],
+                relayRoomId,
+                now,
+              );
+              serverPeer.sendBinary(utf8ToBytes(JSON.stringify({ stage: 'pair_response', ...pairResp })));
+              return;
+            }
+            if (msg.stage === 'client_hello') {
+              if (deviceState.revoked) {
+                serverPeer.sendBinary(
+                  utf8ToBytes(
+                    JSON.stringify({
+                      stage: 'reject',
+                      error: { code: 'device_revoked', message: 'revoked', retryable: false },
+                    }),
+                  ),
+                );
+                return;
+              }
+              const { handshake, serverHello } = WebServerHandshake.respond(
+                hostKp,
+                msg,
+                deviceState.pub,
+                'control',
+                true,
+              );
+              serverHs = handshake;
+              serverPeer.sendBinary(utf8ToBytes(JSON.stringify({ stage: 'server_hello', ...serverHello })));
+              phase = 'await_finish';
+              return;
+            }
+          }
+          if (phase === 'await_finish') {
+            const msg = JSON.parse(bytesToUtf8(bytes));
+            cipher = serverHs.verifyClientFinish(msg).cipher;
+            currentServerPeer = serverPeer;
+            currentCipher = cipher;
+            phase = 'encrypted';
+            return;
+          }
+          if (phase === 'encrypted') {
+            const wire = cipher.decryptJson(bytes);
+            if (wire.type !== 'request') return;
+            const sendOk = (data) =>
+              serverPeer.sendBinary(
+                cipher.encryptJson({ type: 'response', id: wire.id, result: { status: 'ok', data } }),
+              );
+            switch (wire.request.method) {
+              case 'subscribe':
+                sendOk({
+                  kind: 'subscribed',
+                  payload: { acp_catchups: [], pty_replays: [], attention: [], secret_notices: [] },
+                });
+                break;
+              case 'host_status':
+                sendOk({
+                  kind: 'host_status',
+                  payload: {
+                    host_id: hostId,
+                    host_name: hostName,
+                    protocol: 'cliora-remote-v1',
+                    app_version: '0.4.274',
+                    permission: 'control',
+                    allow_persistent_rules: true,
+                    keep_awake_enabled: false,
+                    transport: 'lan',
+                    server_time: now,
+                  },
+                });
+                break;
+              default:
+                sendOk({ kind: 'action_ack', payload: { settled: true, already_settled: false } });
+                break;
+            }
+          }
+        };
+      });
+    }
+
+    attachAt(wsUrl);
+    return {
+      hostId,
+      hostName,
+      ticket,
+      attachAt,
+      revoke() {
+        deviceState.revoked = true;
+        if (currentServerPeer && currentCipher) {
+          currentServerPeer.sendBinaryAndCloseImmediately(
+            currentCipher.encryptJson({
+              type: 'event',
+              seq: 99,
+              event: { event: 'host_shutting_down', data: { reason: 'device_revoked' } },
+            }),
+          );
+        }
+      },
+      pushEvent(seq, event) {
+        assert.ok(currentServerPeer && currentCipher, `host ${hostName} must be connected`);
+        currentServerPeer.sendBinary(
+          currentCipher.encryptJson({ type: 'event', seq, event }),
+        );
+      },
+    };
+  }
+
+  // 1. Endpoint validation helper enforces non-empty, ws/wss, relay room check, and canonical sorting.
+  assert.throws(() => validateAndNormalizeEndpoints([], false), /At least one valid endpoint/);
+  assert.throws(
+    () => validateAndNormalizeEndpoints([{ kind: 'lan', url: 'https://bad/ws', priority: 10 }], false),
+    /must use ws:\/\/ or wss:\/\//,
+  );
+  assert.throws(
+    () => validateAndNormalizeEndpoints([{ kind: 'relay', url: 'wss://relay.example.com/ws', priority: 40 }], false),
+    /requires a configured relay room/,
+  );
+  const normalized = validateAndNormalizeEndpoints(
+    [
+      { kind: 'tunnel', url: 'wss://box.example.com/ws', priority: 30 },
+      { kind: 'lan', url: ' ws://192.168.1.9:37219/ws ', priority: 10 },
+      { kind: 'lan', url: 'ws://192.168.1.9:37219/ws', priority: 10 },
+    ],
+    false,
+  );
+  assert.equal(normalized.length, 2);
+  assert.equal(normalized[0].kind, 'lan');
+  assert.equal(normalized[0].url, 'ws://192.168.1.9:37219/ws');
+  assert.equal(normalized[1].kind, 'tunnel');
+
+  const hostA = createMockHostServer('Alpha Studio', 'ws://192.168.1.101:37219/ws');
+  const hostB = createMockHostServer('Beta Workstation', 'ws://192.168.1.102:37219/ws');
+
+  const engine = new WebCompanionEngine({
+    storage: new MemoryStorage(),
+    webSocketFactory: registry.factory,
+    pageOrigin: { protocol: 'http:', host: '192.168.1.101:37219' },
+    autoReconnect: false,
+    heartbeatIntervalMs: 0,
+    consumeLocationHash: false,
+  });
+
+  const notifications = [];
+  engine.subscribeLocalNotifications((payload) => notifications.push(payload));
+
+  try {
+    // R1: nativeCapabilities omits voiceDictation
+    const caps = await engine.invoke('mobile_native_capabilities');
+    assert.equal('voiceDictation' in caps, false);
+
+    await engine.invoke('mobile_pair_host', { uri: encodePairingUri(hostA.ticket) });
+    await engine.invoke('mobile_pair_host', { uri: encodePairingUri(hostB.ticket) });
+
+    // Concurrently connect all enabled hosts
+    const allStatuses = await engine.invoke('mobile_connect_enabled_hosts');
+    assert.equal(allStatuses[hostA.hostId].state, 'connected');
+    assert.equal(allStatuses[hostB.hostId].state, 'connected');
+
+    // Selecting Host A keeps Host B connected
+    const activeA = await engine.invoke('mobile_select_host', { hostId: hostA.hostId, autoConnect: true });
+    assert.equal(activeA.state, 'connected');
+    const statusesAfterSwitch = await engine.invoke('mobile_get_all_connection_statuses');
+    assert.equal(statusesAfterSwitch[hostA.hostId].state, 'connected');
+    assert.equal(statusesAfterSwitch[hostB.hostId].state, 'connected');
+
+    // Background Host B emits AttentionUpdated -> notification carries Host B's hostId & hostName!
+    engine.setActiveSessionContext({ hostId: hostA.hostId, sessionId: 'acp-a-1' });
+    hostB.pushEvent(1, {
+      event: 'attention_updated',
+      data: {
+        items: [
+          {
+            item_id: 'attn-beta-1',
+            kind: 'approval',
+            session_id: 'acp-b-1',
+            session_kind: 'acp',
+            host_label: 'local',
+            title: 'Approve git push',
+            summary: 'Approval needed',
+            pending_count: 1,
+            updated_at: 1700000001,
+          },
+        ],
+        secret_notices: [],
+      },
+    });
+    await new Promise((r) => setTimeout(r, 25));
+    const betaNotif = notifications.find((n) => n.sessionId === 'acp-b-1');
+    assert.ok(betaNotif, 'expected local notification from background host B');
+    assert.equal(betaNotif.hostId, hostB.hostId);
+    assert.equal(betaNotif.hostName, 'Beta Workstation');
+
+    // Explicit hostId RPC routing targets Host B while Host A remains active
+    const explicitB = await engine.invoke('mobile_send_rpc', {
+      hostId: hostB.hostId,
+      request: { method: 'host_status' },
+    });
+    assert.equal(explicitB.kind, 'host_status');
+    assert.equal(explicitB.payload.host_name, 'Beta Workstation');
+
+    // Updating Host B endpoints to a new URL persists AND immediately reconnects Host B
+    const newBUrl = 'ws://192.168.1.202:37219/ws';
+    hostB.attachAt(newBUrl);
+    const updatedB = await engine.invoke('mobile_update_host_endpoints', {
+      hostId: hostB.hostId,
+      endpoints: [{ kind: 'lan', url: newBUrl, priority: 10 }],
+    });
+    assert.equal(updatedB.endpoints[0].url, newBUrl);
+    const bStatusAfterUpdate = await engine.invoke('mobile_get_connection_status', { hostId: hostB.hostId });
+    assert.equal(bStatusAfterUpdate.state, 'connected');
+    assert.equal(bStatusAfterUpdate.activeEndpoint, newBUrl);
+
+    // Invalid endpoint update fails without disrupting existing connection
+    await assert.rejects(
+      () =>
+        engine.invoke('mobile_update_host_endpoints', {
+          hostId: hostB.hostId,
+          endpoints: [{ kind: 'lan', url: 'ftp://invalid', priority: 10 }],
+        }),
+      (err) => err.code === 'invalid_request',
+    );
+    assert.equal(engine.getConnectionStatus(hostB.hostId).state, 'connected');
+
+    // Disabling Host B disconnects ONLY Host B; Host A stays connected
+    const disabledB = await engine.invoke('mobile_set_host_enabled', {
+      hostId: hostB.hostId,
+      enabled: false,
+    });
+    assert.equal(disabledB.enabled, false);
+    assert.equal(engine.getConnectionStatus(hostB.hostId).state, 'host_offline');
+    assert.equal(engine.getConnectionStatus(hostA.hostId).state, 'connected');
+
+    // Re-enabling Host B reconnects Host B automatically
+    const enabledB = await engine.invoke('mobile_set_host_enabled', {
+      hostId: hostB.hostId,
+      enabled: true,
+    });
+    assert.equal(enabledB.enabled, true);
+    assert.equal(engine.getConnectionStatus(hostB.hostId).state, 'connected');
+
+    // Revoking Host B isolates failure to Host B; Host A remains healthy and responsive
+    hostB.revoke();
+    await new Promise((r) => setTimeout(r, 25));
+    assert.equal(engine.getConnectionStatus(hostB.hostId).state, 'host_offline');
+    assert.equal(engine.getConnectionStatus(hostA.hostId).state, 'connected');
+    const alphaStillHealthy = await engine.invoke('mobile_send_rpc', {
+      request: { method: 'host_status' },
+    });
+    assert.equal(alphaStillHealthy.payload.host_name, 'Alpha Studio');
+
+    // Pool concurrency bound: connect 6 additional hosts -> never exceeds MAX_CONCURRENT_HOSTS (6)
+    for (let i = 0; i < 6; i += 1) {
+      const h = createMockHostServer(`Extra-${i}`, `ws://192.168.1.${110 + i}:37219/ws`);
+      await engine.invoke('mobile_pair_host', { uri: encodePairingUri(h.ticket) });
+      await engine.invoke('mobile_connect', { hostId: h.hostId });
+    }
+    const finalStatuses = engine.getAllConnectionStatuses();
+    const liveCount = Object.values(finalStatuses).filter((s) => s.state === 'connected').length;
+    assert.ok(
+      liveCount <= MAX_CONCURRENT_HOSTS,
+      `expected <= ${MAX_CONCURRENT_HOSTS} live hosts, got ${liveCount}`,
+    );
+  } finally {
+    engine.dispose();
+  }
+});
+
+test('R5/R6: mobileClient exposes typed wrappers for T2 RPCs, multi-host commands, and explicit hostId routing', async () => {
+  const calls = [];
+  const prevWindow = globalThis.window;
+  globalThis.window = {
+    __CLIORA_MOBILE_BRIDGE__: {
+      async invoke(cmd, args) {
+        calls.push({ cmd, args });
+        if (cmd === 'mobile_get_all_connection_statuses') return { 'host-1': { state: 'connected', allowPersistentRules: false, attemptCount: 0, routeAttempts: [] } };
+        if (cmd === 'mobile_set_host_enabled') return { hostId: args.hostId, enabled: args.enabled };
+        if (cmd === 'mobile_connect_enabled_hosts') return {};
+        if (cmd === 'mobile_send_rpc') {
+          const req = args.request;
+          switch (req.method) {
+            case 'acp_subagent_history':
+              return {
+                kind: 'acp_subagent_history',
+                payload: { sessionId: req.params.child_session_id, items: [], truncated: false, totalItems: 0, nextOffset: null, error: null },
+              };
+            case 'prompts_list':
+              return { kind: 'prompts_list', payload: { items: [], total: 0 } };
+            case 'prompts_get':
+              return {
+                kind: 'prompts_get',
+                payload: { id: req.params.id, title: 'T', body: 'Hello', updated_at: 1, has_secret_refs: false },
+              };
+            case 'notify_channels_status':
+              return { kind: 'notify_channels_status', payload: { always_external: false, channels: [] } };
+            case 'notify_channel_test':
+              return { kind: 'notify_channel_test', payload: { ok: true, status_code: 200, error: null } };
+            case 'attention_list':
+              return { kind: 'attention_list', payload: { items: [], secret_notices: [] } };
+            default:
+              return { kind: 'action_ack', payload: { settled: true, already_settled: false } };
+          }
+        }
+        return null;
+      },
+    },
+  };
+
+  try {
+    await mobileApi.getAllConnectionStatuses();
+    await mobileApi.setHostEnabled('host-2', false);
+    await mobileApi.connectEnabledHosts();
+    const sub = await remoteRpc.acpSubagentHistory('acp-1', 'child-1', { offset: 0, limit: 20, hostId: 'host-2' });
+    assert.equal(sub.sessionId, 'child-1');
+    const plist = await remoteRpc.promptsList({ query: 'bug', limit: 10, hostId: 'host-2' });
+    assert.equal(plist.total, 0);
+    const pdoc = await remoteRpc.promptsGet('p-1', 'host-2');
+    assert.equal(pdoc.body, 'Hello');
+    const nstat = await remoteRpc.notifyChannelsStatus('host-2');
+    assert.equal(nstat.always_external, false);
+    const ntest = await remoteRpc.notifyChannelTest('ch-1', 'host-2');
+    assert.equal(ntest.ok, true);
+    await remoteRpc.attentionList('host-2');
+
+    const rpcCalls = calls.filter((c) => c.cmd === 'mobile_send_rpc');
+    assert.equal(rpcCalls.length, 6);
+    assert.ok(rpcCalls.every((c) => c.args.hostId === 'host-2'));
+  } finally {
+    if (prevWindow === undefined) {
+      delete globalThis.window;
+    } else {
+      globalThis.window = prevWindow;
+    }
   }
 });
 

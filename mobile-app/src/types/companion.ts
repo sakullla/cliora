@@ -6,10 +6,11 @@ import type {
   ConnectionState,
   DevicePermission,
   DevicePlatform,
-  DirectoryListingPayload,
+  DirectoryListingPayload as BaseDirectoryListingPayload,
   ElicitationAction,
   EndpointCandidate,
   MobileRemoteErrorCode,
+  NotifyChannelKind,
   PtyGridState,
   PtyWidthOwner,
   RemoteAcpAttachment,
@@ -46,6 +47,7 @@ import type {
   AcpReviewFileDiff,
   AcpSessionConfig,
   AcpSessionSnapshot,
+  AcpSubagentHistory,
   AcpTimelineItem,
   AcpToolCall,
   AcpUndoResult,
@@ -89,6 +91,7 @@ export type {
   AcpReviewFileDiff,
   AcpSessionConfig,
   AcpSessionSnapshot,
+  AcpSubagentHistory,
   AcpTimelineItem,
   AcpToolCall,
   AcpUndoResult,
@@ -101,13 +104,13 @@ export type {
   ConnectionState,
   DevicePermission,
   DevicePlatform,
-  DirectoryListingPayload,
   ElicitationAction,
   EndpointCandidate,
   HistoryDetail,
   HistorySession,
   LaunchResult,
   MobileRemoteErrorCode,
+  NotifyChannelKind,
   Project,
   PtyGridState,
   PtyWidthOwner,
@@ -143,6 +146,11 @@ export type {
   WorktreeBasePreview,
 };
 
+/** Mirrors `mobile_protocol::RpcResponse::Directories` with optional Windows logical `drives`. */
+export type DirectoryListingPayload = BaseDirectoryListingPayload & {
+  drives?: string[];
+};
+
 /** Mirrors `mobile-app/src-tauri/src/commands.rs::CommandError`. */
 export type CommandError = {
   code: string;
@@ -156,7 +164,6 @@ export type NativeCapabilities = {
   nativeNotifications: boolean;
   cameraQrScanner: boolean;
   photoPicker: boolean;
-  voiceDictation: boolean;
 };
 
 /** Mirrors `mobile-app/src-tauri/src/storage.rs::DeviceIdentitySummary`. */
@@ -182,6 +189,7 @@ export type HostProfileSummary = {
   pairedAt: number;
   lastConnectedAt?: number | null;
   lastTransport?: TransportKind | null;
+  enabled: boolean;
 };
 
 /** Mirrors `mobile-app/src-tauri/src/storage.rs::HostListResponse`. */
@@ -445,6 +453,50 @@ export type RemoteAcpForkPrompt = {
 
 export type AcpCancelWorkItemKind = 'tool' | 'terminal' | 'session';
 
+/** Mirrors `mobile_protocol::RemotePromptSummary` (read-only; never contains resolved secrets). */
+export type RemotePromptSummary = {
+  id: string;
+  title: string;
+  preview: string;
+  tags?: string[];
+  favorite: boolean;
+  updated_at: number;
+  has_secret_refs: boolean;
+};
+
+/** Mirrors `mobile_protocol::RemotePromptDocument` (raw template text only; unresolved placeholders). */
+export type RemotePromptDocument = {
+  id: string;
+  title: string;
+  body: string;
+  tags?: string[];
+  updated_at: number;
+  has_secret_refs: boolean;
+};
+
+/** Mirrors `mobile_protocol::RemoteNotifyChannelStatus` (strictly desensitized target summary). */
+export type RemoteNotifyChannelStatus = {
+  id: string;
+  name: string;
+  kind: NotifyChannelKind;
+  enabled: boolean;
+  redacted_target: string;
+  last_sent_at?: number | null;
+  last_status?: string | null;
+  last_error?: string | null;
+};
+
+export type NotifyChannelsStatusPayload = {
+  always_external: boolean;
+  channels: RemoteNotifyChannelStatus[];
+};
+
+export type NotifyChannelTestPayload = {
+  ok: boolean;
+  status_code?: number | null;
+  error?: string | null;
+};
+
 /** Mirrors `mobile_protocol::RpcRequest` (`#[serde(tag = "method", content = "params", rename_all = "snake_case")]`). */
 export type RpcRequest =
   | { method: 'host_status' }
@@ -461,6 +513,15 @@ export type RpcRequest =
   | { method: 'acp_list_checkpoints'; params: { session_id: string } }
   | { method: 'acp_preview_rewind'; params: { session_id: string; target: RewindTarget } }
   | { method: 'acp_list_files'; params: { session_id: string; query?: string | null; limit?: number | null } }
+  | {
+      method: 'acp_subagent_history';
+      params: {
+        session_id: string;
+        child_session_id: string;
+        offset?: number | null;
+        limit?: number | null;
+      };
+    }
   | { method: 'acp_send_prompt'; params: { session_id: string; text: string; attachments: RemoteAcpAttachment[] } }
   | { method: 'acp_stop_turn'; params: { session_id: string } }
   | { method: 'acp_force_stop'; params: { session_id: string } }
@@ -526,7 +587,11 @@ export type RpcRequest =
       params: { query?: string | null; tool_id?: string | null; limit?: number | null; offset?: number | null };
     }
   | { method: 'overview_history_detail'; params: { session_id: string; source?: string | null } }
-  | { method: 'overview_usage_report'; params: { days?: number | null } };
+  | { method: 'overview_usage_report'; params: { days?: number | null } }
+  | { method: 'prompts_list'; params: { query?: string | null; limit?: number | null } }
+  | { method: 'prompts_get'; params: { id: string } }
+  | { method: 'notify_channels_status' }
+  | { method: 'notify_channel_test'; params: { channel_id: string } };
 
 /** Mirrors `mobile_protocol::RpcResponse` (`#[serde(tag = "kind", content = "payload", rename_all = "snake_case")]`). */
 export type RpcResponse =
@@ -543,6 +608,7 @@ export type RpcResponse =
   | { kind: 'acp_review_file_diff'; payload: { diff: AcpReviewFileDiff } }
   | { kind: 'acp_checkpoints'; payload: { checkpoints: AcpCheckpointList } }
   | { kind: 'acp_files'; payload: { files: AcpFileList } }
+  | { kind: 'acp_subagent_history'; payload: AcpSubagentHistory }
   | { kind: 'acp_rewind_preview'; payload: { preview: AcpRevertPreview | AcpReviewFileDiff } }
   | { kind: 'acp_revert_result'; payload: AcpRevertOutcomePayload }
   | { kind: 'acp_hunk_revert_result'; payload: AcpHunkRevertOutcomePayload }
@@ -560,7 +626,11 @@ export type RpcResponse =
   | { kind: 'overview_quota'; payload: { items: QuotaOverviewItem[]; synced_at: number } }
   | { kind: 'overview_history_list'; payload: { items: HistorySession[]; total?: number | null; failures: OverviewFailure[] } }
   | { kind: 'overview_history_detail'; payload: { detail: HistoryDetail } }
-  | { kind: 'overview_usage_report'; payload: { report: UsageReport; synced_at: number } };
+  | { kind: 'overview_usage_report'; payload: { report: UsageReport; synced_at: number } }
+  | { kind: 'prompts_list'; payload: { items: RemotePromptSummary[]; total: number } }
+  | { kind: 'prompts_get'; payload: RemotePromptDocument }
+  | { kind: 'notify_channels_status'; payload: NotifyChannelsStatusPayload }
+  | { kind: 'notify_channel_test'; payload: NotifyChannelTestPayload };
 
 /** Mirrors `mobile_protocol::RemoteEvent` (`#[serde(tag = "event", content = "data", rename_all = "snake_case")]`). */
 export type RemoteEvent =

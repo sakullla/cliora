@@ -309,7 +309,7 @@ export function extractWorkspaceRepos(
         workspaceName,
         repositoryId,
         repositoryName,
-        directory: chosen.path.trim(),
+        directory: stripWindowsVerbatimPrefix(chosen.path),
         projectId: cleanText(chosen.projectId),
         targetId: cleanText(chosen.targetId),
         available: Boolean(chosen.available),
@@ -467,7 +467,7 @@ export function resolveInitialLauncherContext(
       repositoryId = workspaceRepos[0].repositoryId;
     } else if (targetId === 'local' && cleanText(catalog?.home_directory, 4096)) {
       locationKind = 'custom';
-      customDirectory = catalog!.home_directory!.trim();
+      customDirectory = stripWindowsVerbatimPrefix(catalog!.home_directory!);
     }
   }
 
@@ -951,19 +951,48 @@ export function filterResumeHistory(
 }
 
 /**
+ * Strips Windows verbatim prefixes (`\\?\UNC\server\share` -> `\\server\share`,
+ * `\\?\C:\foo` -> `C:\foo`) so paths display cleanly and never leak verbatim prefixes
+ * into downstream parent calculation or Git worktree / terminal launch payloads (R2).
+ */
+export function stripWindowsVerbatimPrefix(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.startsWith('\\\\?\\UNC\\') || trimmed.startsWith('\\\\?\\unc\\')) {
+    return `\\\\${trimmed.slice(8)}`;
+  }
+  if (trimmed.startsWith('\\\\?\\')) {
+    return trimmed.slice(4);
+  }
+  return trimmed;
+}
+
+/**
  * Pure parent directory computation for the Custom Directory browser (".." navigation).
- * Supports POSIX (`/srv/project/cliora` -> `/srv/project` -> `/`) and Windows (`C:\a\b` -> `C:\a`).
+ * Supports POSIX (`/srv/project/cliora` -> `/srv/project` -> `/`), Windows (`C:\a\b` -> `C:\a`),
+ * Windows verbatim prefixes (`\\?\C:\a\b`, `\\?\UNC\srv\share\a`), and mixed slashes (`C:\a/b\c`).
  */
 export function computeParentDirectory(currentPath: string): string | null {
-  const trimmed = currentPath.trim();
-  if (!trimmed || trimmed === '/' || trimmed === '~') return null;
+  const normalized = stripWindowsVerbatimPrefix(currentPath);
+  if (!normalized || normalized === '/' || normalized === '~') return null;
 
-  // Windows drive root check (e.g. "C:\", "C:/")
-  if (/^[a-zA-Z]:[\\/]?$/.test(trimmed)) return null;
+  // Windows drive root check (e.g. "C:\", "C:/", "C:")
+  if (/^[a-zA-Z]:[\\/]?$/.test(normalized)) return null;
 
-  const isWin = trimmed.includes('\\') && !trimmed.includes('/');
+  // Windows UNC share root check (e.g. "\\server\share" or "\\server\share\")
+  if (/^\\\\[^\\/]+[\\/][^\\/]+[\\/]?$/.test(normalized)) return null;
+
+  const isWindowsDrive = /^[a-zA-Z]:/.test(normalized);
+  const isUnc = normalized.startsWith('\\\\');
+  const isWin = isWindowsDrive || isUnc || normalized.includes('\\');
   const sep = isWin ? '\\' : '/';
-  const withoutTrailing = trimmed.replace(/[\\/]+$/, '');
+
+  const unified = isWin ? normalized.replace(/\//g, '\\') : normalized;
+  const withoutTrailing = unified.replace(/[\\/]+$/, '');
+  if (!withoutTrailing) return null;
+
+  if (/^[a-zA-Z]:$/.test(withoutTrailing)) return null;
+  if (/^\\\\[^\\]+\\[^\\]+$/.test(withoutTrailing)) return null;
+
   const lastSep = withoutTrailing.lastIndexOf(sep);
   if (lastSep < 0) return null;
   if (lastSep === 0) return sep;
@@ -1009,10 +1038,10 @@ export function buildNewSessionRequest(draft: NewSessionRequestDraft): RemoteLau
     project_id: draft.locationKind === 'project' ? draft.projectId || null : null,
     workspace_id: draft.locationKind === 'workspace' ? draft.workspaceId || null : null,
     repository_id: draft.locationKind === 'workspace' ? draft.repositoryId || null : null,
-    directory: draft.directory?.trim() || null,
+    directory: draft.directory ? stripWindowsVerbatimPrefix(draft.directory) || null : null,
     worktree_path:
       isLocal && draft.worktreeChoice === 'existing' && draft.existingWorktreePath
-        ? draft.existingWorktreePath
+        ? stripWindowsVerbatimPrefix(draft.existingWorktreePath)
         : null,
     worktree_mode: isLocal && draft.worktreeChoice === 'create' ? 'create' : null,
     worktree_base:
@@ -1058,7 +1087,7 @@ export function buildResumeSessionRequest(draft: ResumeSessionRequestDraft): Rem
     project_id: draft.session.projectId ?? null,
     workspace_id: null,
     repository_id: null,
-    directory: draft.session.cwd ?? null,
+    directory: draft.session.cwd ? stripWindowsVerbatimPrefix(draft.session.cwd) || null : null,
     worktree_path: null,
     worktree_mode: null,
     worktree_base: null,

@@ -401,6 +401,85 @@ fn handle_mock_rpc(
                 items: vec!["/Users/dev/app".to_owned(), "/Users/dev/cliora".to_owned()],
                 truncated: false,
                 is_git_repo: target_id.is_none(),
+                drives: if target_id.is_none() {
+                    vec!["C:\\".to_owned(), "D:\\".to_owned()]
+                } else {
+                    vec![]
+                },
+            },
+        },
+        RpcRequest::AcpSubagentHistory {
+            session_id,
+            child_session_id,
+            offset,
+            limit,
+        } => RpcResult::Ok {
+            data: RpcResponse::AcpSubagentHistory(json!({
+                "sessionId": child_session_id,
+                "parentSessionId": session_id,
+                "items": [{ "kind": "message", "id": "sub-1", "role": "agent", "text": "done" }],
+                "truncated": false,
+                "totalItems": 1,
+                "nextOffset": offset.unwrap_or(0) + limit.unwrap_or(1).min(1),
+                "error": null
+            })),
+        },
+        RpcRequest::PromptsList { query, limit } => {
+            let q = query.unwrap_or_default().to_ascii_lowercase();
+            let mut items = vec![mobile_protocol::RemotePromptSummary {
+                id: "prompt-1".to_owned(),
+                title: "Code Review".to_owned(),
+                preview: "Review diff for regressions".to_owned(),
+                tags: vec!["review".to_owned()],
+                favorite: true,
+                updated_at: now,
+                has_secret_refs: false,
+            }];
+            if !q.is_empty() {
+                items.retain(|p| p.title.to_ascii_lowercase().contains(&q));
+            }
+            if let Some(lim) = limit {
+                items.truncate(lim);
+            }
+            let total = items.len();
+            RpcResult::Ok {
+                data: RpcResponse::PromptsList { items, total },
+            }
+        }
+        RpcRequest::PromptsGet { id } => RpcResult::Ok {
+            data: RpcResponse::PromptsGet(mobile_protocol::RemotePromptDocument {
+                id,
+                title: "Code Review".to_owned(),
+                body: "Please review this diff carefully.".to_owned(),
+                tags: vec!["review".to_owned()],
+                updated_at: now,
+                has_secret_refs: false,
+            }),
+        },
+        RpcRequest::NotifyChannelsStatus => RpcResult::Ok {
+            data: RpcResponse::NotifyChannelsStatus {
+                always_external: true,
+                channels: vec![mobile_protocol::RemoteNotifyChannelStatus {
+                    id: "ch-1".to_owned(),
+                    name: "Ntfy Alerts".to_owned(),
+                    kind: mobile_protocol::NotifyChannelKind::Ntfy,
+                    enabled: true,
+                    redacted_target: "https://ntfy.sh/<redacted>".to_owned(),
+                    last_sent_at: Some(now),
+                    last_status: Some("ok".to_owned()),
+                    last_error: None,
+                }],
+            },
+        },
+        RpcRequest::NotifyChannelTest { channel_id } => RpcResult::Ok {
+            data: RpcResponse::NotifyChannelTest {
+                ok: channel_id == "ch-1",
+                status_code: Some(200),
+                error: if channel_id == "ch-1" {
+                    None
+                } else {
+                    Some("unknown channel".to_owned())
+                },
             },
         },
         RpcRequest::WorktreeBasePreview {
@@ -807,6 +886,7 @@ async fn route_failover_lan_tailscale_tunnel_to_relay_and_lan_preference() {
         paired_at: unix_now_secs(),
         last_connected_at: None,
         last_transport: None,
+        enabled: true,
     };
     store.upsert_host(profile, true).unwrap();
 
@@ -890,6 +970,7 @@ async fn distinguishes_host_offline_reconnecting_and_session_ended_states() {
                 paired_at: unix_now_secs(),
                 last_connected_at: None,
                 last_transport: None,
+                enabled: true,
             },
             true,
         )
@@ -1014,6 +1095,7 @@ async fn tracks_acp_seq_and_pty_replay_offsets_across_reconnect() {
                 paired_at: unix_now_secs(),
                 last_connected_at: None,
                 last_transport: None,
+                enabled: true,
             },
             true,
         )
@@ -1241,6 +1323,7 @@ async fn auto_reconnects_from_host_offline_and_persists_live_policy_changes() {
                 paired_at: unix_now_secs(),
                 last_connected_at: None,
                 last_transport: None,
+                enabled: true,
             },
             true,
         )
@@ -1346,6 +1429,7 @@ async fn direct_lan_service_disabled_stays_host_offline_under_auto_reconnect() {
                 paired_at: unix_now_secs(),
                 last_connected_at: None,
                 last_transport: None,
+                enabled: true,
             },
             true,
         )
@@ -1674,6 +1758,7 @@ async fn connect_host_does_not_deadlock_when_peer_closes_or_shuts_down_immediate
                 paired_at: unix_now_secs(),
                 last_connected_at: None,
                 last_transport: None,
+                enabled: true,
             },
             true,
         )
@@ -1807,11 +1892,13 @@ async fn e2e_launcher_catalog_directories_and_worktree_preview_roundtrip() {
             items,
             truncated,
             is_git_repo,
+            drives,
         } => {
             assert_eq!(parent, "/Users/dev");
             assert_eq!(items.len(), 2);
             assert!(!truncated);
             assert!(is_git_repo);
+            assert_eq!(drives, vec!["C:\\".to_owned(), "D:\\".to_owned()]);
         }
         other => panic!("expected Directories, got {other:?}"),
     }
@@ -1833,6 +1920,322 @@ async fn e2e_launcher_catalog_directories_and_worktree_preview_roundtrip() {
         other => panic!("expected WorktreeBasePreview, got {other:?}"),
     }
 
+    // 4. New T2 RPCs (AcpSubagentHistory, PromptsList/Get, NotifyChannelsStatus/Test) roundtrip.
+    let sub_hist = manager
+        .send_rpc(RpcRequest::AcpSubagentHistory {
+            session_id: "acp-parent".to_owned(),
+            child_session_id: "child-42".to_owned(),
+            offset: Some(0),
+            limit: Some(25),
+        })
+        .await
+        .expect("acp_subagent_history over E2EE");
+    match sub_hist {
+        RpcResponse::AcpSubagentHistory(val) => {
+            assert_eq!(val["sessionId"], "child-42");
+            assert_eq!(val["totalItems"], 1);
+        }
+        other => panic!("expected AcpSubagentHistory, got {other:?}"),
+    }
+
+    let prompts = manager
+        .send_rpc(RpcRequest::PromptsList {
+            query: Some("review".to_owned()),
+            limit: Some(10),
+        })
+        .await
+        .expect("prompts_list over E2EE");
+    match prompts {
+        RpcResponse::PromptsList { items, total } => {
+            assert_eq!(total, 1);
+            assert_eq!(items[0].id, "prompt-1");
+            assert!(!items[0].has_secret_refs);
+        }
+        other => panic!("expected PromptsList, got {other:?}"),
+    }
+
+    let prompt_doc = manager
+        .send_rpc(RpcRequest::PromptsGet {
+            id: "prompt-1".to_owned(),
+        })
+        .await
+        .expect("prompts_get over E2EE");
+    match prompt_doc {
+        RpcResponse::PromptsGet(doc) => {
+            assert_eq!(doc.id, "prompt-1");
+            assert!(doc.body.contains("review"));
+        }
+        other => panic!("expected PromptsGet, got {other:?}"),
+    }
+
+    let notify_status = manager
+        .send_rpc(RpcRequest::NotifyChannelsStatus)
+        .await
+        .expect("notify_channels_status over E2EE");
+    match notify_status {
+        RpcResponse::NotifyChannelsStatus {
+            always_external,
+            channels,
+        } => {
+            assert!(always_external);
+            assert_eq!(channels.len(), 1);
+            assert_eq!(channels[0].redacted_target, "https://ntfy.sh/<redacted>");
+        }
+        other => panic!("expected NotifyChannelsStatus, got {other:?}"),
+    }
+
+    let notify_test = manager
+        .send_rpc(RpcRequest::NotifyChannelTest {
+            channel_id: "ch-1".to_owned(),
+        })
+        .await
+        .expect("notify_channel_test over E2EE");
+    match notify_test {
+        RpcResponse::NotifyChannelTest {
+            ok,
+            status_code,
+            error,
+        } => {
+            assert!(ok);
+            assert_eq!(status_code, Some(200));
+            assert!(error.is_none());
+        }
+        other => panic!("expected NotifyChannelTest, got {other:?}"),
+    }
+
     manager.disconnect().await;
     direct.stop().await;
+}
+
+#[tokio::test]
+async fn e2e_multi_host_concurrent_pool_isolation_endpoint_reconnect_and_bounds() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(MobileStore::open(dir.path().to_path_buf()).unwrap());
+    let notifier = Arc::new(RecordingNotificationDispatcher::new());
+    let manager = MobileConnectionManager::new(
+        Arc::clone(&store),
+        notifier.clone(),
+        fast_config(false),
+    );
+
+    // Verify NativeCapabilities no longer advertises voiceDictation (R1).
+    let caps_json =
+        serde_json::to_string(&cliora_mobile_lib::commands::mobile_native_capabilities()).unwrap();
+    assert!(
+        !caps_json.contains("voiceDictation"),
+        "NativeCapabilities must omit voiceDictation: {caps_json}"
+    );
+
+    let host_a = MockHostState::new("Host Alpha", None);
+    let host_b = MockHostState::new("Host Beta", None);
+    let srv_a = MockDirectServer::start(host_a.clone()).await;
+    let srv_b = MockDirectServer::start(host_b.clone()).await;
+    host_a.set_endpoints(vec![EndpointCandidate::new(
+        TransportKind::Lan,
+        srv_a.ws_url(),
+    )]);
+    host_b.set_endpoints(vec![EndpointCandidate::new(
+        TransportKind::Lan,
+        srv_b.ws_url(),
+    )]);
+
+    let paired_a = manager
+        .pair_with_uri(&host_a.issue_pairing_uri(None), Some("MultiHostPhone"))
+        .await
+        .expect("pair A");
+    let paired_b = manager
+        .pair_with_uri(&host_b.issue_pairing_uri(None), None)
+        .await
+        .expect("pair B");
+
+    // Concurrently connect all enabled hosts (both Alpha & Beta).
+    let statuses = manager
+        .connect_enabled_hosts()
+        .await
+        .expect("connect enabled hosts");
+    assert_eq!(
+        statuses.get(&paired_a.host.host_id).map(|s| s.state),
+        Some(ConnectionState::Connected)
+    );
+    assert_eq!(
+        statuses.get(&paired_b.host.host_id).map(|s| s.state),
+        Some(ConnectionState::Connected)
+    );
+
+    // Switching active host to Alpha MUST NOT disconnect Beta.
+    let active_status = manager
+        .select_host(&paired_a.host.host_id, true)
+        .await
+        .expect("select A");
+    assert_eq!(active_status.state, ConnectionState::Connected);
+    assert_eq!(
+        manager.status_for_host(&paired_b.host.host_id).state,
+        ConnectionState::Connected
+    );
+
+    // Background Host Beta emits AttentionUpdated -> local notification carries Beta's hostId/hostName!
+    host_b.push_event(RemoteEvent::AttentionUpdated {
+        items: vec![AttentionItem {
+            item_id: "beta-attn-1".to_owned(),
+            kind: AttentionKind::Approval,
+            session_id: Some("acp-beta-1".to_owned()),
+            session_kind: SessionKind::Acp,
+            host_label: "local".to_owned(),
+            target_id: None,
+            title: "Run cargo test".to_owned(),
+            project_name: Some("beta-proj".to_owned()),
+            tool_id: Some("claude".to_owned()),
+            summary: "needs approval".to_owned(),
+            pending_count: 1,
+            expires_at: None,
+            updated_at: unix_now_secs(),
+            secret_aliases: vec![],
+        }],
+        secret_notices: vec![],
+    });
+
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let notes = notifier.snapshot();
+            if notes
+                .iter()
+                .any(|n| n.host_id == paired_b.host.host_id && n.session_id.as_deref() == Some("acp-beta-1"))
+            {
+                assert!(notes
+                    .iter()
+                    .any(|n| n.host_id == paired_b.host.host_id && n.host_name == "Host Beta"));
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("background host Beta notification delivered with Beta host_id");
+
+    // Explicit host_id RPC routing targets Beta while Alpha remains active.
+    let beta_status_rpc = manager
+        .send_rpc_for_host(Some(&paired_b.host.host_id), RpcRequest::HostStatus)
+        .await
+        .expect("explicit RPC to Beta");
+    match beta_status_rpc {
+        RpcResponse::HostStatus(st) => assert_eq!(st.host_name, "Host Beta"),
+        other => panic!("expected HostStatus for Beta, got {other:?}"),
+    }
+
+    // Host Beta shuts down -> Alpha stays completely unaffected!
+    host_b.push_event(RemoteEvent::HostShuttingDown {
+        reason: "host_stopped".to_owned(),
+    });
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if manager.status_for_host(&paired_b.host.host_id).state == ConnectionState::HostOffline {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("Beta transitioned to HostOffline");
+    assert_eq!(
+        manager.status_for_host(&paired_a.host.host_id).state,
+        ConnectionState::Connected
+    );
+    let alpha_still_ok = manager
+        .send_rpc(RpcRequest::HostStatus)
+        .await
+        .expect("Alpha unaffected by Beta shutdown");
+    assert!(matches!(alpha_still_ok, RpcResponse::HostStatus(_)));
+
+    // Updating Beta's endpoints to a new live direct server immediately triggers reconnect!
+    srv_b.stop().await;
+    let srv_b2 = MockDirectServer::start(host_b.clone()).await;
+    let updated = manager
+        .update_host_endpoints(
+            &paired_b.host.host_id,
+            vec![EndpointCandidate::new(TransportKind::Lan, srv_b2.ws_url())],
+        )
+        .await
+        .expect("update Beta endpoints and reconnect");
+    assert_eq!(updated.endpoints[0].url, srv_b2.ws_url());
+    assert_eq!(
+        manager.status_for_host(&paired_b.host.host_id).state,
+        ConnectionState::Connected
+    );
+
+    // Invalid endpoints are rejected without disturbing existing connection.
+    assert!(manager
+        .update_host_endpoints(
+            &paired_b.host.host_id,
+            vec![EndpointCandidate::new(TransportKind::Lan, "http://bad")],
+        )
+        .await
+        .is_err());
+    assert_eq!(
+        manager.status_for_host(&paired_b.host.host_id).state,
+        ConnectionState::Connected
+    );
+
+    // Disabling Beta disconnects Beta while keeping Alpha connected.
+    let disabled_b = manager
+        .set_host_enabled(&paired_b.host.host_id, false)
+        .await
+        .expect("disable Beta");
+    assert!(!disabled_b.enabled);
+    assert_eq!(
+        manager.status_for_host(&paired_b.host.host_id).state,
+        ConnectionState::HostOffline
+    );
+    assert_eq!(
+        manager.status_for_host(&paired_a.host.host_id).state,
+        ConnectionState::Connected
+    );
+
+    // Re-enabling Beta reconnects Beta automatically.
+    let reenabled_b = manager
+        .set_host_enabled(&paired_b.host.host_id, true)
+        .await
+        .expect("re-enable Beta");
+    assert!(reenabled_b.enabled);
+    assert_eq!(
+        manager.status_for_host(&paired_b.host.host_id).state,
+        ConnectionState::Connected
+    );
+
+    // Pool concurrency bound: connect 5 more hosts (total 7) -> at most MAX_CONCURRENT_HOSTS (6) live.
+    let mut extra_servers = Vec::new();
+    for idx in 0..5 {
+        let h = MockHostState::new(&format!("Extra-{idx}"), None);
+        let srv = MockDirectServer::start(h.clone()).await;
+        h.set_endpoints(vec![EndpointCandidate::new(
+            TransportKind::Lan,
+            srv.ws_url(),
+        )]);
+        let p = manager
+            .pair_with_uri(&h.issue_pairing_uri(None), None)
+            .await
+            .expect("pair extra");
+        manager
+            .connect_host(Some(&p.host.host_id))
+            .await
+            .expect("connect extra");
+        extra_servers.push(srv);
+    }
+    let connected_count = manager
+        .all_connection_statuses()
+        .values()
+        .filter(|st| st.state == ConnectionState::Connected)
+        .count();
+    assert!(
+        connected_count <= cliora_mobile_lib::connection::MAX_CONCURRENT_HOSTS,
+        "expected <= {} concurrent connected hosts, got {}",
+        cliora_mobile_lib::connection::MAX_CONCURRENT_HOSTS,
+        connected_count
+    );
+
+    manager.disconnect_all().await;
+    for srv in extra_servers {
+        srv.stop().await;
+    }
+    srv_a.stop().await;
+    srv_b2.stop().await;
 }

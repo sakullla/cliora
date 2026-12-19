@@ -1342,9 +1342,20 @@ export function computeDiffLineNumberDigits(rows: readonly NumberedDiffRow[]): n
   return Math.max(2, String(maxLine).length);
 }
 
+function stripVerbatimPrefix(pathStr: string): string {
+  const trimmed = pathStr.trim();
+  if (trimmed.startsWith('\\\\?\\UNC\\') || trimmed.startsWith('\\\\?\\unc\\')) {
+    return `\\\\${trimmed.slice(8)}`;
+  }
+  if (trimmed.startsWith('\\\\?\\')) {
+    return trimmed.slice(4);
+  }
+  return trimmed;
+}
+
 /** Formats a directory path concisely for mobile session cards (last 2 segments). */
 export function formatCompactPath(pathStr: string | null | undefined): string {
-  const raw = (pathStr ?? '').trim();
+  const raw = stripVerbatimPrefix(pathStr ?? '');
   if (!raw) return '';
   const parts = raw.replace(/\\/g, '/').split('/').filter(Boolean);
   if (parts.length <= 2) return raw;
@@ -1676,7 +1687,7 @@ export function extractDirectoryBasename(
   rawPath: string | null | undefined,
   fallback = '',
 ): string {
-  const trimmed = (rawPath ?? '').trim();
+  const trimmed = stripVerbatimPrefix(rawPath ?? '');
   if (!trimmed) return fallback;
   const normalized = trimmed.replace(/\\/g, '/').replace(/\/+$/g, '');
   if (!normalized || /^[A-Za-z]:$/.test(normalized)) {

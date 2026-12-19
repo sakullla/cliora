@@ -1,5 +1,7 @@
 //! Tauri 2 Mobile IPC commands exposed to the companion React/TypeScript frontend (`mobile-app/src/`).
 
+use std::collections::HashMap;
+
 use mobile_protocol::{
     ConnectionState, DevicePlatform, EndpointCandidate, ErrorCode, OfflineOverviewCache,
     RpcRequest, RpcResponse,
@@ -12,7 +14,7 @@ use crate::connection::{
 };
 use crate::storage::{
     detect_device_platform, unix_now_secs, DeviceIdentitySummary, HostListResponse,
-    HostProfileSummary,
+    HostProfileSummary, StoreError,
 };
 use crate::sync::HostSyncCursors;
 use crate::transport::{inspect_pairing_uri, PairingTicketPreview, TransportError};
@@ -99,6 +101,21 @@ impl From<ClientError> for CommandError {
                 message: format!("No offline overview cache stored for host '{host_id}'"),
                 retryable: false,
             },
+            ClientError::Store(StoreError::InvalidEndpoints(msg)) => Self {
+                code: "invalid_request".to_owned(),
+                message: msg,
+                retryable: false,
+            },
+            ClientError::Store(StoreError::InvalidHostId(id)) => Self {
+                code: "invalid_request".to_owned(),
+                message: format!("Invalid host identifier: '{id}'"),
+                retryable: false,
+            },
+            ClientError::Store(StoreError::HostNotFound(id)) => Self {
+                code: "not_found".to_owned(),
+                message: format!("Host '{id}' not found"),
+                retryable: false,
+            },
             other => Self {
                 code: "internal_error".to_owned(),
                 message: other.to_string(),
@@ -139,7 +156,6 @@ pub struct NativeCapabilities {
     pub native_notifications: bool,
     pub camera_qr_scanner: bool,
     pub photo_picker: bool,
-    pub voice_dictation: bool,
 }
 
 #[tauri::command]
@@ -222,16 +238,40 @@ pub async fn mobile_remove_host(
 }
 
 #[tauri::command]
-pub fn mobile_update_host_endpoints(
+pub async fn mobile_update_host_endpoints(
     state: State<'_, MobileAppState>,
     host_id: String,
     endpoints: Vec<EndpointCandidate>,
 ) -> Result<HostProfileSummary, CommandError> {
     state
         .manager
-        .store()
         .update_host_endpoints(&host_id, endpoints)
-        .map_err(|err| CommandError::from(ClientError::Store(err)))
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn mobile_set_host_enabled(
+    state: State<'_, MobileAppState>,
+    host_id: String,
+    enabled: bool,
+) -> Result<HostProfileSummary, CommandError> {
+    state
+        .manager
+        .set_host_enabled(&host_id, enabled)
+        .await
+        .map_err(Into::into)
+}
+
+#[tauri::command]
+pub async fn mobile_connect_enabled_hosts(
+    state: State<'_, MobileAppState>,
+) -> Result<HashMap<String, ConnectionStatus>, CommandError> {
+    state
+        .manager
+        .connect_enabled_hosts()
+        .await
+        .map_err(Into::into)
 }
 
 #[tauri::command]
@@ -243,7 +283,10 @@ pub async fn mobile_connect(
         Ok(status) => Ok(status),
         Err(ClientError::Transport(
             TransportError::HostOffline { .. } | TransportError::Unreachable { .. },
-        )) => Ok(state.manager.status()),
+        )) => Ok(match host_id.as_deref().filter(|s| !s.trim().is_empty()) {
+            Some(id) => state.manager.status_for_host(id),
+            None => state.manager.status(),
+        }),
         Err(err) => Err(err.into()),
     }
 }
@@ -251,13 +294,27 @@ pub async fn mobile_connect(
 #[tauri::command]
 pub async fn mobile_disconnect(
     state: State<'_, MobileAppState>,
+    host_id: Option<String>,
 ) -> Result<ConnectionStatus, CommandError> {
-    Ok(state.manager.disconnect().await)
+    Ok(state.manager.disconnect_host(host_id.as_deref()).await)
 }
 
 #[tauri::command]
-pub fn mobile_get_connection_status(state: State<'_, MobileAppState>) -> ConnectionStatus {
-    state.manager.status()
+pub fn mobile_get_connection_status(
+    state: State<'_, MobileAppState>,
+    host_id: Option<String>,
+) -> ConnectionStatus {
+    match host_id.as_deref().filter(|s| !s.trim().is_empty()) {
+        Some(id) => state.manager.status_for_host(id),
+        None => state.manager.status(),
+    }
+}
+
+#[tauri::command]
+pub fn mobile_get_all_connection_statuses(
+    state: State<'_, MobileAppState>,
+) -> HashMap<String, ConnectionStatus> {
+    state.manager.all_connection_statuses()
 }
 
 #[tauri::command]
@@ -283,8 +340,13 @@ pub async fn mobile_notify_foreground(
 pub async fn mobile_send_rpc(
     state: State<'_, MobileAppState>,
     request: RpcRequest,
+    host_id: Option<String>,
 ) -> Result<RpcResponse, CommandError> {
-    state.manager.send_rpc(request).await.map_err(Into::into)
+    state
+        .manager
+        .send_rpc_for_host(host_id.as_deref(), request)
+        .await
+        .map_err(Into::into)
 }
 
 #[tauri::command]
@@ -330,6 +392,7 @@ pub fn mobile_dispatch_local_notification(
     kind: Option<String>,
     session_id: Option<String>,
     session_kind: Option<String>,
+    host_id: Option<String>,
 ) -> bool {
     state.manager.dispatch_local_notification(
         &title,
@@ -337,6 +400,7 @@ pub fn mobile_dispatch_local_notification(
         kind.as_deref(),
         session_id,
         session_kind.as_deref(),
+        host_id.as_deref(),
     )
 }
 
@@ -349,6 +413,5 @@ pub fn mobile_native_capabilities() -> NativeCapabilities {
         native_notifications: true,
         camera_qr_scanner: is_mobile,
         photo_picker: true,
-        voice_dictation: true,
     }
 }

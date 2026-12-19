@@ -27,6 +27,7 @@ import {
   WebPublicIdentity,
 } from './crypto.ts';
 import { decodeBase64, unixNowSecs } from './encoding.ts';
+import { validateAndNormalizeEndpoints } from './routing.ts';
 
 export interface StorageLike {
   getItem(key: string): string | null;
@@ -70,6 +71,7 @@ export interface StoredWebHostProfile {
   pairedAt: number;
   lastConnectedAt?: number | null;
   lastTransport?: TransportKind | null;
+  enabled?: boolean;
 }
 
 interface StoredHostsIndex {
@@ -110,6 +112,7 @@ export function toHostProfileSummary(profile: StoredWebHostProfile): HostProfile
     pairedAt: profile.pairedAt,
     lastConnectedAt: profile.lastConnectedAt ?? null,
     lastTransport: profile.lastTransport ?? null,
+    enabled: profile.enabled !== false,
   };
 }
 
@@ -288,7 +291,11 @@ export class WebMobileStore {
       );
     }
     const index = this.loadHostsIndex();
-    index.hosts[profile.hostId] = { ...profile, endpoints: profile.endpoints.map((e) => ({ ...e })) };
+    index.hosts[profile.hostId] = {
+      ...profile,
+      enabled: profile.enabled !== false,
+      endpoints: profile.endpoints.map((e) => ({ ...e })),
+    };
     if (makeActive || !index.activeHostId) {
       index.activeHostId = profile.hostId;
     }
@@ -329,7 +336,20 @@ export class WebMobileStore {
     if (!host) {
       throw new ProtocolEngineError('not_found', `Host '${hostId}' not found`);
     }
-    host.endpoints = endpoints.map((e) => ({ ...e }));
+    const hasRelayRoom = Boolean(host.relayRoomId && host.relayRoomId.trim().length > 0);
+    host.endpoints = validateAndNormalizeEndpoints(endpoints, hasRelayRoom);
+    this.saveHostsIndex(index);
+    return toHostProfileSummary(host);
+  }
+
+  setHostEnabled(hostId: string, enabled: boolean): HostProfileSummary {
+    validateHostId(hostId);
+    const index = this.loadHostsIndex();
+    const host = index.hosts[hostId];
+    if (!host) {
+      throw new ProtocolEngineError('not_found', `Host '${hostId}' not found`);
+    }
+    host.enabled = Boolean(enabled);
     this.saveHostsIndex(index);
     return toHostProfileSummary(host);
   }

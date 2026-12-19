@@ -14,7 +14,7 @@ The following native mobile packaging and real-device capabilities **cannot** be
 
 1. **iOS Xcode Project / IPA Packaging & Signing (macOS + Xcode required)**
    - Requires macOS, Xcode 15+, Apple Developer signing certificates/provisioning profiles, CocoaPods/Swift toolchain, and Rust Apple targets (`aarch64-apple-ios`, `aarch64-apple-ios-sim`).
-   - Real-device iOS camera QR scanning, system microphone dictation, and iOS APNs/local notification banner delivery are unverified on Linux.
+   - Real-device iOS camera QR scanning and iOS APNs/local notification banner delivery are unverified on Linux.
 2. **Android SDK / NDK / APK & AAB Packaging & Signing (Android SDK/NDK/JDK required)**
    - Requires JDK 17+, Android SDK (`minSdkVersion = 26`), Android NDK (r25c+), Gradle, and Rust Android targets (`aarch64-linux-android`, `armv7-linux-androideabi`, `x86_64-linux-android`).
    - Real-device Android APK/AAB installation, camera QR scanning, Android runtime notification permissions (`POST_NOTIFICATIONS`), and background WebSocket suspension behavior are unverified on Linux.
@@ -60,7 +60,6 @@ Run the patch command after every Android project initialization, as in CI. It a
 Ensure the generated `AndroidManifest.xml` includes:
 - `android.permission.INTERNET` (LAN/Tailscale/Tunnel/Relay WebSocket transport)
 - `android.permission.CAMERA` (optional QR pairing scan & photo attachment capture)
-- `android.permission.RECORD_AUDIO` (optional voice dictation input)
 - `android.permission.POST_NOTIFICATIONS` (Android 13+ local notifications via `tauri-plugin-notification`)
 
 For LAN/Tailscale clear-text `ws://` local development on Android 9+, configure `network_security_config.xml` to allow local private IP ranges (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10`) while keeping public endpoints TLS-only (`wss://`). Note that all application payloads remain ChaCha20-Poly1305 end-to-end encrypted regardless of transport.
@@ -97,4 +96,3 @@ npx tauri ios build --export-method app-store-connect
 - `NSLocalNetworkUsageDescription`: Discover and connect directly to your paired Cliora desktop on LAN/Tailscale.
 - `NSCameraUsageDescription`: Scan Cliora desktop pairing QR codes and capture photos to attach to ACP prompts.
 - `NSPhotoLibraryUsageDescription`: Attach photos from your library to ACP prompts.
-- `NSMicrophoneUsageDescription` / `NSSpeechRecognitionUsageDescription`: Optional voice dictation for ACP prompt input.

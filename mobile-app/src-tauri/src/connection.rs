@@ -1,16 +1,18 @@
-//! Managed E2EE companion connection lifecycle, RPC multiplexer, exponential-backoff reconnect,
-//! explicit three-state status (`reconnecting` / `host_offline` / `session_ended`), per-host
-//! catch-up isolation, and offline read-only overview cache fallback (R1–R3, R8–R10).
+//! Managed E2EE companion connection lifecycle, bounded multi-host concurrent connection pool,
+//! RPC multiplexer, exponential-backoff reconnect, explicit three-state status
+//! (`reconnecting` / `host_offline` / `session_ended`), per-host catch-up isolation,
+//! and offline read-only overview cache fallback (R1–R3, R5, R6, R8–R10).
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use futures_util::future::join_all;
 use mobile_protocol::{
-    ConnectionState, DevicePermission, ErrorCode, OfflineOverviewCache, OverviewSnapshotPayload,
-    RemoteEvent, RpcErrorPayload, RpcRequest, RpcResponse, RpcResult, SubscribeResult,
-    TransportKind, WireMessage,
+    ConnectionState, DevicePermission, EndpointCandidate, ErrorCode, OfflineOverviewCache,
+    OverviewSnapshotPayload, RemoteEvent, RpcErrorPayload, RpcRequest, RpcResponse, RpcResult,
+    SubscribeResult, TransportKind, WireMessage,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -30,6 +32,9 @@ use crate::transport::{
 
 const EVENT_BROADCAST_CAPACITY: usize = 512;
 const RPC_CHANNEL_CAPACITY: usize = 128;
+
+/// Maximum number of desktop hosts kept concurrently connected in the connection pool (R6).
+pub const MAX_CONCURRENT_HOSTS: usize = 6;
 
 /// Tunable connection, RPC, heartbeat, and reconnect parameters.
 #[derive(Clone, Debug)]
@@ -195,21 +200,118 @@ impl LiveSessionHandle {
     }
 }
 
-struct ManagerInner {
-    store: Arc<MobileStore>,
-    sync_registry: Mutex<SyncRegistry>,
+struct HostConnectionSlot {
+    host_id: String,
     status: Mutex<ConnectionStatus>,
     live: Mutex<Option<LiveSessionHandle>>,
     reconnect_task: Mutex<Option<JoinHandle<()>>>,
     generation: AtomicU64,
+    connect_gate: tokio::sync::Mutex<()>,
+    revoked: AtomicBool,
+    last_activity_at: AtomicU64,
+}
+
+impl HostConnectionSlot {
+    fn from_profile(profile: &StoredHostProfile) -> Self {
+        Self::from_summary(&profile.to_summary())
+    }
+
+    fn from_summary(summary: &HostProfileSummary) -> Self {
+        Self {
+            host_id: summary.host_id.clone(),
+            status: Mutex::new(offline_status_for_summary(summary, None)),
+            live: Mutex::new(None),
+            reconnect_task: Mutex::new(None),
+            generation: AtomicU64::new(0),
+            connect_gate: tokio::sync::Mutex::new(()),
+            revoked: AtomicBool::new(false),
+            last_activity_at: AtomicU64::new(summary.last_connected_at.unwrap_or(summary.paired_at)),
+        }
+    }
+
+    fn empty_for(host_id: String) -> Self {
+        Self {
+            host_id: host_id.clone(),
+            status: Mutex::new(ConnectionStatus {
+                host_id: Some(host_id),
+                ..ConnectionStatus::default()
+            }),
+            live: Mutex::new(None),
+            reconnect_task: Mutex::new(None),
+            generation: AtomicU64::new(0),
+            connect_gate: tokio::sync::Mutex::new(()),
+            revoked: AtomicBool::new(false),
+            last_activity_at: AtomicU64::new(0),
+        }
+    }
+
+    fn status(&self) -> ConnectionStatus {
+        self.status
+            .lock()
+            .map(|s| s.clone())
+            .unwrap_or_else(|_| ConnectionStatus {
+                host_id: Some(self.host_id.clone()),
+                ..ConnectionStatus::default()
+            })
+    }
+
+    fn has_live_session(&self) -> bool {
+        self.live.lock().map(|l| l.is_some()).unwrap_or(false)
+    }
+
+    fn stop_tasks(&self) {
+        if let Ok(mut live) = self.live.lock() {
+            if let Some(mut handle) = live.take() {
+                handle.stop_nonblocking();
+            }
+        }
+        if let Ok(mut rec) = self.reconnect_task.lock() {
+            if let Some(task) = rec.take() {
+                task.abort();
+            }
+        }
+    }
+}
+
+fn offline_status_for_summary(
+    host: &HostProfileSummary,
+    reason: Option<String>,
+) -> ConnectionStatus {
+    ConnectionStatus {
+        host_id: Some(host.host_id.clone()),
+        host_name: Some(host.host_name.clone()),
+        state: ConnectionState::HostOffline,
+        permission: Some(host.permission),
+        allow_persistent_rules: host.allow_persistent_rules,
+        reason,
+        last_connected_at: host.last_connected_at,
+        ..ConnectionStatus::default()
+    }
+}
+
+struct ManagerInner {
+    store: Arc<MobileStore>,
+    sync_registry: Mutex<SyncRegistry>,
+    active_host_id: Mutex<Option<String>>,
+    slots: Mutex<HashMap<String, Arc<HostConnectionSlot>>>,
     event_tx: broadcast::Sender<CompanionEvent>,
     notifications: NotificationRouter,
     config: ConnectionConfig,
-    connect_gate: tokio::sync::Mutex<()>,
 }
 
-/// Stateful Tauri 2 Mobile companion client engine managing E2EE connections, failover,
-/// per-host isolated catch-up state, offline overview caching, and local notifications.
+impl Drop for ManagerInner {
+    fn drop(&mut self) {
+        if let Ok(slots) = self.slots.lock() {
+            for slot in slots.values() {
+                slot.stop_tasks();
+            }
+        }
+    }
+}
+
+/// Stateful Tauri 2 Mobile companion client engine managing bounded concurrent multi-host E2EE
+/// connections, failover, per-host isolated catch-up state, offline overview caching, and local
+/// notifications.
 #[derive(Clone)]
 pub struct MobileConnectionManager {
     inner: Arc<ManagerInner>,
@@ -222,31 +324,29 @@ impl MobileConnectionManager {
         config: ConnectionConfig,
     ) -> Self {
         let (event_tx, _) = broadcast::channel(EVENT_BROADCAST_CAPACITY);
-        let initial_status = match store.get_active_host() {
-            Ok(Some(host)) => ConnectionStatus {
-                host_id: Some(host.host_id),
-                host_name: Some(host.host_name),
-                state: ConnectionState::HostOffline,
-                permission: Some(host.permission),
-                allow_persistent_rules: host.allow_persistent_rules,
-                last_connected_at: host.last_connected_at,
-                ..ConnectionStatus::default()
-            },
-            _ => ConnectionStatus::default(),
+        let mut slots = HashMap::new();
+        let active_host_id = match store.list_hosts() {
+            Ok(list) => {
+                for host in &list.hosts {
+                    slots.insert(
+                        host.host_id.clone(),
+                        Arc::new(HostConnectionSlot::from_summary(host)),
+                    );
+                }
+                list.active_host_id
+            }
+            Err(_) => None,
         };
 
         Self {
             inner: Arc::new(ManagerInner {
                 store,
                 sync_registry: Mutex::new(SyncRegistry::default()),
-                status: Mutex::new(initial_status),
-                live: Mutex::new(None),
-                reconnect_task: Mutex::new(None),
-                generation: AtomicU64::new(0),
+                active_host_id: Mutex::new(active_host_id),
+                slots: Mutex::new(slots),
                 event_tx,
                 notifications: NotificationRouter::new(dispatcher),
                 config,
-                connect_gate: tokio::sync::Mutex::new(()),
             }),
         }
     }
@@ -259,12 +359,45 @@ impl MobileConnectionManager {
         self.inner.event_tx.subscribe()
     }
 
+    /// Return the connection status of the currently active host (or default offline if none).
     pub fn status(&self) -> ConnectionStatus {
-        self.inner
-            .status
-            .lock()
-            .map(|s| s.clone())
-            .unwrap_or_default()
+        let active_id = self.current_active_host_id();
+        match active_id {
+            Some(id) => self.status_for_host(&id),
+            None => ConnectionStatus::default(),
+        }
+    }
+
+    /// Return the connection status of a specific paired host.
+    pub fn status_for_host(&self, host_id: &str) -> ConnectionStatus {
+        if let Some(slot) = self.get_existing_slot(host_id) {
+            return slot.status();
+        }
+        if let Ok(Some(host)) = self.inner.store.get_host(host_id) {
+            let slot = self.get_or_create_slot_for_profile(&host);
+            return slot.status();
+        }
+        ConnectionStatus {
+            host_id: Some(host_id.to_owned()),
+            ..ConnectionStatus::default()
+        }
+    }
+
+    /// Return connection statuses for every paired host keyed by `host_id` (R6).
+    pub fn all_connection_statuses(&self) -> HashMap<String, ConnectionStatus> {
+        let mut out = HashMap::new();
+        if let Ok(list) = self.inner.store.list_hosts() {
+            for host in list.hosts {
+                let slot = self.get_or_create_slot_for_summary(&host);
+                out.insert(host.host_id, slot.status());
+            }
+        }
+        if let Ok(slots) = self.inner.slots.lock() {
+            for (host_id, slot) in slots.iter() {
+                out.entry(host_id.clone()).or_insert_with(|| slot.status());
+            }
+        }
+        out
     }
 
     pub fn device_identity_summary(&self) -> Result<DeviceIdentitySummary, ClientError> {
@@ -294,12 +427,7 @@ impl MobileConnectionManager {
         host_id: Option<&str>,
     ) -> Result<ConnectionState, ClientError> {
         let target_id = self.resolve_host_id(host_id)?;
-        let status = self.status();
-        let host_state = if status.host_id.as_deref() == Some(target_id.as_str()) {
-            status.state
-        } else {
-            ConnectionState::HostOffline
-        };
+        let host_state = self.status_for_host(&target_id).state;
         let state = self
             .inner
             .sync_registry
@@ -310,7 +438,8 @@ impl MobileConnectionManager {
     }
 
     /// Pair with a desktop host using a scanned QR or pasted `cliora-pair://v1/...` URI,
-    /// persisting the verified host profile and selecting it as active.
+    /// persisting the verified host profile and selecting it as active without disrupting
+    /// other enabled hosts' concurrent connections.
     pub async fn pair_with_uri(
         &self,
         uri: &str,
@@ -333,10 +462,20 @@ impl MobileConnectionManager {
         .await?;
 
         let host_summary = self.inner.store.upsert_host(profile, true)?;
-        // Immediately tear down any active session or reconnect loop bound to a previous host
-        // before publishing `HostSwitched` so RPCs and live events can never leak across hosts.
-        self.disconnect_internal(Some(&host_summary), Some("paired".to_owned()))
-            .await;
+        self.set_active_host_id(Some(host_summary.host_id.clone()));
+
+        // Reset only the newly paired host's slot so re-pairing clears any prior revocation/session
+        // without tearing down other enabled hosts.
+        let slot = self.get_or_create_slot_for_summary(&host_summary);
+        slot.revoked.store(false, Ordering::Release);
+        disconnect_slot_inner(
+            &self.inner,
+            &slot,
+            Some(&host_summary),
+            Some("paired".to_owned()),
+        )
+        .await;
+
         let _ = self.inner.event_tx.send(CompanionEvent::HostSwitched {
             host_id: host_summary.host_id.clone(),
         });
@@ -348,86 +487,189 @@ impl MobileConnectionManager {
         })
     }
 
-    /// Switch the active desktop host, isolating live connections, sync cursors, and overview caches.
+    /// Switch the active desktop host WITHOUT disconnecting other enabled hosts in the pool.
     pub async fn select_host(
         &self,
         host_id: &str,
         auto_connect: bool,
     ) -> Result<ConnectionStatus, ClientError> {
         let host_summary = self.inner.store.set_active_host(host_id)?;
-        self.disconnect_internal(Some(&host_summary), None).await;
+        self.set_active_host_id(Some(host_summary.host_id.clone()));
+        let slot = self.get_or_create_slot_for_summary(&host_summary);
+        slot.last_activity_at
+            .store(unix_now_secs(), Ordering::Release);
+
         let _ = self.inner.event_tx.send(CompanionEvent::HostSwitched {
             host_id: host_summary.host_id.clone(),
         });
 
-        if auto_connect {
+        if auto_connect && host_summary.enabled {
+            let current = slot.status();
+            if current.state == ConnectionState::Connected && slot.has_live_session() {
+                return Ok(current);
+            }
             match self.connect_host(Some(&host_summary.host_id)).await {
                 Ok(status) => Ok(status),
                 Err(ClientError::Transport(
                     TransportError::HostOffline { .. } | TransportError::Unreachable { .. },
-                )) => Ok(self.status()),
+                )) => Ok(self.status_for_host(&host_summary.host_id)),
                 Err(err) => Err(err),
             }
         } else {
-            Ok(self.status())
+            Ok(slot.status())
         }
     }
 
-    /// Remove a paired desktop host, disconnect if active, and purge its isolated cursors & cache.
+    /// Remove a paired desktop host, disconnect its slot if active or background, and purge its
+    /// isolated cursors & cache without affecting other paired hosts.
     pub async fn remove_host(&self, host_id: &str) -> Result<HostListResponse, ClientError> {
-        let is_active = self.status().host_id.as_deref() == Some(host_id);
-        if is_active {
-            self.disconnect_internal(None, Some("host_removed".to_owned()))
-                .await;
+        let was_active = self.current_active_host_id().as_deref() == Some(host_id);
+        if let Some(slot) = self.get_existing_slot(host_id) {
+            disconnect_slot_inner(&self.inner, &slot, None, Some("host_removed".to_owned())).await;
+        }
+        if let Ok(mut slots) = self.inner.slots.lock() {
+            slots.remove(host_id);
         }
         self.inner.store.remove_host(host_id)?;
         if let Ok(mut reg) = self.inner.sync_registry.lock() {
             reg.remove_host(host_id);
         }
         let hosts = self.inner.store.list_hosts()?;
-        if is_active {
+        if was_active {
+            self.set_active_host_id(hosts.active_host_id.clone());
             if let Some(next_id) = hosts.active_host_id.as_deref() {
-                if let Ok(Some(next_host)) = self.inner.store.get_host(next_id) {
-                    let summary = next_host.to_summary();
-                    self.disconnect_internal(Some(&summary), None).await;
-                }
+                let next_status = self.status_for_host(next_id);
+                let _ = self
+                    .inner
+                    .event_tx
+                    .send(CompanionEvent::ConnectionStatusChanged(next_status));
+                let _ = self.inner.event_tx.send(CompanionEvent::HostSwitched {
+                    host_id: next_id.to_owned(),
+                });
+            } else {
+                let _ = self
+                    .inner
+                    .event_tx
+                    .send(CompanionEvent::ConnectionStatusChanged(
+                        ConnectionStatus::default(),
+                    ));
             }
         }
         Ok(hosts)
     }
 
+    /// Validate, persist, and immediately trigger reconnection for updated host endpoints (R6).
+    pub async fn update_host_endpoints(
+        &self,
+        host_id: &str,
+        endpoints: Vec<EndpointCandidate>,
+    ) -> Result<HostProfileSummary, ClientError> {
+        let summary = self
+            .inner
+            .store
+            .update_host_endpoints(host_id, endpoints)?;
+        if summary.enabled {
+            if let Some(host) = self.inner.store.get_host(host_id)? {
+                let slot = self.get_or_create_slot_for_profile(&host);
+                if !slot.revoked.load(Ordering::Acquire) {
+                    let _ = self.connect_slot(&host).await;
+                }
+            }
+        }
+        Ok(summary)
+    }
+
+    /// Enable or disable a paired host, immediately disconnecting when disabled or connecting when enabled (R6).
+    pub async fn set_host_enabled(
+        &self,
+        host_id: &str,
+        enabled: bool,
+    ) -> Result<HostProfileSummary, ClientError> {
+        let summary = self.inner.store.set_host_enabled(host_id, enabled)?;
+        if !enabled {
+            let slot = self.get_or_create_slot_for_summary(&summary);
+            disconnect_slot_inner(
+                &self.inner,
+                &slot,
+                Some(&summary),
+                Some("host_disabled".to_owned()),
+            )
+            .await;
+        } else if let Some(host) = self.inner.store.get_host(host_id)? {
+            let slot = self.get_or_create_slot_for_profile(&host);
+            if !slot.has_live_session() && !slot.revoked.load(Ordering::Acquire) {
+                let _ = self.connect_slot(&host).await;
+            }
+        }
+        Ok(summary)
+    }
+
+    /// Concurrently connect up to `MAX_CONCURRENT_HOSTS` enabled hosts, prioritizing the active
+    /// host first and isolating failures per host (R6).
+    pub async fn connect_enabled_hosts(&self) -> Result<HashMap<String, ConnectionStatus>, ClientError> {
+        let candidates = self.select_enabled_hosts_to_connect()?;
+        let futs = candidates.into_iter().map(|host| async move {
+            let slot = self.get_or_create_slot_for_profile(&host);
+            if slot.has_live_session() || slot.revoked.load(Ordering::Acquire) {
+                return;
+            }
+            let _ = self.connect_slot(&host).await;
+        });
+        let _ = join_all(futs).await;
+        Ok(self.all_connection_statuses())
+    }
+
     /// Connect to the specified (or active) desktop host with full route failover, E2EE handshake,
     /// and automatic `Subscribe` catch-up using that host's isolated cursors.
+    ///
+    /// Does not interrupt other concurrently connected hosts (unless the `MAX_CONCURRENT_HOSTS`
+    /// pool limit requires evicting the least-recently-active background host).
     pub async fn connect_host(
         &self,
         host_id: Option<&str>,
     ) -> Result<ConnectionStatus, ClientError> {
-        let _gate = self.inner.connect_gate.lock().await;
         let host = self.resolve_stored_host(host_id)?;
-        let _ = self.inner.store.set_active_host(&host.host_id)?;
+        if self.current_active_host_id().is_none() {
+            let _ = self.inner.store.set_active_host(&host.host_id)?;
+            self.set_active_host_id(Some(host.host_id.clone()));
+        }
+        self.connect_slot(&host).await
+    }
 
-        // Cancel any previous session or reconnect loop and bump generation.
-        self.stop_active_tasks_locked();
-        let generation = self.inner.generation.fetch_add(1, Ordering::AcqRel) + 1;
+    async fn connect_slot(&self, host: &StoredHostProfile) -> Result<ConnectionStatus, ClientError> {
+        enforce_concurrent_host_limit_inner(&self.inner, &host.host_id).await;
 
-        self.set_status(ConnectionStatus {
-            host_id: Some(host.host_id.clone()),
-            host_name: Some(host.host_name.clone()),
-            state: ConnectionState::Reconnecting,
-            active_transport: None,
-            active_endpoint: None,
-            permission: Some(host.permission),
-            allow_persistent_rules: host.allow_persistent_rules,
-            session_binding_id: None,
-            reason: Some("connecting".to_owned()),
-            attempt_count: 1,
-            last_connected_at: host.last_connected_at,
-            route_attempts: Vec::new(),
-        });
+        let slot = self.get_or_create_slot_for_profile(host);
+        let _gate = slot.connect_gate.lock().await;
+
+        slot.stop_tasks();
+        slot.revoked.store(false, Ordering::Release);
+        slot.last_activity_at
+            .store(unix_now_secs(), Ordering::Release);
+        let generation = slot.generation.fetch_add(1, Ordering::AcqRel) + 1;
+
+        set_slot_status_inner(
+            &self.inner,
+            &slot,
+            ConnectionStatus {
+                host_id: Some(host.host_id.clone()),
+                host_name: Some(host.host_name.clone()),
+                state: ConnectionState::Reconnecting,
+                active_transport: None,
+                active_endpoint: None,
+                permission: Some(host.permission),
+                allow_persistent_rules: host.allow_persistent_rules,
+                session_binding_id: None,
+                reason: Some("connecting".to_owned()),
+                attempt_count: 1,
+                last_connected_at: host.last_connected_at,
+                route_attempts: Vec::new(),
+            },
+        );
 
         let device_identity = self.inner.store.device_identity()?;
         match connect_and_handshake(
-            &host,
+            host,
             &device_identity,
             unix_now_secs(),
             &self.inner.config.transport,
@@ -435,20 +677,20 @@ impl MobileConnectionManager {
         .await
         {
             Ok(established) => {
-                let _ = self.install_established_session(&host, generation, established);
-                // Release `connect_gate` BEFORE awaiting `Subscribe` so immediate session teardown
-                // (e.g. peer closing, rejecting `ClientFinish`, or sending `HostShuttingDown`)
+                let _ =
+                    install_established_session_inner(&self.inner, &slot, host, generation, established);
+                // Release per-host `connect_gate` BEFORE awaiting `Subscribe` so immediate session
+                // teardown (e.g. peer closing, rejecting `ClientFinish`, or sending `HostShuttingDown`)
                 // can acquire `connect_gate` immediately instead of stalling until `rpc_timeout`.
                 drop(_gate);
-                if self
-                    .run_subscribe_catchup(&host.host_id, generation)
+                if run_subscribe_catchup_inner(&self.inner, &slot, generation)
                     .await
                     .is_err()
                 {
                     tokio::task::yield_now().await;
-                    let _sync_gate = self.inner.connect_gate.lock().await;
+                    let _sync_gate = slot.connect_gate.lock().await;
                 }
-                Ok(self.status())
+                Ok(slot.status())
             }
             Err(TransportError::HostOffline { reason, attempts }) => {
                 let status = ConnectionStatus {
@@ -465,11 +707,11 @@ impl MobileConnectionManager {
                     last_connected_at: host.last_connected_at,
                     route_attempts: attempts.clone(),
                 };
-                self.set_status(status);
-                if self.inner.config.auto_reconnect {
+                set_slot_status_inner(&self.inner, &slot, status);
+                if self.inner.config.auto_reconnect && host.enabled {
                     spawn_reconnect_loop(
                         Arc::clone(&self.inner),
-                        host.host_id.clone(),
+                        Arc::clone(&slot),
                         generation,
                         Some(reason.clone()),
                     );
@@ -494,11 +736,11 @@ impl MobileConnectionManager {
                     last_connected_at: host.last_connected_at,
                     route_attempts: attempts.clone(),
                 };
-                self.set_status(status);
-                if self.inner.config.auto_reconnect {
+                set_slot_status_inner(&self.inner, &slot, status);
+                if self.inner.config.auto_reconnect && host.enabled {
                     spawn_reconnect_loop(
                         Arc::clone(&self.inner),
-                        host.host_id.clone(),
+                        Arc::clone(&slot),
                         generation,
                         None,
                     );
@@ -509,79 +751,146 @@ impl MobileConnectionManager {
                 }))
             }
             Err(TransportError::DeviceRevoked(msg)) => {
-                self.set_status(ConnectionStatus {
-                    host_id: Some(host.host_id.clone()),
-                    host_name: Some(host.host_name.clone()),
-                    state: ConnectionState::HostOffline,
-                    permission: Some(host.permission),
-                    allow_persistent_rules: false,
-                    reason: Some(format!("device_revoked: {msg}")),
-                    last_connected_at: host.last_connected_at,
-                    ..ConnectionStatus::default()
-                });
+                slot.revoked.store(true, Ordering::Release);
+                set_slot_status_inner(
+                    &self.inner,
+                    &slot,
+                    ConnectionStatus {
+                        host_id: Some(host.host_id.clone()),
+                        host_name: Some(host.host_name.clone()),
+                        state: ConnectionState::HostOffline,
+                        permission: Some(host.permission),
+                        allow_persistent_rules: false,
+                        reason: Some(format!("device_revoked: {msg}")),
+                        last_connected_at: host.last_connected_at,
+                        ..ConnectionStatus::default()
+                    },
+                );
                 Err(ClientError::Transport(TransportError::DeviceRevoked(msg)))
             }
             Err(other) => {
-                self.set_status(ConnectionStatus {
-                    host_id: Some(host.host_id.clone()),
-                    host_name: Some(host.host_name.clone()),
-                    state: ConnectionState::HostOffline,
-                    permission: Some(host.permission),
-                    allow_persistent_rules: host.allow_persistent_rules,
-                    reason: Some(other.to_string()),
-                    last_connected_at: host.last_connected_at,
-                    ..ConnectionStatus::default()
-                });
+                set_slot_status_inner(
+                    &self.inner,
+                    &slot,
+                    ConnectionStatus {
+                        host_id: Some(host.host_id.clone()),
+                        host_name: Some(host.host_name.clone()),
+                        state: ConnectionState::HostOffline,
+                        permission: Some(host.permission),
+                        allow_persistent_rules: host.allow_persistent_rules,
+                        reason: Some(other.to_string()),
+                        last_connected_at: host.last_connected_at,
+                        ..ConnectionStatus::default()
+                    },
+                );
                 Err(ClientError::Transport(other))
             }
         }
     }
 
-    /// Cleanly disconnect the active desktop session and stop any background reconnect loop.
+    /// Cleanly disconnect the active desktop session and stop its background reconnect loop.
     pub async fn disconnect(&self) -> ConnectionStatus {
-        let active_summary = self
+        self.disconnect_host(None).await
+    }
+
+    /// Cleanly disconnect the specified (or active) host without interrupting other hosts.
+    pub async fn disconnect_host(&self, host_id: Option<&str>) -> ConnectionStatus {
+        let target_id = match self.resolve_host_id(host_id) {
+            Ok(id) => id,
+            Err(_) => return ConnectionStatus::default(),
+        };
+        let host_summary = self
             .inner
             .store
-            .get_active_host()
+            .get_host(&target_id)
             .ok()
             .flatten()
             .map(|h| h.to_summary());
-        self.disconnect_internal(active_summary.as_ref(), Some("disconnected".to_owned()))
-            .await;
-        self.status()
-    }
-
-    /// Trigger immediate reconnection when the mobile app resumes foreground or network changes.
-    pub async fn notify_foreground(&self) -> Result<ConnectionStatus, ClientError> {
-        let current = self.status();
-        if current.state == ConnectionState::Connected {
-            return Ok(current);
-        }
-        let Some(host_id) = current
-            .host_id
-            .clone()
-            .or_else(|| self.inner.store.active_host_id().ok().flatten())
-        else {
-            return Ok(current);
+        let slot = match host_summary.as_ref() {
+            Some(summary) => self.get_or_create_slot_for_summary(summary),
+            None => self.get_or_create_empty_slot(&target_id),
         };
-        match self.connect_host(Some(&host_id)).await {
-            Ok(status) => Ok(status),
-            Err(ClientError::Transport(
-                TransportError::HostOffline { .. } | TransportError::Unreachable { .. },
-            )) => Ok(self.status()),
-            Err(err) => Err(err),
-        }
+        disconnect_slot_inner(
+            &self.inner,
+            &slot,
+            host_summary.as_ref(),
+            Some("disconnected".to_owned()),
+        )
+        .await;
+        slot.status()
     }
 
-    /// Send an encrypted typed `RpcRequest` to the currently connected desktop host and await its
-    /// authenticated `RpcResponse` (updating local catch-up cursors & overview cache automatically).
+    /// Cleanly disconnect all hosts in the connection pool.
+    pub async fn disconnect_all(&self) {
+        let slots: Vec<Arc<HostConnectionSlot>> = self
+            .inner
+            .slots
+            .lock()
+            .map(|m| m.values().cloned().collect())
+            .unwrap_or_default();
+        let futs = slots.into_iter().map(|slot| async move {
+            let summary = self
+                .inner
+                .store
+                .get_host(&slot.host_id)
+                .ok()
+                .flatten()
+                .map(|h| h.to_summary());
+            disconnect_slot_inner(
+                &self.inner,
+                &slot,
+                summary.as_ref(),
+                Some("disconnected".to_owned()),
+            )
+            .await;
+        });
+        let _ = join_all(futs).await;
+    }
+
+    /// Trigger immediate reconnection when the mobile app resumes foreground or network changes,
+    /// reconnecting all disconnected enabled hosts concurrently (up to `MAX_CONCURRENT_HOSTS`).
+    pub async fn notify_foreground(&self) -> Result<ConnectionStatus, ClientError> {
+        let candidates = self.select_enabled_hosts_to_connect()?;
+        if candidates.is_empty() {
+            return Ok(self.status());
+        }
+        let futs = candidates.into_iter().map(|host| async move {
+            let slot = self.get_or_create_slot_for_profile(&host);
+            if slot.has_live_session()
+                || slot.status().state == ConnectionState::Connected
+                || slot.revoked.load(Ordering::Acquire)
+            {
+                return;
+            }
+            let _ = self.connect_slot(&host).await;
+        });
+        let _ = join_all(futs).await;
+        Ok(self.status())
+    }
+
+    /// Send an encrypted typed `RpcRequest` to the active desktop host and await its response.
     pub async fn send_rpc(&self, request: RpcRequest) -> Result<RpcResponse, ClientError> {
-        let (host_id, rpc_tx) = {
-            let guard = self.inner.live.lock().expect("live mutex poisoned");
+        self.send_rpc_for_host(None, request).await
+    }
+
+    /// Send an encrypted typed `RpcRequest` to the specified (or active) desktop host and await its
+    /// authenticated `RpcResponse` (updating local catch-up cursors & overview cache automatically).
+    pub async fn send_rpc_for_host(
+        &self,
+        host_id: Option<&str>,
+        request: RpcRequest,
+    ) -> Result<RpcResponse, ClientError> {
+        let target_id = self.resolve_host_id(host_id)?;
+        let slot = self
+            .get_existing_slot(&target_id)
+            .ok_or(ClientError::NotConnected(ConnectionState::HostOffline))?;
+
+        let rpc_tx = {
+            let guard = slot.live.lock().expect("slot live mutex poisoned");
             let Some(handle) = guard.as_ref() else {
-                return Err(ClientError::NotConnected(self.status().state));
+                return Err(ClientError::NotConnected(slot.status().state));
             };
-            (handle.host_id.clone(), handle.rpc_tx.clone())
+            handle.rpc_tx.clone()
         };
 
         let target_session_id = extract_request_session_id(&request);
@@ -590,16 +899,16 @@ impl MobileConnectionManager {
         rpc_tx
             .send(PendingRpcCall { request, reply_tx })
             .await
-            .map_err(|_| ClientError::NotConnected(self.status().state))?;
+            .map_err(|_| ClientError::NotConnected(slot.status().state))?;
 
         let rpc_result = tokio::time::timeout(self.inner.config.rpc_timeout, reply_rx)
             .await
             .map_err(|_| ClientError::RpcTimeout)?
-            .map_err(|_| ClientError::NotConnected(self.status().state))?;
+            .map_err(|_| ClientError::NotConnected(slot.status().state))?;
 
         match rpc_result {
             Ok(response) => {
-                apply_rpc_response_side_effects(&self.inner, &host_id, &response);
+                apply_rpc_response_side_effects(&self.inner, &slot, &target_id, &response);
                 if is_acp_close && matches!(&response, RpcResponse::ActionAck(_)) {
                     if let Some(session_id) = target_session_id {
                         let info = self
@@ -607,7 +916,7 @@ impl MobileConnectionManager {
                             .sync_registry
                             .lock()
                             .expect("sync_registry poisoned")
-                            .host_mut(&host_id)
+                            .host_mut(&target_id)
                             .mark_session_ended(
                                 &session_id,
                                 "acp_closed".to_owned(),
@@ -615,7 +924,7 @@ impl MobileConnectionManager {
                                 unix_now_secs(),
                             );
                         let _ = self.inner.event_tx.send(CompanionEvent::SessionEnded {
-                            host_id,
+                            host_id: target_id,
                             info,
                         });
                     }
@@ -630,7 +939,7 @@ impl MobileConnectionManager {
                             .sync_registry
                             .lock()
                             .expect("sync_registry poisoned")
-                            .host_mut(&host_id)
+                            .host_mut(&target_id)
                             .mark_session_ended(
                                 &session_id,
                                 error.message.clone(),
@@ -638,7 +947,7 @@ impl MobileConnectionManager {
                                 unix_now_secs(),
                             );
                         let _ = self.inner.event_tx.send(CompanionEvent::SessionEnded {
-                            host_id,
+                            host_id: target_id,
                             info,
                         });
                     }
@@ -656,15 +965,13 @@ impl MobileConnectionManager {
         prefer_cache: bool,
     ) -> Result<OverviewFetchResult, ClientError> {
         let target_id = self.resolve_host_id(host_id)?;
-        let is_connected_to_target = {
-            let status = self.status();
-            status.state == ConnectionState::Connected
-                && status.host_id.as_deref() == Some(target_id.as_str())
-        };
+        let is_connected_to_target =
+            self.status_for_host(&target_id).state == ConnectionState::Connected;
 
         if !prefer_cache && is_connected_to_target {
-            if let Ok(RpcResponse::OverviewSnapshot(snapshot)) =
-                self.send_rpc(RpcRequest::OverviewSnapshot).await
+            if let Ok(RpcResponse::OverviewSnapshot(snapshot)) = self
+                .send_rpc_for_host(Some(&target_id), RpcRequest::OverviewSnapshot)
+                .await
             {
                 let cached_at = unix_now_secs();
                 if snapshot.host_id == target_id {
@@ -714,14 +1021,29 @@ impl MobileConnectionManager {
         kind: Option<&str>,
         session_id: Option<String>,
         session_kind: Option<&str>,
+        host_id: Option<&str>,
     ) -> bool {
-        let status = self.status();
-        let host_id = status.host_id.unwrap_or_else(|| "local".to_owned());
-        let host_name = status
-            .host_name
+        let resolved_host_id = host_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| self.current_active_host_id())
+            .unwrap_or_else(|| "local".to_owned());
+        let host_name = self
+            .get_existing_slot(&resolved_host_id)
+            .and_then(|s| s.status().host_name)
+            .or_else(|| {
+                self.inner
+                    .store
+                    .get_host(&resolved_host_id)
+                    .ok()
+                    .flatten()
+                    .map(|h| h.host_name)
+            })
             .unwrap_or_else(|| "Cliora Desktop".to_owned());
+
         self.inner.notifications.dispatch_manual(
-            &host_id,
+            &resolved_host_id,
             &host_name,
             kind.unwrap_or("info"),
             title,
@@ -731,54 +1053,99 @@ impl MobileConnectionManager {
         )
     }
 
-    async fn disconnect_internal(
-        &self,
-        host_summary: Option<&HostProfileSummary>,
-        reason: Option<String>,
-    ) {
-        let _gate = self.inner.connect_gate.lock().await;
-        self.inner.generation.fetch_add(1, Ordering::AcqRel);
-        self.stop_active_tasks_locked();
-
-        let status = match host_summary {
-            Some(host) => ConnectionStatus {
-                host_id: Some(host.host_id.clone()),
-                host_name: Some(host.host_name.clone()),
-                state: ConnectionState::HostOffline,
-                permission: Some(host.permission),
-                allow_persistent_rules: host.allow_persistent_rules,
-                reason,
-                last_connected_at: host.last_connected_at,
-                ..ConnectionStatus::default()
-            },
-            None => ConnectionStatus {
-                reason,
-                ..ConnectionStatus::default()
-            },
-        };
-        self.set_status(status);
+    fn current_active_host_id(&self) -> Option<String> {
+        let cached = self
+            .inner
+            .active_host_id
+            .lock()
+            .ok()
+            .and_then(|id| id.clone());
+        if cached.is_some() {
+            return cached;
+        }
+        let from_store = self.inner.store.active_host_id().ok().flatten();
+        if let Some(ref id) = from_store {
+            self.set_active_host_id(Some(id.clone()));
+        }
+        from_store
     }
 
-    fn stop_active_tasks_locked(&self) {
-        if let Ok(mut live) = self.inner.live.lock() {
-            if let Some(mut handle) = live.take() {
-                handle.stop_nonblocking();
+    fn set_active_host_id(&self, next: Option<String>) {
+        if let Ok(mut guard) = self.inner.active_host_id.lock() {
+            *guard = next;
+        }
+    }
+
+    fn get_existing_slot(&self, host_id: &str) -> Option<Arc<HostConnectionSlot>> {
+        self.inner
+            .slots
+            .lock()
+            .ok()
+            .and_then(|slots| slots.get(host_id).cloned())
+    }
+
+    fn get_or_create_slot_for_profile(
+        &self,
+        profile: &StoredHostProfile,
+    ) -> Arc<HostConnectionSlot> {
+        let mut slots = self.inner.slots.lock().expect("slots mutex poisoned");
+        slots
+            .entry(profile.host_id.clone())
+            .or_insert_with(|| Arc::new(HostConnectionSlot::from_profile(profile)))
+            .clone()
+    }
+
+    fn get_or_create_slot_for_summary(
+        &self,
+        summary: &HostProfileSummary,
+    ) -> Arc<HostConnectionSlot> {
+        let mut slots = self.inner.slots.lock().expect("slots mutex poisoned");
+        slots
+            .entry(summary.host_id.clone())
+            .or_insert_with(|| Arc::new(HostConnectionSlot::from_summary(summary)))
+            .clone()
+    }
+
+    fn get_or_create_empty_slot(&self, host_id: &str) -> Arc<HostConnectionSlot> {
+        let mut slots = self.inner.slots.lock().expect("slots mutex poisoned");
+        slots
+            .entry(host_id.to_owned())
+            .or_insert_with(|| Arc::new(HostConnectionSlot::empty_for(host_id.to_owned())))
+            .clone()
+    }
+
+    fn select_enabled_hosts_to_connect(&self) -> Result<Vec<StoredHostProfile>, ClientError> {
+        let list = self.inner.store.list_hosts()?;
+        let active_id = self.current_active_host_id().or(list.active_host_id);
+        let mut enabled_summaries: Vec<HostProfileSummary> =
+            list.hosts.into_iter().filter(|h| h.enabled).collect();
+        enabled_summaries.sort_by(|a, b| {
+            let a_active = active_id.as_deref() == Some(a.host_id.as_str());
+            let b_active = active_id.as_deref() == Some(b.host_id.as_str());
+            b_active
+                .cmp(&a_active)
+                .then_with(|| {
+                    b.last_connected_at
+                        .unwrap_or(b.paired_at)
+                        .cmp(&a.last_connected_at.unwrap_or(a.paired_at))
+                })
+                .then_with(|| a.host_id.cmp(&b.host_id))
+        });
+
+        let mut profiles = Vec::new();
+        for summary in enabled_summaries.into_iter().take(MAX_CONCURRENT_HOSTS) {
+            if let Some(profile) = self.inner.store.get_host(&summary.host_id)? {
+                profiles.push(profile);
             }
         }
-        if let Ok(mut rec) = self.inner.reconnect_task.lock() {
-            if let Some(task) = rec.take() {
-                task.abort();
-            }
-        }
+        Ok(profiles)
     }
 
     fn resolve_host_id(&self, host_id: Option<&str>) -> Result<String, ClientError> {
         if let Some(id) = host_id.filter(|s| !s.trim().is_empty()) {
             return Ok(id.to_owned());
         }
-        self.inner
-            .store
-            .active_host_id()?
+        self.current_active_host_id()
             .ok_or(ClientError::NoActiveHost)
     }
 
@@ -792,36 +1159,89 @@ impl MobileConnectionManager {
             .get_host(&target_id)?
             .ok_or(ClientError::Store(StoreError::HostNotFound(target_id)))
     }
-
-    fn set_status(&self, status: ConnectionStatus) {
-        set_status_inner(&self.inner, status);
-    }
-
-    fn install_established_session(
-        &self,
-        host: &StoredHostProfile,
-        generation: u64,
-        established: EstablishedSession,
-    ) -> ConnectionStatus {
-        install_established_session_inner(&self.inner, host, generation, established)
-    }
-
-    async fn run_subscribe_catchup(&self, host_id: &str, generation: u64) -> Result<(), ClientError> {
-        run_subscribe_catchup_inner(&self.inner, host_id, generation).await
-    }
 }
 
-fn set_status_inner(inner: &Arc<ManagerInner>, status: ConnectionStatus) {
-    if let Ok(mut slot) = inner.status.lock() {
-        *slot = status.clone();
+fn set_slot_status_inner(
+    inner: &Arc<ManagerInner>,
+    slot: &HostConnectionSlot,
+    status: ConnectionStatus,
+) {
+    if let Ok(mut guard) = slot.status.lock() {
+        *guard = status.clone();
     }
     let _ = inner
         .event_tx
         .send(CompanionEvent::ConnectionStatusChanged(status));
 }
 
+async fn disconnect_slot_inner(
+    inner: &Arc<ManagerInner>,
+    slot: &Arc<HostConnectionSlot>,
+    host_summary: Option<&HostProfileSummary>,
+    reason: Option<String>,
+) {
+    let _gate = slot.connect_gate.lock().await;
+    slot.generation.fetch_add(1, Ordering::AcqRel);
+    slot.stop_tasks();
+
+    let status = match host_summary {
+        Some(host) => offline_status_for_summary(host, reason),
+        None => ConnectionStatus {
+            host_id: Some(slot.host_id.clone()),
+            reason,
+            ..ConnectionStatus::default()
+        },
+    };
+    set_slot_status_inner(inner, slot, status);
+}
+
+async fn enforce_concurrent_host_limit_inner(inner: &Arc<ManagerInner>, protected_host_id: &str) {
+    let active_host_id = inner.active_host_id.lock().ok().and_then(|g| g.clone());
+    let mut other_live: Vec<(u64, bool, Arc<HostConnectionSlot>)> = {
+        let Ok(slots) = inner.slots.lock() else {
+            return;
+        };
+        slots
+            .values()
+            .filter(|slot| slot.host_id != protected_host_id && slot.has_live_session())
+            .map(|slot| {
+                let is_active = active_host_id.as_deref() == Some(slot.host_id.as_str());
+                (
+                    slot.last_activity_at.load(Ordering::Acquire),
+                    is_active,
+                    Arc::clone(slot),
+                )
+            })
+            .collect()
+    };
+
+    if other_live.len() < MAX_CONCURRENT_HOSTS {
+        return;
+    }
+
+    // Evict least-recently-active non-active background hosts first so total stays <= MAX_CONCURRENT_HOSTS.
+    other_live.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+    let need_to_evict = other_live.len() + 1 - MAX_CONCURRENT_HOSTS;
+    for (_, _, victim) in other_live.into_iter().take(need_to_evict) {
+        let summary = inner
+            .store
+            .get_host(&victim.host_id)
+            .ok()
+            .flatten()
+            .map(|h| h.to_summary());
+        disconnect_slot_inner(
+            inner,
+            &victim,
+            summary.as_ref(),
+            Some("concurrency_limit_evicted".to_owned()),
+        )
+        .await;
+    }
+}
+
 fn install_established_session_inner(
     inner: &Arc<ManagerInner>,
+    slot: &Arc<HostConnectionSlot>,
     host: &StoredHostProfile,
     generation: u64,
     established: EstablishedSession,
@@ -830,6 +1250,9 @@ fn install_established_session_inner(
     let active_transport = established.transport.kind();
     let active_endpoint = established.transport.endpoint_url().to_owned();
     let outcome = established.outcome.clone();
+
+    slot.revoked.store(false, Ordering::Release);
+    slot.last_activity_at.store(now, Ordering::Release);
 
     let _ = inner
         .store
@@ -844,11 +1267,13 @@ fn install_established_session_inner(
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
     let task_inner = Arc::clone(inner);
+    let task_slot = Arc::clone(slot);
     let task_host_id = host.host_id.clone();
     let task_host_name = host.host_name.clone();
     let task = tokio::spawn(async move {
         run_encrypted_session_loop(
             task_inner,
+            task_slot,
             task_host_id,
             task_host_name,
             generation,
@@ -860,7 +1285,7 @@ fn install_established_session_inner(
         .await;
     });
 
-    if let Ok(mut live) = inner.live.lock() {
+    if let Ok(mut live) = slot.live.lock() {
         if let Some(mut prev) = live.take() {
             prev.stop_nonblocking();
         }
@@ -887,15 +1312,16 @@ fn install_established_session_inner(
         last_connected_at: Some(now),
         route_attempts: established.attempts,
     };
-    set_status_inner(inner, status.clone());
+    set_slot_status_inner(inner, slot, status.clone());
     status
 }
 
 async fn run_subscribe_catchup_inner(
     inner: &Arc<ManagerInner>,
-    host_id: &str,
+    slot: &Arc<HostConnectionSlot>,
     generation: u64,
 ) -> Result<(), ClientError> {
+    let host_id = slot.host_id.as_str();
     let sub_req = inner
         .sync_registry
         .lock()
@@ -904,7 +1330,7 @@ async fn run_subscribe_catchup_inner(
         .build_subscribe_request();
 
     let rpc_tx = {
-        let guard = inner.live.lock().expect("live mutex poisoned");
+        let guard = slot.live.lock().expect("slot live mutex poisoned");
         let Some(handle) = guard.as_ref() else {
             return Err(ClientError::NotConnected(ConnectionState::Reconnecting));
         };
@@ -954,6 +1380,7 @@ async fn run_subscribe_catchup_inner(
 #[allow(clippy::too_many_arguments)]
 async fn run_encrypted_session_loop(
     inner: Arc<ManagerInner>,
+    slot: Arc<HostConnectionSlot>,
     host_id: String,
     host_name: String,
     generation: u64,
@@ -1072,6 +1499,7 @@ async fn run_encrypted_session_loop(
                             WireMessage::Event { seq, event } => {
                                 handle_live_remote_event(
                                     &inner,
+                                    &slot,
                                     &host_id,
                                     &host_name,
                                     seq,
@@ -1122,7 +1550,9 @@ async fn run_encrypted_session_loop(
                     };
                     match wire {
                         WireMessage::Event { seq, event } => {
-                            handle_live_remote_event(&inner, &host_id, &host_name, seq, &event);
+                            handle_live_remote_event(
+                                &inner, &slot, &host_id, &host_name, seq, &event,
+                            );
                             if let RemoteEvent::HostShuttingDown { reason } = event {
                                 if reason.contains("revoked") {
                                     device_revoked = true;
@@ -1165,7 +1595,7 @@ async fn run_encrypted_session_loop(
     }
 
     // Close `rpc_rx` and fail every in-flight AND queued RPC caller immediately BEFORE awaiting
-    // `connect_gate` so concurrent `send_rpc` / `Subscribe` calls never stall on teardown.
+    // `slot.connect_gate` so concurrent `send_rpc` / `Subscribe` calls never stall on teardown.
     rpc_rx.close();
     let fail_code = if device_revoked {
         ErrorCode::DeviceRevoked
@@ -1191,11 +1621,12 @@ async fn run_encrypted_session_loop(
     drop(rpc_rx);
 
     // Serialize generation check, live-handle teardown, status transition, and reconnect spawn
-    // under `connect_gate` so a stale session can never race against `disconnect` or `select_host`.
-    let _gate = inner.connect_gate.lock().await;
+    // under per-host `slot.connect_gate` so a stale session can never race against `disconnect`
+    // or another reconnect for THIS host, while never blocking other hosts.
+    let _gate = slot.connect_gate.lock().await;
 
     // Remove this live handle ONLY if it still matches our generation.
-    if let Ok(mut live) = inner.live.lock() {
+    if let Ok(mut live) = slot.live.lock() {
         if live
             .as_ref()
             .is_some_and(|handle| handle.generation == generation)
@@ -1204,19 +1635,26 @@ async fn run_encrypted_session_loop(
         }
     }
 
-    if manual_shutdown || inner.generation.load(Ordering::Acquire) != generation {
+    if manual_shutdown || slot.generation.load(Ordering::Acquire) != generation {
         return;
     }
 
-    let prev = inner
-        .status
-        .lock()
-        .map(|s| s.clone())
-        .unwrap_or_default();
+    if device_revoked {
+        slot.revoked.store(true, Ordering::Release);
+    }
+
+    let prev = slot.status();
+    let host_enabled = inner
+        .store
+        .get_host(&host_id)
+        .ok()
+        .flatten()
+        .is_some_and(|h| h.enabled);
 
     if let Some(offline_reason) = host_offline_reason {
-        set_status_inner(
+        set_slot_status_inner(
             &inner,
+            &slot,
             ConnectionStatus {
                 host_id: Some(host_id.clone()),
                 host_name: Some(host_name.clone()),
@@ -1224,7 +1662,11 @@ async fn run_encrypted_session_loop(
                 active_transport: None,
                 active_endpoint: None,
                 permission: prev.permission,
-                allow_persistent_rules: prev.allow_persistent_rules,
+                allow_persistent_rules: if device_revoked {
+                    false
+                } else {
+                    prev.allow_persistent_rules
+                },
                 session_binding_id: None,
                 reason: Some(offline_reason.clone()),
                 attempt_count: 0,
@@ -1232,17 +1674,18 @@ async fn run_encrypted_session_loop(
                 route_attempts: Vec::new(),
             },
         );
-        if inner.config.auto_reconnect && !device_revoked {
+        if inner.config.auto_reconnect && host_enabled && !device_revoked {
             spawn_reconnect_loop(
                 Arc::clone(&inner),
-                host_id,
+                Arc::clone(&slot),
                 generation,
                 Some(offline_reason),
             );
         }
     } else {
-        set_status_inner(
+        set_slot_status_inner(
             &inner,
+            &slot,
             ConnectionStatus {
                 host_id: Some(host_id.clone()),
                 host_name: Some(host_name.clone()),
@@ -1258,31 +1701,37 @@ async fn run_encrypted_session_loop(
                 route_attempts: Vec::new(),
             },
         );
-        if inner.config.auto_reconnect {
-            spawn_reconnect_loop(Arc::clone(&inner), host_id, generation, None);
+        if inner.config.auto_reconnect && host_enabled {
+            spawn_reconnect_loop(Arc::clone(&inner), Arc::clone(&slot), generation, None);
         }
     }
 }
 
 fn spawn_reconnect_loop(
     inner: Arc<ManagerInner>,
-    host_id: String,
+    slot: Arc<HostConnectionSlot>,
     generation: u64,
     mut confirmed_offline_reason: Option<String>,
 ) {
     let task_inner = Arc::clone(&inner);
+    let task_slot = Arc::clone(&slot);
     let task = tokio::spawn(async move {
         let mut backoff = task_inner.config.reconnect_initial_backoff;
         let mut attempt_count: u32 = 1;
 
         loop {
             tokio::time::sleep(backoff).await;
-            if task_inner.generation.load(Ordering::Acquire) != generation {
+            if task_slot.generation.load(Ordering::Acquire) != generation
+                || task_slot.revoked.load(Ordering::Acquire)
+            {
                 break;
             }
-            let Ok(Some(host)) = task_inner.store.get_host(&host_id) else {
+            let Ok(Some(host)) = task_inner.store.get_host(&task_slot.host_id) else {
                 break;
             };
+            if !host.enabled {
+                break;
+            }
             let Ok(device_identity) = task_inner.store.device_identity() else {
                 break;
             };
@@ -1296,14 +1745,21 @@ fn spawn_reconnect_loop(
             )
             .await;
 
-            // Serialize generation validation + session/status commit under `connect_gate` so
-            // a stale background retry can never install a zombie session after `disconnect`/`select_host`.
+            // Enforce pool cap before acquiring this host's gate to keep lock ordering acyclic.
+            if outcome.is_ok() {
+                enforce_concurrent_host_limit_inner(&task_inner, &host.host_id).await;
+            }
+
+            // Serialize generation validation + session/status commit under per-host `connect_gate`
+            // so a stale background retry can never install a zombie session after `disconnect`.
             let mut stale_session: Option<EstablishedSession> = None;
             let mut connected_now = false;
             let mut should_break = false;
             {
-                let _gate = task_inner.connect_gate.lock().await;
-                if task_inner.generation.load(Ordering::Acquire) != generation {
+                let _gate = task_slot.connect_gate.lock().await;
+                if task_slot.generation.load(Ordering::Acquire) != generation
+                    || task_slot.revoked.load(Ordering::Acquire)
+                {
                     if let Ok(established) = outcome {
                         stale_session = Some(established);
                     }
@@ -1313,6 +1769,7 @@ fn spawn_reconnect_loop(
                         Ok(established) => {
                             let _ = install_established_session_inner(
                                 &task_inner,
+                                &task_slot,
                                 &host,
                                 generation,
                                 established,
@@ -1322,8 +1779,9 @@ fn spawn_reconnect_loop(
                         }
                         Err(TransportError::HostOffline { reason, attempts }) => {
                             confirmed_offline_reason = Some(reason.clone());
-                            set_status_inner(
+                            set_slot_status_inner(
                                 &task_inner,
+                                &task_slot,
                                 ConnectionStatus {
                                     host_id: Some(host.host_id.clone()),
                                     host_name: Some(host.host_name.clone()),
@@ -1341,8 +1799,10 @@ fn spawn_reconnect_loop(
                             );
                         }
                         Err(TransportError::DeviceRevoked(msg)) => {
-                            set_status_inner(
+                            task_slot.revoked.store(true, Ordering::Release);
+                            set_slot_status_inner(
                                 &task_inner,
+                                &task_slot,
                                 ConnectionStatus {
                                     host_id: Some(host.host_id.clone()),
                                     host_name: Some(host.host_name.clone()),
@@ -1358,8 +1818,9 @@ fn spawn_reconnect_loop(
                             should_break = true;
                         }
                         Err(TransportError::HandshakeFailed(msg)) => {
-                            set_status_inner(
+                            set_slot_status_inner(
                                 &task_inner,
+                                &task_slot,
                                 ConnectionStatus {
                                     host_id: Some(host.host_id.clone()),
                                     host_name: Some(host.host_name.clone()),
@@ -1375,8 +1836,9 @@ fn spawn_reconnect_loop(
                             should_break = true;
                         }
                         Err(TransportError::HandshakeRejected(err)) => {
-                            set_status_inner(
+                            set_slot_status_inner(
                                 &task_inner,
+                                &task_slot,
                                 ConnectionStatus {
                                     host_id: Some(host.host_id.clone()),
                                     host_name: Some(host.host_name.clone()),
@@ -1392,17 +1854,15 @@ fn spawn_reconnect_loop(
                             should_break = true;
                         }
                         Err(TransportError::Unreachable { message, attempts }) => {
-                            // Preserve a confirmed `HostOffline` state (e.g. desktop stopped remote
-                            // service or exited on LAN/Tailscale/Tunnel) instead of flipping back
-                            // to `Reconnecting` while waiting for desktop to come back online.
                             let (state, reason) = match confirmed_offline_reason.as_ref() {
                                 Some(offline_reason) => {
                                     (ConnectionState::HostOffline, Some(offline_reason.clone()))
                                 }
                                 None => (ConnectionState::Reconnecting, Some(message)),
                             };
-                            set_status_inner(
+                            set_slot_status_inner(
                                 &task_inner,
+                                &task_slot,
                                 ConnectionStatus {
                                     host_id: Some(host.host_id.clone()),
                                     host_name: Some(host.host_name.clone()),
@@ -1426,8 +1886,9 @@ fn spawn_reconnect_loop(
                                 }
                                 None => (ConnectionState::Reconnecting, Some(other.to_string())),
                             };
-                            set_status_inner(
+                            set_slot_status_inner(
                                 &task_inner,
+                                &task_slot,
                                 ConnectionStatus {
                                     host_id: Some(host.host_id.clone()),
                                     host_name: Some(host.host_name.clone()),
@@ -1449,7 +1910,7 @@ fn spawn_reconnect_loop(
                 established.transport.close().await;
             }
             if connected_now {
-                let _ = run_subscribe_catchup_inner(&task_inner, &host_id, generation).await;
+                let _ = run_subscribe_catchup_inner(&task_inner, &task_slot, generation).await;
             }
             if should_break {
                 break;
@@ -1459,16 +1920,17 @@ fn spawn_reconnect_loop(
         }
     });
 
-    if let Ok(mut slot) = inner.reconnect_task.lock() {
-        if let Some(prev) = slot.take() {
+    if let Ok(mut guard) = slot.reconnect_task.lock() {
+        if let Some(prev) = guard.take() {
             prev.abort();
         }
-        *slot = Some(task);
+        *guard = Some(task);
     }
 }
 
 fn handle_live_remote_event(
     inner: &Arc<ManagerInner>,
+    slot: &HostConnectionSlot,
     host_id: &str,
     host_name: &str,
     seq: u64,
@@ -1534,16 +1996,14 @@ fn handle_live_remote_event(
             let _ = inner
                 .store
                 .update_host_policy(host_id, *permission, *allow_persistent_rules);
-            if let Ok(mut slot) = inner.status.lock() {
-                if slot.host_id.as_deref() == Some(host_id) {
-                    slot.permission = Some(*permission);
-                    slot.allow_persistent_rules = *allow_persistent_rules;
-                    let updated = slot.clone();
-                    drop(slot);
-                    let _ = inner
-                        .event_tx
-                        .send(CompanionEvent::ConnectionStatusChanged(updated));
-                }
+            if let Ok(mut st) = slot.status.lock() {
+                st.permission = Some(*permission);
+                st.allow_persistent_rules = *allow_persistent_rules;
+                let updated = st.clone();
+                drop(st);
+                let _ = inner
+                    .event_tx
+                    .send(CompanionEvent::ConnectionStatusChanged(updated));
             }
         }
         _ => {}
@@ -1569,6 +2029,7 @@ fn handle_live_remote_event(
 
 fn apply_rpc_response_side_effects(
     inner: &Arc<ManagerInner>,
+    slot: &HostConnectionSlot,
     host_id: &str,
     response: &RpcResponse,
 ) {
@@ -1581,12 +2042,10 @@ fn apply_rpc_response_side_effects(
                 st.permission,
                 st.allow_persistent_rules,
             );
-            if let Ok(mut slot) = inner.status.lock() {
-                if slot.host_id.as_deref() == Some(host_id) {
-                    slot.host_name = Some(st.host_name.clone());
-                    slot.permission = Some(st.permission);
-                    slot.allow_persistent_rules = st.allow_persistent_rules;
-                }
+            if let Ok(mut guard) = slot.status.lock() {
+                guard.host_name = Some(st.host_name.clone());
+                guard.permission = Some(st.permission);
+                guard.allow_persistent_rules = st.allow_persistent_rules;
             }
         }
         RpcResponse::Subscribed(sub) => {
@@ -1681,6 +2140,7 @@ fn extract_request_session_id(request: &RpcRequest) -> Option<String> {
         | RpcRequest::AcpListCheckpoints { session_id }
         | RpcRequest::AcpPreviewRewind { session_id, .. }
         | RpcRequest::AcpListFiles { session_id, .. }
+        | RpcRequest::AcpSubagentHistory { session_id, .. }
         | RpcRequest::AcpSendPrompt { session_id, .. }
         | RpcRequest::AcpStopTurn { session_id }
         | RpcRequest::AcpForceStop { session_id }
@@ -1767,6 +2227,12 @@ mod tests {
                     text: "retry".to_owned(),
                     attachments: Vec::new(),
                 }),
+            },
+            RpcRequest::AcpSubagentHistory {
+                session_id: "acp-11".to_owned(),
+                child_session_id: "child-1".to_owned(),
+                offset: Some(0),
+                limit: Some(50),
             },
         ];
 

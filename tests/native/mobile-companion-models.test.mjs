@@ -93,9 +93,15 @@ import {
   resolveRemoteTargetIdForHistory,
   saveLauncherMru,
   sanitizePreLaunchSettings,
+  stripWindowsVerbatimPrefix,
   supportsResumeFollowUpPrompt,
   updatePreLaunchSetting,
 } from '../../mobile-app/src/models/launcherModels.ts';
+import {
+  OPTIONAL_ANDROID_FEATURES,
+  REQUIRED_ANDROID_PERMISSIONS,
+  REQUIRED_IOS_PLIST_STRINGS,
+} from '../../scripts/mobile-release.mjs';
 
 test('Attention prioritization orders secret_desktop_only > approval > answer > failure, then newest updated_at', () => {
   assert.equal(ATTENTION_PRIORITY.secret_desktop_only, 0);
@@ -2103,4 +2109,61 @@ test('launcherModels: launch readiness guards, PTY attachment block, resume help
   assert.equal(computeParentDirectory('/'), null);
   assert.equal(computeParentDirectory('C:\\work\\repo'), 'C:\\work');
   assert.equal(computeParentDirectory('C:\\'), null);
+});
+
+test('R1 & R2: strips Windows verbatim prefixes, handles mixed slashes/UNC parents, and removes microphone/speech permissions', () => {
+  // Windows verbatim prefix stripping
+  assert.equal(stripWindowsVerbatimPrefix('\\\\?\\C:\\Users\\dev\\repo'), 'C:\\Users\\dev\\repo');
+  assert.equal(stripWindowsVerbatimPrefix('\\\\?\\UNC\\fileserver\\share\\proj'), '\\\\fileserver\\share\\proj');
+  assert.equal(stripWindowsVerbatimPrefix('\\\\?\\unc\\fileserver\\share\\proj'), '\\\\fileserver\\share\\proj');
+  assert.equal(stripWindowsVerbatimPrefix('/srv/project/cliora'), '/srv/project/cliora');
+
+  // computeParentDirectory with verbatim prefixes, UNC share roots, and mixed slashes
+  assert.equal(computeParentDirectory('\\\\?\\C:\\Users\\dev\\repo'), 'C:\\Users\\dev');
+  assert.equal(computeParentDirectory('\\\\?\\C:\\Users'), 'C:\\');
+  assert.equal(computeParentDirectory('\\\\?\\C:\\'), null);
+  assert.equal(computeParentDirectory('C:\\Users/dev\\cliora'), 'C:\\Users\\dev');
+  assert.equal(computeParentDirectory('C:/Users\\dev/cliora'), 'C:\\Users\\dev');
+  assert.equal(computeParentDirectory('C:/Users'), 'C:\\');
+  assert.equal(computeParentDirectory('C:/'), null);
+  assert.equal(computeParentDirectory('\\\\?\\UNC\\srv\\share\\dir\\sub'), '\\\\srv\\share\\dir');
+  assert.equal(computeParentDirectory('\\\\?\\UNC\\srv\\share\\dir'), '\\\\srv\\share');
+  assert.equal(computeParentDirectory('\\\\?\\UNC\\srv\\share'), null);
+  assert.equal(computeParentDirectory('\\\\srv\\share\\'), null);
+
+  // companionModels display helpers strip verbatim prefixes cleanly
+  assert.equal(formatCompactPath('\\\\?\\C:\\'), 'C:\\');
+  assert.equal(formatCompactPath('\\\\?\\C:\\Users\\dev\\cliora'), '…/dev/cliora');
+  assert.equal(extractDirectoryBasename('\\\\?\\C:\\Users\\dev\\cliora'), 'cliora');
+  assert.equal(extractDirectoryBasename('\\\\?\\C:\\', 'root'), 'root');
+
+  // Request builders never leak \\?\ prefixes downstream
+  const req = buildNewSessionRequest({
+    toolId: 'claude',
+    interaction: 'acp',
+    targetId: 'local',
+    locationKind: 'custom',
+    projectId: null,
+    workspaceId: null,
+    repositoryId: null,
+    directory: '\\\\?\\C:\\Users\\dev\\cliora',
+    worktreeChoice: 'existing',
+    existingWorktreePath: '\\\\?\\C:\\Users\\dev\\cliora-wt',
+    worktreeBase: null,
+    worktreeBranch: '',
+    presetId: null,
+    permMode: 'normal',
+    initialPrompt: 'hi',
+    attachments: [],
+    acpInitialSettings: [],
+    catalogEntry: null,
+  });
+  assert.equal(req.directory, 'C:\\Users\\dev\\cliora');
+  assert.equal(req.worktree_path, 'C:\\Users\\dev\\cliora-wt');
+
+  // R1: Android/iOS release manifest & plist contracts omit microphone & speech recognition
+  assert.ok(!REQUIRED_ANDROID_PERMISSIONS.includes('android.permission.RECORD_AUDIO'));
+  assert.ok(!OPTIONAL_ANDROID_FEATURES.includes('android.hardware.microphone'));
+  assert.ok(!('NSMicrophoneUsageDescription' in REQUIRED_IOS_PLIST_STRINGS));
+  assert.ok(!('NSSpeechRecognitionUsageDescription' in REQUIRED_IOS_PLIST_STRINGS));
 });

@@ -1,8 +1,8 @@
 /**
- * Stateful browser E2EE companion client engine (`WebCompanionEngine`) replacing
- * the legacy `browserPreviewFallback` in `mobileClient.ts`.
+ * Stateful browser E2EE companion client engine (`WebCompanionEngine`) with bounded
+ * multi-host concurrent connection pooling (`MAX_CONCURRENT_HOSTS = 6`).
  *
- * Implements all 19 `mobile_*` commands, encrypted WireMessage RPC multiplexing,
+ * Implements all `mobile_*` commands, per-host isolated encrypted WireMessage RPC multiplexing,
  * `Subscribe` catch-up with per-host isolated cursors, exponential-backoff reconnect,
  * immediate write lockout on device revocation or host shutdown, offline overview caching,
  * and automatic `#pair=...` URL hash consumption & cleanup.
@@ -66,6 +66,9 @@ import {
   WebTransportError,
 } from './transport.ts';
 
+/** Maximum number of desktop hosts kept concurrently connected in the Web engine pool (R6). */
+export const MAX_CONCURRENT_HOSTS = 6;
+
 type WireMessage =
   | { type: 'request'; id: number; request: RpcRequest }
   | {
@@ -111,6 +114,15 @@ interface LiveSession {
   manualShutdown: boolean;
 }
 
+interface HostSlot {
+  hostId: string;
+  status: ConnectionStatus;
+  live: LiveSession | null;
+  reconnectTimer: ReturnType<typeof setTimeout> | null;
+  generation: number;
+  lastActivityAt: number;
+}
+
 function makeDefaultStatus(): ConnectionStatus {
   return {
     hostId: null,
@@ -125,6 +137,33 @@ function makeDefaultStatus(): ConnectionStatus {
     attemptCount: 0,
     lastConnectedAt: null,
     routeAttempts: [],
+  };
+}
+
+function cloneStatus(status: ConnectionStatus): ConnectionStatus {
+  return {
+    ...status,
+    routeAttempts: status.routeAttempts.map((a) => ({ ...a })),
+  };
+}
+
+function offlineStatusForSummary(
+  host: Pick<
+    HostProfileSummary,
+    'hostId' | 'hostName' | 'permission' | 'allowPersistentRules' | 'lastConnectedAt'
+  >,
+  reason: string | null,
+  revoked = false,
+): ConnectionStatus {
+  return {
+    ...makeDefaultStatus(),
+    hostId: host.hostId,
+    hostName: host.hostName,
+    state: 'host_offline',
+    permission: revoked ? null : host.permission,
+    allowPersistentRules: revoked ? false : host.allowPersistentRules,
+    reason,
+    lastConnectedAt: host.lastConnectedAt ?? null,
   };
 }
 
@@ -205,10 +244,8 @@ export class WebCompanionEngine {
   private readonly reconnectMaxBackoffMs: number;
   private readonly autoReconnect: boolean;
 
-  private status: ConnectionStatus;
-  private live: LiveSession | null = null;
-  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-  private generation = 0;
+  private activeHostId: string | null = null;
+  private readonly slots = new Map<string, HostSlot>();
   private readonly revokedHosts = new Set<string>();
   private pendingHashLaunch: WebHashPairingLaunch | null = null;
 
@@ -233,21 +270,18 @@ export class WebCompanionEngine {
     this.reconnectMaxBackoffMs = options.reconnectMaxBackoffMs ?? 30_000;
     this.autoReconnect = options.autoReconnect ?? true;
 
-    const activeHost = this.store.getActiveHost();
-    this.status = activeHost
-      ? {
-          ...makeDefaultStatus(),
-          hostId: activeHost.hostId,
-          hostName: activeHost.hostName,
-          state: 'host_offline',
-          permission: activeHost.permission,
-          allowPersistentRules: activeHost.allowPersistentRules,
-          lastConnectedAt: activeHost.lastConnectedAt ?? null,
-        }
-      : {
-          ...makeDefaultStatus(),
-          reason: 'no_paired_host',
-        };
+    const list = this.store.listHosts();
+    this.activeHostId = list.activeHostId ?? null;
+    for (const host of list.hosts) {
+      this.slots.set(host.hostId, {
+        hostId: host.hostId,
+        status: offlineStatusForSummary(host, null),
+        live: null,
+        reconnectTimer: null,
+        generation: 0,
+        lastActivityAt: host.lastConnectedAt ?? host.pairedAt,
+      });
+    }
 
     if (options.consumeLocationHash !== false) {
       this.pendingHashLaunch = consumeWindowHashPairing(options.locationObj, options.historyObj);
@@ -311,7 +345,7 @@ export class WebCompanionEngine {
       : null;
   }
 
-  /** Unified command router matching all 19 `mobile-app/src-tauri/src/commands.rs` IPC commands. */
+  /** Unified command router matching all `mobile-app/src-tauri/src/commands.rs` IPC commands. */
   async invoke<T = unknown>(cmd: string, args: Record<string, unknown> = {}): Promise<T> {
     try {
       switch (cmd) {
@@ -336,18 +370,31 @@ export class WebCompanionEngine {
         case 'mobile_remove_host':
           return (await this.removeHost(String(args.hostId ?? ''))) as T;
         case 'mobile_update_host_endpoints':
-          return this.updateHostEndpoints(
+          return (await this.updateHostEndpoints(
             String(args.hostId ?? ''),
             Array.isArray(args.endpoints) ? (args.endpoints as EndpointCandidate[]) : [],
-          ) as T;
+          )) as T;
+        case 'mobile_set_host_enabled':
+          return (await this.setHostEnabled(
+            String(args.hostId ?? ''),
+            Boolean(args.enabled),
+          )) as T;
+        case 'mobile_connect_enabled_hosts':
+          return (await this.connectEnabledHosts()) as T;
         case 'mobile_connect':
           return (await this.connect(
             typeof args.hostId === 'string' ? args.hostId : null,
           )) as T;
         case 'mobile_disconnect':
-          return (await this.disconnect()) as T;
+          return (await this.disconnect(
+            typeof args.hostId === 'string' ? args.hostId : null,
+          )) as T;
         case 'mobile_get_connection_status':
-          return this.getConnectionStatus() as T;
+          return this.getConnectionStatus(
+            typeof args.hostId === 'string' ? args.hostId : null,
+          ) as T;
+        case 'mobile_get_all_connection_statuses':
+          return this.getAllConnectionStatuses() as T;
         case 'mobile_get_session_connection_state':
           return this.getSessionConnectionState(
             String(args.sessionId ?? ''),
@@ -356,7 +403,10 @@ export class WebCompanionEngine {
         case 'mobile_notify_foreground':
           return (await this.notifyForeground()) as T;
         case 'mobile_send_rpc':
-          return (await this.sendRpc(args.request as RpcRequest)) as T;
+          return (await this.sendRpc(
+            args.request as RpcRequest,
+            typeof args.hostId === 'string' ? args.hostId : null,
+          )) as T;
         case 'mobile_get_sync_cursors':
           return this.getSyncCursors(
             typeof args.hostId === 'string' ? args.hostId : null,
@@ -377,6 +427,7 @@ export class WebCompanionEngine {
             typeof args.kind === 'string' ? args.kind : null,
             typeof args.sessionId === 'string' ? args.sessionId : null,
             typeof args.sessionKind === 'string' ? args.sessionKind : null,
+            typeof args.hostId === 'string' ? args.hostId : null,
           ) as T;
         case 'mobile_native_capabilities':
           return this.nativeCapabilities() as T;
@@ -417,8 +468,12 @@ export class WebCompanionEngine {
     );
 
     this.revokedHosts.delete(profile.hostId);
-    const hostSummary = this.store.upsertHost(profile, true);
-    this.disconnectInternal(hostSummary, 'paired');
+    const hostSummary = this.store.upsertHost({ ...profile, enabled: true }, true);
+    this.activeHostId = hostSummary.hostId;
+
+    // Reset ONLY the newly paired host's slot so other enabled hosts remain connected.
+    const slot = this.getOrCreateSlotForSummary(hostSummary);
+    this.disconnectSlotInternal(slot, hostSummary, 'paired');
     this.emit({ kind: 'host_switched', payload: { host_id: hostSummary.hostId } });
 
     return {
@@ -434,113 +489,218 @@ export class WebCompanionEngine {
 
   async selectHost(hostId: string, autoConnect = true): Promise<ConnectionStatus> {
     const hostSummary = this.store.setActiveHost(hostId);
-    this.disconnectInternal(hostSummary, null);
+    this.activeHostId = hostSummary.hostId;
+    const slot = this.getOrCreateSlotForSummary(hostSummary);
+    slot.lastActivityAt = unixNowSecs();
     this.emit({ kind: 'host_switched', payload: { host_id: hostSummary.hostId } });
 
-    if (autoConnect) {
+    if (autoConnect && hostSummary.enabled) {
+      if (slot.status.state === 'connected' && slot.live) {
+        return cloneStatus(slot.status);
+      }
       try {
         return await this.connectHostInternal(hostSummary.hostId);
       } catch (err) {
         const norm = toCommandError(err);
         if (norm.code === 'host_offline' || norm.code === 'reconnecting') {
-          return this.getConnectionStatus();
+          return this.getConnectionStatus(hostSummary.hostId);
         }
         throw norm;
       }
     }
-    return this.getConnectionStatus();
+    return this.getConnectionStatus(hostSummary.hostId);
   }
 
   async removeHost(hostId: string): Promise<HostListResponse> {
-    const isActive = this.status.hostId === hostId;
-    if (isActive) {
-      this.disconnectInternal(null, 'host_removed');
+    const wasActive = this.currentActiveHostId() === hostId;
+    const slot = this.slots.get(hostId);
+    if (slot) {
+      this.disconnectSlotInternal(slot, null, 'host_removed');
+      this.slots.delete(hostId);
     }
     this.revokedHosts.delete(hostId);
     this.seenAttentionIdsByHost.delete(hostId);
     this.seenSecretKeysByHost.delete(hostId);
     this.store.removeHost(hostId);
     this.syncRegistry.removeHost(hostId);
+
     const hosts = this.store.listHosts();
-    if (isActive) {
-      if (hosts.activeHostId) {
-        const nextHost = this.store.getHost(hosts.activeHostId);
-        if (nextHost) {
-          this.disconnectInternal(toHostProfileSummary(nextHost), null);
-        }
+    if (wasActive) {
+      this.activeHostId = hosts.activeHostId ?? null;
+      if (this.activeHostId) {
+        const nextStatus = this.getConnectionStatus(this.activeHostId);
+        this.emit({ kind: 'connection_status_changed', payload: nextStatus });
+        this.emit({ kind: 'host_switched', payload: { host_id: this.activeHostId } });
+      } else {
+        this.emit({
+          kind: 'connection_status_changed',
+          payload: { ...makeDefaultStatus(), reason: 'no_paired_host' },
+        });
       }
     }
     return hosts;
   }
 
-  updateHostEndpoints(hostId: string, endpoints: EndpointCandidate[]): HostProfileSummary {
-    return this.store.updateHostEndpoints(hostId, endpoints);
+  async updateHostEndpoints(
+    hostId: string,
+    endpoints: EndpointCandidate[],
+  ): Promise<HostProfileSummary> {
+    const summary = this.store.updateHostEndpoints(hostId, endpoints);
+    if (summary.enabled && !this.revokedHosts.has(hostId)) {
+      try {
+        await this.connectHostInternal(hostId);
+      } catch {
+        // Endpoints are persisted and reconnect loop is armed; return updated summary cleanly.
+      }
+    }
+    return summary;
+  }
+
+  async setHostEnabled(hostId: string, enabled: boolean): Promise<HostProfileSummary> {
+    const summary = this.store.setHostEnabled(hostId, enabled);
+    const slot = this.getOrCreateSlotForSummary(summary);
+    if (!enabled) {
+      this.disconnectSlotInternal(slot, summary, 'host_disabled');
+    } else if (!slot.live && !this.revokedHosts.has(hostId)) {
+      try {
+        await this.connectHostInternal(hostId);
+      } catch {
+        // Keep status updated by connectHostInternal; return persisted summary cleanly.
+      }
+    }
+    return summary;
+  }
+
+  async connectEnabledHosts(): Promise<Record<string, ConnectionStatus>> {
+    const candidates = this.selectEnabledHostsToConnect();
+    await Promise.all(
+      candidates.map(async (host) => {
+        const slot = this.getOrCreateSlotForProfile(host);
+        if (slot.live || this.revokedHosts.has(host.hostId)) return;
+        try {
+          await this.connectHostInternal(host.hostId);
+        } catch {
+          // Single host failure never aborts sibling hosts.
+        }
+      }),
+    );
+    return this.getAllConnectionStatuses();
   }
 
   async connect(hostId?: string | null): Promise<ConnectionStatus> {
+    const targetId = this.resolveHostId(hostId);
     try {
-      return await this.connectHostInternal(hostId ?? null);
+      return await this.connectHostInternal(targetId);
     } catch (err) {
       const norm = toCommandError(err);
       if (norm.code === 'host_offline' || norm.code === 'reconnecting') {
-        return this.getConnectionStatus();
+        return this.getConnectionStatus(targetId);
       }
       throw norm;
     }
   }
 
-  async disconnect(): Promise<ConnectionStatus> {
-    const active = this.store.getActiveHost();
-    this.disconnectInternal(active ? toHostProfileSummary(active) : null, 'disconnected');
-    return this.getConnectionStatus();
+  async disconnect(hostId?: string | null): Promise<ConnectionStatus> {
+    const targetId = hostId?.trim() || this.currentActiveHostId();
+    if (!targetId) {
+      return { ...makeDefaultStatus(), reason: 'no_paired_host' };
+    }
+    const host = this.store.getHost(targetId);
+    const summary = host ? toHostProfileSummary(host) : null;
+    const slot = summary
+      ? this.getOrCreateSlotForSummary(summary)
+      : this.getOrCreateEmptySlot(targetId);
+    this.disconnectSlotInternal(slot, summary, 'disconnected');
+    return cloneStatus(slot.status);
   }
 
-  getConnectionStatus(): ConnectionStatus {
-    return {
-      ...this.status,
-      routeAttempts: this.status.routeAttempts.map((a) => ({ ...a })),
-    };
+  disconnectAll(): void {
+    for (const slot of this.slots.values()) {
+      const host = this.store.getHost(slot.hostId);
+      const summary = host ? toHostProfileSummary(host) : null;
+      this.disconnectSlotInternal(slot, summary, 'disconnected');
+    }
+  }
+
+  getConnectionStatus(hostId?: string | null): ConnectionStatus {
+    const targetId = hostId?.trim() || this.currentActiveHostId();
+    if (!targetId) {
+      return { ...makeDefaultStatus(), reason: 'no_paired_host' };
+    }
+    const existing = this.slots.get(targetId);
+    if (existing) {
+      return cloneStatus(existing.status);
+    }
+    const stored = this.store.getHost(targetId);
+    if (stored) {
+      const slot = this.getOrCreateSlotForProfile(stored);
+      return cloneStatus(slot.status);
+    }
+    return { ...makeDefaultStatus(), hostId: targetId };
+  }
+
+  getAllConnectionStatuses(): Record<string, ConnectionStatus> {
+    const out: Record<string, ConnectionStatus> = {};
+    const list = this.store.listHosts();
+    for (const host of list.hosts) {
+      const slot = this.getOrCreateSlotForSummary(host);
+      out[host.hostId] = cloneStatus(slot.status);
+    }
+    for (const [hostId, slot] of this.slots.entries()) {
+      if (!out[hostId]) {
+        out[hostId] = cloneStatus(slot.status);
+      }
+    }
+    return out;
   }
 
   getSessionConnectionState(sessionId: string, hostId?: string | null): ConnectionState {
     const targetId = this.resolveHostId(hostId);
-    const hostState: ConnectionState =
-      this.status.hostId === targetId ? this.status.state : 'host_offline';
+    const hostState: ConnectionState = this.getConnectionStatus(targetId).state;
     return this.syncRegistry.sessionConnectionState(targetId, sessionId, hostState);
   }
 
   async notifyForeground(): Promise<ConnectionStatus> {
-    if (this.status.state === 'connected') {
+    const candidates = this.selectEnabledHostsToConnect();
+    if (candidates.length === 0) {
       return this.getConnectionStatus();
     }
-    const targetId = this.status.hostId ?? this.store.activeHostId();
-    if (!targetId) {
-      return this.getConnectionStatus();
-    }
-    if (this.revokedHosts.has(targetId)) {
-      return this.getConnectionStatus();
-    }
-    return this.connect(targetId);
+    await Promise.all(
+      candidates.map(async (host) => {
+        const slot = this.getOrCreateSlotForProfile(host);
+        if (slot.live || slot.status.state === 'connected' || this.revokedHosts.has(host.hostId)) {
+          return;
+        }
+        try {
+          await this.connectHostInternal(host.hostId);
+        } catch {
+          // Single host failure never interrupts sibling host reconnect on foreground resume.
+        }
+      }),
+    );
+    return this.getConnectionStatus();
   }
 
-  async sendRpc(request: RpcRequest): Promise<RpcResponse> {
-    const currentHostId = this.status.hostId ?? this.store.activeHostId();
-    if (currentHostId && this.revokedHosts.has(currentHostId)) {
+  async sendRpc(request: RpcRequest, hostId?: string | null): Promise<RpcResponse> {
+    const targetId = this.resolveHostId(hostId);
+    if (this.revokedHosts.has(targetId)) {
       throw new ProtocolEngineError(
         'device_revoked',
         'Device credentials have been revoked; re-pairing is required',
       );
     }
 
-    const session = this.live;
+    const slot = this.slots.get(targetId);
+    const session = slot?.live ?? null;
     if (!session) {
+      const state = slot?.status.state ?? 'host_offline';
       const code =
-        this.status.state === 'host_offline'
+        state === 'host_offline'
           ? 'host_offline'
-          : this.status.state === 'session_ended'
+          : state === 'session_ended'
             ? 'session_ended'
             : 'reconnecting';
-      throw new ProtocolEngineError(code, `Not connected to desktop host (${this.status.state})`, true);
+      throw new ProtocolEngineError(code, `Not connected to desktop host (${state})`, true);
     }
 
     const targetSessionId = extractRequestSessionId(request);
@@ -573,12 +733,11 @@ export class WebCompanionEngine {
 
   async getOverview(hostId?: string | null, preferCache = false): Promise<OverviewFetchResult> {
     const targetId = this.resolveHostId(hostId);
-    const isConnectedToTarget =
-      this.status.state === 'connected' && this.status.hostId === targetId;
+    const isConnectedToTarget = this.getConnectionStatus(targetId).state === 'connected';
 
     if (!preferCache && isConnectedToTarget) {
       try {
-        const resp = await this.sendRpc({ method: 'overview_snapshot' });
+        const resp = await this.sendRpc({ method: 'overview_snapshot' }, targetId);
         if (resp.kind === 'overview_snapshot') {
           const snapshot = resp.payload;
           const cachedAt = unixNowSecs();
@@ -630,9 +789,11 @@ export class WebCompanionEngine {
     kind?: string | null,
     sessionId?: string | null,
     sessionKind?: string | null,
+    hostIdOverride?: string | null,
+    hostNameOverride?: string | null,
   ): boolean {
-    const hostId = this.status.hostId ?? 'local';
-    const hostName = this.status.hostName ?? 'Cliora Desktop';
+    const hostId = hostIdOverride?.trim() || this.currentActiveHostId() || 'local';
+    const hostName = hostNameOverride?.trim() || this.resolveHostName(hostId);
     const normalizedKind = normalizeNotificationSessionKind(sessionKind);
     const payload: LocalNotificationPayload = {
       id: `web-notif-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -688,22 +849,21 @@ export class WebCompanionEngine {
       typeof globalThis !== 'undefined' &&
       'Notification' in globalThis &&
       globalThis.Notification?.permission === 'granted';
-    const hasSpeech =
-      typeof window !== 'undefined' &&
-      ('SpeechRecognition' in window || 'webkitSpeechRecognition' in window);
     return {
       platform: 'web',
       nativeNotifications: hasNotifApi,
       cameraQrScanner: false,
       photoPicker: true,
-      voiceDictation: hasSpeech,
     };
   }
 
-  /** Cleanly close all active sockets and timers (useful on page unload and in tests). */
+  /** Cleanly close all active sockets and timers across all host slots (useful on unload/tests). */
   dispose(): void {
-    this.generation += 1;
-    this.stopActiveTasks();
+    for (const slot of this.slots.values()) {
+      slot.generation += 1;
+      this.stopSlotTasks(slot);
+    }
+    this.slots.clear();
     this.eventListeners.clear();
     this.localNotifListeners.clear();
     this.localNotifActionListeners.clear();
@@ -714,9 +874,30 @@ export class WebCompanionEngine {
 
   // --- Internal lifecycle ---
 
+  private currentActiveHostId(): string | null {
+    if (this.activeHostId) return this.activeHostId;
+    const fromStore = this.store.activeHostId();
+    if (fromStore) {
+      this.activeHostId = fromStore;
+    }
+    return fromStore;
+  }
+
+  private resolveHostName(hostId: string): string {
+    const slotName = this.slots.get(hostId)?.status.hostName?.trim();
+    if (slotName) return slotName;
+    try {
+      const stored = this.store.getHost(hostId);
+      if (stored?.hostName?.trim()) return stored.hostName.trim();
+    } catch {
+      // ignore invalid host id like 'local'
+    }
+    return 'Cliora Desktop';
+  }
+
   private resolveHostId(hostId?: string | null): string {
     if (hostId && hostId.trim()) return hostId.trim();
-    const active = this.store.activeHostId();
+    const active = this.currentActiveHostId();
     if (!active) {
       throw new ProtocolEngineError('no_active_host', 'No paired desktop host selected');
     }
@@ -732,6 +913,98 @@ export class WebCompanionEngine {
     return host;
   }
 
+  private getOrCreateSlotForProfile(profile: StoredWebHostProfile): HostSlot {
+    return this.getOrCreateSlotForSummary(toHostProfileSummary(profile));
+  }
+
+  private getOrCreateSlotForSummary(summary: HostProfileSummary): HostSlot {
+    let slot = this.slots.get(summary.hostId);
+    if (!slot) {
+      slot = {
+        hostId: summary.hostId,
+        status: offlineStatusForSummary(
+          summary,
+          null,
+          this.revokedHosts.has(summary.hostId),
+        ),
+        live: null,
+        reconnectTimer: null,
+        generation: 0,
+        lastActivityAt: summary.lastConnectedAt ?? summary.pairedAt,
+      };
+      this.slots.set(summary.hostId, slot);
+    }
+    return slot;
+  }
+
+  private getOrCreateEmptySlot(hostId: string): HostSlot {
+    let slot = this.slots.get(hostId);
+    if (!slot) {
+      slot = {
+        hostId,
+        status: { ...makeDefaultStatus(), hostId },
+        live: null,
+        reconnectTimer: null,
+        generation: 0,
+        lastActivityAt: 0,
+      };
+      this.slots.set(hostId, slot);
+    }
+    return slot;
+  }
+
+  private selectEnabledHostsToConnect(): StoredWebHostProfile[] {
+    const list = this.store.listHosts();
+    const activeId = this.currentActiveHostId() ?? list.activeHostId ?? null;
+    const enabledSummaries = list.hosts
+      .filter((h) => h.enabled !== false)
+      .sort((a, b) => {
+        const aActive = a.hostId === activeId ? 1 : 0;
+        const bActive = b.hostId === activeId ? 1 : 0;
+        if (bActive !== aActive) return bActive - aActive;
+        const aTs = a.lastConnectedAt ?? a.pairedAt;
+        const bTs = b.lastConnectedAt ?? b.pairedAt;
+        if (bTs !== aTs) return bTs - aTs;
+        return a.hostId.localeCompare(b.hostId);
+      });
+
+    const out: StoredWebHostProfile[] = [];
+    for (const summary of enabledSummaries.slice(0, MAX_CONCURRENT_HOSTS)) {
+      const stored = this.store.getHost(summary.hostId);
+      if (stored) out.push(stored);
+    }
+    return out;
+  }
+
+  private enforceConcurrentHostLimit(protectedHostId: string): void {
+    const activeId = this.currentActiveHostId();
+    const otherLive: Array<{ slot: HostSlot; isActive: boolean; lastActivityAt: number }> = [];
+    for (const slot of this.slots.values()) {
+      if (slot.hostId !== protectedHostId && slot.live !== null) {
+        otherLive.push({
+          slot,
+          isActive: slot.hostId === activeId,
+          lastActivityAt: slot.lastActivityAt,
+        });
+      }
+    }
+    if (otherLive.length < MAX_CONCURRENT_HOSTS) {
+      return;
+    }
+
+    // Evict oldest non-active background hosts first so total stays <= MAX_CONCURRENT_HOSTS.
+    otherLive.sort((a, b) => {
+      if (a.isActive !== b.isActive) return a.isActive ? 1 : -1;
+      return a.lastActivityAt - b.lastActivityAt;
+    });
+    const evictCount = otherLive.length + 1 - MAX_CONCURRENT_HOSTS;
+    for (const entry of otherLive.slice(0, evictCount)) {
+      const host = this.store.getHost(entry.slot.hostId);
+      const summary = host ? toHostProfileSummary(host) : null;
+      this.disconnectSlotInternal(entry.slot, summary, 'concurrency_limit_evicted');
+    }
+  }
+
   private emit(event: CompanionEvent): void {
     for (const listener of this.eventListeners) {
       try {
@@ -742,19 +1015,19 @@ export class WebCompanionEngine {
     }
   }
 
-  private setStatus(next: ConnectionStatus): void {
-    this.status = next;
-    this.emit({ kind: 'connection_status_changed', payload: this.getConnectionStatus() });
+  private setSlotStatus(slot: HostSlot, next: ConnectionStatus): void {
+    slot.status = next;
+    this.emit({ kind: 'connection_status_changed', payload: cloneStatus(next) });
   }
 
-  private stopActiveTasks(): void {
-    if (this.reconnectTimer !== null) {
-      clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = null;
+  private stopSlotTasks(slot: HostSlot): void {
+    if (slot.reconnectTimer !== null) {
+      clearTimeout(slot.reconnectTimer);
+      slot.reconnectTimer = null;
     }
-    if (this.live) {
-      const old = this.live;
-      this.live = null;
+    if (slot.live) {
+      const old = slot.live;
+      slot.live = null;
       old.manualShutdown = true;
       if (old.heartbeatTimer !== null) {
         clearInterval(old.heartbeatTimer);
@@ -773,26 +1046,27 @@ export class WebCompanionEngine {
     }
   }
 
-  private disconnectInternal(hostSummary: HostProfileSummary | null, reason: string | null): void {
-    this.generation += 1;
-    this.stopActiveTasks();
+  private disconnectSlotInternal(
+    slot: HostSlot,
+    hostSummary: HostProfileSummary | null,
+    reason: string | null,
+  ): void {
+    slot.generation += 1;
+    this.stopSlotTasks(slot);
 
     if (hostSummary) {
-      this.setStatus({
-        ...makeDefaultStatus(),
-        hostId: hostSummary.hostId,
-        hostName: hostSummary.hostName,
-        state: 'host_offline',
-        permission: this.revokedHosts.has(hostSummary.hostId) ? null : hostSummary.permission,
-        allowPersistentRules: this.revokedHosts.has(hostSummary.hostId)
-          ? false
-          : hostSummary.allowPersistentRules,
-        reason,
-        lastConnectedAt: hostSummary.lastConnectedAt ?? null,
-      });
+      this.setSlotStatus(
+        slot,
+        offlineStatusForSummary(
+          hostSummary,
+          reason,
+          this.revokedHosts.has(hostSummary.hostId),
+        ),
+      );
     } else {
-      this.setStatus({
+      this.setSlotStatus(slot, {
         ...makeDefaultStatus(),
+        hostId: slot.hostId,
         reason,
       });
     }
@@ -800,13 +1074,20 @@ export class WebCompanionEngine {
 
   private async connectHostInternal(hostId: string | null): Promise<ConnectionStatus> {
     const host = this.resolveStoredHost(hostId);
-    this.store.setActiveHost(host.hostId);
+    if (!this.currentActiveHostId()) {
+      this.store.setActiveHost(host.hostId);
+      this.activeHostId = host.hostId;
+    }
 
-    this.stopActiveTasks();
-    this.generation += 1;
-    const gen = this.generation;
+    this.enforceConcurrentHostLimit(host.hostId);
 
-    this.setStatus({
+    const slot = this.getOrCreateSlotForProfile(host);
+    this.stopSlotTasks(slot);
+    slot.generation += 1;
+    slot.lastActivityAt = unixNowSecs();
+    const gen = slot.generation;
+
+    this.setSlotStatus(slot, {
       ...makeDefaultStatus(),
       hostId: host.hostId,
       hostName: host.hostName,
@@ -826,27 +1107,27 @@ export class WebCompanionEngine {
         unixNowSecs(),
         this.transportConfig,
       );
-      if (this.generation !== gen) {
+      if (slot.generation !== gen) {
         established.transport.close();
-        return this.getConnectionStatus();
+        return cloneStatus(slot.status);
       }
-      this.installEstablishedSession(host, gen, established);
-      await this.runSubscribeCatchup(host.hostId, gen).catch(() => {});
-      return this.getConnectionStatus();
+      this.installEstablishedSession(slot, host, gen, established);
+      await this.runSubscribeCatchup(slot, host.hostId, gen).catch(() => {});
+      return cloneStatus(slot.status);
     } catch (err) {
-      if (this.generation !== gen) {
-        return this.getConnectionStatus();
+      if (slot.generation !== gen) {
+        return cloneStatus(slot.status);
       }
       const norm = toCommandError(err);
       const attempts = err instanceof WebTransportError ? err.attempts : [];
 
       if (norm.code === 'device_revoked') {
-        this.markHostRevoked(host, norm.message, attempts);
+        this.markHostRevoked(slot, host, norm.message, attempts);
         throw err;
       }
 
       if (norm.code === 'host_offline') {
-        this.setStatus({
+        this.setSlotStatus(slot, {
           ...makeDefaultStatus(),
           hostId: host.hostId,
           hostName: host.hostName,
@@ -858,14 +1139,14 @@ export class WebCompanionEngine {
           lastConnectedAt: host.lastConnectedAt ?? null,
           routeAttempts: attempts,
         });
-        if (this.autoReconnect) {
-          this.scheduleReconnect(host.hostId, gen, norm.message, 1, this.reconnectInitialBackoffMs);
+        if (this.autoReconnect && host.enabled !== false) {
+          this.scheduleReconnect(slot, host.hostId, gen, norm.message, 1, this.reconnectInitialBackoffMs);
         }
         throw err;
       }
 
       if (norm.code === 'reconnecting') {
-        this.setStatus({
+        this.setSlotStatus(slot, {
           ...makeDefaultStatus(),
           hostId: host.hostId,
           hostName: host.hostName,
@@ -877,13 +1158,13 @@ export class WebCompanionEngine {
           lastConnectedAt: host.lastConnectedAt ?? null,
           routeAttempts: attempts,
         });
-        if (this.autoReconnect) {
-          this.scheduleReconnect(host.hostId, gen, null, 1, this.reconnectInitialBackoffMs);
+        if (this.autoReconnect && host.enabled !== false) {
+          this.scheduleReconnect(slot, host.hostId, gen, null, 1, this.reconnectInitialBackoffMs);
         }
         throw err;
       }
 
-      this.setStatus({
+      this.setSlotStatus(slot, {
         ...makeDefaultStatus(),
         hostId: host.hostId,
         hostName: host.hostName,
@@ -899,6 +1180,7 @@ export class WebCompanionEngine {
   }
 
   private markHostRevoked(
+    slot: HostSlot,
     host: { hostId: string; hostName: string; lastConnectedAt?: number | null },
     reasonMsg: string,
     attempts: ConnectionStatus['routeAttempts'] = [],
@@ -910,7 +1192,7 @@ export class WebCompanionEngine {
     } catch {
       // ignore if host was already removed
     }
-    this.setStatus({
+    this.setSlotStatus(slot, {
       ...makeDefaultStatus(),
       hostId: host.hostId,
       hostName: host.hostName,
@@ -924,6 +1206,7 @@ export class WebCompanionEngine {
   }
 
   private installEstablishedSession(
+    slot: HostSlot,
     host: StoredWebHostProfile,
     gen: number,
     established: EstablishedWebSession,
@@ -932,6 +1215,7 @@ export class WebCompanionEngine {
     const { transport, cipher, outcome, attempts } = established;
 
     this.revokedHosts.delete(host.hostId);
+    slot.lastActivityAt = now;
     this.store.touchHostConnected(host.hostId, transport.kind, now);
     this.store.updateHostPolicy(host.hostId, outcome.permission, outcome.allowPersistentRules);
 
@@ -949,7 +1233,7 @@ export class WebCompanionEngine {
 
     if (this.heartbeatIntervalMs > 0) {
       session.heartbeatTimer = setInterval(() => {
-        if (this.live !== session || session.manualShutdown) return;
+        if (slot.live !== session || session.manualShutdown) return;
         try {
           const pingFrame = session.cipher.encryptJson({
             type: 'ping',
@@ -962,8 +1246,8 @@ export class WebCompanionEngine {
       }, this.heartbeatIntervalMs);
     }
 
-    this.live = session;
-    this.setStatus({
+    slot.live = session;
+    this.setSlotStatus(slot, {
       hostId: host.hostId,
       hostName: host.hostName,
       state: 'connected',
@@ -978,11 +1262,11 @@ export class WebCompanionEngine {
       routeAttempts: attempts,
     });
 
-    void this.runSessionReadLoop(session);
+    void this.runSessionReadLoop(slot, session);
   }
 
-  private async runSubscribeCatchup(hostId: string, gen: number): Promise<void> {
-    const session = this.live;
+  private async runSubscribeCatchup(slot: HostSlot, hostId: string, gen: number): Promise<void> {
+    const session = slot.live;
     if (!session || session.generation !== gen || session.hostId !== hostId) return;
 
     const subReq = this.syncRegistry.hostMut(hostId).buildSubscribeRequest();
@@ -1040,7 +1324,7 @@ export class WebCompanionEngine {
     });
   }
 
-  private async runSessionReadLoop(session: LiveSession): Promise<void> {
+  private async runSessionReadLoop(slot: HostSlot, session: LiveSession): Promise<void> {
     let hostOfflineReason: string | null = null;
     let closeReason: string | null = null;
     let deviceRevoked = false;
@@ -1095,7 +1379,7 @@ export class WebCompanionEngine {
           break;
         }
       } else if (wire.type === 'event') {
-        this.handleLiveRemoteEvent(session.hostId, wire.seq, wire.event);
+        this.handleLiveRemoteEvent(slot, session.hostId, wire.seq, wire.event);
         if (wire.event.event === 'host_shutting_down') {
           const reason = wire.event.data.reason;
           if (reason.toLowerCase().includes('revoked')) {
@@ -1126,7 +1410,7 @@ export class WebCompanionEngine {
           try {
             const wire = session.cipher.decryptJson<WireMessage>(buffered.bytes);
             if (wire.type === 'event') {
-              this.handleLiveRemoteEvent(session.hostId, wire.seq, wire.event);
+              this.handleLiveRemoteEvent(slot, session.hostId, wire.seq, wire.event);
               if (wire.event.event === 'host_shutting_down') {
                 const reason = wire.event.data.reason;
                 if (reason.toLowerCase().includes('revoked')) {
@@ -1193,17 +1477,18 @@ export class WebCompanionEngine {
     }
     session.pending.clear();
 
-    if (this.live === session) {
-      this.live = null;
+    if (slot.live === session) {
+      slot.live = null;
     }
 
-    if (session.manualShutdown || this.generation !== session.generation) {
+    if (session.manualShutdown || slot.generation !== session.generation) {
       return;
     }
 
-    const prev = this.status;
+    const prev = slot.status;
     if (deviceRevoked) {
       this.markHostRevoked(
+        slot,
         {
           hostId: session.hostId,
           hostName: session.hostName,
@@ -1214,8 +1499,11 @@ export class WebCompanionEngine {
       return;
     }
 
+    const storedHost = this.store.getHost(session.hostId);
+    const hostEnabled = storedHost ? storedHost.enabled !== false : false;
+
     if (hostOfflineReason !== null) {
-      this.setStatus({
+      this.setSlotStatus(slot, {
         ...makeDefaultStatus(),
         hostId: session.hostId,
         hostName: session.hostName,
@@ -1225,8 +1513,9 @@ export class WebCompanionEngine {
         reason: hostOfflineReason,
         lastConnectedAt: prev.lastConnectedAt,
       });
-      if (this.autoReconnect) {
+      if (this.autoReconnect && hostEnabled) {
         this.scheduleReconnect(
+          slot,
           session.hostId,
           session.generation,
           hostOfflineReason,
@@ -1237,7 +1526,7 @@ export class WebCompanionEngine {
       return;
     }
 
-    this.setStatus({
+    this.setSlotStatus(slot, {
       ...makeDefaultStatus(),
       hostId: session.hostId,
       hostName: session.hostName,
@@ -1248,8 +1537,9 @@ export class WebCompanionEngine {
       attemptCount: 1,
       lastConnectedAt: prev.lastConnectedAt,
     });
-    if (this.autoReconnect) {
+    if (this.autoReconnect && hostEnabled) {
       this.scheduleReconnect(
+        slot,
         session.hostId,
         session.generation,
         null,
@@ -1260,20 +1550,21 @@ export class WebCompanionEngine {
   }
 
   private scheduleReconnect(
+    slot: HostSlot,
     hostId: string,
     gen: number,
     confirmedOfflineReason: string | null,
     attemptCount: number,
     backoffMs: number,
   ): void {
-    if (this.reconnectTimer !== null) {
-      clearTimeout(this.reconnectTimer);
+    if (slot.reconnectTimer !== null) {
+      clearTimeout(slot.reconnectTimer);
     }
-    this.reconnectTimer = setTimeout(async () => {
-      this.reconnectTimer = null;
-      if (this.generation !== gen || this.revokedHosts.has(hostId)) return;
+    slot.reconnectTimer = setTimeout(async () => {
+      slot.reconnectTimer = null;
+      if (slot.generation !== gen || this.revokedHosts.has(hostId)) return;
       const host = this.store.getHost(hostId);
-      if (!host) return;
+      if (!host || host.enabled === false) return;
       const deviceIdentity = this.store.deviceIdentity();
 
       const nextAttempt = attemptCount + 1;
@@ -1284,25 +1575,26 @@ export class WebCompanionEngine {
           unixNowSecs(),
           this.transportConfig,
         );
-        if (this.generation !== gen) {
+        if (slot.generation !== gen || this.revokedHosts.has(hostId)) {
           established.transport.close();
           return;
         }
-        this.installEstablishedSession(host, gen, established);
-        await this.runSubscribeCatchup(host.hostId, gen).catch(() => {});
+        this.enforceConcurrentHostLimit(hostId);
+        this.installEstablishedSession(slot, host, gen, established);
+        await this.runSubscribeCatchup(slot, host.hostId, gen).catch(() => {});
       } catch (err) {
-        if (this.generation !== gen) return;
+        if (slot.generation !== gen) return;
         const norm = toCommandError(err);
         const attempts = err instanceof WebTransportError ? err.attempts : [];
 
         if (norm.code === 'device_revoked') {
-          this.markHostRevoked(host, norm.message, attempts);
+          this.markHostRevoked(slot, host, norm.message, attempts);
           return;
         }
 
         const nextOfflineReason =
           norm.code === 'host_offline' ? norm.message : confirmedOfflineReason;
-        this.setStatus({
+        this.setSlotStatus(slot, {
           ...makeDefaultStatus(),
           hostId: host.hostId,
           hostName: host.hostName,
@@ -1316,12 +1608,17 @@ export class WebCompanionEngine {
         });
 
         const nextBackoff = Math.min(backoffMs * 2, this.reconnectMaxBackoffMs);
-        this.scheduleReconnect(hostId, gen, nextOfflineReason, nextAttempt, nextBackoff);
+        this.scheduleReconnect(slot, hostId, gen, nextOfflineReason, nextAttempt, nextBackoff);
       }
     }, backoffMs);
   }
 
-  private handleLiveRemoteEvent(hostId: string, seq: number, event: RemoteEvent): void {
+  private handleLiveRemoteEvent(
+    slot: HostSlot,
+    hostId: string,
+    seq: number,
+    event: RemoteEvent,
+  ): void {
     const now = unixNowSecs();
     const hostSync = this.syncRegistry.hostMut(hostId);
 
@@ -1385,13 +1682,11 @@ export class WebCompanionEngine {
       case 'device_policy_changed': {
         const { permission, allow_persistent_rules } = event.data;
         this.store.updateHostPolicy(hostId, permission, allow_persistent_rules);
-        if (this.status.hostId === hostId) {
-          this.setStatus({
-            ...this.status,
-            permission: permission as DevicePermission,
-            allowPersistentRules: allow_persistent_rules,
-          });
-        }
+        this.setSlotStatus(slot, {
+          ...slot.status,
+          permission: permission as DevicePermission,
+          allowPersistentRules: allow_persistent_rules,
+        });
         break;
       }
       default:
@@ -1407,15 +1702,16 @@ export class WebCompanionEngine {
   private applyRpcResponseSideEffects(hostId: string, response: RpcResponse): void {
     const now = unixNowSecs();
     const hostSync = this.syncRegistry.hostMut(hostId);
+    const slot = this.slots.get(hostId);
 
     switch (response.kind) {
       case 'host_status': {
         const st = response.payload;
         this.store.updateHostName(hostId, st.host_name);
         this.store.updateHostPolicy(hostId, st.permission, st.allow_persistent_rules);
-        if (this.status.hostId === hostId) {
-          this.setStatus({
-            ...this.status,
+        if (slot) {
+          this.setSlotStatus(slot, {
+            ...slot.status,
             hostName: st.host_name,
             permission: st.permission,
             allowPersistentRules: st.allow_persistent_rules,
@@ -1530,6 +1826,8 @@ export class WebCompanionEngine {
       input.kind,
       input.sessionId,
       input.sessionKind,
+      hostId,
+      this.resolveHostName(hostId),
     );
   }
 
