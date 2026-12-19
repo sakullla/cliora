@@ -24,6 +24,8 @@ export type AcpGitDeliveryPanelProps = {
   variant?: 'inspector' | 'drawer' | 'dialog';
   /** Initial expanded section. */
   defaultSection?: GitDeliverySection;
+  /** Optional nonce incremented when parent explicitly focuses a section (e.g. Compare adopt -> Merge). */
+  sectionNonce?: number;
   /** When false (e.g., remote SSH or HTTP endpoint), explains read-only / unavailable boundary. */
   localSupported?: boolean;
   /** Optional hook to send a commit/PR refinement prompt to the active session Agent (zero API key). */
@@ -53,6 +55,7 @@ export const AcpGitDeliveryPanel = memo(function AcpGitDeliveryPanel({
   directory,
   variant = 'inspector',
   defaultSection = 'commit',
+  sectionNonce = 0,
   localSupported = true,
   onAskAgentPrompt,
   latestAgentReply = null,
@@ -66,6 +69,12 @@ export const AcpGitDeliveryPanel = memo(function AcpGitDeliveryPanel({
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [section, setSection] = useState<GitDeliverySection>(defaultSection);
+
+  useEffect(() => {
+    if (sectionNonce > 0) {
+      setSection(defaultSection);
+    }
+  }, [sectionNonce, defaultSection]);
 
   // Commit form state
   const [commitTitle, setCommitTitle] = useState('');

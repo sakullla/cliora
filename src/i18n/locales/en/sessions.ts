@@ -2082,6 +2082,12 @@ export default {
   wbPaletteActionToggleTheme: 'Toggle light/dark theme',
   wbPaletteActionCompanionTerminal: 'Open companion terminal',
   wbPaletteActionToggleRail: 'Toggle session sidebar',
+  wbPaletteActionGitDelivery: 'Open Git delivery (Commit / Merge / PR)',
+  wbPaletteActionSideChat: 'Open Side-chat for current session',
+  wbPaletteActionPermissionManual: 'Permission profile: Manual',
+  wbPaletteActionPermissionWorkspaceSafe: 'Permission profile: Workspace Safe',
+  wbPaletteActionPermissionAutoYolo: 'Permission profile: Auto-YOLO',
+  acpPermissionProfileActiveBadge: 'Active',
   // R10: Flexible 2–4 pane grid layout
   gridLayoutTitle: 'Grid layout',
   gridLayoutButton: 'Grid',

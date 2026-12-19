@@ -31,7 +31,7 @@ import type {
 } from '../../../types/acp';
 import { AcpDiffDrawer, type AcpDiffDrawerReview } from './AcpDiffDrawer';
 import { AcpFileBrowser } from './AcpFileBrowser';
-import { AcpGitDeliveryPanel } from './AcpGitDeliveryPanel';
+import { AcpGitDeliveryPanel, type GitDeliverySection } from './AcpGitDeliveryPanel';
 import {
   extractLatestAgentEditedPath,
   initialFollowModeState,
@@ -206,6 +206,8 @@ export type AcpInspectorProps = {
   latestAgentReply?: string | null;
   /** Incremented externally (e.g. from Cmd+K palette) to toggle Inspector Follow Mode (R4). */
   followToggleNonce?: number;
+  /** Explicit external request to expand the Git Delivery panel (e.g., Compare adopt -> Worktree merge, R1/R13). */
+  gitDeliveryRequest?: { nonce: number; section?: GitDeliverySection } | null;
 };
 
 const InspectorFileRow = memo(function InspectorFileRow({
@@ -347,6 +349,7 @@ export const AcpInspector = memo(function AcpInspector({
   onAskAgentPrompt,
   latestAgentReply = null,
   followToggleNonce = 0,
+  gitDeliveryRequest = null,
 }: AcpInspectorProps) {
   const { t, i18n } = useTranslation();
   const isZh = (i18n.resolvedLanguage ?? i18n.language ?? 'zh').toLowerCase().startsWith('zh');
@@ -362,6 +365,9 @@ export const AcpInspector = memo(function AcpInspector({
   const [actionErrorKind, setActionErrorKind] = useState<'' | 'twiglane' | 'external'>('');
   const [openingTwiglane, setOpeningTwiglane] = useState(false);
   const [gitDeliveryOpen, setGitDeliveryOpen] = useState(false);
+  const [gitDeliverySection, setGitDeliverySection] = useState<GitDeliverySection>('commit');
+  const [gitDeliverySectionNonce, setGitDeliverySectionNonce] = useState(0);
+  const lastGitDeliveryReqNonceRef = useRef(0);
   const [followState, setFollowState] = useState<FollowModeState>(() =>
     initialFollowModeState(readSessionFollowPref(snapshot.id)),
   );
@@ -416,6 +422,16 @@ export const AcpInspector = memo(function AcpInspector({
     setFollowState(initialFollowModeState(readSessionFollowPref(snapshot.id)));
     setFollowedPath(null);
   }, [snapshot.id]);
+
+  // Expand Git Delivery panel when requested externally (e.g., R13 Compare adopt or Cmd+K palette).
+  useEffect(() => {
+    if (!gitDeliveryRequest || gitDeliveryRequest.nonce <= 0) return;
+    if (gitDeliveryRequest.nonce === lastGitDeliveryReqNonceRef.current) return;
+    lastGitDeliveryReqNonceRef.current = gitDeliveryRequest.nonce;
+    setGitDeliveryOpen(true);
+    setGitDeliverySection(gitDeliveryRequest.section ?? 'commit');
+    setGitDeliverySectionNonce(gitDeliveryRequest.nonce);
+  }, [gitDeliveryRequest]);
 
   // Toggle Follow Mode when triggered externally (e.g., from Cmd+K Command Palette).
   useEffect(() => {
@@ -1191,6 +1207,8 @@ export const AcpInspector = memo(function AcpInspector({
                 <AcpGitDeliveryPanel
                   directory={snapshot.directory}
                   variant="inspector"
+                  defaultSection={gitDeliverySection}
+                  sectionNonce={gitDeliverySectionNonce}
                   localSupported={localWorkspaceSupported}
                   onAskAgentPrompt={onAskAgentPrompt}
                   latestAgentReply={latestAgentReply}

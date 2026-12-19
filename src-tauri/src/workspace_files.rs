@@ -602,11 +602,7 @@ fn read_file_protected(
         });
     };
 
-    let all_lines: Vec<&str> = if text.is_empty() {
-        Vec::new()
-    } else {
-        text.split('\n').collect()
-    };
+    let all_lines: Vec<&str> = text.lines().collect();
     let total_lines = all_lines.len() as u32;
 
     if start_line.is_none() && max_lines.is_none() {

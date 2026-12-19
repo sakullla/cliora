@@ -108,6 +108,16 @@ pub struct GitDeliveryStatus {
     pub web_pr_url: Option<String>,
 }
 
+impl GitDeliveryStatus {
+    pub fn unavailable(reason: impl Into<String>) -> Self {
+        Self {
+            available: false,
+            reason: Some(reason.into()),
+            ..Self::default()
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct GitCommitRequest {

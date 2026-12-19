@@ -2082,6 +2082,12 @@ export default {
   wbPaletteActionToggleTheme: '切换明暗主题',
   wbPaletteActionCompanionTerminal: '打开伴随终端',
   wbPaletteActionToggleRail: '折叠/展开会话侧栏',
+  wbPaletteActionGitDelivery: '打开 Git 交付（提交 / 合并 / PR）',
+  wbPaletteActionSideChat: '为当前会话打开旁路提问（Side-chat）',
+  wbPaletteActionPermissionManual: '切换权限档位：手动审批（Manual）',
+  wbPaletteActionPermissionWorkspaceSafe: '切换权限档位：工作区安全（Workspace Safe）',
+  wbPaletteActionPermissionAutoYolo: '切换权限档位：自动放行（Auto-YOLO）',
+  acpPermissionProfileActiveBadge: '当前',
   // R10: 2–4 栏灵活网格分屏
   gridLayoutTitle: '网格分屏布局',
   gridLayoutButton: '分屏',

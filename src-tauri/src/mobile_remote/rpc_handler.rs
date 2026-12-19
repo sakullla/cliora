@@ -1216,7 +1216,7 @@ fn handle_launch_catalog(ctx: &RpcContext) -> Result<RpcResponse, RpcErrorPayloa
         .unwrap_or_default();
     let registry = crate::adapters::Registry::builtins();
     let home = dirs::home_dir();
-    let adapters = catalog
+    let mut adapters: Vec<Value> = catalog
         .registered
         .into_iter()
         .filter_map(|d| {
@@ -1231,6 +1231,32 @@ fn handle_launch_catalog(ctx: &RpcContext) -> Result<RpcResponse, RpcErrorPayloa
             enrich_catalog_adapter(&d, installed)
         })
         .collect();
+    // R16: Expose enabled & confirmed local custom stdio ACP agents read-only to mobile LaunchCatalog.
+    // `AcpCustomAgentSummary` never includes env vars or credential references.
+    for custom in crate::acp::custom_agents::list_enabled(&ctx.db) {
+        adapters.push(json!({
+            "id": custom.tool_id,
+            "name": custom.name,
+            "installed": true,
+            "acpSupported": true,
+            "launchSupported": true,
+            "yoloSupported": true,
+            "custom": true,
+            "customAgentId": custom.id,
+            "description": custom.description,
+            "version": custom.version,
+            "descriptor": {
+                "id": custom.tool_id,
+                "name": custom.name,
+                "launchForm": "acp",
+                "yoloAvailable": true,
+                "acp": {
+                    "state": "supported",
+                    "remoteRefusal": "自定义本地 stdio ACP Agent 仅支持桌面主机本地启动，不支持 SSH 远端目标"
+                }
+            }
+        }));
+    }
     let remote_targets = crate::remote::list_targets(&ctx.db)
         .unwrap_or_default()
         .into_iter()
@@ -1999,6 +2025,104 @@ fn handle_launch_session(
     request: RemoteLaunchRequest,
 ) -> Result<RpcResponse, RpcErrorPayload> {
     let (envelope, workspace_binding) = build_launch_envelope_with_workspace(&ctx.db, request)?;
+    if let Some(custom_id) = envelope
+        .request
+        .tool_id
+        .strip_prefix(crate::acp::custom_agents::CUSTOM_TOOL_ID_PREFIX)
+    {
+        if envelope.request.remote_intent.is_some() {
+            return Err(RpcErrorPayload::new(
+                ErrorCode::UnsupportedCapability,
+                "自定义本地 stdio ACP Agent 仅支持桌面主机本地启动，不支持 SSH 远端目标",
+            ));
+        }
+        if envelope.request.interaction != Some(crate::launch::InteractionMode::Acp) {
+            return Err(RpcErrorPayload::new(
+                ErrorCode::UnsupportedCapability,
+                "自定义本地 stdio ACP Agent 仅支持 ACP 对话模式",
+            ));
+        }
+        let Some(_app) = &ctx.app else {
+            return Err(RpcErrorPayload::new(
+                ErrorCode::UnsupportedCapability,
+                "Desktop launch host is unavailable in headless test mode",
+            ));
+        };
+        let agent = crate::acp::custom_agents::load(&ctx.db, custom_id)
+            .map_err(|err| RpcErrorPayload::new(ErrorCode::NotFound, err))?;
+        let dir = envelope
+            .request
+            .directory
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(std::path::PathBuf::from)
+            .or_else(|| {
+                agent
+                    .cwd
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(std::path::PathBuf::from)
+            })
+            .or_else(dirs::home_dir)
+            .ok_or_else(|| {
+                RpcErrorPayload::new(ErrorCode::InvalidRequest, "请选择有效的本地工作区目录")
+            })?;
+        if !dir.is_dir() {
+            return Err(RpcErrorPayload::new(
+                ErrorCode::InvalidRequest,
+                "请选择有效的本地工作区目录",
+            ));
+        }
+        let spec = crate::acp::custom_agents::build_acp_start(
+            &agent,
+            &crate::credentials::AppCredentialStore,
+            dir,
+            envelope.request.project_id.clone(),
+            envelope.request.mode,
+            envelope
+                .protocol
+                .unwrap_or(crate::acp::ProtocolPreference::Auto),
+            envelope.request.initial_prompt.clone(),
+            envelope.resume_native_id.clone(),
+            crate::acp::SessionEnvironment::default(),
+        )
+        .map_err(|err| RpcErrorPayload::new(ErrorCode::InvalidRequest, err))?;
+        let snap = crate::acp::start(spec, None, None)
+            .map_err(|err| RpcErrorPayload::new(ErrorCode::InternalError, err))?;
+        if let Some(binding) = workspace_binding {
+            let resolved_dir = if snap.directory.trim().is_empty() {
+                binding.directory
+            } else {
+                snap.directory.clone()
+            };
+            let _ = crate::workspaces::remember_session(
+                &ctx.db,
+                &crate::workspaces::SessionContext {
+                    session_id: snap.id.clone(),
+                    workspace_id: binding.workspace_id,
+                    repository_id: binding.repository_id,
+                    host_id: binding.host_id,
+                    directory: normalize_display_path(&resolved_dir),
+                },
+            );
+        }
+        let result = crate::launch::LaunchResult {
+            tool_id: envelope.request.tool_id,
+            project_id: envelope.request.project_id,
+            mode: envelope.request.mode,
+            terminal: crate::launch::TerminalId::Workbench,
+            interaction: crate::launch::InteractionMode::Acp,
+            status: "started",
+            session_id: Some(snap.id),
+            remote_session_id: None,
+            warnings: Vec::new(),
+        };
+        return Ok(RpcResponse::LaunchResult {
+            result: to_json(&result)?,
+        });
+    }
     let Some(app) = &ctx.app else {
         return Err(RpcErrorPayload::new(
             ErrorCode::UnsupportedCapability,
@@ -2510,6 +2634,22 @@ async fn handle_notify_channel_test_with_creds(
     })
 }
 
+fn to_acp_permission_profile(profile: RemotePermissionProfile) -> crate::acp::AcpPermissionProfile {
+    match profile {
+        RemotePermissionProfile::Manual => crate::acp::AcpPermissionProfile::Manual,
+        RemotePermissionProfile::WorkspaceSafe => crate::acp::AcpPermissionProfile::WorkspaceSafe,
+        RemotePermissionProfile::AutoYolo => crate::acp::AcpPermissionProfile::AutoYolo,
+    }
+}
+
+fn from_acp_permission_profile(profile: crate::acp::AcpPermissionProfile) -> RemotePermissionProfile {
+    match profile {
+        crate::acp::AcpPermissionProfile::Manual => RemotePermissionProfile::Manual,
+        crate::acp::AcpPermissionProfile::WorkspaceSafe => RemotePermissionProfile::WorkspaceSafe,
+        crate::acp::AcpPermissionProfile::AutoYolo => RemotePermissionProfile::AutoYolo,
+    }
+}
+
 fn serialize_acp_session_with_meta(
     db: &Database,
     snap: &crate::acp::AcpSessionSnapshot,
@@ -2525,21 +2665,24 @@ fn serialize_acp_session_with_meta(
         } else if !obj.contains_key("archived") {
             obj.insert("archived".to_owned(), Value::Bool(false));
         }
-        if !obj.contains_key("permissionProfile") {
-            let locked = snap.auto_approve && !snap.auto_approve_toggle;
-            let effective = if snap.auto_approve {
-                RemotePermissionProfile::AutoYolo
-            } else {
-                load_session_permission_profile(db, &snap.id)
-                    .filter(|p| *p != RemotePermissionProfile::AutoYolo)
-                    .unwrap_or(RemotePermissionProfile::Manual)
-            };
-            obj.insert(
-                "permissionProfile".to_owned(),
-                Value::String(effective.as_str().to_owned()),
-            );
-            obj.insert("permissionProfileLocked".to_owned(), Value::Bool(locked));
-        }
+        let live_profile = crate::acp::permission_profile(&snap.id)
+            .map(from_acp_permission_profile)
+            .unwrap_or_else(|_| {
+                let snap_profile = from_acp_permission_profile(snap.permission_profile);
+                if snap_profile != RemotePermissionProfile::Manual {
+                    snap_profile
+                } else {
+                    load_session_permission_profile(db, &snap.id)
+                        .filter(|p| *p != RemotePermissionProfile::AutoYolo || snap.auto_approve)
+                        .unwrap_or(snap_profile)
+                }
+            });
+        let locked = snap.permission_profile_locked || (snap.auto_approve && !snap.auto_approve_toggle);
+        obj.insert(
+            "permissionProfile".to_owned(),
+            Value::String(live_profile.as_str().to_owned()),
+        );
+        obj.insert("permissionProfileLocked".to_owned(), Value::Bool(locked));
     }
     Some(val)
 }
@@ -2832,40 +2975,34 @@ fn handle_acp_set_permission_profile(
             "会话已结束，无法切换权限档位",
         ));
     }
-    let locked = snap.auto_approve && !snap.auto_approve_toggle;
-    if locked {
+    if snap.permission_profile_locked || (snap.auto_approve && !snap.auto_approve_toggle) {
         return Err(RpcErrorPayload::new(
             ErrorCode::UnsupportedCapability,
             "当前会话以启动期锁定参数运行，无法在运行期切换权限档位",
         ));
     }
 
-    match profile {
-        RemotePermissionProfile::AutoYolo => {
-            if !snap.auto_approve_toggle {
-                return Err(RpcErrorPayload::new(
-                    ErrorCode::UnsupportedCapability,
-                    "当前工具不支持运行期切换 Auto-YOLO 档位",
-                ));
+    let mode = crate::acp::set_permission_profile(session_id, to_acp_permission_profile(profile))
+        .map_err(|err| {
+            if err.contains("已结束") {
+                RpcErrorPayload::new(ErrorCode::SessionEnded, err)
+            } else if err.contains("锁定") || err.contains("不支持") {
+                RpcErrorPayload::new(ErrorCode::UnsupportedCapability, err)
+            } else {
+                map_session_error(err)
             }
-            let mode =
-                crate::acp::set_auto_approve(session_id, true).map_err(map_session_error)?;
-            let _ = crate::workbench_restore::record_mode(&ctx.db, session_id, mode);
-        }
-        RemotePermissionProfile::Manual | RemotePermissionProfile::WorkspaceSafe => {
-            if snap.auto_approve {
-                let mode =
-                    crate::acp::set_auto_approve(session_id, false).map_err(map_session_error)?;
-                let _ = crate::workbench_restore::record_mode(&ctx.db, session_id, mode);
-            }
-        }
-    }
+        })?;
+    let _ = crate::workbench_restore::record_mode(&ctx.db, session_id, mode);
 
-    save_session_permission_profile(&ctx.db, session_id, profile)
+    let effective = crate::acp::permission_profile(session_id)
+        .map(from_acp_permission_profile)
+        .unwrap_or(profile);
+
+    save_session_permission_profile(&ctx.db, session_id, effective)
         .map_err(|err| RpcErrorPayload::new(ErrorCode::InternalError, err))?;
-    publish_permission_profile_changed(session_id, profile, false);
+    publish_permission_profile_changed(session_id, effective, false);
 
-    let audit_kind = match profile {
+    let audit_kind = match effective {
         RemotePermissionProfile::Manual => AuditEventKind::ApprovalSubmitted,
         RemotePermissionProfile::WorkspaceSafe | RemotePermissionProfile::AutoYolo => {
             AuditEventKind::HighRiskAction
@@ -2875,7 +3012,7 @@ fn handle_acp_set_permission_profile(
 
     Ok(RpcResponse::AcpPermissionProfile {
         session_id: session_id.to_owned(),
-        profile,
+        profile: effective,
         locked: false,
     })
 }
@@ -5369,5 +5506,94 @@ mod tests {
             Some("https://mac.tailnet.ts.net/?hostId=host-abc&sessionId=acp-7")
         );
         assert!(!planned[0].has_unsafe_content());
+    }
+
+    #[tokio::test]
+    async fn launch_catalog_exposes_enabled_custom_stdio_agents_readonly_without_secrets() {
+        let db = setup_db_with_devices();
+        let saved = crate::acp::custom_agents::save(
+            &db,
+            crate::acp::custom_agents::AcpCustomAgent {
+                id: "my-local-agent".to_owned(),
+                name: "My Custom Agent".to_owned(),
+                command: "npx".to_owned(),
+                args: vec!["-y".to_owned(), "@example/acp-agent".to_owned()],
+                cwd: None,
+                env: vec![crate::acp::custom_agents::AcpCustomAgentEnvVar {
+                    key: "API_TOKEN".to_owned(),
+                    value: None,
+                    credential_reference: Some("acp-custom-env-secret-123".to_owned()),
+                }],
+                probe_capabilities: true,
+                enabled: true,
+                confirmed: true,
+                source_url: None,
+                package_spec: None,
+                version: Some("1.0.0".to_owned()),
+                description: Some("Local stdio agent".to_owned()),
+                updated_at: 0,
+            },
+        )
+        .unwrap();
+        // Also save a disabled/unconfirmed agent that must NOT appear in LaunchCatalog.
+        let _disabled = crate::acp::custom_agents::save(
+            &db,
+            crate::acp::custom_agents::AcpCustomAgent {
+                id: "disabled-agent".to_owned(),
+                name: "Disabled Agent".to_owned(),
+                command: "echo".to_owned(),
+                args: Vec::new(),
+                cwd: None,
+                env: Vec::new(),
+                probe_capabilities: true,
+                enabled: false,
+                confirmed: false,
+                source_url: None,
+                package_spec: None,
+                version: None,
+                description: None,
+                updated_at: 0,
+            },
+        )
+        .unwrap();
+
+        let ctx = make_ctx(db);
+        match dispatch_rpc(ctx, RpcRequest::LaunchCatalog).await {
+            RpcResult::Ok {
+                data: RpcResponse::LaunchCatalog(catalog),
+            } => {
+                let expected_tool_id = crate::acp::custom_agents::tool_id_for(&saved.id);
+                let found = catalog
+                    .adapters
+                    .iter()
+                    .find(|item| {
+                        item.get("id").and_then(serde_json::Value::as_str)
+                            == Some(expected_tool_id.as_str())
+                    })
+                    .expect("enabled custom agent should be present in LaunchCatalog");
+                assert_eq!(
+                    found.get("custom").and_then(serde_json::Value::as_bool),
+                    Some(true)
+                );
+                assert_eq!(
+                    found.get("name").and_then(serde_json::Value::as_str),
+                    Some("My Custom Agent")
+                );
+                assert_eq!(
+                    found
+                        .get("acpSupported")
+                        .and_then(serde_json::Value::as_bool),
+                    Some(true)
+                );
+                let serialized = serde_json::to_string(found).unwrap();
+                assert!(!serialized.contains("acp-custom-env-secret-123"));
+                assert!(!serialized.contains("API_TOKEN"));
+                assert!(!catalog.adapters.iter().any(|item| {
+                    item.get("id").and_then(serde_json::Value::as_str)
+                        == Some("custom:disabled-agent")
+                }));
+            }
+            other => panic!("expected LaunchCatalog, got {other:?}"),
+        }
     }
 }

@@ -43,6 +43,7 @@ import { AcpAuthPanel } from './acp/AcpAuthPanel';
 import { AcpAutoApproveContext, type AcpAutoApproveControl } from './acp/AcpAutoApproval';
 import { AcpComposer, type AcpComposerHandle } from './acp/AcpComposer';
 import { AcpDetailContext, useAcpDetail } from './acp/acpDetailContext';
+import type { GitDeliverySection } from './acp/AcpGitDeliveryPanel';
 import { AcpDiagnosticsDialog } from './acp/AcpDiagnosticsDialog';
 import type { ElicitationAction } from './acp/AcpElicitationForm';
 import { AcpEndedBar } from './acp/AcpEndedBar';
@@ -175,6 +176,7 @@ export type AcpConversationHandle = AcpComposerHandle & {
   openNewWithSummary: (upToTurnId?: string | null) => void;
   openInspector: () => void;
   openChanges: (options?: { preferDiff?: boolean }) => void;
+  openGitDelivery: (options?: { section?: GitDeliverySection }) => void;
   openFiles: () => void;
   openOutline: () => void;
   toggleInspector: () => void;
@@ -557,6 +559,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   // ADR-7: the drawer's changes/outline switch, and the turn in view while the outline shows.
   const [inspectorView, setInspectorView] = useState<AcpInspectorView>('changes');
   const [followToggleNonce, setFollowToggleNonce] = useState(0);
+  const [gitDeliveryRequest, setGitDeliveryRequest] = useState<{ nonce: number; section?: GitDeliverySection } | null>(null);
   const [activeTurnId, setActiveTurnId] = useState<string | null>(null);
   // ADR-6: the prompt "回到此处" was opened on, and whether its checkpoints are being read.
   const [rewindMessage, setRewindMessage] = useState<AcpMessage | null>(null);
@@ -1642,6 +1645,19 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     return null;
   }, [snapshot.timeline]);
 
+  const openGitDelivery = useCallback((options?: { section?: GitDeliverySection }) => {
+    setDiffState(null);
+    setInspectorView('changes');
+    setInspectorPreference(true);
+    if (nativeAvailable && snapshotRef.current.transport?.target !== 'endpoint') {
+      void refreshWorktreeChanges();
+    }
+    setGitDeliveryRequest((prev) => ({
+      nonce: (prev?.nonce ?? 0) + 1,
+      section: options?.section ?? 'commit',
+    }));
+  }, [setInspectorPreference, refreshWorktreeChanges]);
+
   const openFiles = useCallback(() => {
     setDiffState(null);
     setInspectorView('files');
@@ -1684,6 +1700,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
       setInspectorPreference(true);
     },
     openChanges,
+    openGitDelivery,
     openFiles,
     openOutline,
     toggleInspector: () => {
@@ -1740,7 +1757,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
       });
     },
     locatePendingOrAsk: () => locatePendingOrAskRef.current(),
-  }), [onSend, onRevokeGrants, setInspectorPreference, handleForkSession, openSummaryNewForTurn, openChanges, openOutline]);
+  }), [onSend, onRevokeGrants, setInspectorPreference, handleForkSession, openSummaryNewForTurn, openChanges, openGitDelivery, openFiles, openOutline, openSideChat]);
   handleRef.current = handle;
   useImperativeHandle(ref, () => handle, [handle]);
   useEffect(() => {
@@ -2174,6 +2191,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
         onAskAgentPrompt={live ? askAgentFromDelivery : undefined}
         latestAgentReply={latestAgentReply}
         followToggleNonce={followToggleNonce}
+        gitDeliveryRequest={gitDeliveryRequest}
       /></AcpDiffCommentsContext.Provider>
       {sideChatOpen && <AcpSideChatDrawer
         open={sideChatOpen}

@@ -6465,6 +6465,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     // 2. High-frequency workbench actions
     const currentId = selectedIdRef.current;
     const currentIsAcp = Boolean(currentId && acpStore.has(currentId));
+    const currentAcpSnap = currentId && currentIsAcp ? acpStore.get(currentId)?.snapshot ?? null : null;
+    const currentAcpLive = Boolean(currentAcpSnap && acpIsLive(currentAcpSnap));
     const currentRow = allSessionRows.find((r) => r.id === currentId) ?? null;
 
     items.push({
@@ -6506,6 +6508,63 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         priority: 8,
         run: () => acpHandles.current.get(currentId)?.toggleFollowMode(),
       });
+      if (!currentRow?.projectId?.startsWith('remote:')) {
+        items.push({
+          id: 'action:git-delivery',
+          category: 'actions',
+          label: t('sessions.wbPaletteActionGitDelivery'),
+          keywords: 'git delivery commit merge push pr worktree 提交 合并 推送',
+          icon: 'branch',
+          priority: 8,
+          run: () => acpHandles.current.get(currentId)?.openGitDelivery({ section: 'commit' }),
+        });
+      }
+      if (currentAcpLive) {
+        items.push({
+          id: 'action:side-chat',
+          category: 'actions',
+          label: t('sessions.wbPaletteActionSideChat'),
+          keywords: 'side chat fork ask question 旁路 提问 分叉',
+          icon: 'chat',
+          priority: 8,
+          run: () => acpHandles.current.get(currentId)?.openSideChat(),
+        });
+        if (currentAcpSnap && !currentAcpSnap.permissionProfileLocked) {
+          const activeProfile = currentAcpSnap.permissionProfile ?? (currentAcpSnap.autoApprove ? 'auto_yolo' : 'manual');
+          items.push({
+            id: 'action:permission-manual',
+            category: 'actions',
+            label: t('sessions.wbPaletteActionPermissionManual'),
+            keywords: 'permission profile manual safe 权限 手动 审批',
+            icon: 'shield',
+            badge: activeProfile === 'manual' ? t('sessions.acpPermissionProfileActiveBadge') : undefined,
+            priority: 6,
+            run: () => { void acp.setPermissionProfile(currentId, 'manual').catch(() => {}); },
+          });
+          items.push({
+            id: 'action:permission-workspace-safe',
+            category: 'actions',
+            label: t('sessions.wbPaletteActionPermissionWorkspaceSafe'),
+            keywords: 'permission profile workspace safe 权限 工作区安全',
+            icon: 'shield',
+            badge: activeProfile === 'workspace_safe' ? t('sessions.acpPermissionProfileActiveBadge') : undefined,
+            priority: 6,
+            run: () => { void acp.setPermissionProfile(currentId, 'workspace_safe').catch(() => {}); },
+          });
+          if (currentAcpSnap.autoApproveToggle) {
+            items.push({
+              id: 'action:permission-auto-yolo',
+              category: 'actions',
+              label: t('sessions.wbPaletteActionPermissionAutoYolo'),
+              keywords: 'permission profile auto yolo 权限 自动放行',
+              icon: 'shieldOff',
+              badge: activeProfile === 'auto_yolo' ? t('sessions.acpPermissionProfileActiveBadge') : undefined,
+              priority: 5,
+              run: () => { void acp.setPermissionProfile(currentId, 'auto_yolo').catch(() => {}); },
+            });
+          }
+        }
+      }
     }
     if (currentRow && !currentRow.projectId?.startsWith('remote:')) {
       items.push({
@@ -6549,6 +6608,26 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         priority: 6,
         run: () => toggleSplit(),
       });
+      const gridPresets: Array<{ topology: WorkbenchGridTopology; labelKey: string }> = [
+        { topology: '1', labelKey: 'sessions.gridLayout1' },
+        { topology: '2h', labelKey: 'sessions.gridLayout2h' },
+        { topology: '2v', labelKey: 'sessions.gridLayout2v' },
+        { topology: '3c', labelKey: 'sessions.gridLayout3c' },
+        { topology: '3m', labelKey: 'sessions.gridLayout3m' },
+        { topology: '4g', labelKey: 'sessions.gridLayout4g' },
+      ];
+      for (const preset of gridPresets) {
+        items.push({
+          id: `action:grid-${preset.topology}`,
+          category: 'actions',
+          label: `${t('sessions.gridLayoutTitle')}: ${t(preset.labelKey)}`,
+          keywords: `grid layout split pane ${preset.topology} 网格 分屏 布局`,
+          icon: 'grid',
+          badge: gridLayout.topology === preset.topology ? '●' : undefined,
+          priority: 4,
+          run: () => selectGridTopology(preset.topology),
+        });
+      }
     }
     items.push({
       id: 'action:rail',
@@ -6641,6 +6720,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     paletteHistory,
     archivedIds,
     selectedId,
+    gridLayout.topology,
     activeTargetId,
     onRemoteTargetChange,
     onOpenRecords,
@@ -7518,7 +7598,12 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     setNotice(t('sessions.compareAdoptedNotice', { name: handoff.candidate.label }));
     onAdoptCompareCandidate?.(handoff);
     requestAnimationFrame(() => {
-      acpHandles.current.get(handoff.sessionId)?.openChanges({ preferDiff: true });
+      const handle = acpHandles.current.get(handoff.sessionId);
+      if (handle?.openGitDelivery) {
+        handle.openGitDelivery({ section: 'merge' });
+      } else {
+        handle?.openChanges({ preferDiff: true });
+      }
     });
   }, [onAdoptCompareCandidate, t]);
 
