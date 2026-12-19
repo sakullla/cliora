@@ -23,6 +23,7 @@ import { ruleScopeText } from '../sessions/acp/AcpAutoApproval';
 import { DEFAULT_NOTIFICATION_PREFERENCES, type NotificationPreferences, type NotificationStatus } from '../../types/attention';
 import { RemoteHosts } from './RemoteHosts';
 import { AcpEndpoints } from './AcpEndpoints';
+import { AcpCustomAgents } from './AcpCustomAgents';
 import styles from './GeneralSettings.module.css';
 
 type ToolItem = { id: string; name: string };
@@ -227,7 +228,7 @@ export function RemoteSshSettings({ enabled, busy, onChange, showHosts = true, s
   </section>;
   // Endpoints are their own transport, not an SSH host: the section stays
   // available whether or not remote SSH is enabled.
-  return showHosts ? <div className={styles.stack}>{toggle}{enabled && <RemoteHosts />}<AcpEndpoints /></div> : toggle;
+  return showHosts ? <div className={styles.stack}>{toggle}{enabled && <RemoteHosts />}<AcpEndpoints /><AcpCustomAgents /></div> : toggle;
 }
 
 const HOUR_MINUTE = /^([01]\d|2[0-3]):[0-5]\d$/;

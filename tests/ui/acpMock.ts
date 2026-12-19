@@ -293,6 +293,14 @@ export async function installAcpMock(page: Page, config: Config = {}) {
       draftAttachmentWrites: [] as Array<[string, unknown[] | null]>,
       /** acp_set_auto_approve calls: [session, enabled] (ADR-9). */
       autoApproveChanges: [] as Array<[string, boolean]>,
+      /** acp_set_permission_profile calls: [session, profile] (R14). */
+      permissionProfileChanges: [] as Array<[string, string]>,
+      /** SQLite-backed acp_config_catalog_v1 mock store (R15). */
+      configCatalog: [] as Array<Record<string, unknown>>,
+      /** Custom stdio ACP agents & Registry mock store (R16). */
+      customAgents: [] as Array<Record<string, unknown>>,
+      registrySources: [{ id: 'official', name: 'Official ACP Registry', url: 'https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json', official: true, enabled: true }] as Array<Record<string, unknown>>,
+      registryEntries: [] as Array<Record<string, unknown>>,
       /** Requests the host decided without a card: [session, requestId, code]. */
       autoDecisions: [] as Array<[string, string, string]>,
       /** acp_add_permission_rule calls: [session, requestId]. */
@@ -1314,10 +1322,93 @@ export async function installAcpMock(page: Page, config: Config = {}) {
             const snapshot = find(args.sessionId) as any;
             if (!snapshot?.autoApproveToggle) throw { message: '此会话不支持运行中切换自动批准' };
             snapshot.autoApprove = Boolean(args.enabled);
+            snapshot.permissionProfile = args.enabled ? 'auto_yolo' : 'manual';
             snapshot.mode = args.enabled ? 'yolo' : 'normal';
             snapshot.seq = Number(snapshot.seq ?? 1) + 1;
             emit('cliora:acp-event', { sessionId: snapshot.id, seq: snapshot.seq, kind: 'snapshot', snapshot: { ...snapshot, queue: view(queueOf(snapshot.id)) } });
             return null;
+          }
+          if (command === 'acp_set_permission_profile') {
+            state.permissionProfileChanges.push([args.sessionId, String(args.profile)]);
+            const snapshot = find(args.sessionId) as any;
+            if (!snapshot) throw { message: '会话不存在' };
+            if (snapshot.permissionProfileLocked) throw { message: '此会话通过启动参数锁定为 YOLO 模式，运行中无法切换权限档位' };
+            if (args.profile === 'auto_yolo' && !snapshot.autoApproveToggle) throw { message: '此会话不支持运行中切换为 Auto-YOLO' };
+            snapshot.permissionProfile = String(args.profile);
+            snapshot.autoApprove = args.profile === 'auto_yolo';
+            snapshot.mode = args.profile === 'auto_yolo' ? 'yolo' : 'normal';
+            snapshot.seq = Number(snapshot.seq ?? 1) + 1;
+            emit('cliora:acp-event', { sessionId: snapshot.id, seq: snapshot.seq, kind: 'snapshot', snapshot: { ...snapshot, queue: view(queueOf(snapshot.id)) } });
+            return null;
+          }
+          if (command === 'acp_config_catalog_list') return state.configCatalog;
+          if (command === 'acp_config_catalog_record') {
+            const entry = { toolId: args.toolId, protocol: args.protocol, selectors: args.selectors ?? [], updatedAt: Date.now() };
+            state.configCatalog = [entry, ...state.configCatalog.filter((e) => !(e.toolId === entry.toolId && e.protocol === entry.protocol))];
+            return true;
+          }
+          if (command === 'acp_config_catalog_import') {
+            const incoming = Array.isArray(args.entries) ? args.entries : [];
+            for (const entry of incoming) {
+              if (!state.configCatalog.some((e) => e.toolId === entry.toolId && e.protocol === entry.protocol)) {
+                state.configCatalog.push(entry);
+              }
+            }
+            return state.configCatalog;
+          }
+          if (command === 'acp_custom_agents_list') return state.customAgents;
+          if (command === 'acp_custom_agents_enabled') {
+            return state.customAgents
+              .filter((a) => a.enabled && a.confirmed)
+              .map((a) => ({
+                id: a.id,
+                toolId: `custom:${a.id}`,
+                name: a.name,
+                command: a.command,
+                args: a.args ?? [],
+                enabled: Boolean(a.enabled),
+                confirmed: Boolean(a.confirmed),
+                sourceUrl: a.sourceUrl ?? null,
+                packageSpec: a.packageSpec ?? null,
+                version: a.version ?? null,
+                description: a.description ?? null,
+              }));
+          }
+          if (command === 'acp_custom_agent_save') {
+            const agent = { ...(args.agent ?? {}), id: args.agent?.id || `custom-agent-${state.customAgents.length + 1}`, updatedAt: Date.now() };
+            const idx = state.customAgents.findIndex((a) => a.id === agent.id);
+            if (idx >= 0) state.customAgents[idx] = agent; else state.customAgents.push(agent);
+            return agent;
+          }
+          if (command === 'acp_custom_agent_delete') {
+            state.customAgents = state.customAgents.filter((a) => a.id !== args.id);
+            return null;
+          }
+          if (command === 'acp_custom_agent_store_secret') {
+            return args.existingRef || `acp-custom-env-mock-${Date.now()}`;
+          }
+          if (command === 'acp_custom_agent_test') {
+            return { ok: true, agentName: 'Mock Stdio ACP', agentVersion: '1.0.0', protocolVersion: 1, capabilities: null, error: null, diagnostics: [] };
+          }
+          if (command === 'acp_start_custom_agent') {
+            const id = `custom-session-${conversations.length + 1}`;
+            const snap = snapshot({ id, toolId: String(args.agentId || 'custom:mock'), directory: String(args.directory || '/work'), autoApproveToggle: true });
+            conversations.push(snap);
+            return snap;
+          }
+          if (command === 'acp_registry_sources') return state.registrySources;
+          if (command === 'acp_registry_save_source') {
+            const src = { ...(args.source ?? {}), id: args.source?.id || `private-${state.registrySources.length + 1}` };
+            const idx = state.registrySources.findIndex((s) => s.id === src.id);
+            if (idx >= 0) state.registrySources[idx] = src; else state.registrySources.push(src);
+            return state.registrySources;
+          }
+          if (command === 'acp_registry_delete_source') {
+            state.registrySources = state.registrySources.filter((s) => s.id !== args.id);
+            return state.registrySources;
+          }
+          if (command === 'acp_registry_fetch') {
+            return { entries: state.registryEntries, sources: state.registrySources, fromCache: Boolean(args.cacheOnly), cachedAt: Date.now(), warnings: [] };
           }
           if (command === 'acp_add_permission_rule') {
             state.ruleAdds.push([args.sessionId, args.requestId]);
@@ -1465,6 +1556,8 @@ export async function installAcpMock(page: Page, config: Config = {}) {
               suggestions: [],
               autoApprove: request.mode === 'yolo',
               autoApproveToggle: false,
+              permissionProfile: request.mode === 'yolo' ? 'auto_yolo' : 'manual',
+              permissionProfileLocked: false,
               stoppingSince: null,
             };
             if (!find(id)) conversations.push(snapshot);
@@ -1511,6 +1604,8 @@ export function snapshot(overrides: Partial<Snapshot> & { id: string }): Snapsho
     suggestions: [],
     autoApprove: false,
     autoApproveToggle: false,
+    permissionProfile: 'manual',
+    permissionProfileLocked: false,
     stoppingSince: null,
     ...overrides,
   };

@@ -112,8 +112,12 @@ fn normalize_directory(value: &str) -> String {
 }
 
 /// The scope of a request's tool call (`params.toolCall`), or none when it
-/// cannot be read reliably.
+/// cannot be read reliably. Prompt Secrets requests never produce a scope, so
+/// a saved rule can never auto-approve or be offered for them.
 pub fn scope(tool: &Value) -> Option<RequestScope> {
+    if super::permission_profile::is_prompt_secret_request(tool) {
+        return None;
+    }
     let kind = tool.get("kind").and_then(Value::as_str)?;
     if !RULE_KINDS.contains(&kind) {
         return None;

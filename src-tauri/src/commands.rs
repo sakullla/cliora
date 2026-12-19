@@ -4253,6 +4253,238 @@ pub async fn acp_set_auto_approve(app: AppHandle, session_id: String, enabled: b
     .await
 }
 
+/// Switch the shared-service tiered permission profile (`manual` / `workspace_safe` / `auto_yolo`) (R14).
+#[tauri::command]
+pub async fn acp_set_permission_profile(
+    app: AppHandle,
+    session_id: String,
+    profile: crate::acp::AcpPermissionProfile,
+) -> Result<(), ApiError> {
+    blocking(move || {
+        let mode = crate::acp::set_permission_profile(&session_id, profile).map_err(native_error)?;
+        let db = app.state::<AppState>().database(&app)?;
+        crate::workbench_restore::record_mode(&db, &session_id, mode).map_err(native_error)
+    })
+    .await
+}
+
+/// Single authoritative SQLite ACP config catalog (R15): list all entries.
+#[tauri::command]
+pub async fn acp_config_catalog_list(
+    app: AppHandle,
+) -> Result<Vec<crate::acp::config_catalog::AcpConfigCatalogEntry>, ApiError> {
+    blocking(move || {
+        app.state::<AppState>()
+            .with_database(&app, |db| Ok(crate::acp::config_catalog::list(db)))
+    })
+    .await
+}
+
+/// Record observed selectors for `(tool_id, protocol)` into SQLite `acp_config_catalog_v1` (R15).
+#[tauri::command]
+pub async fn acp_config_catalog_record(
+    app: AppHandle,
+    tool_id: String,
+    protocol: crate::acp::ProtocolPreference,
+    selectors: Vec<crate::acp::config_catalog::AcpCatalogSelector>,
+) -> Result<bool, ApiError> {
+    blocking(move || {
+        app.state::<AppState>().with_database(&app, |db| {
+            crate::acp::config_catalog::record_selectors(db, &tool_id, protocol, selectors)
+                .map_err(native_error)
+        })
+    })
+    .await
+}
+
+/// One-time silent migration of legacy frontend localStorage catalog entries into SQLite (R15).
+#[tauri::command]
+pub async fn acp_config_catalog_import(
+    app: AppHandle,
+    entries: Vec<crate::acp::config_catalog::AcpConfigCatalogEntry>,
+) -> Result<Vec<crate::acp::config_catalog::AcpConfigCatalogEntry>, ApiError> {
+    blocking(move || {
+        app.state::<AppState>().with_database(&app, |db| {
+            crate::acp::config_catalog::import_entries(db, entries).map_err(native_error)
+        })
+    })
+    .await
+}
+
+/// List all local desktop custom stdio ACP agents (R16).
+#[tauri::command]
+pub async fn acp_custom_agents_list(
+    app: AppHandle,
+) -> Result<Vec<crate::acp::custom_agents::AcpCustomAgent>, ApiError> {
+    blocking(move || {
+        app.state::<AppState>()
+            .with_database(&app, |db| crate::acp::custom_agents::list(db).map_err(native_error))
+    })
+    .await
+}
+
+/// List read-only enabled & confirmed custom stdio ACP agent summaries (R16).
+#[tauri::command]
+pub async fn acp_custom_agents_enabled(
+    app: AppHandle,
+) -> Result<Vec<crate::acp::custom_agents::AcpCustomAgentSummary>, ApiError> {
+    blocking(move || {
+        app.state::<AppState>()
+            .with_database(&app, |db| Ok(crate::acp::custom_agents::list_enabled(db)))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn acp_custom_agent_save(
+    app: AppHandle,
+    agent: crate::acp::custom_agents::AcpCustomAgent,
+) -> Result<crate::acp::custom_agents::AcpCustomAgent, ApiError> {
+    blocking(move || {
+        app.state::<AppState>()
+            .with_database(&app, |db| crate::acp::custom_agents::save(db, agent).map_err(native_error))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn acp_custom_agent_delete(app: AppHandle, id: String) -> Result<(), ApiError> {
+    blocking(move || {
+        app.state::<AppState>().with_database(&app, |db| {
+            crate::acp::custom_agents::delete(db, &id, &AppCredentialStore).map_err(native_error)
+        })
+    })
+    .await
+}
+
+/// Store one sensitive env var for a custom stdio ACP agent in `CredentialStore` and return its reference.
+#[tauri::command]
+pub async fn acp_custom_agent_store_secret(
+    existing_ref: Option<String>,
+    secret_value: String,
+) -> Result<String, ApiError> {
+    blocking(move || {
+        crate::acp::custom_agents::store_env_secret(
+            &AppCredentialStore,
+            existing_ref.as_deref(),
+            &secret_value,
+        )
+        .map_err(native_error)
+    })
+    .await
+}
+
+/// Run a real bounded JSON-RPC `initialize` handshake against a saved custom stdio ACP agent.
+#[tauri::command]
+pub async fn acp_custom_agent_test(
+    app: AppHandle,
+    id: String,
+) -> Result<crate::acp::custom_agents::CustomAgentHandshakeResult, ApiError> {
+    blocking(move || {
+        let agent = app.state::<AppState>().with_database(&app, |db| {
+            crate::acp::custom_agents::load(db, &id).map_err(native_error)
+        })?;
+        Ok(crate::acp::custom_agents::test_handshake(
+            &agent,
+            &AppCredentialStore,
+            None,
+        ))
+    })
+    .await
+}
+
+/// Start a live local stdio ACP session for an enabled & confirmed custom ACP agent (R16).
+#[tauri::command]
+pub async fn acp_start_custom_agent(
+    app: AppHandle,
+    agent_id: String,
+    directory: String,
+    options: Option<crate::acp::custom_agents::CustomAgentLaunchOptions>,
+) -> Result<crate::acp::AcpSessionSnapshot, ApiError> {
+    blocking(move || {
+        let agent = app.state::<AppState>().with_database(&app, |db| {
+            crate::acp::custom_agents::load(db, &agent_id).map_err(native_error)
+        })?;
+        let dir = if !directory.trim().is_empty() {
+            std::path::PathBuf::from(directory.trim())
+        } else if let Some(cwd) = agent.cwd.as_deref().filter(|s| !s.trim().is_empty()) {
+            std::path::PathBuf::from(cwd.trim())
+        } else {
+            home()?
+        };
+        if !dir.is_dir() {
+            return Err(native_error("请选择有效的本地工作区目录".into()));
+        }
+        let opts = options.unwrap_or_default();
+        let spec = crate::acp::custom_agents::build_acp_start(
+            &agent,
+            &AppCredentialStore,
+            dir,
+            opts.project_id,
+            opts.mode.unwrap_or(adapters::LaunchMode::Normal),
+            opts.protocol.unwrap_or(crate::acp::ProtocolPreference::Auto),
+            opts.initial_prompt,
+            opts.resume_native_id,
+            opts.session_environment.unwrap_or_default(),
+        )
+        .map_err(native_error)?;
+        crate::acp::start(spec, None, None).map_err(native_error)
+    })
+    .await
+}
+
+/// Configured official and private ACP Registry sources (R16).
+#[tauri::command]
+pub async fn acp_registry_sources(
+    app: AppHandle,
+) -> Result<Vec<crate::acp::acp_registry::AcpRegistrySource>, ApiError> {
+    blocking(move || {
+        app.state::<AppState>()
+            .with_database(&app, |db| Ok(crate::acp::acp_registry::list_sources(db)))
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn acp_registry_save_source(
+    app: AppHandle,
+    source: crate::acp::acp_registry::AcpRegistrySource,
+) -> Result<Vec<crate::acp::acp_registry::AcpRegistrySource>, ApiError> {
+    blocking(move || {
+        app.state::<AppState>().with_database(&app, |db| {
+            crate::acp::acp_registry::save_source(db, source).map_err(native_error)
+        })
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn acp_registry_delete_source(
+    app: AppHandle,
+    id: String,
+) -> Result<Vec<crate::acp::acp_registry::AcpRegistrySource>, ApiError> {
+    blocking(move || {
+        app.state::<AppState>().with_database(&app, |db| {
+            crate::acp::acp_registry::delete_source(db, &id).map_err(native_error)
+        })
+    })
+    .await
+}
+
+/// Fetch official & private ACP Registry entries with SQLite cache and offline fallback (R16).
+#[tauri::command]
+pub async fn acp_registry_fetch(
+    app: AppHandle,
+    cache_only: Option<bool>,
+) -> Result<crate::acp::acp_registry::AcpRegistryFetchResult, ApiError> {
+    blocking(move || {
+        app.state::<AppState>().with_database(&app, |db| {
+            Ok(crate::acp::acp_registry::fetch(db, cache_only.unwrap_or(false)))
+        })
+    })
+    .await
+}
+
 /// Save the "always allow" rule a waiting request offered and allow that
 /// request once. A rule that could not answer its request is removed again.
 #[tauri::command]

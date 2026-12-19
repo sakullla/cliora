@@ -8,13 +8,16 @@ import {
 } from '../../../types/acp.ts';
 
 /**
- * The option catalog behind the launcher's "Default" entry (ADR-3). A session's
- * choices only exist once it is ready, so the launcher remembers, per tool and
- * protocol preference, the mode, model and thought level selectors the agent
- * declared last time. The catalog is a local hint: it lives in localStorage on
- * this machine only, is never synced, and the host checks every value against
- * what the new session declares before applying it. Entries are kept most
- * recent first, at most `ACP_CONFIG_CATALOG_LIMIT` tools.
+ * Single source of truth for observed ACP session option selectors (R15).
+ *
+ * The backend SQLite `acp_config_catalog_v1` store is the sole authoritative
+ * source shared by desktop launcher, presets, and mobile `LaunchCatalog`.
+ * This module maintains a synchronous in-memory mirror for React rendering
+ * (`useSyncExternalStore`), hydrates from SQLite via backend IPC, writes new
+ * observations directly to SQLite, and performs a one-time silent migration
+ * from legacy `localStorage` (`cliora:acp-config-catalog`) before removing
+ * the legacy key. Custom local stdio agent IDs (`custom:<id>`) are supported
+ * seamlessly alongside built-in CLI tool IDs.
  */
 
 export const ACP_CONFIG_CATALOG_STORAGE_KEY = 'cliora:acp-config-catalog';
@@ -43,6 +46,17 @@ export type AcpConfigCatalog = {
 };
 
 type StorageLike = Pick<Storage, 'getItem' | 'setItem' | 'removeItem'>;
+
+export type AcpConfigCatalogBackend = {
+  list: () => Promise<AcpConfigCatalog[]>;
+  record: (toolId: string, protocol: AcpProtocolPreference, selectors: AcpCatalogSelector[]) => Promise<boolean>;
+  importEntries: (entries: AcpConfigCatalog[]) => Promise<AcpConfigCatalog[]>;
+};
+
+let backendBridge: AcpConfigCatalogBackend | null = null;
+let backendEntries: AcpConfigCatalog[] = [];
+let backendHydrated = false;
+let hydrationInFlight: Promise<AcpConfigCatalog[]> | null = null;
 
 function defaultStorage(): StorageLike | null {
   try {
@@ -125,40 +139,138 @@ function parseEntry(value: unknown): AcpConfigCatalog | null {
   return { toolId, protocol, selectors, updatedAt };
 }
 
-/** Every remembered catalog, most recent first; a damaged store reads as empty. */
-export function readAcpConfigCatalogs(storage: StorageLike | null = defaultStorage()): AcpConfigCatalog[] {
+function sanitizeEntries(parsed: unknown): AcpConfigCatalog[] {
+  if (!Array.isArray(parsed)) return [];
+  const out: AcpConfigCatalog[] = [];
+  for (const item of parsed) {
+    const entry = parseEntry(item);
+    if (entry && !out.some((known) => known.toolId === entry.toolId && known.protocol === entry.protocol)) out.push(entry);
+    if (out.length >= ACP_CONFIG_CATALOG_LIMIT) break;
+  }
+  return out;
+}
+
+function readLegacyStorage(storage: StorageLike | null): AcpConfigCatalog[] {
   if (!storage) return [];
   try {
     const raw = storage.getItem(ACP_CONFIG_CATALOG_STORAGE_KEY);
-    const parsed: unknown = raw ? JSON.parse(raw) : [];
-    if (!Array.isArray(parsed)) return [];
-    const out: AcpConfigCatalog[] = [];
-    for (const item of parsed) {
-      const entry = parseEntry(item);
-      if (entry && !out.some((known) => known.toolId === entry.toolId && known.protocol === entry.protocol)) out.push(entry);
-      if (out.length >= ACP_CONFIG_CATALOG_LIMIT) break;
-    }
-    return out;
+    if (!raw) return [];
+    return sanitizeEntries(JSON.parse(raw));
   } catch {
     return [];
   }
 }
 
-/** The catalog of one tool and protocol preference, or null when none was recorded. */
-export function readAcpConfigCatalog(toolId: string, protocol: AcpProtocolPreference, storage: StorageLike | null = defaultStorage()): AcpConfigCatalog | null {
-  return readAcpConfigCatalogs(storage).find((entry) => entry.toolId === toolId && entry.protocol === protocol) ?? null;
-}
-
 const listeners = new Set<() => void>();
 let version = 0;
 
-/** Subscribe to catalog changes made through `recordAcpConfigCatalog` in this window. */
+function notify() {
+  version += 1;
+  for (const listener of [...listeners]) listener();
+}
+
+/** Bind the authoritative SQLite backend IPC bridge (R15). */
+export function setAcpConfigCatalogBackend(backend: AcpConfigCatalogBackend | null): void {
+  backendBridge = backend;
+  backendEntries = [];
+  backendHydrated = false;
+  hydrationInFlight = null;
+}
+
+/** Reset in-memory backend cache state (for unit tests). */
+export function resetAcpConfigCatalogState(): void {
+  backendBridge = null;
+  backendEntries = [];
+  backendHydrated = false;
+  hydrationInFlight = null;
+}
+
+/**
+ * Hydrate the in-memory catalog mirror from backend SQLite `acp_config_catalog_v1`.
+ *
+ * When legacy `localStorage` entries exist, silently migrates any missing entries
+ * into SQLite via `importEntries` and clears the legacy `localStorage` key so
+ * SQLite stays the sole authoritative store. Never throws on SQLite or storage failure.
+ */
+export async function hydrateAcpConfigCatalog(
+  backend: AcpConfigCatalogBackend | null = backendBridge,
+  storage: StorageLike | null = defaultStorage(),
+): Promise<AcpConfigCatalog[]> {
+  if (!backend) return backendEntries;
+  if (hydrationInFlight && backend === backendBridge) return hydrationInFlight;
+
+  let task: Promise<AcpConfigCatalog[]> | null = null;
+  task = (async () => {
+    try {
+      const legacy = readLegacyStorage(storage);
+      let authoritative: AcpConfigCatalog[];
+      if (legacy.length > 0) {
+        authoritative = sanitizeEntries(await backend.importEntries(legacy));
+        try {
+          storage?.removeItem(ACP_CONFIG_CATALOG_STORAGE_KEY);
+        } catch {
+          // Non-fatal: SQLite already owns the merged catalog.
+        }
+      } else {
+        authoritative = sanitizeEntries(await backend.list());
+        // Clean up any damaged/empty legacy key once backend read succeeds.
+        try {
+          if (storage?.getItem(ACP_CONFIG_CATALOG_STORAGE_KEY) != null) {
+            storage.removeItem(ACP_CONFIG_CATALOG_STORAGE_KEY);
+          }
+        } catch {
+          // Ignore storage cleanup errors.
+        }
+      }
+      const changed = !backendHydrated || JSON.stringify(backendEntries) !== JSON.stringify(authoritative);
+      backendEntries = authoritative;
+      backendHydrated = true;
+      if (changed) notify();
+      return backendEntries;
+    } catch {
+      // Safe degradation: never block launcher opening on SQLite read failure.
+      backendHydrated = true;
+      return backendEntries;
+    } finally {
+      if (hydrationInFlight === task) hydrationInFlight = null;
+    }
+  })();
+
+  if (backend === backendBridge) hydrationInFlight = task;
+  return task;
+}
+
+/** Every remembered catalog, most recent first; a damaged store reads as empty. */
+export function readAcpConfigCatalogs(storage?: StorageLike | null): AcpConfigCatalog[] {
+  // Explicit storage override is used by deterministic pure unit tests.
+  if (storage !== undefined) {
+    return readLegacyStorage(storage);
+  }
+  if (backendBridge) {
+    if (!backendHydrated && !hydrationInFlight) {
+      void hydrateAcpConfigCatalog(backendBridge);
+    }
+    return backendEntries;
+  }
+  return readLegacyStorage(defaultStorage());
+}
+
+/** The catalog of one tool and protocol preference, or null when none was recorded. */
+export function readAcpConfigCatalog(
+  toolId: string,
+  protocol: AcpProtocolPreference,
+  storage?: StorageLike | null,
+): AcpConfigCatalog | null {
+  return readAcpConfigCatalogs(storage).find((entry) => entry.toolId === toolId && entry.protocol === protocol) ?? null;
+}
+
+/** Subscribe to catalog changes made through `recordAcpConfigCatalog` or SQLite hydration. */
 export function subscribeAcpConfigCatalog(listener: () => void): () => void {
   listeners.add(listener);
   return () => listeners.delete(listener);
 }
 
-/** A counter that changes whenever this window records a catalog. */
+/** A counter that changes whenever the catalog mirror updates. */
 export function acpConfigCatalogVersion(): number {
   return version;
 }
@@ -166,21 +278,43 @@ export function acpConfigCatalogVersion(): number {
 /**
  * Remember the selectors a session declared for its tool and protocol preference.
  * A configuration with none of the three selectors keeps an earlier catalog rather
- * than erasing it. The entry moves to the front; the oldest beyond the limit is
- * dropped. Returns whether the store changed.
+ * than erasing it. In desktop/native mode (when backend IPC is bound and no explicit
+ * test storage is passed), updates the SQLite authoritative store without writing
+ * back to `localStorage`.
  */
 export function recordAcpConfigCatalog(
   toolId: string,
   protocol: AcpProtocolPreference,
   config: AcpSessionConfig | null | undefined,
-  storage: StorageLike | null = defaultStorage(),
+  storage?: StorageLike | null,
   now: number = Date.now(),
 ): boolean {
   const id = text(toolId);
-  if (!storage || !id) return false;
+  if (!id) return false;
   const selectors = catalogSelectorsFromConfig(config);
   if (!selectors.length) return false;
-  const existing = readAcpConfigCatalogs(storage);
+
+  // Backend SQLite authoritative path (never writes back to localStorage).
+  if (storage === undefined && backendBridge) {
+    const front = backendEntries[0];
+    if (front && front.toolId === id && front.protocol === protocol && JSON.stringify(front.selectors) === JSON.stringify(selectors)) {
+      return false;
+    }
+    backendEntries = [
+      { toolId: id, protocol, selectors, updatedAt: now },
+      ...backendEntries.filter((entry) => !(entry.toolId === id && entry.protocol === protocol)),
+    ].slice(0, ACP_CONFIG_CATALOG_LIMIT);
+    backendHydrated = true;
+    notify();
+    void backendBridge.record(id, protocol, selectors).catch(() => {
+      // Non-fatal: backend also records on session snapshot/config updates.
+    });
+    return true;
+  }
+
+  const targetStorage = storage !== undefined ? storage : defaultStorage();
+  if (!targetStorage) return false;
+  const existing = readLegacyStorage(targetStorage);
   const front = existing[0];
   if (front && front.toolId === id && front.protocol === protocol && JSON.stringify(front.selectors) === JSON.stringify(selectors)) return false;
   const next = [
@@ -188,12 +322,11 @@ export function recordAcpConfigCatalog(
     ...existing.filter((entry) => !(entry.toolId === id && entry.protocol === protocol)),
   ].slice(0, ACP_CONFIG_CATALOG_LIMIT);
   try {
-    storage.setItem(ACP_CONFIG_CATALOG_STORAGE_KEY, JSON.stringify(next));
+    targetStorage.setItem(ACP_CONFIG_CATALOG_STORAGE_KEY, JSON.stringify(next));
   } catch {
     return false;
   }
-  version += 1;
-  for (const listener of [...listeners]) listener();
+  notify();
   return true;
 }
 

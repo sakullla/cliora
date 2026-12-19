@@ -184,6 +184,14 @@ export function buildSettingsSearchEntries(
       'settings-remote',
       'remote ssh host server key password port address 远程 主机 服务器 连接 密钥 密码 端口 测试连接',
     ),
+    item(
+      'hosts-acp-custom-agents',
+      'hosts',
+      t('settings.acpCustomAgents.title'),
+      t('settings.acpCustomAgents.description'),
+      'acp-custom-agents-settings',
+      'custom acp agent stdio registry npx uvx 自定义 代理 注册表 商店 握手',
+    ),
     ...(nativeAvailable ? [
       item(
         'mobile-remote-service',

@@ -299,6 +299,7 @@ fn normalize_codex_collab_tool(
                 | "resume_agent"
                 | "waitagent"
                 | "wait_agent"
+                | "wait"
         )
     ) || matches!(
         collab_tool.as_deref(),
@@ -313,6 +314,7 @@ fn normalize_codex_collab_tool(
                 | "resume_agent"
                 | "waitagent"
                 | "wait_agent"
+                | "wait"
         )
     ) || input
         .and_then(|v| str_any(v, &["type"]))
@@ -331,7 +333,7 @@ fn normalize_codex_collab_tool(
 
     let mut thread_ids: Vec<String> = Vec::new();
     for source in [input, output].into_iter().flatten() {
-        for key in ["receiverThreadIds", "receiver_thread_ids"] {
+        for key in ["receiverThreadIds", "receiver_thread_ids", "ids", "agentIds", "agent_ids"] {
             if let Some(items) = source.get(key).and_then(Value::as_array) {
                 for item in items {
                     if let Some(id) = item.as_str() {
@@ -425,7 +427,19 @@ fn normalize_codex_collab_tool(
                 .filter(|t| {
                     !matches!(
                         t.to_ascii_lowercase().as_str(),
-                        "collabagenttoolcall" | "collab_agent_tool_call" | "spawnagent" | "spawn_agent"
+                        "collabagenttoolcall"
+                            | "collab_agent_tool_call"
+                            | "spawnagent"
+                            | "spawn_agent"
+                            | "sendinput"
+                            | "send_input"
+                            | "closeagent"
+                            | "close_agent"
+                            | "resumeagent"
+                            | "resume_agent"
+                            | "waitagent"
+                            | "wait_agent"
+                            | "wait"
                     )
                 })
                 .map(|s| cap(s, 300).0)
@@ -701,6 +715,52 @@ mod tests {
         match normalize_tool_call(&close_done) {
             Some(AcpAdapterProjection::SubagentPatch { subagent, .. }) => {
                 assert_eq!(subagent.state.as_deref(), Some("idle"));
+            }
+            other => panic!("expected SubagentPatch, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn bare_wait_tool_name_projects_subagent_patch_without_overwriting_title_or_state() {
+        let bare_wait_sparse = json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "wait-call-1",
+            "title": "wait",
+            "status": "completed",
+            "_meta": { "codex": { "toolName": "wait" } },
+            "rawInput": {
+                "ids": ["thread-sub-303"],
+                "timeout_ms": 30000
+            }
+        });
+        match normalize_tool_call(&bare_wait_sparse) {
+            Some(AcpAdapterProjection::SubagentPatch { subagent, suppress_tool }) => {
+                assert!(suppress_tool);
+                assert_eq!(subagent.session_id, "thread-sub-303");
+                assert_eq!(subagent.title, None, "bare wait tool name must not overwrite subagent title");
+                assert_eq!(subagent.state, None, "bare wait without agentsStates must not emit idle");
+            }
+            other => panic!("expected SubagentPatch for bare wait, got {other:?}"),
+        }
+
+        let bare_wait_settled = json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "wait-call-2",
+            "title": "wait",
+            "status": "completed",
+            "_meta": { "codex": { "toolName": "wait" } },
+            "rawInput": { "tool": "wait", "ids": ["thread-sub-303"] },
+            "rawOutput": {
+                "agentsStates": {
+                    "thread-sub-303": { "status": "completed", "message": "Finished audit" }
+                }
+            }
+        });
+        match normalize_tool_call(&bare_wait_settled) {
+            Some(AcpAdapterProjection::SubagentPatch { subagent, .. }) => {
+                assert_eq!(subagent.session_id, "thread-sub-303");
+                assert_eq!(subagent.state.as_deref(), Some("idle"));
+                assert_eq!(subagent.summary.as_deref(), Some("Finished audit"));
             }
             other => panic!("expected SubagentPatch, got {other:?}"),
         }

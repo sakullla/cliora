@@ -9,7 +9,7 @@ import { test } from 'node:test';
 
 const read = (path) => readFileSync(new URL(`../../${path}`, import.meta.url), 'utf8');
 
-const rust = ['mod', 'timeline', 'capabilities', 'access', 'client_fs', 'terminal', 'elicitation', 'prompt', 'files', 'history', 'media', 'worktree_diff', 'checkpoint', 'permission_rules']
+const rust = ['mod', 'timeline', 'capabilities', 'access', 'client_fs', 'terminal', 'elicitation', 'prompt', 'files', 'history', 'media', 'worktree_diff', 'checkpoint', 'permission_rules', 'permission_profile', 'custom_agents', 'acp_registry']
   .map((name) => read(`src-tauri/src/acp/${name}.rs`)).join('\n');
 const commandsRs = read('src-tauri/src/commands.rs');
 const libRs = read('src-tauri/src/lib.rs');
@@ -199,7 +199,10 @@ test('every ACP command exists in the host, its registration, the IPC wrapper, t
     'acp_worktree_changes', 'acp_worktree_file_diff', 'acp_checkpoints', 'acp_preview_revert',
     'acp_revert_checkpoint', 'acp_review_file_diff', 'acp_revert_hunk', 'acp_undo_revert', 'acp_fork_session',
     'acp_export_markdown', 'acp_draft_attachments_get', 'acp_draft_attachments_set', 'acp_draft_attachments_delete',
-    'acp_set_auto_approve', 'acp_add_permission_rule', 'acp_permission_rules_list', 'acp_permission_rule_delete',
+    'acp_set_auto_approve', 'acp_set_permission_profile', 'acp_config_catalog_list', 'acp_config_catalog_record', 'acp_config_catalog_import',
+    'acp_custom_agents_list', 'acp_custom_agents_enabled', 'acp_custom_agent_save', 'acp_custom_agent_delete', 'acp_custom_agent_store_secret',
+    'acp_custom_agent_test', 'acp_start_custom_agent', 'acp_registry_sources', 'acp_registry_save_source', 'acp_registry_delete_source', 'acp_registry_fetch',
+    'acp_add_permission_rule', 'acp_permission_rules_list', 'acp_permission_rule_delete',
     'acp_force_stop']) assert.ok(rustCommands.includes(name), `missing ${name}`);
   assert.deepEqual(registered, rustCommands, 'lib.rs registration differs from commands.rs');
   assert.deepEqual(wrapped, rustCommands, 'src/lib/native.ts differs from commands.rs');
@@ -322,19 +325,22 @@ test('auto-approval switches while running and "always allow" rules stay local a
   assert.doesNotMatch(block(rust, 'fn auto_approve_toggle(spec: &AcpStart) -> bool {'), /"(claude|codex|kimi)/);
   // The snapshot carries both fields on both sides.
   assert.match(block(typesTs, 'export type AcpSessionSnapshot = {'), /autoApprove\?: boolean;[\s\S]*autoApproveToggle\?: boolean;/);
-  // The host matches rules after YOLO and before a card; out-of-directory access never reads them.
+  // The host matches tiered permission profiles before saved rules and before a card; out-of-directory access never reads saved rules.
   const open = block(rust, 'fn open_permission(&self, id: Value, params: Value) {');
-  assert.ok(open.indexOf('if self.yolo() && !user_question') < open.indexOf('permission_rules::lookup('), 'rules come after YOLO');
+  assert.ok(open.indexOf('permission_profile::evaluate(') < open.indexOf('permission_rules::lookup('), 'rules come after permission profile evaluation');
   assert.ok(open.indexOf('permission_rules::lookup(') < open.indexOf('timeline.set_permission('), 'rules come before the card');
   assert.match(open, /"rule_allowed"/);
+  assert.match(open, /"profile_allowed"/);
   assert.doesNotMatch(read('src-tauri/src/acp/access.rs'), /permission_rules/);
-  // The candidate rides on the card; the notice names its rule.
+  // The candidate rides on the card; the notice names its rule or profile.
   assert.match(block(typesTs, 'export type AcpPermissionRequest = {'), /ruleCandidate\?: AcpRuleCandidate;/);
   assert.match(block(typesTs, 'export type AcpNotice = {'), /rule\?: AcpRuleBasis;/);
+  assert.match(block(typesTs, 'export type AcpNotice = {'), /profile\?: AcpProfileBasis;/);
+  assert.match(block(typesTs, 'export type AcpToolCall = {'), /autoAllowed\?: AcpProfileBasis \| null;/);
   assert.match(rules, /pub const RULE_KINDS: &\[&str\] = &\["execute", "read", "edit", "delete", "move", "search", "fetch"\];/);
-  // The view renders both auto-approval codes with the same row.
+  // The view renders all auto-approval codes with the same row.
   const model = read('src/features/sessions/acp/timelineModel.ts');
-  assert.match(model, /return code === 'yolo_allowed' \|\| code === 'rule_allowed';/);
+  assert.match(model, /return code === 'yolo_allowed' \|\| code === 'rule_allowed' \|\| code === 'profile_allowed';/);
 });
 
 test('window_start_dragging is registered across Rust, TS, mock and capture fixture (ADR-11)', () => {

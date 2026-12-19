@@ -1073,10 +1073,11 @@ export type AutoApprovalSummary = {
 const AUTO_APPROVE_EXPAND_LENGTH = 72;
 
 /** Host notices that record a request allowed without asking: by auto-approval
- *  (`yolo_allowed`) or by a saved "always allow" rule (`rule_allowed`, ADR-9). Both
- *  render as the same quiet audit row. */
+ *  (`yolo_allowed`), by a tiered permission profile (`profile_allowed`, R14), or
+ *  by a saved "always allow" rule (`rule_allowed`, ADR-9). All render as the same
+ *  quiet audit row. */
 export function isAutoApprovalCode(code: string): boolean {
-  return code === 'yolo_allowed' || code === 'rule_allowed';
+  return code === 'yolo_allowed' || code === 'rule_allowed' || code === 'profile_allowed';
 }
 
 /**

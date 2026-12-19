@@ -1,0 +1,82 @@
+{
+  "//": "Sanitized OpenCode (opencode acp) v1/v2 ACP dialect fixture: todowrite plan, task subagent, question prompt, session/compacted, _meta.opencode token usage, and schema-drift fallback.",
+  "todoWriteToolCall": {
+    "sessionUpdate": "tool_call",
+    "toolCallId": "oc-todo-1",
+    "title": "todowrite",
+    "kind": "other",
+    "status": "completed",
+    "_meta": { "opencode": { "toolName": "todowrite" } },
+    "rawInput": {
+      "todos": [
+        { "content": "Inspect config schema", "status": "completed", "priority": "high" },
+        { "content": "Implement dialect projection", "status": "in_progress", "priority": "medium" },
+        { "content": "Run unit tests", "status": "pending", "priority": "low" }
+      ]
+    }
+  },
+  "taskToolCall": {
+    "sessionUpdate": "tool_call",
+    "toolCallId": "oc-task-1",
+    "title": "task",
+    "kind": "other",
+    "status": "completed",
+    "_meta": { "opencode": { "toolName": "task" } },
+    "rawInput": {
+      "description": "Scan configuration loaders",
+      "subagent_type": "explore",
+      "model": "claude-sonnet-4-5",
+      "prompt": "Find config parsers without reading {{cliora-secret:00000000-0000-0000-0000-000000000011}}"
+    },
+    "rawOutput": {
+      "sessionId": "ses_oc_child_1",
+      "summary": "Located 4 config parsers"
+    }
+  },
+  "questionTool": {
+    "toolCallId": "oc-q-1",
+    "title": "question",
+    "kind": "other",
+    "_meta": { "opencode": { "toolName": "question" } },
+    "rawInput": {
+      "questions": [
+        {
+          "header": "Target",
+          "question": "Choose build profile",
+          "options": [{ "label": "debug" }, { "label": "release" }]
+        }
+      ]
+    }
+  },
+  "usageUpdate": {
+    "sessionUpdate": "usage_update",
+    "used": 23200,
+    "size": 200000,
+    "_meta": {
+      "opencode": {
+        "providerID": "anthropic",
+        "modelID": "claude-sonnet-4-5",
+        "subagentTokens": 3400,
+        "tokens": {
+          "input": 18000,
+          "output": 4200,
+          "reasoning": 1000,
+          "cache": { "read": 6000, "write": 500 }
+        }
+      }
+    }
+  },
+  "compactedNotification": {
+    "sessionId": "ses_oc_main_1",
+    "summary": "Compacted 18 earlier turns"
+  },
+  "schemaDriftToolCall": {
+    "sessionUpdate": "tool_call",
+    "toolCallId": "oc-drift-1",
+    "title": "todowrite",
+    "kind": "other",
+    "status": "completed",
+    "_meta": { "opencode": { "toolName": "todowrite" } },
+    "rawInput": { "todos": "malformed-string" }
+  }
+}

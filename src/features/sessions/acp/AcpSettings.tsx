@@ -1,7 +1,7 @@
 import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
-import { ACP_LEGACY_MODEL_CONFIG, type AcpSessionConfig } from '../../../types/acp';
+import { ACP_LEGACY_MODEL_CONFIG, type AcpPermissionProfile, type AcpSessionConfig } from '../../../types/acp';
 import {
   acpSettings, binarySwitchInfo, compactSettingsSummary, customSettingControlKind, isPrimarySettingCategory,
   listboxPlacement, partitionAcpSettings, selectableRows, settingInlineLabel, settingLabel, settingRows,
@@ -74,7 +74,8 @@ export function AcpSettings({ config, compact, inlineBudget = 2, summaryHidden =
   const { inline, overflow, overflowActiveCount } = partitionAcpSettings(settings, budget, valueOf);
   const autoApprove = useContext(AcpAutoApproveContext);
   const menuOnly = compact || (inline.length === 0 && !autoApprove);
-  const hasPopover = menuOnly || overflow.length > 0;
+  const hasProfileSelector = !!autoApprove?.setProfile;
+  const hasPopover = menuOnly || overflow.length > 0 || hasProfileSelector;
   const popoverSettings = menuOnly ? settings : overflow;
   const densePopover = popoverSettings.length >= 6;
 
@@ -471,7 +472,7 @@ export function AcpSettings({ config, compact, inlineBudget = 2, summaryHidden =
 
   /** The auto-approve switch as a pill: labelled inline, an icon on a folded row. */
   function autoApprovePill(iconOnly: boolean) {
-    if (!autoApprove) return null;
+    if (!autoApprove || !autoApprove.canAutoYolo) return null;
     return <button
       type="button"
       className={styles.settingPill}
@@ -492,6 +493,82 @@ export function AcpSettings({ config, compact, inlineBudget = 2, summaryHidden =
       <Icon name="shield" size={12} />
       {!iconOnly && <span>{t('sessions.acpAutoApprove')}</span>}
     </button>;
+  }
+
+  /** Compact indicator pill shown whenever `workspace_safe` is active or session is YOLO-locked. */
+  function permissionProfilePill() {
+    if (!autoApprove?.setProfile) return null;
+    const current = autoApprove.profile ?? (autoApprove.enabled ? 'auto_yolo' : 'manual');
+    if (current !== 'workspace_safe' && !autoApprove.locked) return null;
+    return <button
+      type="button"
+      className={styles.settingPill}
+      data-acp-permission-profile-pill={current}
+      data-active="true"
+      data-locked={autoApprove.locked || undefined}
+      disabled={disabled || autoApprove.busy}
+      title={autoApprove.locked
+        ? t('sessions.acpPermissionProfileLockedHint')
+        : t(`sessions.acpPermissionProfileDesc_${current}`)}
+      onClick={() => { setOpen(null); setMenuOpen((value) => !value); }}
+    >
+      <Icon name="shield" size={12} />
+      <span>{t(`sessions.acpPermissionProfile_${current}`)}</span>
+    </button>;
+  }
+
+  /** 3-tier shared-service permission profile selector (R14). */
+  function renderPermissionProfileSelector() {
+    if (!autoApprove?.setProfile) return null;
+    const current: AcpPermissionProfile = autoApprove.profile ?? (autoApprove.enabled ? 'auto_yolo' : 'manual');
+    const locked = !!autoApprove.locked;
+    const canAutoYolo = autoApprove.canAutoYolo !== false;
+    const profiles: readonly AcpPermissionProfile[] = ['manual', 'workspace_safe', 'auto_yolo'];
+    return <div
+      className={styles.customOptionSection}
+      data-acp-permission-profile-group=""
+      data-current-profile={current}
+      data-locked={locked || undefined}
+    >
+      <div className={styles.settingRowCopy}>
+        <span className={styles.settingRowTitle}>{t('sessions.acpPermissionProfileLabel')}</span>
+        <span className={styles.settingRowDesc}>
+          {locked
+            ? t('sessions.acpPermissionProfileLockedHint')
+            : !canAutoYolo
+              ? t('sessions.acpPermissionProfileYoloUnavailableHint')
+              : t('sessions.acpPermissionProfileHint')}
+        </span>
+      </div>
+      <div className={styles.customSegmentTrack} role="radiogroup" aria-label={t('sessions.acpPermissionProfileLabel')}>
+        {profiles.map((tier) => {
+          const selected = current === tier;
+          const tierDisabled = disabled || autoApprove.busy || locked || (tier === 'auto_yolo' && !canAutoYolo);
+          return <button
+            key={tier}
+            type="button"
+            role="radio"
+            aria-checked={selected}
+            className={styles.customSegmentOption}
+            data-profile-option={tier}
+            data-selected={selected || undefined}
+            disabled={tierDisabled}
+            title={tier === 'auto_yolo' && !canAutoYolo
+              ? t('sessions.acpPermissionProfileYoloUnavailableHint')
+              : t(`sessions.acpPermissionProfileDesc_${tier}`)}
+            onClick={() => {
+              if (tierDisabled || selected || !autoApprove.setProfile) return;
+              void autoApprove.setProfile(tier).catch((reason) => {
+                reportError(t('sessions.acpPermissionProfileFailed', { reason: errorText(reason) }));
+              });
+            }}
+          >
+            {selected && <Icon name="check" size={11} className={styles.customChoiceCheck} />}
+            <span className={styles.customSegmentLabel}>{t(`sessions.acpPermissionProfile_${tier}`)}</span>
+          </button>;
+        })}
+      </div>
+    </div>;
   }
 
   const compactTitle = summary ? t('sessions.acpSettingsSummary', { summary }) : t('sessions.acpSettings');
@@ -528,10 +605,12 @@ export function AcpSettings({ config, compact, inlineBudget = 2, summaryHidden =
         </span>}
       </button>
       {autoApprove?.enabled && autoApprovePill(true)}
+      {permissionProfilePill()}
     </> : <div className={styles.settingsInline} role="group" aria-label={t('sessions.acpSettings')}>
       {inline.map((setting) => trigger(setting, false))}
       {autoApprove && autoApprovePill(false)}
-      {overflow.length > 0 && <button
+      {permissionProfilePill()}
+      {(overflow.length > 0 || hasProfileSelector) && <button
         type="button"
         ref={summaryRef}
         className={styles.settingsMoreButton}
@@ -549,7 +628,7 @@ export function AcpSettings({ config, compact, inlineBudget = 2, summaryHidden =
         <Icon name="more" size={14} />
       </button>}
     </div>}
-    {menuOpen && (popoverSettings.length > 0 || autoApproveInMenu) && <div
+    {menuOpen && (popoverSettings.length > 0 || autoApproveInMenu || hasProfileSelector) && <div
       ref={menuRef}
       id={menuId}
       className={styles.settingsMenu}
@@ -620,7 +699,8 @@ export function AcpSettings({ config, compact, inlineBudget = 2, summaryHidden =
         </div>
       </div>}
       <div className={styles.settingsMenuBody}>
-        {autoApproveInMenu && autoApprove && <label
+        {renderPermissionProfileSelector()}
+        {autoApproveInMenu && autoApprove && autoApprove.canAutoYolo !== false && <label
           className={styles.customSwitchRow}
           data-acp-auto-approve-switch=""
           data-checked={autoApprove.enabled || undefined}
@@ -660,7 +740,7 @@ export function AcpSettings({ config, compact, inlineBudget = 2, summaryHidden =
               || setting.options.some((opt) => opt.name.toLowerCase().includes(query) || (opt.description ?? '').toLowerCase().includes(query)))
             : popoverSettings;
           if (!visible.length) {
-            return autoApproveInMenu && !query ? null : <p className={styles.pickerEmpty} role="status">{t('sessions.acpSettingsFilterEmpty')}</p>;
+            return (autoApproveInMenu || hasProfileSelector) && !query ? null : <p className={styles.pickerEmpty} role="status">{t('sessions.acpSettingsFilterEmpty')}</p>;
           }
           return visible.map(renderPopoverSetting);
         })()}

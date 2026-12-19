@@ -58,16 +58,19 @@
 //!   only the agent's own redacted standard error is retained.
 
 pub mod access;
+pub mod acp_registry;
 pub mod capabilities;
 pub mod checkpoint;
 pub mod client_fs;
 pub mod config_catalog;
+pub mod custom_agents;
 pub mod drafts;
 pub mod elicitation;
 pub mod endpoints;
 pub mod files;
 pub mod history;
 pub mod media;
+pub mod permission_profile;
 pub mod permission_rules;
 pub mod prompt;
 pub mod protocol;
@@ -82,7 +85,7 @@ pub mod worktree_diff;
 use std::collections::{HashMap, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Condvar, LazyLock, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
@@ -95,6 +98,7 @@ use tauri::{AppHandle, Emitter};
 use crate::adapters::{AcpCommand, LaunchMode};
 use crate::launch::LaunchPlan;
 
+pub use permission_profile::{AcpPermissionProfile, AcpProfileBasis};
 pub use capabilities::{
     AcpAgentDescriptor, AcpAuthMethod, AcpAvailableCommand, AcpConfigChoice, AcpConfigOption, AcpCost,
     AcpImplementation, AcpMode, AcpModel, AcpModelUsage, AcpModels, AcpModes, AcpPlanEntry, AcpPromptCapabilities,
@@ -565,6 +569,12 @@ pub struct AcpSessionSnapshot {    pub id: String,
     /// Whether `auto_approve` may be switched while the conversation runs: the
     /// entry's YOLO is the host's own approval (`AcpYolo::Client`).
     pub auto_approve_toggle: bool,
+    /// Active shared-service tiered permission profile (R14).
+    pub permission_profile: AcpPermissionProfile,
+    /// True when the conversation was launched in YOLO via runtime-locked
+    /// launch arguments or native mode (`AcpYolo::Args` / `AcpYolo::Mode`) and
+    /// cannot honestly downgrade at runtime.
+    pub permission_profile_locked: bool,
     /// Unix timestamp in milliseconds when the session entered `stopping`;
     /// cleared once the turn settles (ADR-12).
     pub stopping_since: Option<u64>,
@@ -1309,15 +1319,16 @@ pub(crate) struct Session {
     /// The local secret-broker approval scope. Keeping this guard alive is what
     /// makes a secret reference usable for exactly this session.
     secret_session: Mutex<Option<crate::secrets::session::LocalSession>>,
-    /// Auto-approval (YOLO): out-of-directory access and the agent's
-    /// authorization requests are approved by the host. Starts from the launch
-    /// mode; a session whose entry approves on the client side may switch it
-    /// while it runs (ADR-9), and the next request reads the new value.
-    yolo: AtomicBool,
-    /// Whether this conversation may switch auto-approval while it runs: only
-    /// an entry whose YOLO is the host's own (`AcpYolo::Client`), from the
-    /// registry, never from the CLI's name.
+    /// Active shared-service tiered permission profile (R14), stored lock-free
+    /// as `AcpPermissionProfile::to_u8()`.
+    permission_profile: AtomicU8,
+    /// Whether this conversation may switch auto-approval (`AutoYolo`) while it
+    /// runs: only an entry whose YOLO is the host's own (`AcpYolo::Client`),
+    /// from the registry, never from the CLI's name.
     auto_approve_toggle: bool,
+    /// True when launched in `LaunchMode::Yolo` with a non-runtime-toggleable
+    /// adapter (`AcpYolo::Args`/`Mode`), so the process itself is locked to YOLO.
+    permission_profile_locked: bool,
     /// Categories allowed for the rest of this session.
     grants: Mutex<access::Grants>,
     /// Out-of-directory approval cards still waiting for an answer.
@@ -1525,8 +1536,15 @@ impl Session {
             compaction_baseline_used: Mutex::new(None),
             timeout: spec.timeout,
             secret_session: Mutex::new(secret_session),
-            yolo: AtomicBool::new(spec.mode == LaunchMode::Yolo),
+            permission_profile: AtomicU8::new(
+                if spec.mode == LaunchMode::Yolo {
+                    AcpPermissionProfile::AutoYolo.to_u8()
+                } else {
+                    AcpPermissionProfile::Manual.to_u8()
+                },
+            ),
             auto_approve_toggle: auto_approve_toggle(spec),
+            permission_profile_locked: spec.mode == LaunchMode::Yolo && !auto_approve_toggle(spec),
             grants: Mutex::new(access::Grants::default()),
             accesses: Mutex::new(Vec::new()),
             terminals: Mutex::new(terminal::Terminals::default()),
@@ -1692,13 +1710,20 @@ impl Session {
             suggestions: guard(&self.suggestions).clone(),
             auto_approve: self.yolo(),
             auto_approve_toggle: self.auto_approve_toggle,
+            permission_profile: self.permission_profile(),
+            permission_profile_locked: self.permission_profile_locked,
             stopping_since,
         }
     }
 
-    /// Whether the host approves on the agent's behalf right now.
+    /// Active shared-service permission profile (R14).
+    pub(super) fn permission_profile(&self) -> AcpPermissionProfile {
+        AcpPermissionProfile::from_u8(self.permission_profile.load(Ordering::SeqCst))
+    }
+
+    /// Whether the host approves everything without asking right now (`AutoYolo`).
     pub(super) fn yolo(&self) -> bool {
-        self.yolo.load(Ordering::SeqCst)
+        self.permission_profile() == AcpPermissionProfile::AutoYolo
     }
 
     /// The mode this conversation runs in now: its launch mode, or the one the
@@ -1849,6 +1874,22 @@ impl Session {
         subagent: Option<&str>,
         rule: Option<permission_rules::AcpRuleBasis>,
     ) -> AcpTimelineItem {
+        self.push_notice_with_basis(source, level, code, text, turn_id, subagent, rule, None)
+    }
+
+    /// One notice carrying an optional saved-rule basis or tiered permission profile basis.
+    #[allow(clippy::too_many_arguments)]
+    fn push_notice_with_basis(
+        &self,
+        source: &'static str,
+        level: &'static str,
+        code: &'static str,
+        text: String,
+        turn_id: String,
+        subagent: Option<&str>,
+        rule: Option<permission_rules::AcpRuleBasis>,
+        profile: Option<permission_profile::AcpProfileBasis>,
+    ) -> AcpTimelineItem {
         let _order = self.order();
         let item = {
             let mut timeline = guard(&self.timeline);
@@ -1862,6 +1903,7 @@ impl Session {
                 source,
                 subagent: subagent.map(ToOwned::to_owned),
                 rule,
+                profile,
             });
             timeline.upsert(item.clone());
             item
@@ -2299,11 +2341,17 @@ impl Session {
             .then(|| permission_rules::scope(&tool))
             .flatten();
         let rule_candidate = scope.as_ref().and_then(permission_rules::candidate);
-        if self.yolo() && !user_question {
-            if let Some(option) = allow_once.clone() {
+        let profile = self.permission_profile();
+        if let Some(option) = allow_once.clone() {
+            if let permission_profile::ProfileDecision::Allow(basis) =
+                permission_profile::evaluate(profile, &tool, &self.directory, user_question)
+            {
                 let call = {
                     let _order = self.order();
-                    let call = guard(&self.timeline).upsert_tool(subagent.as_deref(), &turn_id, &tool, "工具调用");
+                    let mut timeline = guard(&self.timeline);
+                    let call = timeline
+                        .upsert_tool(subagent.as_deref(), &turn_id, &tool, "工具调用")
+                        .and_then(|call| timeline.set_tool_auto_allowed(&call.id, Some(basis.clone())));
                     if let Some(call) = &call {
                         self.emit_update(AcpUpdate::Tool { call: call.clone() });
                     }
@@ -2311,13 +2359,28 @@ impl Session {
                 };
                 let _ = self.answer_permission(&id, json!({ "outcome": "selected", "optionId": option.option_id }));
                 let title = call.map(|call| call.title).unwrap_or_else(|| "工具调用".to_owned());
-                self.notice("info", "yolo_allowed", format!("已自动允许：{title}（{}）", option.name));
+                let code = if profile == AcpPermissionProfile::AutoYolo {
+                    "yolo_allowed"
+                } else {
+                    "profile_allowed"
+                };
+                self.push_notice_with_basis(
+                    "host",
+                    "info",
+                    code,
+                    format!("已自动允许：{title}（{}）", option.name),
+                    self.current_turn_id(),
+                    subagent.as_deref(),
+                    None,
+                    Some(basis),
+                );
                 return;
             }
         }
         // A saved "always allow" rule of this project and agent answers the
         // request with its allow-once option and leaves the rule as the reason.
         // Read from the database each time, so a deleted rule stops at once.
+        // Prompt Secrets requests never produce a scope and never match a rule.
         if let (Some(option), Some(scope)) = (allow_once.as_ref(), scope.as_ref()) {
             if let Some(rule) = permission_rules::lookup(&project_key, &self.tool_id, scope) {
                 let call = {
@@ -3151,6 +3214,16 @@ impl Session {
         (subagent.map(ToOwned::to_owned), call_id.to_owned())
     }
 
+    fn parse_input_object(value: &Value) -> Option<serde_json::Map<String, Value>> {
+        match value {
+            Value::Object(map) => Some(map.clone()),
+            Value::String(text) => serde_json::from_str::<Value>(text)
+                .ok()
+                .and_then(|parsed| parsed.as_object().cloned()),
+            _ => None,
+        }
+    }
+
     fn merge_tool_identity(update: &Value, identity: &Value) -> Value {
         let mut merged = update.clone();
         if let (Some(dst), Some(src)) = (merged.as_object_mut(), identity.as_object()) {
@@ -3162,12 +3235,23 @@ impl Session {
                 }
             }
             if let Some(src_raw_input) = src.get("rawInput").and_then(Value::as_object) {
-                if !dst.contains_key("rawInput") {
-                    dst.insert("rawInput".to_owned(), Value::Object(src_raw_input.clone()));
-                } else if let Some(dst_raw_input) = dst.get_mut("rawInput").and_then(Value::as_object_mut) {
-                    for (k, v) in src_raw_input {
-                        dst_raw_input.entry(k.clone()).or_insert_with(|| v.clone());
+                let target_key = ["rawInput", "input", "args"]
+                    .into_iter()
+                    .find(|key| dst.get(*key).and_then(Self::parse_input_object).is_some());
+                if let Some(key) = target_key {
+                    // Remove a null `rawInput` if we are merging into fallback `input`/`args`,
+                    // so adapters checking `rawInput.or_else(input)` do not get shadowed.
+                    if key != "rawInput" && dst.get("rawInput").is_some_and(Value::is_null) {
+                        dst.remove("rawInput");
                     }
+                    if let Some(mut obj) = dst.get(key).and_then(Self::parse_input_object) {
+                        for (k, v) in src_raw_input {
+                            obj.entry(k.clone()).or_insert_with(|| v.clone());
+                        }
+                        dst.insert(key.to_owned(), Value::Object(obj));
+                    }
+                } else if dst.get("rawInput").is_none() || dst.get("rawInput").is_some_and(Value::is_null) {
+                    dst.insert("rawInput".to_owned(), Value::Object(src_raw_input.clone()));
                 }
             }
         }
@@ -3196,7 +3280,10 @@ impl Session {
                 map.insert(key.to_owned(), value.clone());
             }
         }
-        if let Some(raw_input) = update.get("rawInput").or_else(|| update.get("input")).and_then(Value::as_object) {
+        let raw_input = ["rawInput", "input", "args"]
+            .into_iter()
+            .find_map(|key| update.get(key).and_then(Self::parse_input_object));
+        if let Some(raw_input) = raw_input {
             let mut input_id = serde_json::Map::new();
             for key in ["tool", "action", "type"] {
                 if let Some(value) = raw_input.get(key).filter(|v| v.is_string()) {
@@ -6987,6 +7074,36 @@ pub fn kill_terminal(id: &str, terminal_id: &str) -> Result<(), String> {
     lookup(id)?.kill_terminal(terminal_id)
 }
 
+/// Current shared-service permission profile of a live conversation (R14).
+pub fn permission_profile(id: &str) -> Result<AcpPermissionProfile, String> {
+    Ok(lookup(id)?.permission_profile())
+}
+
+/// Switch the shared-service tiered permission profile of a running conversation (R14).
+///
+/// - Locked sessions (launched in YOLO via `AcpYolo::Args` / `AcpYolo::Mode`) cannot
+///   honestly change at runtime and return an explicit error.
+/// - Switching to `AutoYolo` requires `auto_approve_toggle` (`AcpYolo::Client`).
+/// - Switching between `Manual` and `WorkspaceSafe` works on any live unlocked session.
+pub fn set_permission_profile(id: &str, profile: AcpPermissionProfile) -> Result<LaunchMode, String> {
+    let session = lookup(id)?;
+    if matches!(*guard(&session.state), "closed" | "failed") {
+        return Err("会话已结束，无法切换权限档位".into());
+    }
+    if session.permission_profile_locked {
+        return Err("此会话通过启动参数锁定为 YOLO 模式，运行中无法切换权限档位".into());
+    }
+    if profile == AcpPermissionProfile::AutoYolo && !session.auto_approve_toggle {
+        return Err("此会话不支持运行中切换为 Auto-YOLO，请使用 Workspace Safe 或重启会话".into());
+    }
+    let next = profile.to_u8();
+    let changed = session.permission_profile.swap(next, Ordering::SeqCst) != next;
+    if changed {
+        session.publish();
+    }
+    Ok(session.current_mode())
+}
+
 /// Switch auto-approval of a running conversation (ADR-9). Only a conversation
 /// whose entry approves on the client side may; the next request is decided by
 /// the new value. Returns the mode the restore record should keep.
@@ -6998,7 +7115,12 @@ pub fn set_auto_approve(id: &str, enabled: bool) -> Result<LaunchMode, String> {
     if matches!(*guard(&session.state), "closed" | "failed") {
         return Err("会话已结束，无法切换自动批准".into());
     }
-    let changed = session.yolo.swap(enabled, Ordering::SeqCst) != enabled;
+    let next = if enabled {
+        AcpPermissionProfile::AutoYolo
+    } else {
+        AcpPermissionProfile::Manual
+    };
+    let changed = session.permission_profile.swap(next.to_u8(), Ordering::SeqCst) != next.to_u8();
     if changed {
         session.publish();
     }
@@ -10802,6 +10924,8 @@ mod refinement_tests {
                     suggestions: Vec::new(),
                     auto_approve: false,
                     auto_approve_toggle: false,
+                    permission_profile: AcpPermissionProfile::Manual,
+                    permission_profile_locked: false,
                     stopping_since: None,
                 }),
             },
@@ -12647,5 +12771,224 @@ mod refinement_tests {
             end_reasons.iter().all(|reason| *reason == "closed"),
             "deliberate close must never emit end_reason=exited: {end_reasons:?}"
         );
+    }
+
+    #[test]
+    fn merge_tool_identity_preserves_fallback_input_key_without_shadowing() {
+        let initial = json!({
+            "name": "collabAgentToolCall",
+            "title": "collabAgentToolCall",
+            "rawInput": { "tool": "wait", "receiverThreadIds": ["t-1"] }
+        });
+        let identity = Session::extract_tool_identity(&initial);
+
+        // Follow-up uses fallback `input` key without `rawInput`: must merge into `input`
+        // and NOT insert a shadowing `rawInput` that hides `agentsStates`.
+        let update_with_input = json!({
+            "status": "completed",
+            "input": { "receiverThreadIds": ["t-1"], "agentsStates": { "t-1": { "status": "completed" } } }
+        });
+        let merged = Session::merge_tool_identity(&update_with_input, &identity);
+        assert!(merged.get("rawInput").is_none(), "must not insert shadowing rawInput: {merged}");
+        assert_eq!(merged["input"]["tool"], "wait");
+        assert_eq!(merged["input"]["agentsStates"]["t-1"]["status"], "completed");
+
+        // Follow-up with `rawInput: null` and valid `input`: removes null `rawInput` and merges into `input`.
+        let update_null_raw = json!({
+            "status": "completed",
+            "rawInput": null,
+            "input": { "receiverThreadIds": ["t-2"] }
+        });
+        let merged_null = Session::merge_tool_identity(&update_null_raw, &identity);
+        assert!(merged_null.get("rawInput").is_none(), "null rawInput should be cleared");
+        assert_eq!(merged_null["input"]["tool"], "wait");
+        assert_eq!(merged_null["input"]["receiverThreadIds"][0], "t-2");
+
+        // Follow-up with JSON-encoded string `rawInput`: parses and merges identity keys.
+        let update_string_raw = json!({
+            "status": "completed",
+            "rawInput": "{\"receiverThreadIds\":[\"t-3\"]}"
+        });
+        let merged_str = Session::merge_tool_identity(&update_string_raw, &identity);
+        assert_eq!(merged_str["rawInput"]["tool"], "wait");
+        assert_eq!(merged_str["rawInput"]["receiverThreadIds"][0], "t-3");
+    }
+
+    #[test]
+    fn workspace_safe_profile_auto_allows_safe_ops_and_intercepts_risky_and_secrets_in_live_session() {
+        let directory = temp_dir();
+        std::fs::write(directory.path().join("README.md"), "hello").unwrap();
+        let (io, mut agent) = pair();
+        let worker = std::thread::spawn(move || {
+            let init = agent.next_line();
+            reply(
+                &agent,
+                &init,
+                json!({
+                    "protocolVersion": 1,
+                    "agentInfo": { "name": "profile-agent", "version": "1.0.0" },
+                    "agentCapabilities": {}
+                }),
+            );
+            let created = agent.next_line();
+            reply(&agent, &created, json!({ "sessionId": "prof-1" }));
+
+            let prompt_req = agent.next_line();
+            assert_eq!(prompt_req["method"], "session/prompt");
+
+            // 1. In-workspace read -> auto-approved by WorkspaceSafe
+            agent.send(
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 201,
+                    "method": "session/request_permission",
+                    "params": {
+                        "sessionId": "prof-1",
+                        "toolCall": {
+                            "toolCallId": "call-safe-read",
+                            "title": "Read README.md",
+                            "kind": "read",
+                            "rawInput": { "path": "README.md" }
+                        },
+                        "options": [
+                            { "optionId": "allow-1", "name": "Allow once", "kind": "allow_once" },
+                            { "optionId": "deny-1", "name": "Deny", "kind": "reject_once" }
+                        ]
+                    }
+                }),
+            );
+            let read_reply = agent.next_line();
+            assert_eq!(read_reply["id"], 201);
+            assert_eq!(read_reply["result"]["outcome"]["outcome"], "selected");
+            assert_eq!(read_reply["result"]["outcome"]["optionId"], "allow-1");
+
+            // 2. Destructive rm -rf -> MUST intercept & wait for user
+            agent.send(
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 202,
+                    "method": "session/request_permission",
+                    "params": {
+                        "sessionId": "prof-1",
+                        "toolCall": {
+                            "toolCallId": "call-rm",
+                            "title": "rm -rf .",
+                            "kind": "execute",
+                            "rawInput": { "command": "rm -rf ." }
+                        },
+                        "options": [
+                            { "optionId": "allow-rm", "name": "Allow once", "kind": "allow_once" },
+                            { "optionId": "deny-rm", "name": "Deny", "kind": "reject_once" }
+                        ]
+                    }
+                }),
+            );
+            let rm_reply = agent.next_line();
+            assert_eq!(rm_reply["id"], 202);
+            assert_eq!(rm_reply["result"]["outcome"]["optionId"], "deny-rm");
+
+            // 3. Prompt Secret even after switching to AutoYolo -> MUST intercept
+            agent.send(
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 203,
+                    "method": "session/request_permission",
+                    "params": {
+                        "sessionId": "prof-1",
+                        "toolCall": {
+                            "toolCallId": "call-secret",
+                            "title": "cliora-secrets-test: read_secret",
+                            "kind": "other",
+                            "rawInput": { "secretIds": ["00000000-0000-0000-0000-000000000099"] }
+                        },
+                        "options": [
+                            { "optionId": "allow-sec", "name": "Allow once", "kind": "allow_once" },
+                            { "optionId": "deny-sec", "name": "Deny", "kind": "reject_once" }
+                        ]
+                    }
+                }),
+            );
+            let sec_reply = agent.next_line();
+            assert_eq!(sec_reply["id"], 203);
+            assert_eq!(sec_reply["result"]["outcome"]["optionId"], "deny-sec");
+
+            reply(&agent, &prompt_req, json!({ "stopReason": "end_turn" }));
+            drop(agent);
+        });
+
+        let mut spec = spec(directory.path());
+        spec.command.yolo = Some(crate::adapters::AcpYolo::Client);
+        let snap = open(spec, io).unwrap();
+        assert_eq!(snap.permission_profile, AcpPermissionProfile::Manual);
+        assert!(!snap.permission_profile_locked);
+
+        // Switch to WorkspaceSafe
+        let mode = set_permission_profile(&snap.id, AcpPermissionProfile::WorkspaceSafe).unwrap();
+        assert_eq!(mode, LaunchMode::Normal);
+        assert_eq!(permission_profile(&snap.id).unwrap(), AcpPermissionProfile::WorkspaceSafe);
+
+        prompt(&snap.id, "Run checks").unwrap();
+
+        // Wait for destructive rm -rf to become pending (proves call-safe-read was auto-allowed and call-rm intercepted)
+        let pending_rm = wait_for(
+            || {
+                let s = snapshot(&snap.id).unwrap();
+                s.timeline.iter().find_map(|item| match item {
+                    AcpTimelineItem::Tool(call) if call.call_id == "call-rm" && call.permission.is_some() => {
+                        call.permission.as_ref().map(|p| p.request_id.clone())
+                    }
+                    _ => None,
+                })
+            },
+            "destructive rm -rf must wait for explicit approval",
+        );
+
+        // Verify call-safe-read carries transparent auto_allowed basis & profile_allowed notice
+        let mid_snap = snapshot(&snap.id).unwrap();
+        let read_call = mid_snap
+            .timeline
+            .iter()
+            .find_map(|item| match item {
+                AcpTimelineItem::Tool(call) if call.call_id == "call-safe-read" => Some(call),
+                _ => None,
+            })
+            .expect("call-safe-read present");
+        let basis = read_call.auto_allowed.as_ref().expect("auto_allowed basis attached");
+        assert_eq!(basis.profile, AcpPermissionProfile::WorkspaceSafe);
+        assert_eq!(basis.reason_code, "workspace_read");
+        assert!(mid_snap.timeline.iter().any(|item| matches!(
+            item,
+            AcpTimelineItem::Notice(n) if n.code == "profile_allowed" && n.profile.as_ref().is_some_and(|p| p.reason_code == "workspace_read")
+        )));
+
+        // Switch to AutoYolo before answering rm so the next secret call runs under AutoYolo
+        let yolo_mode = set_permission_profile(&snap.id, AcpPermissionProfile::AutoYolo).unwrap();
+        assert_eq!(yolo_mode, LaunchMode::Yolo);
+        respond_permission(&snap.id, &pending_rm, Some("deny-rm")).unwrap();
+
+        // Prompt Secret must STILL block in AutoYolo
+        let pending_sec = wait_for(
+            || {
+                let s = snapshot(&snap.id).unwrap();
+                s.timeline.iter().find_map(|item| match item {
+                    AcpTimelineItem::Tool(call) if call.call_id == "call-secret" && call.permission.is_some() => {
+                        call.permission.as_ref().map(|p| p.request_id.clone())
+                    }
+                    _ => None,
+                })
+            },
+            "prompt secret must remain intercepted even in AutoYolo",
+        );
+        respond_permission(&snap.id, &pending_sec, Some("deny-sec")).unwrap();
+
+        wait_for(
+            || {
+                let s = snapshot(&snap.id).unwrap();
+                (s.state == "ready" || s.state == "closed").then_some(())
+            },
+            "turn finishes cleanly",
+        );
+        close(&snap.id).unwrap();
+        worker.join().unwrap();
     }
 }

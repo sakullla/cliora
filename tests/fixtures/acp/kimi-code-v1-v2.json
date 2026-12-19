@@ -1,0 +1,75 @@
+{
+  "//": "Sanitized Kimi Code (kimi acp) v1/v2 ACP dialect fixture: SetTodoList plan, Task subagent, ask_user prompt, context/compacted, _meta.kimi usage metadata, and schema-drift fallback.",
+  "setTodoListToolCall": {
+    "sessionUpdate": "tool_call",
+    "toolCallId": "kimi-todo-1",
+    "title": "SetTodoList",
+    "kind": "other",
+    "status": "completed",
+    "_meta": { "kimi": { "toolName": "SetTodoList" } },
+    "rawInput": {
+      "todos": [
+        { "title": "Parse kimi wire format", "status": "completed" },
+        { "title": "Map subagent projections", "status": "in_progress" },
+        { "title": "Verify graceful fallback", "status": "pending" }
+      ]
+    }
+  },
+  "taskToolCall": {
+    "sessionUpdate": "tool_call",
+    "toolCallId": "kimi-task-1",
+    "title": "Task",
+    "kind": "other",
+    "status": "in_progress",
+    "_meta": { "kimi": { "toolName": "Task" } },
+    "rawInput": {
+      "description": "Implement unit tests",
+      "subagent_name": "coder",
+      "model": "kimi-k2.5",
+      "prompt": "Add sanitized fixture assertions"
+    },
+    "rawOutput": {
+      "sessionId": "kimi-sub-88",
+      "state": "running"
+    }
+  },
+  "askUserTool": {
+    "toolCallId": "kimi-q-1",
+    "title": "ask_user",
+    "kind": "other",
+    "_meta": { "kimi": { "toolName": "ask_user" } },
+    "rawInput": {
+      "questions": [
+        { "question": "Proceed with SQLite migration?", "options": ["yes", "no"] }
+      ]
+    }
+  },
+  "usageUpdate": {
+    "sessionUpdate": "usage_update",
+    "used": 26100,
+    "size": 256000,
+    "_meta": {
+      "kimi": {
+        "tier": "kimi-coding",
+        "subagentTokens": 5300,
+        "tokenUsage": { "prompt_tokens": 22000, "completion_tokens": 4100 },
+        "modelUsage": {
+          "kimi-k2.5": { "inputTokens": 22000, "outputTokens": 4100 }
+        }
+      }
+    }
+  },
+  "compactedNotification": {
+    "sessionId": "kimi-main-1",
+    "summary": "Condensed earlier tool outputs"
+  },
+  "schemaDriftToolCall": {
+    "sessionUpdate": "tool_call",
+    "toolCallId": "kimi-drift-1",
+    "title": "SetTodoList",
+    "kind": "other",
+    "status": "completed",
+    "_meta": { "kimi": { "toolName": "SetTodoList" } },
+    "rawInput": { "todos": null }
+  }
+}

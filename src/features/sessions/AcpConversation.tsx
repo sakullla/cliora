@@ -35,6 +35,7 @@ import type { AcpConversation as Conversation } from './acpSession';
 import { acpIsLive, acpNeedsLogin, acpResumeKey, acpStateKey, acpTurnActive } from './acpSession';
 import type { AcpStore } from './acpStore';
 import { recordAcpConfigCatalog } from './acp/acpConfigCatalog';
+import { ensureAcpConfigCatalogBridge } from './acp/acpConfigCatalogBridge';
 import { acpWheelOffset } from './acp/acpDisplay';
 import type { AccessAnswer } from './acp/AcpAccessCard';
 import { AcpActionDock, pendingActionDockItems } from './acp/AcpAskUserDock';
@@ -215,6 +216,8 @@ export type AcpConversationBridge = {
   setConfig: (sessionId: string, configId: string, value: string | boolean) => Promise<void>;
   /** Switch auto-approval of a running conversation that offers `autoApproveToggle` (ADR-9). */
   setAutoApprove: (sessionId: string, enabled: boolean) => Promise<void>;
+  /** Switch shared-service tiered permission profile (R14). */
+  setPermissionProfile?: (sessionId: string, profile: import('../../types/acp').AcpPermissionProfile) => Promise<void>;
   /** Save the "always allow" rule a waiting request offered and allow it once (ADR-9). */
   addPermissionRule: (sessionId: string, requestId: string) => Promise<void>;
   authenticate: (sessionId: string, methodId: string) => Promise<void>;
@@ -432,7 +435,9 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   const catalogTarget = snapshot.connection?.target ?? snapshot.transport?.target;
   useEffect(() => {
     if (!catalogPreference || catalogTarget === 'endpoint') return;
-    recordAcpConfigCatalog(snapshot.toolId, catalogPreference, snapshot.config);
+    void ensureAcpConfigCatalogBridge().then(() => {
+      recordAcpConfigCatalog(snapshot.toolId, catalogPreference, snapshot.config);
+    });
   }, [snapshot.toolId, snapshot.config, catalogPreference, catalogTarget]);
 
   const onSend = useCallback((text: string, attachments: AcpAttachment[]) => bridge.current.send(sessionId, text, attachments), [bridge, sessionId]);
@@ -495,6 +500,11 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   const onSetMode = useCallback((modeId: string) => bridge.current.setMode(sessionId, modeId), [bridge, sessionId]);
   const onSetConfig = useCallback((configId: string, value: string | boolean) => bridge.current.setConfig(sessionId, configId, value), [bridge, sessionId]);
   const onSetAutoApprove = useCallback((enabled: boolean) => bridge.current.setAutoApprove(sessionId, enabled), [bridge, sessionId]);
+  const onSetPermissionProfile = useCallback((profile: import('../../types/acp').AcpPermissionProfile) => (
+    bridge.current.setPermissionProfile
+      ? bridge.current.setPermissionProfile(sessionId, profile)
+      : acp.setPermissionProfile(sessionId, profile)
+  ), [bridge, sessionId]);
   const onAddPermissionRule = useCallback((requestId: string) => bridge.current.addPermissionRule(sessionId, requestId), [bridge, sessionId]);
   const onAuthenticate = useCallback((methodId: string) => bridge.current.authenticate(sessionId, methodId), [bridge, sessionId]);
   const onLoginTerminal = useCallback(() => bridge.current.loginTerminal(sessionId), [bridge, sessionId]);
@@ -619,19 +629,32 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     () => getTerminalPreferences().scrollSpeed,
   );
   const live = acpIsLive(snapshot);
-  // ADR-9: the auto-approval switch, only for a live conversation that can change it.
-  // The input's pill is the switch's one home (the stage bar badge is gone, D10).
+  // ADR-9 + R14: tiered permission profile & auto-approval control for live sessions.
   const [autoApproveBusy, setAutoApproveBusy] = useState(false);
   const autoApproveEnabled = !!snapshot.autoApprove;
-  const autoApproveAvailable = live && !!snapshot.autoApproveToggle;
+  const canAutoYolo = !!snapshot.autoApproveToggle;
+  const profileLocked = !!snapshot.permissionProfileLocked;
+  const currentPermissionProfile: import('../../types/acp').AcpPermissionProfile =
+    snapshot.permissionProfile ?? (autoApproveEnabled ? 'auto_yolo' : 'manual');
+  const hasSessionConfig = (snapshot.config?.options?.length ?? 0) > 0
+    || (snapshot.config?.modes?.availableModes?.length ?? 0) > 0
+    || (snapshot.config?.models?.availableModels?.length ?? 0) > 0;
+  const autoApproveAvailable = live && (canAutoYolo || profileLocked || currentPermissionProfile !== 'manual' || hasSessionConfig);
   const autoApproveControl = useMemo<AcpAutoApproveControl | null>(() => (autoApproveAvailable ? {
     enabled: autoApproveEnabled,
     busy: autoApproveBusy,
+    profile: currentPermissionProfile,
+    locked: profileLocked,
+    canAutoYolo,
     toggle: async (enabled: boolean) => {
       setAutoApproveBusy(true);
       try { await onSetAutoApprove(enabled); } finally { setAutoApproveBusy(false); }
     },
-  } : null), [autoApproveAvailable, autoApproveEnabled, autoApproveBusy, onSetAutoApprove]);
+    setProfile: async (profile) => {
+      setAutoApproveBusy(true);
+      try { await onSetPermissionProfile(profile); } finally { setAutoApproveBusy(false); }
+    },
+  } : null), [autoApproveAvailable, autoApproveEnabled, autoApproveBusy, currentPermissionProfile, profileLocked, canAutoYolo, onSetAutoApprove, onSetPermissionProfile]);
   const resumableId = snapshot.transport?.target !== 'endpoint' &&
     (snapshot.agent.sessionCapabilities.resume || (snapshot.connection?.version !== 2 && snapshot.agent.loadSession))
     ? snapshot.nativeSessionId : null;

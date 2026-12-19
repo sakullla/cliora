@@ -270,6 +270,16 @@ pub fn record(
     record_at(db, tool_id, protocol, config, unix_now_ms())
 }
 
+/// Persist pre-extracted selectors for `(tool_id, protocol)` (used by frontend IPC writes, R15).
+pub fn record_selectors(
+    db: &Database,
+    tool_id: &str,
+    protocol: ProtocolPreference,
+    selectors: Vec<AcpCatalogSelector>,
+) -> Result<bool, String> {
+    record_selectors_at(db, tool_id, protocol, selectors, unix_now_ms())
+}
+
 pub fn record_at(
     db: &Database,
     tool_id: &str,
@@ -277,13 +287,26 @@ pub fn record_at(
     config: &AcpSessionConfig,
     now_ms: u64,
 ) -> Result<bool, String> {
-    let Some(tool_id) = clean_text(tool_id) else {
+    record_selectors_at(db, tool_id, protocol, selectors_from_config(config), now_ms)
+}
+
+pub fn record_selectors_at(
+    db: &Database,
+    tool_id: &str,
+    protocol: ProtocolPreference,
+    selectors: Vec<AcpCatalogSelector>,
+    now_ms: u64,
+) -> Result<bool, String> {
+    let Some(entry) = sanitize_entry(AcpConfigCatalogEntry {
+        tool_id: tool_id.to_owned(),
+        protocol,
+        selectors,
+        updated_at: now_ms,
+    }) else {
         return Ok(false);
     };
-    let selectors = selectors_from_config(config);
-    if selectors.is_empty() {
-        return Ok(false);
-    }
+    let tool_id = entry.tool_id;
+    let selectors = entry.selectors;
 
     db.with_connection(|conn| {
         let existing_raw: Option<String> = conn
@@ -334,6 +357,60 @@ pub fn record_at(
         )
         .map_err(|err| err.to_string())?;
         Ok(true)
+    })
+}
+
+/// One-time merge/import of legacy frontend catalog entries into SQLite `acp_config_catalog_v1` (R15).
+///
+/// Existing backend entries for the same `(tool_id, protocol)` remain authoritative;
+/// missing entries (including custom agent IDs) are sanitized and merged, capped at
+/// `CATALOG_LIMIT`. Returns the full authoritative list after merge.
+pub fn import_entries(
+    db: &Database,
+    incoming: Vec<AcpConfigCatalogEntry>,
+) -> Result<Vec<AcpConfigCatalogEntry>, String> {
+    db.with_connection(|conn| {
+        let existing_raw: Option<String> = conn
+            .query_row(
+                "SELECT value FROM app_settings WHERE key = ?1",
+                [APP_SETTINGS_KEY],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|err| err.to_string())?;
+        let mut merged = existing_raw
+            .as_deref()
+            .map(parse_stored_catalog)
+            .unwrap_or_default();
+
+        let mut added = false;
+        for raw in incoming {
+            if merged.len() >= CATALOG_LIMIT {
+                break;
+            }
+            let Some(entry) = sanitize_entry(raw) else {
+                continue;
+            };
+            if merged
+                .iter()
+                .any(|known| known.tool_id == entry.tool_id && known.protocol == entry.protocol)
+            {
+                continue;
+            }
+            merged.push(entry);
+            added = true;
+        }
+
+        if added {
+            let encoded = serde_json::to_string(&merged).map_err(|err| err.to_string())?;
+            conn.execute(
+                "INSERT INTO app_settings (key, value) VALUES (?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![APP_SETTINGS_KEY, encoded],
+            )
+            .map_err(|err| err.to_string())?;
+        }
+        Ok(merged)
     })
 }
 
@@ -572,5 +649,53 @@ mod tests {
         })
         .unwrap();
         assert!(list(&db).is_empty());
+    }
+
+    #[test]
+    fn import_entries_merges_missing_legacy_and_custom_agents_without_overwriting_backend() {
+        let db = Database::open(Path::new(":memory:")).expect("in-memory db");
+        let backend_cfg = sample_v2_config("claude-sonnet-4-6");
+        assert!(record_at(&db, "claude", ProtocolPreference::Auto, &backend_cfg, 5000).unwrap());
+
+        let legacy_entries = vec![
+            // Duplicate of existing backend entry: backend must stay authoritative!
+            super::AcpConfigCatalogEntry {
+                tool_id: "claude".into(),
+                protocol: ProtocolPreference::Auto,
+                selectors: selectors_from_config(&sample_v2_config("older-model")),
+                updated_at: 1000,
+            },
+            // Missing built-in entry: should be imported
+            super::AcpConfigCatalogEntry {
+                tool_id: "open_code".into(),
+                protocol: ProtocolPreference::Auto,
+                selectors: selectors_from_config(&sample_v2_config("opencode-model")),
+                updated_at: 2000,
+            },
+            // Custom stdio agent ID: should be imported cleanly
+            super::AcpConfigCatalogEntry {
+                tool_id: "custom:my-agent".into(),
+                protocol: ProtocolPreference::Auto,
+                selectors: selectors_from_config(&sample_v2_config("custom-model-1")),
+                updated_at: 3000,
+            },
+            // Invalid empty entry: silently skipped
+            super::AcpConfigCatalogEntry {
+                tool_id: "   ".into(),
+                protocol: ProtocolPreference::Auto,
+                selectors: Vec::new(),
+                updated_at: 0,
+            },
+        ];
+
+        let merged = super::import_entries(&db, legacy_entries).unwrap();
+        assert_eq!(merged.len(), 3);
+        let claude = merged.iter().find(|e| e.tool_id == "claude").unwrap();
+        assert_eq!(claude.selectors[1].options[0].value, "claude-sonnet-4-6");
+        assert!(merged.iter().any(|e| e.tool_id == "open_code"));
+        assert!(merged.iter().any(|e| e.tool_id == "custom:my-agent"));
+
+        // Persisted in SQLite
+        assert_eq!(list(&db).len(), 3);
     }
 }

@@ -14,7 +14,8 @@ import type { Bootstrap, CliId, Theme } from '../types/domain';
 import type { AttentionSnapshot, NotificationPreferences, NotificationStatus } from '../types/attention';
 import type { AcpDependencyChangedEvent, AcpDependencyProbe, AdapterCatalog, ApplyComparison, ApplyOutcome, CliMaintenanceAction, CommonConfig, CommonSaveResult, Connection, ConnectionCheck, MemoryAggregate, MemoryReadRequest, MemoryReadResult, MemoryDelete, MemoryDocument, MemoryEnable, MemoryList, MemorySave, MemoryTarget, ModelDirectory, NativeImport, NativeInspection, NativePreview, NativeProfile, PreservedProfile, RegisteredCommon, RegisteredCommonSaveResult, RegisteredProfile, RegisteredToolWorkspace, Scope, ToolWorkspace } from '../types/native';
 import type { CompanionTerminalSnapshot, ExternalIde, GitRootInfo, InteractionMode, LaunchMode, LaunchPreview, LaunchRequest, LaunchResult, LaunchSettings, Project, SavedWorkbenchSession, TerminalId, TrayStatus, TwiglaneFeedbackPreview, TwiglaneFeedbackSendOutcome, TwiglaneLinkOutcome, TwiglaneReviewState, WorkbenchCodeStatus, WorkbenchGitContext, WorkbenchWorktree, WorkbenchReplay, WorkbenchSession, WorkbenchTerminalSize, RemoteSessionIndexEntry, WorktreeBase, WorktreeBasePreview, WorktreeCleanupInspection, WorktreeCleanupReport, WorktreeCopyFiles, WorktreeLedgerEntry, WorktreeMenuStatus, WorktreePrepareCommand, WorktreeDefaultBase } from '../types/launch';
-import type { AcpAccessKind, AcpAttachment, AcpDraftAttachment, AcpPermissionRule, AcpForkPrompt, AcpCheckpointList, AcpQueueChange, AcpQueueOp, AcpRevertPreview, AcpRevertResult, AcpHunkRange, AcpHunkRevertResult, AcpReviewFileDiff, AcpReviewScope, AcpSubagentHistory, AcpUndoResult, AcpWorktreeChanges, AcpWorktreeFileDiff, AcpEndpointSettings, AcpEndpointSummary, EndpointLaunchOptions, EndpointTest, AcpEvent, AcpFileList, AcpImageFile, AcpMediaBlob, AcpNativeSessionPage, AcpOutgoingRequest, AcpSessionSnapshot } from '../types/acp';
+import type { AcpAccessKind, AcpAttachment, AcpCustomAgent, AcpCustomAgentSummary, AcpDraftAttachment, AcpPermissionProfile, AcpPermissionRule, AcpProtocolPreference, AcpRegistryFetchResult, AcpRegistrySource, AcpForkPrompt, AcpCheckpointList, AcpQueueChange, AcpQueueOp, AcpRevertPreview, AcpRevertResult, AcpHunkRange, AcpHunkRevertResult, AcpReviewFileDiff, AcpReviewScope, AcpSubagentHistory, AcpUndoResult, AcpWorktreeChanges, AcpWorktreeFileDiff, AcpEndpointSettings, AcpEndpointSummary, CustomAgentHandshakeResult, CustomAgentLaunchOptions, EndpointLaunchOptions, EndpointTest, AcpEvent, AcpFileList, AcpImageFile, AcpMediaBlob, AcpNativeSessionPage, AcpOutgoingRequest, AcpSessionSnapshot } from '../types/acp';
+import type { AcpCatalogSelector, AcpConfigCatalog } from '../features/sessions/acp/acpConfigCatalog';
 import type { AcpLaunchPreset, AcpLaunchPresetDraft } from '../types/acpPresets';
 import type { LibraryDraft, LibraryItem, LibraryTitle, LibraryKind } from '../types/library';
 import type { ScriptAccessOptions, NewSecretExecutor, PromptSecret, PromptSecretPage, PromptSecretReference, SecretAuditEntry, SecretBrokerStatus, SecretCliContext, SecretExecutor, SecretGrant, SecretInstallation, SecretInstallationKind, SecretMcpState, SecretMcpTarget } from '../types/secrets';
@@ -1065,6 +1066,33 @@ export const acp = {
   /** Switch auto-approval of a running conversation whose snapshot offers `autoApproveToggle`
    *  (ADR-9). The next request is decided by the new value; the restore record keeps it. */
   setAutoApprove: (sessionId: string, enabled: boolean) => command<void>('acp_set_auto_approve', { sessionId, enabled }),
+  /** Switch the shared-service tiered permission profile (`manual` | `workspace_safe` | `auto_yolo`) (R14). */
+  setPermissionProfile: (sessionId: string, profile: AcpPermissionProfile) =>
+    command<void>('acp_set_permission_profile', { sessionId, profile }),
+  /** Single authoritative SQLite ACP config catalog (R15). */
+  configCatalogList: () => command<AcpConfigCatalog[]>('acp_config_catalog_list'),
+  configCatalogRecord: (toolId: string, protocol: AcpProtocolPreference, selectors: AcpCatalogSelector[]) =>
+    command<boolean>('acp_config_catalog_record', { toolId, protocol, selectors }),
+  configCatalogImport: (entries: AcpConfigCatalog[]) =>
+    command<AcpConfigCatalog[]>('acp_config_catalog_import', { entries }),
+  /** Custom local stdio ACP agents (R16). */
+  customAgents: () => command<AcpCustomAgent[]>('acp_custom_agents_list'),
+  customAgentsEnabled: () => command<AcpCustomAgentSummary[]>('acp_custom_agents_enabled'),
+  saveCustomAgent: (agent: AcpCustomAgent) => command<AcpCustomAgent>('acp_custom_agent_save', { agent }),
+  deleteCustomAgent: (id: string) => command<void>('acp_custom_agent_delete', { id }),
+  storeCustomAgentSecret: (existingRef: string | null, secretValue: string) =>
+    command<string>('acp_custom_agent_store_secret', { existingRef, secretValue }),
+  testCustomAgent: (id: string) => command<CustomAgentHandshakeResult>('acp_custom_agent_test', { id }),
+  startCustomAgent: (agentId: string, directory: string, options: CustomAgentLaunchOptions | null = null) =>
+    command<AcpSessionSnapshot>('acp_start_custom_agent', { agentId, directory, options }),
+  /** Official & private ACP Registry sources and fetcher (R16). */
+  registrySources: () => command<AcpRegistrySource[]>('acp_registry_sources'),
+  saveRegistrySource: (source: AcpRegistrySource) =>
+    command<AcpRegistrySource[]>('acp_registry_save_source', { source }),
+  deleteRegistrySource: (id: string) =>
+    command<AcpRegistrySource[]>('acp_registry_delete_source', { id }),
+  fetchRegistry: (cacheOnly = false) =>
+    command<AcpRegistryFetchResult>('acp_registry_fetch', { cacheOnly }),
   /** Save the rule a waiting request offered (`ruleCandidate`) and allow that request once. */
   addPermissionRule: (sessionId: string, requestId: string) =>
     command<AcpPermissionRule>('acp_add_permission_rule', { sessionId, requestId }),
