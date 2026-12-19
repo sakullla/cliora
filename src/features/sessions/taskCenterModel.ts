@@ -81,7 +81,11 @@ function commandOf(call: AcpToolCall) {
 // another program's success cannot establish the exit status of a check.
 function checkKind(command: string | null) {
   if (!command || command.endsWith('…')) return 'unknown';
-  if (/(?:^|\s)(?:--(?:help|version|list|listTests|dry-run|no-run|collect-only)|-h)(?:\s|$)/.test(command)) return 'other';
+  if (/(?:^|\s)(?:--(?:help|version|list|listTests|list-tests|listFilesOnly|showConfig|show-config|print-config|collect-only|co|dry-run|dryRun|no-run|init)|-h)(?:[\s=]|$)/i.test(command)) return 'other';
+  if (/^(?:npx )?vitest\s+(?:list|init|help)(?:\s|$)/.test(command)
+    || /^(?:npx )?tsc\s+(?:.*\s)?(?:--dry|-v)(?:\s|$)/.test(command)
+    || /^(?:python3? -m )?pytest\s+(?:.*\s)?--fixtures(?:-per-test)?(?:\s|$)/.test(command)
+    || /^go test\s+(?:.*\s)?-list(?:[\s=]|$)/.test(command)) return 'other';
   const direct = /^(?:(?:npm|pnpm|yarn|bun)(?: run)? (?:test|verify|check|typecheck|lint|build)(?::[\w:-]+)?|cargo (?:test|check|clippy|build)|(?:npx )?(?:playwright test|jest|vitest|tsc|eslint)|node --test|(?:python3? -m )?pytest|python3? -m unittest|go test|dotnet test|make (?:test|check))(?=\s|$)/.test(command);
   const compound = /[;&|\r\n<>\x60]/.test(command) || command.includes('$(');
   if (direct) return compound ? 'unknown' : 'check';
@@ -106,18 +110,17 @@ function reportedCode(item: AcpToolCall) {
 export function verificationEvidence(snapshot: Pick<AcpSessionSnapshot, 'timeline' | 'terminals' | 'resume'> | null | undefined,
   scope?: ReadonlySet<string>): { state: CheckState | 'notRun'; checks: Check[]; stale: boolean } {
   const checks: Check[] = [];
-  const latest = new Map<string, CheckState>();
+  const latest = new Map<string, { state: CheckState; revision: number }>();
+  let revision = 0;
   let incomplete = !snapshot || (!scope && snapshot.resume === 'resumed');
   let ambiguous = false;
-  let stale = false;
   const terminals = new Map(snapshot?.terminals?.map(terminal => [terminal.terminalId, terminal]));
   for (const item of snapshot?.timeline ?? []) {
     if (scope && !scope.has(item.id)) continue;
     if (item.kind === 'notice' && item.code === 'trimmed') incomplete = true;
     if (item.kind !== 'tool') continue;
     if (item.content.some(part => part.type === 'diff') || ['edit', 'move', 'delete'].includes(item.toolKind)) {
-      if (latest.size) stale = true;
-      latest.clear();
+      revision++;
     }
     if (item.toolKind !== 'execute' || item.status === 'pending') continue;
     const links = item.content.filter(part => part.type === 'terminal');
@@ -130,7 +133,7 @@ export function verificationEvidence(snapshot: Pick<AcpSessionSnapshot, 'timelin
       const failed = item.status === 'failed' || item.output?.error || signal || (exitCode != null && exitCode !== 0);
       const state = failed ? 'failed' : item.status === 'completed' && exitCode === 0 ? 'passed' : 'unknown';
       // A successful retry only supersedes the same check on the same target.
-      latest.set(JSON.stringify([command, cwd || commandDirectory(item), item.subagent, subagent]), state);
+      latest.set(JSON.stringify([command, cwd || commandDirectory(item), item.subagent, subagent]), { state, revision });
       const safe = /--(?:token|password|secret|api[-_]?key)\b/i.test(command) ? '[…]' : handoffText(command);
       checks.push({ command: safe, itemId: item.id, state, exitCode, signal });
     };
@@ -145,8 +148,9 @@ export function verificationEvidence(snapshot: Pick<AcpSessionSnapshot, 'timelin
   }
   // Retain every source for inspection, but a retry supersedes the same command.
   // Earlier checks do not certify edits made after they ran.
-  stale = stale && !latest.size;
-  const states = new Set(latest.values());
+  const results = [...latest.values()];
+  const stale = results.some(result => result.revision !== revision);
+  const states = new Set(results.map(result => result.state));
   const state = states.has('failed') ? 'failed' : states.has('unknown') || stale || ambiguous ? 'unknown'
     : states.has('passed') ? 'passed' : incomplete ? 'unknown' : 'notRun';
   return { state, checks, stale };

@@ -99,6 +99,22 @@ test('verification requires a check command and actual exit evidence, never pros
     { ...passed, rawInput: '{"command":"cargo test --lib","cwd":"/web"}' }).state, 'failed');
   assert.equal(evidence(failed, call('npm test', 'Exit status: 0')).state, 'failed');
   assert.equal(evidence(passed, { kind: 'tool', toolKind: 'edit', content: [] }).state, 'unknown');
+  const edit = { kind: 'tool', toolKind: 'edit', content: [] };
+  const lint = call('npm run lint', 'Exit code: 0');
+  const staleFailure = evidence(failed, edit, lint);
+  assert.equal(staleFailure.state, 'failed');
+  assert.equal(staleFailure.stale, true);
+  assert.equal(evidence(failed, edit, lint, { ...passed, subagent: 'other' }).stale, true);
+  assert.equal(evidence(failed, edit, lint, passed).state, 'passed');
+  assert.equal(evidence(failed, edit, lint, passed).stale, false);
+  assert.equal(evidence(passed, edit, lint).state, 'unknown');
+  for (const cmd of ['npx tsc --showConfig', 'tsc --listFilesOnly', 'tsc -b --dry',
+    'npx vitest list', 'jest --showConfig', 'go test -list=.', 'pytest --fixtures']) {
+    assert.equal(evidence(call(cmd, 'Exit code: 0')).state, 'notRun', cmd);
+  }
+  for (const cmd of ['npx tsc --noEmit', 'npx vitest run', 'go test ./...', 'pytest -v']) {
+    assert.equal(evidence(call(cmd, 'Exit code: 0')).state, 'passed', cmd);
+  }
   assert.equal(evidence(call('npm run test:unit', 'Exit code: 0')).state, 'passed');
   assert.doesNotMatch(JSON.stringify(evidence(call('npm test --token=synthetic_value'))), /synthetic_value/);
 });
