@@ -258,6 +258,69 @@ pub enum RemoteLaunchMode {
     Yolo,
 }
 
+/// Worktree merge mode for R2 Git delivery RPCs (matches desktop `GitMergeMode`).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RemoteGitMergeMode {
+    #[default]
+    Merge,
+    Squash,
+    Rebase,
+}
+
+/// Shared-service tiered ACP permission profile (R14; aligned with desktop `AcpPermissionProfile`).
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RemotePermissionProfile {
+    #[default]
+    Manual,
+    WorkspaceSafe,
+    AutoYolo,
+}
+
+impl RemotePermissionProfile {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Manual => "manual",
+            Self::WorkspaceSafe => "workspace_safe",
+            Self::AutoYolo => "auto_yolo",
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim() {
+            "manual" => Some(Self::Manual),
+            "workspace_safe" => Some(Self::WorkspaceSafe),
+            "auto_yolo" => Some(Self::AutoYolo),
+            _ => None,
+        }
+    }
+
+    pub const fn rank(self) -> u8 {
+        match self {
+            Self::Manual => 0,
+            Self::WorkspaceSafe => 1,
+            Self::AutoYolo => 2,
+        }
+    }
+}
+
+/// Self-hosted VAPID Web Push status returned by `WebPushStatus`, `WebPushSubscribe`,
+/// and `WebPushUnsubscribe` (R9).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct WebPushStatusPayload {
+    pub enabled: bool,
+    pub supported: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vapid_public_key: Option<String>,
+    pub subscribed: bool,
+    pub subscription_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub companion_entry_url: Option<String>,
+    #[serde(default)]
+    pub relay_push_available: bool,
+}
+
 /// Request payload to launch or resume a workbench session on desktop or a configured SSH target (R7).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct RemoteLaunchRequest {
@@ -589,6 +652,135 @@ pub enum RpcRequest {
     NotifyChannelTest {
         channel_id: String,
     },
+
+    // --- R2 Git Delivery (status ReadOnly; write ops HighRiskPersistent, never force-push) ---
+    /// Inspect Git branch, ahead/behind, staged/unstaged files, and recent commits (ReadOnly).
+    GitDeliveryStatus {
+        session_id: String,
+    },
+    /// Stage or unstage specific files or all changes (HighRiskPersistent).
+    GitStage {
+        session_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        paths: Option<Vec<String>>,
+        #[serde(default)]
+        unstage: bool,
+    },
+    /// Commit staged (or all) changes in the session's local Git repository (HighRiskPersistent).
+    GitCommit {
+        session_id: String,
+        title: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        body: Option<String>,
+        #[serde(default)]
+        stage_all: bool,
+    },
+    /// Safe push of current branch to remote — structurally forbids force-push (HighRiskPersistent).
+    GitPush {
+        session_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        remote: Option<String>,
+        #[serde(default)]
+        set_upstream: bool,
+    },
+    /// Merge/squash/rebase an isolated Worktree branch back to base with safe conflict abort (HighRiskPersistent).
+    GitMergeWorktree {
+        session_id: String,
+        #[serde(default)]
+        mode: RemoteGitMergeMode,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target_branch: Option<String>,
+        #[serde(default)]
+        keep_conflicts: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        squash_message: Option<String>,
+    },
+    /// Create a Pull/Merge Request via local `gh`/`glab` CLI or return remote web PR fallback URL (HighRiskPersistent).
+    GitCreatePr {
+        session_id: String,
+        title: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        body: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        base_branch: Option<String>,
+        #[serde(default)]
+        draft: bool,
+    },
+
+    // --- R3 Shared Read-Only Workspace File Tree & Bounded Code Viewer (ReadOnly) ---
+    /// List a directory level within the session's workspace root (ReadOnly).
+    WorkspaceListTree {
+        session_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        relative_path: Option<String>,
+        #[serde(default)]
+        show_hidden: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        query: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        limit: Option<usize>,
+    },
+    /// Read bounded source text for one file within the session's workspace root (ReadOnly).
+    WorkspaceReadFile {
+        session_id: String,
+        relative_path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        start_line: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_lines: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_bytes: Option<u64>,
+    },
+
+    // --- R6 ACP Session Maintenance (compact / rename / archive / native history) ---
+    /// Compact ACP conversation context (`session/compact` with `/compact` fallback) (Control).
+    AcpCompact {
+        session_id: String,
+    },
+    /// Set (or clear when empty) a custom display title for an ACP session (Control).
+    AcpRenameSession {
+        session_id: String,
+        title: String,
+    },
+    /// Archive or unarchive an ACP session without stopping a running agent (Control).
+    AcpSetArchived {
+        session_id: String,
+        archived: bool,
+    },
+    /// Query native agent session history (`session/list`) (ReadOnly).
+    AcpHistoryList {
+        session_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cursor: Option<String>,
+    },
+    /// Delete a non-active native agent history entry (`session/delete`) (Control).
+    AcpHistoryDelete {
+        session_id: String,
+        native_id: String,
+    },
+
+    // --- R9 Self-Hosted VAPID Web Push Subscriptions ---
+    /// Inspect desktop host VAPID public key and current device's subscription state (ReadOnly).
+    WebPushStatus,
+    /// Register a browser PushManager subscription for this paired device (Control).
+    WebPushSubscribe {
+        endpoint: String,
+        p256dh: String,
+        auth: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+    },
+    /// Remove one or all Web Push subscriptions registered by this paired device (Control).
+    WebPushUnsubscribe {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        endpoint: Option<String>,
+    },
+
+    // --- R14 Tiered ACP Permission Profile (Manual = Control emergency brake; upgrades = HighRiskPersistent) ---
+    AcpSetPermissionProfile {
+        session_id: String,
+        profile: RemotePermissionProfile,
+    },
 }
 
 impl RpcRequest {
@@ -654,6 +846,23 @@ impl RpcRequest {
             Self::PromptsGet { .. } => "prompts_get",
             Self::NotifyChannelsStatus => "notify_channels_status",
             Self::NotifyChannelTest { .. } => "notify_channel_test",
+            Self::GitDeliveryStatus { .. } => "git_delivery_status",
+            Self::GitStage { .. } => "git_stage",
+            Self::GitCommit { .. } => "git_commit",
+            Self::GitPush { .. } => "git_push",
+            Self::GitMergeWorktree { .. } => "git_merge_worktree",
+            Self::GitCreatePr { .. } => "git_create_pr",
+            Self::WorkspaceListTree { .. } => "workspace_list_tree",
+            Self::WorkspaceReadFile { .. } => "workspace_read_file",
+            Self::AcpCompact { .. } => "acp_compact",
+            Self::AcpRenameSession { .. } => "acp_rename_session",
+            Self::AcpSetArchived { .. } => "acp_set_archived",
+            Self::AcpHistoryList { .. } => "acp_history_list",
+            Self::AcpHistoryDelete { .. } => "acp_history_delete",
+            Self::WebPushStatus => "web_push_status",
+            Self::WebPushSubscribe { .. } => "web_push_subscribe",
+            Self::WebPushUnsubscribe { .. } => "web_push_unsubscribe",
+            Self::AcpSetPermissionProfile { .. } => "acp_set_permission_profile",
         }
     }
 
@@ -687,7 +896,12 @@ impl RpcRequest {
             | Self::OverviewUsageReport { .. }
             | Self::PromptsList { .. }
             | Self::PromptsGet { .. }
-            | Self::NotifyChannelsStatus => AuthzTier::ReadOnly,
+            | Self::NotifyChannelsStatus
+            | Self::GitDeliveryStatus { .. }
+            | Self::WorkspaceListTree { .. }
+            | Self::WorkspaceReadFile { .. }
+            | Self::AcpHistoryList { .. }
+            | Self::WebPushStatus => AuthzTier::ReadOnly,
 
             Self::AcpSendPrompt { .. }
             | Self::AcpStopTurn { .. }
@@ -716,16 +930,34 @@ impl RpcRequest {
             | Self::PtyResize { .. }
             | Self::PtyClose { .. }
             | Self::AttachRemoteSession { .. }
-            | Self::NotifyChannelTest { .. } => AuthzTier::Control,
+            | Self::NotifyChannelTest { .. }
+            | Self::AcpCompact { .. }
+            | Self::AcpRenameSession { .. }
+            | Self::AcpSetArchived { .. }
+            | Self::AcpHistoryDelete { .. }
+            | Self::WebPushSubscribe { .. }
+            | Self::WebPushUnsubscribe { .. } => AuthzTier::Control,
 
             Self::LaunchSession { request } => match request.mode {
                 RemoteLaunchMode::Yolo => AuthzTier::HighRiskPersistent,
                 RemoteLaunchMode::Normal => AuthzTier::Control,
             },
 
-            Self::AcpAddPermissionRule { .. } | Self::AcpSetAutoApprove { .. } => {
-                AuthzTier::HighRiskPersistent
-            }
+            Self::AcpSetPermissionProfile { profile, .. } => match profile {
+                // R14 emergency brake: downgrading to Manual is always allowed under Control.
+                RemotePermissionProfile::Manual => AuthzTier::Control,
+                RemotePermissionProfile::WorkspaceSafe | RemotePermissionProfile::AutoYolo => {
+                    AuthzTier::HighRiskPersistent
+                }
+            },
+
+            Self::AcpAddPermissionRule { .. }
+            | Self::AcpSetAutoApprove { .. }
+            | Self::GitStage { .. }
+            | Self::GitCommit { .. }
+            | Self::GitPush { .. }
+            | Self::GitMergeWorktree { .. }
+            | Self::GitCreatePr { .. } => AuthzTier::HighRiskPersistent,
         }
     }
 }
@@ -764,6 +996,16 @@ pub fn classify_forbidden_raw_method(method: &str) -> Option<AuthzTier> {
         "save_notify_channel",
         "upsert_notify_channel",
         "delete_notify_channel",
+        "custom_agent_save",
+        "custom_agent_delete",
+        "save_custom_agent",
+        "delete_custom_agent",
+        "acp_registry_install",
+        "install_acp_registry",
+        "git_push_force",
+        "force_push",
+        "port_proxy",
+        "localhost_proxy",
     ];
     if HEAVY_CONFIG_KEYWORDS
         .iter()
@@ -1080,6 +1322,36 @@ pub enum RpcResponse {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
+    GitDeliveryStatus {
+        status: serde_json::Value,
+    },
+    GitCommitResult {
+        result: serde_json::Value,
+    },
+    GitPushResult {
+        result: serde_json::Value,
+    },
+    GitMergeWorktreeResult {
+        result: serde_json::Value,
+    },
+    GitCreatePrResult {
+        result: serde_json::Value,
+    },
+    WorkspaceTree {
+        tree: serde_json::Value,
+    },
+    WorkspaceFile {
+        file: serde_json::Value,
+    },
+    AcpHistoryList {
+        page: serde_json::Value,
+    },
+    WebPushStatus(WebPushStatusPayload),
+    AcpPermissionProfile {
+        session_id: String,
+        profile: RemotePermissionProfile,
+        locked: bool,
+    },
 }
 
 /// Live server-push events streamed over the E2EE channel (R3–R6, R8, R10).
@@ -1128,5 +1400,16 @@ pub enum RemoteEvent {
     },
     HostShuttingDown {
         reason: String,
+    },
+    SessionMetaUpdated {
+        session_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        custom_title: Option<String>,
+        archived: bool,
+    },
+    AcpPermissionProfileChanged {
+        session_id: String,
+        profile: RemotePermissionProfile,
+        locked: bool,
     },
 }

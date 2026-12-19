@@ -241,6 +241,20 @@ pub fn extract_session_id(request: &RpcRequest) -> Option<&str> {
         | RpcRequest::AcpUndoRewind { session_id, .. }
         | RpcRequest::AcpAddPermissionRule { session_id, .. }
         | RpcRequest::AcpSetAutoApprove { session_id, .. }
+        | RpcRequest::GitDeliveryStatus { session_id }
+        | RpcRequest::GitStage { session_id, .. }
+        | RpcRequest::GitCommit { session_id, .. }
+        | RpcRequest::GitPush { session_id, .. }
+        | RpcRequest::GitMergeWorktree { session_id, .. }
+        | RpcRequest::GitCreatePr { session_id, .. }
+        | RpcRequest::WorkspaceListTree { session_id, .. }
+        | RpcRequest::WorkspaceReadFile { session_id, .. }
+        | RpcRequest::AcpCompact { session_id }
+        | RpcRequest::AcpRenameSession { session_id, .. }
+        | RpcRequest::AcpSetArchived { session_id, .. }
+        | RpcRequest::AcpHistoryList { session_id, .. }
+        | RpcRequest::AcpHistoryDelete { session_id, .. }
+        | RpcRequest::AcpSetPermissionProfile { session_id, .. }
         | RpcRequest::PtyReplay { session_id, .. }
         | RpcRequest::PtyWriteInput { session_id, .. }
         | RpcRequest::PtySetWidthMode { session_id, .. }

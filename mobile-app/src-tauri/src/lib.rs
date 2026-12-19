@@ -5,6 +5,7 @@
 
 pub mod commands;
 pub mod connection;
+pub mod discovery;
 pub mod notifications;
 pub mod storage;
 pub mod sync;
@@ -120,6 +121,8 @@ pub fn run() {
             commands::mobile_get_cached_overview,
             commands::mobile_dispatch_local_notification,
             commands::mobile_native_capabilities,
+            commands::mobile_discover_lan_hosts,
+            commands::mobile_apply_discovered_host_route,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Cliora Mobile companion application");

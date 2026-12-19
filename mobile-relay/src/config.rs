@@ -197,6 +197,10 @@ pub struct RelayConfig {
     pub outbound_queue_capacity: usize,
     /// Optional directory containing static Web/PWA companion assets to serve over HTTP.
     pub web_dir: Option<PathBuf>,
+    /// Enable optional stateless self-hosted VAPID Web Push ciphertext forwarding (`POST /webpush/deliver`).
+    pub enable_web_push: bool,
+    /// Test-only opt-in allowing loopback HTTP push endpoints (always `false` via CLI/env).
+    pub allow_loopback_web_push: bool,
 }
 
 impl RelayConfig {
@@ -237,6 +241,8 @@ impl RelayConfig {
             auth_clock_skew_secs: DEFAULT_RELAY_AUTH_SKEW_SECS,
             outbound_queue_capacity: DEFAULT_OUTBOUND_QUEUE_CAPACITY,
             web_dir: None,
+            enable_web_push: false,
+            allow_loopback_web_push: false,
         }
     }
 
@@ -292,6 +298,18 @@ impl RelayConfig {
     /// Configure an optional directory of static Web/PWA companion assets to serve over HTTP.
     pub fn web_dir(mut self, dir: impl Into<PathBuf>) -> Self {
         self.web_dir = Some(dir.into());
+        self
+    }
+
+    /// Enable or disable stateless self-hosted VAPID Web Push ciphertext forwarding (`POST /webpush/deliver`).
+    pub fn enable_web_push(mut self, enabled: bool) -> Self {
+        self.enable_web_push = enabled;
+        self
+    }
+
+    /// Test-only helper allowing loopback HTTP push targets when exercising `POST /webpush/deliver`.
+    pub fn allow_loopback_web_push(mut self, allowed: bool) -> Self {
+        self.allow_loopback_web_push = allowed;
         self
     }
 
@@ -459,6 +477,8 @@ where
         DEFAULT_OUTBOUND_QUEUE_CAPACITY,
     )?;
     let mut web_dir = get_non_empty_env(&get_env, "CLIORA_RELAY_WEB_DIR").map(PathBuf::from);
+    let mut enable_web_push = get_non_empty_env(&get_env, "CLIORA_RELAY_ENABLE_WEB_PUSH")
+        .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
 
     let mut idx = 0usize;
     while idx < args.len() {
@@ -513,6 +533,9 @@ where
             }
             "--web-dir" => {
                 web_dir = Some(PathBuf::from(next_arg(args, &mut idx, "--web-dir")?));
+            }
+            "--enable-web-push" => {
+                enable_web_push = true;
             }
             unknown => {
                 return Err(RelayError::InvalidConfig(format!(
@@ -582,6 +605,7 @@ where
     if let Some(dir) = web_dir {
         config = config.web_dir(dir);
     }
+    config = config.enable_web_push(enable_web_push);
 
     config.validate()?;
     Ok(CliCommand::Serve(config))
@@ -722,11 +746,14 @@ OPTIONS:
   --outbound-queue <N>          Per-connection bounded outbound frame queue (default: 256)
   --web-dir <DIR>               Optional directory of static Web/PWA companion assets to serve
                                 (env: CLIORA_RELAY_WEB_DIR)
+  --enable-web-push             Enable stateless VAPID Web Push ciphertext forwarding
+                                (env: CLIORA_RELAY_ENABLE_WEB_PUSH)
   -V, --version                 Print version and protocol identifier
   -h, --help                    Print this help message
 
 ENDPOINTS:
   GET /healthz                  Health probe returning JSON stats (no room/client PII)
   GET /ws                       WebSocket endpoint for cliora-remote-v1 relay frames
+  POST /webpush/deliver         Optional HMAC-authenticated opaque aes128gcm Web Push forwarder
   GET /*                        Optional static Web/PWA companion assets (when --web-dir is set)
 ";

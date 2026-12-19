@@ -2209,6 +2209,20 @@ fn extract_request_session_id(request: &RpcRequest) -> Option<String> {
         | RpcRequest::AcpUndoRewind { session_id, .. }
         | RpcRequest::AcpAddPermissionRule { session_id, .. }
         | RpcRequest::AcpSetAutoApprove { session_id, .. }
+        | RpcRequest::GitDeliveryStatus { session_id }
+        | RpcRequest::GitStage { session_id, .. }
+        | RpcRequest::GitCommit { session_id, .. }
+        | RpcRequest::GitPush { session_id, .. }
+        | RpcRequest::GitMergeWorktree { session_id, .. }
+        | RpcRequest::GitCreatePr { session_id, .. }
+        | RpcRequest::WorkspaceListTree { session_id, .. }
+        | RpcRequest::WorkspaceReadFile { session_id, .. }
+        | RpcRequest::AcpCompact { session_id }
+        | RpcRequest::AcpRenameSession { session_id, .. }
+        | RpcRequest::AcpSetArchived { session_id, .. }
+        | RpcRequest::AcpHistoryList { session_id, .. }
+        | RpcRequest::AcpHistoryDelete { session_id, .. }
+        | RpcRequest::AcpSetPermissionProfile { session_id, .. }
         | RpcRequest::PtyReplay { session_id, .. }
         | RpcRequest::PtyWriteInput { session_id, .. }
         | RpcRequest::PtySetWidthMode { session_id, .. }
@@ -2221,8 +2235,95 @@ fn extract_request_session_id(request: &RpcRequest) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::extract_request_session_id;
-    use mobile_protocol::{RemoteAcpForkPrompt, RpcRequest};
+    use mobile_protocol::{
+        RemoteAcpForkPrompt, RemoteGitMergeMode, RemotePermissionProfile, RpcRequest,
+    };
     use serde_json::json;
+
+    #[test]
+    fn extract_request_session_id_covers_m2_rpcs() {
+        let m2_requests = vec![
+            RpcRequest::GitDeliveryStatus {
+                session_id: "acp-m2".into(),
+            },
+            RpcRequest::GitStage {
+                session_id: "acp-m2".into(),
+                paths: None,
+                unstage: false,
+            },
+            RpcRequest::GitCommit {
+                session_id: "acp-m2".into(),
+                title: "t".into(),
+                body: None,
+                stage_all: false,
+            },
+            RpcRequest::GitPush {
+                session_id: "acp-m2".into(),
+                remote: None,
+                set_upstream: false,
+            },
+            RpcRequest::GitMergeWorktree {
+                session_id: "acp-m2".into(),
+                mode: RemoteGitMergeMode::Merge,
+                target_branch: None,
+                keep_conflicts: false,
+                squash_message: None,
+            },
+            RpcRequest::GitCreatePr {
+                session_id: "acp-m2".into(),
+                title: "pr".into(),
+                body: None,
+                base_branch: None,
+                draft: false,
+            },
+            RpcRequest::WorkspaceListTree {
+                session_id: "acp-m2".into(),
+                relative_path: None,
+                show_hidden: false,
+                query: None,
+                limit: None,
+            },
+            RpcRequest::WorkspaceReadFile {
+                session_id: "acp-m2".into(),
+                relative_path: "Cargo.toml".into(),
+                start_line: None,
+                max_lines: None,
+                max_bytes: None,
+            },
+            RpcRequest::AcpCompact {
+                session_id: "acp-m2".into(),
+            },
+            RpcRequest::AcpRenameSession {
+                session_id: "acp-m2".into(),
+                title: "Renamed".into(),
+            },
+            RpcRequest::AcpSetArchived {
+                session_id: "acp-m2".into(),
+                archived: true,
+            },
+            RpcRequest::AcpHistoryList {
+                session_id: "acp-m2".into(),
+                cursor: None,
+            },
+            RpcRequest::AcpHistoryDelete {
+                session_id: "acp-m2".into(),
+                native_id: "n-1".into(),
+            },
+            RpcRequest::AcpSetPermissionProfile {
+                session_id: "acp-m2".into(),
+                profile: RemotePermissionProfile::Manual,
+            },
+        ];
+        for req in m2_requests {
+            assert_eq!(
+                extract_request_session_id(&req).as_deref(),
+                Some("acp-m2"),
+                "missing session_id extraction for {}",
+                req.method_name()
+            );
+        }
+        assert_eq!(extract_request_session_id(&RpcRequest::WebPushStatus), None);
+    }
 
     #[test]
     fn extract_request_session_id_covers_new_acp_rpcs() {

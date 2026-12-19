@@ -197,6 +197,31 @@ export type RemoteLaunchInteraction = 'acp' | 'terminal';
 
 export type RemoteLaunchMode = 'normal' | 'yolo';
 
+export type RemoteGitMergeMode = 'merge' | 'squash' | 'rebase';
+
+export type RemotePermissionProfile = 'manual' | 'workspace_safe' | 'auto_yolo';
+
+export type WebPushStatusPayload = {
+  enabled: boolean;
+  supported: boolean;
+  vapid_public_key?: string | null;
+  subscribed: boolean;
+  subscription_count: number;
+  companion_entry_url?: string | null;
+  relay_push_available: boolean;
+};
+
+export type DiscoveredLanHost = {
+  hostId: string;
+  hostName: string;
+  ip: string;
+  port: number;
+  wsUrl: string;
+  matchedHostId?: string | null;
+  isPaired: boolean;
+  ipChanged: boolean;
+};
+
 export type RemoteWorktreeMode = 'given' | 'create';
 
 export type RemoteWorktreeBase =
@@ -272,6 +297,9 @@ export type MobileRemoteConfig = {
   relayRoomId: string;
   hasRelayToken: boolean;
   notifyAlwaysExternal: boolean;
+  companionEntryUrl?: string;
+  webPushEnabled?: boolean;
+  mdnsEnabled?: boolean;
   updatedAt: number;
 };
 
@@ -286,6 +314,45 @@ export type MobileRemoteConfigUpdate = {
   relayRoomId?: string;
   relayToken?: string;
   notifyAlwaysExternal?: boolean;
+  companionEntryUrl?: string;
+  webPushEnabled?: boolean;
+  mdnsEnabled?: boolean;
+};
+
+export type TailscaleInfo = {
+  available: boolean;
+  running: boolean;
+  ip?: string | null;
+  magicDnsHost?: string | null;
+  serveHttpsUrl?: string | null;
+  serveHttpsActive: boolean;
+};
+
+export type MdnsStatus = {
+  active: boolean;
+  serviceType: string;
+  advertisedIp?: string | null;
+  port?: number | null;
+};
+
+export type WebPushSubscriptionMeta = {
+  id: string;
+  deviceId: string;
+  endpointHash: string;
+  redactedTarget: string;
+  label?: string | null;
+  createdAt: number;
+  lastSentAt?: number | null;
+  lastStatus?: string | null;
+  lastError?: string | null;
+};
+
+export type DesktopWebPushSummary = {
+  enabled: boolean;
+  vapidReady: boolean;
+  vapidPublicKey?: string | null;
+  subscriptionCount: number;
+  subscriptions: WebPushSubscriptionMeta[];
 };
 
 export type PairedDeviceRecord = {
@@ -407,6 +474,9 @@ export type MobileRemoteStatus = {
   endpoints: EndpointCandidate[];
   relay: RelayBridgeStatus;
   quickTunnel?: QuickTunnelStatus;
+  tailscale?: TailscaleInfo;
+  mdns?: MdnsStatus;
+  webPush?: DesktopWebPushSummary;
   webBundleEmbedded?: boolean;
   activeConnections: ActiveConnectionInfo[];
   activeDeviceCount: number;

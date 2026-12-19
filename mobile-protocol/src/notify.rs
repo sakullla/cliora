@@ -127,7 +127,7 @@ fn append_sanitized_segment(out: &mut String, segment: &str, max_chars: usize) {
     }
 }
 
-/// Strictly desensitized offline notification payload (R8, R10, ADR-5).
+/// Strictly desensitized offline notification payload (R8, R9, R10, ADR-5).
 ///
 /// Structurally excludes code snippets, diffs, terminal output, prompt bodies,
 /// environment variables, `approval_id`, and any secret values.
@@ -146,6 +146,10 @@ pub struct DesensitizedNotification {
     pub tool_id: Option<String>,
     pub timestamp: u64,
     pub summary: String,
+    /// Optional strictly desensitized companion deep-link (`?hostId=...&sessionId=...`) (R9).
+    /// NEVER carries pairing tickets (`#pair=`), credentials, or secret values.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub click_url: Option<String>,
 }
 
 /// Formatted payload for `ntfy` HTTP POST / JSON publish.
@@ -155,6 +159,8 @@ pub struct NtfyPayload {
     pub message: String,
     pub priority: u8,
     pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub click: Option<String>,
 }
 
 /// Formatted payload for `Bark` push API JSON POST.
@@ -164,6 +170,94 @@ pub struct BarkPayload {
     pub body: String,
     pub group: String,
     pub level: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+}
+
+/// Strictly desensitized payload encrypted via RFC 8291 (`aes128gcm`) and sent to browser
+/// PushManager endpoints over self-hosted VAPID Web Push (R9).
+///
+/// Consumed by `mobile-app/public/sw.js` to display an OS notification and deep-link straight
+/// into the target session's Layer-1 approval dock when tapped (never carries code, commands,
+/// or Prompt Secrets, and never exposes lock-screen allow/deny actions).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct WebPushPayload {
+    pub schema: String,
+    pub event_type: NotifyEventType,
+    pub host_id: String,
+    pub host_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_title: Option<String>,
+    pub title: String,
+    pub body: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub click_url: Option<String>,
+    pub timestamp: u64,
+}
+
+/// Build a strictly desensitized companion deep-link URL containing ONLY `hostId` and optional
+/// `sessionId` query parameters (R9). Strips any fragment (e.g. `#pair=`) and rejects non-HTTP(S)
+/// origins or control characters.
+pub fn build_desensitized_deep_link(
+    entry_url: &str,
+    host_id: &str,
+    session_id: Option<&str>,
+) -> Option<String> {
+    let trimmed = entry_url.trim();
+    if trimmed.is_empty()
+        || trimmed.chars().any(|ch| ch.is_control() || ch.is_whitespace())
+        || trimmed.contains(SECRET_MARKER_PREFIX)
+    {
+        return None;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    if !(lower.starts_with("https://") || lower.starts_with("http://")) {
+        return None;
+    }
+    // Strip any fragment (never carry `#pair=` or other fragments) and any existing query.
+    let base = trimmed
+        .split('#')
+        .next()
+        .unwrap_or(trimmed)
+        .split('?')
+        .next()
+        .unwrap_or(trimmed)
+        .trim_end_matches('/');
+    // Must still have a host part after scheme://
+    let after_scheme = base.split("://").nth(1)?;
+    if after_scheme.is_empty() || after_scheme.starts_with('/') {
+        return None;
+    }
+
+    let safe_host = sanitize_notification_text(host_id, 64);
+    if safe_host.is_empty() {
+        return None;
+    }
+
+    let mut out = format!("{base}/?hostId={}", percent_encode_query_value(&safe_host));
+    if let Some(sid) = session_id
+        .map(|s| sanitize_notification_text(s, 96))
+        .filter(|s| !s.is_empty())
+    {
+        out.push_str("&sessionId=");
+        out.push_str(&percent_encode_query_value(&sid));
+    }
+    Some(out)
+}
+
+fn percent_encode_query_value(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    for byte in raw.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            out.push(byte as char);
+        } else {
+            use std::fmt::Write as _;
+            let _ = write!(out, "%{byte:02X}");
+        }
+    }
+    out
 }
 
 impl DesensitizedNotification {
@@ -205,11 +299,31 @@ impl DesensitizedNotification {
             tool_id,
             timestamp,
             summary,
+            click_url: None,
         }
     }
 
-    /// Returns `true` if any text field contains an unredacted Cliora prompt secret marker or newline.
+    /// Attach a strictly desensitized companion deep-link (`?hostId=...&sessionId=...`) when
+    /// a valid companion entry URL is configured (R9).
+    pub fn with_companion_entry_url(mut self, entry_url: Option<&str>) -> Self {
+        self.click_url = entry_url.and_then(|url| {
+            build_desensitized_deep_link(url, &self.host_id, self.session_id.as_deref())
+        });
+        self
+    }
+
+    /// Returns `true` if any text field contains an unredacted Cliora prompt secret marker,
+    /// pairing fragment, or newline.
     pub fn has_unsafe_content(&self) -> bool {
+        if let Some(url) = self.click_url.as_deref() {
+            if url.contains("#pair=")
+                || url.contains(SECRET_MARKER_PREFIX)
+                || url.contains('\n')
+                || url.contains('\r')
+            {
+                return true;
+            }
+        }
         let fields = [
             Some(self.host_id.as_str()),
             Some(self.host_name.as_str()),
@@ -260,7 +374,7 @@ impl DesensitizedNotification {
 
     /// Build the generic JSON webhook body.
     pub fn to_webhook_json(&self) -> serde_json::Value {
-        serde_json::json!({
+        let mut obj = serde_json::json!({
             "schema": "cliora-remote-notify-v1",
             "event_type": self.event_type,
             "priority": self.event_type.default_priority_label(),
@@ -272,7 +386,13 @@ impl DesensitizedNotification {
             "tool_id": self.tool_id,
             "timestamp": self.timestamp,
             "summary": self.summary,
-        })
+        });
+        if let Some(url) = &self.click_url {
+            if let Some(map) = obj.as_object_mut() {
+                map.insert("click_url".to_owned(), serde_json::Value::String(url.clone()));
+            }
+        }
+        obj
     }
 
     /// Build an `ntfy`-compatible payload.
@@ -282,6 +402,7 @@ impl DesensitizedNotification {
             message: self.formatted_body(),
             priority: self.event_type.ntfy_priority(),
             tags: vec![self.event_type.default_tag().to_owned()],
+            click: self.click_url.clone(),
         }
     }
 
@@ -292,6 +413,23 @@ impl DesensitizedNotification {
             body: self.formatted_body(),
             group: "Cliora".to_owned(),
             level: self.event_type.bark_level().to_owned(),
+            url: self.click_url.clone(),
+        }
+    }
+
+    /// Build a strictly desensitized Web Push payload for RFC 8291 encryption (R9).
+    pub fn to_web_push_payload(&self) -> WebPushPayload {
+        WebPushPayload {
+            schema: "cliora-webpush-v1".to_owned(),
+            event_type: self.event_type,
+            host_id: self.host_id.clone(),
+            host_name: self.host_name.clone(),
+            session_id: self.session_id.clone(),
+            session_title: self.session_title.clone(),
+            title: self.formatted_title(),
+            body: self.formatted_body(),
+            click_url: self.click_url.clone(),
+            timestamp: self.timestamp,
         }
     }
 }

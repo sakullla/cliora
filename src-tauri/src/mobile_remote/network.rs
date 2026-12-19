@@ -3,9 +3,21 @@
 //! Prioritizes direct LAN -> Tailscale (`100.64.0.0/10`) -> custom external Tunnel -> Self-Hosted Relay.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::{Ipv4Addr, UdpSocket};
+use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4, UdpSocket};
+use std::process::Command;
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
+use std::time::{Duration, Instant};
 
-use mobile_protocol::{EndpointCandidate, TransportKind};
+use mobile_protocol::{
+    encode_default_announcement, encode_host_announcement, is_cliora_service_query,
+    EndpointCandidate, MdnsHostRecord, TransportKind, MDNS_MULTICAST_V4, MDNS_PORT,
+    MDNS_SERVICE_TYPE,
+};
+use serde::{Deserialize, Serialize};
+use socket2::{Domain, Protocol, Socket, Type};
 
 use crate::mobile_remote::storage::MobileRemoteConfig;
 
@@ -497,6 +509,17 @@ pub fn build_endpoint_candidates_with_tunnel(
     bound_port: Option<u16>,
     quick_tunnel_url: Option<&str>,
 ) -> Vec<EndpointCandidate> {
+    build_endpoint_candidates_with_topology(config, bound_port, quick_tunnel_url, None)
+}
+
+/// Build the prioritized endpoint candidate list, merging optional active `cloudflared` quick tunnel
+/// and detected Tailscale MagicDNS / Serve HTTPS endpoints (R8).
+pub fn build_endpoint_candidates_with_topology(
+    config: &MobileRemoteConfig,
+    bound_port: Option<u16>,
+    quick_tunnel_url: Option<&str>,
+    tailscale: Option<&TailscaleInfo>,
+) -> Vec<EndpointCandidate> {
     let port = bound_port.unwrap_or(config.bind_port);
     let mut endpoints = Vec::new();
     let mut seen = BTreeSet::new();
@@ -509,6 +532,38 @@ pub fn build_endpoint_candidates_with_tunnel(
                 url,
                 priority,
             });
+        }
+    }
+
+    if let Some(ts) = tailscale.filter(|info| info.running) {
+        if let Some(serve_https) = ts.serve_https_url.as_deref().and_then(normalize_ws_url) {
+            if seen.insert(serve_https.clone()) {
+                endpoints.push(EndpointCandidate {
+                    kind: TransportKind::Tailscale,
+                    url: serve_https,
+                    priority: TransportKind::Tailscale.default_priority().saturating_sub(2),
+                });
+            }
+        }
+        if let Some(dns) = ts.magic_dns_host.as_deref().filter(|h| !h.trim().is_empty()) {
+            let ws_url = format!("ws://{}:{port}/ws", dns.trim().trim_end_matches('.'));
+            if seen.insert(ws_url.clone()) {
+                endpoints.push(EndpointCandidate {
+                    kind: TransportKind::Tailscale,
+                    url: ws_url,
+                    priority: TransportKind::Tailscale.default_priority().saturating_sub(1),
+                });
+            }
+        }
+        if let Some(ip) = ts.ip.as_deref().filter(|s| !s.trim().is_empty()) {
+            let ws_url = format!("ws://{}:{port}/ws", ip.trim());
+            if seen.insert(ws_url.clone()) {
+                endpoints.push(EndpointCandidate {
+                    kind: TransportKind::Tailscale,
+                    url: ws_url,
+                    priority: TransportKind::Tailscale.default_priority(),
+                });
+            }
         }
     }
 
@@ -581,6 +636,13 @@ pub fn select_best_web_base_url(
     {
         return base;
     }
+    if let Some(base) = endpoints
+        .iter()
+        .filter(|ep| ep.kind == TransportKind::Tailscale && ep.url.starts_with("wss://"))
+        .find_map(|ep| ws_url_to_http_base(&ep.url))
+    {
+        return base;
+    }
     let tailscale_prio = TransportKind::Tailscale.default_priority();
     if let Some(base) = endpoints
         .iter()
@@ -622,6 +684,291 @@ pub fn select_best_web_base_url(
         return base;
     }
     format!("http://127.0.0.1:{bound_port}")
+}
+
+// --- R8 Tailscale (`*.ts.net` / Tailscale Serve HTTPS) Detection ---
+
+/// Detected local Tailscale network & HTTPS Serve status surfaced to desktop Settings & pairing (R8).
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TailscaleInfo {
+    pub available: bool,
+    pub running: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ip: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub magic_dns_host: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub serve_https_url: Option<String>,
+    pub serve_https_active: bool,
+}
+
+/// Pure parser for `tailscale status --json` output (unit-testable without CLI).
+pub fn parse_tailscale_status_json(raw: &str) -> TailscaleInfo {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(raw) else {
+        return TailscaleInfo::default();
+    };
+    let backend_state = val
+        .get("BackendState")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    let running = backend_state.eq_ignore_ascii_case("Running");
+    let self_node = val.get("Self");
+
+    let ip = self_node
+        .and_then(|s| s.get("TailscaleIPs"))
+        .and_then(serde_json::Value::as_array)
+        .and_then(|arr| {
+            arr.iter()
+                .filter_map(serde_json::Value::as_str)
+                .find(|ip_str| ip_str.parse::<Ipv4Addr>().is_ok())
+                .map(str::to_owned)
+        });
+
+    let magic_dns_host = self_node
+        .and_then(|s| s.get("DNSName"))
+        .and_then(serde_json::Value::as_str)
+        .map(|s| s.trim().trim_end_matches('.').to_owned())
+        .filter(|s| !s.is_empty() && s.contains('.'));
+
+    TailscaleInfo {
+        available: true,
+        running,
+        ip,
+        magic_dns_host,
+        serve_https_url: None,
+        serve_https_active: false,
+    }
+}
+
+/// Pure parser for `tailscale serve status --json` output to detect whether `bound_port` is
+/// currently served over HTTPS (`https://<magic_dns_host>`).
+pub fn parse_tailscale_serve_json(
+    raw: &str,
+    bound_port: u16,
+    magic_dns_host: Option<&str>,
+) -> Option<String> {
+    let val = serde_json::from_str::<serde_json::Value>(raw).ok()?;
+    let web = val.get("Web")?.as_object()?;
+    let port_needle = format!(":{bound_port}");
+    for (host_port, site) in web {
+        let Some(handlers) = site.get("Handlers").and_then(serde_json::Value::as_object) else {
+            continue;
+        };
+        for (mount_path, handler) in handlers {
+            let proxy = handler
+                .get("Proxy")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default();
+            if proxy.contains(&port_needle) {
+                let host = host_port
+                    .split(':')
+                    .next()
+                    .filter(|h| !h.is_empty())
+                    .or(magic_dns_host)?;
+                let port_suffix = host_port
+                    .split_once(':')
+                    .and_then(|(_, p)| p.parse::<u16>().ok())
+                    .filter(|&p| p != 443)
+                    .map(|p| format!(":{p}"))
+                    .unwrap_or_default();
+                let clean_mount = mount_path.trim_end_matches('/');
+                return Some(format!("https://{host}{port_suffix}{clean_mount}"));
+            }
+        }
+    }
+    None
+}
+
+/// Probe local Tailscale CLI (`tailscale status --json` & `tailscale serve status --json`)
+/// with strict silent fallback if Tailscale is not installed or stopped (R8).
+pub fn detect_tailscale_info(bound_port: u16) -> TailscaleInfo {
+    let candidates: &[&str] = if cfg!(target_os = "macos") {
+        &[
+            "tailscale",
+            "/Applications/Tailscale.app/Contents/MacOS/Tailscale",
+            "/usr/local/bin/tailscale",
+            "/opt/homebrew/bin/tailscale",
+        ]
+    } else {
+        &["tailscale"]
+    };
+
+    for bin in candidates {
+        let Ok(out) = Command::new(bin).args(["status", "--json"]).output() else {
+            continue;
+        };
+        if !out.status.success() {
+            // CLI exists but daemon might be stopped; parse JSON if any, else mark available=true, running=false.
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let mut info = parse_tailscale_status_json(&stdout);
+            info.available = true;
+            return info;
+        }
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let mut info = parse_tailscale_status_json(&stdout);
+        if info.running {
+            if let Ok(serve_out) = Command::new(bin)
+                .args(["serve", "status", "--json"])
+                .output()
+            {
+                if serve_out.status.success() {
+                    let serve_stdout = String::from_utf8_lossy(&serve_out.stdout);
+                    if let Some(url) = parse_tailscale_serve_json(
+                        &serve_stdout,
+                        bound_port,
+                        info.magic_dns_host.as_deref(),
+                    ) {
+                        info.serve_https_active = true;
+                        info.serve_https_url = Some(url);
+                    }
+                }
+            }
+        }
+        return info;
+    }
+
+    // Fallback: if a Tailscale 100.64.0.0/10 interface IP exists without CLI in PATH, surface IP cleanly.
+    if let Some((_, ip)) = discover_local_ipv4s()
+        .into_iter()
+        .find(|(kind, _)| *kind == TransportKind::Tailscale)
+    {
+        return TailscaleInfo {
+            available: true,
+            running: true,
+            ip: Some(ip.to_string()),
+            magic_dns_host: None,
+            serve_https_url: None,
+            serve_https_active: false,
+        };
+    }
+
+    TailscaleInfo::default()
+}
+
+// --- R8 LAN mDNS / Bonjour Service Advertiser ---
+
+/// Runtime status of LAN mDNS advertisement (`_cliora-remote._tcp.local.`).
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MdnsStatus {
+    pub active: bool,
+    pub service_type: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub advertised_ip: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub port: Option<u16>,
+}
+
+impl Default for MdnsStatus {
+    fn default() -> Self {
+        Self {
+            active: false,
+            service_type: format!("{MDNS_SERVICE_TYPE}."),
+            advertised_ip: None,
+            port: None,
+        }
+    }
+}
+
+/// Handle controlling the background LAN mDNS responder thread.
+pub struct MdnsAdvertiserHandle {
+    stop: Arc<AtomicBool>,
+    status: MdnsStatus,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl MdnsAdvertiserHandle {
+    pub fn status(&self) -> MdnsStatus {
+        self.status.clone()
+    }
+
+    pub fn stop_nonblocking(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        let _ = self.thread.take();
+    }
+}
+
+impl Drop for MdnsAdvertiserHandle {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+fn bind_mdns_socket() -> std::io::Result<UdpSocket> {
+    let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
+    socket.set_reuse_address(true)?;
+    #[cfg(all(unix, not(target_os = "solaris"), not(target_os = "illumos")))]
+    {
+        let _ = socket.set_reuse_port(true);
+    }
+    let bind_addr = SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, MDNS_PORT);
+    socket.bind(&SocketAddr::V4(bind_addr).into())?;
+    let udp: UdpSocket = socket.into();
+    udp.join_multicast_v4(&MDNS_MULTICAST_V4, &Ipv4Addr::UNSPECIFIED)?;
+    let _ = udp.set_multicast_loop_v4(true);
+    let _ = udp.set_multicast_ttl_v4(255);
+    udp.set_read_timeout(Some(Duration::from_millis(500)))?;
+    Ok(udp)
+}
+
+/// Start LAN mDNS advertisement for `_cliora-remote._tcp.local.` exposing ONLY desensitized
+/// host name, short `hostId`, LAN IPv4, and port. Silently returns `None` if multicast is
+/// unavailable or blocked by firewall/sandbox (R8).
+pub fn start_mdns_advertiser(
+    host_id: &str,
+    host_name: &str,
+    port: u16,
+) -> Option<MdnsAdvertiserHandle> {
+    let lan_ip = discover_local_ipv4s()
+        .into_iter()
+        .find(|(kind, _)| *kind == TransportKind::Lan)
+        .map(|(_, ip)| ip)?;
+    let record = MdnsHostRecord::new_sanitized(host_id, host_name, lan_ip, port)?;
+    let udp = bind_mdns_socket().ok()?;
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let thread_stop = Arc::clone(&stop);
+    let status = MdnsStatus {
+        active: true,
+        service_type: format!("{MDNS_SERVICE_TYPE}."),
+        advertised_ip: Some(lan_ip.to_string()),
+        port: Some(port),
+    };
+
+    let thread = std::thread::Builder::new()
+        .name("cliora-mdns-advertiser".to_owned())
+        .spawn(move || {
+            let mcast_dest = SocketAddrV4::new(MDNS_MULTICAST_V4, MDNS_PORT);
+            let announce_pkt = encode_default_announcement(&record);
+            let _ = udp.send_to(&announce_pkt, mcast_dest);
+            let mut last_announce = Instant::now();
+            let mut buf = [0u8; 2048];
+
+            while !thread_stop.load(Ordering::Relaxed) {
+                if last_announce.elapsed() >= Duration::from_secs(60) {
+                    let _ = udp.send_to(&announce_pkt, mcast_dest);
+                    last_announce = Instant::now();
+                }
+                match udp.recv_from(&mut buf) {
+                    Ok((len, _peer)) if len > 0 && is_cliora_service_query(&buf[..len]) => {
+                        let _ = udp.send_to(&announce_pkt, mcast_dest);
+                    }
+                    _ => {}
+                }
+            }
+
+            // Send RFC 6762 goodbye packet (TTL = 0) on clean shutdown.
+            let goodbye = encode_host_announcement(&record, 0);
+            let _ = udp.send_to(&goodbye, mcast_dest);
+        })
+        .ok()?;
+
+    Some(MdnsAdvertiserHandle {
+        stop,
+        status,
+        thread: Some(thread),
+    })
 }
 
 #[cfg(test)]
@@ -799,6 +1146,52 @@ mod tests {
         assert_eq!(
             select_best_web_base_url(&loopback_and_ts, 37219, None),
             "http://100.88.1.2:37219"
+        );
+    }
+
+    #[test]
+    fn parses_tailscale_status_and_serve_https_json() {
+        let status_json = r#"{
+            "BackendState": "Running",
+            "Self": {
+                "DNSName": "studio-mac.tail12345.ts.net.",
+                "TailscaleIPs": ["100.100.42.7", "fd7a:115c:a1e0::1"]
+            }
+        }"#;
+        let info = parse_tailscale_status_json(status_json);
+        assert!(info.available);
+        assert!(info.running);
+        assert_eq!(info.ip.as_deref(), Some("100.100.42.7"));
+        assert_eq!(info.magic_dns_host.as_deref(), Some("studio-mac.tail12345.ts.net"));
+
+        let serve_json = r#"{
+            "Web": {
+                "studio-mac.tail12345.ts.net:443": {
+                    "Handlers": {
+                        "/": { "Proxy": "http://127.0.0.1:37219" }
+                    }
+                }
+            }
+        }"#;
+        let url = parse_tailscale_serve_json(serve_json, 37219, info.magic_dns_host.as_deref());
+        assert_eq!(url.as_deref(), Some("https://studio-mac.tail12345.ts.net"));
+
+        // Non-matching port returns None.
+        assert_eq!(
+            parse_tailscale_serve_json(serve_json, 9999, info.magic_dns_host.as_deref()),
+            None
+        );
+
+        // Tailscale Serve HTTPS beats plain LAN HTTP for Web/PWA base URL.
+        let mut ts_with_serve = info;
+        ts_with_serve.serve_https_active = true;
+        ts_with_serve.serve_https_url = url;
+        let cfg = MobileRemoteConfig::default();
+        let eps = build_endpoint_candidates_with_topology(&cfg, Some(37219), None, Some(&ts_with_serve));
+        assert!(eps.iter().any(|ep| ep.url == "wss://studio-mac.tail12345.ts.net/ws"));
+        assert_eq!(
+            select_best_web_base_url(&eps, 37219, None),
+            "https://studio-mac.tail12345.ts.net"
         );
     }
 }

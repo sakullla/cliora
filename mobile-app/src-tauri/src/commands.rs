@@ -12,6 +12,7 @@ use tauri::State;
 use crate::connection::{
     ClientError, ConnectionStatus, MobileConnectionManager, OverviewFetchResult, PairOutcome,
 };
+use crate::discovery::{apply_lan_route_update, discover_lan_hosts, DiscoveredLanHost};
 use crate::storage::{
     detect_device_platform, unix_now_secs, DeviceIdentitySummary, HostListResponse,
     HostProfileSummary, StoreError,
@@ -156,6 +157,7 @@ pub struct NativeCapabilities {
     pub native_notifications: bool,
     pub camera_qr_scanner: bool,
     pub photo_picker: bool,
+    pub lan_discovery: bool,
 }
 
 #[tauri::command]
@@ -413,5 +415,53 @@ pub fn mobile_native_capabilities() -> NativeCapabilities {
         native_notifications: true,
         camera_qr_scanner: is_mobile,
         photo_picker: true,
+        lan_discovery: true,
     }
+}
+
+#[tauri::command]
+pub async fn mobile_discover_lan_hosts(
+    state: State<'_, MobileAppState>,
+    timeout_ms: Option<u64>,
+) -> Result<Vec<DiscoveredLanHost>, CommandError> {
+    let hosts = state
+        .manager
+        .list_hosts()
+        .map_err(CommandError::from)?
+        .hosts;
+    tokio::task::spawn_blocking(move || discover_lan_hosts(&hosts, timeout_ms))
+        .await
+        .map_err(|err| CommandError {
+            code: "internal_error".to_owned(),
+            message: format!("LAN mDNS scan task failed: {err}"),
+            retryable: true,
+        })
+}
+
+#[tauri::command]
+pub async fn mobile_apply_discovered_host_route(
+    state: State<'_, MobileAppState>,
+    host_id: String,
+    ws_url: String,
+) -> Result<HostProfileSummary, CommandError> {
+    let list = state.manager.list_hosts().map_err(CommandError::from)?;
+    let existing = list
+        .hosts
+        .into_iter()
+        .find(|h| h.host_id == host_id)
+        .ok_or_else(|| CommandError {
+            code: "not_found".to_owned(),
+            message: format!("Host '{host_id}' is not paired; complete QR/short-code pairing first"),
+            retryable: false,
+        })?;
+    let updated = apply_lan_route_update(&existing.endpoints, &ws_url).map_err(|msg| CommandError {
+        code: "invalid_request".to_owned(),
+        message: msg,
+        retryable: false,
+    })?;
+    state
+        .manager
+        .update_host_endpoints(&host_id, updated)
+        .await
+        .map_err(Into::into)
 }

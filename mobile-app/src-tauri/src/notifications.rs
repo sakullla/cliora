@@ -229,7 +229,66 @@ pub fn notification_routing_extras(payload: &LocalNotificationPayload) -> Vec<(&
             extras.push(("sessionKind", normalized));
         }
     }
+    let mut deep_link = format!("cliora-mobile://open?hostId={}", payload.host_id);
+    if let Some(ref sid) = payload.session_id {
+        if !sid.is_empty() {
+            deep_link.push_str("&sessionId=");
+            deep_link.push_str(sid);
+        }
+    }
+    extras.push(("deepLink", deep_link));
     extras
+}
+
+/// Extract a strictly desensitized navigation route from a companion deep-link URL
+/// (supports `https://.../?hostId=...&sessionId=...` or `cliora-mobile://open?hostId=...&sessionId=...`).
+///
+/// Ignores fragments (`#pair=`) and never extracts secrets or credentials (R9, R18).
+pub fn route_from_deep_link_url(raw_url: &str) -> Option<LocalNotificationRoute> {
+    let parsed = url::Url::parse(raw_url.trim()).ok()?;
+    let mut host_id: Option<String> = None;
+    let mut session_id: Option<String> = None;
+    let mut session_kind: Option<String> = None;
+    let mut kind: Option<String> = None;
+
+    for (k, v) in parsed.query_pairs() {
+        let val = v.trim();
+        if val.is_empty() {
+            continue;
+        }
+        match k.as_ref() {
+            "hostId" | "host_id" => {
+                let clean = sanitize_notification_text(val, 64);
+                if !clean.is_empty() {
+                    host_id = Some(clean);
+                }
+            }
+            "sessionId" | "session_id" => {
+                let clean = sanitize_notification_text(val, 96);
+                if !clean.is_empty() {
+                    session_id = Some(clean);
+                }
+            }
+            "sessionKind" | "session_kind" => {
+                session_kind = normalize_session_kind(Some(val));
+            }
+            "kind" | "eventType" => {
+                let clean = sanitize_notification_text(val, 32);
+                if !clean.is_empty() {
+                    kind = Some(clean);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let host_id = host_id?;
+    Some(LocalNotificationRoute {
+        host_id,
+        session_id,
+        session_kind,
+        kind: kind.unwrap_or_else(|| "deep_link".to_owned()),
+    })
 }
 
 /// Extract a desensitized navigation route from `tauri-plugin-notification` action extras.
@@ -1045,5 +1104,26 @@ mod tests {
                 kind: "approval".to_owned(),
             })
         );
+    }
+
+    #[test]
+    fn parses_desensitized_deep_link_urls_and_ignores_fragments() {
+        let route = route_from_deep_link_url(
+            "https://mac.tailnet.ts.net/?hostId=host-123&sessionId=acp-9&sessionKind=acp&kind=approval#pair=SECRET",
+        )
+        .expect("parse deep link");
+        assert_eq!(route.host_id, "host-123");
+        assert_eq!(route.session_id.as_deref(), Some("acp-9"));
+        assert_eq!(route.session_kind.as_deref(), Some("acp"));
+        assert_eq!(route.kind, "approval");
+
+        let native_route =
+            route_from_deep_link_url("cliora-mobile://open?hostId=host-456&sessionId=pty-2")
+                .expect("parse native deep link");
+        assert_eq!(native_route.host_id, "host-456");
+        assert_eq!(native_route.session_id.as_deref(), Some("pty-2"));
+        assert_eq!(native_route.kind, "deep_link");
+
+        assert!(route_from_deep_link_url("https://mac.tailnet.ts.net/#pair=ONLY_PAIR").is_none());
     }
 }

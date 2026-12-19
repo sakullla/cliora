@@ -22,6 +22,9 @@ use crate::database::Database;
 pub const DEFAULT_BIND_PORT: u16 = 37219;
 pub const CRED_HOST_IDENTITY: &str = "remote-ctrl-host-identity";
 pub const CRED_RELAY_TOKEN: &str = "remote-ctrl-relay-token";
+const EXT_CONFIG_SETTINGS_KEY: &str = "remote_mobile_ext_config_v1";
+const SESSION_META_SETTINGS_KEY: &str = "remote_session_meta_v1";
+const SESSION_PROFILES_SETTINGS_KEY: &str = "remote_session_profiles_v1";
 pub const MAX_AUDIT_ENTRIES: usize = 500;
 pub const AUDIT_RETENTION_SECS: i64 = 30 * 24 * 60 * 60;
 
@@ -67,6 +70,16 @@ pub struct MobileRemoteConfig {
     pub relay_room_id: String,
     pub has_relay_token: bool,
     pub notify_always_external: bool,
+    /// Optional companion PWA/Web base URL attached as desensitized deep-links (`?hostId=...&sessionId=...`)
+    /// on Webhook/ntfy/Bark & Web Push notifications (R9).
+    #[serde(default)]
+    pub companion_entry_url: String,
+    /// Enable self-hosted VAPID Web Push delivery to subscribed PWA browsers (R9).
+    #[serde(default)]
+    pub web_push_enabled: bool,
+    /// Enable LAN mDNS/Bonjour service advertisement (`_cliora-remote._tcp.local.`) (R8).
+    #[serde(default = "default_true")]
+    pub mdns_enabled: bool,
     pub updated_at: u64,
 }
 
@@ -85,6 +98,9 @@ impl Default for MobileRemoteConfig {
             relay_room_id: String::new(),
             has_relay_token: false,
             notify_always_external: false,
+            companion_entry_url: String::new(),
+            web_push_enabled: false,
+            mdns_enabled: true,
             updated_at: 0,
         }
     }
@@ -105,6 +121,42 @@ pub struct MobileRemoteConfigUpdate {
     /// `Some("")` clears the stored relay room token; `Some(non_empty)` updates it in `CredentialStore`; `None` leaves unchanged.
     pub relay_token: Option<String>,
     pub notify_always_external: Option<bool>,
+    pub companion_entry_url: Option<String>,
+    pub web_push_enabled: Option<bool>,
+    pub mdns_enabled: Option<bool>,
+}
+
+/// Local-only extended remote settings stored in `app_settings` (`remote_mobile_ext_config_v1`).
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ExtendedRemoteConfig {
+    #[serde(default)]
+    companion_entry_url: String,
+    #[serde(default)]
+    web_push_enabled: bool,
+    #[serde(default = "default_true")]
+    mdns_enabled: bool,
+}
+
+impl Default for ExtendedRemoteConfig {
+    fn default() -> Self {
+        Self {
+            companion_entry_url: String::new(),
+            web_push_enabled: false,
+            mdns_enabled: true,
+        }
+    }
+}
+
+/// Persisted local-only session metadata managed by R6 (`AcpRenameSession` / `AcpSetArchived`).
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteSessionMeta {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_title: Option<String>,
+    #[serde(default)]
+    pub archived: bool,
+    pub updated_at: u64,
 }
 
 /// Persisted paired mobile companion device metadata.
@@ -339,6 +391,18 @@ fn error_code_from_str(raw: &str) -> Option<ErrorCode> {
 
 pub fn load_config(db: &Database) -> Result<MobileRemoteConfig, String> {
     db.with_connection(|conn| {
+        let ext: ExtendedRemoteConfig = conn
+            .query_row(
+                "SELECT value FROM app_settings WHERE key = ?1",
+                [EXT_CONFIG_SETTINGS_KEY],
+                |row| row.get::<_, String>(0),
+            )
+            .optional()
+            .ok()
+            .flatten()
+            .and_then(|raw| serde_json::from_str(&raw).ok())
+            .unwrap_or_default();
+
         let row = conn
             .query_row(
                 "SELECT enabled, bind_port, keep_awake, allow_persistent_rules, host_name,
@@ -367,13 +431,21 @@ pub fn load_config(db: &Database) -> Result<MobileRemoteConfig, String> {
                         relay_room_id: row.get(9)?,
                         has_relay_token: !cred_id.trim().is_empty(),
                         notify_always_external: row.get::<_, i64>(11)? != 0,
+                        companion_entry_url: ext.companion_entry_url.clone(),
+                        web_push_enabled: ext.web_push_enabled,
+                        mdns_enabled: ext.mdns_enabled,
                         updated_at: u64::try_from(row.get::<_, i64>(12)?).unwrap_or(0),
                     })
                 },
             )
             .optional()
             .map_err(|err| format!("无法读取手机远程控制配置：{err}"))?;
-        Ok(row.unwrap_or_default())
+        Ok(row.unwrap_or_else(|| MobileRemoteConfig {
+            companion_entry_url: ext.companion_entry_url,
+            web_push_enabled: ext.web_push_enabled,
+            mdns_enabled: ext.mdns_enabled,
+            ..Default::default()
+        }))
     })
 }
 
@@ -429,6 +501,19 @@ pub fn save_config(
     }
     if let Some(notify_always) = update.notify_always_external {
         cfg.notify_always_external = notify_always;
+    }
+    if let Some(entry_url) = update.companion_entry_url {
+        let trimmed = entry_url.trim().to_owned();
+        if !trimmed.is_empty() {
+            validate_http_url(&trimmed, "伴侣端入口 URL")?;
+        }
+        cfg.companion_entry_url = trimmed;
+    }
+    if let Some(wp) = update.web_push_enabled {
+        cfg.web_push_enabled = wp;
+    }
+    if let Some(mdns) = update.mdns_enabled {
+        cfg.mdns_enabled = mdns;
     }
 
     let mut relay_cred_id = if cfg.has_relay_token {
@@ -497,6 +582,19 @@ fn persist_config_row(
             ],
         )
         .map_err(|err| format!("无法保存手机远程控制配置：{err}"))?;
+        let ext = ExtendedRemoteConfig {
+            companion_entry_url: cfg.companion_entry_url.clone(),
+            web_push_enabled: cfg.web_push_enabled,
+            mdns_enabled: cfg.mdns_enabled,
+        };
+        if let Ok(ext_json) = serde_json::to_string(&ext) {
+            conn.execute(
+                "INSERT INTO app_settings(key, value) VALUES(?1, ?2)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                params![EXT_CONFIG_SETTINGS_KEY, ext_json],
+            )
+            .map_err(|err| format!("无法保存扩展远程控制配置：{err}"))?;
+        }
         Ok(())
     })
 }
@@ -585,6 +683,151 @@ fn validate_ws_or_http_url(raw: &str, label: &str) -> Result<(), String> {
         return Err(format!("{label}缺少主机名"));
     }
     Ok(())
+}
+
+fn validate_http_url(raw: &str, label: &str) -> Result<(), String> {
+    let parsed = url::Url::parse(raw).map_err(|_| format!("{label}不是合法 URL"))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(format!("{label}仅支持 http/https 协议"));
+    }
+    if parsed.host_str().is_none() {
+        return Err(format!("{label}缺少主机名"));
+    }
+    Ok(())
+}
+
+// --- Local-only Session Maintenance Metadata (R6) & Permission Profile Cache (R14) ---
+
+pub fn load_all_session_meta(
+    db: &Database,
+) -> std::collections::BTreeMap<String, RemoteSessionMeta> {
+    db.with_read_connection(|conn| {
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT value FROM app_settings WHERE key = ?1",
+                [SESSION_META_SETTINGS_KEY],
+                |row| row.get(0),
+            )
+            .optional()
+            .unwrap_or(None);
+        Ok(raw
+            .and_then(|s| serde_json::from_str(&s).ok())
+            .unwrap_or_default())
+    })
+    .unwrap_or_default()
+}
+
+pub fn get_session_meta(db: &Database, session_id: &str) -> Option<RemoteSessionMeta> {
+    load_all_session_meta(db).remove(session_id)
+}
+
+fn save_all_session_meta(
+    db: &Database,
+    map: &std::collections::BTreeMap<String, RemoteSessionMeta>,
+) -> Result<(), String> {
+    let json = serde_json::to_string(map)
+        .map_err(|err| format!("序列化会话元数据失败：{err}"))?;
+    db.with_connection(|conn| {
+        conn.execute(
+            "INSERT INTO app_settings(key, value) VALUES(?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![SESSION_META_SETTINGS_KEY, json],
+        )
+        .map(|_| ())
+        .map_err(|err| format!("保存会话元数据失败：{err}"))
+    })
+}
+
+pub fn set_session_custom_title(
+    db: &Database,
+    session_id: &str,
+    raw_title: &str,
+) -> Result<RemoteSessionMeta, String> {
+    let clean: String = raw_title
+        .trim()
+        .chars()
+        .filter(|ch| !ch.is_control())
+        .take(120)
+        .collect();
+    let mut map = load_all_session_meta(db);
+    let entry = map.entry(session_id.to_owned()).or_default();
+    entry.custom_title = (!clean.is_empty()).then_some(clean);
+    entry.updated_at = unix_now_secs();
+    let result = entry.clone();
+    if result.custom_title.is_none() && !result.archived {
+        map.remove(session_id);
+    }
+    save_all_session_meta(db, &map)?;
+    Ok(result)
+}
+
+pub fn set_session_archived(
+    db: &Database,
+    session_id: &str,
+    archived: bool,
+) -> Result<RemoteSessionMeta, String> {
+    let mut map = load_all_session_meta(db);
+    let entry = map.entry(session_id.to_owned()).or_default();
+    entry.archived = archived;
+    entry.updated_at = unix_now_secs();
+    let result = entry.clone();
+    if result.custom_title.is_none() && !result.archived {
+        map.remove(session_id);
+    }
+    save_all_session_meta(db, &map)?;
+    Ok(result)
+}
+
+pub fn load_session_permission_profile(
+    db: &Database,
+    session_id: &str,
+) -> Option<mobile_protocol::RemotePermissionProfile> {
+    db.with_read_connection(|conn| {
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT value FROM app_settings WHERE key = ?1",
+                [SESSION_PROFILES_SETTINGS_KEY],
+                |row| row.get(0),
+            )
+            .optional()
+            .unwrap_or(None);
+        let map: std::collections::BTreeMap<String, mobile_protocol::RemotePermissionProfile> =
+            raw.and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_default();
+        Ok(map.get(session_id).copied())
+    })
+    .ok()
+    .flatten()
+}
+
+pub fn save_session_permission_profile(
+    db: &Database,
+    session_id: &str,
+    profile: mobile_protocol::RemotePermissionProfile,
+) -> Result<(), String> {
+    db.with_connection(|conn| {
+        let raw: Option<String> = conn
+            .query_row(
+                "SELECT value FROM app_settings WHERE key = ?1",
+                [SESSION_PROFILES_SETTINGS_KEY],
+                |row| row.get(0),
+            )
+            .optional()
+            .unwrap_or(None);
+        let mut map: std::collections::BTreeMap<String, mobile_protocol::RemotePermissionProfile> =
+            raw.and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_default();
+        map.insert(session_id.to_owned(), profile);
+        let text = serde_json::to_string(&map)
+            .map_err(|err| format!("序列化会话权限档位失败：{err}"))?;
+        conn.execute(
+            "INSERT INTO app_settings(key, value) VALUES(?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![SESSION_PROFILES_SETTINGS_KEY, text],
+        )
+        .map(|_| ())
+        .map_err(|err| format!("保存会话权限档位失败：{err}"))
+    })
 }
 
 // --- Paired Devices CRUD ---

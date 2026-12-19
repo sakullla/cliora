@@ -10,7 +10,8 @@ use std::sync::{LazyLock, Mutex};
 
 use mobile_protocol::{
     AcpCatchUpPayload, AttentionItem, DevicePlatform, PtyGridState, RemoteEvent,
-    SecretApprovalReadonlyNotice, TransportKind, ACP_EVENT_CATCHUP_CAPACITY,
+    RemotePermissionProfile, SecretApprovalReadonlyNotice, TransportKind,
+    ACP_EVENT_CATCHUP_CAPACITY,
 };
 use serde_json::Value;
 use tauri::AppHandle;
@@ -383,6 +384,32 @@ pub fn publish_attention_updated(
     broadcast_event(RemoteEvent::AttentionUpdated {
         items,
         secret_notices,
+    });
+}
+
+/// Broadcast updated R6 session metadata (`custom_title` / `archived`) to connected mobile clients.
+pub fn publish_session_meta_updated(
+    session_id: &str,
+    custom_title: Option<String>,
+    archived: bool,
+) {
+    broadcast_event(RemoteEvent::SessionMetaUpdated {
+        session_id: session_id.to_owned(),
+        custom_title,
+        archived,
+    });
+}
+
+/// Broadcast updated R14 tiered ACP permission profile to connected mobile clients.
+pub fn publish_permission_profile_changed(
+    session_id: &str,
+    profile: RemotePermissionProfile,
+    locked: bool,
+) {
+    broadcast_event(RemoteEvent::AcpPermissionProfileChanged {
+        session_id: session_id.to_owned(),
+        profile,
+        locked,
     });
 }
 
