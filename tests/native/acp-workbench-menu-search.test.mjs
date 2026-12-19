@@ -109,10 +109,11 @@ test('verification requires a check command and actual exit evidence, never pros
   assert.equal(evidence(failed, edit, lint, passed).stale, false);
   assert.equal(evidence(passed, edit, lint).state, 'unknown');
   for (const cmd of ['npx tsc --showConfig', 'tsc --listFilesOnly', 'tsc -b --dry',
-    'npx vitest list', 'jest --showConfig', 'go test -list=.', 'pytest --fixtures']) {
+    'npx vitest list', 'jest --showConfig', 'go test -list=.', 'pytest --fixtures',
+    'go test -n ./...', 'make test -n', 'make check -ns', 'make test --just-print']) {
     assert.equal(evidence(call(cmd, 'Exit code: 0')).state, 'notRun', cmd);
   }
-  for (const cmd of ['npx tsc --noEmit', 'npx vitest run', 'go test ./...', 'pytest -v']) {
+  for (const cmd of ['npx tsc --noEmit', 'npx vitest run', 'go test ./...', 'make test', 'pytest -v', 'pytest -n 2']) {
     assert.equal(evidence(call(cmd, 'Exit code: 0')).state, 'passed', cmd);
   }
   assert.equal(evidence(call('npm run test:unit', 'Exit code: 0')).state, 'passed');

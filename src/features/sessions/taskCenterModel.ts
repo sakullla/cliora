@@ -82,10 +82,16 @@ function commandOf(call: AcpToolCall) {
 function checkKind(command: string | null) {
   if (!command || command.endsWith('…')) return 'unknown';
   if (/(?:^|\s)(?:--(?:help|version|list|listTests|list-tests|listFilesOnly|showConfig|show-config|print-config|collect-only|co|dry-run|dryRun|no-run|init)|-h)(?:[\s=]|$)/i.test(command)) return 'other';
+  // Short options are tool-specific. For example pytest -n runs workers,
+  // whereas make -n and go test -n only print what would be executed.
+  const args = command.split(/\s+/);
   if (/^(?:npx )?vitest\s+(?:list|init|help)(?:\s|$)/.test(command)
-    || /^(?:npx )?tsc\s+(?:.*\s)?(?:--dry|-v)(?:\s|$)/.test(command)
-    || /^(?:python3? -m )?pytest\s+(?:.*\s)?--fixtures(?:-per-test)?(?:\s|$)/.test(command)
-    || /^go test\s+(?:.*\s)?-list(?:[\s=]|$)/.test(command)) return 'other';
+    || (/^(?:npx )?tsc\s/.test(command) && args.some(arg => /^(?:--dry|--clean|-v)$/i.test(arg)))
+    || (/^(?:python3? -m )?pytest\s/.test(command) && args.some(arg => /^--fixtures(?:-per-test)?$/.test(arg)))
+    || (/^go test\s/.test(command) && args.some(arg => /^--?(?:c|n|list|help|test\.list)(?:=|$)/.test(arg)))
+    || (/^make\s/.test(command) && args.some(arg => /^(?:-[a-zA-Z]*[nqtv][a-zA-Z]*|--(?:just-print|recon|question|touch))$/.test(arg)))
+    || (/^(?:npm|pnpm|yarn|bun|(?:npx )?(?:jest|vitest|eslint))\s/.test(command) && args.includes('-v'))
+    || args.includes('-V')) return 'other';
   const direct = /^(?:(?:npm|pnpm|yarn|bun)(?: run)? (?:test|verify|check|typecheck|lint|build)(?::[\w:-]+)?|cargo (?:test|check|clippy|build)|(?:npx )?(?:playwright test|jest|vitest|tsc|eslint)|node --test|(?:python3? -m )?pytest|python3? -m unittest|go test|dotnet test|make (?:test|check))(?=\s|$)/.test(command);
   const compound = /[;&|\r\n<>\x60]/.test(command) || command.includes('$(');
   if (direct) return compound ? 'unknown' : 'check';
