@@ -125,6 +125,59 @@ export function AcpSearchBar({
 // 2. Turn Outline Sheet (R4)
 // ---------------------------------------------------------------------------
 
+export function AcpOutlineList({
+  snapshot,
+  onJumpToItem,
+}: {
+  snapshot: AcpSessionSnapshot;
+  onJumpToItem: (itemId: string) => void;
+}) {
+  const { t } = useMobileI18n();
+  const turns = useMemo(() => extractTurnOutline(snapshot), [snapshot]);
+
+  if (turns.length === 0) {
+    return <div className="muted-center">{t('acp.outline.empty')}</div>;
+  }
+
+  return (
+    <div className="switcher-list" data-testid="acp-outline-list">
+      {turns.map((turn) => {
+        const statusTone =
+          turn.status === 'failed'
+            ? 'pill--danger'
+            : turn.status === 'running' || turn.status === 'waiting'
+              ? 'pill--warning'
+              : turn.status === 'cancelled'
+                ? 'pill--neutral'
+                : 'pill--ok';
+        return (
+          <button
+            key={turn.itemId}
+            type="button"
+            className="switcher-item"
+            onClick={() => onJumpToItem(turn.itemId)}
+            data-testid={`outline-turn-${turn.index}`}
+          >
+            <div className="switcher-item__main">
+              <div className="switcher-item__top">
+                <span className={`pill ${statusTone}`}>
+                  {t('acp.outline.turn', { index: turn.index })}
+                </span>
+                {turn.changedFilesCount > 0 && (
+                  <span className="meta-text">
+                    {t('acp.outline.files', { count: turn.changedFilesCount })}
+                  </span>
+                )}
+              </div>
+              <div className="switcher-item__title">{turn.prompt || '—'}</div>
+            </div>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 export function AcpOutlineSheet({
   open,
   snapshot,
@@ -148,47 +201,14 @@ export function AcpOutlineSheet({
         </button>
       </div>
       <div className="sheet__body">
-        {turns.length === 0 ? (
-          <div className="muted-center">{t('acp.outline.empty')}</div>
-        ) : (
-          <div className="switcher-list">
-            {turns.map((turn) => {
-              const statusTone =
-                turn.status === 'failed'
-                  ? 'pill--danger'
-                  : turn.status === 'running' || turn.status === 'waiting'
-                    ? 'pill--warning'
-                    : turn.status === 'cancelled'
-                      ? 'pill--neutral'
-                      : 'pill--ok';
-              return (
-                <button
-                  key={turn.itemId}
-                  type="button"
-                  className="switcher-item"
-                  onClick={() => {
-                    onClose();
-                    onJumpToItem(turn.itemId);
-                  }}
-                  data-testid={`outline-turn-${turn.index}`}
-                >
-                  <div className="switcher-item__main">
-                    <div className="switcher-item__top">
-                      <span className={`pill ${statusTone}`}>
-                        {t('acp.outline.turn', { index: turn.index })}
-                      </span>
-                      {turn.changedFilesCount > 0 && (
-                        <span className="meta-text">
-                          {t('acp.outline.files', { count: turn.changedFilesCount })}
-                        </span>
-                      )}
-                    </div>
-                    <div className="switcher-item__title">{turn.prompt || '—'}</div>
-                  </div>
-                </button>
-              );
-            })}
-          </div>
+        {open && (
+          <AcpOutlineList
+            snapshot={snapshot}
+            onJumpToItem={(itemId) => {
+              onClose();
+              onJumpToItem(itemId);
+            }}
+          />
         )}
       </div>
     </MobileSheet>

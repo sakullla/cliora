@@ -1,11 +1,28 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { buildNumberedDiffRows } from '@cliora/lib/textDiff';
+import { Fragment, useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { buildNumberedDiffRows, type NumberedDiffLineRow } from '@cliora/lib/textDiff';
 import {
   diffHunkRanges,
   extractDiffHunks,
   type DiffHunk,
   type DiffHunkRange,
 } from '@cliora/features/sessions/acp/diffHunksModel';
+import {
+  addDiffComment,
+  clearDiffComments,
+  commentsForPath,
+  commentsToSend,
+  countCommentsByPath,
+  formatDiffReviewComments,
+  markDiffCommentsSent,
+  normalizeReviewPath,
+  readDiffComments,
+  removeDiffComment,
+  subscribeDiffComments,
+  updateDiffComment,
+  type AcpDiffComment,
+  type AcpDiffCommentLineKind,
+  type AcpDiffCommentSide,
+} from '@cliora/features/sessions/acp/diffCommentsModel';
 import { useMobileI18n } from '../i18n/mobileI18n';
 import { normalizeCommandError, remoteRpc } from '../lib/mobileClient';
 import {
@@ -13,6 +30,7 @@ import {
   hunkToRemoteHunkRange,
   type CapabilitySet,
 } from '../models/companionModels';
+import { IconCheck, IconEdit, IconMessage, IconPlus, IconSend, IconTrash } from './Icons';
 import { MobileSheet } from './MobileSheet';
 import type {
   AcpCheckpointList,
@@ -25,8 +43,12 @@ import type {
 
 type AcpDiffRewindPanelProps = {
   sessionId: string;
+  directory?: string | null;
+  initialSelectedPath?: string | null;
   capabilities: CapabilitySet;
+  canSubmitComments?: boolean;
   refreshToken: number;
+  onSubmitReviewComments?: (markdown: string, commentIds: readonly string[]) => Promise<boolean>;
   onToast: (message: string) => void;
 };
 
@@ -47,10 +69,63 @@ type ConfirmDialogState =
       undoId: string;
     };
 
+type CommentDraftTarget = {
+  path: string;
+  side: AcpDiffCommentSide;
+  line: number;
+  lineKind: AcpDiffCommentLineKind;
+  codeExcerpt: string;
+  rowKey: string;
+};
+
+function renderWordDiffCode(row: NumberedDiffLineRow) {
+  if (row.pieces && row.pieces.length > 0) {
+    return row.pieces.map((piece, idx) => {
+      if (piece.op === 'insert') {
+        return (
+          <span key={idx} className="diff-word-ins">
+            {piece.text}
+          </span>
+        );
+      }
+      if (piece.op === 'delete') {
+        return (
+          <span key={idx} className="diff-word-del">
+            {piece.text}
+          </span>
+        );
+      }
+      return <Fragment key={idx}>{piece.text}</Fragment>;
+    });
+  }
+  return row.text || ' ';
+}
+
+function resolveMatchingFilePath(
+  files: ReadonlyArray<{ path: string }>,
+  requested: string | null | undefined,
+  directory?: string | null,
+): string | null {
+  if (!requested || files.length === 0) return null;
+  const exact = files.find((f) => f.path === requested);
+  if (exact) return exact.path;
+  const normReq = normalizeReviewPath(requested, directory);
+  const byNorm = files.find((f) => normalizeReviewPath(f.path, directory) === normReq);
+  if (byNorm) return byNorm.path;
+  const bySuffix = files.find(
+    (f) => normReq.endsWith(`/${f.path}`) || f.path.endsWith(`/${normReq}`),
+  );
+  return bySuffix?.path ?? null;
+}
+
 export function AcpDiffRewindPanel({
   sessionId,
+  directory,
+  initialSelectedPath,
   capabilities,
+  canSubmitComments = capabilities.canWriteSession,
   refreshToken,
+  onSubmitReviewComments,
   onToast,
 }: AcpDiffRewindPanelProps) {
   const { t, formatTimestamp } = useMobileI18n();
@@ -69,6 +144,33 @@ export function AcpDiffRewindPanel({
   const [executing, setExecuting] = useState(false);
   const [lastUndoId, setLastUndoId] = useState<string | null>(null);
 
+  // Diff review comments (R5): subscribe using mobile-app's own React instance so
+  // Vite never calls a React hook from the root repo's separate react package.
+  const getSessionCommentsSnapshot = useCallback(
+    () => readDiffComments(sessionId),
+    [sessionId],
+  );
+  const sessionComments = useSyncExternalStore(
+    subscribeDiffComments,
+    getSessionCommentsSnapshot,
+    getSessionCommentsSnapshot,
+  );
+  const [commentTarget, setCommentTarget] = useState<CommentDraftTarget | null>(null);
+  const [commentBody, setCommentBody] = useState('');
+  const [editingCommentId, setEditingCommentId] = useState<string | null>(null);
+  const [editingCommentBody, setEditingCommentBody] = useState('');
+  const [submittingComments, setSubmittingComments] = useState(false);
+
+  const commentCountsByPath = useMemo(
+    () => countCommentsByPath(sessionComments, directory),
+    [sessionComments, directory],
+  );
+
+  const activeFileComments = useMemo(
+    () => (selectedPath ? commentsForPath(sessionComments, selectedPath, directory) : []),
+    [sessionComments, selectedPath, directory],
+  );
+
   const loadAll = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -80,9 +182,16 @@ export function AcpDiffRewindPanel({
       setChanges(diffRes);
       setCheckpoints(cpRes);
       if (diffRes.files.length > 0) {
-        setSelectedPath((prev) =>
-          prev && diffRes.files.some((f) => f.path === prev) ? prev : diffRes.files[0].path,
-        );
+        setSelectedPath((prev) => {
+          const preferred = resolveMatchingFilePath(
+            diffRes.files,
+            initialSelectedPath,
+            directory,
+          );
+          if (preferred && !prev) return preferred;
+          if (prev && diffRes.files.some((f) => f.path === prev)) return prev;
+          return preferred ?? diffRes.files[0].path;
+        });
       } else {
         setSelectedPath(null);
         setFileDiff(null);
@@ -93,11 +202,27 @@ export function AcpDiffRewindPanel({
     } finally {
       setLoading(false);
     }
-  }, [sessionId]);
+  }, [sessionId, initialSelectedPath, directory]);
 
   useEffect(() => {
     void loadAll();
   }, [loadAll, refreshToken]);
+
+  // Honor explicit file jump requests from timeline inline changed-file chips
+  useEffect(() => {
+    if (!initialSelectedPath || !changes?.files.length) return;
+    const matched = resolveMatchingFilePath(changes.files, initialSelectedPath, directory);
+    if (matched) {
+      setSelectedPath(matched);
+    }
+  }, [initialSelectedPath, changes, directory]);
+
+  useEffect(() => {
+    setCommentTarget(null);
+    setCommentBody('');
+    setEditingCommentId(null);
+    setEditingCommentBody('');
+  }, [selectedPath]);
 
   useEffect(() => {
     if (!selectedPath) {
@@ -157,6 +282,243 @@ export function AcpDiffRewindPanel({
     const digits = diffModel ? computeDiffLineNumberDigits(diffModel.rows) : 2;
     return `${Math.max(3, digits + 1)}ch`;
   }, [diffModel]);
+
+  // Group comments for active file by `(side:line)` so each renders directly below its diff line
+  const { commentsByLineKey, orphanFileComments } = useMemo(() => {
+    const byKey = new Map<string, AcpDiffComment[]>();
+    const visibleKeys = new Set<string>();
+    if (diffModel) {
+      for (const row of diffModel.rows) {
+        if (row.kind === 'skip') continue;
+        const side: AcpDiffCommentSide = row.kind === 'delete' ? 'old' : 'new';
+        const line = side === 'old' ? row.oldLine : row.newLine;
+        if (line != null) visibleKeys.add(`${side}:${line}`);
+      }
+    }
+    const orphans: AcpDiffComment[] = [];
+    for (const comment of activeFileComments) {
+      const key = `${comment.side}:${comment.line}`;
+      if (visibleKeys.has(key)) {
+        const list = byKey.get(key) ?? [];
+        list.push(comment);
+        byKey.set(key, list);
+      } else {
+        orphans.push(comment);
+      }
+    }
+    return { commentsByLineKey: byKey, orphanFileComments: orphans };
+  }, [activeFileComments, diffModel]);
+
+  const handleOpenRowComment = (row: NumberedDiffLineRow, rowIdx: number) => {
+    if (!selectedPath) return;
+    const side: AcpDiffCommentSide = row.kind === 'delete' ? 'old' : 'new';
+    const line = (side === 'old' ? row.oldLine : row.newLine) ?? 1;
+    const lineKind: AcpDiffCommentLineKind =
+      row.kind === 'insert' ? 'add' : row.kind === 'delete' ? 'delete' : 'context';
+    setCommentTarget({
+      path: selectedPath,
+      side,
+      line,
+      lineKind,
+      codeExcerpt: row.text,
+      rowKey: `row-${rowIdx}`,
+    });
+    setCommentBody('');
+  };
+
+  const handleOpenFileComment = () => {
+    if (!selectedPath) return;
+    const firstChanged = diffModel?.rows.find(
+      (r): r is NumberedDiffLineRow => r.kind === 'insert' || r.kind === 'delete',
+    );
+    const firstLine = diffModel?.rows.find(
+      (r): r is NumberedDiffLineRow => r.kind !== 'skip',
+    );
+    const target = firstChanged ?? firstLine;
+    const side: AcpDiffCommentSide = target?.kind === 'delete' ? 'old' : 'new';
+    const line = (side === 'old' ? target?.oldLine : target?.newLine) ?? 1;
+    const lineKind: AcpDiffCommentLineKind =
+      target?.kind === 'insert' ? 'add' : target?.kind === 'delete' ? 'delete' : 'context';
+    setCommentTarget({
+      path: selectedPath,
+      side,
+      line,
+      lineKind,
+      codeExcerpt: target?.text ?? '',
+      rowKey: 'file-header',
+    });
+    setCommentBody('');
+  };
+
+  const handleSaveComment = () => {
+    if (!commentTarget || !commentBody.trim()) return;
+    const created = addDiffComment(sessionId, {
+      path: commentTarget.path,
+      side: commentTarget.side,
+      line: commentTarget.line,
+      lineKind: commentTarget.lineKind,
+      codeExcerpt: commentTarget.codeExcerpt,
+      body: commentBody,
+    });
+    if (created) {
+      setCommentTarget(null);
+      setCommentBody('');
+    }
+  };
+
+  const handleSaveEditComment = (commentId: string) => {
+    if (!editingCommentBody.trim()) return;
+    const updated = updateDiffComment(sessionId, commentId, editingCommentBody);
+    if (updated) {
+      setEditingCommentId(null);
+      setEditingCommentBody('');
+    }
+  };
+
+  const handleSubmitComments = async () => {
+    if (!capabilities.canWriteSession || !canSubmitComments || !onSubmitReviewComments) return;
+    const toSend = commentsToSend(sessionComments);
+    if (toSend.length === 0) return;
+    const markdown = formatDiffReviewComments(toSend, directory);
+    if (!markdown.trim()) return;
+    setSubmittingComments(true);
+    setError(null);
+    try {
+      const ids = toSend.map((c) => c.id);
+      const ok = await onSubmitReviewComments(markdown, ids);
+      if (ok) {
+        markDiffCommentsSent(sessionId, ids);
+        onToast(t('diff.comment.sentToast', { count: ids.length }));
+      }
+    } catch (err) {
+      setError(normalizeCommandError(err).message);
+    } finally {
+      setSubmittingComments(false);
+    }
+  };
+
+  const renderCommentCard = (comment: AcpDiffComment) => {
+    const isEditing = editingCommentId === comment.id;
+    return (
+      <div
+        key={comment.id}
+        className="diff-comment-card"
+        data-testid={`diff-comment-card-${comment.id}`}
+      >
+        <div className="diff-comment-card__head">
+          <span className="mono-wrap diff-comment-card__loc">
+            L{comment.line}
+            {comment.side === 'old' ? ' (old)' : ''}
+          </span>
+          {comment.sentAt && (
+            <span className="pill pill--ok">
+              <IconCheck size={10} />
+              <span>{t('diff.comment.sent')}</span>
+            </span>
+          )}
+          <div className="diff-comment-card__actions">
+            <button
+              type="button"
+              className="btn btn--xs btn--ghost"
+              onClick={() => {
+                setEditingCommentId(comment.id);
+                setEditingCommentBody(comment.body);
+              }}
+              aria-label={t('common.edit')}
+              data-testid={`diff-comment-edit-${comment.id}`}
+            >
+              <IconEdit size={11} />
+            </button>
+            <button
+              type="button"
+              className="btn btn--xs btn--ghost"
+              onClick={() => removeDiffComment(sessionId, comment.id)}
+              aria-label={t('common.delete')}
+              data-testid={`diff-comment-delete-${comment.id}`}
+            >
+              <IconTrash size={11} />
+            </button>
+          </div>
+        </div>
+        {isEditing ? (
+          <div className="diff-comment-editor">
+            <textarea
+              className="field__textarea diff-comment-editor__input"
+              rows={2}
+              value={editingCommentBody}
+              onChange={(e) => setEditingCommentBody(e.target.value)}
+              data-testid={`diff-comment-edit-input-${comment.id}`}
+            />
+            <div className="diff-comment-editor__actions">
+              <button
+                type="button"
+                className="btn btn--xs btn--ghost"
+                onClick={() => {
+                  setEditingCommentId(null);
+                  setEditingCommentBody('');
+                }}
+              >
+                {t('common.cancel')}
+              </button>
+              <button
+                type="button"
+                className="btn btn--xs btn--primary"
+                disabled={!editingCommentBody.trim()}
+                onClick={() => handleSaveEditComment(comment.id)}
+                data-testid={`diff-comment-edit-save-${comment.id}`}
+              >
+                {t('common.save')}
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="diff-comment-card__body">{comment.body}</div>
+        )}
+      </div>
+    );
+  };
+
+  const renderCommentEditor = () => {
+    if (!commentTarget) return null;
+    return (
+      <div className="diff-comment-editor" data-testid="diff-comment-editor">
+        <div className="diff-comment-editor__head">
+          <span className="meta-text">
+            {t('diff.comment.addOnLine', { line: commentTarget.line })}
+          </span>
+        </div>
+        <textarea
+          className="field__textarea diff-comment-editor__input"
+          rows={2}
+          value={commentBody}
+          onChange={(e) => setCommentBody(e.target.value)}
+          placeholder={t('diff.comment.placeholder')}
+          data-testid="diff-comment-input"
+        />
+        <div className="diff-comment-editor__actions">
+          <button
+            type="button"
+            className="btn btn--xs btn--ghost"
+            onClick={() => {
+              setCommentTarget(null);
+              setCommentBody('');
+            }}
+          >
+            {t('common.cancel')}
+          </button>
+          <button
+            type="button"
+            className="btn btn--xs btn--primary"
+            disabled={!commentBody.trim()}
+            onClick={handleSaveComment}
+            data-testid="diff-comment-save"
+          >
+            {t('diff.comment.save')}
+          </button>
+        </div>
+      </div>
+    );
+  };
 
   const handlePreviewTurn = async (turnId: string) => {
     setError(null);
@@ -244,6 +606,13 @@ export function AcpDiffRewindPanel({
     return <div className="muted-center">{t('common.loading')}</div>;
   }
 
+  const pendingSendComments = commentsToSend(sessionComments);
+  const canSendReview =
+    capabilities.canWriteSession &&
+    canSubmitComments &&
+    Boolean(onSubmitReviewComments) &&
+    pendingSendComments.length > 0;
+
   return (
     <div className="view-stack" data-testid="acp-diff-panel">
       {!capabilities.canRewind && (
@@ -258,6 +627,43 @@ export function AcpDiffRewindPanel({
           <button type="button" className="btn btn--sm btn--ghost" onClick={loadAll}>
             {t('common.retry')}
           </button>
+        </div>
+      )}
+
+      {/* Review Comments Summary & Submit Bar (R5) */}
+      {sessionComments.length > 0 && (
+        <div className="card diff-comments-bar" data-testid="diff-comments-bar">
+          <div className="diff-comments-bar__top">
+            <span className="diff-comments-bar__title">
+              <IconMessage size={13} />
+              <span>{t('diff.comment.summaryTitle', { count: sessionComments.length })}</span>
+            </span>
+            <div className="diff-comments-bar__actions">
+              <button
+                type="button"
+                className="btn btn--xs btn--ghost"
+                onClick={() => clearDiffComments(sessionId)}
+                data-testid="diff-comments-clear-btn"
+              >
+                {t('diff.comment.clearAll')}
+              </button>
+              <button
+                type="button"
+                className="btn btn--xs btn--primary"
+                disabled={!canSendReview || submittingComments}
+                onClick={() => void handleSubmitComments()}
+                data-testid="diff-comments-send-btn"
+              >
+                <IconSend size={11} />
+                <span>{t('diff.comment.sendToAgent', { count: pendingSendComments.length })}</span>
+              </button>
+            </div>
+          </div>
+          {!capabilities.canWriteSession && (
+            <div className="meta-text" data-testid="diff-comments-readonly-hint">
+              {t('diff.comment.readonlyHint')}
+            </div>
+          )}
         </div>
       )}
 
@@ -305,6 +711,8 @@ export function AcpDiffRewindPanel({
             <div className="chip-scroll" data-testid="diff-file-jump">
               {changes.files.map((file) => {
                 const shortName = file.path.split('/').pop() ?? file.path;
+                const fileCommentCount =
+                  commentCountsByPath.get(normalizeReviewPath(file.path, directory)) ?? 0;
                 return (
                   <button
                     key={file.path}
@@ -323,23 +731,48 @@ export function AcpDiffRewindPanel({
                     {file.deletions != null && (
                       <span className="diff-stat-del">-{file.deletions}</span>
                     )}
+                    {fileCommentCount > 0 && (
+                      <span
+                        className="pill pill--accent"
+                        data-testid={`diff-file-comment-count-${file.path}`}
+                      >
+                        {fileCommentCount}
+                      </span>
+                    )}
                   </button>
                 );
               })}
             </div>
 
-            {/* Single-column stacked colored diff */}
+            {/* Single-column stacked colored diff with word-level highlights & line comments */}
             {selectedPath && (
               <div className="card diff-card" data-testid="stacked-diff-view">
                 <div className="diff-card__header">
                   <span className="mono-wrap diff-card__path">{selectedPath}</span>
-                  {diffModel && (
-                    <span className="diff-card__stats">
-                      <span className="diff-stat-add">+{diffModel.added}</span>{' '}
-                      <span className="diff-stat-del">-{diffModel.removed}</span>
-                    </span>
-                  )}
+                  <div className="diff-card__header-right">
+                    {diffModel && (
+                      <span className="diff-card__stats">
+                        <span className="diff-stat-add">+{diffModel.added}</span>{' '}
+                        <span className="diff-stat-del">-{diffModel.removed}</span>
+                      </span>
+                    )}
+                    {!fileDiff?.isBinary && (
+                      <button
+                        type="button"
+                        className="btn btn--xs btn--ghost"
+                        onClick={handleOpenFileComment}
+                        data-testid="diff-file-comment-btn"
+                      >
+                        <IconPlus size={11} />
+                        <span>{t('diff.comment.fileComment')}</span>
+                      </button>
+                    )}
+                  </div>
                 </div>
+
+                {commentTarget?.rowKey === 'file-header' && (
+                  <div className="diff-comment-slot">{renderCommentEditor()}</div>
+                )}
 
                 {fileLoading ? (
                   <div className="muted-center">{t('common.loading')}</div>
@@ -361,6 +794,11 @@ export function AcpDiffRewindPanel({
                         );
                       }
                       const prefix = row.kind === 'insert' ? '+' : row.kind === 'delete' ? '-' : ' ';
+                      const side: AcpDiffCommentSide = row.kind === 'delete' ? 'old' : 'new';
+                      const lineNo = side === 'old' ? row.oldLine : row.newLine;
+                      const lineKey = lineNo != null ? `${side}:${lineNo}` : '';
+                      const lineComments = lineKey ? (commentsByLineKey.get(lineKey) ?? []) : [];
+                      const isCommentingHere = commentTarget?.rowKey === `row-${idx}`;
                       return (
                         <div key={`row-${idx}`}>
                           {hunk && reviewDiff?.available && capabilities.canRewind && (
@@ -386,18 +824,36 @@ export function AcpDiffRewindPanel({
                             </div>
                           )}
                           <div className={`diff-row diff-row--${row.kind}`}>
-                            <span className="diff-row__ln">
-                              {row.oldLine ?? ''}
-                            </span>
-                            <span className="diff-row__ln">
-                              {row.newLine ?? ''}
-                            </span>
+                            <span className="diff-row__ln">{row.oldLine ?? ''}</span>
+                            <span className="diff-row__ln">{row.newLine ?? ''}</span>
                             <span className="diff-row__sign">{prefix}</span>
-                            <span className="diff-row__code">{row.text || ' '}</span>
+                            <span className="diff-row__code">{renderWordDiffCode(row)}</span>
+                            <button
+                              type="button"
+                              className="diff-row__comment-btn"
+                              onClick={() => handleOpenRowComment(row, idx)}
+                              aria-label={t('diff.comment.addOnLine', { line: lineNo ?? 1 })}
+                              data-testid={`diff-row-comment-btn-${idx}`}
+                            >
+                              +
+                            </button>
                           </div>
+                          {lineComments.length > 0 && (
+                            <div className="diff-comment-slot">
+                              {lineComments.map(renderCommentCard)}
+                            </div>
+                          )}
+                          {isCommentingHere && (
+                            <div className="diff-comment-slot">{renderCommentEditor()}</div>
+                          )}
                         </div>
                       );
                     })}
+                    {orphanFileComments.length > 0 && (
+                      <div className="diff-comment-slot">
+                        {orphanFileComments.map(renderCommentCard)}
+                      </div>
+                    )}
                   </div>
                 ) : (
                   <div className="card--muted">{t('diff.empty')}</div>

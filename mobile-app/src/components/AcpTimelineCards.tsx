@@ -1,7 +1,8 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { buildNumberedDiffRows } from '@cliora/lib/textDiff';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { buildNumberedDiffRows, type NumberedDiffLineRow } from '@cliora/lib/textDiff';
 import {
   activityCommandTitle,
+  fileChipParts,
   shortSessionId,
   subagentSummaryView,
   terminalText,
@@ -12,14 +13,21 @@ import {
   acpRegenerateTarget,
   type AcpRegenerateTarget,
 } from '@cliora/features/sessions/acp/acpSummary';
+import { rememberStep } from '@cliora/features/sessions/acp/acpStepMemory';
+import {
+  diffChangeLetter,
+  extractChangedFiles,
+} from '@cliora/features/sessions/acp/changedFilesModel';
 import {
   buildSegments,
   isAutoApprovalCode,
   locateTimelineAnchor,
   parseAutoApprovalNotice,
+  processRichEntries,
   segmentOptions,
+  type MergedSubagentDispatch,
   type ProcessActivity,
-  type ProcessItem,
+  type ProcessRichEntry,
   type TimelineSegment,
 } from '@cliora/features/sessions/acp/timelineModel';
 import type {
@@ -45,9 +53,12 @@ import {
   IconAlertTriangle,
   IconBranch,
   IconCheck,
+  IconChevronDown,
+  IconChevronRight,
   IconClip,
   IconCopy,
   IconEdit,
+  IconFileDiff,
   IconImage,
   IconLayers,
   IconRefresh,
@@ -56,10 +67,12 @@ import {
   IconVolume,
   IconX,
 } from './Icons';
-import { MarkdownContent } from './MarkdownContent';
+import { MarkdownContent, SyntaxCodeRuns, renderSearchMarkedText } from './MarkdownContent';
 
-const LONG_MESSAGE_LINE_THRESHOLD = 12;
+const LONG_MESSAGE_LINE_THRESHOLD = 14;
 const HISTORY_PAGE_SIZE = 80;
+const PROCESS_RECENT_STEPS = 8;
+const SUBAGENT_HISTORY_PAGE_SIZE = 50;
 
 export type AcpTimelineCardsProps = {
   snapshot: AcpSessionSnapshot;
@@ -67,10 +80,13 @@ export type AcpTimelineCardsProps = {
   canFork: boolean;
   busyAction: string | null;
   jumpItemId: string | null;
+  hostId?: string | null;
+  searchQuery?: string;
   activeSearchItemId?: string | null;
   searchMatchedItemIds?: ReadonlySet<string>;
   forceExpandedSegments?: ReadonlySet<string>;
   forceExpandedItems?: ReadonlySet<string>;
+  onOpenDiffFile?: (path: string) => void;
   onCancelWorkItem: (
     kind: AcpCancelWorkItemKind,
     target: string,
@@ -83,6 +99,90 @@ export type AcpTimelineCardsProps = {
   onToast: (message: string) => void;
 };
 
+type SubagentHistoryState = {
+  status: 'idle' | 'loading' | 'loaded' | 'unsupported' | 'error';
+  items: AcpTimelineItem[];
+  nextOffset: number | null;
+  totalItems: number;
+  truncated: boolean;
+  error: string | null;
+};
+
+function formatElapsedSeconds(ms: number): string {
+  const seconds = Math.max(0, Math.round(ms / 1000));
+  if (seconds < 60) return `${seconds}s`;
+  const minutes = Math.floor(seconds / 60);
+  const rest = seconds % 60;
+  if (minutes < 60) return rest ? `${minutes}m ${rest}s` : `${minutes}m`;
+  const hours = Math.floor(minutes / 60);
+  const remMinutes = minutes % 60;
+  return remMinutes ? `${hours}h ${remMinutes}m` : `${hours}h`;
+}
+
+function renderDiffLineCode(row: NumberedDiffLineRow, searchQuery?: string) {
+  if (row.pieces && row.pieces.length > 0) {
+    return row.pieces.map((piece, pIdx) => {
+      if (piece.op === 'insert') {
+        return (
+          <span key={pIdx} className="diff-word-ins">
+            {renderSearchMarkedText(piece.text, searchQuery)}
+          </span>
+        );
+      }
+      if (piece.op === 'delete') {
+        return (
+          <span key={pIdx} className="diff-word-del">
+            {renderSearchMarkedText(piece.text, searchQuery)}
+          </span>
+        );
+      }
+      return <Fragment key={pIdx}>{renderSearchMarkedText(piece.text, searchQuery)}</Fragment>;
+    });
+  }
+  return renderSearchMarkedText(row.text || ' ', searchQuery);
+}
+
+function entryMatchesItemId(entry: ProcessRichEntry, targetId: string | null): boolean {
+  if (!targetId) return false;
+  if (entry.kind === 'subagent') {
+    return (
+      entry.item.id === targetId ||
+      entry.dispatch?.id === targetId ||
+      entry.children.some((c) => c.id === targetId)
+    );
+  }
+  return entry.id === targetId;
+}
+
+function mergeTimelineItems(
+  inlineItems: readonly AcpTimelineItem[],
+  loadedItems: readonly AcpTimelineItem[],
+): AcpTimelineItem[] {
+  if (loadedItems.length === 0) return [...inlineItems];
+  if (inlineItems.length === 0) return [...loadedItems];
+  const merged: AcpTimelineItem[] = [];
+  const seen = new Set<string>();
+  for (const item of loadedItems) {
+    if (seen.has(item.id)) continue;
+    seen.add(item.id);
+    merged.push(item);
+  }
+  for (const item of inlineItems) {
+    if (seen.has(item.id)) continue;
+    seen.add(item.id);
+    merged.push(item);
+  }
+  return merged;
+}
+
+function looksLikeJson(raw: string): boolean {
+  const trimmed = raw.trim();
+  return (
+    (trimmed.startsWith('{') && trimmed.endsWith('}')) ||
+    (trimmed.startsWith('[') && trimmed.endsWith(']'))
+  );
+}
+
 type InlineDiffBlockProps = {
   path: string;
   change: string;
@@ -90,6 +190,7 @@ type InlineDiffBlockProps = {
   newText: string;
   isBinary?: boolean;
   truncated?: boolean;
+  searchQuery?: string;
   testId: string;
 };
 
@@ -100,6 +201,7 @@ function InlineDiffBlock({
   newText,
   isBinary,
   truncated,
+  searchQuery,
   testId,
 }: InlineDiffBlockProps) {
   const { t } = useMobileI18n();
@@ -116,7 +218,9 @@ function InlineDiffBlock({
     <div className="inline-diff-box" data-testid={testId}>
       <div className="inline-diff-box__head">
         <span className="pill pill--accent">{change}</span>
-        <span className="mono-wrap inline-diff-box__path">{path}</span>
+        <span className="mono-wrap inline-diff-box__path">
+          {renderSearchMarkedText(path, searchQuery)}
+        </span>
         {truncated && <span className="pill pill--warning">{t('acp.truncated')}</span>}
         {isBinary ? (
           <span className="meta-text">{t('acp.tool.diffBinary')}</span>
@@ -152,7 +256,7 @@ function InlineDiffBlock({
               <div key={rIdx} className={`diff-row diff-row--${row.kind}`}>
                 <span className="diff-row__ln">{ln ?? ''}</span>
                 <span className="diff-row__sign">{sign}</span>
-                <span className="diff-row__code">{row.text}</span>
+                <span className="diff-row__code">{renderDiffLineCode(row, searchQuery)}</span>
               </div>
             );
           })}
@@ -198,7 +302,8 @@ function ToolMediaBlock({
     setErrorMsg(null);
     try {
       const res = await remoteRpc.acpGetMedia(sessionId, mediaId);
-      const resolvedMime = res.mime_type || mimeType || (kind === 'image' ? 'image/png' : 'audio/mpeg');
+      const resolvedMime =
+        res.mime_type || mimeType || (kind === 'image' ? 'image/png' : 'audio/mpeg');
       setDataUrl(`data:${resolvedMime};base64,${res.data_base64}`);
       setStatus('loaded');
     } catch (err) {
@@ -237,7 +342,9 @@ function ToolMediaBlock({
 
       {status === 'error' && (
         <div className="media-card__error">
-          <span className="meta-text">{t('acp.media.failed', { reason: errorMsg || 'error' })}</span>
+          <span className="meta-text">
+            {t('acp.media.failed', { reason: errorMsg || 'error' })}
+          </span>
           <button
             type="button"
             className="btn btn--xs btn--secondary"
@@ -292,10 +399,13 @@ export function AcpTimelineCards({
   canFork,
   busyAction,
   jumpItemId,
+  hostId,
+  searchQuery = '',
   activeSearchItemId = null,
   searchMatchedItemIds,
   forceExpandedSegments,
   forceExpandedItems,
+  onOpenDiffFile,
   onCancelWorkItem,
   onKillTerminal,
   onForkAtMessage,
@@ -306,14 +416,39 @@ export function AcpTimelineCards({
   const { t } = useMobileI18n();
   const [expandedItems, setExpandedItems] = useState<Record<string, boolean>>({});
   const [expandedSegments, setExpandedSegments] = useState<Record<string, boolean>>({});
+  const [expandedProcessAll, setExpandedProcessAll] = useState<Record<string, boolean>>({});
+  const [subagentHistoryMap, setSubagentHistoryMap] = useState<
+    Record<string, SubagentHistoryState>
+  >({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [lightbox, setLightbox] = useState<{ src: string; alt: string } | null>(null);
+  const [tickNow, setTickNow] = useState<number>(() => Date.now());
 
+  // Unified process folding aligned with desktop `AcpProcess` & `acpSearch.ts` (R4, R5, R15)
   const segments = useMemo(
-    () => buildSegments(snapshot.timeline ?? [], segmentOptions(snapshot)),
+    () =>
+      buildSegments(snapshot.timeline ?? [], {
+        ...segmentOptions(snapshot),
+        unifiedProcess: true,
+      }),
     [snapshot.timeline, snapshot.state, snapshot.pending],
   );
-  const [historyStart, setHistoryStart] = useState(() => Math.max(0, segments.length - HISTORY_PAGE_SIZE));
+
+  const hasRunningProcess = useMemo(
+    () => segments.some((seg) => seg.kind === 'process' && !seg.ended),
+    [segments],
+  );
+
+  useEffect(() => {
+    if (!hasRunningProcess) return undefined;
+    setTickNow(Date.now());
+    const id = window.setInterval(() => setTickNow(Date.now()), 1000);
+    return () => window.clearInterval(id);
+  }, [hasRunningProcess]);
+
+  const [historyStart, setHistoryStart] = useState(() =>
+    Math.max(0, segments.length - HISTORY_PAGE_SIZE),
+  );
   const firstVisible = Math.min(historyStart, Math.max(0, segments.length - HISTORY_PAGE_SIZE));
   const prependAnchor = useRef<{ element: Element; top: number } | null>(null);
   useLayoutEffect(() => {
@@ -372,6 +507,83 @@ export function AcpTimelineCards({
     });
   };
 
+  const loadSubagentHistory = useCallback(
+    async (childSessionId: string, offset = 0) => {
+      const key = `${snapshot.id}:${childSessionId}`;
+      setSubagentHistoryMap((prev) => {
+        const existing = prev[key];
+        if (existing?.status === 'loading') return prev;
+        return {
+          ...prev,
+          [key]: {
+            status: 'loading',
+            items: existing?.items ?? [],
+            nextOffset: existing?.nextOffset ?? null,
+            totalItems: existing?.totalItems ?? 0,
+            truncated: existing?.truncated ?? false,
+            error: null,
+          },
+        };
+      });
+
+      try {
+        const res = await remoteRpc.acpSubagentHistory(snapshot.id, childSessionId, {
+          offset,
+          limit: SUBAGENT_HISTORY_PAGE_SIZE,
+          hostId,
+        });
+        setSubagentHistoryMap((prev) => {
+          const existing = prev[key];
+          const prevItems = offset > 0 ? (existing?.items ?? []) : [];
+          const nextItems = mergeTimelineItems(res.items ?? [], prevItems);
+          if (res.error && nextItems.length === 0) {
+            return {
+              ...prev,
+              [key]: {
+                status: 'error',
+                items: nextItems,
+                nextOffset: res.nextOffset ?? null,
+                totalItems: res.totalItems ?? nextItems.length,
+                truncated: Boolean(res.truncated),
+                error: res.error,
+              },
+            };
+          }
+          return {
+            ...prev,
+            [key]: {
+              status: 'loaded',
+              items: nextItems,
+              nextOffset: res.nextOffset ?? null,
+              totalItems: res.totalItems ?? nextItems.length,
+              truncated: Boolean(res.truncated),
+              error: res.error ?? null,
+            },
+          };
+        });
+      } catch (err) {
+        const unsupported = isUnsupportedHostMethodError(err);
+        setSubagentHistoryMap((prev) => {
+          const existing = prev[key];
+          return {
+            ...prev,
+            [key]: {
+              status: unsupported ? 'unsupported' : 'error',
+              items: existing?.items ?? [],
+              nextOffset: existing?.nextOffset ?? null,
+              totalItems: existing?.totalItems ?? 0,
+              truncated: existing?.truncated ?? false,
+              error: unsupported
+                ? t('acp.subagent.historyUnsupported')
+                : normalizeCommandError(err).message,
+            },
+          };
+        });
+      }
+    },
+    [snapshot.id, hostId, t],
+  );
+
   const handleCopyMessage = async (id: string, text: string) => {
     const ok = await copyTextToClipboard(text);
     if (ok) {
@@ -411,7 +623,7 @@ export function AcpTimelineCards({
     return translated === key ? kind : translated;
   };
 
-  const renderToolCard = (item: AcpToolCall) => {
+  const renderToolCard = (item: AcpToolCall, frameless = false) => {
     const defaultOpen = item.status === 'failed';
     const forcedOpen = Boolean(forceExpandedItems?.has(item.id));
     const isOpen = forcedOpen || (item.id in expandedItems ? expandedItems[item.id] : defaultOpen);
@@ -419,37 +631,47 @@ export function AcpTimelineCards({
     const canCancelTool =
       capabilities.canWriteSession && isActive && (item.capabilities ?? []).includes('cancel');
 
+    const statusTone =
+      item.status === 'failed'
+        ? 'danger'
+        : item.status === 'completed'
+          ? 'ok'
+          : item.status === 'cancelled' || item.status === 'paused'
+            ? 'neutral'
+            : 'warning';
+
     return (
       <div
         key={item.id}
-        className={`tool-capsule ${item.status === 'failed' ? 'tool-capsule--failed' : ''}${itemSearchClass(item.id)}`}
+        className={`${frameless ? 'acp-step' : 'tool-capsule'} ${
+          item.status === 'failed'
+            ? frameless
+              ? 'acp-step--failed'
+              : 'tool-capsule--failed'
+            : ''
+        }${itemSearchClass(item.id)}`}
         data-testid={`tool-step-${item.id}`}
         data-item-id={item.id}
       >
-        <div className="tool-capsule__header-wrap">
+        <div className={frameless ? 'acp-step__head-wrap' : 'tool-capsule__header-wrap'}>
           <button
             type="button"
-            className="tool-capsule__header"
+            className={frameless ? 'acp-step__head' : 'tool-capsule__header'}
             onClick={() => toggleItem(item.id, defaultOpen)}
             aria-expanded={isOpen}
             data-testid={`tool-toggle-${item.id}`}
           >
-            <span className="pill pill--neutral">{item.toolKind}</span>
-            <span className="tool-capsule__title">{item.title || item.callId}</span>
-            <span
-              className={`pill ${
-                item.status === 'failed'
-                  ? 'pill--danger'
-                  : item.status === 'completed'
-                    ? 'pill--ok'
-                    : item.status === 'cancelled' || item.status === 'paused'
-                      ? 'pill--neutral'
-                      : 'pill--warning'
-              }`}
-            >
-              {item.status}
+            <span className={`acp-step__dot acp-step__dot--${statusTone}`} aria-hidden="true" />
+            <span className="acp-step__kind">{toolKindLabel(item.toolKind)}</span>
+            <span className={frameless ? 'acp-step__title' : 'tool-capsule__title'}>
+              {renderSearchMarkedText(item.title || item.callId, searchQuery)}
             </span>
-            <span className="tool-capsule__chev">{isOpen ? '▾' : '▸'}</span>
+            {item.status !== 'completed' && (
+              <span className={`pill pill--${statusTone}`}>{item.status}</span>
+            )}
+            <span className="tool-capsule__chev">
+              {isOpen ? <IconChevronDown size={13} /> : <IconChevronRight size={13} />}
+            </span>
           </button>
 
           {canCancelTool && (
@@ -467,18 +689,33 @@ export function AcpTimelineCards({
         </div>
 
         {isOpen && (
-          <div className="tool-capsule__body" data-testid={`tool-body-${item.id}`}>
-            {item.rawInput && <pre className="code-box">{item.rawInput}</pre>}
+          <div
+            className={frameless ? 'acp-step__body' : 'tool-capsule__body'}
+            data-testid={`tool-body-${item.id}`}
+          >
+            {item.rawInput && (
+              <pre className="code-box">
+                {looksLikeJson(item.rawInput) ? (
+                  <SyntaxCodeRuns
+                    code={item.rawInput}
+                    language="json"
+                    searchQuery={searchQuery}
+                  />
+                ) : (
+                  renderSearchMarkedText(item.rawInput, searchQuery)
+                )}
+              </pre>
+            )}
             {item.output?.text && (
               <pre className={`code-box ${item.output.error ? 'code-box--error' : ''}`}>
-                {item.output.text}
+                {renderSearchMarkedText(item.output.text, searchQuery)}
               </pre>
             )}
             {(item.content ?? []).map((block, i) => {
               if (block.type === 'text') {
                 return (
                   <pre key={i} className="code-box">
-                    {block.text}
+                    {renderSearchMarkedText(block.text, searchQuery)}
                   </pre>
                 );
               }
@@ -492,6 +729,7 @@ export function AcpTimelineCards({
                     newText={block.newText}
                     isBinary={block.isBinary}
                     truncated={block.truncated}
+                    searchQuery={searchQuery}
                     testId={`tool-diff-${item.id}-${i}`}
                   />
                 );
@@ -526,7 +764,8 @@ export function AcpTimelineCards({
                   >
                     <div className="terminal-inline-card__head">
                       <span className="terminal-inline-card__cmd mono-wrap">
-                        <IconTerminal size={12} /> $ {term.command || term.terminalId}
+                        <IconTerminal size={12} /> ${' '}
+                        {renderSearchMarkedText(term.command || term.terminalId, searchQuery)}
                       </span>
                       <div className="terminal-inline-card__meta">
                         {termRunning ? (
@@ -561,7 +800,11 @@ export function AcpTimelineCards({
                         )}
                       </div>
                     </div>
-                    {cleanOut && <pre className="code-box terminal-inline-card__out">{cleanOut}</pre>}
+                    {cleanOut && (
+                      <pre className="code-box terminal-inline-card__out">
+                        {renderSearchMarkedText(cleanOut, searchQuery)}
+                      </pre>
+                    )}
                     {term.truncated && <span className="meta-text">{t('acp.truncated')}</span>}
                   </div>
                 );
@@ -606,9 +849,12 @@ export function AcpTimelineCards({
 
   const renderMessageCard = (item: AcpMessage, compact = false) => {
     const isThought = item.role === 'thought';
+    const isUser = item.role === 'user';
+    const isAgent = item.role === 'agent';
     const rawText = visibleMessageText(item);
     const lines = rawText.split('\n');
-    const isLong = lines.length > LONG_MESSAGE_LINE_THRESHOLD || rawText.length > 700;
+    const isLong =
+      !isAgent && (lines.length > LONG_MESSAGE_LINE_THRESHOLD || rawText.length > 900);
     const forcedOpen = Boolean(forceExpandedItems?.has(item.id));
     const isExpanded = forcedOpen || Boolean(expandedItems[item.id]);
     const shouldCollapse = (isThought || isLong) && !isExpanded;
@@ -619,23 +865,60 @@ export function AcpTimelineCards({
       : rawText;
 
     const showForkActions =
-      !compact &&
-      canFork &&
-      capabilities.canWriteSession &&
-      acpCanForkAt(item);
+      !compact && canFork && capabilities.canWriteSession && acpCanForkAt(item);
     const showCopy = !isThought && rawText.trim().length > 0;
     const isCopied = copiedId === item.id;
+
+    // Quiet Studio frameless thought inside process trajectory
+    if (compact && isThought) {
+      return (
+        <div
+          key={item.id}
+          className={`acp-rail-thought${itemSearchClass(item.id)}`}
+          data-testid={`acp-msg-${item.id}`}
+          data-item-id={item.id}
+        >
+          <div className="acp-rail-thought__text">
+            {renderSearchMarkedText(visibleText, searchQuery)}
+          </div>
+          {(lines.length > 2 || rawText.length > 180) && (
+            <button
+              type="button"
+              className="btn-link acp-rail-thought__toggle"
+              onClick={() => toggleItem(item.id, false)}
+              data-testid={`msg-expand-${item.id}`}
+            >
+              {isExpanded
+                ? t('acp.collapseLong')
+                : t('acp.expandLong', { lines: lines.length })}
+            </button>
+          )}
+        </div>
+      );
+    }
+
+    // De-boxed Quiet Studio layout: top-level assistant replies flow directly on the reading canvas;
+    // user messages sit in a neutral graphite bubble; compact/embedded items stay understated.
+    const articleClass = compact
+      ? `acp-rail-msg msg-bubble--${item.role}`
+      : isUser
+        ? 'msg-bubble msg-bubble--user'
+        : isAgent
+          ? 'msg-flow msg-flow--agent'
+          : `msg-bubble msg-bubble--${item.role}`;
 
     return (
       <article
         key={item.id}
-        className={`msg-bubble msg-bubble--${item.role} ${compact ? 'msg-bubble--compact' : ''}${itemSearchClass(item.id)}`}
+        className={`${articleClass}${itemSearchClass(item.id)}`}
         data-testid={`acp-msg-${item.id}`}
         data-item-id={item.id}
       >
         <div className="msg-bubble__meta">
           <div className="msg-bubble__meta-left">
-            <span>{t(`acp.role.${item.role}` as MobileMessageKey)}</span>
+            <span className="msg-role-label">
+              {t(`acp.role.${item.role}` as MobileMessageKey)}
+            </span>
             {item.sender && (
               <span className="pill pill--neutral">{shortSessionId(item.sender)?.short}</span>
             )}
@@ -682,16 +965,18 @@ export function AcpTimelineCards({
         </div>
 
         {isThought ? (
-          <div className="msg-bubble__text">{visibleText}</div>
+          <div className="msg-bubble__text">
+            {renderSearchMarkedText(visibleText, searchQuery)}
+          </div>
         ) : (
-          <MarkdownContent text={visibleText} onToast={onToast} />
+          <MarkdownContent text={visibleText} searchQuery={searchQuery} onToast={onToast} />
         )}
 
         {item.attachments && item.attachments.length > 0 && (
           <div className="attach-chip-row">
             {item.attachments.map((att, idx) => (
               <span key={idx} className="pill pill--neutral">
-                <IconClip size={12} /> {att.name}
+                <IconClip size={12} /> {renderSearchMarkedText(att.name, searchQuery)}
               </span>
             ))}
           </div>
@@ -724,7 +1009,9 @@ export function AcpTimelineCards({
           data-item-id={item.id}
         >
           <span className="pill pill--neutral">{parsed.label || item.code}</span>
-          <span className="audit-notice-row__text">{parsed.compact || item.text}</span>
+          <span className="audit-notice-row__text">
+            {renderSearchMarkedText(parsed.compact || item.text, searchQuery)}
+          </span>
           {parsed.option && <span className="meta-text">{parsed.option}</span>}
         </div>
       );
@@ -736,7 +1023,7 @@ export function AcpTimelineCards({
         data-testid={`acp-notice-${item.id}`}
         data-item-id={item.id}
       >
-        {item.text}
+        {renderSearchMarkedText(item.text, searchQuery)}
       </div>
     );
   };
@@ -761,7 +1048,9 @@ export function AcpTimelineCards({
           aria-expanded={isOpen}
         >
           <span>{t('acp.plan.inlineTitle', { done, total: entries.length })}</span>
-          <span>{isOpen ? '▾' : '▸'}</span>
+          <span>
+            {isOpen ? <IconChevronDown size={14} /> : <IconChevronRight size={14} />}
+          </span>
         </button>
         {isOpen && (
           <>
@@ -776,19 +1065,21 @@ export function AcpTimelineCards({
                           ? '●'
                           : '○'}
                     </span>
-                    <span>{entry.content}</span>
+                    <span>{renderSearchMarkedText(entry.content, searchQuery)}</span>
                   </li>
                 ))}
               </ul>
             )}
-            {item.markdown && <MarkdownContent text={item.markdown} onToast={onToast} />}
+            {item.markdown && (
+              <MarkdownContent text={item.markdown} searchQuery={searchQuery} onToast={onToast} />
+            )}
           </>
         )}
       </div>
     );
   };
 
-  const renderCompactionCard = (item: AcpCompaction) => {
+  const renderCompactionCard = (item: AcpCompaction, embedded = false) => {
     const statusKey = `acp.compaction.${item.status}` as MobileMessageKey;
     const isOpen =
       Boolean(forceExpandedItems?.has(item.id)) || Boolean(expandedItems[item.id]);
@@ -803,7 +1094,7 @@ export function AcpTimelineCards({
     return (
       <div
         key={item.id}
-        className={`compaction-card${itemSearchClass(item.id)}`}
+        className={`${embedded ? 'acp-rail-compaction' : 'compaction-card'}${itemSearchClass(item.id)}`}
         data-testid={`acp-compaction-${item.id}`}
         data-item-id={item.id}
       >
@@ -826,7 +1117,7 @@ export function AcpTimelineCards({
         </div>
         {isOpen && item.summary && (
           <div className="compaction-card__summary">
-            <MarkdownContent text={item.summary} onToast={onToast} />
+            <MarkdownContent text={item.summary} searchQuery={searchQuery} onToast={onToast} />
           </div>
         )}
       </div>
@@ -874,7 +1165,6 @@ export function AcpTimelineCards({
   };
 
   const renderDecidedAccess = (item: AcpAccess) => {
-    // Pending access items live in the Sticky Layer-1 Action Dock.
     if (item.decision === 'pending' && item.requestId && pendingSet.has(item.requestId)) {
       return null;
     }
@@ -898,8 +1188,12 @@ export function AcpTimelineCards({
           </span>
           <span className={`pill ${tone}`}>{t(decisionKey)}</span>
         </div>
-        <div className="mono-wrap">{item.path}</div>
-        {item.detail && <div className="meta-text mono-wrap">{item.detail}</div>}
+        <div className="mono-wrap">{renderSearchMarkedText(item.path, searchQuery)}</div>
+        {item.detail && (
+          <div className="meta-text mono-wrap">
+            {renderSearchMarkedText(item.detail, searchQuery)}
+          </div>
+        )}
         {item.diff && (
           <InlineDiffBlock
             path={item.diff.path}
@@ -907,6 +1201,7 @@ export function AcpTimelineCards({
             oldText={item.diff.oldText}
             newText={item.diff.newText}
             truncated={item.diff.truncated}
+            searchQuery={searchQuery}
             testId={`access-diff-${item.id}`}
           />
         )}
@@ -939,11 +1234,13 @@ export function AcpTimelineCards({
           <span className="pill pill--info">{t('acp.elicitation.decided')}</span>
           <span className={`pill ${tone}`}>{t(decisionKey)}</span>
         </div>
-        {item.message && <div className="body-text">{item.message}</div>}
+        {item.message && (
+          <div className="body-text">{renderSearchMarkedText(item.message, searchQuery)}</div>
+        )}
         {item.url && (
           <div className="meta-text mono-wrap">
             {item.site ? `${item.site} · ` : ''}
-            {item.url}
+            {renderSearchMarkedText(item.url, searchQuery)}
           </div>
         )}
       </div>
@@ -954,47 +1251,88 @@ export function AcpTimelineCards({
     item: AcpSubagent,
     children: readonly AcpTimelineItem[],
     segmentId: string,
+    options?: { embedded?: boolean; dispatch?: MergedSubagentDispatch },
   ) => {
+    const embedded = Boolean(options?.embedded);
+    const dispatch = options?.dispatch;
     const summaryView = subagentSummaryView(item.summary);
     const forcedOpen = Boolean(forceExpandedSegments?.has(segmentId));
-    const defaultOpen = item.state === 'running' || summaryView.status === 'failed';
+    const isLiveState =
+      item.state === 'running' || item.state === 'requires_action' || !item.state;
+    const defaultOpen = !embedded && (item.state === 'running' || summaryView.status === 'failed');
     const isOpen =
       forcedOpen || (segmentId in expandedSegments ? expandedSegments[segmentId] : defaultOpen);
+
+    const historyKey = `${snapshot.id}:${item.sessionId}`;
+    const historyState = subagentHistoryMap[historyKey];
+    const displayedChildren = mergeTimelineItems(children, historyState?.items ?? []);
+
     const canCancel =
       capabilities.canWriteSession &&
-      item.state === 'running' &&
+      (item.state === 'running' || item.state === 'requires_action') &&
       (item.capabilities ?? []).includes('cancel');
+
     const tone =
-      summaryView.status === 'failed'
+      summaryView.status === 'failed' || item.state === 'failed'
         ? 'pill--danger'
         : item.state === 'running'
-          ? 'pill--warning'
+          ? 'pill--accent'
           : item.state === 'requires_action'
-            ? 'pill--info'
+            ? 'pill--warning'
             : 'pill--ok';
+
+    const handleToggleSubagent = () => {
+      const nextOpen = !isOpen;
+      toggleSegment(segmentId, defaultOpen);
+      // Lazy-load full subagent history on first expand when inline children are absent or truncated (R5)
+      if (
+        nextOpen &&
+        (!historyState || historyState.status === 'idle') &&
+        children.length === 0 &&
+        item.sessionId
+      ) {
+        void loadSubagentHistory(item.sessionId, 0);
+      }
+    };
+
+    const showLoadHistoryBtn =
+      Boolean(item.sessionId) &&
+      historyState?.status !== 'loading' &&
+      historyState?.status !== 'unsupported' &&
+      (historyState == null ||
+        historyState.status === 'idle' ||
+        historyState.status === 'error' ||
+        historyState.nextOffset != null);
 
     return (
       <div
         key={segmentId}
-        className={`subagent-card${itemSearchClass(item.id)}`}
+        className={`subagent-card ${embedded ? 'subagent-card--embedded' : ''} ${
+          isLiveState ? 'subagent-card--live' : ''
+        }${itemSearchClass(item.id)}`}
         data-testid={`acp-subagent-${item.id}`}
         data-item-id={item.id}
+        data-subagent-state={item.state || 'idle'}
       >
         <div className="subagent-card__head">
           <button
             type="button"
             className="subagent-card__toggle"
-            onClick={() => toggleSegment(segmentId, defaultOpen)}
+            onClick={handleToggleSubagent}
             aria-expanded={isOpen}
             data-testid={`subagent-toggle-${item.id}`}
           >
-            <span className="pill pill--info">
-              <IconLayers size={11} />
+            <span className="subagent-card__badge">
+              <IconLayers size={12} />
               <span>{t('acp.subagent.title')}</span>
             </span>
-            <span className="subagent-card__title">{item.title || item.sessionId}</span>
+            <span className="subagent-card__title">
+              {renderSearchMarkedText(item.title || item.sessionId, searchQuery)}
+            </span>
             <span className={`pill ${tone}`}>{item.state || summaryView.status || 'idle'}</span>
-            <span className="tool-capsule__chev">{isOpen ? '▾' : '▸'}</span>
+            <span className="tool-capsule__chev">
+              {isOpen ? <IconChevronDown size={13} /> : <IconChevronRight size={13} />}
+            </span>
           </button>
           {canCancel && (
             <button
@@ -1009,31 +1347,108 @@ export function AcpTimelineCards({
           )}
         </div>
 
-        {(item.description || summaryView.text) && (
+        {(dispatch?.summary || item.description || summaryView.text) && (
           <div className="subagent-card__summary meta-text">
-            {summaryView.text || item.description}
+            {renderSearchMarkedText(
+              summaryView.text || item.description || dispatch?.summary || '',
+              searchQuery,
+            )}
           </div>
         )}
 
-        {isOpen && children.length > 0 && (
+        {isOpen && (
           <div className="subagent-card__children" data-testid={`subagent-children-${item.id}`}>
-            {children.map((child) => renderStandaloneItem(child, true))}
+            {displayedChildren.map((child) => renderStandaloneItem(child, true))}
+
+            {historyState?.status === 'loading' && (
+              <div
+                className="meta-text subagent-card__history-status"
+                data-testid={`subagent-history-loading-${item.id}`}
+              >
+                {t('acp.subagent.loadingHistory')}
+              </div>
+            )}
+
+            {historyState?.status === 'unsupported' && (
+              <div
+                className="meta-text subagent-card__history-status"
+                data-testid={`subagent-history-unsupported-${item.id}`}
+              >
+                {historyState.error || t('acp.subagent.historyUnsupported')}
+              </div>
+            )}
+
+            {historyState?.status === 'error' && historyState.error && (
+              <div
+                className="notice-box notice-box--danger"
+                data-testid={`subagent-history-error-${item.id}`}
+              >
+                {historyState.error}
+              </div>
+            )}
+
+            {historyState?.status === 'loaded' &&
+              displayedChildren.length === 0 &&
+              historyState.nextOffset == null && (
+                <div className="meta-text subagent-card__history-status">
+                  {t('acp.subagent.historyEmpty')}
+                </div>
+              )}
+
+            {showLoadHistoryBtn && (
+              <div className="subagent-card__history-actions">
+                <button
+                  type="button"
+                  className="btn btn--xs btn--ghost"
+                  onClick={() =>
+                    void loadSubagentHistory(
+                      item.sessionId,
+                      historyState?.nextOffset ?? 0,
+                    )
+                  }
+                  data-testid={`subagent-load-history-${item.id}`}
+                >
+                  <IconRefresh size={11} />
+                  <span>
+                    {historyState?.nextOffset != null
+                      ? t('acp.subagent.loadMore')
+                      : t('acp.subagent.loadHistory')}
+                  </span>
+                </button>
+              </div>
+            )}
           </div>
         )}
 
-        {!isOpen && children.length > 0 && (
+        {!isOpen && displayedChildren.length > 0 && (
           <div className="meta-text subagent-card__count">
-            {t('acp.subagent.steps', { count: children.length })}
+            {t('acp.subagent.steps', { count: displayedChildren.length })}
           </div>
         )}
       </div>
     );
   };
 
-  const renderProcessItem = (item: ProcessItem) => {
-    if (item.kind === 'tool') return renderToolCard(item);
-    if (item.kind === 'message') return renderMessageCard(item, true);
-    return renderNotice(item);
+  const renderProcessRichEntry = (entry: ProcessRichEntry) => {
+    if (entry.kind === 'subagent') {
+      return renderSubagentSegment(entry.item, entry.children, entry.id, {
+        embedded: true,
+        dispatch: entry.dispatch,
+      });
+    }
+    if (entry.kind === 'compaction') {
+      return renderCompactionCard(entry, true);
+    }
+    if (entry.kind === 'elicitation') {
+      return renderDecidedElicitation(entry);
+    }
+    if (entry.kind === 'tool') {
+      return renderToolCard(entry, true);
+    }
+    if (entry.kind === 'message') {
+      return renderMessageCard(entry, true);
+    }
+    return renderNotice(entry);
   };
 
   const renderStandaloneItem = (item: AcpTimelineItem, compact = false) => {
@@ -1041,13 +1456,13 @@ export function AcpTimelineCards({
       case 'message':
         return renderMessageCard(item, compact);
       case 'tool':
-        return renderToolCard(item);
+        return renderToolCard(item, compact);
       case 'notice':
         return renderNotice(item);
       case 'plan':
         return renderPlanCard(item);
       case 'compaction':
-        return renderCompactionCard(item);
+        return renderCompactionCard(item, compact);
       case 'turn':
         return renderTurnDivider(item);
       case 'access':
@@ -1055,7 +1470,7 @@ export function AcpTimelineCards({
       case 'elicitation':
         return renderDecidedElicitation(item);
       case 'subagent':
-        return renderSubagentSegment(item, [], item.id);
+        return renderSubagentSegment(item, [], item.id, { embedded: compact });
     }
   };
 
@@ -1065,26 +1480,31 @@ export function AcpTimelineCards({
         return renderStandaloneItem(segment.item);
 
       case 'subagent':
-        return renderSubagentSegment(segment.item, segment.children, segment.id);
+        return renderSubagentSegment(segment.item, segment.children, segment.id, {
+          embedded: false,
+          dispatch: segment.dispatch,
+        });
 
       case 'startup': {
         const forcedOpen = Boolean(forceExpandedSegments?.has(segment.id));
         const isOpen = forcedOpen || Boolean(expandedSegments[segment.id]);
         return (
-          <div key={segment.id} className="process-pill-card" data-testid={`acp-startup-${segment.id}`}>
+          <div key={segment.id} className="acp-process" data-testid={`acp-startup-${segment.id}`}>
             <button
               type="button"
-              className="process-pill-card__head"
+              className="acp-process__head"
               onClick={() => toggleSegment(segment.id, false)}
               aria-expanded={isOpen}
             >
-              <span className="pill pill--neutral">
+              <span className="acp-process__chev">
+                {isOpen ? <IconChevronDown size={13} /> : <IconChevronRight size={13} />}
+              </span>
+              <span className="acp-process__summary">
                 {t('acp.startup.title', { count: segment.items.length })}
               </span>
-              <span className="tool-capsule__chev">{isOpen ? '▾' : '▸'}</span>
             </button>
             {isOpen && (
-              <div className="process-pill-card__body">
+              <div className="acp-process__rail">
                 {segment.items.map((msg) => renderMessageCard(msg, true))}
               </div>
             )}
@@ -1096,29 +1516,33 @@ export function AcpTimelineCards({
         const forcedOpen = Boolean(forceExpandedSegments?.has(segment.id));
         const isOpen = forcedOpen || Boolean(expandedSegments[segment.id]);
         return (
-          <div key={segment.id} className="process-pill-card" data-testid={`acp-tool-group-${segment.id}`}>
+          <div
+            key={segment.id}
+            className="acp-process"
+            data-testid={`acp-tool-group-${segment.id}`}
+          >
             <button
               type="button"
-              className="process-pill-card__head"
+              className="acp-process__head"
               onClick={() => toggleSegment(segment.id, false)}
               aria-expanded={isOpen}
               data-testid={`tool-group-toggle-${segment.id}`}
             >
-              <span className="process-pill-card__summary">
+              <span className="acp-process__chev">
+                {isOpen ? <IconChevronDown size={13} /> : <IconChevronRight size={13} />}
+              </span>
+              <span className="acp-process__summary">
                 {t('acp.toolGroup.title', { count: segment.items.length })}
               </span>
-              <span className="process-pill-card__kinds">
-                {segment.kindCounts.map((kc) => (
-                  <span key={kc.kind} className="pill pill--neutral">
-                    {toolKindLabel(kc.kind)} ×{kc.count}
-                  </span>
-                ))}
+              <span className="acp-process__meta">
+                {segment.kindCounts
+                  .map((kc) => `${toolKindLabel(kc.kind)} ×${kc.count}`)
+                  .join(' · ')}
               </span>
-              <span className="tool-capsule__chev">{isOpen ? '▾' : '▸'}</span>
             </button>
             {isOpen && (
-              <div className="process-pill-card__body">
-                {segment.items.map((tool) => renderToolCard(tool))}
+              <div className="acp-process__rail">
+                {segment.items.map((tool) => renderToolCard(tool, true))}
               </div>
             )}
           </div>
@@ -1126,72 +1550,161 @@ export function AcpTimelineCards({
       }
 
       case 'process': {
+        const entries = processRichEntries(segment);
         const hasFailures = segment.summary.failed > 0;
-        const defaultOpen = !segment.ended || segment.interrupted || hasFailures;
+        // R4: Quiet Studio — collapse by default into a calm single-line summary even while running,
+        // auto-expanding only on interrupted turns or search navigation.
+        const defaultOpen = segment.interrupted;
         const forcedOpen = Boolean(forceExpandedSegments?.has(segment.id));
         const isOpen =
           forcedOpen ||
           (segment.id in expandedSegments ? expandedSegments[segment.id] : defaultOpen);
         const stepCount = Math.max(segment.summary.steps, segment.items.length);
+        const subagentCount = segment.summary.subagents ?? 0;
+
+        // Track elapsed process duration cleanly without polling when settled
+        const elapsedMs = rememberStep(
+          `${snapshot.id}:proc:${segment.id}`,
+          segment.ended ? 'completed' : 'in_progress',
+          tickNow,
+        );
+        const elapsedLabel =
+          elapsedMs != null && elapsedMs >= 1000 ? formatElapsedSeconds(elapsedMs) : null;
+
+        // Inline changed files strip (R5): aggregate across process items & folded subagents
+        const allItemsForDiff: AcpTimelineItem[] = [...segment.items];
+        for (const entry of entries) {
+          if (entry.kind === 'subagent') {
+            allItemsForDiff.push(...entry.children);
+          }
+        }
+        const changedFiles = extractChangedFiles(allItemsForDiff);
+
+        // Progressive 8-step window for long processes (R4)
+        const targetId = activeSearchItemId ?? jumpItemId ?? null;
+        const targetIdx = targetId
+          ? entries.findIndex((e) => entryMatchesItemId(e, targetId))
+          : -1;
+        const showAll =
+          Boolean(expandedProcessAll[segment.id]) ||
+          entries.length <= PROCESS_RECENT_STEPS ||
+          (targetIdx >= 0 && targetIdx < entries.length - PROCESS_RECENT_STEPS);
+        const hiddenEarlierCount = showAll ? 0 : Math.max(0, entries.length - PROCESS_RECENT_STEPS);
+        const visibleEntries =
+          hiddenEarlierCount > 0 ? entries.slice(entries.length - PROCESS_RECENT_STEPS) : entries;
+
+        const kindSummaryText = segment.summary.kinds
+          .slice(0, 3)
+          .map((kc) => `${toolKindLabel(kc.kind)} ${kc.count}`)
+          .join(' · ');
 
         return (
           <div
             key={segment.id}
-            className={`process-pill-card ${hasFailures ? 'process-pill-card--failed' : ''} ${
-              !segment.ended ? 'process-pill-card--running' : ''
+            className={`acp-process ${hasFailures ? 'acp-process--failed' : ''} ${
+              !segment.ended ? 'acp-process--running' : ''
             }`}
             data-testid={`acp-process-${segment.id}`}
             data-ended={segment.ended ? 'true' : 'false'}
           >
             <button
               type="button"
-              className="process-pill-card__head"
+              className="acp-process__head"
               onClick={() => toggleSegment(segment.id, defaultOpen)}
               aria-expanded={isOpen}
               data-testid={`process-toggle-${segment.id}`}
             >
-              <span className="process-pill-card__lead">
-                {!segment.ended ? (
-                  <span className="process-pulse-dot" aria-hidden="true" />
-                ) : hasFailures ? (
-                  <IconAlertTriangle size={13} className="process-icon--danger" />
-                ) : (
-                  <IconSparkles size={13} className="process-icon--muted" />
-                )}
-                <span className="process-pill-card__summary">
-                  {!segment.ended
-                    ? renderActivityLabel(segment.activity)
-                    : t('acp.process.summary', { steps: stepCount })}
+              <span className="acp-process__chev" aria-hidden="true">
+                {isOpen ? <IconChevronDown size={13} /> : <IconChevronRight size={13} />}
+              </span>
+              {!segment.ended ? (
+                <span className="acp-process__live-dot" aria-hidden="true" />
+              ) : hasFailures ? (
+                <IconAlertTriangle size={13} className="process-icon--danger" />
+              ) : (
+                <IconSparkles size={12} className="process-icon--muted" />
+              )}
+              <span className="acp-process__summary">
+                {!segment.ended
+                  ? renderActivityLabel(segment.activity)
+                  : t('acp.process.summary', { steps: stepCount })}
+              </span>
+              {kindSummaryText && <span className="acp-process__meta">{kindSummaryText}</span>}
+              {subagentCount > 0 && (
+                <span className="acp-process__meta">
+                  {t('acp.process.subagentsBadge', { count: subagentCount })}
                 </span>
-              </span>
-
-              <span className="process-pill-card__badges">
-                {segment.summary.kinds.slice(0, 3).map((kc) => (
-                  <span key={kc.kind} className="pill pill--neutral">
-                    {toolKindLabel(kc.kind)} {kc.count}
-                  </span>
-                ))}
-                {segment.summary.files > 0 && (
-                  <span className="pill pill--accent">
-                    {t('acp.process.filesBadge', { count: segment.summary.files })}
-                  </span>
-                )}
-                {hasFailures && (
-                  <span className="pill pill--danger" data-testid={`process-failed-${segment.id}`}>
-                    {t('acp.process.failedBadge', { count: segment.summary.failed })}
-                  </span>
-                )}
-                {segment.interrupted && (
-                  <span className="pill pill--warning">{t('acp.process.interrupted')}</span>
-                )}
-              </span>
-
-              <span className="tool-capsule__chev">{isOpen ? '▾' : '▸'}</span>
+              )}
+              {elapsedLabel && (
+                <span
+                  className="acp-process__duration"
+                  data-testid={`process-duration-${segment.id}`}
+                >
+                  {elapsedLabel}
+                </span>
+              )}
+              {hasFailures && (
+                <span className="pill pill--danger" data-testid={`process-failed-${segment.id}`}>
+                  {t('acp.process.failedBadge', { count: segment.summary.failed })}
+                </span>
+              )}
+              {segment.interrupted && (
+                <span className="pill pill--warning">{t('acp.process.interrupted')}</span>
+              )}
             </button>
 
+            {/* Inline Changed Files Strip (R5): direct jump into Diff panel for each file */}
+            {changedFiles.length > 0 && (
+              <div
+                className="acp-changed-files-strip"
+                aria-label={t('acp.process.changedFilesLabel')}
+                data-testid={`process-changed-files-${segment.id}`}
+              >
+                {changedFiles.map((file) => {
+                  const parts = fileChipParts(snapshot.directory ?? '', file.path);
+                  const letter = diffChangeLetter(file.change, false);
+                  return (
+                    <button
+                      key={file.path}
+                      type="button"
+                      className="acp-file-chip"
+                      onClick={() => onOpenDiffFile?.(file.path)}
+                      title={file.path}
+                      data-testid={`process-file-chip-${file.path}`}
+                    >
+                      <IconFileDiff size={11} className="acp-file-chip__icon" />
+                      <span className={`acp-file-chip__kind acp-file-chip__kind--${file.change}`}>
+                        {letter}
+                      </span>
+                      <span className="acp-file-chip__name">{parts.name || file.path}</span>
+                      {file.added > 0 && (
+                        <span className="diff-stat-add">+{file.added}</span>
+                      )}
+                      {file.removed > 0 && (
+                        <span className="diff-stat-del">-{file.removed}</span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Frameless Left-Guide-Rail Trajectory Body */}
             {isOpen && (
-              <div className="process-pill-card__body" data-testid={`process-body-${segment.id}`}>
-                {segment.items.map((entry) => renderProcessItem(entry))}
+              <div className="acp-process__rail" data-testid={`process-body-${segment.id}`}>
+                {hiddenEarlierCount > 0 && (
+                  <button
+                    type="button"
+                    className="acp-process__earlier-btn"
+                    onClick={() =>
+                      setExpandedProcessAll((prev) => ({ ...prev, [segment.id]: true }))
+                    }
+                    data-testid={`process-show-earlier-${segment.id}`}
+                  >
+                    {t('acp.process.showEarlier', { count: hiddenEarlierCount })}
+                  </button>
+                )}
+                {visibleEntries.map((entry) => renderProcessRichEntry(entry))}
               </div>
             )}
           </div>
@@ -1209,7 +1722,9 @@ export function AcpTimelineCards({
           data-testid="acp-load-earlier"
           onClick={(event) => {
             const element = event.currentTarget.nextElementSibling;
-            if (element) prependAnchor.current = { element, top: element.getBoundingClientRect().top };
+            if (element) {
+              prependAnchor.current = { element, top: element.getBoundingClientRect().top };
+            }
             setHistoryStart(Math.max(0, firstVisible - HISTORY_PAGE_SIZE));
           }}
         >

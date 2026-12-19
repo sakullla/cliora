@@ -3167,24 +3167,56 @@ html[data-keyboard-open="true"] .sticky-dock {
    Layer-2 Run/Queue Bar, Slash/Mention/Config, Tools & Context/TPS Chip
    ========================================================================= */
 
-/* Header subtab + compact session tools cluster */
-.session-subbar {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-
-.session-subbar .segmented {
-  flex: 1;
-  min-width: 0;
-}
-
-.session-tools-cluster {
+/* Single-row ACP header changes badge & contextual narrow sub-view return strip (R4) */
+.header-changes-btn {
   display: inline-flex;
   align-items: center;
-  gap: 4px;
+  gap: 5px;
+  min-height: 32px;
+  padding: 4px 9px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-size: var(--fs-caption);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
   flex-shrink: 0;
+  transition: background var(--fast) var(--ease), border-color var(--fast) var(--ease);
+}
+
+.header-changes-btn.is-active {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+
+.header-changes-btn__count {
+  line-height: 1;
+}
+
+.session-subview-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 4px;
+  border-top: 1px solid var(--line);
+  min-width: 0;
+}
+
+.session-subview-bar__back {
+  flex-shrink: 0;
+}
+
+.session-subview-bar__title {
+  font-size: var(--fs-caption);
+  font-weight: 600;
+  color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .icon-btn--xs {
@@ -5998,6 +6030,977 @@ html[data-keyboard-open="true"] .sheet__footer {
   align-items: center;
   gap: 5px;
   flex-wrap: wrap;
+}
+
+/* =========================================================================
+   ACP Quiet Studio Redesign (T5: R4, R5)
+   De-boxed prose, frameless unified process rail, inline changed-file strip,
+   syntax highlighting, search <mark>, word-level diff & review comments,
+   sculpted full-width composer capsule & unified ··· menu sheet.
+   ========================================================================= */
+
+/* ACP Reading Surface Font Scaling (acpDisplayVars, never shrinks 16px composer input) */
+.acp-reading-surface {
+  gap: 12px;
+}
+
+.acp-reading-surface .md-body,
+.acp-reading-surface .msg-bubble__text {
+  font-size: var(--acp-fs-base, 14px);
+  line-height: var(--acp-line-height, 1.55);
+}
+
+.acp-reading-surface .md-heading--1 {
+  font-size: calc(var(--acp-fs-base, 14px) + 3px);
+}
+
+.acp-reading-surface .md-heading--2 {
+  font-size: calc(var(--acp-fs-base, 14px) + 1.5px);
+}
+
+.acp-reading-surface .md-heading--3 {
+  font-size: var(--acp-fs-base, 14px);
+}
+
+.acp-reading-surface .md-code-card__pre,
+.acp-reading-surface .md-inline-code,
+.acp-reading-surface .code-box {
+  font-size: var(--acp-fs-code, 13px);
+}
+
+.acp-reading-surface .meta-text {
+  font-size: var(--acp-fs-meta, 12px);
+}
+
+/* De-boxed assistant prose vs neutral graphite user bubble */
+.msg-flow {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 2px 2px 4px;
+  background: transparent;
+  border: 0;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.msg-flow--agent {
+  color: var(--text);
+}
+
+.msg-role-label {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--text-3);
+}
+
+.msg-bubble--user {
+  padding: 10px 13px;
+  border-radius: var(--radius-lg);
+  background: var(--acp-user-bg);
+  border: 1px solid var(--acp-user-border);
+  box-shadow: none;
+}
+
+/* Syntax Highlighting (CodeMirror/Lezer tok-* classes mapped to --acp-syn-*) */
+.md-code-card__pre .tok-keyword,
+.md-code-card__pre .tok-operatorKeyword,
+.md-code-card__pre .tok-modifier,
+.code-box .tok-keyword,
+.code-box .tok-operatorKeyword,
+.code-box .tok-modifier {
+  color: var(--acp-syn-keyword);
+}
+
+.md-code-card__pre .tok-string,
+.md-code-card__pre .tok-string2,
+.md-code-card__pre .tok-regexp,
+.code-box .tok-string,
+.code-box .tok-string2,
+.code-box .tok-regexp {
+  color: var(--acp-syn-string);
+}
+
+.md-code-card__pre .tok-number,
+.md-code-card__pre .tok-bool,
+.md-code-card__pre .tok-atom,
+.md-code-card__pre .tok-literal,
+.code-box .tok-number,
+.code-box .tok-bool,
+.code-box .tok-atom,
+.code-box .tok-literal {
+  color: var(--acp-syn-number);
+}
+
+.md-code-card__pre .tok-comment,
+.md-code-card__pre .tok-meta,
+.code-box .tok-comment,
+.code-box .tok-meta {
+  color: var(--acp-syn-comment);
+  font-style: italic;
+}
+
+.md-code-card__pre .tok-typeName,
+.md-code-card__pre .tok-className,
+.md-code-card__pre .tok-namespace,
+.md-code-card__pre .tok-tagName,
+.code-box .tok-typeName,
+.code-box .tok-className,
+.code-box .tok-namespace,
+.code-box .tok-tagName {
+  color: var(--acp-syn-type);
+}
+
+.md-code-card__pre .tok-propertyName,
+.md-code-card__pre .tok-attributeName,
+.md-code-card__pre .tok-labelName,
+.code-box .tok-propertyName,
+.code-box .tok-attributeName,
+.code-box .tok-labelName {
+  color: var(--acp-syn-attr);
+}
+
+.md-code-card__pre .tok-definition,
+.md-code-card__pre .tok-function,
+.code-box .tok-definition,
+.code-box .tok-function {
+  color: var(--acp-syn-func);
+  font-weight: 500;
+}
+
+.md-code-card__pre .tok-punctuation,
+.md-code-card__pre .tok-operator,
+.code-box .tok-punctuation,
+.code-box .tok-operator {
+  color: var(--acp-syn-punct);
+}
+
+.md-code-card__pre .tok-invalid,
+.code-box .tok-invalid {
+  color: var(--danger);
+}
+
+/* In-body search highlight <mark> (R5) */
+.acp-search-mark {
+  padding: 0 2px;
+  border-radius: var(--radius-2xs);
+  background: color-mix(in srgb, var(--warning) 30%, transparent);
+  color: inherit;
+}
+
+.is-search-active .acp-search-mark {
+  background: color-mix(in srgb, var(--accent) 34%, transparent);
+}
+
+/* Frameless Unified Process Trajectory with Quiet Left Guide Rail (R4) */
+.acp-process {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 2px 0;
+  min-width: 0;
+}
+
+.acp-process__head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  min-height: 30px;
+  padding: 4px 6px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-2);
+  font-size: var(--fs-caption);
+  text-align: left;
+  cursor: pointer;
+  flex-wrap: wrap;
+  min-width: 0;
+  transition: background var(--fast) var(--ease);
+}
+
+.acp-process__head:hover {
+  background: var(--row-hover);
+}
+
+.acp-process__chev {
+  display: inline-flex;
+  align-items: center;
+  color: var(--text-3);
+  flex-shrink: 0;
+}
+
+.acp-process__live-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex-shrink: 0;
+}
+
+.acp-process__summary {
+  font-size: var(--fs-caption);
+  font-weight: 600;
+  color: var(--text-2);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.acp-process__meta {
+  font-size: var(--fs-micro);
+  color: var(--text-3);
+  white-space: nowrap;
+}
+
+.acp-process__duration {
+  font-family: var(--font-mono);
+  font-size: var(--fs-micro);
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.acp-process__rail {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-left: 11px;
+  padding: 2px 0 4px 12px;
+  border-left: 1.5px solid var(--line-strong);
+  min-width: 0;
+}
+
+.acp-process__earlier-btn {
+  align-self: flex-start;
+  padding: 3px 8px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--text-3);
+  font-size: var(--fs-micro);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.acp-process__earlier-btn:hover {
+  color: var(--text);
+  border-color: var(--control-line-hover);
+}
+
+/* Frameless Tool Step inside Process Rail */
+.acp-step {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.acp-step__head-wrap {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.acp-step__head {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 3px 6px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--fast) var(--ease);
+}
+
+.acp-step__head:hover {
+  background: var(--row-hover);
+}
+
+.acp-step--failed .acp-step__head {
+  background: var(--danger-soft);
+}
+
+.acp-step__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.acp-step__dot--ok {
+  background: var(--success);
+}
+
+.acp-step__dot--warning {
+  background: var(--warning);
+}
+
+.acp-step__dot--danger {
+  background: var(--danger);
+}
+
+.acp-step__dot--neutral {
+  background: var(--text-3);
+}
+
+.acp-step__kind {
+  font-size: var(--fs-micro);
+  font-weight: 600;
+  color: var(--text-3);
+  flex-shrink: 0;
+}
+
+.acp-step__title {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--fs-caption);
+  font-weight: 500;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.acp-step__body {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 4px 0 4px 12px;
+  min-width: 0;
+}
+
+.acp-rail-thought {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 2px 6px;
+  color: var(--text-3);
+  min-width: 0;
+}
+
+.acp-rail-thought__text {
+  font-size: var(--acp-fs-meta, 12px);
+  line-height: 1.48;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.acp-rail-thought__toggle {
+  padding: 1px 0;
+  font-size: var(--fs-micro);
+}
+
+.acp-rail-msg {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 4px 6px;
+  border-radius: var(--radius-xs);
+  background: var(--acp-surface-subtle);
+  min-width: 0;
+}
+
+.acp-rail-compaction {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 3px 6px;
+  min-width: 0;
+}
+
+/* Inline Changed Files Strip inside Process Summary (R5) */
+.acp-changed-files-strip {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  padding-left: 20px;
+  min-width: 0;
+}
+
+.acp-file-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  max-width: 100%;
+  min-height: 26px;
+  padding: 2px 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--control-line);
+  background: var(--surface);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: var(--fs-micro);
+  font-weight: 500;
+  cursor: pointer;
+  transition: background var(--fast) var(--ease), border-color var(--fast) var(--ease);
+}
+
+.acp-file-chip:hover {
+  background: var(--surface-hover);
+  border-color: var(--accent-line);
+}
+
+.acp-file-chip__icon {
+  color: var(--text-3);
+  flex-shrink: 0;
+}
+
+.acp-file-chip__kind {
+  font-weight: 700;
+  flex-shrink: 0;
+}
+
+.acp-file-chip__kind--add {
+  color: var(--success);
+}
+
+.acp-file-chip__kind--delete {
+  color: var(--danger);
+}
+
+.acp-file-chip__kind--modify,
+.acp-file-chip__kind--patch,
+.acp-file-chip__kind--rename,
+.acp-file-chip__kind--copy {
+  color: var(--warning);
+}
+
+.acp-file-chip__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 180px;
+}
+
+/* Subagent Cards (Top-Level Live & Embedded Folded + Lazy History Footer, R5, R15) */
+.subagent-card--live {
+  border-color: var(--accent-line);
+  box-shadow: var(--shadow-xs);
+}
+
+.subagent-card--live .subagent-card__head {
+  background: var(--accent-soft);
+}
+
+.subagent-card--embedded {
+  border: 1px solid var(--line);
+  background: var(--surface);
+}
+
+.subagent-card--embedded .subagent-card__head {
+  background: var(--surface-2);
+}
+
+.subagent-card__badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: var(--fs-micro);
+  font-weight: 600;
+  color: var(--text-2);
+  flex-shrink: 0;
+}
+
+.subagent-card__history-status {
+  padding: 4px 2px;
+}
+
+.subagent-card__history-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  padding-top: 2px;
+}
+
+/* Word-level Diff Highlights & Review Comments (R5) */
+.diff-word-ins {
+  border-radius: var(--radius-2xs);
+  background: var(--acp-diff-add-word);
+}
+
+.diff-word-del {
+  border-radius: var(--radius-2xs);
+  background: var(--acp-diff-del-word);
+}
+
+.diff-card__header-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.diff-row__comment-btn {
+  width: 20px;
+  height: 20px;
+  margin-left: 4px;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--text-3);
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  cursor: pointer;
+  opacity: 0.68;
+}
+
+.diff-row__comment-btn:hover,
+.diff-row__comment-btn:focus-visible {
+  opacity: 1;
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+
+.diff-comment-slot {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 6px 8px;
+  background: var(--surface-2);
+  border-top: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+}
+
+.diff-comment-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 7px 9px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--line-strong);
+  background: var(--surface);
+  font-family: var(--font-sans);
+}
+
+.diff-comment-card__head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.diff-comment-card__loc {
+  font-weight: 700;
+  color: var(--accent-ink);
+}
+
+.diff-comment-card__actions {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.diff-comment-card__body {
+  font-size: var(--fs-control);
+  line-height: 1.45;
+  color: var(--text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.diff-comment-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--accent-line);
+  background: var(--surface);
+  font-family: var(--font-sans);
+}
+
+.diff-comment-editor__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.diff-comment-editor__input {
+  min-height: 54px;
+  font-size: 16px;
+}
+
+.diff-comment-editor__actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.diff-comments-bar {
+  padding: 10px 12px;
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  gap: 6px;
+}
+
+.diff-comments-bar__top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.diff-comments-bar__title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-control);
+  font-weight: 600;
+  color: var(--accent-ink);
+}
+
+.diff-comments-bar__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+/* Sleek Single-Line Layer-2 Status & Queue Peek Capsule (R4) */
+.layer2-bar {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 5px 9px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  font-size: var(--fs-caption);
+}
+
+.layer2-bar__primary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.layer2-bar__queue-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 24px;
+  padding: 2px 8px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--control-line);
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: var(--fs-micro);
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 1;
+}
+
+.layer2-bar__queue-pill.is-open {
+  border-color: var(--accent-line);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+
+.layer2-bar__queue-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-size: 10px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.layer2-bar__queue-chev {
+  flex-shrink: 0;
+  transition: transform var(--fast) var(--ease);
+}
+
+.layer2-bar__queue-chev.is-open {
+  transform: rotate(180deg);
+}
+
+.layer2-bar__queue-drawer {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  padding-top: 5px;
+  border-top: 1px solid var(--line);
+  min-width: 0;
+}
+
+/* Sculpted Full-Width Quiet Studio Composer Capsule (R4) */
+.composer-capsule {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px 6px;
+  border-radius: var(--radius-xl);
+  border: 1px solid var(--control-line);
+  background: var(--surface);
+  box-shadow: var(--shadow-sm);
+  min-width: 0;
+  transition: border-color var(--fast) var(--ease), box-shadow var(--fast) var(--ease);
+}
+
+.composer-capsule:focus-within {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-ring), var(--shadow-sm);
+}
+
+.composer-capsule__attachments {
+  padding-bottom: 4px;
+}
+
+.composer-capsule__input {
+  width: 100%;
+  min-height: 36px;
+  max-height: 132px;
+  padding: 2px 2px 4px;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  color: var(--text);
+  font-size: 16px;
+  line-height: 1.4;
+  resize: none;
+  overflow-y: auto;
+}
+
+.composer-capsule__input:focus-visible {
+  outline: none;
+}
+
+.composer-capsule__toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding-top: 4px;
+  border-top: 1px solid var(--line);
+  min-width: 0;
+}
+
+.composer-capsule__tools {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  overflow-x: auto;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+
+.composer-capsule__tools::-webkit-scrollbar {
+  display: none;
+}
+
+.composer-capsule__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.capsule-tool-btn {
+  width: 30px;
+  height: 30px;
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--text-3);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+
+.capsule-tool-btn:hover:not(:disabled) {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.capsule-tool-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.capsule-action-btn {
+  min-width: 32px;
+  height: 32px;
+  padding: 0 8px;
+  border-radius: var(--radius-pill);
+  border: 1px solid transparent;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  font-size: var(--fs-caption);
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background var(--fast) var(--ease), transform var(--fast) var(--ease),
+    opacity var(--fast) var(--ease);
+}
+
+.capsule-action-btn:active:not(:disabled) {
+  transform: scale(0.95);
+}
+
+.capsule-action-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.capsule-action-btn--send-idle {
+  width: 32px;
+  padding: 0;
+  background: var(--surface-2);
+  border-color: var(--control-line);
+  color: var(--text-3);
+}
+
+.capsule-action-btn--send-active {
+  width: 32px;
+  padding: 0;
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.capsule-action-btn--send-active:hover:not(:disabled) {
+  background: var(--accent-hover);
+}
+
+.capsule-action-btn--stop {
+  width: 32px;
+  padding: 0;
+  background: var(--danger);
+  color: var(--on-danger);
+}
+
+.capsule-action-btn--enqueue {
+  width: 32px;
+  padding: 0;
+  background: var(--accent-soft);
+  border-color: var(--accent-line);
+  color: var(--accent-ink);
+}
+
+.capsule-action-btn--danger-pill {
+  background: var(--danger);
+  color: var(--on-danger);
+  padding: 0 10px;
+}
+
+/* Soft keyboard open on narrow mobile: keep composer capsule crisp & accessible (R4) */
+html[data-keyboard-open="true"] .composer-bar {
+  padding-top: 6px;
+  padding-bottom: 6px;
+  gap: 4px;
+}
+
+html[data-keyboard-open="true"] .composer-capsule {
+  padding: 6px 8px 5px;
+}
+
+html[data-keyboard-open="true"] .composer-capsule__input {
+  max-height: 76px;
+}
+
+/* Unified ··· Session Menu Sheet Groups & Font Stepper (R4, R5) */
+.menu-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.menu-group__label {
+  font-size: var(--fs-micro);
+  font-weight: 700;
+  color: var(--text-3);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 0 2px;
+}
+
+.menu-action-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  min-height: 40px;
+  padding: 6px 2px;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  background: transparent;
+  color: var(--text);
+  font-size: var(--fs-control);
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+}
+
+.menu-action-row:last-child {
+  border-bottom: 0;
+}
+
+.menu-action-row:hover:not(:disabled) {
+  color: var(--accent-ink);
+}
+
+.menu-action-row:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.menu-action-row__lead {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.font-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.font-stepper__val {
+  min-width: 48px;
+  font-variant-numeric: tabular-nums;
+  font-family: var(--font-mono);
 }
 
 /* Global reduced-motion compliance (Quiet Studio, R3) */

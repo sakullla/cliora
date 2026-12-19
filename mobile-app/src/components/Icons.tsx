@@ -68,17 +68,6 @@ export function IconCamera(props: IconProps) {
   );
 }
 
-/** @deprecated Removed in T5 once AcpSessionView voice cleanup lands. */
-export function IconMic(props: IconProps) {
-  return (
-    <BaseIcon {...props}>
-      <rect x="9" y="2" width="6" height="12" rx="3" />
-      <path d="M5 10a7 7 0 0 0 14 0" />
-      <path d="M12 17v5" />
-    </BaseIcon>
-  );
-}
-
 export function IconLock(props: IconProps) {
   return (
     <BaseIcon {...props}>
@@ -501,6 +490,27 @@ export function IconSend(props: IconProps) {
     <BaseIcon {...props}>
       <line x1="22" y1="2" x2="11" y2="13" />
       <polygon points="22 2 15 22 11 13 2 9 22 2" />
+    </BaseIcon>
+  );
+}
+
+export function IconFileDiff(props: IconProps) {
+  return (
+    <BaseIcon {...props}>
+      <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+      <polyline points="14 2 14 8 20 8" />
+      <path d="M9 13h6" />
+      <path d="M12 10v6" />
+      <path d="M9 18h6" />
+    </BaseIcon>
+  );
+}
+
+export function IconPanelRight(props: IconProps) {
+  return (
+    <BaseIcon {...props}>
+      <rect x="3" y="3" width="18" height="18" rx="2" />
+      <line x1="15" y1="3" x2="15" y2="21" />
     </BaseIcon>
   );
 }

@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { acpHasTopLevelTimelinePlan, acpIsLive, acpTurnActive } from '@cliora/features/sessions/acpSession';
 import { collectBatchablePermissions } from '@cliora/features/sessions/acp/acpBatchApproval';
+import { acpDisplayVars } from '@cliora/features/sessions/acp/acpDisplay';
 import {
   createAcpRateTracker,
   EMPTY_ACP_RATE_READING,
@@ -48,6 +49,7 @@ import type {
   AcpSessionSnapshot,
   AcpTimelineItem,
   RemoteAcpAttachment,
+  RemotePromptDocument,
   SecretApprovalReadonlyNotice,
 } from '../types/companion';
 import { AcpAskUserCard } from './AcpAskUserCard';
@@ -67,31 +69,40 @@ import { AcpQueuePanel } from './AcpQueuePanel';
 import {
   AcpExportSheet,
   AcpForkEditSheet,
+  AcpOutlineList,
   AcpOutlineSheet,
   AcpSearchBar,
 } from './AcpSessionTools';
 import { AcpTimelineCards } from './AcpTimelineCards';
 import {
   IconArrowDown,
+  IconArrowUp,
   IconAutoTheme,
+  IconBookOpen,
   IconCamera,
   IconChevronDown,
   IconChevronLeft,
   IconDownload,
   IconFile,
+  IconFileDiff,
+  IconLayers,
   IconList,
   IconLock,
-  IconMic,
   IconMoon,
+  IconMoreHorizontal,
+  IconPanelRight,
+  IconPlus,
+  IconRefresh,
   IconSearch,
-  IconSliders,
   IconStopCircle,
   IconSun,
 } from './Icons';
 import { MobileSheet } from './MobileSheet';
 import { useMobileTheme } from './MobileThemeProvider';
+import { PromptPickerSheet } from './PromptPickerSheet';
 
 type AcpSubTab = 'chat' | 'diff' | 'queue';
+type AcpInspectorTab = 'diff' | 'queue' | 'outline';
 
 type DraftImage = {
   id: string;
@@ -136,28 +147,36 @@ export type AcpSessionViewProps = {
   onToast: (message: string) => void;
 };
 
-type SpeechResultLike = {
-  isFinal?: boolean;
-  0?: { transcript?: string };
-};
-
-type BrowserSpeechRecognition = {
-  lang: string;
-  interimResults: boolean;
-  continuous?: boolean;
-  maxAlternatives: number;
-  start: () => void;
-  stop: () => void;
-  onresult:
-    | ((event: { resultIndex?: number; results: ArrayLike<SpeechResultLike> }) => void)
-    | null;
-  onerror: ((event: { error?: string }) => void) | null;
-  onend: (() => void) | null;
-};
-
 const FORCE_STOP_UNLOCK_MS = 3000;
 const SEND_SHORTCUT_STORAGE_KEY = 'cliora.mobile.sendShortcut';
+const ACP_FONT_SIZE_STORAGE_KEY = 'cliora.mobile.acpFontSize';
+const ACP_FONT_SIZE_MIN = 12;
+const ACP_FONT_SIZE_MAX = 18;
+const ACP_FONT_SIZE_DEFAULT = 14;
 type SendShortcutMode = 'enter' | 'mod_enter';
+
+function loadAcpFontSize(): number {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return ACP_FONT_SIZE_DEFAULT;
+    const raw = Number(window.localStorage.getItem(ACP_FONT_SIZE_STORAGE_KEY));
+    if (Number.isFinite(raw) && raw >= ACP_FONT_SIZE_MIN && raw <= ACP_FONT_SIZE_MAX) {
+      return Math.round(raw);
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return ACP_FONT_SIZE_DEFAULT;
+}
+
+function saveAcpFontSize(size: number): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(ACP_FONT_SIZE_STORAGE_KEY, String(size));
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
 
 function loadSendShortcutPreference(): SendShortcutMode | null {
   try {
@@ -190,9 +209,9 @@ function isImeEventComposing(
 }
 
 /**
- * Measures the true rate-free horizontal slack (px) inside `.composer-utility-row`,
+ * Measures the true rate-free horizontal slack (px) inside `.composer-capsule__toolbar`,
  * mirroring desktop `AcpComposer.tsx::actionsRowRateSlack`:
- * - Uses the inner `.config-pill-strip` content width (never the `flex: 1` box width).
+ * - Uses the inner left tools content width (never the `flex: 1` box width).
  * - Excludes `[data-testid="acp-context-rate-text"]` from the right container width so
  *   expanding/collapsing the inline `≈XX tok/s` figure never self-perturbs the slack.
  */
@@ -203,16 +222,14 @@ function utilityRowRateSlack(row: HTMLElement): number {
   const right = row.children[1] as HTMLElement | undefined;
   if (!left || !right) return Number.NaN;
 
-  const strip = left.querySelector<HTMLElement>('.config-pill-strip');
   let leftContentWidth = 0;
-  if (strip) {
-    leftContentWidth = Math.max(strip.getBoundingClientRect().width, strip.scrollWidth);
-  } else {
-    for (const child of Array.from(left.children)) {
-      const rect = child.getBoundingClientRect();
-      if (rect.width > 0) {
-        leftContentWidth = Math.max(leftContentWidth, rect.right - rowRect.left);
-      }
+  for (const child of Array.from(left.children)) {
+    const el = child as HTMLElement;
+    const width = el.classList.contains('config-pill-strip')
+      ? Math.max(el.getBoundingClientRect().width, el.scrollWidth)
+      : el.getBoundingClientRect().width;
+    if (width > 0) {
+      leftContentWidth += width + 4;
     }
   }
 
@@ -247,21 +264,25 @@ export function AcpSessionView({
   onRefreshSnapshot,
   onToast,
 }: AcpSessionViewProps) {
-  const { t, locale } = useMobileI18n();
+  const { t } = useMobileI18n();
   const { themePreference, cycleTheme } = useMobileTheme();
   const draftHostKey = hostId || hostName || 'default';
 
   const [subTab, setSubTab] = useState<AcpSubTab>('chat');
   const [inspectorOpen, setInspectorOpen] = useState(true);
-  const [inspectorTab, setInspectorTab] = useState<'diff' | 'queue'>('diff');
+  const [inspectorTab, setInspectorTab] = useState<AcpInspectorTab>('diff');
+  const [selectedDiffPath, setSelectedDiffPath] = useState<string | null>(null);
+  const [acpFontSize, setAcpFontSize] = useState<number>(() => loadAcpFontSize());
   const [sendShortcutOverride, setSendShortcutOverride] = useState<SendShortcutMode | null>(() =>
     loadSendShortcutPreference(),
   );
   const [switcherOpen, setSwitcherOpen] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [menuConfirmClose, setMenuConfirmClose] = useState(false);
+  const [promptPickerOpen, setPromptPickerOpen] = useState(false);
   const [planExpanded, setPlanExpanded] = useState(false);
 
-  // Composer & draft persistence (R2)
+  // Composer & draft persistence (R2, R4, R5)
   const [draftText, setDraftText] = useState<string>(() =>
     loadSessionDraft(draftHostKey, snapshot.id),
   );
@@ -270,9 +291,6 @@ export function AcpSessionView({
   const [caretPos, setCaretPos] = useState<number>(0);
   const [menuDismissedAt, setMenuDismissedAt] = useState<string | null>(null);
   const [composerError, setComposerError] = useState<string | null>(null);
-  const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
-  const [interimVoice, setInterimVoice] = useState<string>('');
-  const [listening, setListening] = useState(false);
   const [busyAction, setBusyAction] = useState<string | null>(null);
   const [formValues, setFormValues] = useState<Record<string, Record<string, unknown>>>({});
 
@@ -305,11 +323,26 @@ export function AcpSessionView({
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
-  const recognitionRef = useRef<BrowserSpeechRecognition | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const utilityRowRef = useRef<HTMLDivElement | null>(null);
   const nearBottomRef = useRef(true);
   const composingRef = useRef(false);
+
+  const readingDisplayStyle = useMemo(
+    () => acpDisplayVars(acpFontSize, 'standard') as unknown as CSSProperties,
+    [acpFontSize],
+  );
+
+  const adjustAcpFontSize = useCallback((delta: number | 'reset') => {
+    setAcpFontSize((prev) => {
+      const next =
+        delta === 'reset'
+          ? ACP_FONT_SIZE_DEFAULT
+          : Math.min(ACP_FONT_SIZE_MAX, Math.max(ACP_FONT_SIZE_MIN, prev + delta));
+      saveAcpFontSize(next);
+      return next;
+    });
+  }, []);
 
   const nowSecs = Math.floor(nowMs / 1000);
   const sessionLive = acpIsLive(snapshot);
@@ -388,14 +421,29 @@ export function AcpSessionView({
     return () => ro.disconnect();
   }, [subTab, isWide, inspectorOpen, snapshot.config, rateReading.streaming, snapshot.info?.usage]);
 
+  // Auto-size full-width composer textarea smoothly up to CSS max-height
+  useLayoutEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = 'auto';
+    el.style.height = `${Math.min(132, Math.max(36, el.scrollHeight))}px`;
+  }, [draftText, subTab, isWide]);
+
+  // Reset menu confirm-close whenever menu closes
   useEffect(() => {
-    return () => {
-      try {
-        recognitionRef.current?.stop();
-      } catch {
-        // ignore stop errors on unmount
+    if (!menuOpen) setMenuConfirmClose(false);
+  }, [menuOpen]);
+
+  // Cmd/Ctrl+F opens in-session search bar cleanly
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if ((event.metaKey || event.ctrlKey) && !event.altKey && event.key.toLowerCase() === 'f') {
+        event.preventDefault();
+        setSearchOpen(true);
       }
     };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
   }, []);
 
   const scrollToBottom = (behavior: ScrollBehavior = 'smooth') => {
@@ -674,71 +722,72 @@ export function AcpSessionView({
     }
   };
 
-  const handleToggleVoice = () => {
-    setVoiceNotice(null);
-    if (listening) {
-      try {
-        recognitionRef.current?.stop();
-      } catch {
-        // ignore
-      }
-      setListening(false);
-      setInterimVoice('');
-      return;
-    }
-
-    const win = window as unknown as Record<string, unknown>;
-    const Ctor = (win.SpeechRecognition ?? win.webkitSpeechRecognition) as
-      | (new () => BrowserSpeechRecognition)
-      | undefined;
-
-    if (!Ctor) {
-      setVoiceNotice(t('acp.voiceFallback'));
-      return;
-    }
-
-    try {
-      const rec = new Ctor();
-      rec.lang = locale === 'zh' ? 'zh-CN' : 'en-US';
-      rec.interimResults = true;
-      rec.maxAlternatives = 1;
-      rec.onresult = (event) => {
-        let finalParts = '';
-        let interimParts = '';
-        const startIdx = event.resultIndex ?? 0;
-        for (let i = startIdx; i < event.results.length; i += 1) {
-          const res = event.results[i];
-          const text = res?.[0]?.transcript?.trim() ?? '';
-          if (!text) continue;
-          if (res.isFinal === false) {
-            interimParts = interimParts ? `${interimParts} ${text}` : text;
-          } else {
-            finalParts = finalParts ? `${finalParts} ${text}` : text;
-          }
-        }
-        setInterimVoice(interimParts);
-        if (finalParts) {
-          setDraftText((prev) => (prev ? `${prev} ${finalParts}` : finalParts));
-        }
-      };
-      rec.onerror = () => {
-        setListening(false);
-        setInterimVoice('');
-        setVoiceNotice(t('acp.voiceFallback'));
-      };
-      rec.onend = () => {
-        setListening(false);
-        setInterimVoice('');
-      };
-      recognitionRef.current = rec;
-      setListening(true);
-      rec.start();
-    } catch {
-      setListening(false);
-      setInterimVoice('');
-      setVoiceNotice(t('acp.voiceFallback'));
-    }
+  const handleInsertPrompt = (body: string, _doc: RemotePromptDocument) => {
+    const trimmedBody = body.trim();
+    if (!trimmedBody) return;
+    setDraftText((prev) => {
+      if (!prev.trim()) return trimmedBody;
+      const pos = Math.max(0, Math.min(caretPos, prev.length));
+      const before = prev.slice(0, pos);
+      const after = prev.slice(pos);
+      const leadSep = before && !before.endsWith('\n') && !before.endsWith(' ') ? '\n' : '';
+      const trailSep = after && !after.startsWith('\n') && !after.startsWith(' ') ? '\n' : '';
+      return `${before}${leadSep}${trimmedBody}${trailSep}${after}`;
+    });
+    setComposerError(null);
+    onToast(t('acp.composer.promptInserted'));
+    window.requestAnimationFrame(() => {
+      textareaRef.current?.focus();
+    });
   };
+
+  const handleOpenDiffFile = useCallback(
+    (path: string) => {
+      setSelectedDiffPath(path);
+      if (isWide) {
+        setInspectorTab('diff');
+        setInspectorOpen(true);
+      } else {
+        setSubTab('diff');
+      }
+    },
+    [isWide],
+  );
+
+  const handleSubmitReviewComments = useCallback(
+    async (markdown: string): Promise<boolean> => {
+      if (!capabilities.canWriteSession || !sessionLive || authRequired) return false;
+      setBusyAction('review_comments');
+      setComposerError(null);
+      try {
+        if (turnActive) {
+          await remoteRpc.acpQueueAdd(snapshot.id, markdown, []);
+        } else {
+          await remoteRpc.acpSendPrompt(snapshot.id, markdown, []);
+        }
+        await onRefreshSnapshot(snapshot.id);
+        if (!isWide) {
+          setSubTab('chat');
+        }
+        return true;
+      } catch (err) {
+        setComposerError(formatRpcError(err));
+        return false;
+      } finally {
+        setBusyAction(null);
+      }
+    },
+    [
+      capabilities.canWriteSession,
+      sessionLive,
+      authRequired,
+      turnActive,
+      snapshot.id,
+      onRefreshSnapshot,
+      isWide,
+      formatRpcError,
+    ],
+  );
 
   const buildAttachments = (): RemoteAcpAttachment[] => [
     ...draftImages.map<RemoteAcpAttachment>((img) => ({
@@ -767,7 +816,6 @@ export function AcpSessionView({
       setDraftText('');
       setDraftImages([]);
       setDraftFiles([]);
-      setInterimVoice('');
       clearSessionDraft(draftHostKey, snapshot.id);
       await onRefreshSnapshot(snapshot.id);
     } catch (err) {
@@ -1269,14 +1317,13 @@ export function AcpSessionView({
   const showSuggestions =
     !turnActive && canCompose && (snapshot.suggestions?.length ?? 0) > 0;
   const waitedMs = Math.max(0, nowMs - lastActivityAtRef.current);
-
-  const hasConfigOrTelemetry =
-    Boolean(snapshot.config?.options?.length) ||
-    Boolean(snapshot.config?.modes?.availableModes?.length) ||
-    Boolean(snapshot.config?.models?.availableModels?.length) ||
-    Boolean(snapshot.info?.usage) ||
-    rateReading.streaming;
-
+  const hasDiffChanges = typeof diffBadgeCount === 'number' && diffBadgeCount > 0;
+  const queueCount = snapshot.queue?.items.length ?? 0;
+  const isEndpointTransport = snapshot.transport?.target === 'endpoint';
+  const canMenuReconnect =
+    capabilities.canControl && isEndpointTransport && snapshot.transport?.phase !== 'ready';
+  const canMenuResumeEndpoint =
+    capabilities.canControl && isEndpointTransport && Boolean(snapshot.nativeSessionId);
   const effectiveSendShortcut: SendShortcutMode =
     sendShortcutOverride ?? (isWide ? 'enter' : 'mod_enter');
 
@@ -1293,7 +1340,7 @@ export function AcpSessionView({
       data-host-name={hostName ?? ''}
       data-wide-layout={isWide ? 'true' : 'false'}
     >
-      {/* Immersive Single-Row Session Header + Compact Sub-Tabs & Tools */}
+      {/* Single-Row Minimalist Quiet Studio Header (R4) */}
       <header className="session-header session-header--immersive" data-testid="acp-session-header">
         <div className="session-header__row">
           <button
@@ -1327,17 +1374,49 @@ export function AcpSessionView({
           </button>
 
           <div className="session-header__actions">
-            <button
-              type="button"
-              className={`pill-btn ${snapshot.autoApprove ? 'pill-btn--warn' : ''}`}
-              disabled={!capabilities.canSetAutoApprove || busyAction === 'auto_approve'}
-              title={!capabilities.canSetAutoApprove ? t('acp.autoApproveLocked') : undefined}
-              onClick={handleToggleAutoApprove}
-              data-testid="acp-auto-approve-btn"
-            >
-              {!capabilities.canSetAutoApprove && <IconLock size={12} />}
-              <span>{t('acp.autoApprove')}</span>
-            </button>
+            {hasDiffChanges && (
+              <button
+                type="button"
+                className={`header-changes-btn ${
+                  (!isWide && subTab === 'diff') || (isWide && inspectorOpen && inspectorTab === 'diff')
+                    ? 'is-active'
+                    : ''
+                }`}
+                onClick={() => {
+                  if (isWide) {
+                    if (inspectorOpen && inspectorTab === 'diff') {
+                      setInspectorOpen(false);
+                    } else {
+                      setInspectorTab('diff');
+                      setInspectorOpen(true);
+                    }
+                  } else {
+                    setSubTab((prev) => (prev === 'diff' ? 'chat' : 'diff'));
+                  }
+                }}
+                aria-label={t('acp.tab.diff')}
+                data-testid="acp-header-diff-btn"
+              >
+                <IconFileDiff size={14} />
+                <span className="header-changes-btn__count" data-testid="acp-diff-badge">
+                  {diffBadgeCount}
+                </span>
+              </button>
+            )}
+
+            {isWide && (
+              <button
+                type="button"
+                className={`icon-btn icon-btn--compact ${inspectorOpen ? 'is-accent' : ''}`}
+                onClick={() => setInspectorOpen((prev) => !prev)}
+                aria-expanded={inspectorOpen}
+                aria-label={t('acp.menu.inspector')}
+                data-testid="acp-inspector-toggle-btn"
+              >
+                <IconPanelRight size={15} />
+              </button>
+            )}
+
             <button
               type="button"
               className="icon-btn icon-btn--compact"
@@ -1346,140 +1425,28 @@ export function AcpSessionView({
               aria-expanded={menuOpen}
               data-testid="session-more-btn"
             >
-              <IconSliders size={15} />
+              <IconMoreHorizontal size={16} />
             </button>
           </div>
         </div>
 
-        <div className="session-subbar">
-          {isWide ? (
-            <div className="segmented segmented--compact segmented--inspector">
-              <button
-                type="button"
-                className={`segmented__btn ${inspectorOpen && inspectorTab === 'diff' ? 'is-active' : ''}`}
-                onClick={() => {
-                  if (inspectorOpen && inspectorTab === 'diff') {
-                    setInspectorOpen(false);
-                  } else {
-                    setInspectorTab('diff');
-                    setInspectorOpen(true);
-                  }
-                }}
-                data-testid="acp-subtab-diff"
-              >
-                {t('acp.tab.diff')}
-                {typeof diffBadgeCount === 'number' && diffBadgeCount > 0 && (
-                  <span className="pill pill--accent" data-testid="acp-diff-badge">
-                    {diffBadgeCount}
-                  </span>
-                )}
-              </button>
-              <button
-                type="button"
-                className={`segmented__btn ${inspectorOpen && inspectorTab === 'queue' ? 'is-active' : ''}`}
-                onClick={() => {
-                  if (inspectorOpen && inspectorTab === 'queue') {
-                    setInspectorOpen(false);
-                  } else {
-                    setInspectorTab('queue');
-                    setInspectorOpen(true);
-                  }
-                }}
-                data-testid="acp-subtab-queue"
-              >
-                {t('acp.tab.queue')}
-                {snapshot.queue?.items.length > 0 && (
-                  <span className="pill pill--accent">{snapshot.queue.items.length}</span>
-                )}
-              </button>
-              <button
-                type="button"
-                className={`segmented__btn segmented__btn--toggle ${inspectorOpen ? 'is-active' : ''}`}
-                onClick={() => setInspectorOpen((prev) => !prev)}
-                aria-expanded={inspectorOpen}
-                aria-label={inspectorOpen ? t('common.collapse') : t('common.expand')}
-                data-testid="acp-inspector-toggle-btn"
-              >
-                {inspectorOpen ? t('common.collapse') : t('common.expand')}
-              </button>
-            </div>
-          ) : (
-            <div className="segmented segmented--compact">
-              <button
-                type="button"
-                className={`segmented__btn ${subTab === 'chat' ? 'is-active' : ''}`}
-                onClick={() => setSubTab('chat')}
-                data-testid="acp-subtab-chat"
-              >
-                {t('acp.tab.chat')}
-              </button>
-              <button
-                type="button"
-                className={`segmented__btn ${subTab === 'diff' ? 'is-active' : ''}`}
-                onClick={() => setSubTab('diff')}
-                data-testid="acp-subtab-diff"
-              >
-                {t('acp.tab.diff')}
-                {typeof diffBadgeCount === 'number' && diffBadgeCount > 0 && (
-                  <span className="pill pill--accent" data-testid="acp-diff-badge">
-                    {diffBadgeCount}
-                  </span>
-                )}
-              </button>
-              <button
-                type="button"
-                className={`segmented__btn ${subTab === 'queue' ? 'is-active' : ''}`}
-                onClick={() => setSubTab('queue')}
-                data-testid="acp-subtab-queue"
-              >
-                {t('acp.tab.queue')}
-                {snapshot.queue?.items.length > 0 && (
-                  <span className="pill pill--accent">{snapshot.queue.items.length}</span>
-                )}
-              </button>
-            </div>
-          )}
-
-          <div className="session-tools-cluster">
+        {/* Slim Contextual Sub-View Return Strip on Narrow Mobile (replaces permanent 3-tab subbar) */}
+        {!isWide && subTab !== 'chat' && (
+          <div className="session-subview-bar" data-testid="acp-subview-bar">
             <button
               type="button"
-              className={`icon-btn icon-btn--xs ${searchOpen ? 'is-accent' : ''}`}
-              onClick={() => {
-                setSearchOpen((prev) => {
-                  if (prev) {
-                    setSearchQuery('');
-                    setForceExpandedSegments(new Set());
-                    setForceExpandedItems(new Set());
-                  }
-                  return !prev;
-                });
-              }}
-              aria-label={t('acp.tools.search')}
-              aria-pressed={searchOpen}
-              data-testid="acp-search-toggle-btn"
+              className="btn btn--xs btn--ghost session-subview-bar__back"
+              onClick={() => setSubTab('chat')}
+              data-testid="acp-back-to-chat-btn"
             >
-              <IconSearch size={14} />
+              <IconChevronLeft size={13} />
+              <span>{t('acp.menu.backToChat')}</span>
             </button>
-            <button
-              type="button"
-              className="icon-btn icon-btn--xs"
-              onClick={() => setOutlineOpen(true)}
-              aria-label={t('acp.tools.outline')}
-              data-testid="acp-outline-btn"
-            >
-              <IconList size={14} />
-            </button>
-            <button
-              type="button"
-              className="icon-btn icon-btn--xs"
-              onClick={() => setExportOpen(true)}
-              aria-label={t('acp.tools.export')}
-              data-testid="acp-export-btn"
-            >
-              <IconDownload size={14} />
-            </button>
+            <span className="session-subview-bar__title">
+              {subTab === 'diff' ? t('acp.tab.diff') : t('acp.tab.queue')}
+            </span>
           </div>
-        </div>
+        )}
 
         {searchOpen && (
           <AcpSearchBar
@@ -1550,8 +1517,12 @@ export function AcpSessionView({
           {!isWide && subTab === 'diff' ? (
             <AcpDiffRewindPanel
               sessionId={snapshot.id}
+              directory={snapshot.directory}
+              initialSelectedPath={selectedDiffPath}
               capabilities={capabilities}
+              canSubmitComments={canCompose && sessionLive}
               refreshToken={worktreeRefreshToken}
+              onSubmitReviewComments={(md) => handleSubmitReviewComments(md)}
               onToast={onToast}
             />
           ) : !isWide && subTab === 'queue' ? (
@@ -1562,7 +1533,12 @@ export function AcpSessionView({
               onMutated={() => void onRefreshSnapshot(snapshot.id)}
             />
           ) : (
-            <div className="timeline-stack" data-testid="acp-timeline">
+            <div
+              className="timeline-stack acp-reading-surface"
+              style={readingDisplayStyle}
+              data-acp-font-size={acpFontSize}
+              data-testid="acp-timeline"
+            >
               {/* Collapsible Top Plan Progress (legacy fallback only when timeline has no top-level plan) */}
               {!hasTopLevelTimelinePlan && legacyPlanEntries.length > 0 && (
                 <div className="card card--subtle" data-testid="acp-plan-card">
@@ -1607,17 +1583,20 @@ export function AcpSessionView({
                 </div>
               )}
 
-              {/* Full Timeline & Process Folding (R1, R3, R4) */}
+              {/* Full Timeline & Unified Process Folding (R4, R5, R15) */}
               <AcpTimelineCards
                 snapshot={snapshot}
                 capabilities={capabilities}
                 canFork={canFork}
                 busyAction={busyAction}
                 jumpItemId={jumpItemId}
+                hostId={hostId}
+                searchQuery={searchOpen ? searchQuery : ''}
                 activeSearchItemId={activeSearchMatch?.itemId ?? null}
                 searchMatchedItemIds={searchMatchedItemIds}
                 forceExpandedSegments={forceExpandedSegments}
                 forceExpandedItems={forceExpandedItems}
+                onOpenDiffFile={handleOpenDiffFile}
                 onCancelWorkItem={(kind, target, subagent) =>
                   void handleCancelWorkItem(kind, target, subagent)
                 }
@@ -2115,92 +2094,9 @@ export function AcpSessionView({
               {composerError}
             </div>
           )}
-          {voiceNotice && (
-            <div className="notice-box notice-box--info" data-testid="voice-notice">
-              {voiceNotice}
-            </div>
-          )}
-          {listening && interimVoice && (
-            <div className="notice-box notice-box--accent voice-interim" data-testid="acp-voice-interim">
-              {t('acp.voice.interim', { text: interimVoice })}
-            </div>
-          )}
 
-          {/* Mode/Model/Config Controls + Context/TPS Chip Utility Strip (R2, R6) */}
-          {hasConfigOrTelemetry && (
-            <div ref={utilityRowRef} className="composer-utility-row">
-              <div className="composer-utility-row__left">
-                <AcpConfigControls
-                  snapshot={snapshot}
-                  disabled={!canCompose || busyAction !== null}
-                  onSelectMode={(modeId, label) => void handleSelectMode(modeId, label)}
-                  onSelectConfig={(configId, value, label) =>
-                    void handleSelectConfig(configId, value, label)
-                  }
-                />
-              </div>
-              <div className="composer-utility-row__right">
-                <AcpContextChip
-                  usage={snapshot.info?.usage}
-                  rate={rateReading}
-                  rateFits={rateFits}
-                  canCompact={canCompact}
-                  busy={busyAction !== null}
-                  onCompact={() => void handleSendDirectCommand('/compact')}
-                />
-              </div>
-            </div>
-          )}
-
-          {/* Draft Image & File Attachment Chips (R2) */}
-          {(draftImages.length > 0 || draftFiles.length > 0) && (
-            <div className="attach-thumb-row" data-testid="draft-attachments">
-              {draftImages.map((img) => (
-                <div key={img.id} className="attach-thumb">
-                  <img
-                    className="attach-thumb__img"
-                    src={`data:${img.mimeType};base64,${img.dataBase64}`}
-                    alt={img.name}
-                  />
-                  <span className="attach-thumb__name">{img.name}</span>
-                  <button
-                    type="button"
-                    className="attach-thumb__remove"
-                    onClick={() =>
-                      setDraftImages((prev) => prev.filter((item) => item.id !== img.id))
-                    }
-                    aria-label={t('common.delete')}
-                  >
-                    ×
-                  </button>
-                </div>
-              ))}
-              {draftFiles.map((file) => (
-                <div
-                  key={file.id}
-                  className="attach-thumb attach-thumb--file"
-                  data-testid={`draft-file-${file.path}`}
-                >
-                  <IconFile size={14} />
-                  <span className="attach-thumb__name" title={file.path}>
-                    {file.name}
-                  </span>
-                  <button
-                    type="button"
-                    className="attach-thumb__remove"
-                    onClick={() =>
-                      setDraftFiles((prev) => prev.filter((item) => item.id !== file.id))
-                    }
-                    aria-label={t('common.delete')}
-                  >
-                    ×
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
-
-          <div className="composer-bar__row">
+          {/* Sculpted Full-Width Quiet Studio Composer Capsule (R1, R4, R5) */}
+          <div className="composer-capsule" data-testid="acp-composer-capsule">
             <input
               ref={fileInputRef}
               type="file"
@@ -2209,30 +2105,60 @@ export function AcpSessionView({
               onChange={handleFileChange}
               data-testid="acp-photo-input"
             />
-            <button
-              type="button"
-              className="icon-btn"
-              disabled={!canCompose}
-              onClick={() => fileInputRef.current?.click()}
-              aria-label={t('acp.photo')}
-              data-testid="acp-photo-btn"
-            >
-              <IconCamera size={17} />
-            </button>
-            <button
-              type="button"
-              className={`icon-btn ${listening ? 'is-active' : ''}`}
-              disabled={!canCompose}
-              onClick={handleToggleVoice}
-              aria-label={t('acp.voice')}
-              data-testid="acp-voice-btn"
-            >
-              <IconMic size={17} />
-            </button>
+
+            {/* Draft Image & File Attachment Chips (only rendered when attachments exist) */}
+            {(draftImages.length > 0 || draftFiles.length > 0) && (
+              <div className="attach-thumb-row composer-capsule__attachments" data-testid="draft-attachments">
+                {draftImages.map((img) => (
+                  <div key={img.id} className="attach-thumb">
+                    <img
+                      className="attach-thumb__img"
+                      src={`data:${img.mimeType};base64,${img.dataBase64}`}
+                      alt={img.name}
+                    />
+                    <span className="attach-thumb__name">{img.name}</span>
+                    <button
+                      type="button"
+                      className="attach-thumb__remove"
+                      onClick={() =>
+                        setDraftImages((prev) => prev.filter((item) => item.id !== img.id))
+                      }
+                      aria-label={t('common.delete')}
+                    >
+                      ×
+                    </button>
+                  </div>
+                ))}
+                {draftFiles.map((file) => (
+                  <div
+                    key={file.id}
+                    className="attach-thumb attach-thumb--file"
+                    data-testid={`draft-file-${file.path}`}
+                  >
+                    <IconFile size={14} />
+                    <span className="attach-thumb__name" title={file.path}>
+                      {file.name}
+                    </span>
+                    <button
+                      type="button"
+                      className="attach-thumb__remove"
+                      onClick={() =>
+                        setDraftFiles((prev) => prev.filter((item) => item.id !== file.id))
+                      }
+                      aria-label={t('common.delete')}
+                    >
+                      ×
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* Full-Width 16px Auto-Growing Textarea */}
             <textarea
               ref={textareaRef}
-              className="composer-bar__input"
-              rows={2}
+              className="composer-bar__input composer-capsule__input"
+              rows={1}
               value={draftText}
               onChange={(e) => {
                 setDraftText(e.target.value);
@@ -2283,70 +2209,127 @@ export function AcpSessionView({
                 }
               }}
               disabled={!canCompose}
-              placeholder={
-                listening ? t('acp.voiceListening') : t('acp.composerPlaceholder')
-              }
+              placeholder={t('acp.composerPlaceholder')}
               data-testid="acp-composer-input"
             />
-            <div className="composer-bar__submit-col">
-              {turnActive && capabilities.canWriteSession ? (
-                <>
-                  {showForceStop ? (
-                    <button
-                      type="button"
-                      className="btn btn--sm btn--danger"
-                      disabled={busyAction !== null}
-                      onClick={() => void handleForceStop()}
-                      data-testid="acp-force-stop-btn"
-                    >
-                      <IconStopCircle size={13} />
-                      <span>
-                        {confirmForceStop ? t('acp.forceStopConfirm') : t('acp.forceStop')}
-                      </span>
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      className="btn btn--sm btn--danger"
-                      disabled={busyAction !== null}
-                      onClick={() => void handleStopTurn()}
-                      data-testid="acp-stop-btn"
-                    >
-                      ■ {t('acp.stop')}
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="btn btn--xs btn--secondary"
-                    disabled={busyAction !== null || !hasDraftPayload}
-                    onClick={() => void handleSend(true)}
-                    data-testid="acp-enqueue-btn"
-                  >
-                    + {t('acp.enqueue')}
-                  </button>
-                </>
-              ) : (
+
+            {/* Compact Single-Row Bottom Toolbar: Photo / Prompt / Config / Context Ring / Primary CTA */}
+            <div ref={utilityRowRef} className="composer-capsule__toolbar">
+              <div className="composer-capsule__tools">
                 <button
                   type="button"
-                  className="btn btn--sm btn--primary"
-                  disabled={!canCompose || busyAction !== null || !hasDraftPayload}
-                  onClick={() => void handleSend(false)}
-                  data-testid="acp-send-btn"
+                  className="capsule-tool-btn"
+                  disabled={!canCompose}
+                  onClick={() => fileInputRef.current?.click()}
+                  aria-label={t('acp.photo')}
+                  data-testid="acp-photo-btn"
                 >
-                  {t('acp.send')}
+                  <IconCamera size={16} />
                 </button>
-              )}
+                <button
+                  type="button"
+                  className="capsule-tool-btn"
+                  disabled={!canCompose}
+                  onClick={() => setPromptPickerOpen(true)}
+                  aria-label={t('acp.composer.insertPrompt')}
+                  data-testid="acp-prompt-picker-btn"
+                >
+                  <IconBookOpen size={15} />
+                </button>
+                <AcpConfigControls
+                  snapshot={snapshot}
+                  disabled={!canCompose || busyAction !== null}
+                  onSelectMode={(modeId, label) => void handleSelectMode(modeId, label)}
+                  onSelectConfig={(configId, value, label) =>
+                    void handleSelectConfig(configId, value, label)
+                  }
+                />
+              </div>
+
+              <div className="composer-capsule__actions">
+                <AcpContextChip
+                  usage={snapshot.info?.usage}
+                  rate={rateReading}
+                  rateFits={rateFits}
+                  canCompact={canCompact}
+                  busy={busyAction !== null}
+                  onCompact={() => void handleSendDirectCommand('/compact')}
+                />
+
+                {turnActive && capabilities.canWriteSession ? (
+                  <>
+                    {hasDraftPayload && (
+                      <button
+                        type="button"
+                        className="capsule-action-btn capsule-action-btn--enqueue"
+                        disabled={busyAction !== null}
+                        onClick={() => void handleSend(true)}
+                        aria-label={t('acp.enqueue')}
+                        data-testid="acp-enqueue-btn"
+                      >
+                        <IconPlus size={15} />
+                      </button>
+                    )}
+                    {showForceStop ? (
+                      <button
+                        type="button"
+                        className="capsule-action-btn capsule-action-btn--danger-pill"
+                        disabled={busyAction !== null}
+                        onClick={() => void handleForceStop()}
+                        data-testid="acp-force-stop-btn"
+                      >
+                        <IconStopCircle size={13} />
+                        <span>
+                          {confirmForceStop ? t('acp.forceStopConfirm') : t('acp.forceStop')}
+                        </span>
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        className="capsule-action-btn capsule-action-btn--stop"
+                        disabled={busyAction !== null}
+                        onClick={() => void handleStopTurn()}
+                        aria-label={t('acp.stop')}
+                        data-testid="acp-stop-btn"
+                      >
+                        <IconStopCircle size={15} />
+                      </button>
+                    )}
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    className={`capsule-action-btn ${
+                      canCompose && hasDraftPayload
+                        ? 'capsule-action-btn--send-active'
+                        : 'capsule-action-btn--send-idle'
+                    }`}
+                    disabled={!canCompose || busyAction !== null || !hasDraftPayload}
+                    onClick={() => void handleSend(false)}
+                    aria-label={t('acp.send')}
+                    data-testid="acp-send-btn"
+                  >
+                    <IconArrowUp size={16} />
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         </div>
       )}
         </div>
 
-        {/* Collapsible Right Diff / Queue Inspector Drawer on Wide Web (>=960px) */}
+        {/* Collapsible Right Diff / Queue / Outline Inspector Drawer on Wide Web (>=960px) */}
         {isWide && inspectorOpen && (
           <aside
             className="acp-inspector-drawer"
-            aria-label={inspectorTab === 'diff' ? t('acp.tab.diff') : t('acp.tab.queue')}
+            aria-label={
+              inspectorTab === 'diff'
+                ? t('acp.tab.diff')
+                : inspectorTab === 'queue'
+                  ? t('acp.tab.queue')
+                  : t('acp.tools.outline')
+            }
             data-testid="acp-inspector-drawer"
           >
             <div className="acp-inspector-drawer__header">
@@ -2357,8 +2340,8 @@ export function AcpSessionView({
                   onClick={() => setInspectorTab('diff')}
                   data-testid="acp-inspector-tab-diff"
                 >
-                  {t('acp.tab.diff')}
-                  {typeof diffBadgeCount === 'number' && diffBadgeCount > 0 && (
+                  {t('acp.menu.changes')}
+                  {hasDiffChanges && (
                     <span className="pill pill--accent" data-testid="acp-inspector-diff-count">
                       {diffBadgeCount}
                     </span>
@@ -2371,9 +2354,15 @@ export function AcpSessionView({
                   data-testid="acp-inspector-tab-queue"
                 >
                   {t('acp.tab.queue')}
-                  {snapshot.queue?.items.length > 0 && (
-                    <span className="pill pill--accent">{snapshot.queue.items.length}</span>
-                  )}
+                  {queueCount > 0 && <span className="pill pill--accent">{queueCount}</span>}
+                </button>
+                <button
+                  type="button"
+                  className={`segmented__btn ${inspectorTab === 'outline' ? 'is-active' : ''}`}
+                  onClick={() => setInspectorTab('outline')}
+                  data-testid="acp-inspector-tab-outline"
+                >
+                  {t('acp.tools.outline')}
                 </button>
               </div>
               <button
@@ -2390,16 +2379,25 @@ export function AcpSessionView({
               {inspectorTab === 'diff' ? (
                 <AcpDiffRewindPanel
                   sessionId={snapshot.id}
+                  directory={snapshot.directory}
+                  initialSelectedPath={selectedDiffPath}
                   capabilities={capabilities}
+                  canSubmitComments={canCompose && sessionLive}
                   refreshToken={worktreeRefreshToken}
+                  onSubmitReviewComments={(md) => handleSubmitReviewComments(md)}
                   onToast={onToast}
                 />
-              ) : (
+              ) : inspectorTab === 'queue' ? (
                 <AcpQueuePanel
                   sessionId={snapshot.id}
                   queue={snapshot.queue ?? { items: [], paused: false, error: '' }}
                   capabilities={capabilities}
                   onMutated={() => void onRefreshSnapshot(snapshot.id)}
+                />
+              ) : (
+                <AcpOutlineList
+                  snapshot={snapshot}
+                  onJumpToItem={(itemId) => scrollToTimelineItem(itemId)}
                 />
               )}
             </div>
@@ -2485,7 +2483,7 @@ export function AcpSessionView({
         </div>
       </MobileSheet>
 
-      {/* Session Appearance & Tools Sheet */}
+      {/* Unified `···` Session Menu Sheet (Views / Controls / Reading & Appearance, R4, R5) */}
       <MobileSheet
         open={menuOpen}
         onClose={() => setMenuOpen(false)}
@@ -2493,7 +2491,7 @@ export function AcpSessionView({
       >
         <div className="sheet__header">
           <div className="sheet__title-group">
-            <h3 className="sheet__title">{t('session.appearance')}</h3>
+            <h3 className="sheet__title">{t('acp.menu.title')}</h3>
             {hostName && (
               <span className="meta-text" data-testid="session-menu-host">
                 {hostName}
@@ -2509,76 +2507,279 @@ export function AcpSessionView({
           </button>
         </div>
         <div className="sheet__body">
-          <div className="settings-group card">
-            <div className="settings-row">
-              <span className="settings-row__label">{t('common.theme')}</span>
+          {/* Group 1: Views & Tools */}
+          <div className="menu-group">
+            <div className="menu-group__label">{t('acp.menu.views')}</div>
+            <div className="settings-group card">
               <button
                 type="button"
-                className="btn btn--xs btn--secondary"
-                onClick={cycleTheme}
-                data-testid="session-theme-toggle"
-              >
-                {themePreference === 'dark' ? (
-                  <IconMoon size={14} />
-                ) : themePreference === 'light' ? (
-                  <IconSun size={14} />
-                ) : (
-                  <IconAutoTheme size={14} />
-                )}
-                <span>{t(`theme.${themePreference}`)}</span>
-              </button>
-            </div>
-            <div className="settings-row">
-              <span className="settings-row__label">
-                {locale === 'zh' ? '发送快捷键' : 'Send shortcut'}
-              </span>
-              <button
-                type="button"
-                className="btn btn--xs btn--secondary"
-                onClick={handleToggleSendShortcut}
-                data-send-shortcut={effectiveSendShortcut}
-                data-testid="session-send-shortcut-toggle"
-              >
-                {effectiveSendShortcut === 'enter'
-                  ? locale === 'zh'
-                    ? 'Enter 发送'
-                    : 'Enter to send'
-                  : locale === 'zh'
-                    ? 'Ctrl/⌘+Enter 发送'
-                    : 'Ctrl/⌘+Enter to send'}
-              </button>
-            </div>
-            <div className="settings-row">
-              <span className="settings-row__label">{t('acp.tools.outline')}</span>
-              <button
-                type="button"
-                className="btn btn--xs btn--secondary"
+                className="menu-action-row"
                 onClick={() => {
                   setMenuOpen(false);
-                  setOutlineOpen(true);
+                  if (isWide) {
+                    setInspectorTab('diff');
+                    setInspectorOpen(true);
+                  } else {
+                    setSubTab('diff');
+                  }
                 }}
+                data-testid="acp-menu-diff"
               >
-                <IconList size={13} />
-                <span>{t('acp.tools.outline')}</span>
+                <span className="menu-action-row__lead">
+                  <IconFileDiff size={15} />
+                  <span>{t('acp.tab.diff')}</span>
+                </span>
+                {hasDiffChanges && <span className="pill pill--accent">{diffBadgeCount}</span>}
               </button>
-            </div>
-            <div className="settings-row">
-              <span className="settings-row__label">{t('acp.tools.export')}</span>
+
               <button
                 type="button"
-                className="btn btn--xs btn--secondary"
+                className="menu-action-row"
+                onClick={() => {
+                  setMenuOpen(false);
+                  if (isWide) {
+                    setInspectorTab('queue');
+                    setInspectorOpen(true);
+                  } else {
+                    setSubTab('queue');
+                  }
+                }}
+                data-testid="acp-menu-queue"
+              >
+                <span className="menu-action-row__lead">
+                  <IconLayers size={15} />
+                  <span>{t('acp.tab.queue')}</span>
+                </span>
+                {queueCount > 0 && <span className="pill pill--accent">{queueCount}</span>}
+              </button>
+
+              <button
+                type="button"
+                className="menu-action-row"
+                onClick={() => {
+                  setMenuOpen(false);
+                  if (!isWide && subTab !== 'chat') setSubTab('chat');
+                  setSearchOpen(true);
+                }}
+                data-testid="acp-menu-search"
+              >
+                <span className="menu-action-row__lead">
+                  <IconSearch size={15} />
+                  <span>{t('acp.tools.search')}</span>
+                </span>
+              </button>
+
+              <button
+                type="button"
+                className="menu-action-row"
+                onClick={() => {
+                  setMenuOpen(false);
+                  if (isWide) {
+                    setInspectorTab('outline');
+                    setInspectorOpen(true);
+                  } else {
+                    setOutlineOpen(true);
+                  }
+                }}
+                data-testid="acp-menu-outline"
+              >
+                <span className="menu-action-row__lead">
+                  <IconList size={15} />
+                  <span>{t('acp.tools.outline')}</span>
+                </span>
+              </button>
+
+              <button
+                type="button"
+                className="menu-action-row"
                 onClick={() => {
                   setMenuOpen(false);
                   setExportOpen(true);
                 }}
+                data-testid="acp-menu-export"
               >
-                <IconDownload size={13} />
-                <span>{t('acp.tools.export')}</span>
+                <span className="menu-action-row__lead">
+                  <IconDownload size={15} />
+                  <span>{t('acp.tools.export')}</span>
+                </span>
               </button>
+            </div>
+          </div>
+
+          {/* Group 2: Session Controls */}
+          <div className="menu-group">
+            <div className="menu-group__label">{t('acp.menu.controls')}</div>
+            <div className="settings-group card">
+              <div className="settings-row">
+                <span className="settings-row__label">
+                  {t('acp.autoApprove')}
+                  {!capabilities.canSetAutoApprove && (
+                    <span className="meta-text" style={{ display: 'block', fontSize: '11px' }}>
+                      {t('acp.autoApproveLocked')}
+                    </span>
+                  )}
+                </span>
+                <button
+                  type="button"
+                  className={`pill-btn ${snapshot.autoApprove ? 'pill-btn--warn' : ''}`}
+                  disabled={!capabilities.canSetAutoApprove || busyAction === 'auto_approve'}
+                  title={!capabilities.canSetAutoApprove ? t('acp.autoApproveLocked') : undefined}
+                  onClick={() => void handleToggleAutoApprove()}
+                  data-testid="acp-auto-approve-btn"
+                >
+                  {!capabilities.canSetAutoApprove && <IconLock size={12} />}
+                  <span>
+                    {snapshot.autoApprove ? 'ON' : 'OFF'}
+                  </span>
+                </button>
+              </div>
+
+              {canMenuReconnect && (
+                <button
+                  type="button"
+                  className="menu-action-row"
+                  disabled={busyAction !== null}
+                  onClick={() => {
+                    setMenuOpen(false);
+                    void handleReconnect();
+                  }}
+                  data-testid="acp-menu-reconnect"
+                >
+                  <span className="menu-action-row__lead">
+                    <IconRefresh size={15} />
+                    <span>{t('acp.ended.reconnect')}</span>
+                  </span>
+                </button>
+              )}
+
+              {canMenuResumeEndpoint && (
+                <button
+                  type="button"
+                  className="menu-action-row"
+                  disabled={busyAction !== null}
+                  onClick={() => {
+                    setMenuOpen(false);
+                    void handleResumeEndpoint();
+                  }}
+                  data-testid="acp-menu-resume"
+                >
+                  <span className="menu-action-row__lead">
+                    <IconRefresh size={15} />
+                    <span>{t('acp.ended.resume')}</span>
+                  </span>
+                </button>
+              )}
+
+              {capabilities.canControl && (
+                <div className="settings-row">
+                  <span className="settings-row__label">{t('acp.ended.close')}</span>
+                  <button
+                    type="button"
+                    className={`btn btn--xs ${menuConfirmClose ? 'btn--danger' : 'btn--danger-outline'}`}
+                    disabled={busyAction !== null}
+                    onClick={() => {
+                      if (!menuConfirmClose) {
+                        setMenuConfirmClose(true);
+                      } else {
+                        setMenuOpen(false);
+                        setMenuConfirmClose(false);
+                        void handleCloseSession();
+                      }
+                    }}
+                    data-testid="acp-menu-close-session"
+                  >
+                    {menuConfirmClose ? t('acp.ended.closeConfirm') : t('acp.ended.close')}
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Group 3: Reading & Appearance */}
+          <div className="menu-group">
+            <div className="menu-group__label">{t('acp.menu.reading')}</div>
+            <div className="settings-group card">
+              <div className="settings-row">
+                <span className="settings-row__label">{t('acp.menu.fontSize')}</span>
+                <div className="font-stepper" data-testid="acp-font-stepper">
+                  <button
+                    type="button"
+                    className="btn btn--xs btn--secondary"
+                    disabled={acpFontSize <= ACP_FONT_SIZE_MIN}
+                    onClick={() => adjustAcpFontSize(-1)}
+                    aria-label="A-"
+                    data-testid="acp-font-decrease"
+                  >
+                    A-
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn--xs btn--ghost font-stepper__val"
+                    onClick={() => adjustAcpFontSize('reset')}
+                    title={t('acp.menu.fontReset')}
+                    data-testid="acp-font-size-value"
+                  >
+                    {acpFontSize}px
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn--xs btn--secondary"
+                    disabled={acpFontSize >= ACP_FONT_SIZE_MAX}
+                    onClick={() => adjustAcpFontSize(1)}
+                    aria-label="A+"
+                    data-testid="acp-font-increase"
+                  >
+                    A+
+                  </button>
+                </div>
+              </div>
+
+              <div className="settings-row">
+                <span className="settings-row__label">{t('acp.menu.sendShortcut')}</span>
+                <button
+                  type="button"
+                  className="btn btn--xs btn--secondary"
+                  onClick={handleToggleSendShortcut}
+                  data-send-shortcut={effectiveSendShortcut}
+                  data-testid="session-send-shortcut-toggle"
+                >
+                  {effectiveSendShortcut === 'enter'
+                    ? t('acp.menu.sendEnter')
+                    : t('acp.menu.sendModEnter')}
+                </button>
+              </div>
+
+              <div className="settings-row">
+                <span className="settings-row__label">{t('common.theme')}</span>
+                <button
+                  type="button"
+                  className="btn btn--xs btn--secondary"
+                  onClick={cycleTheme}
+                  data-testid="session-theme-toggle"
+                >
+                  {themePreference === 'dark' ? (
+                    <IconMoon size={14} />
+                  ) : themePreference === 'light' ? (
+                    <IconSun size={14} />
+                  ) : (
+                    <IconAutoTheme size={14} />
+                  )}
+                  <span>{t(`theme.${themePreference}`)}</span>
+                </button>
+              </div>
             </div>
           </div>
         </div>
       </MobileSheet>
+
+      {/* Shared Read-Only Prompt Library Quick-Insert Sheet (R5, R9) */}
+      <PromptPickerSheet
+        open={promptPickerOpen}
+        hostId={hostId}
+        isConnected={true}
+        onClose={() => setPromptPickerOpen(false)}
+        onInsert={handleInsertPrompt}
+      />
 
       {/* Turn Outline, Export Markdown & Fork Edit Sheets (R4) */}
       <AcpOutlineSheet

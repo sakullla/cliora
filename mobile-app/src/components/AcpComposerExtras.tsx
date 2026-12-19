@@ -70,6 +70,7 @@ export function AcpLayer2Bar({
 
   const [editingItemId, setEditingItemId] = useState<string | null>(null);
   const [editingText, setEditingText] = useState('');
+  const [queueExpanded, setQueueExpanded] = useState(false);
 
   useEffect(() => {
     if (editingItemId && (!nextQueued || nextQueued.id !== editingItemId)) {
@@ -77,6 +78,10 @@ export function AcpLayer2Bar({
       setEditingText('');
     }
   }, [editingItemId, nextQueued]);
+
+  useEffect(() => {
+    if (!nextQueued) setQueueExpanded(false);
+  }, [nextQueued]);
 
   const runningToolTitle = useMemo(() => {
     const timeline = snapshot.timeline ?? [];
@@ -142,23 +147,46 @@ export function AcpLayer2Bar({
 
   return (
     <div className="layer2-bar" data-testid="acp-layer2-bar">
-      {showRunStatus && (
-        <div className="layer2-bar__status" data-testid="acp-layer2-status">
-          <span
-            className={`layer2-dot ${
-              phase.phase === 'waiting_permission' || phase.phase === 'waiting_answer'
-                ? 'layer2-dot--warn'
-                : 'layer2-dot--live'
-            }`}
-            aria-hidden="true"
-          />
-          <span className="layer2-bar__text">{statusLabel}</span>
-          {waitedLabel && <span className="layer2-bar__waited">{waitedLabel}</span>}
-        </div>
-      )}
+      <div className="layer2-bar__primary">
+        {showRunStatus && (
+          <div className="layer2-bar__status" data-testid="acp-layer2-status">
+            <span
+              className={`layer2-dot ${
+                phase.phase === 'waiting_permission' || phase.phase === 'waiting_answer'
+                  ? 'layer2-dot--warn'
+                  : 'layer2-dot--live'
+              }`}
+              aria-hidden="true"
+            />
+            <span className="layer2-bar__text">{statusLabel}</span>
+            {waitedLabel && <span className="layer2-bar__waited">{waitedLabel}</span>}
+          </div>
+        )}
 
-      {showQueuePeek && nextQueued && (
-        <div className="layer2-bar__queue" data-testid="acp-layer2-queue">
+        {showQueuePeek && nextQueued && (
+          <button
+            type="button"
+            className={`layer2-bar__queue-pill ${queueExpanded ? 'is-open' : ''}`}
+            onClick={() => setQueueExpanded((prev) => !prev)}
+            aria-expanded={queueExpanded}
+            data-testid="acp-layer2-queue"
+          >
+            <span className="layer2-bar__queue-badge">{queueItems.length}</span>
+            <span className="layer2-bar__queue-text">
+              {queuePaused
+                ? t('acp.layer2.queuePaused', { count: queueItems.length })
+                : nextQueued.text}
+            </span>
+            <IconChevronDown
+              size={11}
+              className={`layer2-bar__queue-chev ${queueExpanded ? 'is-open' : ''}`}
+            />
+          </button>
+        )}
+      </div>
+
+      {showQueuePeek && nextQueued && (queueExpanded || isEditing) && (
+        <div className="layer2-bar__queue-drawer" data-testid="acp-layer2-queue-drawer">
           {isEditing ? (
             <div className="layer2-bar__edit-row" data-testid="layer2-queue-edit-row">
               <input
@@ -201,73 +229,63 @@ export function AcpLayer2Bar({
               </button>
             </div>
           ) : (
-            <>
-              <span className="layer2-bar__queue-text">
-                {queuePaused
-                  ? t('acp.layer2.queuePaused', { count: queueItems.length })
-                  : t('acp.layer2.queuePreview', {
-                      count: queueItems.length,
-                      text: nextQueued.text,
-                    })}
-              </span>
-              <div className="layer2-bar__queue-actions">
-                {capabilities.canWriteSession && (
-                  <>
-                    <button
-                      type="button"
-                      className="btn btn--xs btn--primary"
-                      disabled={busyAction !== null}
-                      onClick={() => onQueueSendNow(nextQueued.id)}
-                      data-testid="layer2-queue-send-now"
-                    >
-                      <IconBolt size={11} />
-                      <span>{t('acp.layer2.steerNow')}</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn--xs btn--ghost"
-                      disabled={busyAction !== null}
-                      onClick={() => {
-                        setEditingItemId(nextQueued.id);
-                        setEditingText(nextQueued.text);
-                      }}
-                      aria-label={t('common.edit')}
-                      data-testid="layer2-queue-edit"
-                    >
-                      <IconEdit size={11} />
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn--xs btn--ghost"
-                      disabled={busyAction !== null}
-                      onClick={onQueueTogglePause}
-                      aria-label={queuePaused ? t('queue.resume') : t('queue.pause')}
-                      data-testid="layer2-queue-pause"
-                    >
-                      {queuePaused ? <IconPlay size={11} /> : <IconPause size={11} />}
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn--xs btn--ghost"
-                      disabled={busyAction !== null}
-                      onClick={() => onQueueRemove(nextQueued.id)}
-                      aria-label={t('common.delete')}
-                      data-testid="layer2-queue-remove"
-                    >
-                      <IconX size={11} />
-                    </button>
-                  </>
-                )}
-                <button
-                  type="button"
-                  className="btn btn--xs btn--ghost"
-                  onClick={onOpenQueueTab}
-                  data-testid="layer2-queue-manage"
-                >
-                  {t('acp.layer2.openQueue')}
-                </button>
-              </div>
-            </>
+            <div className="layer2-bar__queue-actions">
+              {capabilities.canWriteSession && (
+                <>
+                  <button
+                    type="button"
+                    className="btn btn--xs btn--primary"
+                    disabled={busyAction !== null}
+                    onClick={() => onQueueSendNow(nextQueued.id)}
+                    data-testid="layer2-queue-send-now"
+                  >
+                    <IconBolt size={11} />
+                    <span>{t('acp.layer2.steerNow')}</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn--xs btn--ghost"
+                    disabled={busyAction !== null}
+                    onClick={() => {
+                      setEditingItemId(nextQueued.id);
+                      setEditingText(nextQueued.text);
+                    }}
+                    aria-label={t('common.edit')}
+                    data-testid="layer2-queue-edit"
+                  >
+                    <IconEdit size={11} />
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn--xs btn--ghost"
+                    disabled={busyAction !== null}
+                    onClick={onQueueTogglePause}
+                    aria-label={queuePaused ? t('queue.resume') : t('queue.pause')}
+                    data-testid="layer2-queue-pause"
+                  >
+                    {queuePaused ? <IconPlay size={11} /> : <IconPause size={11} />}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn--xs btn--ghost"
+                    disabled={busyAction !== null}
+                    onClick={() => onQueueRemove(nextQueued.id)}
+                    aria-label={t('common.delete')}
+                    data-testid="layer2-queue-remove"
+                  >
+                    <IconX size={11} />
+                  </button>
+                </>
+              )}
+              <button
+                type="button"
+                className="btn btn--xs btn--ghost"
+                onClick={onOpenQueueTab}
+                data-testid="layer2-queue-manage"
+              >
+                {t('acp.layer2.openQueue')}
+              </button>
+            </div>
           )}
         </div>
       )}
