@@ -108,13 +108,15 @@ export function loadLauncherMru(
       rec.interaction === 'terminal' ? 'terminal' : 'acp';
     const updatedAt =
       typeof rec.updatedAt === 'number' && Number.isFinite(rec.updatedAt) ? rec.updatedAt : 0;
+    const rawDirectory = cleanText(rec.directory, 4096);
+    const directory = rawDirectory ? stripWindowsVerbatimPrefix(rawDirectory) || null : null;
     return {
       targetId,
       locationKind,
       projectId: cleanText(rec.projectId),
       workspaceId: cleanText(rec.workspaceId),
       repositoryId: cleanText(rec.repositoryId),
-      directory: cleanText(rec.directory, 4096),
+      directory,
       toolId,
       interaction,
       presetId: cleanText(rec.presetId),
@@ -133,7 +135,11 @@ export function saveLauncherMru(
   const store = resolveStorage(storage);
   if (!store) return false;
   try {
-    store.setItem(buildLauncherMruStorageKey(hostId), JSON.stringify(record));
+    const normalizedRecord: LauncherMruRecord = {
+      ...record,
+      directory: record.directory ? stripWindowsVerbatimPrefix(record.directory) || null : null,
+    };
+    store.setItem(buildLauncherMruStorageKey(hostId), JSON.stringify(normalizedRecord));
     return true;
   } catch {
     return false;
@@ -267,6 +273,28 @@ export type NormalizedWorkspaceRepo = {
   worktrees: WorkbenchWorktree[];
 };
 
+function normalizeWorktrees(
+  worktrees: readonly WorkbenchWorktree[] | null | undefined,
+): WorkbenchWorktree[] {
+  if (!Array.isArray(worktrees)) return [];
+  return worktrees.map((wt) => ({
+    ...wt,
+    path: typeof wt.path === 'string' ? stripWindowsVerbatimPrefix(wt.path) : wt.path,
+  }));
+}
+
+function normalizeCatalogProject(project: CatalogProject): CatalogProject {
+  const normalizedPath =
+    typeof project.path === 'string' ? stripWindowsVerbatimPrefix(project.path) : project.path;
+  return {
+    ...project,
+    path: normalizedPath,
+    worktrees: Array.isArray(project.worktrees)
+      ? normalizeWorktrees(project.worktrees)
+      : project.worktrees,
+  };
+}
+
 function matchesWorkspaceLocationTarget(loc: WorkspaceLocation, targetId: string): boolean {
   if (targetId === 'local') {
     return !loc.targetId;
@@ -313,7 +341,7 @@ export function extractWorkspaceRepos(
         projectId: cleanText(chosen.projectId),
         targetId: cleanText(chosen.targetId),
         available: Boolean(chosen.available),
-        worktrees: Array.isArray(chosen.worktrees) ? chosen.worktrees : [],
+        worktrees: normalizeWorktrees(chosen.worktrees),
       });
     }
   }
@@ -332,7 +360,8 @@ export function extractTargetProjects(
     const nonWorkspaceBacked = hasWorkspaces
       ? localProjects.filter((p) => !p.workspaceBacked)
       : localProjects;
-    return nonWorkspaceBacked.length > 0 ? nonWorkspaceBacked : localProjects;
+    const chosen = nonWorkspaceBacked.length > 0 ? nonWorkspaceBacked : localProjects;
+    return chosen.map(normalizeCatalogProject);
   }
 
   const out: CatalogProject[] = [];
@@ -346,7 +375,7 @@ export function extractTargetProjects(
       out.push({
         id,
         name: rp.name,
-        path: rp.path,
+        path: typeof rp.path === 'string' ? stripWindowsVerbatimPrefix(rp.path) : rp.path,
         available: true,
         preferredTool: rp.preferredTool ?? null,
         lastOpened: rp.updatedAt,
@@ -367,7 +396,7 @@ export function extractTargetProjects(
     const key = p.remoteProjectKey ?? (p.id.startsWith('remote:') ? p.id : `remote:${p.id}`);
     if (seen.has(key)) continue;
     seen.add(key);
-    out.push({ ...p, id: key, remoteProjectKey: key });
+    out.push(normalizeCatalogProject({ ...p, id: key, remoteProjectKey: key }));
   }
 
   return out;
@@ -452,8 +481,11 @@ export function resolveInitialLauncherContext(
       locationKind = 'project';
       projectId = mru.projectId;
     } else if (mru.locationKind === 'custom' && mru.directory) {
-      locationKind = 'custom';
-      customDirectory = mru.directory;
+      const cleanedDir = stripWindowsVerbatimPrefix(mru.directory);
+      if (cleanedDir) {
+        locationKind = 'custom';
+        customDirectory = cleanedDir;
+      }
     }
   }
 
@@ -1108,8 +1140,10 @@ export function buildBasicCompatLaunchRequest(request: RemoteLaunchRequest): Rem
     tool_id: request.tool_id,
     interaction: request.interaction,
     project_id: request.project_id ?? null,
-    directory: request.directory ?? null,
-    worktree_path: request.worktree_path ?? null,
+    directory: request.directory ? stripWindowsVerbatimPrefix(request.directory) || null : null,
+    worktree_path: request.worktree_path
+      ? stripWindowsVerbatimPrefix(request.worktree_path) || null
+      : null,
     target_id: request.target_id ?? null,
     preset_id: request.preset_id ?? null,
     mode: request.mode ?? 'normal',

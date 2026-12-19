@@ -2673,4 +2673,179 @@ test('R5/R6: mobileClient exposes typed wrappers for T2 RPCs, multi-host command
   }
 });
 
+test('R6 regression: offline 7th host never evicts healthy siblings and parallel >6 connects strictly enforce MAX_CONCURRENT_HOSTS', async () => {
+  const registry = createMockWsRegistry();
+
+  function createPoolMockHost(hostName, wsUrl) {
+    const hostKp = WebIdentityKeyPair.generate();
+    const hostId = hostKp.publicIdentity().hostId();
+    const now = Math.floor(Date.now() / 1000);
+    const ticket = issuePairingTicket(
+      hostKp,
+      hostName,
+      [{ kind: 'lan', url: wsUrl, priority: 10 }],
+      { nowSecs: now, ttlSecs: 300 },
+    );
+    let devicePub = null;
+    let online = true;
+
+    function attach(url) {
+      registry.register(url, (serverPeer) => {
+        if (!online) {
+          serverPeer.close(1006, 'offline');
+          return;
+        }
+        let phase = 'init';
+        let serverHs = null;
+        let cipher = null;
+        serverPeer.onClientMessage = (bytes) => {
+          if (phase === 'init') {
+            const msg = JSON.parse(bytesToUtf8(bytes));
+            if (msg.stage === 'pair_request') {
+              devicePub = WebPublicIdentity.fromB64(msg.device_pubkey_b64);
+              const pairResp = signPairResponse(
+                hostKp,
+                ticket.ticket_id,
+                hostName,
+                devicePub,
+                'control',
+                [{ kind: 'lan', url, priority: 10 }],
+                null,
+                now,
+              );
+              serverPeer.sendBinary(utf8ToBytes(JSON.stringify({ stage: 'pair_response', ...pairResp })));
+              return;
+            }
+            if (msg.stage === 'client_hello') {
+              const { handshake, serverHello } = WebServerHandshake.respond(
+                hostKp,
+                msg,
+                devicePub,
+                'control',
+                true,
+              );
+              serverHs = handshake;
+              serverPeer.sendBinary(utf8ToBytes(JSON.stringify({ stage: 'server_hello', ...serverHello })));
+              phase = 'await_finish';
+              return;
+            }
+          }
+          if (phase === 'await_finish') {
+            cipher = serverHs.verifyClientFinish(JSON.parse(bytesToUtf8(bytes))).cipher;
+            phase = 'encrypted';
+            return;
+          }
+          if (phase === 'encrypted') {
+            const wire = cipher.decryptJson(bytes);
+            if (wire.type !== 'request') return;
+            const data =
+              wire.request.method === 'subscribe'
+                ? { kind: 'subscribed', payload: { acp_catchups: [], pty_replays: [], attention: [], secret_notices: [] } }
+                : { kind: 'action_ack', payload: { settled: true, already_settled: false } };
+            serverPeer.sendBinary(
+              cipher.encryptJson({ type: 'response', id: wire.id, result: { status: 'ok', data } }),
+            );
+          }
+        };
+      });
+    }
+
+    attach(wsUrl);
+    return {
+      hostId,
+      ticket,
+      wsUrl,
+      setOnline(flag) {
+        online = flag;
+      },
+      attach,
+    };
+  }
+
+  const engine = new WebCompanionEngine({
+    storage: new MemoryStorage(),
+    webSocketFactory: registry.factory,
+    pageOrigin: { protocol: 'http:', host: '192.168.1.150:37219' },
+    autoReconnect: false,
+    heartbeatIntervalMs: 0,
+    consumeLocationHash: false,
+  });
+
+  try {
+    // 1. Pair and connect MAX_CONCURRENT_HOSTS (6) healthy live hosts.
+    const healthy = [];
+    for (let i = 0; i < MAX_CONCURRENT_HOSTS; i += 1) {
+      const h = createPoolMockHost(`Healthy-${i}`, `ws://192.168.1.${150 + i}:37219/ws`);
+      await engine.invoke('mobile_pair_host', { uri: encodePairingUri(h.ticket) });
+      const st = await engine.invoke('mobile_connect', { hostId: h.hostId });
+      assert.equal(st.state, 'connected');
+      healthy.push(h);
+    }
+
+    // 2. Pair a 7th host, then take it offline before dialing / updating endpoints / re-enabling.
+    const offline7 = createPoolMockHost('Offline-7th', 'ws://192.168.1.160:37219/ws');
+    await engine.invoke('mobile_pair_host', { uri: encodePairingUri(offline7.ticket) });
+    offline7.setOnline(false);
+
+    await engine.invoke('mobile_select_host', { hostId: healthy[0].hostId, autoConnect: true });
+    const offlineConnectStatus = await engine.invoke('mobile_connect', { hostId: offline7.hostId });
+    assert.notEqual(offlineConnectStatus.state, 'connected');
+
+    await engine.invoke('mobile_update_host_endpoints', {
+      hostId: offline7.hostId,
+      endpoints: [{ kind: 'lan', url: 'ws://192.168.1.250:37219/ws', priority: 10 }],
+    });
+    await engine.invoke('mobile_set_host_enabled', { hostId: offline7.hostId, enabled: false });
+    await engine.invoke('mobile_set_host_enabled', { hostId: offline7.hostId, enabled: true });
+
+    // All 6 healthy hosts must remain connected and NONE may be evicted!
+    const afterOffline = engine.getAllConnectionStatuses();
+    for (const h of healthy) {
+      assert.equal(
+        afterOffline[h.hostId].state,
+        'connected',
+        `offline 7th host must not evict healthy host ${h.hostId}`,
+      );
+      assert.notEqual(afterOffline[h.hostId].reason, 'concurrency_limit_evicted');
+    }
+
+    // 3. Bring 7th host back online + add 8th live host, then connect all 8 in parallel!
+    offline7.setOnline(true);
+    await engine.invoke('mobile_update_host_endpoints', {
+      hostId: offline7.hostId,
+      endpoints: [{ kind: 'lan', url: offline7.wsUrl, priority: 10 }],
+    });
+    const host8 = createPoolMockHost('Live-8th', 'ws://192.168.1.161:37219/ws');
+    await engine.invoke('mobile_pair_host', { uri: encodePairingUri(host8.ticket) });
+
+    engine.disconnectAll();
+    const allHosts = [...healthy, offline7, host8];
+    await Promise.all(allHosts.map((h) => engine.invoke('mobile_connect', { hostId: h.hostId })));
+
+    const parallelStatuses = engine.getAllConnectionStatuses();
+    const parallelLive = Object.values(parallelStatuses).filter((s) => s.state === 'connected').length;
+    const parallelEvicted = Object.values(parallelStatuses).filter(
+      (s) => s.reason === 'concurrency_limit_evicted',
+    ).length;
+    assert.equal(
+      parallelLive,
+      MAX_CONCURRENT_HOSTS,
+      `parallel 8-host connect must strictly enforce MAX_CONCURRENT_HOSTS=${MAX_CONCURRENT_HOSTS}, got ${parallelLive}`,
+    );
+    assert.equal(parallelEvicted, 2);
+
+    // 4. connectEnabledHosts while a non-top-6 host is already live must also preserve MAX_CONCURRENT_HOSTS.
+    engine.disconnectAll();
+    await engine.invoke('mobile_connect', { hostId: host8.hostId });
+    const bulkStatuses = await engine.invoke('mobile_connect_enabled_hosts');
+    const bulkLive = Object.values(bulkStatuses).filter((s) => s.state === 'connected').length;
+    assert.ok(
+      bulkLive <= MAX_CONCURRENT_HOSTS,
+      `connectEnabledHosts must not exceed MAX_CONCURRENT_HOSTS=${MAX_CONCURRENT_HOSTS}, got ${bulkLive}`,
+    );
+  } finally {
+    engine.dispose();
+  }
+});
+
 

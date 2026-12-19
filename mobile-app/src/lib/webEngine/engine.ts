@@ -995,7 +995,8 @@ export class WebCompanionEngine {
     // Evict oldest non-active background hosts first so total stays <= MAX_CONCURRENT_HOSTS.
     otherLive.sort((a, b) => {
       if (a.isActive !== b.isActive) return a.isActive ? 1 : -1;
-      return a.lastActivityAt - b.lastActivityAt;
+      if (a.lastActivityAt !== b.lastActivityAt) return a.lastActivityAt - b.lastActivityAt;
+      return a.slot.hostId.localeCompare(b.slot.hostId);
     });
     const evictCount = otherLive.length + 1 - MAX_CONCURRENT_HOSTS;
     for (const entry of otherLive.slice(0, evictCount)) {
@@ -1079,8 +1080,6 @@ export class WebCompanionEngine {
       this.activeHostId = host.hostId;
     }
 
-    this.enforceConcurrentHostLimit(host.hostId);
-
     const slot = this.getOrCreateSlotForProfile(host);
     this.stopSlotTasks(slot);
     slot.generation += 1;
@@ -1107,6 +1106,13 @@ export class WebCompanionEngine {
         unixNowSecs(),
         this.transportConfig,
       );
+      if (slot.generation !== gen) {
+        established.transport.close();
+        return cloneStatus(slot.status);
+      }
+      // Enforce bounded pool cap synchronously right before installing the live session so
+      // offline/unreachable hosts never evict healthy siblings and parallel connects stay <= MAX_CONCURRENT_HOSTS.
+      this.enforceConcurrentHostLimit(host.hostId);
       if (slot.generation !== gen) {
         established.transport.close();
         return cloneStatus(slot.status);
@@ -1580,6 +1586,10 @@ export class WebCompanionEngine {
           return;
         }
         this.enforceConcurrentHostLimit(hostId);
+        if (slot.generation !== gen || this.revokedHosts.has(hostId)) {
+          established.transport.close();
+          return;
+        }
         this.installEstablishedSession(slot, host, gen, established);
         await this.runSubscribeCatchup(slot, host.hostId, gen).catch(() => {});
       } catch (err) {

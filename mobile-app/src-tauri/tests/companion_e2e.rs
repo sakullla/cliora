@@ -2239,3 +2239,178 @@ async fn e2e_multi_host_concurrent_pool_isolation_endpoint_reconnect_and_bounds(
     srv_a.stop().await;
     srv_b2.stop().await;
 }
+
+#[tokio::test]
+async fn e2e_pool_bounds_preserve_live_hosts_on_offline_sibling_and_serialize_parallel_connects() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Arc::new(MobileStore::open(dir.path().to_path_buf()).unwrap());
+    let manager = MobileConnectionManager::new(
+        Arc::clone(&store),
+        Arc::new(RecordingNotificationDispatcher::new()),
+        fast_config(false),
+    );
+
+    // 1. Pair and connect MAX_CONCURRENT_HOSTS (6) healthy hosts.
+    let mut live_servers = Vec::new();
+    let mut live_host_ids = Vec::new();
+    for idx in 0..cliora_mobile_lib::connection::MAX_CONCURRENT_HOSTS {
+        let host = MockHostState::new(&format!("Healthy-{idx}"), None);
+        let srv = MockDirectServer::start(host.clone()).await;
+        host.set_endpoints(vec![EndpointCandidate::new(
+            TransportKind::Lan,
+            srv.ws_url(),
+        )]);
+        let paired = manager
+            .pair_with_uri(&host.issue_pairing_uri(None), None)
+            .await
+            .expect("pair healthy host");
+        let st = manager
+            .connect_host(Some(&paired.host.host_id))
+            .await
+            .expect("connect healthy host");
+        assert_eq!(st.state, ConnectionState::Connected);
+        live_host_ids.push(paired.host.host_id);
+        live_servers.push((host, srv));
+    }
+
+    // 2. Pair a 7th host, then shut down its server so dialing it fails.
+    let offline_host = MockHostState::new("Offline-7th", None);
+    let offline_srv = MockDirectServer::start(offline_host.clone()).await;
+    offline_host.set_endpoints(vec![EndpointCandidate::new(
+        TransportKind::Lan,
+        offline_srv.ws_url(),
+    )]);
+    let paired_offline = manager
+        .pair_with_uri(&offline_host.issue_pairing_uri(None), None)
+        .await
+        .expect("pair 7th host");
+    let offline_id = paired_offline.host.host_id.clone();
+    offline_srv.stop().await;
+
+    // Select a healthy host as active and dial/enable/update the offline 7th host.
+    manager
+        .select_host(&live_host_ids[0], true)
+        .await
+        .expect("select healthy host");
+
+    assert!(manager.connect_host(Some(&offline_id)).await.is_err());
+
+    let dead_port = unused_local_port().await;
+    let _ = manager
+        .update_host_endpoints(
+            &offline_id,
+            vec![EndpointCandidate::new(
+                TransportKind::Lan,
+                format!("ws://127.0.0.1:{dead_port}/ws"),
+            )],
+        )
+        .await
+        .expect("update offline host endpoints persists even if reconnect fails");
+
+    let _ = manager
+        .set_host_enabled(&offline_id, false)
+        .await
+        .expect("disable offline host");
+    let _ = manager
+        .set_host_enabled(&offline_id, true)
+        .await
+        .expect("re-enable offline host");
+
+    // ALL 6 healthy siblings must remain connected with ZERO concurrency_limit_evicted evictions!
+    let statuses_after_offline = manager.all_connection_statuses();
+    for hid in &live_host_ids {
+        let st = statuses_after_offline
+            .get(hid)
+            .expect("healthy host status present");
+        assert_eq!(
+            st.state,
+            ConnectionState::Connected,
+            "offline 7th host must NOT evict healthy host {hid}: {st:?}"
+        );
+        assert_ne!(st.reason.as_deref(), Some("concurrency_limit_evicted"));
+    }
+
+    // 3. Bring 7th host back online AND add an 8th live host, then connect all 8 in parallel!
+    let offline_srv_back = MockDirectServer::start(offline_host.clone()).await;
+    store
+        .update_host_endpoints(
+            &offline_id,
+            vec![EndpointCandidate::new(
+                TransportKind::Lan,
+                offline_srv_back.ws_url(),
+            )],
+        )
+        .unwrap();
+
+    let eighth_host = MockHostState::new("Live-8th", None);
+    let eighth_srv = MockDirectServer::start(eighth_host.clone()).await;
+    eighth_host.set_endpoints(vec![EndpointCandidate::new(
+        TransportKind::Lan,
+        eighth_srv.ws_url(),
+    )]);
+    let paired_eighth = manager
+        .pair_with_uri(&eighth_host.issue_pairing_uri(None), None)
+        .await
+        .expect("pair 8th host");
+    let eighth_id = paired_eighth.host.host_id.clone();
+
+    manager.disconnect_all().await;
+
+    let mut all_ids = live_host_ids.clone();
+    all_ids.push(offline_id.clone());
+    all_ids.push(eighth_id.clone());
+    assert_eq!(
+        all_ids.len(),
+        cliora_mobile_lib::connection::MAX_CONCURRENT_HOSTS + 2
+    );
+
+    let futs = all_ids
+        .iter()
+        .map(|hid| manager.connect_host(Some(hid.as_str())));
+    let _ = futures_util::future::join_all(futs).await;
+
+    let parallel_statuses = manager.all_connection_statuses();
+    let parallel_live = parallel_statuses
+        .values()
+        .filter(|st| st.state == ConnectionState::Connected)
+        .count();
+    let parallel_evicted = parallel_statuses
+        .values()
+        .filter(|st| st.reason.as_deref() == Some("concurrency_limit_evicted"))
+        .count();
+    assert_eq!(
+        parallel_live,
+        cliora_mobile_lib::connection::MAX_CONCURRENT_HOSTS,
+        "parallel connects must strictly cap live sessions at MAX_CONCURRENT_HOSTS: {parallel_statuses:?}"
+    );
+    assert_eq!(
+        parallel_evicted, 2,
+        "expected exactly 2 evicted hosts from 8 parallel connects"
+    );
+
+    // 4. connect_enabled_hosts when a non-top-6 host is already live must also preserve the cap.
+    manager.disconnect_all().await;
+    manager
+        .connect_host(Some(&eighth_id))
+        .await
+        .expect("connect 8th host first");
+    let after_bulk = manager
+        .connect_enabled_hosts()
+        .await
+        .expect("connect_enabled_hosts");
+    let bulk_live = after_bulk
+        .values()
+        .filter(|st| st.state == ConnectionState::Connected)
+        .count();
+    assert!(
+        bulk_live <= cliora_mobile_lib::connection::MAX_CONCURRENT_HOSTS,
+        "connect_enabled_hosts exceeded MAX_CONCURRENT_HOSTS: {bulk_live}"
+    );
+
+    manager.disconnect_all().await;
+    for (_, srv) in live_servers {
+        srv.stop().await;
+    }
+    offline_srv_back.stop().await;
+    eighth_srv.stop().await;
+}

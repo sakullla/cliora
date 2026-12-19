@@ -2161,6 +2161,112 @@ test('R1 & R2: strips Windows verbatim prefixes, handles mixed slashes/UNC paren
   assert.equal(req.directory, 'C:\\Users\\dev\\cliora');
   assert.equal(req.worktree_path, 'C:\\Users\\dev\\cliora-wt');
 
+  // Defense-in-depth: pre-upgrade Windows MRU & older-host catalog project/worktree paths strip \\?\
+  const mruMem = new Map();
+  const mruStore = {
+    getItem: (k) => mruMem.get(k) ?? null,
+    setItem: (k, v) => { mruMem.set(k, v); },
+    removeItem: (k) => { mruMem.delete(k); },
+  };
+  mruStore.setItem(
+    buildLauncherMruStorageKey('win-host'),
+    JSON.stringify({
+      targetId: 'local',
+      locationKind: 'custom',
+      projectId: null,
+      workspaceId: null,
+      repositoryId: null,
+      directory: '\\\\?\\C:\\Users\\dev\\legacy-mru',
+      toolId: 'claude',
+      interaction: 'acp',
+      presetId: null,
+      updatedAt: 100,
+    }),
+  );
+  const loadedMru = loadLauncherMru('win-host', mruStore);
+  assert.equal(loadedMru?.directory, 'C:\\Users\\dev\\legacy-mru');
+
+  const resolvedFromRawMru = resolveInitialLauncherContext(
+    { generated_at: 1, projects: [], workspaces: [], presets: [], adapters: [] },
+    {
+      targetId: 'local',
+      locationKind: 'custom',
+      projectId: null,
+      workspaceId: null,
+      repositoryId: null,
+      directory: '\\\\?\\UNC\\fileserver\\share\\raw-mru',
+      toolId: 'claude',
+      interaction: 'acp',
+      presetId: null,
+      updatedAt: 100,
+    },
+  );
+  assert.equal(resolvedFromRawMru.customDirectory, '\\\\fileserver\\share\\raw-mru');
+
+  const extractedProjects = extractTargetProjects(
+    {
+      generated_at: 1,
+      projects: [
+        {
+          id: 'p-win',
+          name: 'WinProj',
+          path: '\\\\?\\C:\\Users\\dev\\win-proj',
+          available: true,
+          preferredTool: null,
+          lastOpened: 1,
+          modelOverrides: {},
+          selectedProfiles: {},
+          appliedProfiles: {},
+          reapplyProfiles: {},
+          worktrees: [
+            { name: 'wt-1', branch: 'feat', path: '\\\\?\\C:\\Users\\dev\\win-proj-wt', current: false },
+          ],
+        },
+      ],
+      workspaces: [],
+      presets: [],
+      adapters: [],
+    },
+    'local',
+  );
+  assert.equal(extractedProjects[0].path, 'C:\\Users\\dev\\win-proj');
+  assert.equal(extractedProjects[0].worktrees?.[0].path, 'C:\\Users\\dev\\win-proj-wt');
+
+  const extractedWsRepos = extractWorkspaceRepos(
+    [
+      {
+        id: 'ws-1',
+        name: 'WinWS',
+        repositories: [
+          {
+            id: 'repo-1',
+            name: 'Repo1',
+            locations: [
+              {
+                path: '\\\\?\\C:\\Users\\dev\\ws-repo',
+                available: true,
+                worktrees: [
+                  { name: 'wt-ws', branch: 'main', path: '\\\\?\\C:\\Users\\dev\\ws-repo-wt', current: true },
+                ],
+              },
+            ],
+          },
+        ],
+      },
+    ],
+    'local',
+  );
+  assert.equal(extractedWsRepos[0].directory, 'C:\\Users\\dev\\ws-repo');
+  assert.equal(extractedWsRepos[0].worktrees[0].path, 'C:\\Users\\dev\\ws-repo-wt');
+
+  const compatReq = buildBasicCompatLaunchRequest({
+    ...req,
+    directory: '\\\\?\\C:\\Users\\dev\\compat',
+    worktree_path: '\\\\?\\C:\\Users\\dev\\compat-wt',
+  });
+  assert.equal(compatReq.directory, 'C:\\Users\\dev\\compat');
+  assert.equal(compatReq.worktree_path, 'C:\\Users\\dev\\compat-wt');
+
   // R1: Android/iOS release manifest & plist contracts omit microphone & speech recognition
   assert.ok(!REQUIRED_ANDROID_PERMISSIONS.includes('android.permission.RECORD_AUDIO'));
   assert.ok(!OPTIONAL_ANDROID_FEATURES.includes('android.hardware.microphone'));
