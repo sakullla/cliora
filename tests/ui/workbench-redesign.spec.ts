@@ -233,11 +233,11 @@ test('verification shows the real exit and source in the turn and Git panel, wit
   const edit = toolItem('edit', { toolKind: 'edit', status: 'completed', content: [
     { type: 'diff', path: 'C:/work/a.ts', oldText: 'old', newText: 'new' },
   ] });
-  const finish = (seq: number, check: ReturnType<typeof toolItem>) => page.evaluate(({ seq, timeline }) => {
+  const finish = (seq: number, ...checks: ReturnType<typeof toolItem>[]) => page.evaluate(({ seq, timeline }) => {
     (window as any).__acpSessionState('a1', { seq, timeline });
-  }, { seq, timeline: [edit, check, agentMessage('reply', 'Done'),
+  }, { seq, timeline: [edit, ...checks, agentMessage('reply', 'Done'),
     { kind: 'turn', id: 'end-' + seq, reason: 'end_turn', turnId: 'turn-1' }] });
-  const command = (title: string, text: string) => toolItem('check', {
+  const command = (title: string, text: string, id = 'check') => toolItem(id, {
     title, toolKind: 'execute', status: 'completed', content: [{ type: 'text', text, truncated: false }],
   });
   await finish(2, command('git status', 'Exit code: 0'));
@@ -269,6 +269,21 @@ test('verification shows the real exit and source in the turn and Git panel, wit
   }
   await panel.locator('[data-check-source]').click();
   await expect(page.locator('[data-item-id="tool:check"][data-located]')).toBeInViewport();
+
+  // Turning off config output runs the compiler. An unrelated passing lint
+  // must not hide its failure in either presentation of the same turn.
+  const compile = 'tsc --showConfig false --noEmit';
+  const failed = command(compile, 'Exit code: 2', 'compile');
+  const lint = command('npm run lint', 'Exit code: 0', 'lint');
+  await finish(6, failed, lint);
+  for (const view of [panel, summary]) {
+    await expect(view.locator('[data-verification=failed]')).toBeVisible();
+    await expect(view.locator('[data-check-source="tool:compile"]')).toContainText('退出码 2');
+    await expect(view.locator('[data-check-source="tool:lint"]')).toHaveAttribute('data-result', 'passed');
+  }
+  await finish(7, failed, lint, command(compile, 'Exit code: 0', 'retry'));
+  await expect(panel.locator('[data-verification=passed]')).toBeVisible();
+  await expect(summary.locator('[data-verification=passed]')).toBeVisible();
 });
 
 test('task usage keeps per-model details separate from a reported fee and missing counters', async ({ page }) => {
