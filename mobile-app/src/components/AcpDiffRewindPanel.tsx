@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { buildNumberedDiffRows, type NumberedDiffLineRow } from '@cliora/lib/textDiff';
 import {
   diffHunkRanges,
@@ -41,10 +41,15 @@ import type {
   RewindTarget,
 } from '../types/companion';
 
+export type DiffFileJumpRequest = {
+  path: string;
+  nonce: number;
+};
+
 type AcpDiffRewindPanelProps = {
   sessionId: string;
   directory?: string | null;
-  initialSelectedPath?: string | null;
+  selectedFileRequest?: DiffFileJumpRequest | null;
   capabilities: CapabilitySet;
   canSubmitComments?: boolean;
   refreshToken: number;
@@ -121,7 +126,7 @@ function resolveMatchingFilePath(
 export function AcpDiffRewindPanel({
   sessionId,
   directory,
-  initialSelectedPath,
+  selectedFileRequest,
   capabilities,
   canSubmitComments = capabilities.canWriteSession,
   refreshToken,
@@ -171,6 +176,14 @@ export function AcpDiffRewindPanel({
     [sessionComments, selectedPath, directory],
   );
 
+  const selectedFileRequestRef = useRef<DiffFileJumpRequest | null>(selectedFileRequest ?? null);
+  selectedFileRequestRef.current = selectedFileRequest ?? null;
+  const lastHandledJumpNonceRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    lastHandledJumpNonceRef.current = null;
+  }, [sessionId]);
+
   const loadAll = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -183,9 +196,12 @@ export function AcpDiffRewindPanel({
       setCheckpoints(cpRes);
       if (diffRes.files.length > 0) {
         setSelectedPath((prev) => {
+          const req = selectedFileRequestRef.current;
+          const pendingPath =
+            req && req.nonce !== lastHandledJumpNonceRef.current ? req.path : null;
           const preferred = resolveMatchingFilePath(
             diffRes.files,
-            initialSelectedPath,
+            pendingPath,
             directory,
           );
           if (preferred && !prev) return preferred;
@@ -202,20 +218,23 @@ export function AcpDiffRewindPanel({
     } finally {
       setLoading(false);
     }
-  }, [sessionId, initialSelectedPath, directory]);
+  }, [sessionId, directory]);
 
   useEffect(() => {
     void loadAll();
   }, [loadAll, refreshToken]);
 
-  // Honor explicit file jump requests from timeline inline changed-file chips
+  // Honor each explicit file jump request from timeline inline changed-file chips at most once
   useEffect(() => {
-    if (!initialSelectedPath || !changes?.files.length) return;
-    const matched = resolveMatchingFilePath(changes.files, initialSelectedPath, directory);
+    if (!selectedFileRequest || loading || changes === null) return;
+    if (selectedFileRequest.nonce === lastHandledJumpNonceRef.current) return;
+    lastHandledJumpNonceRef.current = selectedFileRequest.nonce;
+    if (changes.files.length === 0) return;
+    const matched = resolveMatchingFilePath(changes.files, selectedFileRequest.path, directory);
     if (matched) {
       setSelectedPath(matched);
     }
-  }, [initialSelectedPath, changes, directory]);
+  }, [selectedFileRequest, loading, changes, directory]);
 
   useEffect(() => {
     setCommentTarget(null);
@@ -826,8 +845,6 @@ export function AcpDiffRewindPanel({
                           <div className={`diff-row diff-row--${row.kind}`}>
                             <span className="diff-row__ln">{row.oldLine ?? ''}</span>
                             <span className="diff-row__ln">{row.newLine ?? ''}</span>
-                            <span className="diff-row__sign">{prefix}</span>
-                            <span className="diff-row__code">{renderWordDiffCode(row)}</span>
                             <button
                               type="button"
                               className="diff-row__comment-btn"
@@ -837,6 +854,8 @@ export function AcpDiffRewindPanel({
                             >
                               +
                             </button>
+                            <span className="diff-row__sign">{prefix}</span>
+                            <span className="diff-row__code">{renderWordDiffCode(row)}</span>
                           </div>
                           {lineComments.length > 0 && (
                             <div className="diff-comment-slot">

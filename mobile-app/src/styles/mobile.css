@@ -2390,7 +2390,13 @@ textarea:focus-visible {
   overflow-wrap: anywhere;
 }
 
+.diff-lines--scroll .diff-row {
+  width: max-content;
+  min-width: 100%;
+}
+
 .diff-lines--scroll .diff-row__code {
+  flex: 1 0 auto;
   white-space: pre;
 }
 
@@ -6544,7 +6550,7 @@ html[data-keyboard-open="true"] .sheet__footer {
 .diff-row__comment-btn {
   width: 20px;
   height: 20px;
-  margin-left: 4px;
+  margin: 0 2px;
   padding: 0;
   border: 1px solid transparent;
   border-radius: var(--radius-xs);

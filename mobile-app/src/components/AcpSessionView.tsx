@@ -64,7 +64,7 @@ import {
   needsEndpointPostReconnectResume,
 } from './AcpComposerExtras';
 import { AcpContextChip } from './AcpContextChip';
-import { AcpDiffRewindPanel } from './AcpDiffRewindPanel';
+import { AcpDiffRewindPanel, type DiffFileJumpRequest } from './AcpDiffRewindPanel';
 import { AcpQueuePanel } from './AcpQueuePanel';
 import {
   AcpExportSheet,
@@ -271,7 +271,7 @@ export function AcpSessionView({
   const [subTab, setSubTab] = useState<AcpSubTab>('chat');
   const [inspectorOpen, setInspectorOpen] = useState(true);
   const [inspectorTab, setInspectorTab] = useState<AcpInspectorTab>('diff');
-  const [selectedDiffPath, setSelectedDiffPath] = useState<string | null>(null);
+  const [selectedDiffRequest, setSelectedDiffRequest] = useState<DiffFileJumpRequest | null>(null);
   const [acpFontSize, setAcpFontSize] = useState<number>(() => loadAcpFontSize());
   const [sendShortcutOverride, setSendShortcutOverride] = useState<SendShortcutMode | null>(() =>
     loadSendShortcutPreference(),
@@ -743,7 +743,7 @@ export function AcpSessionView({
 
   const handleOpenDiffFile = useCallback(
     (path: string) => {
-      setSelectedDiffPath(path);
+      setSelectedDiffRequest((prev) => ({ path, nonce: (prev?.nonce ?? 0) + 1 }));
       if (isWide) {
         setInspectorTab('diff');
         setInspectorOpen(true);
@@ -1518,7 +1518,7 @@ export function AcpSessionView({
             <AcpDiffRewindPanel
               sessionId={snapshot.id}
               directory={snapshot.directory}
-              initialSelectedPath={selectedDiffPath}
+              selectedFileRequest={selectedDiffRequest}
               capabilities={capabilities}
               canSubmitComments={canCompose && sessionLive}
               refreshToken={worktreeRefreshToken}
@@ -2380,7 +2380,7 @@ export function AcpSessionView({
                 <AcpDiffRewindPanel
                   sessionId={snapshot.id}
                   directory={snapshot.directory}
-                  initialSelectedPath={selectedDiffPath}
+                  selectedFileRequest={selectedDiffRequest}
                   capabilities={capabilities}
                   canSubmitComments={canCompose && sessionLive}
                   refreshToken={worktreeRefreshToken}

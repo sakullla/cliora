@@ -93,33 +93,47 @@ export const SyntaxCodeRuns = memo(function SyntaxCodeRuns({
 }) {
   const canonicalLang = useMemo(() => highlightLanguage(language ?? null), [language]);
   const eligible = Boolean(canonicalLang && code.length > 0 && code.length <= HIGHLIGHT_LIMIT);
-  const [runs, setRuns] = useState<HighlightRun[] | null>(null);
+  const [highlighted, setHighlighted] = useState<{
+    code: string;
+    lang: string;
+    runs: HighlightRun[];
+  } | null>(null);
 
   useEffect(() => {
     if (!eligible || !canonicalLang) {
-      setRuns(null);
+      setHighlighted(null);
       return;
     }
     let cancelled = false;
     void highlight(code, canonicalLang)
       .then((result) => {
-        if (!cancelled) setRuns(result);
+        if (!cancelled) {
+          setHighlighted(result ? { code, lang: canonicalLang, runs: result } : null);
+        }
       })
       .catch(() => {
-        if (!cancelled) setRuns(null);
+        if (!cancelled) setHighlighted(null);
       });
     return () => {
       cancelled = true;
     };
   }, [code, canonicalLang, eligible]);
 
-  if (!runs || runs.length === 0) {
+  const activeRuns =
+    eligible &&
+    highlighted &&
+    highlighted.code === code &&
+    highlighted.lang === canonicalLang
+      ? highlighted.runs
+      : null;
+
+  if (!activeRuns || activeRuns.length === 0) {
     return <code data-highlighted="false">{renderSearchMarkedText(code, searchQuery)}</code>;
   }
 
   return (
     <code data-highlighted="true" data-highlight-lang={canonicalLang ?? undefined}>
-      {runs.map((run, idx) =>
+      {activeRuns.map((run, idx) =>
         run.className ? (
           <span key={idx} className={run.className}>
             {renderSearchMarkedText(run.text, searchQuery)}

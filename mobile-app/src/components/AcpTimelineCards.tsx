@@ -183,6 +183,12 @@ function looksLikeJson(raw: string): boolean {
   );
 }
 
+function textContainsQuery(text: string | null | undefined, query?: string): boolean {
+  const trimmed = query?.trim() ?? '';
+  if (!trimmed || !text) return false;
+  return text.toLowerCase().includes(trimmed.toLowerCase());
+}
+
 type InlineDiffBlockProps = {
   path: string;
   change: string;
@@ -191,6 +197,7 @@ type InlineDiffBlockProps = {
   isBinary?: boolean;
   truncated?: boolean;
   searchQuery?: string;
+  forceOpen?: boolean;
   testId: string;
 };
 
@@ -202,15 +209,17 @@ function InlineDiffBlock({
   isBinary,
   truncated,
   searchQuery,
+  forceOpen = false,
   testId,
 }: InlineDiffBlockProps) {
   const { t } = useMobileI18n();
   const [expanded, setExpanded] = useState(false);
+  const isExpanded = expanded || forceOpen;
 
   const rows = useMemo(() => {
-    if (!expanded || isBinary) return [];
+    if (!isExpanded || isBinary) return [];
     return buildNumberedDiffRows(oldText ?? '', newText ?? '', { context: 3 }).rows;
-  }, [expanded, isBinary, oldText, newText]);
+  }, [isExpanded, isBinary, oldText, newText]);
 
   const lnDigits = useMemo(() => computeDiffLineNumberDigits(rows), [rows]);
 
@@ -229,14 +238,15 @@ function InlineDiffBlock({
             type="button"
             className="btn btn--xs btn--ghost inline-diff-box__toggle"
             onClick={() => setExpanded((prev) => !prev)}
+            aria-expanded={isExpanded}
             data-testid={`${testId}-toggle`}
           >
-            {expanded ? t('acp.tool.diffCollapse') : t('acp.tool.diffExpand')}
+            {isExpanded ? t('acp.tool.diffCollapse') : t('acp.tool.diffExpand')}
           </button>
         )}
       </div>
 
-      {expanded && !isBinary && rows.length > 0 && (
+      {isExpanded && !isBinary && rows.length > 0 && (
         <div
           className="diff-lines diff-lines--wrap inline-diff-box__lines"
           style={{ ['--diff-ln-width' as string]: `${lnDigits}.2ch` }}
@@ -720,6 +730,11 @@ export function AcpTimelineCards({
                 );
               }
               if (block.type === 'diff') {
+                const diffForceOpen =
+                  forcedOpen &&
+                  Boolean(searchQuery?.trim()) &&
+                  (textContainsQuery(block.oldText, searchQuery) ||
+                    textContainsQuery(block.newText, searchQuery));
                 return (
                   <InlineDiffBlock
                     key={i}
@@ -730,6 +745,7 @@ export function AcpTimelineCards({
                     isBinary={block.isBinary}
                     truncated={block.truncated}
                     searchQuery={searchQuery}
+                    forceOpen={diffForceOpen}
                     testId={`tool-diff-${item.id}-${i}`}
                   />
                 );
@@ -1202,6 +1218,12 @@ export function AcpTimelineCards({
             newText={item.diff.newText}
             truncated={item.diff.truncated}
             searchQuery={searchQuery}
+            forceOpen={
+              Boolean(forceExpandedItems?.has(item.id)) &&
+              Boolean(searchQuery?.trim()) &&
+              (textContainsQuery(item.diff.oldText, searchQuery) ||
+                textContainsQuery(item.diff.newText, searchQuery))
+            }
             testId={`access-diff-${item.id}`}
           />
         )}
@@ -1256,16 +1278,19 @@ export function AcpTimelineCards({
     const embedded = Boolean(options?.embedded);
     const dispatch = options?.dispatch;
     const summaryView = subagentSummaryView(item.summary);
-    const forcedOpen = Boolean(forceExpandedSegments?.has(segmentId));
+    const historyKey = `${snapshot.id}:${item.sessionId}`;
+    const historyState = subagentHistoryMap[historyKey];
+    const displayedChildren = mergeTimelineItems(children, historyState?.items ?? []);
+    const forcedOpen =
+      Boolean(forceExpandedSegments?.has(segmentId)) ||
+      Boolean(forceExpandedItems?.has(item.id)) ||
+      Boolean(dispatch && forceExpandedItems?.has(dispatch.id)) ||
+      displayedChildren.some((c) => Boolean(forceExpandedItems?.has(c.id)));
     const isLiveState =
       item.state === 'running' || item.state === 'requires_action' || !item.state;
     const defaultOpen = !embedded && (item.state === 'running' || summaryView.status === 'failed');
     const isOpen =
       forcedOpen || (segmentId in expandedSegments ? expandedSegments[segmentId] : defaultOpen);
-
-    const historyKey = `${snapshot.id}:${item.sessionId}`;
-    const historyState = subagentHistoryMap[historyKey];
-    const displayedChildren = mergeTimelineItems(children, historyState?.items ?? []);
 
     const canCancel =
       capabilities.canWriteSession &&
@@ -1304,17 +1329,20 @@ export function AcpTimelineCards({
         historyState.status === 'error' ||
         historyState.nextOffset != null);
 
+    const subagentSearchClass =
+      itemSearchClass(item.id) || (dispatch ? itemSearchClass(dispatch.id) : '');
+
     return (
       <div
         key={segmentId}
         className={`subagent-card ${embedded ? 'subagent-card--embedded' : ''} ${
           isLiveState ? 'subagent-card--live' : ''
-        }${itemSearchClass(item.id)}`}
+        }${subagentSearchClass}`}
         data-testid={`acp-subagent-${item.id}`}
         data-item-id={item.id}
         data-subagent-state={item.state || 'idle'}
       >
-        <div className="subagent-card__head">
+        <div className="subagent-card__head" data-item-id={dispatch?.id}>
           <button
             type="button"
             className="subagent-card__toggle"
