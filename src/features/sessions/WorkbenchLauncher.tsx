@@ -29,6 +29,8 @@ import type { RemoteTarget } from '../../types/remote';
 import type { McpDefinition } from '../../types/resources';
 import type { BusinessWorkspace } from '../../types/workspaces';
 import { PromptPicker } from './PromptPicker';
+import { CompareLauncherPanel } from './compare/CompareLauncherPanel';
+import type { CompareCandidateSpec } from './compare/compareGroupModel';
 import {
   presetToAdvancedState,
   stateToPresetDraft,
@@ -230,6 +232,14 @@ export type WorkbenchLauncherProps = {
   onPickAdditionalFolder?: () => Promise<string | null>;
   presetStore?: AcpPresetStore;
   loadMcpDefinitions?: () => Promise<McpDefinition[]>;
+
+  // Multi-Agent Parallel Worktree Compare mode (R13)
+  compareMode?: boolean;
+  onToggleCompareMode?: (enabled: boolean) => void;
+  compareCandidates?: CompareCandidateSpec[];
+  onChangeCompareCandidates?: (next: CompareCandidateSpec[]) => void;
+  onLaunchCompare?: () => void;
+  compareLaunching?: boolean;
 };
 
 export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
@@ -298,6 +308,12 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
     dialogTaskLine,
     basePreview,
     baseDefaultRef = null,
+    compareMode = false,
+    onToggleCompareMode,
+    compareCandidates = [],
+    onChangeCompareCandidates,
+    onLaunchCompare,
+    compareLaunching = false,
     baseBusy,
     baseError,
     baseStale,
@@ -1369,6 +1385,21 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                       onChange={onChoosePlace}
                     />
                   )}
+
+                  {/* Multi-Agent Same-Prompt Parallel Worktree Compare toggle (R13) */}
+                  {!endpointId && onToggleCompareMode && (
+                    <button
+                      type="button"
+                      className={styles.advancedTrigger}
+                      data-launcher-compare-toggle=""
+                      aria-pressed={compareMode}
+                      data-active={compareMode ? 'true' : undefined}
+                      onClick={() => onToggleCompareMode(!compareMode)}
+                    >
+                      <Icon name="migration" size={13} />
+                      <span>{t('sessions.compareToggleLabel')}</span>
+                    </button>
+                  )}
                 </div>
 
                 {/* Lightweight Advanced options modal trigger */}
@@ -1393,6 +1424,21 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                   </div>
                 )}
               </div>
+
+              {/* Multi-Agent Same-Prompt Parallel Worktree Compare configuration (R13) */}
+              {!endpointId && compareMode && onChangeCompareCandidates && onLaunchCompare && (
+                <CompareLauncherPanel
+                  tools={terminalTools}
+                  isRemote={activeTargetId !== 'local'}
+                  isGitRepo={Boolean(prepareDirectory && basePreview?.available)}
+                  basePreview={basePreview}
+                  prompt={initialPrompt}
+                  candidates={compareCandidates}
+                  launching={compareLaunching || launching}
+                  onChangeCandidates={onChangeCompareCandidates}
+                  onLaunchCompare={onLaunchCompare}
+                />
+              )}
 
               {/* Inline Worktree controls (Base, Branch, Prepare summary & Copy files) on main canvas (R1) */}
               {worktreeOptions && prepareDirectory && (

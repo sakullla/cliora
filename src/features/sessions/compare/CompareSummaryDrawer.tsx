@@ -1,0 +1,419 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useTranslation } from 'react-i18next';
+import { Icon } from '../../../components/Icon';
+import { ToolIcon } from '../../../components/ToolIcon';
+import type { AcpSessionSnapshot, AcpWorktreeChanges } from '../../../types/acp';
+import type { WorkbenchSession, WorktreeCleanupInspection } from '../../../types/launch';
+import {
+  computeCandidateMetrics,
+  planRejectedWorktreeCleanup,
+  type CompareAdoptHandoff,
+  type CompareCandidateRecord,
+  type CompareGroup,
+} from './compareGroupModel';
+import styles from './Compare.module.css';
+
+export type CompareSummaryDrawerProps = {
+  open: boolean;
+  group: CompareGroup | null;
+  sessionsById: ReadonlyMap<string, WorkbenchSession>;
+  snapshotsById: ReadonlyMap<string, AcpSessionSnapshot>;
+  onFetchChanges: (sessionId: string) => Promise<AcpWorktreeChanges | null>;
+  onInspectWorktreeCleanup: (worktreePath: string, excludeSessionId: string | null) => Promise<WorktreeCleanupInspection>;
+  onCleanupWorktree: (worktreePath: string, confirm: boolean, sessionId: string | null) => Promise<void>;
+  onInspectDiff: (sessionId: string) => void;
+  onFocusGrid: (group: CompareGroup) => void;
+  /** Clean handoff hook to adopt a candidate (and hand off to R1 Git merge/commit/PR). */
+  onAdoptCandidate: (handoff: CompareAdoptHandoff) => void;
+  onCandidatesCleaned: (groupId: string, candidateIds: ReadonlySet<string>) => void;
+  onClose: () => void;
+};
+
+function formatDuration(ms: number): string {
+  const secs = Math.max(0, Math.round(ms / 1000));
+  if (secs < 60) return `${secs}s`;
+  const mins = Math.floor(secs / 60);
+  const rem = secs % 60;
+  return `${mins}m ${rem}s`;
+}
+
+/**
+ * Unified Compare Summary drawer (R13) displaying per-candidate status, changed files,
+ * +/- lines, duration, usage, 1-click "Adopt candidate", and safe rejected Worktree cleanup.
+ */
+export function CompareSummaryDrawer({
+  open,
+  group,
+  sessionsById,
+  snapshotsById,
+  onFetchChanges,
+  onInspectWorktreeCleanup,
+  onCleanupWorktree,
+  onInspectDiff,
+  onFocusGrid,
+  onAdoptCandidate,
+  onCandidatesCleaned,
+  onClose,
+}: CompareSummaryDrawerProps) {
+  const { t } = useTranslation();
+  const [changesBySession, setChangesBySession] = useState<Record<string, AcpWorktreeChanges | null>>({});
+  const [loadingChanges, setLoadingChanges] = useState(false);
+  const [inspections, setInspections] = useState<Record<string, WorktreeCleanupInspection | null>>({});
+  const [selectedCleanupIds, setSelectedCleanupIds] = useState<Set<string>>(() => new Set());
+  const [confirmedDirtyIds, setConfirmedDirtyIds] = useState<Set<string>>(() => new Set());
+  const [cleaning, setCleaning] = useState(false);
+  const [cleanupFeedback, setCleanupFeedback] = useState('');
+  const [cleanupError, setCleanupError] = useState('');
+
+  const fetchChangesRef = useRef(onFetchChanges);
+  fetchChangesRef.current = onFetchChanges;
+  const inspectCleanupRef = useRef(onInspectWorktreeCleanup);
+  inspectCleanupRef.current = onInspectWorktreeCleanup;
+  const groupId = group?.id ?? null;
+  const adoptedCandidateId = group?.adoptedCandidateId ?? null;
+  const candidateKey = group?.candidates.map((item) => `${item.id}:${item.sessionId ?? ''}:${item.cleanedUp ? 1 : 0}`).join('|') ?? '';
+
+  useEffect(() => {
+    if (!open || !groupId) return undefined;
+    setCleanupFeedback('');
+    setCleanupError('');
+    return undefined;
+  }, [open, groupId]);
+
+  useEffect(() => {
+    if (!open || !group) return undefined;
+    let cancelled = false;
+    setLoadingChanges(true);
+    const ids = group.candidates.map((item) => item.sessionId).filter((id): id is string => Boolean(id));
+    void Promise.all(
+      ids.map(async (sessionId) => {
+        try {
+          const result = await fetchChangesRef.current(sessionId);
+          return [sessionId, result] as const;
+        } catch {
+          return [sessionId, null] as const;
+        }
+      }),
+    ).then((entries) => {
+      if (cancelled) return;
+      const next: Record<string, AcpWorktreeChanges | null> = {};
+      for (const [id, value] of entries) next[id] = value;
+      setChangesBySession(next);
+      setLoadingChanges(false);
+    });
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, groupId]);
+
+  useEffect(() => {
+    if (!open || !group || !adoptedCandidateId) return undefined;
+    let cancelled = false;
+    const rejected = group.candidates.filter(
+      (item) => item.id !== adoptedCandidateId && !item.cleanedUp && item.worktreePath,
+    );
+    setSelectedCleanupIds(new Set(rejected.map((item) => item.id)));
+    setConfirmedDirtyIds(new Set());
+    void Promise.all(
+      rejected.map(async (candidate) => {
+        try {
+          const info = await inspectCleanupRef.current(candidate.worktreePath!, candidate.sessionId);
+          return [candidate.id, info] as const;
+        } catch {
+          return [candidate.id, null] as const;
+        }
+      }),
+    ).then((entries) => {
+      if (cancelled) return;
+      const next: Record<string, WorktreeCleanupInspection | null> = {};
+      for (const [id, value] of entries) next[id] = value;
+      setInspections(next);
+    });
+    return () => { cancelled = true; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, groupId, adoptedCandidateId, candidateKey]);
+
+  const metrics = useMemo(() => {
+    if (!group) return [];
+    return group.candidates.map((candidate) => {
+      const session = candidate.sessionId ? sessionsById.get(candidate.sessionId) : undefined;
+      const snapshot = candidate.sessionId ? snapshotsById.get(candidate.sessionId) : undefined;
+      const changes = candidate.sessionId ? changesBySession[candidate.sessionId] ?? null : null;
+      return computeCandidateMetrics(candidate, {
+        snapshot: snapshot ?? null,
+        running: session?.running,
+        exitCode: session?.exitCode,
+        changes,
+      });
+    });
+  }, [group, sessionsById, snapshotsById, changesBySession]);
+
+  const cleanupPlan = useMemo(() => {
+    if (!group || !group.adoptedCandidateId) return [];
+    return planRejectedWorktreeCleanup(group, group.adoptedCandidateId, inspections);
+  }, [group, inspections]);
+
+  if (!open || !group) return null;
+
+  function handleAdopt(candidate: CompareCandidateRecord) {
+    if (!group || !candidate.sessionId) return;
+    const rejectedCandidateIds = group.candidates
+      .filter((item) => item.id !== candidate.id)
+      .map((item) => item.id);
+    onAdoptCandidate({
+      groupId: group.id,
+      candidate,
+      sessionId: candidate.sessionId,
+      worktreePath: candidate.worktreePath,
+      branch: candidate.branch,
+      baseRef: group.baseRef,
+      rejectedCandidateIds,
+    });
+  }
+
+  async function handleCleanupRejected() {
+    if (!group || !group.adoptedCandidateId || cleaning) return;
+    const targets = cleanupPlan.filter(
+      (item) => selectedCleanupIds.has(item.candidateId) && !item.blockedReason,
+    );
+    if (!targets.length) return;
+    // Refuse to force-clean dirty/unmerged worktrees unless explicitly confirmed.
+    const unconfirmedDirty = targets.find((item) => item.requiresForceConfirm && !confirmedDirtyIds.has(item.candidateId));
+    if (unconfirmedDirty) {
+      setCleanupError(t('sessions.compareCleanupConfirmNeeded', { name: unconfirmedDirty.label }));
+      return;
+    }
+    setCleaning(true);
+    setCleanupError('');
+    setCleanupFeedback('');
+    const cleaned = new Set<string>();
+    const failures: string[] = [];
+    for (const item of targets) {
+      try {
+        await onCleanupWorktree(item.worktreePath, item.requiresForceConfirm, item.sessionId);
+        cleaned.add(item.candidateId);
+      } catch (err) {
+        failures.push(`${item.label}: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    }
+    if (cleaned.size > 0) {
+      onCandidatesCleaned(group.id, cleaned);
+      setCleanupFeedback(t('sessions.compareCleanupSucceeded', { count: cleaned.size }));
+    }
+    if (failures.length > 0) {
+      setCleanupError(failures.join('; '));
+    }
+    setCleaning(false);
+  }
+
+  const statusText = (status: string) => {
+    switch (status) {
+      case 'running': return t('sessions.compareStatusRunning');
+      case 'needs_input': return t('sessions.compareStatusNeedsInput');
+      case 'completed': return t('sessions.compareStatusCompleted');
+      case 'failed': return t('sessions.compareStatusFailed');
+      case 'stopped': return t('sessions.compareStatusStopped');
+      default: return t('sessions.compareStatusLaunching');
+    }
+  };
+
+  return (
+    <div
+      className={styles.drawerBackdrop}
+      role="presentation"
+      onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}
+    >
+      <section
+        className={styles.summaryDrawer}
+        role="dialog"
+        aria-modal="true"
+        aria-label={t('sessions.compareSummaryTitle')}
+        data-compare-summary-drawer=""
+      >
+        <header className={styles.summaryHeader}>
+          <div className={styles.summaryHeaderMeta}>
+            <h3>{t('sessions.compareSummaryTitle')} · {group.title}</h3>
+            <p className={styles.summaryPrompt} title={group.prompt}>{group.prompt}</p>
+            <span className={styles.branchLine}>
+              {t('sessions.compareBaseRef', { ref: group.baseRef })} · {t('sessions.compareCandidateCount', { count: group.candidates.length })}
+            </span>
+          </div>
+          <div className={styles.cardActions}>
+            <button type="button" className={styles.secondaryBtn} data-compare-open-grid="" onClick={() => { onFocusGrid(group); onClose(); }}>
+              <Icon name="migration" size={12} />
+              <span>{t('sessions.compareOpenInGrid')}</span>
+            </button>
+            <button type="button" className={styles.secondaryBtn} data-compare-summary-close="" onClick={onClose}>
+              <Icon name="close" size={12} />
+              <span>{t('common.dialog.close')}</span>
+            </button>
+          </div>
+        </header>
+
+        <div className={styles.summaryBody}>
+          {loadingChanges && (
+            <div className={styles.panelSubtitle} role="status">{t('sessions.compareLoadingMetrics')}</div>
+          )}
+
+          <div className={styles.cardsGrid}>
+            {metrics.map((metric) => {
+              const { candidate } = metric;
+              const adopted = group.adoptedCandidateId === candidate.id;
+              return (
+                <article
+                  key={candidate.id}
+                  className={styles.candidateCard}
+                  data-compare-summary-card={candidate.id}
+                  data-adopted={adopted ? 'true' : undefined}
+                >
+                  <div className={styles.cardHead}>
+                    <div className={styles.cardTitle}>
+                      <ToolIcon toolId={candidate.toolId} size={15} />
+                      <strong>{candidate.label}</strong>
+                    </div>
+                    <span className={styles.statusPill} data-status={metric.status}>
+                      {adopted ? t('sessions.compareAdoptedBadge') : statusText(metric.status)}
+                    </span>
+                  </div>
+
+                  {candidate.branch && (
+                    <div className={styles.branchLine} title={candidate.worktreePath ?? undefined}>
+                      {candidate.branch}
+                    </div>
+                  )}
+
+                  {candidate.launchError ? (
+                    <div className={styles.cleanupWarn}>{candidate.launchError}</div>
+                  ) : (
+                    <div className={styles.statsRow}>
+                      <span data-compare-files-count="">{t('sessions.compareFilesChanged', { count: metric.changedFiles })}</span>
+                      <span className={styles.diffPlus}>+{metric.additions}</span>
+                      <span className={styles.diffMinus}>-{metric.deletions}</span>
+                      <span>{formatDuration(metric.durationMs)}</span>
+                      {metric.tokensUsed != null && (
+                        <span>{t('sessions.compareTokensUsed', { count: metric.tokensUsed })}</span>
+                      )}
+                      {metric.costUsd != null && (
+                        <span>${metric.costUsd.toFixed(4)}</span>
+                      )}
+                    </div>
+                  )}
+
+                  <div className={styles.cardActions}>
+                    <button
+                      type="button"
+                      className={styles.secondaryBtn}
+                      data-compare-inspect-diff={candidate.id}
+                      disabled={!candidate.sessionId}
+                      onClick={() => { if (candidate.sessionId) { onInspectDiff(candidate.sessionId); onClose(); } }}
+                    >
+                      <Icon name="gitCompare" size={12} />
+                      <span>{t('sessions.compareInspectDiff')}</span>
+                    </button>
+                    <button
+                      type="button"
+                      className={styles.primaryBtn}
+                      data-compare-adopt={candidate.id}
+                      disabled={!candidate.sessionId || Boolean(candidate.launchError)}
+                      onClick={() => handleAdopt(candidate)}
+                    >
+                      <Icon name="check" size={12} />
+                      <span>{adopted ? t('sessions.compareAdoptedAction') : t('sessions.compareAdoptAction')}</span>
+                    </button>
+                  </div>
+                </article>
+              );
+            })}
+          </div>
+
+          {cleanupFeedback && cleanupPlan.length === 0 && (
+            <div className={styles.cleanupSection} data-compare-cleanup-section="">
+              <div className={styles.cleanupDone} role="status" data-compare-cleanup-done="">{cleanupFeedback}</div>
+            </div>
+          )}
+
+          {group.adoptedCandidateId && cleanupPlan.length > 0 && (
+            <section className={styles.cleanupSection} data-compare-cleanup-section="">
+              <h4>{t('sessions.compareCleanupTitle')}</h4>
+              <div className={styles.panelSubtitle}>{t('sessions.compareCleanupDesc')}</div>
+              {cleanupPlan.map((item) => {
+                const checked = selectedCleanupIds.has(item.candidateId);
+                const dirtyConfirmed = confirmedDirtyIds.has(item.candidateId);
+                return (
+                  <div key={item.candidateId} className={styles.cleanupRow} data-compare-cleanup-row={item.candidateId}>
+                    <div>
+                      <label style={{ display: 'flex', alignItems: 'center', gap: 6, cursor: item.blockedReason ? 'not-allowed' : 'pointer' }}>
+                        <input
+                          type="checkbox"
+                          checked={checked && !item.blockedReason}
+                          disabled={Boolean(item.blockedReason) || cleaning}
+                          onChange={(event) => {
+                            setSelectedCleanupIds((prev) => {
+                              const next = new Set(prev);
+                              if (event.target.checked) next.add(item.candidateId);
+                              else next.delete(item.candidateId);
+                              return next;
+                            });
+                          }}
+                        />
+                        <strong>{item.label}</strong>
+                        {item.branch && <span className={styles.branchLine}>({item.branch})</span>}
+                      </label>
+                      {item.blockedReason && (
+                        <div className={styles.cleanupWarn}>{t('sessions.compareCleanupBlocked')}</div>
+                      )}
+                      {item.requiresForceConfirm && !item.blockedReason && (
+                        <div className={styles.cleanupWarn}>
+                          <div>
+                            {t('sessions.compareCleanupDirtyWarn', {
+                              dirty: item.inspection?.dirtyFiles.length ?? 0,
+                              unmerged: item.inspection?.unmergedCommits.length ?? 0,
+                            })}
+                          </div>
+                          {checked && (
+                            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, marginTop: 4 }}>
+                              <input
+                                type="checkbox"
+                                data-compare-confirm-dirty={item.candidateId}
+                                checked={dirtyConfirmed}
+                                disabled={cleaning}
+                                onChange={(event) => {
+                                  setConfirmedDirtyIds((prev) => {
+                                    const next = new Set(prev);
+                                    if (event.target.checked) next.add(item.candidateId);
+                                    else next.delete(item.candidateId);
+                                    return next;
+                                  });
+                                }}
+                              />
+                              <span>{t('sessions.compareCleanupConfirmDirty')}</span>
+                            </label>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+
+              {cleanupError && <div className={styles.cleanupWarn} role="alert" data-compare-cleanup-error="">{cleanupError}</div>}
+              {cleanupFeedback && <div className={styles.cleanupDone} role="status" data-compare-cleanup-done="">{cleanupFeedback}</div>}
+
+              <div>
+                <button
+                  type="button"
+                  className={styles.secondaryBtn}
+                  data-compare-cleanup-submit=""
+                  disabled={cleaning || selectedCleanupIds.size === 0}
+                  onClick={() => void handleCleanupRejected()}
+                >
+                  <Icon name="trash" size={12} />
+                  <span>{cleaning ? t('sessions.compareCleaning') : t('sessions.compareCleanupSelected')}</span>
+                </button>
+              </div>
+            </section>
+          )}
+        </div>
+      </section>
+    </div>
+  );
+}

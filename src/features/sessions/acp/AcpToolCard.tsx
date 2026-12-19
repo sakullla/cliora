@@ -35,6 +35,7 @@ export const AcpToolCard = memo(function AcpToolCard({
   onKillTerminal,
   onCancelWorkItem,
   onOpenPath,
+  onSideChat,
   dockedApproval = false,
   onFocusDock,
   forceOpen = false,
@@ -52,6 +53,7 @@ export const AcpToolCard = memo(function AcpToolCard({
   /** Stops this one call; present only where the object published `cancel`. */
   onCancelWorkItem?: (kind: 'tool' | 'terminal' | 'session', target: string, subagent: string | null) => Promise<void>;
   onOpenPath?: (target: string, options?: { allowOutside?: boolean }) => Promise<void>;
+  onSideChat?: (context: { snippet: string; snippetLabel?: string }) => void;
   /** When true, a live permission request is handled by AcpActionDock and renders here as a lightweight status receipt. */
   dockedApproval?: boolean;
   /** Expands and focuses the bottom Action Dock on this permission request. */
@@ -185,6 +187,20 @@ export const AcpToolCard = memo(function AcpToolCard({
         {arriving && <span className={styles.toolInput} data-acp-raw-progress={call.rawInput?.length ?? 0}>{t('sessions.acpToolInputProgress', { count: call.rawInput?.length ?? 0 })}</span>}
       </button>
       {!waitingApproval && <AcpDuration sessionId={snapshot.id} id={call.id} running={acpIsLive(snapshot) && stepRunning(call.status)} kind="card" />}
+      {onSideChat && acpIsLive(snapshot) && <button
+        type="button"
+        className={styles.iconAction}
+        data-acp-tool-side-chat=""
+        aria-label={t('sessions.sideChatAskTool')}
+        title={t('sessions.sideChatAskTool')}
+        onClick={(event) => {
+          event.stopPropagation();
+          const excerpt = toolOutputText(call, snapshot) || call.rawInput || title;
+          onSideChat({ snippet: excerpt, snippetLabel: title });
+        }}
+      >
+        <Icon name="chat" size={11} />
+      </button>}
       {receiptDocked
         ? null
         : quietCompleted

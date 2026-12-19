@@ -9,6 +9,51 @@ const PREFIX: &str = "workbench_session_v1:";
 /// A local conversation's waiting prompts, kept apart from its record so the
 /// restore list never reads their attachments.
 const QUEUE_PREFIX: &str = "workbench_queue_v1:";
+/// Persisted 2–4 pane desktop workbench grid layout (R10).
+const GRID_LAYOUT_KEY: &str = "workbench_grid_layout_v1";
+
+/// Saved 2–4 pane grid layout record stored alongside workbench restore state (R10).
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedGridLayout {
+    /// One of `"1"`, `"2h"`, `"2v"`, `"3c"`, `"3m"`, `"4g"`, `"4c"`.
+    pub topology: String,
+    /// Ordered session IDs placed in grid slots (bounded to 4 unique non-empty IDs).
+    #[serde(default)]
+    pub panes: Vec<String>,
+    /// Split ratio for 2-pane horizontal/vertical layouts (clamped to 0.2..=0.8).
+    #[serde(default = "default_grid_ratio")]
+    pub ratio: f64,
+}
+
+fn default_grid_ratio() -> f64 {
+    0.5
+}
+
+impl SavedGridLayout {
+    pub fn normalized(self) -> Self {
+        let topology = match self.topology.as_str() {
+            "1" | "2h" | "2v" | "3c" | "3m" | "4g" | "4c" => self.topology,
+            _ => "1".to_owned(),
+        };
+        let mut panes = Vec::with_capacity(4);
+        for id in self.panes {
+            let trimmed = id.trim();
+            if !trimmed.is_empty() && !panes.iter().any(|existing| existing == trimmed) {
+                panes.push(trimmed.to_owned());
+                if panes.len() >= 4 {
+                    break;
+                }
+            }
+        }
+        let ratio = if self.ratio.is_finite() {
+            self.ratio.clamp(0.2, 0.8)
+        } else {
+            0.5
+        };
+        Self { topology, panes, ratio }
+    }
+}
 /// Bounds how many CLI/account contexts discover and start at the same time.
 const MAX_PARALLEL_CONTEXTS: usize = 4;
 static RESTORING: Mutex<()> = Mutex::new(());
@@ -188,6 +233,63 @@ pub fn load_queue(db: &Database, id: &str) -> Result<Option<crate::acp::queue::Q
     let text: Option<String> = db.with_read_connection(|conn| conn.query_row("SELECT value FROM app_settings WHERE key=?1",
         [format!("{QUEUE_PREFIX}{id}")], |row| row.get(0)).optional().map_err(|error| error.to_string()))?;
     Ok(text.and_then(|text| serde_json::from_str(&text).ok()))
+}
+
+/// Persist the desktop workbench 2–4 pane grid layout in `app_settings` (R10).
+pub fn save_grid_layout(db: &Database, layout: &SavedGridLayout) -> Result<(), String> {
+    let clean = layout.clone().normalized();
+    if clean.topology == "1" && clean.panes.is_empty() {
+        return db.with_connection(|conn| {
+            conn.execute("DELETE FROM app_settings WHERE key=?1", [GRID_LAYOUT_KEY])
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+        });
+    }
+    let text = serde_json::to_string(&clean).map_err(|error| error.to_string())?;
+    db.with_connection(|conn| {
+        conn.execute(
+            "INSERT INTO app_settings(key,value) VALUES(?1,?2) ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            rusqlite::params![GRID_LAYOUT_KEY, text],
+        )
+        .map(|_| ())
+        .map_err(|error| error.to_string())
+    })
+}
+
+/// Read the persisted desktop workbench grid layout, or `None` when none is saved.
+pub fn load_grid_layout(db: &Database) -> Result<Option<SavedGridLayout>, String> {
+    use rusqlite::OptionalExtension;
+    let text: Option<String> = db.with_read_connection(|conn| {
+        conn.query_row("SELECT value FROM app_settings WHERE key=?1", [GRID_LAYOUT_KEY], |row| row.get(0))
+            .optional()
+            .map_err(|error| error.to_string())
+    })?;
+    Ok(text.and_then(|raw| serde_json::from_str::<SavedGridLayout>(&raw).ok()).map(SavedGridLayout::normalized))
+}
+
+/// Remap persisted grid pane session IDs after a workbench restore produces new live IDs.
+pub fn remap_grid_layout(db: &Database, restored: &HashMap<String, String>) -> Result<Option<SavedGridLayout>, String> {
+    if restored.is_empty() {
+        return load_grid_layout(db);
+    }
+    let Some(mut layout) = load_grid_layout(db)? else {
+        return Ok(None);
+    };
+    let mut changed = false;
+    for pane in &mut layout.panes {
+        if let Some(new_id) = restored.get(pane.as_str()) {
+            if new_id != pane {
+                *pane = new_id.clone();
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        let normalized = layout.normalized();
+        save_grid_layout(db, &normalized)?;
+        return Ok(Some(normalized));
+    }
+    Ok(Some(layout))
 }
 
 /// The user closed a conversation tab: end the agent and drop its restore
@@ -1800,4 +1902,37 @@ fn performance_restore_first_and_all() {
     for id in report.restored.values() {
         let _ = crate::session_host::close(id);
     }
+}
+
+#[test]
+fn grid_layout_round_trips_normalizes_and_remaps_restored_session_ids() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = Database::open(&dir.path().join("grid.sqlite")).unwrap();
+    assert_eq!(load_grid_layout(&db).unwrap(), None);
+
+    save_grid_layout(
+        &db,
+        &SavedGridLayout {
+            topology: "4g".into(),
+            panes: vec!["s1".into(), "s2".into(), "s1".into(), "s3".into(), "s4".into(), "s5".into()],
+            ratio: 0.95,
+        },
+    )
+    .unwrap();
+
+    let loaded = load_grid_layout(&db).unwrap().unwrap();
+    assert_eq!(loaded.topology, "4g");
+    assert_eq!(loaded.panes, vec!["s1", "s2", "s3", "s4"]);
+    assert!((loaded.ratio - 0.8).abs() < 1e-9);
+
+    let mut restored = HashMap::new();
+    restored.insert("s1".into(), "live-1".into());
+    restored.insert("s3".into(), "live-3".into());
+    let remapped = remap_grid_layout(&db, &restored).unwrap().unwrap();
+    assert_eq!(remapped.panes, vec!["live-1", "s2", "live-3", "s4"]);
+    assert_eq!(load_grid_layout(&db).unwrap().unwrap().panes, vec!["live-1", "s2", "live-3", "s4"]);
+
+    // Invalid topology falls back cleanly to "1" and clearing removes the record.
+    save_grid_layout(&db, &SavedGridLayout { topology: "bogus".into(), panes: vec![], ratio: f64::NAN }).unwrap();
+    assert_eq!(load_grid_layout(&db).unwrap(), None);
 }

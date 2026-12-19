@@ -1784,9 +1784,9 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     });
     try {
       const outgoing = await prepareQueuedPromptText(submittedText);
-      await changeAcpQueue(sessionId, {
-        op: 'add', text: outgoing, attachments: attachmentPayload(items), labels: queuedLabels(fileItems), immediate,
-      });
+      await changeAcpQueue(sessionId, immediate
+        ? { op: 'addSteer', text: outgoing, attachments: attachmentPayload(items), labels: queuedLabels(fileItems) }
+        : { op: 'add', text: outgoing, attachments: attachmentPayload(items), labels: queuedLabels(fileItems), immediate: false });
     } catch (value) {
       if (fromDraft) { setError(errorText(value)); return; }
       throw value;
@@ -1823,7 +1823,10 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
       historyIndex.current = null;
       historyTextRef.current = null;
     }
-    if (immediate && live) {
+    const snap = snapshotRef.current;
+    const hasPendingApproval = snap.pending.length > 0 || snap.state === 'waiting_permission';
+    const nativeSteerSupported = Boolean(snap.agent?.sessionCapabilities?.steer);
+    if (immediate && live && !hasPendingApproval && !nativeSteerSupported) {
       onImmediateSend?.();
       onStop();
     }
@@ -1884,15 +1887,21 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     setText(text, text.length);
   }
 
-  /** "Send now" on a queued prompt: it goes first, and a running or stopping turn is stopped (resending cancel). */
+  /** "Steer / Send now" on a queued prompt: promotes it to head; NEVER cancels/bypasses pending approvals,
+   *  and skips cancelling when the agent supports native mid-turn steering (R11). */
   function sendQueuedNow(entry: QueuedPrompt) {
-    onImmediateSend?.();
+    const snap = snapshotRef.current;
+    const hasPendingApproval = snap.pending.length > 0 || snap.state === 'waiting_permission';
+    const nativeSteerSupported = Boolean(snap.agent?.sessionCapabilities?.steer);
+    if (!hasPendingApproval) onImmediateSend?.();
     if (rootRef.current?.contains(document.activeElement) && document.activeElement !== inputRef.current) {
       inputRef.current?.focus({ preventScroll: true });
     }
-    void changeAcpQueue(sessionId, { op: 'sendNow', id: entry.id }).then(() => {
-      onImmediateSend?.();
-      if (turnBusy && live) onStop();
+    void changeAcpQueue(sessionId, { op: 'steer', id: entry.id }).then(() => {
+      if (!hasPendingApproval && !nativeSteerSupported) {
+        onImmediateSend?.();
+        if (turnBusy && live) onStop();
+      }
     }).catch((value) => setError(errorText(value)));
   }
 
@@ -2550,6 +2559,8 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
     <p className={styles.srOnly} role="status" aria-live="polite" data-acp-send-status="">{announcement}</p>
     {live && <AcpQueue
       queue={queue}
+      hasPendingApproval={snapshot.pending.length > 0 || snapshot.state === 'waiting_permission'}
+      nativeSteerSupported={Boolean(snapshot.agent?.sessionCapabilities?.steer)}
       onChange={changeQueue}
       onEdit={(entry) => void editQueued(entry)}
       onSendNow={sendQueuedNow}
@@ -3124,23 +3135,38 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
                 ? hasDraft && canSend
                   ? <>
                       <button type="button" className={styles.button} data-variant="primary" data-acp-enqueue="" disabled={!!pendingEnqueue} aria-busy={(pendingEnqueue && !pendingEnqueue.immediate) || undefined} title={t('sessions.acpQueueHint', { mod: modLabel })} onClick={() => submit()}>{pendingEnqueue && !pendingEnqueue.immediate ? <><span className={styles.buttonSpinner} aria-hidden="true" />{t('sessions.acpQueueAdding')}</> : <><Icon name="plus" size={13} />{t('sessions.acpQueueAdd')}</>}</button>
-                      {/* Clear labelled "Send now" action with explicit interrupt hint (R5: never an unlabeled play icon). */}
-                      <button
-                        type="button"
-                        className={sendNowIconOnly ? `${styles.button} ${styles.buttonIcon}` : styles.button}
-                        data-variant="secondary"
-                        data-acp-send-now=""
-                        data-icon-only={sendNowIconOnly || undefined}
-                        disabled={!!pendingEnqueue}
-                        aria-busy={(pendingEnqueue && pendingEnqueue.immediate) || undefined}
-                        aria-label={pendingEnqueue && pendingEnqueue.immediate ? t('sessions.acpQueueSendingNow') : t('sessions.acpSendNowShort')}
-                        title={t('sessions.acpSendNowInterruptHint', { mod: modLabel })}
-                        onClick={() => submit(true)}
-                      >
-                        {pendingEnqueue && pendingEnqueue.immediate
-                          ? <><span className={styles.buttonSpinner} aria-hidden="true" />{!sendNowIconOnly && <span>{t('sessions.acpQueueSendingNow')}</span>}</>
-                          : <><Icon name="arrowUp" size={12} />{!sendNowIconOnly && <span>{t('sessions.acpSendNowShort')}</span>}</>}
-                      </button>
+                      {/* Clear labelled Steer / Send now action with explicit native vs safe-interrupt vs pending-guard hint (R11). */}
+                      {(() => {
+                        const nativeSteer = Boolean(snapshot.agent?.sessionCapabilities?.steer);
+                        const pendingGuard = snapshot.pending.length > 0 || snapshot.state === 'waiting_permission';
+                        const steerLabel = nativeSteer ? t('sessions.acpSteerShort') : t('sessions.acpSendNowShort');
+                        const steerTitle = pendingGuard
+                          ? t('sessions.acpSteerPendingGuardHint')
+                          : nativeSteer
+                            ? t('sessions.acpSteerNativeHint', { mod: modLabel })
+                            : t('sessions.acpSendNowInterruptHint', { mod: modLabel });
+                        return (
+                          <button
+                            type="button"
+                            className={sendNowIconOnly ? `${styles.button} ${styles.buttonIcon}` : styles.button}
+                            data-variant="secondary"
+                            data-acp-send-now=""
+                            data-acp-steer=""
+                            data-steer-mode={nativeSteer ? 'native' : 'interruptFallback'}
+                            data-steer-blocked={pendingGuard ? 'true' : undefined}
+                            data-icon-only={sendNowIconOnly || undefined}
+                            disabled={!!pendingEnqueue}
+                            aria-busy={(pendingEnqueue && pendingEnqueue.immediate) || undefined}
+                            aria-label={pendingEnqueue && pendingEnqueue.immediate ? t('sessions.acpQueueSendingNow') : steerLabel}
+                            title={steerTitle}
+                            onClick={() => submit(true)}
+                          >
+                            {pendingEnqueue && pendingEnqueue.immediate
+                              ? <><span className={styles.buttonSpinner} aria-hidden="true" />{!sendNowIconOnly && <span>{t('sessions.acpQueueSendingNow')}</span>}</>
+                              : <><Icon name="arrowUp" size={12} />{!sendNowIconOnly && <span>{steerLabel}</span>}</>}
+                          </button>
+                        );
+                      })()}
                       {stopButton}
                     </>
                   : stopButton

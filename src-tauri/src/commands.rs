@@ -4686,7 +4686,9 @@ pub async fn restore_workbench_sessions(app: AppHandle) -> Result<crate::workben
     blocking(move || {
         let db = app.state::<AppState>().database(&app)?;
         let reporter = workbench_restore_reporter(app.clone());
-        crate::workbench_restore::restore_with(&db, &adapters::Registry::builtins(), &home()?, &reporter).map_err(native_error)
+        let report = crate::workbench_restore::restore_with(&db, &adapters::Registry::builtins(), &home()?, &reporter).map_err(native_error)?;
+        let _ = crate::workbench_restore::remap_grid_layout(&db, &report.restored);
+        Ok(report)
     }).await
 }
 
@@ -4695,7 +4697,9 @@ pub async fn restore_workbench_session(app: AppHandle, session_id: String, nativ
     blocking(move || {
         let db = app.state::<AppState>().database(&app)?;
         let reporter = workbench_restore_reporter(app.clone());
-        crate::workbench_restore::restore_selected_with(&db, &adapters::Registry::builtins(), &home()?, &session_id, native_id.as_deref(), &reporter).map_err(native_error)
+        let report = crate::workbench_restore::restore_selected_with(&db, &adapters::Registry::builtins(), &home()?, &session_id, native_id.as_deref(), &reporter).map_err(native_error)?;
+        let _ = crate::workbench_restore::remap_grid_layout(&db, &report.restored);
+        Ok(report)
     }).await
 }
 
@@ -4704,6 +4708,22 @@ pub async fn forget_workbench_restore(app: AppHandle, session_id: String) -> Res
     blocking(move || {
         let db = app.state::<AppState>().database(&app)?;
         crate::workbench_restore::forget(&db, &session_id).map_err(native_error)
+    }).await
+}
+
+#[tauri::command]
+pub async fn get_workbench_grid_layout(app: AppHandle) -> Result<Option<crate::workbench_restore::SavedGridLayout>, ApiError> {
+    blocking(move || {
+        let db = app.state::<AppState>().database(&app)?;
+        crate::workbench_restore::load_grid_layout(&db).map_err(native_error)
+    }).await
+}
+
+#[tauri::command]
+pub async fn save_workbench_grid_layout(app: AppHandle, layout: crate::workbench_restore::SavedGridLayout) -> Result<(), ApiError> {
+    blocking(move || {
+        let db = app.state::<AppState>().database(&app)?;
+        crate::workbench_restore::save_grid_layout(&db, &layout).map_err(native_error)
     }).await
 }
 

@@ -146,6 +146,12 @@ pub fn prompt(native: &str, blocks: &[Value], idempotency_key: Option<&str>) -> 
     params
 }
 
+/// `session/steer`: inject mid-turn steering guidance at the next step boundary
+/// without cancelling the running turn (only when `capabilities.session.steer` is declared).
+pub fn session_steer(native: &str, blocks: &[Value]) -> Value {
+    json!({ "sessionId": native, "prompt": blocks })
+}
+
 pub fn cancel(native: &str) -> Value {
     json!({ "sessionId": native })
 }
@@ -209,13 +215,14 @@ pub fn agent_descriptor(result: &Value) -> (AcpAgentDescriptor, EnvironmentSuppo
         },
         session_capabilities: AcpSessionCapabilities {
             // `capabilities.session` publishes the whole session baseline:
-            // new/list/resume/close/prompt/cancel/update. Delete and fork stay optional.
+            // new/list/resume/close/prompt/cancel/update. Delete, fork, compact and steer stay optional.
             list: marker(&session, &[]) || marker(&session, &["list"]),
             resume: marker(&session, &[]) || marker(&session, &["resume"]),
             close: marker(&session, &[]) || marker(&session, &["close"]),
             delete: marker(&session, &["delete"]),
             fork: marker(&session, &["fork"]),
             compact: marker(&session, &["compact"]),
+            steer: marker(&session, &["steer"]),
         },
         // v2 removed session/load: a restore is always resume + replayFrom.
         load_session: false,

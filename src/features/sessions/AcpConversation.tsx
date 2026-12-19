@@ -1,4 +1,4 @@
-import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, useSyncExternalStore, type MutableRefObject, type ReactNode } from 'react';
+import { forwardRef, memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, useSyncExternalStore, type CSSProperties, type MutableRefObject, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../components/Icon';
@@ -66,6 +66,8 @@ import { AcpPendingBar } from './acp/AcpPendingBar';
 import { AcpUnsentQueue } from './acp/AcpQueue.tsx';
 import { queueOf } from './acp/acpQueue.ts';
 import { AcpRunStatus } from './acp/AcpRunStatus';
+import { AcpSideChatDrawer } from './acp/AcpSideChatDrawer';
+import type { SideChatContextRequest, SideChatLaunchPlan } from './acp/sideChatModel';
 import { AcpSessionContext, AcpToolContext } from './acp/acpImageCache';
 import { ViewMemoryEpochContext } from './acp/acpRenderCache';
 import type { AcpMessageEdit } from './acp/AcpMessage';
@@ -167,6 +169,7 @@ export type AcpConversationHandle = AcpComposerHandle & {
   openHistory: () => void;
   openDiagnostics: () => void;
   openExport: () => void;
+  openSideChat: (context?: SideChatContextRequest | null) => void;
   forkCurrent: (messageId?: string | null, options?: { prefillDraft?: string; notice?: string }) => Promise<void>;
   openNewWithSummary: (upToTurnId?: string | null) => void;
   openInspector: () => void;
@@ -264,6 +267,12 @@ export type AcpConversationBridge = {
   openCompanionTerminal?: (sessionId: string) => void | Promise<void>;
   openInIde?: (sessionId: string) => void | Promise<void>;
   openLibrary?: () => void;
+  /** Launches an ephemeral Side-chat session (native fork or summary fallback) and returns its session id (R12). */
+  launchSideChat?: (parentSessionId: string, plan: SideChatLaunchPlan, firstPrompt: string) => Promise<string>;
+  /** Promotes an ephemeral Side-chat into a regular rail session (R12). */
+  promoteSideChat?: (parentSessionId: string, sideSessionId: string) => void;
+  /** Closes and cleans up an ephemeral Side-chat child process (R12). */
+  closeSideChat?: (sideSessionId: string) => Promise<void>;
 };
 
 type AcpConversationProps = {
@@ -271,6 +280,7 @@ type AcpConversationProps = {
   active: boolean;
   focused?: boolean;
   pane?: number;
+  panePlacement?: CSSProperties;
   header?: ReactNode;
   /** Controlled right-hand Changes & Diff drawer preference: null/undefined = closed, boolean = explicit user choice. */
   inspectorOpen?: boolean | null;
@@ -371,7 +381,7 @@ export const AcpConversation = memo(forwardRef<AcpConversationHandle, AcpConvers
   const read = useCallback(() => store.get(sessionId), [store, sessionId]);
   const conversation = useSyncExternalStore(subscribe, read);
   if (!conversation) return null;
-  return <AcpConversationView ref={ref} conversation={conversation} sessionId={sessionId} {...props} />;
+  return <AcpConversationView ref={ref} store={store} conversation={conversation} sessionId={sessionId} {...props} />;
 }), (prev, next) => (
   prev.store === next.store
   && prev.sessionId === next.sessionId
@@ -379,6 +389,8 @@ export const AcpConversation = memo(forwardRef<AcpConversationHandle, AcpConvers
   && prev.active === next.active
   && prev.focused === next.focused
   && prev.pane === next.pane
+  && prev.panePlacement?.gridColumn === next.panePlacement?.gridColumn
+  && prev.panePlacement?.gridRow === next.panePlacement?.gridRow
   && prev.header === next.header
   && prev.inspectorOpen === next.inspectorOpen
   && samePromptContext(prev.promptContext, next.promptContext)
@@ -395,15 +407,18 @@ export const AcpConversation = memo(forwardRef<AcpConversationHandle, AcpConvers
 ));
 
 const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationProps & {
+  store: AcpStore;
   sessionId: string;
   conversation: Conversation;
 }>(function AcpConversationView({
+  store,
   sessionId,
   conversation,
   toolName,
   active,
   focused = active,
   pane,
+  panePlacement,
   header,
   inspectorOpen,
   promptContext = null,
@@ -639,7 +654,49 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   // Waiting for an answer is still inside the turn: the main button stops it.
   const turnBusy = acpTurnActive(snapshot) || turnWaiting(snapshot);
   const resumeKey = acpResumeKey(snapshot.resume);
-  const placement = pane != null && pane >= 0 ? { gridColumn: pane + 1, gridRow: 1 } : undefined;
+  const placement = panePlacement ?? (pane != null && pane >= 0 ? { gridColumn: pane + 1, gridRow: 1 } : undefined);
+  const [sideChatOpen, setSideChatOpen] = useState(false);
+  const [sideChatSessionId, setSideChatSessionId] = useState<string | null>(null);
+  const [sideChatContext, setSideChatContext] = useState<SideChatContextRequest | null>(null);
+  const sideChatSessionRef = useRef<string | null>(null);
+  sideChatSessionRef.current = sideChatSessionId;
+
+  const openSideChat = useCallback((context?: SideChatContextRequest | null) => {
+    setSideChatContext(context ?? null);
+    setSideChatOpen(true);
+  }, []);
+
+  const handleCloseSideChat = useCallback(() => {
+    const activeSide = sideChatSessionRef.current;
+    setSideChatOpen(false);
+    setSideChatSessionId(null);
+    setSideChatContext(null);
+    if (activeSide) {
+      void bridge.current.closeSideChat?.(activeSide).catch(() => {});
+    }
+  }, [bridge]);
+
+  const handlePromoteSideChat = useCallback((sideId: string) => {
+    setSideChatOpen(false);
+    setSideChatSessionId(null);
+    setSideChatContext(null);
+    bridge.current.promoteSideChat?.(sessionId, sideId);
+  }, [bridge, sessionId]);
+
+  const handleLaunchSideChat = useCallback(async (plan: SideChatLaunchPlan, firstPrompt: string) => {
+    const launcher = bridge.current.launchSideChat;
+    if (!launcher) throw new Error('Side-chat launcher unavailable');
+    const createdId = await launcher(sessionId, plan, firstPrompt);
+    setSideChatSessionId(createdId);
+    return createdId;
+  }, [bridge, sessionId]);
+
+  useEffect(() => () => {
+    const activeSide = sideChatSessionRef.current;
+    if (activeSide) {
+      void bridge.current.closeSideChat?.(activeSide).catch(() => {});
+    }
+  }, [bridge]);
   const dockedApprovals = live && !login;
   // Non-docked approvals (fallback when live Action Dock is inactive).
   const waitingApprovals = pendingApprovalItems(snapshot);
@@ -1538,6 +1595,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     openHistory: () => setHistoryOpen(true),
     openDiagnostics: () => setDiagnosticsOpen(true),
     openExport: () => setExportOpen(true),
+    openSideChat,
     forkCurrent: (messageId = null, options) => handleForkSession(snapshotRef.current.nativeSessionId, messageId, options),
     openNewWithSummary: (upToTurnId = null) => openSummaryNewForTurn(upToTurnId),
     openInspector: () => {
@@ -1840,6 +1898,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
           onOpenUrlElicitation={onOpenUrlElicitation}
           onLoadSubagentHistory={onLoadSubagentHistory}
           onReuseMessage={canSend ? (text) => composerRef.current?.fillDraft(text) : undefined}
+          onOpenSideChat={live && !login ? openSideChat : undefined}
           onBranchMessage={handleBranchFromMessage}
           branchDisabled={branchDisabled}
           branchTitle={branchTitle}
@@ -2025,6 +2084,18 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
         activeTurnId={activeTurnId}
         onLocateTurn={locateTurnFromInspector}
       /></AcpDiffCommentsContext.Provider>
+      {sideChatOpen && <AcpSideChatDrawer
+        open={sideChatOpen}
+        parentSnapshot={snapshot}
+        store={store}
+        sideSessionId={sideChatSessionId}
+        context={sideChatContext}
+        onLaunchSideChat={handleLaunchSideChat}
+        onSendFollowUp={(sideId, text) => bridge.current.send(sideId, text, [])}
+        onStopSideChat={(sideId) => bridge.current.stop(sideId)}
+        onPromoteToSession={handlePromoteSideChat}
+        onClose={handleCloseSideChat}
+      />}
       {showDropOverlay && <div className={styles.dropOverlay} data-acp-drop-overlay="" aria-hidden="true">
         <div className={styles.dropCard}>
           <span className={styles.dropGlyph}><Icon name="upload" size={22} /></span>

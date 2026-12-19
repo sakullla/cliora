@@ -443,7 +443,7 @@ export type TerminalBridge = {
  * `active` means the terminal is on screen (one pane, or either pane of a split).
  * `focused` marks the one pane that owns keyboard input.
  */
-export function SessionTerminal({ sessionId, toolId, label, active, backgroundScrollback, keepRendererWarm = false, focused = active, suspendInput = false, peeking = false, running, remote = false, startedAt, fontSize, lineHeight = 1.35, scrollSpeed = 'standard', theme, cursorBlink, pane, gridState = null, header, overlay, footer, onFilesPaste, writers, pending, handles, bridge }: {
+export function SessionTerminal({ sessionId, toolId, label, active, backgroundScrollback, keepRendererWarm = false, focused = active, suspendInput = false, peeking = false, running, remote = false, startedAt, fontSize, lineHeight = 1.35, scrollSpeed = 'standard', theme, cursorBlink, pane, panePlacement, gridState = null, header, overlay, footer, onFilesPaste, writers, pending, handles, bridge }: {
   sessionId: string;
   toolId: string;
   /** Start time (ms). A replay of a session this young still answers its device queries. */
@@ -471,6 +471,7 @@ export function SessionTerminal({ sessionId, toolId, label, active, backgroundSc
   theme: TerminalTheme;
   cursorBlink: boolean;
   pane?: number;
+  panePlacement?: CSSProperties;
   header?: ReactNode;
   overlay?: ReactNode;
   footer?: ReactNode;
@@ -1745,7 +1746,9 @@ export function SessionTerminal({ sessionId, toolId, label, active, backgroundSc
   }, [gridState?.owner.mode, gridState?.cols, gridState?.rows]);
 
   // A temporary look shows this same node without making it active, so fit stays idle.
-  const placement: CSSProperties | undefined = pane != null && pane >= 0 && !peeking ? { gridColumn: pane + 1, gridRow: 1 } : undefined;
+  const placement: CSSProperties | undefined = !peeking
+    ? (panePlacement ?? (pane != null && pane >= 0 ? { gridColumn: pane + 1, gridRow: 1 } : undefined))
+    : undefined;
   const term = termRef.current;
   const scrollbarMarks: ScrollbarMatchMark[] | undefined =
     term && findStateRef.current?.matches.length && term.buffer.active.type === 'normal'

@@ -99,6 +99,12 @@ pub fn prompt(native: &str, blocks: &[Value]) -> Value {
     json!({ "sessionId": native, "prompt": blocks })
 }
 
+/// `session/steer`: inject mid-turn steering guidance at the next step boundary
+/// without cancelling the running turn (only when the agent declared `steer`).
+pub fn session_steer(native: &str, blocks: &[Value]) -> Value {
+    json!({ "sessionId": native, "prompt": blocks })
+}
+
 pub fn cancel(native: &str) -> Value {
     json!({ "sessionId": native })
 }

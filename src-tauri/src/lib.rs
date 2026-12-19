@@ -527,6 +527,8 @@ pub fn run() {
             commands::restore_workbench_session,
             commands::checkpoint_workbench_sessions,
             commands::forget_workbench_restore,
+            commands::get_workbench_grid_layout,
+            commands::save_workbench_grid_layout,
             commands::list_remote_sessions,
             commands::list_remote_history,
             commands::list_remote_native_history,

@@ -52,6 +52,47 @@ import { CompanionTerminalDrawer } from './CompanionTerminalDrawer';
 import { OpenInIdeMenu, openSessionWithPreferredIde } from './OpenInIdeMenu';
 import { TwiglaneDeliveryBanner } from './TwiglaneDeliveryBanner';
 import { WorktreeCloseDialog } from './WorktreeCloseDialog';
+import { WorkbenchGridPicker } from './grid/WorkbenchGrid';
+import gridStyles from './grid/WorkbenchGrid.module.css';
+import {
+  addPaneToGrid,
+  clampGridRatio,
+  closePaneFromGrid,
+  cycleSwapGridPane,
+  focusAdjacentPane,
+  GRID_MIN_PANE_HEIGHT,
+  GRID_MIN_PANE_WIDTH,
+  normalizeGridState,
+  openSessionsInGrid,
+  paneGridPlacement,
+  pruneGridSessions,
+  readStoredGridLayout,
+  remapGridSessionIds,
+  resolveEffectiveGrid,
+  setGridTopology,
+  splitRatioBounds as gridSplitRatioBounds,
+  writeStoredGridLayout,
+  type GridDirection,
+  type WorkbenchGridState,
+  type WorkbenchGridTopology,
+} from './grid/workbenchGridModel';
+import { CompareSummaryDrawer } from './compare/CompareSummaryDrawer';
+import { createDefaultCompareCandidates } from './compare/CompareLauncherPanel';
+import {
+  buildCompareGroupTitle,
+  compareGridTopology,
+  markCompareCandidateAdopted,
+  markCompareCandidatesCleaned,
+  readStoredCompareGroups,
+  remapCompareGroupSessionIds,
+  validateCompareLaunch,
+  writeStoredCompareGroups,
+  type CompareAdoptHandoff,
+  type CompareCandidateRecord,
+  type CompareCandidateSpec,
+  type CompareGroup,
+} from './compare/compareGroupModel';
+import type { SideChatLaunchPlan } from './acp/sideChatModel';
 import { searchOpenAcpSessions, type CrossSessionAcpMatch } from './acp/acpSearch';
 import { attachmentPayload, composePromptWithContexts, type ComposerAttachment } from './acp/composerModel';
 import { uploadDisplayName, useSessionUploads, type SessionUploadTask } from './sessionUploads';
@@ -340,8 +381,6 @@ const RAIL_ARRANGE_KEY = 'cliora:workbench-rail-arrange';
 /** Pure-frontend custom session display names, keyed by session id (R4, ADR-1). */
 const SESSION_NAMES_KEY = 'cliora:workbench-session-names';
 const SESSION_NAME_MAX_CHARS = 120;
-/** Minimum readable pane width in split mode (R5, ADR-5). */
-const SPLIT_MIN_PANE_WIDTH = 320;
 /** Ranks kept for sessions that are not on screen (waiting for a restore) are capped here. */
 const RAIL_ORDER_LIMIT = 200;
 
@@ -368,18 +407,6 @@ function writeStoredSessionNames(names: Record<string, string>) {
     if (Object.keys(names).length === 0) localStorage.removeItem(SESSION_NAMES_KEY);
     else localStorage.setItem(SESSION_NAMES_KEY, JSON.stringify(names));
   } catch { /* Storage is optional; degrade to in-memory silently. */ }
-}
-
-function splitRatioBounds(width: number): { min: number; max: number } {
-  if (!Number.isFinite(width) || width <= 0) return { min: 0.25, max: 0.75 };
-  if (width <= SPLIT_MIN_PANE_WIDTH * 2) return { min: 0.5, max: 0.5 };
-  const min = Math.min(0.5, Math.max(0.2, SPLIT_MIN_PANE_WIDTH / width));
-  return { min, max: 1 - min };
-}
-
-function clampSplitRatio(ratio: number, width: number): number {
-  const { min, max } = splitRatioBounds(width);
-  return Math.max(min, Math.min(max, Number.isFinite(ratio) ? ratio : 0.5));
 }
 
 /** Carry ranks across a restore: each restored session takes its old id's place. A new id
@@ -664,7 +691,7 @@ async function moveDraftAttachments(fromId: string, toId: string) {
   }
 }
 
-export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remoteTargetId = 'local', syncedRemoteTargets = [], onRemoteTargetChange, focusSessionId, focusToken, reviewSignal = null, feedback = null, onFeedbackChange, failure, onFailure, onOpenHome, onOpenRecords, onOpenLibrary, onOpenMobileHandoff, remoteIntent, launcherPrefill = null, railHost = null, railSlim = false, onToggleRailSlim, onRailLayout, onLiveCountChange, railToggleRef, windowChrome = null, captionSlotRef, notifications }: {
+export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remoteTargetId = 'local', syncedRemoteTargets = [], onRemoteTargetChange, focusSessionId, focusToken, reviewSignal = null, feedback = null, onFeedbackChange, failure, onFailure, onOpenHome, onOpenRecords, onOpenLibrary, onOpenMobileHandoff, onAdoptCompareCandidate, remoteIntent, launcherPrefill = null, railHost = null, railSlim = false, onToggleRailSlim, onRailLayout, onLiveCountChange, railToggleRef, windowChrome = null, captionSlotRef, notifications }: {
   remoteIntent?: RemoteWorkbenchIntent | null;
   /** Home-to-Workbench launcher prefill request (e.g. "New Worktree thread", R1). */
   launcherPrefill?: { projectId?: string; directory?: string; toolId?: string; place?: 'worktree'; token: number } | null;
@@ -705,6 +732,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   onOpenLibrary?: () => void;
   /** Opens the lightweight "Continue on phone" handoff dialog targeting the given session. */
   onOpenMobileHandoff?: (target?: MobileHandoffTarget) => void;
+  /** Optional handoff hook invoked when a Compare Group candidate is adopted (connects to R1 Git merge/commit/PR). */
+  onAdoptCompareCandidate?: (handoff: CompareAdoptHandoff) => void;
 }) {
   const { t, i18n } = useTranslation();
   const writeRecoveryNeeded = useWriteRecoveryNeeded(remoteTargetId);
@@ -837,7 +866,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     setNewDialogOpen(false);
     setNarrowRailOpen(false);
     if (selectedIdRef.current !== id) setWorktreeMenuOpen(false);
-    setSplit((current) => current && !current.includes(id) ? null : current);
+    setGridLayout((current) => current.topology !== '1' && !current.panes.includes(id) ? { topology: '1', panes: [], ratio: 0.5 } : current);
     setRailSearch((current) => current ? '' : current);
     setCollapsedProjects((current) => {
       if (!current.size) return current;
@@ -957,9 +986,18 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   const { fontSize, soundEnabled, cursorBlink, density, scrollSpeed } = terminalPrefs;
   const themePreference = terminalPrefs.theme;
   const [appTheme, setAppTheme] = useState<TerminalTheme>(currentAppTheme);
-  const [split, setSplit] = useState<[string, string] | null>(null);
-  const [splitRatio, setSplitRatio] = useState(0.5);
+  const [gridLayout, setGridLayout] = useState<WorkbenchGridState>(readStoredGridLayout);
+  const [stageWidth, setStageWidth] = useState(0);
   const [canvasWidth, setCanvasWidth] = useState(0);
+  const [canvasHeight, setCanvasHeight] = useState(0);
+  const [ephemeralSideChatIds, setEphemeralSideChatIds] = useState<Set<string>>(() => new Set());
+  const [compareGroups, setCompareGroups] = useState<CompareGroup[]>(readStoredCompareGroups);
+  const [collapsedCompareGroups, setCollapsedCompareGroups] = useState<Set<string>>(() => new Set());
+  const [compareMode, setCompareMode] = useState(false);
+  const [compareCandidates, setCompareCandidates] = useState<CompareCandidateSpec[]>([]);
+  const [compareLaunching, setCompareLaunching] = useState(false);
+  const [compareSummaryGroupId, setCompareSummaryGroupId] = useState<string | null>(null);
+  const gridHydratedRef = useRef(false);
   const switchableSessionIdsRef = useRef<string[]>([]);
   const [unreadIds, setUnreadIds] = useState<Set<string>>(() => new Set());
   const [dismissedInboxDoneIds, setDismissedInboxDoneIds] = useState<Set<string>>(() => new Set());
@@ -1177,11 +1215,11 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
 
   const conversationRows = useMemo(() => [...conversations.values()].map(item => acpRow(item)), [conversations]);
   const scopedSessions = useMemo(() => {
-    const rows = [...sessions, ...conversationRows];
+    const rows = [...sessions, ...conversationRows].filter((item) => !ephemeralSideChatIds.has(item.id));
     if (activeTargetId === 'local') return rows.filter(item => !item.projectId?.startsWith('remote:'));
     const remoteProjectIds = new Set(remoteProjects.filter(item => item.targetId === activeTargetId).map(item => `remote:${item.id}`));
     return rows.filter(item => !!item.projectId && remoteProjectIds.has(item.projectId));
-  }, [activeTargetId, remoteProjects, sessions, conversationRows]);
+  }, [activeTargetId, remoteProjects, sessions, conversationRows, ephemeralSideChatIds]);
   useEffect(() => {
     const targetChanged = selectionTarget.current !== activeTargetId;
     selectionTarget.current = activeTargetId;
@@ -1195,7 +1233,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       setNewDialogOpen(false);
       setNarrowRailOpen(false);
       if (selectedIdRef.current !== focusSessionId) setWorktreeMenuOpen(false);
-      setSplit((current) => current && !current.includes(focusSessionId) ? null : current);
+      setGridLayout((current) => current.topology !== '1' && !current.panes.includes(focusSessionId) ? { topology: '1', panes: [], ratio: 0.5 } : current);
       const focusedRow = scopedSessions.find((item) => item.id === focusSessionId);
       if (focusedRow && isSessionArchived(focusedRow, archivedIds)) setArchivedCollapsed(false);
       if (focusedRow?.projectId) {
@@ -1236,7 +1274,10 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       if (restored) return restored.id;
       return scopedSessions.find((item) => item.running)?.id ?? scopedSessions[0]?.id ?? null;
     });
-    setSplit((current) => current && current.every((id) => scopedSessions.some((item) => item.id === id)) ? current : null);
+    const validIds = new Set(scopedSessions.map((item) => item.id));
+    if (validIds.size > 0) {
+      setGridLayout((current) => pruneGridSessions(current, validIds));
+    }
   }, [activeTargetId, scopedSessions, focusSessionId, focusToken]);
 
   useEffect(() => { setActiveTargetId(remoteTargetId); }, [remoteTargetId]);
@@ -1747,24 +1788,64 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     setRecentSessionIds((current) => current[0] === selectedId ? current : [selectedId, ...current.filter((id) => id !== selectedId)].slice(0, MOUNTED_ENDED_LIMIT));
   }, [selectedId]);
 
-  // Split view keeps two panes in fixed positions. Selecting a session that is not on
-  // screen replaces the pane that had focus; selecting the other pane only moves focus.
+  // Hydrate persisted 2–4 pane grid layout from workbench_restore (SQLite) once on mount.
+  useEffect(() => {
+    if (!nativeAvailable || gridHydratedRef.current) return;
+    gridHydratedRef.current = true;
+    void native.getWorkbenchGridLayout().then((saved) => {
+      if (!saved) return;
+      setGridLayout((current) => (current.topology === '1' && current.panes.length === 0 ? normalizeGridState(saved as Partial<WorkbenchGridState>) : current));
+    }).catch(() => {});
+  }, []);
+
+  // Persist grid layout to localStorage and workbench_restore (SQLite) whenever it changes.
+  useEffect(() => {
+    writeStoredGridLayout(gridLayout);
+    if (!nativeAvailable) return undefined;
+    const timer = window.setTimeout(() => {
+      void native.saveWorkbenchGridLayout(gridLayout).catch(() => {});
+    }, 180);
+    return () => window.clearTimeout(timer);
+  }, [gridLayout]);
+
+  // Persist Compare Groups cleanly to localStorage.
+  useEffect(() => {
+    writeStoredCompareGroups(compareGroups);
+  }, [compareGroups]);
+
+  // Multi-pane grid keeps panes in fixed slots. Selecting a session that is not on screen
+  // replaces the previously focused pane slot; selecting another visible pane only moves focus.
   const previousSelectedRef = useRef(selectedId);
   useEffect(() => {
     const previous = previousSelectedRef.current;
     previousSelectedRef.current = selectedId;
-    if (!selectedId) { setSplit(null); return; }
-    setSplit((current) => {
-      if (!current || current.includes(selectedId)) return current;
-      const slot = previous ? current.indexOf(previous) : -1;
-      const next: [string, string] = [current[0], current[1]];
-      next[slot >= 0 ? slot : 0] = selectedId;
-      return next[0] === next[1] ? null : next;
+    if (!selectedId) return;
+    setGridLayout((current) => {
+      if (current.topology === '1' || current.panes.length === 0 || current.panes.includes(selectedId)) return current;
+      const slot = previous ? current.panes.indexOf(previous) : -1;
+      const nextPanes = [...current.panes];
+      nextPanes[slot >= 0 ? slot : 0] = selectedId;
+      const deduped = nextPanes.filter((id, idx) => nextPanes.indexOf(id) === idx);
+      if (deduped.length <= 1) return { topology: '1', panes: [], ratio: 0.5 };
+      return { ...current, panes: deduped };
     });
   }, [selectedId]);
-  const visibleIds = useMemo(() => split ?? (selectedId ? [selectedId] : []), [split, selectedId]);
+
+  const availableScopedIds = useMemo(() => scopedSessions.map((item) => item.id), [scopedSessions]);
+  const effectiveGrid = useMemo(
+    () => resolveEffectiveGrid(gridLayout, {
+      stageWidth,
+      focusedSessionId: selectedId,
+      availableSessionIds: availableScopedIds,
+    }),
+    [gridLayout, stageWidth, selectedId, availableScopedIds],
+  );
+  const split = effectiveGrid.multiPane ? effectiveGrid.visiblePanes : null;
+  const visibleIds = effectiveGrid.visiblePanes;
   const visibleIdsRef = useRef(visibleIds);
   visibleIdsRef.current = visibleIds;
+  const effectiveGridRef = useRef(effectiveGrid);
+  effectiveGridRef.current = effectiveGrid;
   const activeRef = useRef(active);
   activeRef.current = active;
   useEffect(() => {
@@ -1858,7 +1939,10 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     if (stale.length) clearDismissedInboxReadIds(stale);
   }, [sessions, conversations, sessionListSucceeded, acpListReady, clearDismissedInboxReadIds]);
   useEffect(() => {
-    setSplit((current) => current && current.every((id) => scopedSessions.some((item) => item.id === id)) ? current : null);
+    const validIds = new Set(scopedSessions.map((item) => item.id));
+    if (validIds.size > 0) {
+      setGridLayout((current) => pruneGridSessions(current, validIds));
+    }
   }, [scopedSessions]);
 
   const soundEnabledRef = useRef(soundEnabled);
@@ -1957,8 +2041,11 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       // after subtracting desktop caption buttons, not the outer window width.
       setTightFrame((current) => current === nextTight ? current : nextTight);
       setSplitRoom((current) => current === width >= 860 ? current : width >= 860);
+      setStageWidth((current) => current === width ? current : width);
       const nextCanvasWidth = canvasRef.current?.clientWidth || stageWidth;
       setCanvasWidth((current) => current === nextCanvasWidth ? current : nextCanvasWidth);
+      const nextCanvasHeight = canvasRef.current?.clientHeight || 0;
+      setCanvasHeight((current) => current === nextCanvasHeight ? current : nextCanvasHeight);
     };
     update();
     const observer = new ResizeObserver(update);
@@ -1990,6 +2077,12 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     () => tools.filter((item) => item.launchForm !== 'desktop' && item.launch?.state !== 'unsupported'),
     [tools],
   );
+  // Keep default compare candidates seeded once tools are loaded.
+  useEffect(() => {
+    if (compareCandidates.length === 0 && terminalTools.length > 0) {
+      setCompareCandidates(createDefaultCompareCandidates(terminalTools, launchToolId));
+    }
+  }, [compareCandidates.length, terminalTools, launchToolId]);
   const effectiveLaunchToolId = useMemo(
     () => terminalTools.some((item) => item.id === launchToolId) ? launchToolId : terminalTools[0]?.id ?? '',
     [terminalTools, launchToolId],
@@ -2729,6 +2822,70 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       }
     },
     openLibrary: onOpenLibrary,
+    launchSideChat: async (parentSessionId: string, plan: SideChatLaunchPlan, firstPrompt: string) => {
+      const parentSnap = acpStore.get(parentSessionId)?.snapshot;
+      if (!parentSnap) throw new Error(t('sessions.sideChatFailed'));
+      if (plan.usesNativeFork) {
+        const forked = await acp.forkSession(
+          parentSessionId,
+          parentSnap.nativeSessionId,
+          plan.anchorMessageId,
+          { text: firstPrompt, attachments: [] },
+        );
+        if (!forked) throw new Error(t('sessions.sideChatFailed'));
+        setEphemeralSideChatIds((prev) => new Set(prev).add(forked.id));
+        registerConversation(forked);
+        return forked.id;
+      }
+      // Fallback: launch a fresh temporary ACP session in the same directory pre-seeded with context.
+      const parentRow = acpSessionRow(parentSessionId);
+      if (!parentRow) throw new Error(t('sessions.sideChatFailed'));
+      const tool = tools.find((item) => item.id === parentRow.toolId) ?? null;
+      const inheritedEnv = acpEnvironmentsRef.current.get(parentSessionId) ?? null;
+      const request: LaunchRequest = {
+        ...buildCloneAcpRequest({
+          session: parentRow,
+          snapshot: parentSnap,
+          tool,
+          binding: inheritedBinding(parentRow),
+          inheritedEnvironment: inheritedEnv,
+        }),
+        initialPrompt: firstPrompt,
+      };
+      const launched = await native.launchCli(request);
+      const newId = launched.sessionId;
+      if (!newId) throw new Error(t('sessions.sideChatFailed'));
+      setEphemeralSideChatIds((prev) => new Set(prev).add(newId));
+      const snap = await acp.session(newId).catch(() => null);
+      if (snap) registerConversation(snap);
+      return newId;
+    },
+    promoteSideChat: (parentSessionId: string, sideSessionId: string) => {
+      setEphemeralSideChatIds((prev) => {
+        if (!prev.has(sideSessionId)) return prev;
+        const next = new Set(prev);
+        next.delete(sideSessionId);
+        return next;
+      });
+      const visibleSeed = sessionsRef.current.map((item) => item.id);
+      setArrangement((current) => insertAfterInArrangement(current, parentSessionId, sideSessionId, RAIL_ORDER_LIMIT, visibleSeed));
+      setNotice(t('sessions.sideChatPromotedNotice'));
+      selectSession(sideSessionId, true);
+    },
+    closeSideChat: async (sideSessionId: string) => {
+      setEphemeralSideChatIds((prev) => {
+        if (!prev.has(sideSessionId)) return prev;
+        const next = new Set(prev);
+        next.delete(sideSessionId);
+        return next;
+      });
+      try {
+        await acp.close(sideSessionId);
+      } catch {
+        // Ephemeral subprocess may already have exited; clean up store entry regardless.
+      }
+      acpStore.retire(sideSessionId);
+    },
   };
 
   // Subscribe to ACP bridge package lifecycle events from Tools so launcher readiness refreshes immediately (R9).
@@ -3133,8 +3290,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     }
   }, [findOpen, findQuery, findCase, selectedId, findRevision, activeTargetId, conversations]);
 
-  useEffect(() => { if (!splitRoom) setSplit(null); }, [splitRoom]);
-  useEffect(() => { if (!split) setSplitRatio(0.5); }, [split]);
+  // Persisted grid layout handles narrow collapse gracefully via effectiveGrid without clearing gridLayout.
 
   function updateCustomSessionNames(updater: (current: Record<string, string>) => Record<string, string>) {
     setCustomSessionNames((current) => {
@@ -3220,17 +3376,69 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       }
       return changed ? next : current;
     });
+    // Never discard gridLayout on narrow width: effectiveGrid collapses to 1-pane at 720px and
+    // auto-restores the saved 2–4 pane topology when widened back.
+    setGridLayout((current) => remapGridSessionIds(current, restored));
+    setCompareGroups((current) => remapCompareGroupSessionIds(current, restored));
+  }
+
+  function selectGridTopology(topology: WorkbenchGridTopology) {
+    const currentFocused = selectedIdRef.current;
+    const candidates = [
+      ...(currentFocused ? [currentFocused] : []),
+      ...recentSessionIds,
+      ...sessionsRef.current.filter((item) => item.running).map((item) => item.id),
+      ...sessionsRef.current.map((item) => item.id),
+    ];
+    const next = setGridTopology(gridLayout, topology, currentFocused, candidates);
+    setGridLayout(next);
+    if (next.topology !== '1' && !splitRoom) {
+      setNotice(t('sessions.gridCollapsedHint'));
+    }
+    if (next.panes.length >= 2) {
+      setInspectorPrefs((prefs) => {
+        const updated = { ...prefs };
+        let changed = false;
+        for (const id of next.panes) {
+          if (updated[id] != null) { updated[id] = null; changed = true; }
+        }
+        return changed ? updated : prefs;
+      });
+    }
+  }
+
+  function addNextPaneToGrid() {
+    const current = selectedIdRef.current;
+    const inGrid = new Set(gridLayout.topology === '1' ? (current ? [current] : []) : gridLayout.panes);
+    const candidate = recentSessionIds.find((id) => !inGrid.has(id) && sessionsRef.current.some((item) => item.id === id))
+      ?? sessionsRef.current.find((item) => !inGrid.has(item.id) && item.running)?.id
+      ?? sessionsRef.current.find((item) => !inGrid.has(item.id))?.id;
+    if (!candidate) return;
+    setGridLayout((prev) => addPaneToGrid(prev, candidate, current));
+  }
+
+  function focusGridDirection(direction: GridDirection) {
+    const activeGrid = effectiveGridRef.current;
+    const target = focusAdjacentPane(activeGrid.visiblePanes, selectedIdRef.current, direction, activeGrid.effectiveTopology);
+    if (target && target !== selectedIdRef.current) {
+      selectSession(target, true);
+    }
   }
 
   function startSplitResize(event: ReactPointerEvent<HTMLDivElement>) {
-    if (!split) return;
+    if (!split || (effectiveGrid.effectiveTopology !== '2h' && effectiveGrid.effectiveTopology !== '2v')) return;
     event.preventDefault();
     const box = canvasRef.current?.getBoundingClientRect();
-    if (!box || box.width <= 0) return;
-    const width = box.width;
-    document.body.dataset.resizing = 'col';
+    if (!box) return;
+    const vertical = effectiveGrid.effectiveTopology === '2v';
+    const axisSize = vertical ? box.height : box.width;
+    if (axisSize <= 0) return;
+    document.body.dataset.resizing = vertical ? 'row' : 'col';
     const onMove = (moveEvent: PointerEvent) => {
-      setSplitRatio(clampSplitRatio((moveEvent.clientX - box.left) / width, width));
+      const nextRatio = vertical
+        ? clampGridRatio((moveEvent.clientY - box.top) / axisSize, axisSize, GRID_MIN_PANE_HEIGHT)
+        : clampGridRatio((moveEvent.clientX - box.left) / axisSize, axisSize, GRID_MIN_PANE_WIDTH);
+      setGridLayout((prev) => ({ ...prev, ratio: nextRatio }));
     };
     const onUp = () => {
       delete document.body.dataset.resizing;
@@ -3243,8 +3451,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     window.addEventListener('pointercancel', onUp);
   }
 
-  function swapSplitPanes() {
-    setSplit((current) => (current ? [current[1], current[0]] : current));
+  function swapSplitPanes(paneIndex = 0) {
+    setGridLayout((current) => cycleSwapGridPane(current, paneIndex));
     requestAnimationFrame(() => {
       const id = selectedIdRef.current;
       if (id && !popupOwnsFocus()) focusSession(id);
@@ -3252,8 +3460,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   }
 
   function toggleSplit() {
-    if (split) {
-      setSplit(null);
+    if (gridLayout.topology !== '1') {
+      setGridLayout({ topology: '1', panes: [], ratio: 0.5 });
       return;
     }
     const current = selectedIdRef.current;
@@ -3267,7 +3475,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     if (!others.length) return;
     const partner = recentSessionIds.find((id) => id !== current && others.some((item) => item.id === id))
       ?? (others.find((item) => item.running) ?? others[0]).id;
-    setSplit([current, partner]);
+    setGridLayout({ topology: '2h', panes: [current, partner], ratio: 0.5 });
     setInspectorPrefs((prefs) => {
       if (prefs[current] == null && prefs[partner] == null) return prefs;
       return { ...prefs, [current]: null, [partner]: null };
@@ -3285,9 +3493,11 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   }
 
   function closePane(id: string) {
-    const other = split?.find((item) => item !== id) ?? null;
-    setSplit(null);
-    if (other && selectedIdRef.current === id) setSelectedId(other);
+    const outcome = closePaneFromGrid(gridLayout, id, selectedIdRef.current);
+    setGridLayout(outcome.state);
+    if (outcome.nextFocusedId && outcome.nextFocusedId !== selectedIdRef.current) {
+      setSelectedId(outcome.nextFocusedId);
+    }
   }
 
   const updateDensity = useCallback((next: TerminalDensity) => setTerminalDensity(next), []);
@@ -4769,7 +4979,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     if (sourceId && sourceId !== openedId) {
       const visibleSeed = sessionsRef.current.map((item) => item.id);
       setArrangement((current) => insertAfterInArrangement(current, sourceId, openedId, RAIL_ORDER_LIMIT, visibleSeed));
-      if (beside && splitRoom) setSplit([sourceId, openedId]);
+      if (beside && splitRoom) {
+        setGridLayout((current) => (current.topology === '1' ? openSessionsInGrid([sourceId, openedId], '2h') : addPaneToGrid(current, openedId, sourceId)));
+      }
     }
     selectPendingSession(openedId, projectId);
     if (prefillDraft?.trim()) {
@@ -6133,6 +6345,22 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         toggleSplit();
         return;
       }
+      if (mod && event.altKey && !event.shiftKey && effectiveGridRef.current.multiPane) {
+        const dirMap: Record<string, GridDirection> = {
+          ArrowLeft: 'left',
+          ArrowRight: 'right',
+          ArrowUp: 'up',
+          ArrowDown: 'down',
+          '[': 'prev',
+          ']': 'next',
+        };
+        const dir = dirMap[event.key];
+        if (dir) {
+          event.preventDefault();
+          focusGridDirection(dir);
+          return;
+        }
+      }
       // ADR-4: Ctrl+O (every platform) shows or hides the conversation's detailed process
       // while a conversation is on stage. A terminal keeps the key: a focused terminal
       // pane of a split, or any xterm, sends it to its CLI instead. An input method that
@@ -6555,7 +6783,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     setNewDialogOpen(false);
     setNarrowRailOpen(false);
     setWorktreeMenuOpen(false);
-    setSplit((current) => (current && !current.includes(sessionId) ? null : current));
+    setGridLayout((current) => (current.topology !== '1' && !current.panes.includes(sessionId) ? { topology: '1', panes: [], ratio: 0.5 } : current));
     setRailSearch((current) => (current ? '' : current));
     setArchivedCollapsed(false);
     setCollapsedProjects((current) => (current.size ? new Set() : current));
@@ -6767,9 +6995,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   // into a fresh xterm. Ended ones are mounted only while on screen or recently viewed.
   // A temporary look keeps its own terminal mounted without putting it in visibleIds.
   const scopedSessionIds = useMemo(() => new Set(scopedSessions.map(session => session.id)), [scopedSessions]);
-  /** The pane head shared by both session kinds, so a split reads the same way. */
-  function paneHeader(session: WorkbenchSession) {
-    // Slim 28px focus indicator strip shared by both session kinds in split view.
+  /** The pane head shared by both session kinds, so a multi-pane grid reads the same way. */
+  function paneHeader(session: WorkbenchSession, paneIndex = 0) {
+    // Slim 28px focus indicator strip shared by both session kinds in multi-pane view.
     const focused = renderActive && session.id === selectedId;
     const paneCommand = commandOf(session);
     const paneTask = taskStateOf(session);
@@ -6786,10 +7014,175 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       {paneStatusText && <span className={styles.paneStatus} data-tone={paneStatusTone} data-command={shownPaneCommand?.tone} title={paneStatusText}>{paneStatusText}</span>}
       {session.mode === 'yolo' && <span className={styles.paneMode} data-mode="yolo" title={t('sessions.modeYoloDesc')}>{modeLabel(session.mode)}</span>}
       {focused && <span className={styles.paneFocus}>{t('sessions.paneFocused')}</span>}
-      <button type="button" className={styles.paneAction} data-pane-swap="" aria-label={t('sessions.splitSwap')} title={t('sessions.splitSwap')} onClick={(event) => { event.stopPropagation(); swapSplitPanes(); }}><Icon name="migration" size={11} /></button>
+      <button type="button" className={styles.paneAction} data-pane-swap="" aria-label={t('sessions.splitSwap')} title={t('sessions.splitSwap')} onClick={(event) => { event.stopPropagation(); swapSplitPanes(paneIndex); }}><Icon name="migration" size={11} /></button>
       <button type="button" className={styles.paneClose} aria-label={t('sessions.closePane', { name: toolName(session) })} title={t('sessions.closePane', { name: toolName(session) })} onClick={(event) => { event.stopPropagation(); closePane(session.id); }}><Icon name="close" size={11} /></button>
     </div>;
   }
+
+  async function launchCompareGroup() {
+    if (compareLaunching || launchingNew) return;
+    const validation = validateCompareLaunch(initialPrompt, compareCandidates);
+    if (!validation.valid) {
+      setDialogError(t('sessions.compareNeedPrompt'));
+      return;
+    }
+    const repoDir = dialogPrepareDirectory();
+    if (activeTargetId !== 'local' || !repoDir || !basePreview?.available) {
+      setDialogError(t('sessions.compareReasonNotGit'));
+      return;
+    }
+    const resolvedBase: WorktreeBase = baseChoice ?? (basePreview.reference ? { kind: 'reference', reference: basePreview.reference } : { kind: 'default' });
+    const baseRefLabel = basePreview.reference ?? (resolvedBase.kind === 'reference' ? resolvedBase.reference : 'HEAD');
+    const sharedPrompt = initialPrompt.trim();
+    const projectId = workspaceValue.startsWith('project:') ? workspaceValue.slice('project:'.length) : null;
+    const groupId = `compare-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+
+    setCompareLaunching(true);
+    setDialogError('');
+    const candidateRecords: CompareCandidateRecord[] = [];
+    const launchedSessionIds: string[] = [];
+
+    try {
+      for (const candidate of compareCandidates) {
+        const startedAt = Date.now();
+        try {
+          const request: LaunchRequest = {
+            toolId: candidate.toolId,
+            projectId,
+            sessionId: null,
+            directory: repoDir,
+            mode: candidate.mode,
+            interaction: candidate.interaction,
+            worktreeIntent: 'explicit',
+            taskText: `${sharedPrompt.slice(0, 60)} ${candidate.label}`,
+            worktree: {
+              base: resolvedBase,
+            },
+            initialPrompt: sharedPrompt,
+            ...(candidate.interaction === 'acp' && candidate.model?.trim()
+              ? {
+                  acpInitialSettings: [{ selector: 'model', value: candidate.model.trim() }],
+                }
+              : {}),
+          };
+          const result = await native.launchCli(request);
+          const sessionId = result.sessionId ?? null;
+          if (!sessionId) throw new Error(t('sessions.compareLaunchMissingSession'));
+          launchedSessionIds.push(sessionId);
+          let resolvedDirectory: string | null = null;
+          let resolvedBranch: string | null = null;
+          if (candidate.interaction === 'acp') {
+            const snap = await acp.session(sessionId).catch(() => null);
+            if (snap) {
+              registerConversation(snap);
+              resolvedDirectory = snap.directory || null;
+            }
+          }
+          const gitCtx = await native.workbenchGitContext(sessionId).catch(() => null);
+          if (gitCtx?.branch) resolvedBranch = gitCtx.branch;
+          if (!resolvedDirectory && gitCtx?.worktree) resolvedDirectory = gitCtx.worktree;
+          candidateRecords.push({
+            id: candidate.id,
+            label: candidate.label,
+            toolId: candidate.toolId,
+            model: candidate.model,
+            presetName: candidate.presetName,
+            mode: candidate.mode,
+            interaction: candidate.interaction,
+            sessionId,
+            worktreePath: resolvedDirectory,
+            branch: resolvedBranch,
+            launchError: null,
+            startedAt,
+            finishedAt: null,
+          });
+        } catch (err) {
+          candidateRecords.push({
+            id: candidate.id,
+            label: candidate.label,
+            toolId: candidate.toolId,
+            model: candidate.model,
+            presetName: candidate.presetName,
+            mode: candidate.mode,
+            interaction: candidate.interaction,
+            sessionId: null,
+            worktreePath: null,
+            branch: null,
+            launchError: formatFailure(err, t('sessions.launchFailed'), ''),
+            startedAt,
+            finishedAt: Date.now(),
+          });
+        }
+      }
+
+      if (launchedSessionIds.length === 0) {
+        setDialogError(candidateRecords[0]?.launchError ?? t('sessions.launchFailed'));
+        return;
+      }
+
+      const newGroup: CompareGroup = {
+        id: groupId,
+        title: buildCompareGroupTitle(sharedPrompt, t('sessions.compareGroupPrefix')),
+        prompt: sharedPrompt,
+        repositoryRoot: repoDir,
+        baseRef: baseRefLabel,
+        baseCommit: basePreview.commit ?? null,
+        createdAt: Date.now(),
+        adoptedCandidateId: null,
+        candidates: candidateRecords,
+      };
+      setCompareGroups((prev) => [newGroup, ...prev]);
+      setNewDialogOpen(false);
+      setCompareMode(false);
+      setInitialPrompt('');
+      setReload((value) => value + 1);
+      setSelectedId(launchedSessionIds[0]);
+      if (launchedSessionIds.length >= 2) {
+        setGridLayout(openSessionsInGrid(launchedSessionIds, compareGridTopology(launchedSessionIds.length)));
+      }
+      setNotice(t('sessions.compareLaunchedNotice', { count: launchedSessionIds.length }));
+    } finally {
+      setCompareLaunching(false);
+    }
+  }
+
+  const toggleCompareGroupCollapsed = useCallback((groupId: string) => {
+    setCollapsedCompareGroups((current) => {
+      const next = new Set(current);
+      if (next.has(groupId)) next.delete(groupId);
+      else next.add(groupId);
+      return next;
+    });
+  }, []);
+
+  const focusCompareGroupInGrid = useCallback((groupOrId: CompareGroup | string) => {
+    const group = typeof groupOrId === 'string'
+      ? compareGroups.find((item) => item.id === groupOrId)
+      : groupOrId;
+    if (!group) return;
+    const ids = group.candidates.map((item) => item.sessionId).filter((id): id is string => Boolean(id));
+    if (!ids.length) return;
+    setNewDialogOpen(false);
+    setSelectedId(ids[0]);
+    if (ids.length >= 2) {
+      setGridLayout(openSessionsInGrid(ids, compareGridTopology(ids.length)));
+    }
+  }, [compareGroups]);
+
+  const handleAdoptCompareCandidate = useCallback((handoff: CompareAdoptHandoff) => {
+    setCompareGroups((prev) => markCompareCandidateAdopted(prev, handoff.groupId, handoff.candidate.id));
+    setSelectedId(handoff.sessionId);
+    setGridLayout({ topology: '1', panes: [], ratio: 0.5 });
+    setNotice(t('sessions.compareAdoptedNotice', { name: handoff.candidate.label }));
+    onAdoptCompareCandidate?.(handoff);
+    requestAnimationFrame(() => {
+      acpHandles.current.get(handoff.sessionId)?.openChanges({ preferDiff: true });
+    });
+  }, [onAdoptCompareCandidate, t]);
+
+  const handleCompareCandidatesCleaned = useCallback((groupId: string, candidateIds: ReadonlySet<string>) => {
+    setCompareGroups((prev) => markCompareCandidatesCleaned(prev, groupId, candidateIds));
+  }, []);
 
   // Conversations join the same mount set: a live one stays mounted so its stream keeps
   // arriving while another session is selected.
@@ -7124,7 +7517,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     items={globalInboxItems}
     onToggle={toggleInbox}
   /> : null;
-  const rail = <SessionRail sessions={railSessions} total={scopedSessions.length} inboxSlot={railInboxSlot} collapsedProjects={collapsedProjects} onToggleProjectGroup={railToggleProjectGroup} onNewSessionForProject={railNewSessionForProject} renamingSessionId={renamingSessionId} onCommitRename={railCommitRename} onCancelRename={railCancelRename} running={runningCount} ended={endedCount} search={railSearch} selectedId={selectedId} narrow={false} slim={railDocked && railSlim} docked={railDocked} drawer={!railDocked} busy={!!busy} canLaunch={terminalTools.length > 0}
+  const rail = <SessionRail sessions={railSessions} total={scopedSessions.length} inboxSlot={railInboxSlot} collapsedProjects={collapsedProjects} onToggleProjectGroup={railToggleProjectGroup} compareGroups={compareGroups} collapsedCompareGroups={collapsedCompareGroups} onToggleCompareGroup={toggleCompareGroupCollapsed} onOpenCompareSummary={(groupId) => setCompareSummaryGroupId(groupId)} onFocusCompareGroup={focusCompareGroupInGrid} onNewSessionForProject={railNewSessionForProject} renamingSessionId={renamingSessionId} onCommitRename={railCommitRename} onCancelRename={railCancelRename} running={runningCount} ended={endedCount} search={railSearch} selectedId={selectedId} narrow={false} slim={railDocked && railSlim} docked={railDocked} drawer={!railDocked} busy={!!busy} canLaunch={terminalTools.length > 0}
     endedCollapsed={endedCollapsed} archivedCollapsed={archivedCollapsed}
     onToggleEnded={toggleEndedCollapsed} onToggleArchived={toggleArchivedCollapsed} onSearch={setRailSearch} onSelect={railSelect} onNewSession={railNewSession} onOpenMenu={railOpenMenu} onRemove={railRemove} onClearEnded={railClearEnded} onClearArchived={railClearArchived} onToggleSlim={railToggleSlim} onReorder={railReorder} />;
 
@@ -7341,13 +7734,21 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
             && !dismissedDeliveryKeys.has(reviewResultKey(review)),
           );
           const splitMeasuredWidth = canvasRef.current?.clientWidth || canvasWidth;
-          const splitBounds = splitRatioBounds(splitMeasuredWidth);
-          const effectiveSplitRatio = clampSplitRatio(splitRatio, splitMeasuredWidth);
-          const splitStyle = split ? {
+          const splitMeasuredHeight = canvasRef.current?.clientHeight || canvasHeight;
+          const isVerticalSplit = effectiveGrid.effectiveTopology === '2v';
+          const splitAxisSize = isVerticalSplit ? splitMeasuredHeight : splitMeasuredWidth;
+          const splitMinPane = isVerticalSplit ? GRID_MIN_PANE_HEIGHT : GRID_MIN_PANE_WIDTH;
+          const splitBounds = gridSplitRatioBounds(splitAxisSize, splitMinPane);
+          const effectiveSplitRatio = clampGridRatio(gridLayout.ratio, splitAxisSize, splitMinPane);
+          const splitStyle = split ? (isVerticalSplit ? {
+            '--split-top': `${(effectiveSplitRatio * 100).toFixed(4)}fr`,
+            '--split-bottom': `${((1 - effectiveSplitRatio) * 100).toFixed(4)}fr`,
+            '--split-row-pct': `${(effectiveSplitRatio * 100).toFixed(4)}%`,
+          } : {
             '--split-left': `${(effectiveSplitRatio * 100).toFixed(4)}fr`,
             '--split-right': `${((1 - effectiveSplitRatio) * 100).toFixed(4)}fr`,
             '--split-pct': `${(effectiveSplitRatio * 100).toFixed(4)}%`,
-          } as CSSProperties : undefined;
+          }) as unknown as CSSProperties : undefined;
           return <div className={styles.window} hidden={launcherOpen || (!current && !feedbackPanelHere)} data-split={split ? 'true' : undefined} data-tone={tone}>
             {current && <header className={styles.stageBar} data-window-titlebar={stageWindowChrome ?? undefined} {...windowDragRegionProps(stageWindowChrome)} onDoubleClick={(event) => {
               // In a browser, double-clicking the bare title bar toggles focus mode. In the desktop
@@ -7587,6 +7988,14 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                         </>}
                       />
                     )}
+                    <WorkbenchGridPicker
+                      effective={effectiveGrid}
+                      sessionCount={scopedSessions.length}
+                      canAddPane={splitRoom && scopedSessions.length > (effectiveGrid.multiPane ? effectiveGrid.visiblePanes.length : 1) && (effectiveGrid.multiPane ? effectiveGrid.visiblePanes.length : 1) < 4}
+                      onSelectTopology={selectGridTopology}
+                      onAddPane={addNextPaneToGrid}
+                      onFocusNextPane={() => focusGridDirection('next')}
+                    />
                     <IconButton size="sm" className={`${styles.toolButton} ${styles.focusBtn}`} aria-pressed={focusMode} aria-label={focusMode ? t('sessions.exitFocusMode') : t('sessions.focusMode')} title={(focusMode ? t('sessions.exitFocusMode') : t('sessions.focusMode')) + ' · ' + t('sessions.focusHint')} onClick={() => setFocusMode((value) => !value)} icon={<Icon name={focusMode ? 'minimize' : 'maximize'} size={15} />} />
                     <IconButton size="sm" className={`${styles.toolButton} ${styles.moreActionBtn}`} data-tool="more" aria-label={t('sessions.moreActions')} aria-haspopup="menu" onClick={(event) => { const rect = event.currentTarget.getBoundingClientRect(); openTerminalMenu(current, rect.right, rect.bottom + 6, event.currentTarget); }} onKeyDown={(event) => { if (!menuKey(event)) return; event.preventDefault(); const rect = event.currentTarget.getBoundingClientRect(); openTerminalMenu(current, rect.right, rect.bottom + 6, event.currentTarget); }} icon={<Icon name="more" size={15} />} />
                     {currentIsLocal && current.directory && (
@@ -7837,7 +8246,12 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                 </div>;
               })()}
 
-              <div ref={canvasRef} className={styles.canvas} data-split={split ? 'true' : undefined}
+              <div
+                ref={canvasRef}
+                className={styles.canvas}
+                data-split={split ? 'true' : undefined}
+                data-grid-topology={effectiveGrid.effectiveTopology}
+                data-grid-collapsed={effectiveGrid.collapsedByWidth ? 'true' : undefined}
                 onKeyDownCapture={(event) => {
                   if (!menuKey(event)) return;
                   const host = event.target instanceof Element ? event.target.closest<HTMLElement>('[data-pane-session]') : null;
@@ -7868,8 +8282,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                   const canResume = sessionResumable(session);
                   if (conversations.has(session.id)) {
                     const scopeKey = `${acpHostScopeKey(session, acpStore.get(session.id)?.snapshot)}\0${session.toolId}`;
+                    const placement = split && pane >= 0 ? paneGridPlacement(effectiveGrid.effectiveTopology, pane) : undefined;
                     return <AcpConversation key={session.id}
-                      store={acpStore} sessionId={session.id} toolName={toolName(session)} active={visible} focused={focused} pane={split ? pane : undefined} header={split && visible ? paneHeader(session) : null}
+                      store={acpStore} sessionId={session.id} toolName={toolName(session)} active={visible} focused={focused} pane={split ? pane : undefined} panePlacement={placement} header={split && visible ? paneHeader(session, pane) : null}
                       inspectorOpen={inspectorPrefs[session.id] ?? null}
                       promptContext={promptContextBySessionId.get(session.id) ?? null} workspaces={businessWorkspaces} dropActive={visible && dropTarget === session.id} findOpen={findOpen && focused}
                       reattaching={restoringIds.has(session.id)}
@@ -7901,8 +8316,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                       setReclaimingWidthId((current) => (current === session.id ? null : current));
                     }
                   };
-                  return <SessionTerminal key={session.id} sessionId={session.id} toolId={session.toolId} label={t('sessions.terminalLabel', { tool: toolName(session) })} active={visible} backgroundScrollback={backgroundScrollback} keepRendererWarm={renderActive && scopedSessionIds.has(session.id)} focused={focused} pane={split ? pane : undefined} gridState={ptyGrid} running={session.running} remote={!!remotePane} onFilesPaste={(inputs) => uploads.enqueueUpload(session.id, remotePane || null, inputs)} startedAt={session.startedAt ?? firstSeenAt.current.get(session.id)} fontSize={fontSize} lineHeight={TERMINAL_LINE_HEIGHT[density]} scrollSpeed={scrollSpeed} theme={terminalMode} cursorBlink={cursorBlink} writers={writers} pending={pending} handles={handles} bridge={bridge}
-                    header={split && visible ? paneHeader(session) : null}
+                  const ptyPlacement = split && pane >= 0 ? paneGridPlacement(effectiveGrid.effectiveTopology, pane) : undefined;
+                  return <SessionTerminal key={session.id} sessionId={session.id} toolId={session.toolId} label={t('sessions.terminalLabel', { tool: toolName(session) })} active={visible} backgroundScrollback={backgroundScrollback} keepRendererWarm={renderActive && scopedSessionIds.has(session.id)} focused={focused} pane={split ? pane : undefined} panePlacement={ptyPlacement} gridState={ptyGrid} running={session.running} remote={!!remotePane} onFilesPaste={(inputs) => uploads.enqueueUpload(session.id, remotePane || null, inputs)} startedAt={session.startedAt ?? firstSeenAt.current.get(session.id)} fontSize={fontSize} lineHeight={TERMINAL_LINE_HEIGHT[density]} scrollSpeed={scrollSpeed} theme={terminalMode} cursorBlink={cursorBlink} writers={writers} pending={pending} handles={handles} bridge={bridge}
+                    header={split && visible ? paneHeader(session, pane) : null}
                     overlay={<>
                       {visible && scrolledIds.has(session.id) && <button type="button" className={styles.jumpLatest} aria-label={t('sessions.jumpToBottom')} title={t('sessions.jumpToBottom')} onClick={() => { const handle = handles.current.get(session.id); handle?.scrollToBottom(); handle?.focus(); }}><Icon name="arrowDown" size={14} /><span>{t('sessions.jumpToBottom')}</span></button>}
                       {visible && dropTarget === session.id && <div className={styles.dropOverlay} aria-hidden="true"><div className={styles.dropCard}><span className={styles.dropGlyph}><Icon name="upload" size={22} /></span><strong>{t('sessions.dropHint')}</strong><span>{t('sessions.dropHintDetail', { tool: toolName(session) })}</span></div></div>}
@@ -7939,11 +8355,11 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                       </Button>
                     </div> : null} />;
                 })}
-                {split && <div
-                  className={styles.splitResizer}
+                {split && (effectiveGrid.effectiveTopology === '2h' || effectiveGrid.effectiveTopology === '2v') && <div
+                  className={isVerticalSplit ? gridStyles.rowResizer : styles.splitResizer}
                   role="separator"
                   data-split-resizer=""
-                  aria-orientation="vertical"
+                  aria-orientation={isVerticalSplit ? 'horizontal' : 'vertical'}
                   aria-label={t('sessions.splitResize')}
                   aria-valuemin={Math.round(splitBounds.min * 100)}
                   aria-valuemax={Math.round(splitBounds.max * 100)}
@@ -7951,14 +8367,26 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
                   title={t('sessions.splitResize')}
                   tabIndex={0}
                   onPointerDown={startSplitResize}
-                  onDoubleClick={() => setSplitRatio(0.5)}
+                  onDoubleClick={() => setGridLayout((prev) => ({ ...prev, ratio: 0.5 }))}
                   onKeyDown={(event: ReactKeyboardEvent<HTMLDivElement>) => {
-                    const width = canvasRef.current?.clientWidth || canvasWidth;
-                    const bounds = splitRatioBounds(width);
-                    if (event.key === 'ArrowLeft') { event.preventDefault(); setSplitRatio(clampSplitRatio(effectiveSplitRatio - 0.02, width)); }
-                    else if (event.key === 'ArrowRight') { event.preventDefault(); setSplitRatio(clampSplitRatio(effectiveSplitRatio + 0.02, width)); }
-                    else if (event.key === 'Home') { event.preventDefault(); setSplitRatio(bounds.min); }
-                    else if (event.key === 'End') { event.preventDefault(); setSplitRatio(bounds.max); }
+                    const axis = isVerticalSplit
+                      ? (canvasRef.current?.clientHeight || canvasHeight)
+                      : (canvasRef.current?.clientWidth || canvasWidth);
+                    const minPane = isVerticalSplit ? GRID_MIN_PANE_HEIGHT : GRID_MIN_PANE_WIDTH;
+                    const bounds = gridSplitRatioBounds(axis, minPane);
+                    if ((!isVerticalSplit && event.key === 'ArrowLeft') || (isVerticalSplit && event.key === 'ArrowUp')) {
+                      event.preventDefault();
+                      setGridLayout((prev) => ({ ...prev, ratio: clampGridRatio(effectiveSplitRatio - 0.02, axis, minPane) }));
+                    } else if ((!isVerticalSplit && event.key === 'ArrowRight') || (isVerticalSplit && event.key === 'ArrowDown')) {
+                      event.preventDefault();
+                      setGridLayout((prev) => ({ ...prev, ratio: clampGridRatio(effectiveSplitRatio + 0.02, axis, minPane) }));
+                    } else if (event.key === 'Home') {
+                      event.preventDefault();
+                      setGridLayout((prev) => ({ ...prev, ratio: bounds.min }));
+                    } else if (event.key === 'End') {
+                      event.preventDefault();
+                      setGridLayout((prev) => ({ ...prev, ratio: bounds.max }));
+                    }
                   }}
                 />}
                 {copiedState && <div className={styles.toastPill} role="status"><Icon name={copiedState === 'empty' ? 'info' : 'check'} size={14} /><span>{copiedMessage}</span></div>}
@@ -8166,7 +8594,41 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           onPickAdditionalFolder={pickAdditionalAcpFolder}
           presetStore={acpPresetStore}
           loadMcpDefinitions={loadMcpDefinitions}
+          compareMode={compareMode}
+          onToggleCompareMode={(enabled) => {
+            setCompareMode(enabled);
+            if (enabled && dialogPlace !== 'worktree') chooseDialogPlace('worktree');
+          }}
+          compareCandidates={compareCandidates}
+          onChangeCompareCandidates={setCompareCandidates}
+          onLaunchCompare={() => void launchCompareGroup()}
+          compareLaunching={compareLaunching}
         />}
+        <CompareSummaryDrawer
+          open={Boolean(compareSummaryGroupId)}
+          group={compareGroups.find((item) => item.id === compareSummaryGroupId) ?? null}
+          sessionsById={new Map(scopedSessions.map((item) => [item.id, item]))}
+          snapshotsById={new Map([...conversations.keys()].map((id) => [id, acpStore.get(id)?.snapshot]).filter((entry): entry is [string, AcpSessionSnapshot] => Boolean(entry[1])))}
+          onFetchChanges={(sessionId) => acp.worktreeChanges(sessionId).catch(() => null)}
+          onInspectWorktreeCleanup={(worktreePath, excludeSessionId) => native.inspectWorktreeCleanup(worktreePath, excludeSessionId)}
+          onCleanupWorktree={async (worktreePath, confirm, sessionId) => {
+            if (sessionId) {
+              try {
+                if (conversations.has(sessionId)) await acp.close(sessionId);
+                else await native.closeWorkbenchSession(sessionId);
+              } catch { /* Session may already be ended. */ }
+            }
+            await native.cleanupWorktree(worktreePath, confirm);
+          }}
+          onInspectDiff={(sessionId) => {
+            setSelectedId(sessionId);
+            requestAnimationFrame(() => acpHandles.current.get(sessionId)?.openChanges({ preferDiff: true }));
+          }}
+          onFocusGrid={focusCompareGroupInGrid}
+          onAdoptCandidate={handleAdoptCompareCandidate}
+          onCandidatesCleaned={handleCompareCandidatesCleaned}
+          onClose={() => setCompareSummaryGroupId(null)}
+        />
       </section>
     </div>
 
@@ -8498,6 +8960,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
             acpDetailView: t('sessions.acpDetailView'),
             acpDetailViewHint: t('sessions.acpDetailViewHint'),
             acpHistoryOpen: t('sessions.acpHistoryOpen'),
+            acpSideChat: t('sessions.sideChatTitle'),
+            acpSideChatHint: t('sessions.sideChatMenuHint'),
             acpForkConversation: t('sessions.acpForkConversation'),
             acpForkConversationHint: t('sessions.acpForkConversationHint'),
             acpNewWithSummary: t('sessions.acpNewWithSummary'),
@@ -8541,6 +9005,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           },
           callbacks: {
             onHistory: () => openConversationDialog((acpHandle) => acpHandle.openHistory()),
+            onSideChat: () => openConversationDialog((acpHandle) => acpHandle.openSideChat()),
             onFork: () => openConversationDialog((acpHandle) => {
               void acpHandle.forkCurrent().catch((value) => setActionError(formatFailure(value, t('sessions.acpForkFailed'), t('sessions.failureHint'))));
             }),
@@ -8628,6 +9093,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           canCloneBeside: splitRoom,
           labels: {
             acpHistoryOpen: t('sessions.acpHistoryOpen'),
+            acpSideChat: t('sessions.sideChatTitle'),
+            acpSideChatHint: t('sessions.sideChatMenuHint'),
             acpForkConversation: t('sessions.acpForkConversation'),
             acpForkConversationHint: t('sessions.acpForkConversationHint'),
             acpNewWithSummary: t('sessions.acpNewWithSummary'),
@@ -8662,7 +9129,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
             onOpenBeside: () => {
               if (!besideTarget) return;
               setSelectedId(session.id);
-              setSplit([besideTarget.id, session.id]);
+              setGridLayout((current) => (current.topology === '1'
+                ? openSessionsInGrid([besideTarget.id, session.id], '2h')
+                : addPaneToGrid(current, session.id, besideTarget.id)));
             },
             onContinueOnMobile: () => {
               onOpenMobileHandoff?.({

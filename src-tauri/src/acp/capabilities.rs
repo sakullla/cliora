@@ -88,6 +88,7 @@ pub struct AcpSessionCapabilities {
     pub close: bool,
     pub fork: bool,
     pub compact: bool,
+    pub steer: bool,
 }
 
 /// The system prompt modes the agent declared. v2 publishes them under
@@ -176,6 +177,7 @@ pub fn agent_descriptor(result: &Value) -> AcpAgentDescriptor {
             close: present(session.get("close")),
             fork: present(session.get("fork")),
             compact: present(session.get("compact")) || present(capabilities.get("compact")),
+            steer: present(session.get("steer")) || present(capabilities.get("steer")),
         },
         load_session: flag(&capabilities, "loadSession"),
         // v1 has no standard system prompt channel: never advertise one unless

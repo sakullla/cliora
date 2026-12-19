@@ -1527,6 +1527,12 @@
   background: var(--line);
 }
 .canvas[data-split] { grid-template-columns: minmax(0, var(--split-left, 1fr)) minmax(0, var(--split-right, 1fr)); }
+.canvas[data-grid-topology='2h'] { grid-template-columns: minmax(0, var(--split-left, 1fr)) minmax(0, var(--split-right, 1fr)); grid-template-rows: minmax(0, 1fr); }
+.canvas[data-grid-topology='2v'] { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, var(--split-top, 1fr)) minmax(0, var(--split-bottom, 1fr)); }
+.canvas[data-grid-topology='3c'] { grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-rows: minmax(0, 1fr); }
+.canvas[data-grid-topology='3m'] { grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); }
+.canvas[data-grid-topology='4g'] { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(0, 1fr)); }
+.canvas[data-grid-topology='4c'] { grid-template-columns: repeat(4, minmax(0, 1fr)); grid-template-rows: minmax(0, 1fr); }
 .splitResizer {
   position: absolute;
   z-index: 16;

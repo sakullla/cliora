@@ -93,9 +93,13 @@ function QueueEditor({ entry, onSave, onCancel, onMoveToInput }: {
  * the list is what the queue sends next, after this turn ends, and the heading says so.
  * A paused queue says why a send failed and waits for "continue sending".
  */
-export function AcpQueue({ queue, onChange, onEdit, onSendNow, onResume, onClearAll }: {
+export function AcpQueue({ queue, hasPendingApproval = false, nativeSteerSupported = false, onChange, onEdit, onSendNow, onResume, onClearAll }: {
   /** The queue the host holds for this session. */
   queue: AcpQueueState;
+  /** Whether a permission approval, access prompt, or AskUserQuestion is currently open. */
+  hasPendingApproval?: boolean;
+  /** Whether the agent explicitly declared native mid-turn steering (`sessionCapabilities.steer`). */
+  nativeSteerSupported?: boolean;
   /** One change, sent to the host (which answers with the whole queue). */
   onChange: (op: AcpQueueOp) => void;
   /** Takes the entry out of the queue into the input. */
@@ -135,12 +139,27 @@ export function AcpQueue({ queue, onChange, onEdit, onSendNow, onResume, onClear
     listRef.current?.querySelector<HTMLButtonElement>(`[data-entry-id="${CSS.escape(id)}"] [data-acp-queue-edit]`)?.focus();
   }, [queue]);
   if (!queue.items.length) return null;
+  const steerHead = queue.items.find((item) => item.intent === 'steer' || item.immediate);
+  const effectiveSteerMode = steerHead?.steerMode ?? (nativeSteerSupported ? 'native' : 'interruptFallback');
+  const blockedByPending = Boolean(steerHead?.blockedByPending || hasPendingApproval);
+  const hasSteerItem = Boolean(steerHead);
   const closeEditor = (entry: QueuedPrompt, text?: string) => {
     refocus.current = entry.id;
     if (text === undefined) onChange({ op: 'edit', id: null });
     else onChange({ op: 'update', id: entry.id, text });
   };
-  return <section className={styles.queue} aria-label={t('sessions.acpQueueLabel', { count: queue.items.length })} data-acp-queue="" data-paused={queue.paused || undefined}>
+  return <section
+    className={styles.queue}
+    aria-label={t('sessions.acpQueueLabel', { count: queue.items.length })}
+    data-acp-queue=""
+    data-paused={queue.paused || undefined}
+    data-steer-mode={effectiveSteerMode}
+    data-pending-guard={blockedByPending ? 'true' : undefined}
+  >
+    {blockedByPending && hasSteerItem && <div className={styles.queuePaused} role="status" data-acp-queue-pending-guard="">
+      <Icon name="alert" size={12} />
+      <span className={styles.queuePausedText}>{t('sessions.acpQueueSteerPendingGuard')}</span>
+    </div>}
     {queue.paused && <div className={styles.queuePaused} role="status" data-acp-queue-paused="">
       <Icon name="info" size={12} />
       <span className={styles.queuePausedText}>
@@ -152,7 +171,11 @@ export function AcpQueue({ queue, onChange, onEdit, onSendNow, onResume, onClear
       </button>
     </div>}
     <div className={styles.queueHead}>
-      <p className={styles.queueHint} data-acp-queue-hint="">{t('sessions.acpQueueAfterTurn')}</p>
+      <p className={styles.queueHint} data-acp-queue-hint="">
+        {hasSteerItem
+          ? t(effectiveSteerMode === 'native' ? 'sessions.acpQueueSteerHeadNative' : 'sessions.acpQueueSteerHeadInterrupt')
+          : t('sessions.acpQueueAfterTurn')}
+      </p>
       <span className={styles.queueCount} aria-hidden="true">{queue.items.length}</span>
       {onClearAll && queue.items.length >= 2 && <button
         type="button"
@@ -167,6 +190,7 @@ export function AcpQueue({ queue, onChange, onEdit, onSendNow, onResume, onClear
     <ol ref={listRef} className={styles.queueList} data-overflow={overflow}>
       {queue.items.map((entry, index) => {
         const preview = queuePreview(entry.text) || t('sessions.acpQueueNoText');
+        const isSteer = entry.intent === 'steer' || Boolean(entry.immediate);
         if (entry.editing) {
           return <li key={entry.id} className={styles.queueItem} data-acp-queue-item="" data-entry-id={entry.id} data-editing="">
             <Icon name="pencil" size={12} className={styles.queueGlyph} />
@@ -178,18 +202,37 @@ export function AcpQueue({ queue, onChange, onEdit, onSendNow, onResume, onClear
             />
           </li>;
         }
-        return <li key={entry.id} className={styles.queueItem} data-acp-queue-item="" data-entry-id={entry.id} data-immediate={entry.immediate || undefined}>
-          {entry.immediate
+        return <li key={entry.id} className={styles.queueItem} data-acp-queue-item="" data-entry-id={entry.id} data-immediate={isSteer || undefined} data-acp-queue-intent={isSteer ? 'steer' : 'queue'}>
+          {isSteer
             ? <Icon name="arrowUp" size={12} className={styles.queueGlyph} />
             : <span className={styles.queueOrdinal} aria-hidden="true">{index + 1}</span>}
           <span className={styles.queueText} title={entry.text} onDoubleClick={() => onChange({ op: 'edit', id: entry.id })}>{preview}</span>
           {entry.attachments.length > 0 && <span className={styles.queueMeta}>{t('sessions.acpQueueAttachments', { count: entry.attachments.length })}</span>}
-          {entry.immediate && <span className={styles.queueMeta}>{t('sessions.acpQueueNext')}</span>}
+          {isSteer && <span className={styles.queueMeta} data-acp-steer-badge={effectiveSteerMode}>
+            {blockedByPending
+              ? t('sessions.acpQueueSteerHeld')
+              : effectiveSteerMode === 'native'
+                ? t('sessions.acpQueueSteerNative')
+                : t('sessions.acpQueueNext')}
+          </span>}
           <span className={styles.queueActions}>
             <button type="button" className={styles.trayRemove} data-acp-queue-edit="" aria-label={t('sessions.acpQueueEdit', { text: preview })} title={t('sessions.acpQueueEditInPlace')} onClick={() => onChange({ op: 'edit', id: entry.id })}>
               <Icon name="pencil" size={11} />
             </button>
-            {!entry.immediate && <button type="button" className={styles.trayRemove} data-acp-queue-now="" data-tone="accent" aria-label={t('sessions.acpQueueSendNow', { text: preview })} title={t('sessions.acpQueueSendNowHint')} onClick={() => onSendNow(entry)}>
+            {!isSteer && <button
+              type="button"
+              className={styles.trayRemove}
+              data-acp-queue-now=""
+              data-acp-queue-steer=""
+              data-tone="accent"
+              aria-label={t('sessions.acpQueueSendNow', { text: preview })}
+              title={blockedByPending
+                ? t('sessions.acpSteerPendingGuardHint')
+                : effectiveSteerMode === 'native'
+                  ? t('sessions.acpQueueSteerNativeHint')
+                  : t('sessions.acpQueueSendNowHint')}
+              onClick={() => onSendNow(entry)}
+            >
               <Icon name="arrowUp" size={11} />
             </button>}
             <button type="button" className={styles.trayRemove} data-acp-queue-delete="" data-tone="danger" aria-label={t('sessions.acpQueueDelete', { text: preview })} title={t('sessions.acpQueueDeleteHint')} onClick={() => onChange({ op: 'remove', id: entry.id })}>

@@ -493,6 +493,8 @@ async function installWorkbenchMock(page: Page, holdStartup = false) {
             return { restored: { [args.sessionId]: 's1' }, failures: [] };
           }
           if (command === 'forget_workbench_restore') { Object.assign(window, { __forgottenRestore: args.sessionId }); return null; }
+          if (command === 'get_workbench_grid_layout') { return (window as any).__workbenchGridLayout ?? null; }
+          if (command === 'save_workbench_grid_layout') { Object.assign(window, { __workbenchGridLayout: args.layout }); return null; }
           if (command === 'close_workbench_session') {
             const index = sessions.findIndex(item => item.id === args.sessionId);
             if (index < 0) throw new Error('会话不存在');

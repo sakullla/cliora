@@ -391,15 +391,27 @@ export async function installAcpMock(page: Page, config: Config = {}) {
       snapshot.queue ??= { items: [], paused: false, error: '' };
       return snapshot.queue;
     };
-    const view = (queue: MockQueue) => ({
-      items: queue.items.map(({ id, text, labels, immediate, editing }) => ({ id, text, attachments: labels, ...(immediate ? { immediate } : {}), ...(editing ? { editing } : {}) })),
-      paused: queue.paused, error: queue.error,
-    });
+    const view = (queue: MockQueue, snapshot?: any) => {
+      const steerMode = snapshot?.agent?.sessionCapabilities?.steer ? 'native' : 'interruptFallback';
+      const hasPending = Boolean(snapshot && ((snapshot.pending?.length ?? 0) > 0 || snapshot.state === 'waiting_permission'));
+      return {
+        items: queue.items.map(({ id, text, labels, immediate, editing }) => ({
+          id,
+          text,
+          attachments: labels,
+          intent: immediate ? 'steer' : 'queue',
+          ...(immediate ? { immediate, steerMode, ...(hasPending ? { blockedByPending: true } : {}) } : {}),
+          ...(editing ? { editing } : {}),
+        })),
+        paused: queue.paused,
+        error: queue.error,
+      };
+    };
     const publishQueue = (id: string, next: MockQueue) => {
       const snapshot = find(id) as any;
       if (!snapshot) return;
       snapshot.queue = next.items.length ? next : { items: [], paused: false, error: '' };
-      emit('cliora:acp-event', { sessionId: id, seq: Number(snapshot.seq ?? 1), kind: 'snapshot', snapshot: { ...snapshot, queue: view(snapshot.queue) } });
+      emit('cliora:acp-event', { sessionId: id, seq: Number(snapshot.seq ?? 1), kind: 'snapshot', snapshot: { ...snapshot, queue: view(snapshot.queue, snapshot) } });
     };
     const turnEnds = (id: string) => ((find(id)?.timeline ?? []) as Array<{ kind: string; id: string; reason?: string }>).filter((item) => item.kind === 'turn');
     const pauseQueue = (queue: MockQueue): MockQueue => ({ ...queue, paused: true, items: queue.items.map(({ immediate, ...rest }) => (void immediate, rest)) });
@@ -457,14 +469,19 @@ export async function installAcpMock(page: Page, config: Config = {}) {
       });
     };
     const applyQueue = (id: string, op: Record<string, any>) => {
+      const snapshot = find(id) as any;
       const queue = queueOf(id);
       let items = [...queue.items];
       let next: MockQueue = { ...queue, items };
       let taken: MockQueued | null = null;
       const index = items.findIndex((item) => item.id === op.id);
+      const isSteerTrigger = op.op === 'addSteer' || op.op === 'steer' || op.op === 'sendNow' || (op.op === 'add' && op.immediate);
       if (op.op === 'add') {
         const entry: MockQueued = { id: `queued-${++queueSeq}`, text: op.text, attachments: op.attachments ?? [], labels: op.labels ?? [], ...(op.immediate ? { immediate: true } : {}) };
         next.items = op.immediate ? [entry, ...items.map(({ immediate, ...rest }) => (void immediate, rest))] : [...items, entry];
+      } else if (op.op === 'addSteer') {
+        const entry: MockQueued = { id: `queued-${++queueSeq}`, text: op.text, attachments: op.attachments ?? [], labels: op.labels ?? [], immediate: true };
+        next.items = [entry, ...items.map(({ immediate, ...rest }) => (void immediate, rest))];
       } else if (op.op === 'update' && index >= 0) {
         const { editing, ...rest } = items[index]; void editing;
         items[index] = { ...rest, text: op.text };
@@ -476,15 +493,32 @@ export async function installAcpMock(page: Page, config: Config = {}) {
       } else if (op.op === 'remove' && index >= 0) {
         [taken] = items.splice(index, 1);
         if (!items.length) next = { items: [], paused: false, error: '' };
-      } else if (op.op === 'sendNow' && index >= 0) {
+      } else if ((op.op === 'sendNow' || op.op === 'steer') && index >= 0) {
         const [entry] = items.splice(index, 1);
         const { editing, ...rest } = entry; void editing;
         next.items = [{ ...rest, immediate: true }, ...items.map(({ immediate, ...item }) => (void immediate, item))];
       } else if (op.op === 'pause') next = pauseQueue(queue);
       else if (op.op === 'resume') next = { ...queue, paused: false, error: '' };
+
+      // R11: native mid-turn steering injects at step boundary without cancelling the turn,
+      // UNLESS a permission/AskUserQuestion is pending (never bypass pending approvals!).
+      const hasPending = Boolean(snapshot && ((snapshot.pending?.length ?? 0) > 0 || snapshot.state === 'waiting_permission'));
+      const nativeSteer = Boolean(snapshot?.agent?.sessionCapabilities?.steer);
+      if (isSteerTrigger && nativeSteer && !hasPending && snapshot?.state === 'running' && next.items[0]?.immediate && !next.items[0]?.editing) {
+        const [steered] = next.items.splice(0, 1);
+        (state as any).steered ??= [];
+        (state as any).steered.push([id, steered.text]);
+        snapshot.timeline = [
+          ...(snapshot.timeline ?? []),
+          { kind: 'message', id: `steer-msg-${++queueSeq}`, role: 'user', text: steered.text, truncated: false, turnId: 'turn-active', subagent: null },
+        ];
+        publishQueue(id, next);
+        return { queue: view(queueOf(id), snapshot), taken: null };
+      }
+
       publishQueue(id, next);
-      stepQueue(id);
-      return { queue: view(queueOf(id)), taken: taken ? { id: taken.id, text: taken.text, attachments: taken.attachments, labels: taken.labels } : null };
+      if (!hasPending) stepQueue(id);
+      return { queue: view(queueOf(id), snapshot), taken: taken ? { id: taken.id, text: taken.text, attachments: taken.attachments, labels: taken.labels } : null };
     };
     // The host's content hash, stood in by the text itself: equal text, equal hash.
     const reviewHash = (text: string | null) => (text == null ? 'absent' : `h:${text.length}:${text}`);
@@ -665,6 +699,13 @@ export async function installAcpMock(page: Page, config: Config = {}) {
           }
           if (command === 'forget_workbench_restore') {
             state.forgottenRestoreIds.push(args.sessionId);
+            return null;
+          }
+          if (command === 'get_workbench_grid_layout') {
+            return (window as any).__workbenchGridLayout ?? null;
+          }
+          if (command === 'save_workbench_grid_layout') {
+            (window as any).__workbenchGridLayout = args.layout;
             return null;
           }
           if (command === 'list_projects') return [];
@@ -1437,16 +1478,20 @@ export async function installAcpMock(page: Page, config: Config = {}) {
             state.launches.push(request);
             if (state.failLaunch && request.interaction !== 'terminal') throw new Error(state.failLaunch as string);
             if (request.interaction === 'terminal') {
-              const id = 't1';
-              state.sessions.unshift({ id, toolId: request.toolId, projectId: request.projectId ?? null, directory: 'C:/work', mode: request.mode ?? 'normal', running: true, exitCode: null, startedAt: Date.now() });
+              const id = state.sessions.some((item) => item.id === 't1') ? `t-${state.sessions.length + 1}` : 't1';
+              state.sessions.unshift({ id, toolId: request.toolId, projectId: request.projectId ?? null, directory: String(request.directory || 'C:/work'), mode: request.mode ?? 'normal', running: true, exitCode: null, startedAt: Date.now() });
               return { toolId: request.toolId, projectId: request.projectId ?? null, mode: request.mode ?? 'normal', terminal: 'workbench', interaction: 'terminal', status: 'session_started', sessionId: id };
             }
             const id = find('a1') ? `a-${conversations.length + 1}` : 'a1';
+            const worktreeDir = request.worktreeIntent === 'explicit'
+              ? `${String(request.directory || 'C:/work')}-wt-${id}`
+              : String(request.directory || 'C:/work');
+            const firstText = String(request.initialPrompt || 'first prompt');
             const snapshot: Snapshot = {
               hasSshOwner: String(request.projectId ?? '').startsWith('remote:'),
-              id, toolId: String(request.toolId), projectId: (request.projectId as string | null) ?? null, directory: String(request.directory || 'C:/work'),
-              mode: request.mode === 'yolo' ? 'yolo' : 'normal', interaction: 'acp', state: 'running', nativeSessionId: (request.resumeNativeId as string | null) ?? 'native-1', resume: request.resumeNativeId ? 'resumed' : 'none', authError: null,
-              timeline: [{ kind: 'message', id: 'turn-0-user', role: 'user', text: 'first prompt', truncated: false, turnId: 'turn-0', subagent: null }],
+              id, toolId: String(request.toolId), projectId: (request.projectId as string | null) ?? null, directory: worktreeDir,
+              mode: request.mode === 'yolo' ? 'yolo' : 'normal', interaction: 'acp', state: 'running', nativeSessionId: (request.resumeNativeId as string | null) ?? `native-${id}`, resume: request.resumeNativeId ? 'resumed' : 'none', authError: null,
+              timeline: [{ kind: 'message', id: 'turn-0-user', role: 'user', text: firstText, truncated: false, turnId: 'turn-0', subagent: null }],
               pending: [], grants: [], terminals: [], omittedTerminalIds: [], plans: [], plan: [], commands: [], config: { modes: null, options: [], models: null },
               info: { title: null, updatedAt: null, usage: null },
               agent: { protocolVersion: 1, agentInfo: null, promptCapabilities: { image: false, audio: false, embeddedContext: false }, sessionCapabilities: { list: false, resume: false, delete: false, close: false, fork: false }, loadSession: false, authMethods: [], systemPrompt: { append: false, override: false }, logout: false },
