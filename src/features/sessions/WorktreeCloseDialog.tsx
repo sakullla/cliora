@@ -5,6 +5,7 @@ import { Icon } from '../../components/Icon';
 import { Button } from '../../components/ui';
 import { displayPath, shortPath } from '../../lib/paths';
 import type { WorktreeCleanupInspection } from '../../types/launch';
+import { AcpGitDeliveryPanel } from './acp/AcpGitDeliveryPanel';
 import styles from './WorktreeCloseDialog.module.css';
 
 export type WorktreeOccupant = {
@@ -30,6 +31,10 @@ type Props = {
   onOpenTerminal?: () => void;
   onOpenIde?: () => void;
   onJumpSession?: (sessionId: string) => void;
+  /** Re-inspects worktree cleanliness after an inline commit/merge/push in the dialog (R1). */
+  onRefreshInspection?: () => void;
+  /** Optional hook to delegate commit refinement or conflict resolution to the active session Agent. */
+  onAskAgentPrompt?: (prompt: string) => void | Promise<void>;
 };
 
 export function WorktreeCloseDialog({
@@ -49,12 +54,18 @@ export function WorktreeCloseDialog({
   onOpenTerminal,
   onOpenIde,
   onJumpSession,
+  onRefreshInspection,
+  onAskAgentPrompt,
 }: Props) {
   const { t } = useTranslation();
   const [forceConfirmed, setForceConfirmed] = useState(false);
+  const [deliveryExpanded, setDeliveryExpanded] = useState(false);
 
   useEffect(() => {
-    if (!open) setForceConfirmed(false);
+    if (!open) {
+      setForceConfirmed(false);
+      setDeliveryExpanded(false);
+    }
   }, [open, worktreePath]);
 
   const effectiveBranch = inspection?.branch || branch || shortPath(displayPath(worktreePath));
@@ -217,10 +228,20 @@ export function WorktreeCloseDialog({
                 )}
 
                 <div className={styles.safeActions}>
+                  <Button
+                    size="sm"
+                    variant="primary"
+                    data-worktree-route="git-delivery"
+                    disabled={busy}
+                    icon={<Icon name="gitWorktree" size={13} />}
+                    onClick={() => setDeliveryExpanded((v) => !v)}
+                  >
+                    {t('sessions.worktreeCloseDeliveryToggle')}
+                  </Button>
                   {onOpenTwiglane && (
                     <Button
                       size="sm"
-                      variant="primary"
+                      variant="secondary"
                       data-worktree-route="twiglane"
                       disabled={busy}
                       icon={<Icon name="gitCompare" size={13} />}
@@ -278,6 +299,17 @@ export function WorktreeCloseDialog({
                     </Button>
                   )}
                 </div>
+
+                {deliveryExpanded && (
+                  <AcpGitDeliveryPanel
+                    directory={worktreePath}
+                    variant="dialog"
+                    defaultSection={unmergedCount > 0 && dirtyCount === 0 ? 'merge' : 'commit'}
+                    onGitChanged={onRefreshInspection}
+                    onAskAgentPrompt={onAskAgentPrompt}
+                    onRequestCleanupWorktree={() => onCloseAndClean(false)}
+                  />
+                )}
 
                 <div className={styles.forceBox}>
                   {cleanupOnly ? (

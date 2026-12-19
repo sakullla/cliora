@@ -1676,3 +1676,81 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+/* ---------- M1 R4: Follow Mode & R1 Git Delivery Trigger ---------- */
+
+.followBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  height: 24px;
+  padding: 0 var(--space-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--text-soft);
+  font-size: 11px;
+  font-weight: var(--fw-medium);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.followBtn:hover {
+  border-color: var(--line-strong);
+  color: var(--text);
+}
+
+.followBtn[data-active='true'] {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 13%, transparent);
+  color: var(--accent);
+}
+
+.followBtn[data-paused='true'] {
+  border-color: var(--warning-line);
+  color: var(--warning);
+}
+
+.followBanner {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-1_5) var(--space-3);
+  border-bottom: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line));
+  background: color-mix(in srgb, var(--accent) 9%, var(--acp-surface));
+  font-size: 11px;
+  color: var(--text);
+}
+
+.followBannerCopy {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1_5);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.followResumeBtn {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-0_5) var(--space-2);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-sm);
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: 11px;
+  font-weight: var(--fw-medium);
+  cursor: pointer;
+}
+
+.fileRow[data-follow-target='true'] {
+  outline: 1px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--accent) 9%, transparent);
+}

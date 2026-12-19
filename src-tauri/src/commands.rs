@@ -5630,6 +5630,106 @@ pub async fn cleanup_worktree(app: AppHandle, path: String, confirm: bool) -> Re
     .await
 }
 
+#[tauri::command]
+pub async fn git_delivery_status(directory: String) -> Result<crate::git_delivery::GitDeliveryStatus, ApiError> {
+    blocking(move || Ok(crate::git_delivery::inspect_status(Path::new(&directory)))).await
+}
+
+#[tauri::command]
+pub async fn git_delivery_draft_commit(directory: String) -> Result<crate::git_delivery::GitCommitDraft, ApiError> {
+    blocking(move || crate::git_delivery::draft_commit_message(Path::new(&directory)).map_err(native_error)).await
+}
+
+#[tauri::command]
+pub async fn git_delivery_stage(
+    directory: String,
+    paths: Option<Vec<String>>,
+) -> Result<crate::git_delivery::GitDeliveryStatus, ApiError> {
+    blocking(move || crate::git_delivery::stage_files(Path::new(&directory), paths.as_deref()).map_err(native_error)).await
+}
+
+#[tauri::command]
+pub async fn git_delivery_unstage(
+    directory: String,
+    paths: Option<Vec<String>>,
+) -> Result<crate::git_delivery::GitDeliveryStatus, ApiError> {
+    blocking(move || crate::git_delivery::unstage_files(Path::new(&directory), paths.as_deref()).map_err(native_error)).await
+}
+
+#[tauri::command]
+pub async fn git_delivery_commit(
+    directory: String,
+    request: crate::git_delivery::GitCommitRequest,
+) -> Result<crate::git_delivery::GitCommitResult, ApiError> {
+    blocking(move || crate::git_delivery::commit(Path::new(&directory), &request).map_err(native_error)).await
+}
+
+#[tauri::command]
+pub async fn git_delivery_merge_worktree(
+    directory: String,
+    request: crate::git_delivery::GitMergeWorktreeRequest,
+) -> Result<crate::git_delivery::GitMergeWorktreeResult, ApiError> {
+    blocking(move || crate::git_delivery::merge_worktree(Path::new(&directory), &request).map_err(native_error)).await
+}
+
+#[tauri::command]
+pub async fn git_delivery_push(
+    directory: String,
+    request: crate::git_delivery::GitPushRequest,
+) -> Result<crate::git_delivery::GitPushResult, ApiError> {
+    blocking(move || crate::git_delivery::push(Path::new(&directory), &request).map_err(native_error)).await
+}
+
+#[tauri::command]
+pub async fn git_delivery_create_pr(
+    directory: String,
+    request: crate::git_delivery::GitCreatePrRequest,
+) -> Result<crate::git_delivery::GitCreatePrResult, ApiError> {
+    blocking(move || crate::git_delivery::create_pr(Path::new(&directory), &request).map_err(native_error)).await
+}
+
+#[tauri::command]
+pub async fn workspace_list_tree(
+    directory: String,
+    relative_path: Option<String>,
+    show_hidden: Option<bool>,
+    query: Option<String>,
+    limit: Option<usize>,
+) -> Result<crate::workspace_files::WorkspaceTreeListing, ApiError> {
+    blocking(move || {
+        crate::workspace_files::list_tree(
+            Path::new(&directory),
+            relative_path.as_deref(),
+            show_hidden.unwrap_or(false),
+            query.as_deref(),
+            limit,
+        )
+        .map_err(native_error)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn workspace_read_file(
+    directory: String,
+    relative_path: String,
+    start_line: Option<u32>,
+    max_lines: Option<u32>,
+    max_bytes: Option<u64>,
+) -> Result<crate::workspace_files::WorkspaceFileContent, ApiError> {
+    blocking(move || {
+        crate::workspace_files::read_file(
+            Path::new(&directory),
+            &relative_path,
+            start_line,
+            max_lines,
+            max_bytes,
+        )
+        .map_err(native_error)
+    })
+    .await
+}
+
 /// Update the visible local working directory from shell integration (OSC 7 /
 /// OSC 1337). The session host validates and canonicalizes the path.
 #[tauri::command]

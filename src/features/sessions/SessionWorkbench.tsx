@@ -51,6 +51,7 @@ import { GlobalInboxPanel, GlobalInboxTrigger, type GlobalInboxItem } from './Gl
 import { CompanionTerminalDrawer } from './CompanionTerminalDrawer';
 import { OpenInIdeMenu, openSessionWithPreferredIde } from './OpenInIdeMenu';
 import { TwiglaneDeliveryBanner } from './TwiglaneDeliveryBanner';
+import { WorkbenchCommandPalette, shouldOpenWorkbenchPalette, type WorkbenchPaletteItem } from './WorkbenchCommandPalette';
 import { WorktreeCloseDialog } from './WorktreeCloseDialog';
 import { searchOpenAcpSessions, type CrossSessionAcpMatch } from './acp/acpSearch';
 import { attachmentPayload, composePromptWithContexts, type ComposerAttachment } from './acp/composerModel';
@@ -884,6 +885,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   const [railSearch, setRailSearch] = useState('');
   const [gitRoots, setGitRoots] = useState<Record<string, GitRootInfo>>({});
   const [inboxOpen, setInboxOpen] = useState(false);
+  const [workbenchPaletteOpen, setWorkbenchPaletteOpen] = useState(false);
+  const [paletteHistory, setPaletteHistory] = useState<HistorySession[]>([]);
   const inboxAnchorRef = useRef<HTMLElement | null>(null);
   const toggleInbox = useCallback((anchor?: HTMLElement | null) => {
     inboxAnchorRef.current = anchor ?? null;
@@ -2546,6 +2549,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       else if (action === 'split') toggleSplit();
       else if (action === 'rail') toggleRail();
       else if (action === 'inbox') setInboxOpen((v) => !v);
+      else if (action === 'palette') setWorkbenchPaletteOpen((v) => !v);
       else if (action === 'companionTerminal') {
         const cur = sessionsRef.current.find((item) => item.id === selectedIdRef.current);
         const snap = cur ? acpStore.get(cur.id)?.snapshot : null;
@@ -6093,6 +6097,269 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     return () => window.removeEventListener('keydown', onInboxKeyDown);
   }, [active]);
 
+  // R4: Global Cmd+K / Ctrl+K Workbench Command Palette (capture phase so workbench palette
+  // takes precedence over App shell palette when active, while respecting PTY & modal boundaries).
+  useEffect(() => {
+    if (!active) return;
+    const onPaletteKeyDown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented) return;
+      const target = event.target instanceof Element ? event.target : null;
+      const terminalFocused = Boolean(target?.closest('.xterm'));
+      const modalOpen = Boolean(document.querySelector('dialog[open]'));
+      if (shouldOpenWorkbenchPalette(event, { mac: MAC, terminalFocused, modalOpen })) {
+        event.preventDefault();
+        event.stopPropagation();
+        event.stopImmediatePropagation();
+        setWorkbenchPaletteOpen(true);
+      }
+    };
+    window.addEventListener('keydown', onPaletteKeyDown, true);
+    return () => window.removeEventListener('keydown', onPaletteKeyDown, true);
+  }, [active]);
+
+  useEffect(() => {
+    if (!workbenchPaletteOpen || !nativeAvailable) return;
+    let alive = true;
+    void native.listHistorySessions({ limit: 15 })
+      .then((rows) => {
+        if (!alive || !Array.isArray(rows)) return;
+        setPaletteHistory([...rows].sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0)).slice(0, 15));
+      })
+      .catch(() => {});
+    return () => { alive = false; };
+  }, [workbenchPaletteOpen]);
+
+  const workbenchPaletteItems = useMemo<WorkbenchPaletteItem[]>(() => {
+    if (!workbenchPaletteOpen) return [];
+    const items: WorkbenchPaletteItem[] = [];
+    const targetNameById = new Map<string, string>();
+    for (const target of [...syncedRemoteTargets, ...remoteTargets]) {
+      targetNameById.set(target.id, target.name || target.host);
+    }
+
+    // 1. All active & archived sessions across Local & SSH hosts
+    const seenSessionIds = new Set<string>();
+    const allSessionRows = [...sessions, ...conversationRows];
+    for (const row of allSessionRows) {
+      if (seenSessionIds.has(row.id)) continue;
+      seenSessionIds.add(row.id);
+      const isRemote = Boolean(row.projectId?.startsWith('remote:'));
+      const rp = isRemote ? remoteProjects.find((p) => `remote:${p.id}` === row.projectId) : undefined;
+      const hostTargetId = rp?.targetId ?? (isRemote ? row.projectId?.slice('remote:'.length).split(':')[0] : 'local');
+      const hostLabel = isRemote
+        ? (targetNameById.get(hostTargetId ?? '') ?? 'SSH')
+        : t('sessions.wbPaletteHostLocal');
+      const archived = isSessionArchived(row, archivedIds);
+      const titleText = stableTitle(taskTitle(row) || railPlaceOf(row));
+      items.push({
+        id: `session:${row.id}`,
+        category: 'sessions',
+        label: titleText,
+        subtitle: `${toolName(row)} · ${shortPath(displayPath(row.directory))}`,
+        keywords: `${row.directory} ${row.toolId} ${hostLabel} ${archived ? 'archived 归档' : 'active'}`,
+        hostLabel,
+        isRemote,
+        badge: archived ? t('sessions.archived') : (row.running ? '●' : undefined),
+        toolId: row.toolId !== 'endpoint' ? row.toolId : undefined,
+        icon: row.toolId === 'endpoint' ? 'globe' : undefined,
+        priority: row.id === selectedId ? 10 : archived ? -5 : 5,
+        run: () => {
+          if (archived) setArchivedCollapsed(false);
+          if (isRemote && hostTargetId && hostTargetId !== activeTargetId) {
+            onRemoteTargetChange?.(hostTargetId);
+          } else if (!isRemote && activeTargetId !== 'local') {
+            onRemoteTargetChange?.('local');
+          }
+          selectSession(row.id, false);
+        },
+      });
+    }
+
+    // 2. High-frequency workbench actions
+    const currentId = selectedIdRef.current;
+    const currentIsAcp = Boolean(currentId && acpStore.has(currentId));
+    const currentRow = allSessionRows.find((r) => r.id === currentId) ?? null;
+
+    items.push({
+      id: 'action:new-thread',
+      category: 'actions',
+      label: t('sessions.wbPaletteActionNewThread'),
+      keywords: 'new thread launcher 新建 对话 启动',
+      icon: 'plus',
+      shortcut: `${altLabel}N`,
+      priority: 12,
+      run: () => openNewSessionDialog(),
+    });
+    if (currentId && currentIsAcp) {
+      items.push({
+        id: 'action:compact',
+        category: 'actions',
+        label: t('sessions.wbPaletteActionCompact'),
+        keywords: 'compact context 压缩 上下文',
+        icon: 'archive',
+        priority: 9,
+        run: () => { void acpHandles.current.get(currentId)?.compactContext(); },
+      });
+      items.push({
+        id: 'action:toggle-inspector',
+        category: 'actions',
+        label: t('sessions.wbPaletteActionToggleInspector'),
+        keywords: 'inspector diff files changes 检视 变更 文件',
+        icon: 'columns',
+        shortcut: `${modLabel}⇧E`,
+        priority: 8,
+        run: () => toggleInspectorFor(currentId),
+      });
+      items.push({
+        id: 'action:toggle-follow',
+        category: 'actions',
+        label: t('sessions.wbPaletteActionToggleFollow'),
+        keywords: 'follow mode track 跟随 实时',
+        icon: 'eye',
+        priority: 8,
+        run: () => acpHandles.current.get(currentId)?.toggleFollowMode(),
+      });
+    }
+    if (currentRow && !currentRow.projectId?.startsWith('remote:')) {
+      items.push({
+        id: 'action:open-ide',
+        category: 'actions',
+        label: t('sessions.wbPaletteActionOpenIde'),
+        keywords: 'ide vscode cursor editor 打开',
+        icon: 'arrowUpRight',
+        priority: 7,
+        run: () => { void openSessionWithPreferredIde(currentRow.id, currentRow.directory); },
+      });
+      items.push({
+        id: 'action:companion-terminal',
+        category: 'actions',
+        label: t('sessions.wbPaletteActionCompanionTerminal'),
+        keywords: 'terminal shell 伴随 终端',
+        icon: 'terminal',
+        shortcut: 'Ctrl+`',
+        priority: 6,
+        run: () => setCompanionOpen((v) => !v),
+      });
+    }
+    items.push({
+      id: 'action:inbox',
+      category: 'actions',
+      label: t('sessions.wbPaletteActionOpenInbox'),
+      keywords: 'inbox todo notifications 待办 收件箱',
+      icon: 'bell',
+      shortcut: `${modLabel}⇧I`,
+      priority: 7,
+      run: () => setInboxOpen((v) => !v),
+    });
+    if (currentId) {
+      items.push({
+        id: 'action:split',
+        category: 'actions',
+        label: t('sessions.wbPaletteActionToggleSplit'),
+        keywords: 'split pane layout 分屏 布局',
+        icon: 'splitPlus',
+        shortcut: `${modLabel}⇧D`,
+        priority: 6,
+        run: () => toggleSplit(),
+      });
+    }
+    items.push({
+      id: 'action:rail',
+      category: 'actions',
+      label: t('sessions.wbPaletteActionToggleRail'),
+      keywords: 'sidebar rail 侧栏 折叠',
+      icon: 'sidebarClose',
+      shortcut: `${modLabel}⇧B`,
+      priority: 5,
+      run: () => toggleRail(),
+    });
+    items.push({
+      id: 'action:theme',
+      category: 'actions',
+      label: t('sessions.wbPaletteActionToggleTheme'),
+      keywords: 'theme dark light 主题 深色 浅色',
+      icon: 'contrast',
+      priority: 5,
+      run: () => {
+        const nextTheme = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark';
+        document.documentElement.dataset.theme = nextTheme;
+        if (nativeAvailable) {
+          void native.setTheme(nextTheme).catch(() => {});
+        }
+      },
+    });
+
+    // 3. Projects & Workspaces (Local + SSH)
+    for (const proj of projects) {
+      items.push({
+        id: `project:${proj.id}`,
+        category: 'projects',
+        label: proj.name,
+        subtitle: proj.path ? shortPath(displayPath(proj.path)) : undefined,
+        keywords: `${proj.path ?? ''} local project workspace`,
+        hostLabel: t('sessions.wbPaletteHostLocal'),
+        icon: 'folder',
+        run: () => {
+          if (activeTargetId !== 'local') onRemoteTargetChange?.('local');
+          openNewSessionDialog({ projectId: proj.id, ...(proj.path ? { directory: proj.path } : {}) });
+        },
+      });
+    }
+    for (const rproj of remoteProjects) {
+      const hostLabel = targetNameById.get(rproj.targetId) ?? 'SSH';
+      items.push({
+        id: `remote-project:${rproj.id}`,
+        category: 'projects',
+        label: rproj.name,
+        subtitle: rproj.path,
+        keywords: `${rproj.path} ${hostLabel} ssh remote project`,
+        hostLabel,
+        isRemote: true,
+        icon: 'server',
+        run: () => {
+          if (activeTargetId !== rproj.targetId) onRemoteTargetChange?.(rproj.targetId);
+          openNewSessionDialog({ remoteProjectId: rproj.id }, rproj.targetId);
+        },
+      });
+    }
+
+    // 4. Resumable history sessions
+    for (const hist of paletteHistory) {
+      items.push({
+        id: `history:${hist.id}`,
+        category: 'history',
+        label: hist.title || hist.id,
+        subtitle: hist.cwd ? shortPath(displayPath(hist.cwd)) : hist.toolId,
+        keywords: `${hist.toolId} ${hist.cwd ?? ''} ${hist.model ?? ''} history resume 恢复 历史`,
+        toolId: hist.toolId,
+        run: () => {
+          if (hist.cwd) {
+            openNewSessionDialog({ toolId: hist.toolId, directory: hist.cwd });
+          } else {
+            onOpenRecords?.();
+          }
+        },
+      });
+    }
+
+    return items;
+  }, [
+    workbenchPaletteOpen,
+    sessions,
+    conversationRows,
+    projects,
+    remoteProjects,
+    remoteTargets,
+    syncedRemoteTargets,
+    paletteHistory,
+    archivedIds,
+    selectedId,
+    activeTargetId,
+    onRemoteTargetChange,
+    onOpenRecords,
+    t,
+  ]);
+
   useEffect(() => {
     if (!active || launcherOpen) return;
     const onKeyDown = (event: KeyboardEvent) => {
@@ -8846,6 +9113,30 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       onJumpSession={(sessionId) => {
         selectSession(sessionId, false);
       }}
+      onRefreshInspection={worktreeCloseState ? () => {
+        const path = worktreeCloseState.worktreePath;
+        const excludeId = worktreeCloseState.session?.id ?? null;
+        void native.inspectWorktreeCleanup(path, excludeId)
+          .then((refreshed) => {
+            setWorktreeCloseState((prev) => (prev && prev.worktreePath === path ? { ...prev, inspection: refreshed, error: '' } : prev));
+          })
+          .catch(() => {});
+      } : undefined}
+      onAskAgentPrompt={worktreeCloseState?.session && acpStore.has(worktreeCloseState.session.id) ? async (prompt) => {
+        const sid = worktreeCloseState.session!.id;
+        setWorktreeCloseState(null);
+        selectSession(sid, false);
+        const handle = acpHandles.current.get(sid);
+        if (handle) {
+          handle.fillDraft(prompt, { allowHidden: true });
+          handle.focus();
+        }
+      } : undefined}
+    />
+    <WorkbenchCommandPalette
+      open={workbenchPaletteOpen}
+      items={workbenchPaletteItems}
+      onClose={() => setWorkbenchPaletteOpen(false)}
     />
     <GlobalInboxPanel
       open={inboxOpen}

@@ -274,7 +274,7 @@ export async function encodePastedImagePng(file: File): Promise<Uint8Array> {
   }
 }
 
-export type ShortcutAction = 'find' | 'composer' | 'split' | 'rail' | 'zoomIn' | 'zoomOut' | 'zoomReset' | 'newSession' | 'prevSession' | 'nextSession' | 'companionTerminal' | 'inbox';
+export type ShortcutAction = 'find' | 'composer' | 'split' | 'rail' | 'zoomIn' | 'zoomOut' | 'zoomReset' | 'newSession' | 'prevSession' | 'nextSession' | 'companionTerminal' | 'inbox' | 'palette';
 
 /** Keys the workbench owns before xterm sees them. Null lets xterm encode the key. */
 export function terminalKeyAction(event: Pick<KeyboardEvent, 'key' | 'code' | 'ctrlKey' | 'shiftKey' | 'altKey' | 'metaKey'>, options: { hasSelection: boolean; canSwitch: boolean; mac: boolean }):
@@ -298,6 +298,14 @@ export function terminalKeyAction(event: Pick<KeyboardEvent, 'key' | 'code' | 'c
   if (mod && shiftKey && !altKey && lower === 'b') return { kind: 'shortcut', action: 'rail' };
   // Mod+Shift+I opens the cross-host Global Inbox; Ctrl+` toggles the Companion Terminal drawer.
   if (mod && shiftKey && !altKey && lower === 'i') return { kind: 'shortcut', action: 'inbox' };
+  // R4: Command Palette respects PTY control-key boundaries: Cmd+K on macOS, Ctrl+Shift+K inside focused PTY on Win/Linux
+  // (keeping bare Ctrl+K free for readline/tmux/vim kill-to-end-of-line).
+  if (options.mac && metaKey && !ctrlKey && !altKey && !shiftKey && (lower === 'k' || event.code === 'KeyK')) {
+    return { kind: 'shortcut', action: 'palette' };
+  }
+  if (!options.mac && ctrlKey && shiftKey && !metaKey && !altKey && (lower === 'k' || event.code === 'KeyK')) {
+    return { kind: 'shortcut', action: 'palette' };
+  }
   if (ctrlKey && !metaKey && !altKey && !shiftKey && (key === '`' || event.code === 'Backquote')) return { kind: 'shortcut', action: 'companionTerminal' };
   if (ctrlKey && !altKey && !metaKey && key === 'Tab') {
     if (!options.canSwitch) return null;

@@ -99,8 +99,10 @@ pub(crate) mod ide;
 pub mod launch;
 pub mod library;
 pub mod git_context;
+pub mod git_delivery;
 pub mod git_status;
 pub mod git_worktree;
+pub mod workspace_files;
 pub mod mobile_remote;
 #[cfg(all(test, target_os = "macos"))]
 #[path = "../../tests/platform/macos.rs"]
@@ -564,6 +566,16 @@ pub fn run() {
             commands::list_worktree_ledger,
             commands::inspect_worktree_cleanup,
             commands::cleanup_worktree,
+            commands::git_delivery_status,
+            commands::git_delivery_draft_commit,
+            commands::git_delivery_stage,
+            commands::git_delivery_unstage,
+            commands::git_delivery_commit,
+            commands::git_delivery_merge_worktree,
+            commands::git_delivery_push,
+            commands::git_delivery_create_pr,
+            commands::workspace_list_tree,
+            commands::workspace_read_file,
             commands::set_workbench_directory,
             commands::write_workbench_session,
             commands::resize_workbench_session,

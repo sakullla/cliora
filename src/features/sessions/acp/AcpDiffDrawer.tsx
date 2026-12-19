@@ -1,10 +1,11 @@
-import { memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import { writeClipboard } from '../../../lib/clipboard';
 import type { AcpDiffChange, AcpHunkRange, AcpHunkRevertResult, AcpReviewFileDiff, AcpReviewScope } from '../../../types/acp';
 import { AcpCopyButton } from './AcpCopyButton';
 import { AcpDiff, type AcpDiffHunkReview } from './AcpDiff';
+import { AcpGitDeliveryPanel } from './AcpGitDeliveryPanel';
 import { displayPath, fileChipParts, insideDirectory } from './acpView';
 import { diffChangeLetter, filterChangedFiles, type AcpFilesScope, type ChangedFileEntry } from './changedFilesModel';
 import type { DiffHunkRange } from './diffHunksModel';
@@ -138,6 +139,17 @@ export type AcpDiffDrawerProps = {
   review?: AcpDiffDrawerReview | null;
   /** Worktree paths Git does not track yet; their status letter reads `?`. */
   untrackedPaths?: ReadonlySet<string>;
+  /** Optional native Git delivery controls (R1) shown in a collapsible drawer strip. */
+  gitDelivery?: {
+    localSupported: boolean;
+    onAskAgentPrompt?: (prompt: string) => void | Promise<void>;
+    latestAgentReply?: string | null;
+    onGitChanged?: () => void;
+  } | null;
+  /** Fired when the user manually scrolls the diff content so Follow Mode yields cleanly. */
+  onUserScrollDiff?: () => void;
+  /** Optional Follow Mode status/resume banner rendered at the top of the diff drawer. */
+  followBanner?: ReactNode;
 };
 
 export const AcpDiffDrawer = memo(function AcpDiffDrawer({
@@ -171,6 +183,9 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
   revertBusy = false,
   review = null,
   untrackedPaths,
+  gitDelivery = null,
+  onUserScrollDiff,
+  followBanner = null,
 }: AcpDiffDrawerProps) {
   const { t, i18n } = useTranslation();
   const isZh = (i18n.resolvedLanguage ?? i18n.language ?? 'zh').toLowerCase().startsWith('zh');
@@ -196,6 +211,7 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
   const [resizing, setResizing] = useState(false);
   const [drawerWidth, setDrawerWidth] = useState(0);
   const [moreOpen, setMoreOpen] = useState(false);
+  const [gitDeliveryOpen, setGitDeliveryOpen] = useState(false);
   const [toolbarFit, setToolbarFit] = useState<ToolbarFit>({ key: '', scopeAt: 0, compactAt: 0 });
   const toolbarStartRef = useRef<HTMLDivElement | null>(null);
   const scopeActionsRef = useRef<HTMLSpanElement | null>(null);
@@ -1075,6 +1091,19 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
             </button>)}
           </div>}
         </span>}
+        {gitDelivery && directory && (
+          <button
+            type="button"
+            className={styles.diffDrawerActionBtn}
+            data-acp-diff-git-delivery-toggle=""
+            aria-expanded={gitDeliveryOpen}
+            title={t('sessions.gitDeliveryTitle')}
+            onClick={() => setGitDeliveryOpen((v) => !v)}
+          >
+            <Icon name="gitWorktree" size={12} />
+            <span>{t('sessions.gitDeliveryTitle')}</span>
+          </button>
+        )}
         <button
           type="button"
           className={styles.iconAction}
@@ -1087,6 +1116,19 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
         </button>
       </div>
     </div>
+
+    {followBanner}
+
+    {gitDeliveryOpen && gitDelivery && directory && (
+      <AcpGitDeliveryPanel
+        directory={directory}
+        variant="drawer"
+        localSupported={gitDelivery.localSupported}
+        onAskAgentPrompt={gitDelivery.onAskAgentPrompt}
+        latestAgentReply={gitDelivery.latestAgentReply}
+        onGitChanged={gitDelivery.onGitChanged}
+      />
+    )}
 
     {commentsBar}
 
@@ -1278,6 +1320,10 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
         id={contentPanelId}
         role={hasFileStrip ? 'tabpanel' : undefined}
         aria-labelledby={hasFileStrip && activeIndex >= 0 ? pillId(activeIndex) : undefined}
+        onWheel={() => onUserScrollDiff?.()}
+        onScroll={(event) => {
+          if (event.currentTarget.scrollTop > 0) onUserScrollDiff?.();
+        }}
       >
         {!netDiff && !netRevertedAbsent && activeEntry.diffs.length > 1 && <div className={styles.diffDrawerPieceMeta}>
           <p className={styles.note}>{t('sessions.acpDiffDrawerStepCount', { count: activeEntry.diffs.length })}</p>
