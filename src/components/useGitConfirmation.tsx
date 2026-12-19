@@ -35,7 +35,14 @@ export function useGitConfirmation(target: string, status: GitDeliveryStatus | n
   const labels = zh
     ? { commit: '提交更改', push: '推送到远端', merge: '合并工作树', pr: '创建拉取请求', conflicts: '保留冲突并交给助手', stage: '暂存全部改动' }
     : { commit: 'Commit changes', push: 'Push to remote', merge: 'Merge worktree', pr: 'Create pull request', conflicts: 'Keep conflicts and hand off', stage: 'Stage all changes' };
+  function hasConflicts(operation: Operation, snapshot: GitDeliveryStatus | null) {
+    if ((operation !== 'stage' && operation !== 'commit') || !snapshot?.conflictedFiles.length) return false;
+    stale(zh ? '请先处理冲突文件，再暂存全部改动或提交。'
+      : 'Resolve conflicting files before staging all changes or committing.');
+    return true;
+  }
   const request = (operation: Operation, detail: string, run: () => Promise<void>, all = false) => {
+    if (hasConflicts(operation, status)) return;
     if (status?.available && writable && !checkingRef.current) setPending({ operation, detail, all, run, scope });
   };
   function close() {
@@ -50,6 +57,7 @@ export function useGitConfirmation(target: string, status: GitDeliveryStatus | n
       const latest = await refresh();
       if (current.current !== action.scope) return;
       close();
+      if (hasConflicts(action.operation, latest)) return;
       if (!latest.available || latest.inProgressOp || revision(latest) !== revision(status)) {
         stale(zh ? '分支或文件状态已变化，请刷新后重新确认。' : 'Branch or file state changed. Refresh and review again.');
         return;

@@ -627,6 +627,9 @@ fn parse_porcelain_v2_z(bytes: &[u8], status: &mut GitDeliveryStatus) {
 // Never follow a link, read a protected file or silently hash a partial list.
 // A large or unsupported worktree can still be staged file by file.
 fn worktree_revision(status: &GitDeliveryStatus) -> Option<String> {
+    if !status.conflicted_files.is_empty() {
+        return None;
+    }
     let mut hash = Sha256::new();
     hash.update(status.index_revision.as_ref()?.as_bytes());
     let root = Path::new(status.repo_root.as_ref()?);
@@ -850,13 +853,18 @@ pub fn stage_files(cwd: &Path, paths: Option<&[String]>, expected_revision: Opti
     ensure_available(&status)?;
 
     if paths.is_none() {
+        // An unmerged index can outlive MERGE_HEAD (e.g. stash apply).
+        // add -A would silently mark these unreviewed paths resolved.
+        if !status.conflicted_files.is_empty() {
+            return Err("请先处理冲突文件，再暂存全部改动。".into());
+        }
         check_revision(&status, true, expected_revision)?;
     }
     let out = match paths {
         None => run_git_cmd(cwd, &["add", "-A"], false)?,
         Some(list) => {
             let valid = validate_git_relative_paths(list)?;
-            let mut args: Vec<&str> = vec!["add", "--"];
+            let mut args: Vec<&str> = vec!["--literal-pathspecs", "add", "--"];
             args.extend(valid.iter().map(String::as_str));
             run_git_cmd(cwd, &args, false)?
         }
@@ -1704,6 +1712,32 @@ mod tests {
         let bare_st = inspect_status(bare.path());
         assert!(!bare_st.available);
         assert_eq!(bare_st.reason.as_deref(), Some("bare_repo"));
+    }
+
+    #[test]
+    fn stage_all_preserves_unmerged_index_after_stash_conflict() {
+        let repo = tempfile::tempdir().unwrap();
+        let dir = repo.path();
+        init_repo(dir);
+        let file = dir.join("README.md");
+        std::fs::write(&file, "stashed\n").unwrap();
+        git(dir, &["stash", "push"]);
+        std::fs::write(&file, "upstream\n").unwrap();
+        git(dir, &["commit", "-am", "upstream"]);
+        assert!(!run_git_cmd(dir, &["stash", "apply"], false).unwrap().success);
+        std::fs::write(dir.join("other.txt"), "normal").unwrap();
+        let before = inspect_status(dir);
+        assert!(before.in_progress_op.is_none());
+        assert_eq!(before.conflicted_files, ["README.md"]);
+        assert_eq!(before.untracked_files.len(), 1);
+        assert!(before.worktree_revision.is_none());
+        std::fs::write(&file, "not reviewed").unwrap();
+        let error = stage_files(dir, None, before.worktree_revision.as_deref()).unwrap_err();
+        assert!(error.contains("冲突"));
+        let after = inspect_status(dir);
+        assert_eq!(before.index_revision, after.index_revision);
+        assert_eq!(before.conflicted_files, after.conflicted_files);
+        assert!(after.staged_files.is_empty());
     }
 
     #[test]

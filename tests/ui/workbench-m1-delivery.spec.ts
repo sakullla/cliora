@@ -42,7 +42,7 @@ async function installM1BackendHandlers(page: Page) {
       stagedFiles: [...gitState.staged],
       unstagedFiles: [...gitState.unstaged],
       untrackedFiles: [...gitState.untracked],
-      conflictedFiles: gitState.conflictKept ? ['src/app.ts'] : [],
+      conflictedFiles: gitState.conflictKept || (window as any).__stashConflict ? ['conflicted.ts'] : [],
       recentCommits: [...gitState.commits],
       prCli: null,
       webPrUrl: 'https://github.com/acme/cliora/compare/main...feat%2Fm1-demo?expand=1',
@@ -263,6 +263,14 @@ test('R1 Git Delivery Panel: stage, rule prefill commit, safe conflict abort + e
   const panel = inspector.locator('[data-git-delivery-panel]');
   await expect(panel).toBeVisible();
   await expect(panel.locator('[data-git-delivery-branch]')).toContainText('feat/m1-demo');
+
+  // stash apply can leave unmerged paths without a merge in progress.
+  await panel.locator('[data-git-stage-all]').click();
+  await page.evaluate(() => { (window as any).__stashConflict = true; });
+  await page.locator('[data-git-confirm] [data-confirm]').click();
+  await expect(panel.locator('[data-git-delivery-error]')).toContainText(/冲突|conflicting/i);
+  expect(await page.evaluate(() => (window as any).__M1_CALLS__.filter((c: any) => c.cmd === 'git_delivery_stage'))).toHaveLength(0);
+  await page.evaluate(() => { (window as any).__stashConflict = false; });
 
   // Local rule prefill populates title without API key
   await expect(panel.locator('[data-git-commit-title]')).toHaveValue('feat(src): update app.ts');
