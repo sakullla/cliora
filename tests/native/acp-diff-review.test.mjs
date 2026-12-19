@@ -783,10 +783,28 @@ test('draft, queue removal and retry receipts never mark an edited comment or hi
   assert.equal(commentsToSend(readDiffComments(id)).length, 0);
   reconcileReviewQueue(id, snapshot);
   assert.equal(readDiffComments(id)[0].delivery, 'unknown');
-  reconcileReviewQueue(id, { ...snapshot, timeline: [old, { ...old, id: 'new' }] });
+  const provisional = { ...snapshot, timeline: [old, { ...old, id: 'new' }] };
+  // A user row can appear before file approval. Even a write attempt isn't confirmation.
+  for (const state of ['none', 'sent', 'failed', 'unknown']) {
+    reconcileReviewQueue(id, { ...provisional, foreground: { insertion: { state, messageId: 'new' } } });
+    assert.equal(readDiffComments(id)[0].delivery, 'unknown');
+    reconcileReviewQueue(id, { ...snapshot, queue: { items: [{ text }] } });
+    assert.equal(readDiffComments(id)[0].delivery, 'queued');
+    assert.equal(readDiffComments(id)[0].sentAt, null);
+  }
+  reconcileReviewQueue(id, { ...provisional, foreground: { insertion: { state: 'confirmed', messageId: 'old' } } });
+  assert.equal(readDiffComments(id)[0].delivery, 'unknown');
+  reconcileReviewQueue(id, { ...provisional, foreground: { insertion: { state: 'confirmed', messageId: 'new' } } });
   assert.equal(readDiffComments(id)[0].delivery, 'sent');
   updateDiffComment(id, note.id, 'revised');
   receive('sent');
   assert.equal(readDiffComments(id)[0].sentAt, null);
+  const revised = formatDiffReviewComments(readDiffComments(id));
+  reviewReceipt(id, revised, provisional)('queued');
+  reconcileReviewQueue(id, {
+    ...snapshot,
+    timeline: [...provisional.timeline, { ...old, id: 'steered', text: revised, steerConfirmed: true }],
+  });
+  assert.equal(readDiffComments(id)[0].delivery, 'sent', 'successful native steer has its own receipt');
   clearDiffComments(id);
 });

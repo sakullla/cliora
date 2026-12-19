@@ -333,7 +333,7 @@ export function removeDiffComment(sessionId: string, commentId: string): boolean
 }
 
 type Delivery = NonNullable<AcpDiffComment['delivery']>;
-type ReviewSnapshot = Pick<AcpSessionSnapshot, 'timeline' | 'directory' | 'queue'>;
+type ReviewSnapshot = Pick<AcpSessionSnapshot, 'timeline' | 'directory' | 'queue' | 'foreground'>;
 
 export function reviewStatus(delivery: Delivery, zh: boolean): string {
   return (zh
@@ -370,6 +370,7 @@ export function reconcileReviewQueue(id: string, snapshot: ReviewSnapshot) {
   const next = notes.map((item): AcpDiffComment => {
     if (item.delivery !== 'queued' && item.delivery !== 'unknown') return item;
     if (item.afterMessage == null) return item;
+    const insertion = snapshot.foreground?.insertion;
     const queued = snapshot.queue?.items.some((entry) => matchesReview(entry.text, item, snapshot.directory));
     if (queued) return item.delivery === 'queued' ? item : { ...item, delivery: 'queued' };
     const index = item.afterMessage ? snapshot.timeline.findIndex((entry) => entry.id === item.afterMessage) : -1;
@@ -377,6 +378,7 @@ export function reconcileReviewQueue(id: string, snapshot: ReviewSnapshot) {
       for (let i = snapshot.timeline.length - 1; i > index; i--) {
         const entry = snapshot.timeline[i];
         if (entry.kind === 'message' && entry.role === 'user' && !entry.subagent &&
+            (entry.steerConfirmed || (insertion?.state === 'confirmed' && insertion.messageId === entry.id)) &&
             matchesReview(entry.text, item, snapshot.directory)) {
           return { ...item, delivery: 'sent', sentAt: Date.now(), afterMessage: undefined };
         }

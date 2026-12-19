@@ -5897,9 +5897,10 @@ pub async fn git_delivery_draft_commit(directory: String) -> Result<crate::git_d
 #[tauri::command]
 pub async fn git_delivery_stage(
     directory: String,
+    expected_revision: Option<String>,
     paths: Option<Vec<String>>,
 ) -> Result<crate::git_delivery::GitDeliveryStatus, ApiError> {
-    blocking(move || crate::git_delivery::stage_files(Path::new(&directory), paths.as_deref()).map_err(native_error)).await
+    blocking(move || crate::git_delivery::stage_files(Path::new(&directory), paths.as_deref(), expected_revision.as_deref()).map_err(native_error)).await
 }
 
 #[tauri::command]

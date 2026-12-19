@@ -9,7 +9,7 @@ function revision(status: GitDeliveryStatus | null) {
   if (!status) return '';
   const { available, repoRoot, headOid, branch, upstream, remoteName, remoteUrl, ahead, behind,
     inProgressOp, conflictedFiles, stagedFiles, unstagedFiles, untrackedFiles } = status;
-  return JSON.stringify([available, repoRoot, headOid, branch, upstream, remoteName, remoteUrl,
+  return JSON.stringify([available, status.indexRevision, status.worktreeRevision, repoRoot, headOid, branch, upstream, remoteName, remoteUrl,
     ahead, behind, inProgressOp, conflictedFiles, stagedFiles, unstagedFiles, untrackedFiles]);
 }
 
@@ -52,6 +52,11 @@ export function useGitConfirmation(target: string, status: GitDeliveryStatus | n
       close();
       if (!latest.available || latest.inProgressOp || revision(latest) !== revision(status)) {
         stale(zh ? '分支或文件状态已变化，请刷新后重新确认。' : 'Branch or file state changed. Refresh and review again.');
+        return;
+      }
+      if ((action.all && !latest.worktreeRevision) || (action.operation === 'commit' && !latest.indexRevision)) {
+        stale(zh ? '无法核对内容，请更新桌面端或逐个暂存文件后再提交。'
+          : 'Cannot verify file contents. Update the desktop host or stage individual files before committing.');
         return;
       }
       await action.run();

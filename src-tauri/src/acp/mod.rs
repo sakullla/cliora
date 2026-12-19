@@ -4976,6 +4976,7 @@ impl Session {
                 sender: None,
                 recipient: None,
                 protocol_bound: false,
+                steer_confirmed: false,
                 cursor: None,
             })
         };

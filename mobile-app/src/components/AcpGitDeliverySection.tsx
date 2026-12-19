@@ -105,7 +105,9 @@ export function AcpGitDeliverySection({
     setBusy(unstage ? 'unstage' : 'stage');
     setError(null);
     try {
-      const next = await remoteRpc.gitStage(sessionId, { paths, unstage });
+      const next = await remoteRpc.gitStage(sessionId, {
+        paths, unstage, expectedRevision: paths || unstage ? undefined : status.worktreeRevision,
+      });
       setStatus(next);
       onRefreshParent();
     } catch (err) {
@@ -124,6 +126,7 @@ export function AcpGitDeliverySection({
         title: commitTitle.trim(),
         body: commitBody.trim() || null,
         stageAll: commitStageAll,
+        expectedRevision: commitStageAll ? status.worktreeRevision : status.indexRevision,
       });
       setStatus(res.status);
       setCommitTitle('');

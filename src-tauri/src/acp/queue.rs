@@ -889,6 +889,7 @@ impl Session {
             sender: None,
             recipient: None,
             protocol_bound: false,
+            steer_confirmed: true,
             cursor: None,
         });
         let _order = self.order();

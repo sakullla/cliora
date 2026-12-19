@@ -112,6 +112,8 @@ pub struct AcpMessage {
     /// never one the agent knows. Omitted when false.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub protocol_bound: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub steer_confirmed: bool,
     /// Upstream cursor anchor attached via `cursor_update`, sent back on
     /// `session/fork` when available for exact history branching.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1514,6 +1516,7 @@ impl Timeline {
             sender: None,
             recipient: None,
             protocol_bound: false,
+            steer_confirmed: false,
             cursor: None,
         }));
         ChunkOutcome {
@@ -1575,6 +1578,7 @@ impl Timeline {
                     sender: clipped(sender),
                     recipient: clipped(recipient),
                     protocol_bound: false,
+                    steer_confirmed: false,
                     cursor: None,
                 })
             }
@@ -1671,6 +1675,7 @@ impl Timeline {
             recipient: local.recipient.or(echo.recipient),
             // `to` is the id the agent confirmed.
             protocol_bound: true,
+            steer_confirmed: false,
             cursor: local.cursor.or(echo.cursor),
         });
         let removed = self.items.remove(to_index);
@@ -2638,6 +2643,7 @@ mod tests {
             sender: None,
             recipient: None,
             protocol_bound: false,
+            steer_confirmed: false,
             cursor: None,
         }));
         timeline.append_chunk("user", Some("u-1"), None, "turn-1", "请看图（回显）");
@@ -2666,6 +2672,7 @@ mod tests {
             sender: None,
             recipient: None,
             protocol_bound: false,
+            steer_confirmed: false,
             cursor: None,
         }));
         let (kept, changed) = timeline.rekey_user_message("turn-2-user", "a-1");

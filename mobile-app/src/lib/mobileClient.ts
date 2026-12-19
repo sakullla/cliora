@@ -1263,7 +1263,7 @@ export const remoteRpc = {
 
   gitStage: async (
     sessionId: string,
-    options?: { paths?: string[] | null; unstage?: boolean; hostId?: string | null },
+    options?: { paths?: string[] | null; unstage?: boolean; expectedRevision?: string | null; hostId?: string | null },
   ): Promise<GitDeliveryStatus> =>
     expectKind(
       await mobileApi.sendRpc(
@@ -1273,6 +1273,7 @@ export const remoteRpc = {
             session_id: sessionId,
             paths: options?.paths ?? null,
             unstage: Boolean(options?.unstage),
+            expected_revision: options?.expectedRevision,
           },
         },
         options?.hostId,
@@ -1282,7 +1283,7 @@ export const remoteRpc = {
 
   gitCommit: async (
     sessionId: string,
-    params: { title: string; body?: string | null; stageAll?: boolean; hostId?: string | null },
+    params: { title: string; body?: string | null; stageAll?: boolean; expectedRevision?: string | null; hostId?: string | null },
   ): Promise<GitCommitResult> =>
     expectKind(
       await mobileApi.sendRpc(
@@ -1293,6 +1294,7 @@ export const remoteRpc = {
             title: params.title,
             body: params.body ?? null,
             stage_all: Boolean(params.stageAll),
+            expected_revision: params.expectedRevision,
           },
         },
         params.hostId,

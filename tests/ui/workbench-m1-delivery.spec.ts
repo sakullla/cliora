@@ -22,6 +22,8 @@ async function installM1BackendHandlers(page: Page) {
     };
 
     const makeGitStatus = () => ({
+      indexRevision: (window as any).__indexRevision ?? 'index-a',
+      worktreeRevision: 'files-a',
       available: true,
       reason: null,
       repoRoot: 'C:/work',
@@ -268,6 +270,12 @@ test('R1 Git Delivery Panel: stage, rule prefill commit, safe conflict abort + e
   // Per-file stage and commit
   await panel.locator('[data-git-stage-file="src/app.ts"]').click();
   await expect(panel.locator('[data-git-staged-file="src/app.ts"]')).toBeVisible();
+  await panel.locator('[data-git-commit-submit]').click();
+  await page.evaluate(() => { (window as any).__indexRevision = 'index-b'; });
+  await page.locator('[data-git-confirm] [data-confirm]').click();
+  await expect(panel.locator('[data-git-delivery-error]')).toBeVisible();
+  expect(await page.evaluate(() => (window as any).__M1_CALLS__.filter((c: any) => c.cmd === 'git_delivery_commit'))).toHaveLength(0);
+  await page.evaluate(() => { (window as any).__indexRevision = 'index-a'; });
   await panel.locator('[data-git-commit-submit]').click();
   await page.locator('[data-git-confirm] [data-confirm]').click();
   await expect(panel.locator('[data-git-delivery-notice]')).toContainText('2222222');

@@ -170,7 +170,7 @@ export const AcpGitDeliveryPanel = memo(function AcpGitDeliveryPanel({
     setError(null);
     setNotice(null);
     try {
-      const updated = await native.gitDeliveryStage(directory, paths);
+      const updated = await native.gitDeliveryStage(directory, paths, paths ? undefined : status?.worktreeRevision);
       setStatus(updated);
       onGitChanged?.();
       void loadCommitDraft(false);
@@ -179,7 +179,7 @@ export const AcpGitDeliveryPanel = memo(function AcpGitDeliveryPanel({
     } finally {
       setBusyAction(null);
     }
-  }, [directory, onGitChanged, loadCommitDraft]);
+  }, [directory, onGitChanged, loadCommitDraft, status?.worktreeRevision]);
 
   const handleUnstage = useCallback(async (paths: string[] | null) => {
     setBusyAction('unstage');
@@ -238,6 +238,7 @@ export const AcpGitDeliveryPanel = memo(function AcpGitDeliveryPanel({
         title: commitTitle.trim(),
         body: commitBody.trim() || null,
         stageAll: stageAllOnCommit,
+        expectedRevision: stageAllOnCommit ? status?.worktreeRevision : status?.indexRevision,
       });
       setStatus(result.status);
       setCommitTitle('');
@@ -251,7 +252,7 @@ export const AcpGitDeliveryPanel = memo(function AcpGitDeliveryPanel({
     } finally {
       setBusyAction(null);
     }
-  }, [directory, commitTitle, commitBody, stageAllOnCommit, onGitChanged, t]);
+  }, [directory, commitTitle, commitBody, stageAllOnCommit, onGitChanged, t, status?.worktreeRevision, status?.indexRevision]);
 
   const handleMergeWorktree = useCallback(async (keepConflicts: boolean) => {
     setBusyAction(keepConflicts ? 'keep-conflicts' : 'merge');

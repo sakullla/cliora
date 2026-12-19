@@ -679,6 +679,8 @@ pub enum RpcRequest {
         paths: Option<Vec<String>>,
         #[serde(default)]
         unstage: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
     },
     /// Commit staged (or all) changes in the session's local Git repository (HighRiskPersistent).
     GitCommit {
@@ -688,6 +690,8 @@ pub enum RpcRequest {
         body: Option<String>,
         #[serde(default)]
         stage_all: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expected_revision: Option<String>,
     },
     /// Safe push of current branch to remote — structurally forbids force-push (HighRiskPersistent).
     GitPush {

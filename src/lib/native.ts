@@ -812,7 +812,7 @@ export const native = {
   cleanupWorktree: (path: string, confirm: boolean) => command<WorktreeCleanupReport>('cleanup_worktree', { path, confirm }),
   gitDeliveryStatus: (directory: string) => command<GitDeliveryStatus>('git_delivery_status', { directory }),
   gitDeliveryDraftCommit: (directory: string) => command<GitCommitDraft>('git_delivery_draft_commit', { directory }),
-  gitDeliveryStage: (directory: string, paths: string[] | null = null) => command<GitDeliveryStatus>('git_delivery_stage', { directory, paths }),
+  gitDeliveryStage: (directory: string, paths: string[] | null = null, expectedRevision?: string | null) => command<GitDeliveryStatus>('git_delivery_stage', { directory, paths, expectedRevision }),
   gitDeliveryUnstage: (directory: string, paths: string[] | null = null) => command<GitDeliveryStatus>('git_delivery_unstage', { directory, paths }),
   gitDeliveryCommit: (directory: string, request: GitCommitRequest) => command<GitCommitResult>('git_delivery_commit', { directory, request }),
   gitDeliveryMergeWorktree: (directory: string, request: GitMergeWorktreeRequest) => command<GitMergeWorktreeResult>('git_delivery_merge_worktree', { directory, request }),

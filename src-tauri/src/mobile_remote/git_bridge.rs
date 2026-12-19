@@ -33,11 +33,12 @@ pub fn stage_files(
     cwd: &Path,
     paths: Option<&[String]>,
     unstage: bool,
+    expected_revision: Option<&str>,
 ) -> Result<GitDeliveryStatus, String> {
     if unstage {
         crate::git_delivery::unstage_files(cwd, paths)
     } else {
-        crate::git_delivery::stage_files(cwd, paths)
+        crate::git_delivery::stage_files(cwd, paths, expected_revision)
     }
 }
 
@@ -46,6 +47,7 @@ pub fn commit(
     title: &str,
     body: Option<&str>,
     stage_all: bool,
+    expected_revision: Option<&str>,
 ) -> Result<GitCommitResult, String> {
     crate::git_delivery::commit(
         cwd,
@@ -53,6 +55,7 @@ pub fn commit(
             title: title.to_owned(),
             body: body.map(str::to_owned),
             stage_all,
+            expected_revision: expected_revision.map(str::to_owned),
         },
     )
 }
@@ -149,26 +152,29 @@ mod tests {
         assert_eq!(st.branch.as_deref(), Some("main"));
         assert_eq!(st.untracked_files.len(), 1);
 
-        let staged = stage_files(dir.path(), Some(&["a.txt".to_owned()]), false).unwrap();
+        let staged = stage_files(dir.path(), Some(&["a.txt".to_owned()]), false, None).unwrap();
         assert_eq!(staged.staged_files.len(), 1);
-        let unstaged = stage_files(dir.path(), Some(&["a.txt".to_owned()]), true).unwrap();
+        let unstaged = stage_files(dir.path(), Some(&["a.txt".to_owned()]), true, None).unwrap();
         assert!(unstaged.staged_files.is_empty());
 
-        let committed = commit(dir.path(), "feat: add a", Some("body"), true).unwrap();
+        let committed = commit(dir.path(), "feat: add a", Some("body"), true, unstaged.worktree_revision.as_deref()).unwrap();
         assert_eq!(committed.title, "feat: add a");
         assert!(committed.status.staged_files.is_empty());
 
         // Create a linked worktree with a conflicting edit and verify safe conflict abort.
-        let wt_dir = dir.path().join("wt-conflict");
+        // A nested checkout is a separate repository, not a file to add
+        // to the main index as part of the all-files commit below.
+        let worktrees = tempdir().unwrap();
+        let wt_dir = worktrees.path().join("wt-conflict");
         run_git(
             dir.path(),
             &["worktree", "add", "-b", "feat-conflict", wt_dir.to_str().unwrap()],
         );
         std::fs::write(wt_dir.join("README.md"), "branch-version\n").unwrap();
-        commit(&wt_dir, "feat: branch edit", None, true).unwrap();
+        commit(&wt_dir, "feat: branch edit", None, true, inspect_status(&wt_dir).worktree_revision.as_deref()).unwrap();
 
         std::fs::write(dir.path().join("README.md"), "main-version\n").unwrap();
-        commit(dir.path(), "feat: main edit", None, true).unwrap();
+        commit(dir.path(), "feat: main edit", None, true, inspect_status(dir.path()).worktree_revision.as_deref()).unwrap();
 
         let res = merge_worktree(&wt_dir, GitMergeMode::Merge, Some("main"), false, None).unwrap();
         assert_eq!(res.outcome, GitMergeOutcome::ConflictAborted);

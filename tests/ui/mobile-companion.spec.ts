@@ -1891,6 +1891,8 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
                 branch: 'feat/mobile-m2',
                 detachedHead: false,
                 headOid: 'abc1234def5678',
+                indexRevision: 'index-a',
+                worktreeRevision: (window as any).__worktreeRevision ?? 'files-a',
                 upstream: 'origin/feat/mobile-m2',
                 remoteName: 'origin',
                 remoteUrl: 'https://github.com/cliora/cliora.git',
@@ -1930,6 +1932,8 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
                 defaultBaseBranch: 'main',
                 remoteName: 'origin',
                 upstream: 'origin/feat/mobile-m2',
+                indexRevision: 'index-b',
+                worktreeRevision: 'files-b',
                 stagedFiles: params.unstage
                   ? []
                   : [
@@ -6572,6 +6576,12 @@ test('M2 R2 & R3: Git Delivery HighRiskPersistent lock/unlock, worktree conflict
 
   await page.getByTestId('git-actions-toggle-btn').click();
   await expect(page.getByTestId('git-high-risk-locked-notice')).toHaveCount(0);
+  await page.getByTestId('git-stage-all-btn').click();
+  await page.evaluate(() => { (window as any).__worktreeRevision = 'files-changed'; });
+  await page.locator('[data-git-confirm] [data-confirm]').click();
+  await expect(page.getByTestId('git-error')).toBeVisible();
+  expect(await page.evaluate(() => (window as any).__gitStatus)).toBeFalsy();
+  await page.evaluate(() => { (window as any).__worktreeRevision = 'files-a'; });
   await page.getByTestId('git-stage-all-btn').click();
   await page.locator('[data-git-confirm] [data-confirm]').click();
   await page.getByTestId('git-commit-title-input').fill('feat: ship M2 mobile delivery');

@@ -27,6 +27,8 @@ export type AcpMessage = {
   /** A root user message whose id the agent itself named (sent or confirmed), so it can
    *  be handed back as a `session/fork` point; absent for a host-made id (ADR-4). */
   protocolBound?: boolean;
+  /** A session/steer request acknowledged by the agent. */
+  steerConfirmed?: boolean;
   /** Optional protocol cursor anchored to this message via `cursor_update` for precise `session/fork`. */
   cursor?: string | null;
 };

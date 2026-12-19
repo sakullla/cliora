@@ -13,6 +13,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 
 use crate::git_status::{find_git, git_directory};
 
@@ -90,6 +91,10 @@ pub struct GitDeliveryStatus {
     pub branch: Option<String>,
     pub detached_head: bool,
     pub head_oid: Option<String>,
+    #[serde(default)]
+    pub index_revision: Option<String>,
+    #[serde(default)]
+    pub worktree_revision: Option<String>,
     pub upstream: Option<String>,
     pub remote_name: Option<String>,
     pub remote_url: Option<String>,
@@ -125,6 +130,8 @@ pub struct GitCommitRequest {
     pub body: Option<String>,
     #[serde(default)]
     pub stage_all: bool,
+    #[serde(default)]
+    pub expected_revision: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -615,8 +622,51 @@ fn parse_porcelain_v2_z(bytes: &[u8], status: &mut GitDeliveryStatus) {
     }
 }
 
+// Porcelain v2 binds HEAD, paths, modes and the full staged object IDs.
+// For "add all" also bind the bytes that Git would take from the worktree.
+// Never follow a link, read a protected file or silently hash a partial list.
+// A large or unsupported worktree can still be staged file by file.
+fn worktree_revision(status: &GitDeliveryStatus) -> Option<String> {
+    let mut hash = Sha256::new();
+    hash.update(status.index_revision.as_ref()?.as_bytes());
+    let root = Path::new(status.repo_root.as_ref()?);
+    let mut remaining = 32 * 1024 * 1024;
+    for (i, item) in status.unstaged_files.iter().chain(&status.untracked_files).enumerate() {
+        if i >= 1024 {
+            return None;
+        }
+        if item.code == "D" {
+            continue;
+        }
+        let file = root.join(&item.path);
+        let resolved = crate::safe_fs::resolve_target(root, &file, crate::safe_fs::Expect::File).ok()?;
+        if !resolved.inside() {
+            return None;
+        }
+        let data = crate::safe_fs::read_regular_bytes(&file, remaining).ok()??;
+        remaining -= data.len() as u64;
+        hash.update((data.len() as u64).to_le_bytes());
+        hash.update(data);
+    }
+    Some(crate::hex_lower(&hash.finalize()))
+}
+
+fn check_revision(status: &GitDeliveryStatus, all: bool, expected: Option<&str>) -> Result<(), String> {
+    let actual = if all { &status.worktree_revision } else { &status.index_revision };
+    if expected.is_none() || actual.as_deref() != expected {
+        return Err("无法核对 Git 内容或内容已变化，请刷新并重新确认；大文件请逐个暂存。".into());
+    }
+    Ok(())
+}
+
 /// Inspect complete Git delivery status for a local workspace/worktree directory.
 pub fn inspect_status(cwd: &Path) -> GitDeliveryStatus {
+    inspect_status_inner(cwd, true, true)
+}
+
+// Don't query remotes, PR tools or history between checking the content and
+// writing it. Index-only operations don't need to read unstaged file bodies.
+fn inspect_status_inner(cwd: &Path, full: bool, hash_worktree: bool) -> GitDeliveryStatus {
     if !cwd.is_dir() {
         return unavailable_status("not_found");
     }
@@ -686,8 +736,23 @@ pub fn inspect_status(cwd: &Path) -> GitDeliveryStatus {
         true,
     ) {
         if porcelain.success {
+            if porcelain.stdout.len() >= MAX_CMD_OUTPUT_BYTES {
+                return unavailable_status("status_truncated");
+            }
             parse_porcelain_v2_z(&porcelain.stdout, &mut status);
+            let mut hash = Sha256::new();
+            hash.update(status.repo_root.as_deref().unwrap_or_default().as_bytes());
+            hash.update([0]);
+            hash.update(&porcelain.stdout);
+            status.index_revision = Some(crate::hex_lower(&hash.finalize()));
+            if hash_worktree && std::str::from_utf8(&porcelain.stdout).is_ok() {
+                status.worktree_revision = worktree_revision(&status);
+            }
         }
+    }
+
+    if !full {
+        return status;
     }
 
     // Resolve remote name & sanitized URL.
@@ -780,10 +845,13 @@ fn ensure_available(status: &GitDeliveryStatus) -> Result<(), String> {
 }
 
 /// Stage specific files (relative paths) or all changes when `paths` is `None`.
-pub fn stage_files(cwd: &Path, paths: Option<&[String]>) -> Result<GitDeliveryStatus, String> {
-    let status = inspect_status(cwd);
+pub fn stage_files(cwd: &Path, paths: Option<&[String]>, expected_revision: Option<&str>) -> Result<GitDeliveryStatus, String> {
+    let status = inspect_status_inner(cwd, false, paths.is_none());
     ensure_available(&status)?;
 
+    if paths.is_none() {
+        check_revision(&status, true, expected_revision)?;
+    }
     let out = match paths {
         None => run_git_cmd(cwd, &["add", "-A"], false)?,
         Some(list) => {
@@ -1026,7 +1094,7 @@ pub fn commit(cwd: &Path, request: &GitCommitRequest) -> Result<GitCommitResult,
     if title.is_empty() {
         return Err("提交标题不能为空".into());
     }
-    let mut status = inspect_status(cwd);
+    let mut status = inspect_status_inner(cwd, false, request.stage_all);
     ensure_available(&status)?;
     if !status.conflicted_files.is_empty() {
         return Err(format!(
@@ -1036,7 +1104,22 @@ pub fn commit(cwd: &Path, request: &GitCommitRequest) -> Result<GitCommitResult,
     }
 
     if request.stage_all {
-        status = stage_files(cwd, None)?;
+        check_revision(&status, true, request.expected_revision.as_deref())?;
+        let added = run_git_cmd(cwd, &["add", "-A"], false)?;
+        if !added.success {
+            return Err(added.combined_error("暂存文件失败"));
+        }
+        let head = status.head_oid;
+        status = inspect_status_inner(cwd, false, false);
+        ensure_available(&status)?;
+        if status.index_revision.is_none() || status.head_oid != head
+            || !status.conflicted_files.is_empty() || !status.unstaged_files.is_empty()
+            || !status.untracked_files.is_empty()
+        {
+            return Err("暂存后 Git 状态发生变化，请刷新并重新确认。".into());
+        }
+    } else {
+        check_revision(&status, false, request.expected_revision.as_deref())?;
     }
 
     if status.staged_files.is_empty() {
@@ -1624,6 +1707,32 @@ mod tests {
     }
 
     #[test]
+    fn review_detects_same_path_same_status_content_replacement_before_writing() {
+        let repo = tempfile::tempdir().unwrap();
+        let dir = repo.path();
+        init_repo(dir);
+        let file = dir.join("README.md");
+        std::fs::write(&file, "draft A").unwrap();
+        let first = inspect_status(dir);
+        std::fs::write(&file, "draft B").unwrap();
+        assert!(stage_files(dir, None, first.worktree_revision.as_deref()).is_err());
+        assert!(inspect_status(dir).staged_files.is_empty());
+        git(dir, &["add", "README.md"]);
+        let reviewed = inspect_status(dir);
+        std::fs::write(&file, "draft C").unwrap();
+        git(dir, &["add", "README.md"]);
+        assert_eq!(reviewed.staged_files, inspect_status(dir).staged_files);
+        let request = GitCommitRequest {
+            title: "must not commit".into(),
+            body: None,
+            stage_all: false,
+            expected_revision: reviewed.index_revision,
+        };
+        assert!(commit(dir, &request).is_err());
+        assert_eq!(reviewed.head_oid, inspect_status(dir).head_oid);
+    }
+
+    #[test]
     fn stage_unstage_draft_and_commit_flow() {
         let repo = tempfile::tempdir().unwrap();
         init_repo(repo.path());
@@ -1639,7 +1748,7 @@ mod tests {
         assert_eq!(st0.untracked_files.len(), 1);
 
         // Per-file stage
-        let st1 = stage_files(repo.path(), Some(&["README.md".into()])).unwrap();
+        let st1 = stage_files(repo.path(), Some(&["README.md".into()]), None).unwrap();
         assert_eq!(st1.staged_files.len(), 1);
         assert_eq!(st1.staged_files[0].path, "README.md");
 
@@ -1660,6 +1769,7 @@ mod tests {
                 title: "feat(sessions): add demo helper".into(),
                 body: Some("Added demo.ts and updated README.".into()),
                 stage_all: true,
+                expected_revision: st2.worktree_revision,
             },
         )
         .unwrap();

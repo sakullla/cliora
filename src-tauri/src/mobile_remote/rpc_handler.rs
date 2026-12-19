@@ -786,13 +786,15 @@ fn dispatch_blocking(ctx: &RpcContext, request: RpcRequest) -> Result<RpcRespons
             session_id,
             paths,
             unstage,
-        } => handle_git_stage(ctx, &session_id, paths.as_deref(), unstage),
+            expected_revision,
+        } => handle_git_stage(ctx, &session_id, paths.as_deref(), unstage, expected_revision.as_deref()),
         RpcRequest::GitCommit {
             session_id,
             title,
             body,
             stage_all,
-        } => handle_git_commit(ctx, &session_id, &title, body.as_deref(), stage_all),
+            expected_revision,
+        } => handle_git_commit(ctx, &session_id, &title, body.as_deref(), stage_all, expected_revision.as_deref()),
         RpcRequest::GitPush {
             session_id,
             remote,
@@ -2735,9 +2737,10 @@ fn handle_git_stage(
     session_id: &str,
     paths: Option<&[String]>,
     unstage: bool,
+    expected_revision: Option<&str>,
 ) -> Result<RpcResponse, RpcErrorPayload> {
     let dir = resolve_local_acp_directory(session_id)?;
-    let status = git_bridge::stage_files(&dir, paths, unstage)
+    let status = git_bridge::stage_files(&dir, paths, unstage, expected_revision)
         .map_err(|err| RpcErrorPayload::new(ErrorCode::InvalidRequest, err))?;
     publish_acp_worktree_changed(session_id, "git_stage");
     audit_allowed(ctx, AuditEventKind::HighRiskAction, "git_stage", Some(session_id));
@@ -2752,9 +2755,10 @@ fn handle_git_commit(
     title: &str,
     body: Option<&str>,
     stage_all: bool,
+    expected_revision: Option<&str>,
 ) -> Result<RpcResponse, RpcErrorPayload> {
     let dir = resolve_local_acp_directory(session_id)?;
-    let result = git_bridge::commit(&dir, title, body, stage_all)
+    let result = git_bridge::commit(&dir, title, body, stage_all, expected_revision)
         .map_err(|err| RpcErrorPayload::new(ErrorCode::InvalidRequest, err))?;
     publish_acp_worktree_changed(session_id, "git_commit");
     audit_allowed(ctx, AuditEventKind::HighRiskAction, "git_commit", Some(session_id));
@@ -5359,6 +5363,7 @@ mod tests {
             title: "feat: test".into(),
             body: None,
             stage_all: true,
+            expected_revision: None,
         });
         assert_eq!(
             parse_and_authorize(&db, "dev-ro", TransportKind::Lan, &git_commit_bytes)

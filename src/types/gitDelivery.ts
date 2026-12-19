@@ -27,6 +27,8 @@ export type GitCommitDraft = {
 };
 
 export type GitDeliveryStatus = {
+  indexRevision?: string | null;
+  worktreeRevision?: string | null;
   available: boolean;
   reason?: string | null;
   repoRoot?: string | null;
@@ -55,6 +57,7 @@ export type GitCommitRequest = {
   title: string;
   body?: string | null;
   stageAll?: boolean;
+  expectedRevision?: string | null;
 };
 
 export type GitCommitResult = {

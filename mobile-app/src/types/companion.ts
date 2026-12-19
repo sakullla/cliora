@@ -211,6 +211,8 @@ export type GitCommitSummary = {
 };
 
 export type GitDeliveryStatus = {
+  indexRevision?: string | null;
+  worktreeRevision?: string | null;
   available: boolean;
   reason?: string | null;
   repoRoot?: string | null;
@@ -770,11 +772,11 @@ export type RpcRequest =
   | { method: 'git_delivery_status'; params: { session_id: string } }
   | {
       method: 'git_stage';
-      params: { session_id: string; paths?: string[] | null; unstage?: boolean };
+      params: { session_id: string; paths?: string[] | null; unstage?: boolean; expected_revision?: string | null };
     }
   | {
       method: 'git_commit';
-      params: { session_id: string; title: string; body?: string | null; stage_all?: boolean };
+      params: { session_id: string; title: string; body?: string | null; stage_all?: boolean; expected_revision?: string | null };
     }
   | {
       method: 'git_push';
