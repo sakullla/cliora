@@ -101,6 +101,36 @@ type HarnessOptions = {
   failInitialListDirectories?: boolean;
   extraHistorySessions?: Array<Record<string, any>>;
   emptyOverviewHistoryCache?: boolean;
+  hostBConnected?: boolean;
+  hostBAttention?: Array<Record<string, any>>;
+  windowsPaths?: boolean;
+  extraPresets?: Array<Record<string, any>>;
+  extraModelOptions?: Array<{ value: string; name: string }>;
+  prompts?: Array<{
+    id: string;
+    title: string;
+    preview: string;
+    body: string;
+    tags?: string[];
+    favorite?: boolean;
+    updated_at?: number;
+    has_secret_refs?: boolean;
+  }>;
+  notifyChannelsByHost?: Record<
+    string,
+    { always_external: boolean; channels: Array<Record<string, any>> }
+  >;
+  subagentHistoryByChild?: Record<
+    string,
+    {
+      items: Array<Record<string, any>>;
+      totalItems?: number;
+      nextOffset?: number | null;
+      truncated?: boolean;
+      error?: string | null;
+    }
+  >;
+  worktreeDiffFilesOverride?: Array<Record<string, any>>;
   redeemShortCodeOutcome?:
     | {
         ok: true;
@@ -156,7 +186,7 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
     const listeners = new Set<(event: any) => void>();
     const localNotifListeners = new Set<(payload: any) => void>();
     const localNotifActionListeners = new Set<(route: any) => void>();
-    const rpcLog: Array<{ method: string; params?: any }> = [];
+    const rpcLog: Array<{ method: string; params?: any; hostId?: string | null }> = [];
     const invokedCommands: Array<{ cmd: string; args: any }> = [];
     const redeemedShortCodes: string[] = [];
     let openCameraSettingsCalls = 0;
@@ -172,7 +202,7 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
     };
 
     let deviceName = 'iPhone 16 Pro';
-    const hostA = {
+    const hostA: any = {
       hostId: 'host-studio',
       hostName: 'Studio-Linux',
       hostPubkeyB64: 'HOST_A_PUBKEY',
@@ -188,8 +218,9 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
       pairedAt: 1765500000,
       lastConnectedAt: 1765600000,
       lastTransport: 'lan',
+      enabled: true,
     };
-    const hostB = {
+    const hostB: any = {
       hostId: 'host-macmini',
       hostName: 'MacMini-Build',
       hostPubkeyB64: 'HOST_B_PUBKEY',
@@ -202,6 +233,7 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
       pairedAt: 1765550000,
       lastConnectedAt: 1765599000,
       lastTransport: 'tailscale',
+      enabled: true,
     };
 
     const hosts: any[] = opts.paired === false ? [] : [hostA, hostB];
@@ -233,6 +265,36 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
         { kind: 'lan', url: 'ws://192.168.1.20:37219/ws', outcome: startsOffline ? 'host_offline' : 'connected', detail: null },
       ],
     };
+
+    const connStatusByHost: Record<string, any> =
+      opts.paired === false
+        ? {}
+        : {
+            [hostA.hostId]: { ...connStatus },
+            [hostB.hostId]: {
+              hostId: hostB.hostId,
+              hostName: hostB.hostName,
+              state: opts.hostBConnected ? 'connected' : 'host_offline',
+              activeTransport: opts.hostBConnected ? 'tailscale' : null,
+              activeEndpoint: opts.hostBConnected ? hostB.endpoints[0].url : null,
+              permission: hostB.permission,
+              allowPersistentRules: hostB.allowPersistentRules,
+              sessionBindingId: 'bind-002',
+              reason: null,
+              attemptCount: 0,
+              lastConnectedAt: hostB.lastConnectedAt,
+              routeAttempts: [
+                {
+                  kind: 'tailscale',
+                  url: hostB.endpoints[0].url,
+                  outcome: opts.hostBConnected ? 'connected' : 'host_offline',
+                  detail: null,
+                },
+              ],
+            },
+          };
+    const attentionHostB: any[] = [...(opts.hostBAttention ?? [])];
+    const secretNoticesHostB: any[] = [];
 
     const acpSessionA: any = {
       id: 'acp-main',
@@ -779,8 +841,9 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
 
     let forkCounter = 0;
 
-    const handleRpc = async (request: { method: string; params?: any }) => {
-      rpcLog.push(request);
+    const handleRpc = async (request: { method: string; params?: any }, targetHostId?: string | null) => {
+      const effectiveHostId = targetHostId ?? activeHostId;
+      rpcLog.push({ ...request, hostId: effectiveHostId });
       const { method, params } = request;
       if (opts.unsupportedMethods?.includes(method)) {
         throw {
@@ -790,16 +853,28 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
         };
       }
       switch (method) {
+        case 'attention_list': {
+          if (effectiveHostId === hostB.hostId) {
+            return {
+              kind: 'attention_list',
+              payload: { items: [...attentionHostB], secret_notices: [...secretNoticesHostB] },
+            };
+          }
+          return {
+            kind: 'attention_list',
+            payload: { items: [...attentionHostA], secret_notices: [...secretNotices] },
+          };
+        }
         case 'workbench_snapshot': {
-          if (activeHostId === hostB.hostId) {
+          if (effectiveHostId === hostB.hostId) {
             return {
               kind: 'workbench_snapshot',
               payload: {
                 host_id: hostB.hostId,
                 host_name: hostB.hostName,
                 generated_at: 1765600000,
-                attention: [],
-                secret_notices: [],
+                attention: [...attentionHostB],
+                secret_notices: [...secretNoticesHostB],
                 acp_sessions: [acpSessionHostB],
                 pty_sessions: [],
                 pty_grids: [],
@@ -1019,7 +1094,7 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
                 reason: null,
                 branch: 'feat/mobile-control',
                 truncated: false,
-                files: [
+                files: opts.worktreeDiffFilesOverride ?? [
                   { path: 'src/authz.rs', oldPath: null, status: 'modify', staged: false, unstaged: true, additions: 3, deletions: 1 },
                   { path: 'src/notify.rs', oldPath: null, status: 'add', staged: false, unstaged: true, additions: 4, deletions: 0 },
                 ],
@@ -1060,8 +1135,8 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
                 available: true,
                 reason: null,
                 path: params.path,
-                baseText: 'pub fn allow_secret() -> bool {\n  false\n}\n',
-                currentText: 'pub fn allow_secret() -> bool {\n  // Prompt Secrets desktop-only red line\n  let very_long_diagnostic_identifier_for_mobile_wrap_verification = "never_allow_mobile_secret";\n  false\n}\n',
+                baseText: 'pub fn allow_secret() -> bool {\n  let mode = "legacy";\n  false\n}\n',
+                currentText: 'pub fn allow_secret() -> bool {\n  // Prompt Secrets desktop-only red line\n  let mode = "strict_desktop";\n  let very_long_diagnostic_identifier_for_mobile_wrap_verification = "never_allow_mobile_secret";\n  false\n}\n',
                 baseRef: 'blob-base-1',
                 currentHash: 'sha256-cur-1',
               },
@@ -1159,12 +1234,12 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
             kind: 'launch_catalog',
             payload: {
               generated_at: 1765600000,
-              home_directory: '/home/dev',
+              home_directory: opts.windowsPaths ? '\\\\?\\C:\\Users\\dev' : '/home/dev',
               projects: [
                 {
                   id: 'proj-cliora',
                   name: 'Cliora',
-                  path: '/srv/project/cliora',
+                  path: opts.windowsPaths ? '\\\\?\\C:\\Users\\dev\\cliora' : '/srv/project/cliora',
                   available: true,
                   preferredTool: 'claude',
                   lastOpened: 1765600000,
@@ -1174,13 +1249,18 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
                   reapplyProfiles: {},
                   isRemote: false,
                   worktrees: [
-                    { name: 'wt-mobile', branch: 'feat/mobile-control', path: '/srv/project/cliora-wt', current: false },
+                    {
+                      name: 'wt-mobile',
+                      branch: 'feat/mobile-control',
+                      path: opts.windowsPaths ? '\\\\?\\C:\\Users\\dev\\cliora-wt' : '/srv/project/cliora-wt',
+                      current: false,
+                    },
                   ],
                 },
                 {
                   id: 'proj-docs',
                   name: 'Docs Site',
-                  path: '/srv/project/docs',
+                  path: opts.windowsPaths ? '\\\\?\\UNC\\fileserver\\team\\docs' : '/srv/project/docs',
                   available: true,
                   preferredTool: 'codex',
                   lastOpened: 1765590000,
@@ -1236,6 +1316,7 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
                   endpointId: null,
                   updatedAt: 1765600000,
                 },
+                ...(opts.extraPresets ?? []),
               ],
               adapters: [
                 {
@@ -1310,6 +1391,7 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
                       options: [
                         { value: 'claude-sonnet-4', name: 'Claude Sonnet 4' },
                         { value: 'claude-opus-4', name: 'Claude Opus 4' },
+                        ...(opts.extraModelOptions ?? []),
                       ],
                     },
                     {
@@ -1328,6 +1410,71 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
           };
         case 'list_directories': {
           const reqPath = String(params?.path ?? '').trim();
+          const reqTarget = params?.target_id ?? null;
+          if (reqTarget === 'prod-gpu') {
+            if (!reqPath || reqPath === '/workspace' || reqPath === '/workspace/train-pipeline') {
+              return {
+                kind: 'directories',
+                payload: {
+                  parent: '/workspace/train-pipeline',
+                  items: ['/workspace/train-pipeline/models'],
+                  truncated: false,
+                  is_git_repo: true,
+                },
+              };
+            }
+          }
+          if (opts.windowsPaths) {
+            const norm = reqPath.replace(/^\\\\\?\\/, '');
+            if (!norm || norm === 'C:\\Users\\dev' || norm === 'C:/Users/dev') {
+              return {
+                kind: 'directories',
+                payload: {
+                  parent: '\\\\?\\C:\\Users\\dev',
+                  items: ['\\\\?\\C:\\Users\\dev\\cliora', '\\\\?\\C:\\Users\\dev\\notes'],
+                  truncated: false,
+                  is_git_repo: false,
+                  drives: ['C:\\', 'D:\\'],
+                },
+              };
+            }
+            if (norm.toUpperCase() === 'C:\\' || norm.toUpperCase() === 'C:' || norm.toUpperCase() === 'C:/') {
+              return {
+                kind: 'directories',
+                payload: {
+                  parent: '\\\\?\\C:\\',
+                  items: ['\\\\?\\C:\\Users'],
+                  truncated: false,
+                  is_git_repo: false,
+                  drives: ['C:\\', 'D:\\'],
+                },
+              };
+            }
+            if (norm.toUpperCase() === 'D:\\' || norm.toUpperCase() === 'D:' || norm.toUpperCase() === 'D:/') {
+              return {
+                kind: 'directories',
+                payload: {
+                  parent: '\\\\?\\D:\\',
+                  items: ['\\\\?\\D:\\work-repo'],
+                  truncated: false,
+                  is_git_repo: false,
+                  drives: ['C:\\', 'D:\\'],
+                },
+              };
+            }
+            if (norm.toLowerCase() === 'd:\\work-repo' || norm.toLowerCase() === 'd:/work-repo') {
+              return {
+                kind: 'directories',
+                payload: {
+                  parent: '\\\\?\\D:\\work-repo',
+                  items: [],
+                  truncated: false,
+                  is_git_repo: true,
+                  drives: ['C:\\', 'D:\\'],
+                },
+              };
+            }
+          }
           if (opts.failInitialListDirectories && (!reqPath || reqPath === '~' || reqPath === '/home/dev')) {
             throw {
               code: 'not_found',
@@ -1562,6 +1709,153 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
         }
         case 'overview_usage_report':
           return { kind: 'overview_usage_report', payload: { report: usageReport, synced_at: 1765600100 } };
+        case 'acp_subagent_history': {
+          const childId = String(params?.child_session_id ?? '');
+          const offset = Number(params?.offset ?? 0);
+          const entry = opts.subagentHistoryByChild?.[childId];
+          if (entry) {
+            const allItems = entry.items ?? [];
+            const pageItems = offset > 0 ? allItems.slice(offset) : allItems.slice(0, entry.nextOffset ?? allItems.length);
+            const hasMore = entry.nextOffset != null && offset === 0 && allItems.length > entry.nextOffset;
+            return {
+              kind: 'acp_subagent_history',
+              payload: {
+                sessionId: params.session_id,
+                childSessionId: childId,
+                items: pageItems,
+                totalItems: entry.totalItems ?? allItems.length,
+                nextOffset: hasMore ? entry.nextOffset : null,
+                truncated: Boolean(entry.truncated),
+                error: entry.error ?? null,
+              },
+            };
+          }
+          return {
+            kind: 'acp_subagent_history',
+            payload: {
+              sessionId: params.session_id,
+              childSessionId: childId,
+              items: [],
+              totalItems: 0,
+              nextOffset: null,
+              truncated: false,
+              error: null,
+            },
+          };
+        }
+        case 'prompts_list': {
+          const allPrompts = opts.prompts ?? [
+            {
+              id: 'pr-review',
+              title: 'Security Code Review',
+              preview: 'Audit authz boundaries and secret redaction',
+              body: 'Please review the changed files for authz regressions and verify {{cliora-secret:PROD_API_KEY}} is never logged.',
+              tags: ['security', 'review'],
+              favorite: true,
+              updated_at: 1765600000,
+              has_secret_refs: true,
+            },
+            {
+              id: 'pr-tests',
+              title: 'Add Regression Tests',
+              preview: 'Write focused unit and UI tests',
+              body: 'Add minimal regression tests covering the bug fix and edge cases.',
+              tags: ['testing'],
+              favorite: false,
+              updated_at: 1765590000,
+              has_secret_refs: false,
+            },
+          ];
+          const q = String(params?.query ?? '').trim().toLowerCase();
+          const filtered = allPrompts.filter(
+            (p) => !q || `${p.title} ${p.preview} ${(p.tags ?? []).join(' ')}`.toLowerCase().includes(q),
+          );
+          return {
+            kind: 'prompts_list',
+            payload: {
+              items: filtered.map((p) => ({
+                id: p.id,
+                title: p.title,
+                preview: p.preview,
+                tags: p.tags ?? [],
+                favorite: Boolean(p.favorite),
+                updated_at: p.updated_at ?? 1765600000,
+                has_secret_refs: Boolean(p.has_secret_refs),
+              })),
+              total: filtered.length,
+            },
+          };
+        }
+        case 'prompts_get': {
+          const allPrompts = opts.prompts ?? [
+            {
+              id: 'pr-review',
+              title: 'Security Code Review',
+              preview: 'Audit authz boundaries and secret redaction',
+              body: 'Please review the changed files for authz regressions and verify {{cliora-secret:PROD_API_KEY}} is never logged.',
+              tags: ['security', 'review'],
+              favorite: true,
+              updated_at: 1765600000,
+              has_secret_refs: true,
+            },
+            {
+              id: 'pr-tests',
+              title: 'Add Regression Tests',
+              preview: 'Write focused unit and UI tests',
+              body: 'Add minimal regression tests covering the bug fix and edge cases.',
+              tags: ['testing'],
+              favorite: false,
+              updated_at: 1765590000,
+              has_secret_refs: false,
+            },
+          ];
+          const found = allPrompts.find((p) => p.id === params?.id);
+          if (!found) {
+            throw { code: 'not_found', message: `Prompt not found: ${params?.id}`, retryable: false };
+          }
+          return {
+            kind: 'prompts_get',
+            payload: {
+              id: found.id,
+              title: found.title,
+              body: found.body,
+              tags: found.tags ?? [],
+              updated_at: found.updated_at ?? 1765600000,
+              has_secret_refs: Boolean(found.has_secret_refs),
+            },
+          };
+        }
+        case 'notify_channels_status': {
+          const hid = effectiveHostId ?? hostA.hostId;
+          const configured = opts.notifyChannelsByHost?.[hid] ?? {
+            always_external: false,
+            channels: [
+              {
+                id: 'ch-bark',
+                name: 'My Bark Phone',
+                kind: 'bark',
+                enabled: true,
+                redacted_target: 'https://api.day.app/***',
+                last_sent_at: 1765600000,
+                last_status: 'ok',
+                last_error: null,
+              },
+            ],
+          };
+          return { kind: 'notify_channels_status', payload: configured };
+        }
+        case 'notify_channel_test': {
+          const hid = effectiveHostId ?? hostA.hostId;
+          const targetHost = hosts.find((h) => h.hostId === hid) ?? hostA;
+          const effPerm = connStatusByHost[hid]?.permission ?? targetHost.permission;
+          if (effPerm !== 'control') {
+            throw { code: 'forbidden', message: 'Read-only device cannot trigger test push', retryable: false };
+          }
+          return {
+            kind: 'notify_channel_test',
+            payload: { ok: true, status_code: 200, error: null },
+          };
+        }
         default:
           throw { code: 'not_found', message: `Unhandled RPC ${method}`, retryable: false };
       }
@@ -1618,7 +1912,35 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
         connStatus.reason = reason ?? null;
         connStatus.attemptCount = state === 'reconnecting' ? 2 : 0;
         connStatus.activeTransport = state === 'connected' ? 'lan' : null;
+        if (connStatus.hostId) {
+          connStatusByHost[connStatus.hostId] = { ...connStatus };
+        }
         emit({ kind: 'connection_status_changed', payload: { ...connStatus } });
+      },
+      setHostConnectionState: (hostId: string, state: string, reason?: string | null) => {
+        const host = hosts.find((h) => h.hostId === hostId);
+        if (!host) return;
+        const next = {
+          ...(connStatusByHost[hostId] ?? {
+            hostId: host.hostId,
+            hostName: host.hostName,
+            permission: host.permission,
+            allowPersistentRules: host.allowPersistentRules,
+            sessionBindingId: 'bind-host',
+            routeAttempts: [],
+            lastConnectedAt: host.lastConnectedAt,
+          }),
+          state,
+          reason: reason ?? null,
+          attemptCount: state === 'reconnecting' ? 2 : 0,
+          activeTransport: state === 'connected' ? (host.lastTransport ?? 'lan') : null,
+          activeEndpoint: state === 'connected' ? (host.endpoints[0]?.url ?? null) : null,
+        };
+        connStatusByHost[hostId] = next;
+        if (activeHostId === hostId) {
+          Object.assign(connStatus, next);
+        }
+        emit({ kind: 'connection_status_changed', payload: { ...next } });
       },
       emitAttentionUpdate: (items: any[], nextSecretNotices: any[] = []) => {
         attentionHostA.length = 0;
@@ -1630,6 +1952,30 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
           payload: {
             host_id: activeHostId,
             seq: 120,
+            event: {
+              event: 'attention_updated',
+              data: { items, secret_notices: nextSecretNotices },
+            },
+          },
+        });
+      },
+      emitHostAttentionUpdate: (hostId: string, items: any[], nextSecretNotices: any[] = []) => {
+        if (hostId === hostB.hostId) {
+          attentionHostB.length = 0;
+          attentionHostB.push(...items);
+          secretNoticesHostB.length = 0;
+          secretNoticesHostB.push(...nextSecretNotices);
+        } else {
+          attentionHostA.length = 0;
+          attentionHostA.push(...items);
+          secretNotices.length = 0;
+          secretNotices.push(...nextSecretNotices);
+        }
+        emit({
+          kind: 'remote_event',
+          payload: {
+            host_id: hostId,
+            seq: 121,
             event: {
               event: 'attention_updated',
               data: { items, secret_notices: nextSecretNotices },
@@ -1736,12 +2082,91 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
               nativeNotifications: true,
               cameraQrScanner: false,
               photoPicker: true,
-              voiceDictation: true,
             };
           case 'mobile_list_hosts':
-            return { activeHostId, hosts: [...hosts] };
-          case 'mobile_get_connection_status':
+            return { activeHostId, hosts: hosts.map((h) => ({ ...h, endpoints: [...h.endpoints] })) };
+          case 'mobile_get_connection_status': {
+            const targetHostId = args.hostId ?? activeHostId;
+            if (targetHostId && connStatusByHost[targetHostId]) {
+              return { ...connStatusByHost[targetHostId] };
+            }
             return { ...connStatus };
+          }
+          case 'mobile_get_all_connection_statuses': {
+            const snapshot: Record<string, any> = {};
+            for (const [hid, st] of Object.entries(connStatusByHost)) {
+              snapshot[hid] = { ...st };
+            }
+            return snapshot;
+          }
+          case 'mobile_connect_enabled_hosts': {
+            const snapshot: Record<string, any> = {};
+            for (const [hid, st] of Object.entries(connStatusByHost)) {
+              snapshot[hid] = { ...st };
+            }
+            return snapshot;
+          }
+          case 'mobile_update_host_endpoints': {
+            const target = hosts.find((h) => h.hostId === args.hostId);
+            if (!target) {
+              throw { code: 'not_found', message: `Host not found: ${args.hostId}`, retryable: false };
+            }
+            target.endpoints = (args.endpoints ?? []).map((ep: any, idx: number) => ({
+              kind: ep.kind,
+              url: String(ep.url).trim(),
+              priority: ep.priority ?? idx,
+            }));
+            const nextStatus = {
+              ...(connStatusByHost[target.hostId] ?? connStatus),
+              hostId: target.hostId,
+              hostName: target.hostName,
+              state: target.enabled === false ? 'host_offline' : 'connected',
+              activeTransport: target.enabled === false ? null : (target.endpoints[0]?.kind ?? 'lan'),
+              activeEndpoint: target.enabled === false ? null : (target.endpoints[0]?.url ?? null),
+              permission: target.permission,
+              allowPersistentRules: target.allowPersistentRules,
+              reason: null,
+            };
+            connStatusByHost[target.hostId] = nextStatus;
+            if (activeHostId === target.hostId) {
+              Object.assign(connStatus, nextStatus);
+            }
+            emit({ kind: 'connection_status_changed', payload: { ...nextStatus } });
+            return { ...target, endpoints: [...target.endpoints] };
+          }
+          case 'mobile_set_host_enabled': {
+            const target = hosts.find((h) => h.hostId === args.hostId);
+            if (!target) {
+              throw { code: 'not_found', message: `Host not found: ${args.hostId}`, retryable: false };
+            }
+            target.enabled = Boolean(args.enabled);
+            const nextStatus = {
+              ...(connStatusByHost[target.hostId] ?? connStatus),
+              hostId: target.hostId,
+              hostName: target.hostName,
+              state: target.enabled ? 'connected' : 'host_offline',
+              activeTransport: target.enabled ? (target.lastTransport ?? 'lan') : null,
+              activeEndpoint: target.enabled ? (target.endpoints[0]?.url ?? null) : null,
+              permission: target.permission,
+              allowPersistentRules: target.allowPersistentRules,
+              reason: null,
+            };
+            connStatusByHost[target.hostId] = nextStatus;
+            if (activeHostId === target.hostId) {
+              Object.assign(connStatus, nextStatus);
+            }
+            emit({ kind: 'connection_status_changed', payload: { ...nextStatus } });
+            return { ...target, endpoints: [...target.endpoints] };
+          }
+          case 'mobile_remove_host': {
+            const idx = hosts.findIndex((h) => h.hostId === args.hostId);
+            if (idx >= 0) hosts.splice(idx, 1);
+            delete connStatusByHost[args.hostId];
+            if (activeHostId === args.hostId) {
+              activeHostId = hosts[0]?.hostId ?? null;
+            }
+            return { activeHostId, hosts: hosts.map((h) => ({ ...h, endpoints: [...h.endpoints] })) };
+          }
           case 'mobile_inspect_pairing_uri':
             if (String(args.uri).includes('expired')) {
               throw { code: 'pairing_expired', message: 'Ticket expired', retryable: false };
@@ -1793,17 +2218,19 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
             connStatus.state = 'connected';
             connStatus.activeTransport = 'lan';
             connStatus.permission = hostA.permission;
+            connStatusByHost[hostA.hostId] = { ...connStatus };
             return { host: hostA, transport: 'lan', attempts: [] };
           case 'mobile_select_host': {
             const found = hosts.find((h) => h.hostId === args.hostId) ?? hostA;
             activeHostId = found.hostId;
             connStatus.hostId = found.hostId;
             connStatus.hostName = found.hostName;
-            connStatus.state = 'connected';
-            connStatus.activeTransport = found.lastTransport ?? 'lan';
+            connStatus.state = found.enabled === false ? 'host_offline' : 'connected';
+            connStatus.activeTransport = found.enabled === false ? null : (found.lastTransport ?? 'lan');
             connStatus.permission = found.permission;
             connStatus.allowPersistentRules = found.allowPersistentRules;
             connStatus.reason = null;
+            connStatusByHost[found.hostId] = { ...connStatus };
             return { ...connStatus };
           }
           case 'mobile_connect': {
@@ -1824,19 +2251,32 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
               allowPersistentRules: targetHost.allowPersistentRules,
               reason: null,
             };
+            connStatusByHost[targetHost.hostId] = connectedForTarget;
             if (activeHostId === targetHost.hostId) {
               Object.assign(connStatus, connectedForTarget);
             }
             return connectedForTarget;
           }
-          case 'mobile_disconnect':
-            connStatus.state = 'host_offline';
-            connStatus.activeTransport = null;
-            return { ...connStatus };
+          case 'mobile_disconnect': {
+            const targetHostId = args.hostId ?? activeHostId;
+            if (targetHostId && connStatusByHost[targetHostId]) {
+              connStatusByHost[targetHostId] = {
+                ...connStatusByHost[targetHostId],
+                state: 'host_offline',
+                activeTransport: null,
+              };
+            }
+            if (!targetHostId || targetHostId === activeHostId) {
+              connStatus.state = 'host_offline';
+              connStatus.activeTransport = null;
+              return { ...connStatus };
+            }
+            return { ...connStatusByHost[targetHostId] };
+          }
           case 'mobile_notify_foreground':
             return { ...connStatus };
           case 'mobile_send_rpc':
-            return handleRpc(args.request);
+            return handleRpc(args.request, args.hostId ?? null);
           case 'mobile_get_overview': {
             const targetHostId = args.hostId ?? activeHostId ?? hostA.hostId;
             const isHostB = targetHostId === hostB.hostId;
@@ -1988,7 +2428,7 @@ test('Attention pinning order, Prompt Secrets red line, and unattached SSH sessi
   expect(pageErrors).toEqual([]);
 });
 
-test('ACP conversation: collapsible steps, sticky Layer-1 dock, Prompt Secrets red line, photo/voice, queue, stop & readonly lock', async ({ page }) => {
+test('ACP conversation: collapsible steps, sticky Layer-1 dock, Prompt Secrets red line, photo, queue, stop & readonly lock', async ({ page }) => {
   const pageErrors: string[] = [];
   page.on('pageerror', (err) => pageErrors.push(err.message));
   await installMobileCompanionBridge(page, { paired: true, allowPersistentRules: false });
@@ -2003,11 +2443,15 @@ test('ACP conversation: collapsible steps, sticky Layer-1 dock, Prompt Secrets r
   await page.getByTestId('tool-toggle-tool-1').click();
   await expect(page.getByTestId('tool-body-tool-1')).toContainText('cargo test --lib');
 
-  // Sticky Action Dock verifies Prompt Secrets red line (0 buttons), locked persistent rule, allow_always/reject_always & autoApprove
+  // Sticky Action Dock verifies Prompt Secrets red line (0 buttons), locked persistent rule, allow_always/reject_always & autoApprove (now inside `···` menu)
   const secretDockCard = page.getByTestId('dock-secret-redline-card');
   await expect(secretDockCard).toContainText('PROD_OPENAI_KEY');
   await expect(secretDockCard.locator('button')).toHaveCount(0);
+  await page.getByTestId('session-more-btn').click();
+  await expect(page.getByTestId('acp-settings-menu')).toBeVisible();
   await expect(page.getByTestId('acp-auto-approve-btn')).toBeDisabled();
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('acp-settings-menu')).toHaveCount(0);
   await expect(page.getByTestId('perm-rule-req-perm-1')).toBeDisabled();
   await expect(page.getByTestId('perm-opt-req-perm-1-allow-always-1')).toBeDisabled();
   await expect(page.getByTestId('perm-opt-req-perm-1-reject-always-1')).toBeDisabled();
@@ -2033,7 +2477,8 @@ test('ACP conversation: collapsible steps, sticky Layer-1 dock, Prompt Secrets r
   );
   expect(elCall?.params?.content).toEqual({ env: 'staging', note: 'mobile-verified' });
 
-  // Photo attachment error (unsupported MIME) preserves typed draft text, then valid PNG attaches cleanly
+  // Photo attachment error (unsupported MIME) preserves typed draft text, then valid PNG attaches cleanly; voice dictation button is completely removed (R1)
+  await expect(page.getByTestId('acp-voice-btn')).toHaveCount(0);
   await page.getByTestId('acp-composer-input').fill('Check the screenshot and continue');
   await page.getByTestId('acp-photo-input').setInputFiles({
     name: 'notes.pdf',
@@ -2050,16 +2495,15 @@ test('ACP conversation: collapsible steps, sticky Layer-1 dock, Prompt Secrets r
   });
   await expect(page.getByTestId('draft-attachments')).toContainText('bug.png');
 
-  await page.getByTestId('acp-voice-btn').click();
-  await expect(page.getByTestId('acp-composer-input')).toHaveValue('Check the screenshot and continue');
-
   await page.getByTestId('acp-send-btn').click();
   await expect(page.getByTestId('acp-stop-btn')).toBeVisible();
   await page.getByTestId('acp-stop-btn').click();
   await expect(page.getByTestId('acp-send-btn')).toBeVisible();
 
-  // Queue sub-tab: add, edit, pause/resume, send-now
-  await page.getByTestId('acp-subtab-queue').click();
+  // Queue sub-view accessed cleanly via `···` menu (single-row minimalist header, R4): add, pause/resume, send-now
+  await page.getByTestId('session-more-btn').click();
+  await page.getByTestId('acp-menu-queue').click();
+  await expect(page.getByTestId('acp-subview-bar')).toBeVisible();
   await expect(page.getByTestId('acp-queue-panel')).toBeVisible();
   await assertNoHorizontalOverflow(page, 'acp-queue');
   await page.getByTestId('queue-add-input').fill('Run clippy next');
@@ -2085,8 +2529,10 @@ test('ACP mobile stacked colored Diff and confirmed Turn/Hunk checkpoint rewind 
 
   await page.goto(baseUrl);
   await page.getByTestId('acp-session-card-acp-main').click();
-  await page.getByTestId('acp-subtab-diff').click();
+  await expect(page.getByTestId('acp-header-diff-btn')).toBeVisible();
+  await page.getByTestId('acp-header-diff-btn').click();
 
+  await expect(page.getByTestId('acp-subview-bar')).toBeVisible();
   await expect(page.getByTestId('acp-diff-panel')).toBeVisible();
   await expect(page.getByTestId('stacked-diff-view')).toBeVisible();
   await assertNoHorizontalOverflow(page, 'acp-diff-wrap-on');
@@ -2702,14 +3148,17 @@ test('Light/Dark theme switching syncs data-theme, theme-color, xterm canvas, se
   await page.keyboard.press('Escape');
   await expect(page.getByTestId('history-detail-modal')).toHaveCount(0);
 
-  // Workbench & ACP Chat/Diff/Queue in Dark mode
+  // Workbench & ACP Chat/Diff/Queue in Dark mode (via single-row header & `···` menu)
   await page.getByTestId('nav-workbench').click();
   await assertNoHorizontalOverflow(page, 'workbench-dark');
   await page.getByTestId('acp-session-card-acp-main').click();
   await assertNoHorizontalOverflow(page, 'acp-chat-dark');
-  await page.getByTestId('acp-subtab-diff').click();
+  await page.getByTestId('acp-header-diff-btn').click();
+  await expect(page.getByTestId('acp-diff-panel')).toBeVisible();
   await assertNoHorizontalOverflow(page, 'acp-diff-dark');
-  await page.getByTestId('acp-subtab-queue').click();
+  await page.getByTestId('session-more-btn').click();
+  await page.getByTestId('acp-menu-queue').click();
+  await expect(page.getByTestId('acp-queue-panel')).toBeVisible();
   await assertNoHorizontalOverflow(page, 'acp-queue-dark');
 
   // PTY terminal syncs canvas theme between Dark and Light via top-bar theme toggle
@@ -3613,9 +4062,11 @@ test('long mobile ACP history mounts recent messages and reveals older search hi
   await expect.poll(() => messages.count()).toBeGreaterThan(initial);
   await expect(page.getByTestId('acp-msg-history-0')).toHaveCount(0);
   await page.getByTestId('acp-composer-input').fill('unfinished');
-  await page.getByTestId('acp-search-toggle-btn').click();
+  await page.getByTestId('session-more-btn').click();
+  await page.getByTestId('acp-menu-search').click();
   await page.getByTestId('acp-search-input').fill('unique_old_prompt');
   await expect(page.getByTestId('acp-msg-history-0')).toBeInViewport();
+  await expect(page.getByTestId('acp-msg-history-0').locator('mark.acp-search-mark')).toContainText('unique_old_prompt');
   await expect(page.getByTestId('acp-composer-input')).toHaveValue('unfinished');
 });
 
@@ -3901,20 +4352,26 @@ test('390x844 mobile ACP full chat features: process folding, Markdown tables/co
   await page.getByTestId('acp-setting-opt-claude-opus-4').click();
   await expect(page.getByTestId('acp-setting-model')).toContainText('Opus 4');
 
-  // 6. Search (auto-expands hidden step), Outline, Export
-  await page.getByTestId('acp-search-toggle-btn').click();
+  // 6. Search (auto-expands hidden step & highlights <mark>), Outline, Export via `···` menu
+  await page.getByTestId('session-more-btn').click();
+  await page.getByTestId('acp-menu-search').click();
   await expect(page.getByTestId('acp-search-bar')).toBeVisible();
   await page.getByTestId('acp-search-input').fill('hidden_keyword_inside_folded_step');
   await expect(page.getByTestId('acp-search-counter')).toContainText('1/1');
+  await expect(page.getByTestId('acp-msg-th-1').locator('mark.acp-search-mark')).toContainText(
+    'hidden_keyword_inside_folded_step',
+  );
   await page.keyboard.press('Escape');
   await expect(page.getByTestId('acp-search-bar')).toHaveCount(0);
 
-  await page.getByTestId('acp-outline-btn').click();
+  await page.getByTestId('session-more-btn').click();
+  await page.getByTestId('acp-menu-outline').click();
   await expect(page.getByTestId('acp-outline-sheet')).toBeVisible();
   await page.getByTestId('outline-turn-1').click();
   await expect(page.getByTestId('acp-outline-sheet')).toHaveCount(0);
 
-  await page.getByTestId('acp-export-btn').click();
+  await page.getByTestId('session-more-btn').click();
+  await page.getByTestId('acp-menu-export').click();
   await expect(page.getByTestId('acp-export-sheet')).toBeVisible();
   await expect(page.getByTestId('acp-export-preview')).toContainText('Full ACP Feature Showcase');
   await page.keyboard.press('Escape');
@@ -4159,7 +4616,8 @@ test('1280x800 Web wide-screen 3-pane workbench, collapsible Diff/Queue inspecto
   await expect(composer).not.toBeFocused();
 
   // Layered Escape: opening Ctrl+K quick switcher on top of session search bar closes ONLY quick switcher on first Esc, then search bar on second Esc
-  await page.getByTestId('acp-search-toggle-btn').click();
+  await page.getByTestId('session-more-btn').click();
+  await page.getByTestId('acp-menu-search').click();
   await expect(page.getByTestId('acp-search-bar')).toBeVisible();
   await page.keyboard.press('Control+k');
   await expect(page.getByTestId('quick-session-switcher')).toBeVisible();
@@ -4260,13 +4718,15 @@ test('1280x800 Web wide-screen 3-pane workbench, collapsible Diff/Queue inspecto
   await expect(page.getByTestId('hosts-view')).toBeVisible();
   await assertNoHorizontalOverflow(page, 'wide-1280-hosts-en');
 
-  // 9. Resizing down to 390x844 mobile portrait restores single-column mobile layout cleanly
+  // 9. Resizing down to 390x844 mobile portrait restores single-column mobile layout cleanly (single-row header without subbar)
   await page.getByTestId('nav-workbench').click();
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(page.getByTestId('mobile-app-shell')).toHaveAttribute('data-wide-layout', 'false');
   await expect(page.getByTestId('wide-left-rail')).toHaveCount(0);
   await expect(page.getByTestId('acp-inspector-drawer')).toHaveCount(0);
-  await expect(page.getByTestId('acp-subtab-chat')).toBeVisible();
+  await expect(page.locator('.session-subbar')).toHaveCount(0);
+  await expect(page.getByTestId('acp-session-header')).toBeVisible();
+  await expect(page.getByTestId('acp-composer-capsule')).toBeVisible();
   await assertNoHorizontalOverflow(page, 'wide-to-mobile-390-downgrade');
 
   expect(pageErrors).toEqual([]);
@@ -4713,6 +5173,731 @@ test('Mobile 390x844 narrow launcher sheet stays anchored to visualViewport when
   await page.evaluate(() => (window as any).__MOBILE_TEST_CONTROL__.setVisualViewport(844, 0));
   await expect(page.locator('html')).toHaveAttribute('data-keyboard-open', 'false');
   await assertNoHorizontalOverflow(page, 'mobile-launcher-sheet-keyboard-closed');
+
+  expect(pageErrors).toEqual([]);
+});
+
+test('R1: voice dictation UI and copy are completely removed across mobile & wide views (zh/en) while ACP timeline audio attachment playback remains intact', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  await installMobileCompanionBridge(page, {
+    paired: true,
+    emptyAttention: true,
+    acpMainOverride: {
+      state: 'ready',
+      pending: [],
+      media: [
+        {
+          id: 'aud-1',
+          kind: 'audio',
+          mimeType: 'audio/wav',
+          bytes: 44,
+          title: 'Agent Voice Report',
+          available: true,
+          reason: null,
+        },
+      ],
+      timeline: [
+        {
+          kind: 'message',
+          id: 'm-u-aud',
+          role: 'user',
+          text: 'Generate audio summary',
+          truncated: false,
+          turnId: 'turn-1',
+          subagent: null,
+        },
+        {
+          kind: 'tool',
+          id: 'tool-aud-1',
+          callId: 'call-aud-1',
+          title: 'Synthesize audio clip',
+          toolKind: 'other',
+          status: 'completed',
+          content: [{ type: 'audio', mediaId: 'aud-1', mimeType: 'audio/wav' }],
+          locations: [],
+          rawInput: null,
+          capabilities: [],
+          turnId: 'turn-1',
+          subagent: null,
+        },
+        {
+          kind: 'message',
+          id: 'm-a-aud',
+          role: 'agent',
+          text: 'Audio summary attached.',
+          truncated: false,
+          turnId: 'turn-1',
+          subagent: null,
+        },
+      ],
+    },
+  });
+
+  // 1. Mobile 390x844 (zh & en): Launcher + ACP have zero voice buttons and no voice/dictation placeholder copy
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto(baseUrl);
+  await page.getByTestId('workbench-quick-launch-btn').click();
+  await expect(page.getByTestId('quick-launch-sheet')).toBeVisible();
+  await expect(page.getByTestId('launcher-voice-btn')).toHaveCount(0);
+  await expect(page.getByTestId('acp-voice-btn')).toHaveCount(0);
+  const zhLaunchPh = (await page.getByTestId('launch-prompt-input').getAttribute('placeholder')) ?? '';
+  expect(zhLaunchPh).not.toMatch(/语音|听写|voice|dictat/i);
+  await page.getByTestId('launcher-sheet-close-btn').click();
+
+  await page.getByTestId('acp-session-card-acp-main').click();
+  await expect(page.getByTestId('acp-session-view')).toBeVisible();
+  await expect(page.getByTestId('acp-voice-btn')).toHaveCount(0);
+  const zhAcpPh = (await page.getByTestId('acp-composer-input').getAttribute('placeholder')) ?? '';
+  expect(zhAcpPh).not.toMatch(/语音|听写|voice|dictat/i);
+
+  // Audio attachment inside ACP timeline still lazy-loads and renders <audio controls>
+  const procToggle = page.locator('[data-testid^="process-toggle-"]').first();
+  if (await procToggle.isVisible()) {
+    await procToggle.click();
+  }
+  await page.getByTestId('tool-toggle-tool-aud-1').click();
+  const audioEl = page.getByTestId('tool-media-aud-1-audio');
+  await expect(audioEl).toBeVisible();
+  await expect(audioEl).toHaveAttribute('src', /^data:audio\/wav;base64,/);
+  await assertNoHorizontalOverflow(page, 'r1-mobile-acp-audio-playback');
+
+  // 2. Wide 1280x800 in English: verify Canvas launcher + ACP composer placeholders also have zero voice copy
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.getByTestId('header-lang-toggle').click();
+  await expect(page.locator('html')).toHaveAttribute('lang', 'en');
+  await expect(page.getByTestId('acp-voice-btn')).toHaveCount(0);
+  const enAcpPh = (await page.getByTestId('acp-composer-input').getAttribute('placeholder')) ?? '';
+  expect(enAcpPh).not.toMatch(/语音|听写|voice|dictat/i);
+
+  await page.getByTestId('workbench-quick-launch-btn').click();
+  await expect(page.getByTestId('session-launcher-canvas')).toBeVisible();
+  await expect(page.getByTestId('launcher-voice-btn')).toHaveCount(0);
+  const enLaunchPh = (await page.getByTestId('launch-prompt-input').getAttribute('placeholder')) ?? '';
+  expect(enLaunchPh).not.toMatch(/语音|听写|voice|dictat/i);
+  await assertNoHorizontalOverflow(page, 'r1-wide-en-no-voice');
+
+  expect(pageErrors).toEqual([]);
+});
+
+test('R2: all 4 launcher picker search bars stay single-line fixed height, Windows verbatim prefixes are stripped with drive switching, and SSH remote Git badge renders cleanly', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await installMobileCompanionBridge(page, {
+    paired: true,
+    emptyAttention: true,
+    windowsPaths: true,
+    extraPresets: Array.from({ length: 6 }, (_, i) => ({
+      id: `preset-extra-${i + 1}`,
+      name: `Extra Preset ${i + 1}`,
+      protocol: 'v1',
+      additionalDirectories: [],
+      systemPrompt: null,
+      mcpServers: [],
+      endpointId: null,
+      updatedAt: 1765600000 - i * 1000,
+    })),
+    extraModelOptions: Array.from({ length: 6 }, (_, i) => ({
+      value: `claude-extra-${i + 1}`,
+      name: `Claude Extra ${i + 1}`,
+    })),
+  });
+
+  await page.goto(baseUrl);
+  await page.getByTestId('workbench-quick-launch-btn').click();
+  await expect(page.getByTestId('quick-launch-sheet')).toBeVisible();
+
+  // Helper verifying search input wrap stays compact single-line (<= 52px) both with items and with 0 filtered results
+  const assertCompactPickerSearch = async (sheetTestId: string, searchTestId: string, label: string) => {
+    const sheet = page.getByTestId(sheetTestId);
+    await expect(sheet).toBeVisible();
+    const searchInput = sheet.getByTestId(searchTestId);
+    await expect(searchInput).toBeVisible();
+    const wrap = sheet.locator('.session-search-bar__input-wrap').first();
+    const boxBefore = await wrap.boundingBox();
+    expect(boxBefore, `${label} search wrap box (populated)`).not.toBeNull();
+    expect(boxBefore!.height, `${label} search wrap stretched when populated`).toBeLessThanOrEqual(52);
+
+    await searchInput.fill('__definitely_zero_matches__');
+    const boxEmpty = await wrap.boundingBox();
+    expect(boxEmpty, `${label} search wrap box (empty list)`).not.toBeNull();
+    expect(boxEmpty!.height, `${label} search wrap stretched when empty`).toBeLessThanOrEqual(52);
+    await assertNoHorizontalOverflow(page, `r2-picker-${label}`);
+    await searchInput.fill('');
+  };
+
+  // 1. Location Picker: single-line search + Windows verbatim `\\?\` & `\\?\UNC\` stripped
+  await page.getByTestId('launcher-chip-location').click();
+  await assertCompactPickerSearch('launcher-location-picker', 'launcher-location-search', 'location');
+  const locPickerText = await page.getByTestId('launcher-location-picker').innerText();
+  expect(locPickerText).not.toContain('\\\\?\\');
+  await expect(page.getByTestId('launcher-project-opt-proj-cliora')).toContainText('C:\\Users\\dev\\cliora');
+  await expect(page.getByTestId('launcher-project-opt-proj-docs')).toContainText('\\\\fileserver\\team\\docs');
+
+  // Windows custom directory browser: zero `\\?\`, drive switcher C:\ -> D:\, select D:\work-repo with Git badge
+  await page.getByTestId('launcher-loc-tab-custom').click();
+  await expect(page.getByTestId('launcher-custom-dir-browser')).toBeVisible();
+  await expect(page.getByTestId('launcher-custom-dir-input')).toHaveValue('C:\\Users\\dev');
+  await expect(page.getByTestId('launcher-custom-dir-drives')).toBeVisible();
+  await expect(page.getByTestId('launcher-drive-btn-C:\\')).toBeVisible();
+  await expect(page.getByTestId('launcher-drive-btn-D:\\')).toBeVisible();
+  await page.getByTestId('launcher-drive-btn-D:\\').click();
+  await expect(page.getByTestId('launcher-custom-dir-input')).toHaveValue('D:\\');
+  await page.getByTestId('launcher-custom-dir-item-work-repo').click();
+  await expect(page.getByTestId('launcher-custom-dir-git-badge')).toBeVisible();
+  await expect(page.getByTestId('launcher-custom-dir-browser')).not.toContainText('\\\\?\\');
+  await page.getByTestId('launcher-custom-dir-select').click();
+  await expect(page.getByTestId('launcher-resolved-path')).toContainText('D:\\work-repo');
+  await expect(page.getByTestId('launcher-resolved-path')).not.toContainText('\\\\?\\');
+
+  // 2. CLI Tool Picker search bar fixed height
+  await page.getByTestId('launcher-chip-tool').click();
+  await assertCompactPickerSearch('launcher-tool-picker', 'launcher-tool-search', 'tool');
+  await page.keyboard.press('Escape');
+
+  // 3. ACP Preset Picker search bar fixed height (>5 presets)
+  await page.getByTestId('launcher-chip-preset').click();
+  await assertCompactPickerSearch('launcher-preset-picker', 'launcher-preset-search', 'preset');
+  await page.keyboard.press('Escape');
+
+  // 4. ACP Pre-Launch Config Picker search bar fixed height (>6 options)
+  await page.getByTestId('launcher-config-model').click();
+  await assertCompactPickerSearch('launcher-config-picker', 'launcher-config-search', 'config');
+  await page.keyboard.press('Escape');
+
+  // 5. SSH Remote Directory Git recognition badge (`prod-gpu`)
+  await page.getByTestId('launcher-chip-host').click();
+  await page.getByTestId('launcher-host-opt-prod-gpu').click();
+  await page.getByTestId('launcher-chip-location').click();
+  await page.getByTestId('launcher-loc-tab-custom').click();
+  await expect(page.getByTestId('launcher-custom-dir-git-badge')).toBeVisible();
+  await assertNoHorizontalOverflow(page, 'r2-ssh-remote-git-dir');
+
+  expect(pageErrors).toEqual([]);
+});
+
+test('R4, R5 & R15: Quiet Studio single-row header, collapsed unified process with 8-step window, live subagents visible outside process, syntax highlight, <mark> search, inline changed files, word diff & review comments, subagent history lazy-load, read-only Prompt picker & persisted font scaling', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  await page.setViewportSize({ width: 390, height: 844 });
+
+  // Part 1: 0 changed files hides conditional header changes badge cleanly
+  await installMobileCompanionBridge(page, {
+    paired: true,
+    emptyAttention: true,
+    worktreeDiffFilesOverride: [],
+    acpMainOverride: { state: 'ready', pending: [] },
+  });
+  await page.goto(baseUrl);
+  await page.getByTestId('acp-session-card-acp-main').click();
+  await expect(page.getByTestId('acp-session-header')).toBeVisible();
+  await expect(page.locator('.session-subbar')).toHaveCount(0);
+  await expect(page.getByTestId('acp-header-diff-btn')).toHaveCount(0);
+
+  // Part 2: Full R4 / R5 / R15 showcase
+  const manySteps = Array.from({ length: 10 }, (_, idx) => ({
+    kind: 'tool',
+    id: `step-${idx + 1}`,
+    callId: `call-step-${idx + 1}`,
+    title: idx === 0 ? 'Inspect Cargo.toml' : `Check module ${idx + 1}`,
+    toolKind: idx === 0 ? 'read' : 'search',
+    status: 'completed',
+    content:
+      idx === 9
+        ? [
+            {
+              type: 'diff',
+              path: 'src/authz.rs',
+              change: 'modify',
+              oldText: 'pub fn allow_secret() -> bool {\n  false\n}\n',
+              newText: 'pub fn allow_secret() -> bool {\n  // audited\n  false\n}\n',
+            },
+          ]
+        : [],
+    locations: [],
+    rawInput: `{"step":${idx + 1}}`,
+    capabilities: [],
+    turnId: 'turn-1',
+    subagent: null,
+  }));
+
+  await installMobileCompanionBridge(page, {
+    paired: true,
+    emptyAttention: true,
+    subagentHistoryByChild: {
+      'child-done-hist': {
+        totalItems: 3,
+        nextOffset: 2,
+        items: [
+          {
+            kind: 'message',
+            id: 'sub-hist-1',
+            role: 'agent',
+            text: 'Lazy-loaded subagent step 1: verified authz matrix.',
+            truncated: false,
+            turnId: 'sub-t1',
+            subagent: 'child-done-hist',
+          },
+          {
+            kind: 'message',
+            id: 'sub-hist-2',
+            role: 'agent',
+            text: 'Lazy-loaded subagent step 2: zero secret leaks found.',
+            truncated: false,
+            turnId: 'sub-t1',
+            subagent: 'child-done-hist',
+          },
+          {
+            kind: 'message',
+            id: 'sub-hist-3',
+            role: 'agent',
+            text: 'Lazy-loaded subagent page 2: final summary complete.',
+            truncated: false,
+            turnId: 'sub-t1',
+            subagent: 'child-done-hist',
+          },
+        ],
+      },
+    },
+    acpMainOverride: {
+      state: 'running',
+      pending: [],
+      timeline: [
+        {
+          kind: 'message',
+          id: 'm-user-r45',
+          role: 'user',
+          text: 'Audit authz and run subagents',
+          truncated: false,
+          turnId: 'turn-1',
+          subagent: null,
+        },
+        ...manySteps,
+        {
+          kind: 'subagent',
+          id: 'sub-done',
+          sessionId: 'child-done-hist',
+          parent: null,
+          title: 'Completed Auditor',
+          description: 'Finished audit with lazy history',
+          state: 'completed',
+          stopReason: 'end_turn',
+          summary: 'Audit finished cleanly.',
+          capabilities: [],
+          turnId: 'turn-1',
+        },
+        {
+          kind: 'subagent',
+          id: 'sub-live',
+          sessionId: 'child-live-run',
+          parent: null,
+          title: 'Active Codex Runner',
+          description: 'Running cargo test',
+          state: 'running',
+          stopReason: null,
+          summary: 'Executing mobile_remote suite',
+          capabilities: ['cancel'],
+          turnId: 'turn-1',
+        },
+        {
+          kind: 'subagent',
+          id: 'sub-fresh',
+          sessionId: 'child-fresh-null',
+          parent: null,
+          title: 'Freshly Announced Worker',
+          description: null,
+          state: null,
+          stopReason: null,
+          summary: '',
+          capabilities: [],
+          turnId: 'turn-1',
+        },
+        {
+          kind: 'message',
+          id: 'm-agent-r45',
+          role: 'agent',
+          text: [
+            'Search needle **alpha_token** appears twice: alpha_token.',
+            '',
+            '```rust',
+            'pub fn verify_token(alpha_token: &str) -> bool {',
+            '  !alpha_token.is_empty()',
+            '}',
+            '```',
+          ].join('\n'),
+          truncated: false,
+          turnId: 'turn-1',
+          subagent: null,
+        },
+      ],
+    },
+  });
+
+  await page.goto(baseUrl);
+
+  // Read-only Prompt Picker inside SessionLauncher (R5, R9)
+  await page.getByTestId('workbench-quick-launch-btn').click();
+  await page.getByTestId('launcher-prompt-picker-btn').click();
+  await expect(page.getByTestId('prompt-picker-sheet')).toBeVisible();
+  await expect(page.getByTestId('prompt-picker-secret-hint')).toBeVisible();
+  await expect(page.getByTestId('prompt-secret-badge-pr-review')).toBeVisible();
+  await page.getByTestId('prompt-picker-item-pr-review').click();
+  await expect(page.getByTestId('prompt-picker-sheet')).toHaveCount(0);
+  await expect(page.getByTestId('launch-prompt-input')).toHaveValue(/\{\{cliora-secret:PROD_API_KEY\}\}/);
+  await page.getByTestId('launcher-sheet-close-btn').click();
+
+  // Open ACP session
+  await page.getByTestId('acp-session-card-acp-main').click();
+  await expect(page.getByTestId('acp-session-view')).toBeVisible();
+
+  // Single-row minimalist header & conditional diff badge
+  await expect(page.locator('.session-subbar')).toHaveCount(0);
+  const headerBox = await page.getByTestId('acp-session-header').boundingBox();
+  expect(headerBox).not.toBeNull();
+  expect(headerBox!.height).toBeLessThanOrEqual(68);
+  await expect(page.getByTestId('acp-header-diff-btn')).toBeVisible();
+  await expect(page.getByTestId('acp-diff-badge')).toHaveText('2');
+
+  // De-boxed timeline classes + sculpted 16px full-width composer capsule
+  await expect(page.getByTestId('acp-msg-m-user-r45')).toHaveClass(/msg-bubble--user/);
+  await expect(page.getByTestId('acp-msg-m-agent-r45')).toHaveClass(/msg-flow--agent/);
+  const composerFontSize = await page
+    .getByTestId('acp-composer-input')
+    .evaluate((el) => Number.parseFloat(getComputedStyle(el).fontSize));
+  expect(composerFontSize).toBeGreaterThanOrEqual(16);
+
+  // R4 & R15: Unified process is collapsed by default EVEN WHILE RUNNING, yet live/fresh subagents stay directly visible outside it!
+  const procToggle = page.locator('[data-testid^="process-toggle-"]').first();
+  await expect(procToggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(page.getByTestId('acp-subagent-sub-live')).toBeVisible();
+  await expect(page.getByTestId('acp-subagent-sub-live')).toContainText('Active Codex Runner');
+  await expect(page.getByTestId('acp-subagent-sub-fresh')).toBeVisible();
+  await expect(page.getByTestId('acp-subagent-sub-fresh')).toContainText('Freshly Announced Worker');
+  // Completed subagent is folded inside collapsed process
+  await expect(page.getByTestId('acp-subagent-sub-done')).toHaveCount(0);
+
+  // Expand process -> progressive 8-step window shows "earlier" button, reveals earlier steps on tap
+  await procToggle.click();
+  await expect(procToggle).toHaveAttribute('aria-expanded', 'true');
+  const earlierBtn = page.locator('[data-testid^="process-show-earlier-"]').first();
+  await expect(earlierBtn).toBeVisible();
+  await expect(page.getByTestId('tool-step-step-1')).toHaveCount(0);
+  await earlierBtn.click();
+  await expect(page.getByTestId('tool-step-step-1')).toBeVisible();
+
+  // R5: Subagent history lazy-load on first expand + pagination load-more
+  await expect(page.getByTestId('acp-subagent-sub-done')).toBeVisible();
+  await page.getByTestId('subagent-toggle-sub-done').click();
+  await expect(page.getByTestId('subagent-children-sub-done')).toContainText('Lazy-loaded subagent step 1');
+  await expect(page.getByTestId('subagent-children-sub-done')).toContainText('Lazy-loaded subagent step 2');
+  await page.getByTestId('subagent-load-history-sub-done').click();
+  await expect(page.getByTestId('subagent-children-sub-done')).toContainText('Lazy-loaded subagent page 2');
+
+  // R5: Code syntax highlighting (`data-highlighted="true"` + Lezer `tok-*` spans styled with `--acp-syn-*` tokens)
+  const codeBlock = page.getByTestId('md-code-block').first();
+  await expect(codeBlock.locator('code[data-highlighted="true"]')).toBeVisible();
+  expect(await codeBlock.locator('span[class*="tok-"]').count()).toBeGreaterThan(0);
+  const synKeywordToken = await page.evaluate(() =>
+    getComputedStyle(document.documentElement).getPropertyValue('--acp-syn-keyword').trim(),
+  );
+  expect(synKeywordToken.length).toBeGreaterThan(0);
+
+  // R5: In-body search `<mark class="acp-search-mark">` highlighting & prev/next navigation
+  await page.getByTestId('session-more-btn').click();
+  await page.getByTestId('acp-menu-search').click();
+  await page.getByTestId('acp-search-input').fill('alpha_token');
+  await expect(page.getByTestId('acp-search-counter')).toContainText('1/');
+  expect(await page.locator('mark.acp-search-mark').count()).toBeGreaterThanOrEqual(2);
+  await page.getByTestId('acp-search-next-btn').click();
+  await page.getByTestId('acp-search-close-btn').click();
+
+  // R5: Read-only Prompt picker inside ACP composer
+  await page.getByTestId('acp-prompt-picker-btn').click();
+  await expect(page.getByTestId('prompt-picker-sheet')).toBeVisible();
+  await page.getByTestId('prompt-picker-search').fill('Regression');
+  await page.getByTestId('prompt-picker-item-pr-tests').click();
+  await expect(page.getByTestId('acp-composer-input')).toHaveValue(/minimal regression tests/i);
+
+  // R5: Persisted ACP font-size scaling via `···` menu
+  await page.getByTestId('session-more-btn').click();
+  await expect(page.getByTestId('acp-font-size-value')).toHaveText('14px');
+  await page.getByTestId('acp-font-increase').click();
+  await page.getByTestId('acp-font-increase').click();
+  await expect(page.getByTestId('acp-font-size-value')).toHaveText('16px');
+  await page.keyboard.press('Escape');
+  await expect(page.getByTestId('acp-timeline')).toHaveAttribute('data-acp-font-size', '16');
+
+  // R5: Inline changed files strip jumps straight into Diff panel -> word-level diff & review comments!
+  await page.getByTestId('process-file-chip-src/authz.rs').click();
+  await expect(page.getByTestId('acp-diff-panel')).toBeVisible();
+  await expect(page.getByTestId('stacked-diff-view')).toContainText('src/authz.rs');
+  // Word-level diff pieces rendered on modified lines (`.diff-word-del` & `.diff-word-ins`)
+  await expect(page.locator('[data-testid="stacked-diff-view"] .diff-word-del').first()).toBeVisible();
+  await expect(page.locator('[data-testid="stacked-diff-view"] .diff-word-ins').first()).toBeVisible();
+
+  // Add, verify, and submit a diff review comment (while session is running -> enqueues via acp_queue_add)
+  await page.getByTestId('diff-file-comment-btn').click();
+  await expect(page.getByTestId('diff-comment-editor')).toBeVisible();
+  await page.getByTestId('diff-comment-input').fill('Please add a unit test for this guard');
+  await page.getByTestId('diff-comment-save').click();
+  await expect(page.getByTestId('diff-comments-bar')).toBeVisible();
+  await page.getByTestId('diff-comments-send-btn').click();
+  const commentSent = await page.evaluate(() =>
+    (window as any).__MOBILE_TEST_CONTROL__.rpcLog.some(
+      (r: any) =>
+        (r.method === 'acp_queue_add' || r.method === 'acp_send_prompt') &&
+        String(r.params?.text ?? '').includes('Please add a unit test for this guard'),
+    ),
+  );
+  expect(commentSent).toBe(true);
+
+  // Readonly mode disables review comment submission and displays readonly hint
+  await page.getByTestId('acp-header-diff-btn').click();
+  await page.getByTestId('diff-file-comment-btn').click();
+  await page.getByTestId('diff-comment-input').fill('Readonly check comment');
+  await page.getByTestId('diff-comment-save').click();
+  await page.evaluate(() => (window as any).__MOBILE_TEST_CONTROL__.setDevicePolicy('readonly', false));
+  await expect(page.getByTestId('diff-comments-readonly-hint')).toBeVisible();
+  await expect(page.getByTestId('diff-comments-send-btn')).toBeDisabled();
+  await assertNoHorizontalOverflow(page, 'r4-r5-r15-mobile-diff-comments-readonly');
+
+  // Verify ACP font size persisted across reload
+  await page.reload();
+  await page.getByTestId('acp-session-card-acp-main').click();
+  await expect(page.getByTestId('acp-timeline')).toHaveAttribute('data-acp-font-size', '16');
+
+  // Part 3: Older host graceful degradation for prompts_list & acp_subagent_history
+  await installMobileCompanionBridge(page, {
+    paired: true,
+    emptyAttention: true,
+    unsupportedMethods: ['prompts_list', 'acp_subagent_history'],
+    acpMainOverride: {
+      state: 'ready',
+      pending: [],
+      timeline: [
+        {
+          kind: 'message',
+          id: 'm-u-old',
+          role: 'user',
+          text: 'Check old host',
+          truncated: false,
+          turnId: 'turn-1',
+          subagent: null,
+        },
+        {
+          kind: 'subagent',
+          id: 'sub-old',
+          sessionId: 'child-old-1',
+          title: 'Old Host Subagent',
+          state: 'completed',
+          stopReason: 'end_turn',
+          summary: '',
+          capabilities: [],
+          turnId: 'turn-1',
+        },
+        {
+          kind: 'message',
+          id: 'm-a-old',
+          role: 'agent',
+          text: 'Done.',
+          truncated: false,
+          turnId: 'turn-1',
+          subagent: null,
+        },
+      ],
+    },
+  });
+  await page.goto(baseUrl);
+  await page.getByTestId('acp-session-card-acp-main').click();
+  await page.getByTestId('acp-prompt-picker-btn').click();
+  await expect(page.getByTestId('prompt-picker-unsupported')).toBeVisible();
+  await page.getByTestId('prompt-picker-close-btn').click();
+  await page.locator('[data-testid^="process-toggle-"]').first().click();
+  await page.getByTestId('subagent-toggle-sub-old').click();
+  await expect(page.getByTestId('subagent-history-unsupported-sub-old')).toBeVisible();
+
+  expect(pageErrors).toEqual([]);
+});
+
+test('R6 & R9: multi-host concurrent Attention & isolation, host endpoint editor validation/save, per-host enable toggle, and desensitized offline push status & test push (mobile + wide)', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  const hostBAttentionItem = {
+    item_id: 'attn-b-1',
+    kind: 'approval',
+    session_id: 'acp-macmini',
+    session_kind: 'acp',
+    host_label: 'local',
+    target_id: null,
+    title: 'MacMini Release Pipeline',
+    project_name: 'mac-service',
+    tool_id: 'claude',
+    summary: 'Approve release deploy script',
+    pending_count: 1,
+    updated_at: 1765600900,
+  };
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await installMobileCompanionBridge(page, {
+    paired: true,
+    emptyAttention: true,
+    hostBConnected: true,
+    hostBAttention: [hostBAttentionItem],
+    notifyChannelsByHost: {
+      'host-studio': {
+        always_external: false,
+        channels: [
+          {
+            id: 'ch-bark',
+            name: 'My Bark Phone',
+            kind: 'bark',
+            enabled: true,
+            redacted_target: 'https://api.day.app/***',
+            last_sent_at: 1765600000,
+            last_status: 'ok',
+            last_error: null,
+          },
+        ],
+      },
+      'host-macmini': {
+        always_external: true,
+        channels: [
+          {
+            id: 'ch-ntfy',
+            name: 'Build Ntfy',
+            kind: 'ntfy',
+            enabled: true,
+            redacted_target: 'https://ntfy.sh/***',
+            last_sent_at: null,
+            last_status: null,
+            last_error: null,
+          },
+        ],
+      },
+    },
+  });
+
+  await page.goto(baseUrl);
+  await expect(page.getByTestId('workbench-view')).toBeVisible();
+
+  // 1. Multi-host concurrent Attention: Host A active, Host B online in background pushes approval -> visible in switcher badge & Workbench cross-host section
+  await page.evaluate((item) => {
+    (window as any).__MOBILE_TEST_CONTROL__.emitHostAttentionUpdate('host-macmini', [item]);
+  }, hostBAttentionItem);
+
+  await expect(page.getByTestId('host-switcher-other-badge')).toHaveText('+1');
+  await expect(page.getByTestId('cross-host-attention-section')).toBeVisible();
+  await expect(page.getByTestId('cross-host-attention-host-macmini-attn-b-1')).toContainText('MacMini-Build');
+  await expect(page.getByTestId('cross-host-attention-host-macmini-attn-b-1')).toContainText('Approve release deploy script');
+
+  await page.getByTestId('header-host-switcher').click();
+  await expect(page.getByTestId('quick-switch-host-badge-host-macmini')).toHaveText('1');
+  await page.keyboard.press('Escape');
+
+  // Host B going offline does NOT disrupt Host A at all
+  await page.evaluate(() => {
+    (window as any).__MOBILE_TEST_CONTROL__.setHostConnectionState('host-macmini', 'host_offline', 'network_lost');
+  });
+  await expect(page.getByTestId('connection-banner')).toHaveCount(0);
+  await expect(page.getByTestId('host-switcher-other-badge')).toHaveCount(0);
+  await expect(page.getByTestId('acp-session-card-acp-main')).toBeVisible();
+
+  // Host B reconnects & pushes attention -> 1-tap jump switches straight to MacMini-Build & opens acp-macmini
+  await page.evaluate((item) => {
+    const ctl = (window as any).__MOBILE_TEST_CONTROL__;
+    ctl.setHostConnectionState('host-macmini', 'connected', null);
+    ctl.emitHostAttentionUpdate('host-macmini', [item]);
+  }, hostBAttentionItem);
+  await expect(page.getByTestId('cross-host-attention-open-host-macmini-attn-b-1')).toBeVisible();
+  await page.getByTestId('cross-host-attention-open-host-macmini-attn-b-1').click();
+  await expect(page.getByTestId('acp-session-view')).toBeVisible();
+  await expect(page.getByTestId('acp-session-view')).toHaveAttribute('data-host-name', 'MacMini-Build');
+  await expect(page.getByTestId('acp-timeline')).toContainText('MacMini-Build workspace ready');
+
+  // 2. HostsView: Endpoint/Route editor validation & save, per-host enable toggle, Offline Push desensitized status & test push
+  await page.getByTestId('session-back-btn').click();
+  await page.getByTestId('nav-hosts').click();
+  await expect(page.getByTestId('hosts-view')).toBeVisible();
+  await expect(page.getByTestId('hosts-online-summary')).toContainText('2');
+  await assertNoHorizontalOverflow(page, 'r6-hosts-mobile-light');
+
+  // Offline Push Coverage: control host (`host-studio`) displays desensitized target & allows test push; readonly host (`host-macmini`) disables test push
+  await expect(page.getByTestId('host-push-panel-host-studio')).toContainText('My Bark Phone');
+  await expect(page.getByTestId('host-push-target-host-studio-ch-bark')).toHaveText('https://api.day.app/***');
+  await page.getByTestId('host-push-test-host-studio-ch-bark').click();
+  await expect(page.getByTestId('host-push-feedback-host-studio')).toBeVisible();
+  const testPushCalled = await page.evaluate(() =>
+    (window as any).__MOBILE_TEST_CONTROL__.rpcLog.some(
+      (r: any) => r.method === 'notify_channel_test' && r.params?.channel_id === 'ch-bark' && r.hostId === 'host-studio',
+    ),
+  );
+  expect(testPushCalled).toBe(true);
+
+  await expect(page.getByTestId('host-push-readonly-host-macmini')).toBeVisible();
+  await expect(page.getByTestId('host-push-test-host-macmini-ch-ntfy')).toBeDisabled();
+
+  // Endpoint / Route Editor Sheet: reject invalid HTTP scheme -> save valid Tailscale endpoint -> triggers mobile_update_host_endpoints
+  await page.getByTestId('edit-host-routes-btn-host-studio').click();
+  await expect(page.getByTestId('host-routes-sheet')).toBeVisible();
+  await page.getByTestId('route-url-input-0').fill('http://192.168.1.99:37219/ws');
+  await page.getByTestId('host-routes-save-btn').click();
+  await expect(page.getByTestId('host-routes-error')).toBeVisible();
+  const updateCallsAfterInvalid = await page.evaluate(() =>
+    (window as any).__MOBILE_TEST_CONTROL__.invokedCommands.filter(
+      (e: any) => e.cmd === 'mobile_update_host_endpoints',
+    ).length,
+  );
+  expect(updateCallsAfterInvalid).toBe(0);
+
+  await page.getByTestId('route-url-input-0').fill('ws://192.168.1.55:37219/ws');
+  await page.getByTestId('host-routes-add-btn').click();
+  await page.getByTestId('route-kind-2-tailscale').click();
+  await page.getByTestId('route-url-input-2').fill('ws://100.64.0.10:37219/ws');
+  await page.getByTestId('route-up-2').click();
+  await page.getByTestId('host-routes-save-btn').click();
+  await expect(page.getByTestId('host-routes-sheet')).toHaveCount(0);
+
+  const savedEndpoints = await page.evaluate(() => {
+    const call = (window as any).__MOBILE_TEST_CONTROL__.invokedCommands.find(
+      (e: any) => e.cmd === 'mobile_update_host_endpoints',
+    );
+    return call?.args?.endpoints ?? [];
+  });
+  expect(savedEndpoints.map((e: any) => e.url)).toEqual([
+    'ws://192.168.1.55:37219/ws',
+    'ws://100.64.0.10:37219/ws',
+    'wss://relay.selfhosted.local/ws',
+  ]);
+
+  // Per-host concurrent enable toggle
+  await page.getByTestId('host-enabled-toggle-host-macmini').click();
+  await expect(page.getByTestId('host-card-host-macmini')).toHaveAttribute('data-host-enabled', 'false');
+  await page.getByTestId('host-enabled-toggle-host-macmini').click();
+  await expect(page.getByTestId('host-card-host-macmini')).toHaveAttribute('data-host-enabled', 'true');
+
+  // Verify HostsView in Wide 1280x800 + Dark + English has zero overflow
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.getByTestId('theme-dark-btn').click();
+  await page.getByTestId('lang-en-btn').click();
+  await expect(page.getByTestId('hosts-view')).toBeVisible();
+  await assertNoHorizontalOverflow(page, 'r6-hosts-wide-dark-en');
+
+  // 3. Legacy host without notify_channels_status degrades gracefully
+  await page.setViewportSize({ width: 390, height: 844 });
+  await installMobileCompanionBridge(page, {
+    paired: true,
+    emptyAttention: true,
+    unsupportedMethods: ['notify_channels_status'],
+  });
+  await page.goto(baseUrl);
+  await page.getByTestId('nav-hosts').click();
+  await expect(page.getByTestId('host-push-unsupported-host-studio')).toBeVisible();
+  await assertNoHorizontalOverflow(page, 'r6-hosts-legacy-push-fallback');
 
   expect(pageErrors).toEqual([]);
 });
