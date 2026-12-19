@@ -209,8 +209,16 @@ impl TrayState {
         }
     }
 
-    /// Stage 2 (short icon lock, no nested locks or callbacks) followed by
-    /// Stage 3 (actions and error update outside the icon lock).
+    // Tauri's tray setters synchronously dispatch to the main thread. Its
+    // focus handler also updates the tooltip, so never keep the guard across
+    // a setter. Cloning the handle keeps the same native tray icon alive.
+    fn icon_snapshot(&self) -> Result<Option<TrayIcon>, String> {
+        self.icon
+            .lock()
+            .map(|icon| icon.clone())
+            .map_err(|_| "托盘状态暂不可用".to_owned())
+    }
+
     fn commit_refresh<F>(
         &self,
         actions: HashMap<String, Action>,
@@ -219,13 +227,8 @@ impl TrayState {
     where
         F: FnOnce(&Option<TrayIcon>) -> Result<(), String>,
     {
-        {
-            let icon = self
-                .icon
-                .lock()
-                .map_err(|_| "托盘状态暂不可用".to_owned())?;
-            apply_icon(&icon)?;
-        }
+        let icon = self.icon_snapshot()?;
+        apply_icon(&icon)?;
         *self
             .actions
             .lock()
@@ -241,7 +244,7 @@ impl TrayState {
         if !self.is_available() {
             return;
         }
-        if let Ok(icon) = self.icon.lock() {
+        if let Ok(icon) = self.icon_snapshot() {
             apply(&icon);
         }
     }
@@ -751,8 +754,7 @@ pub fn refresh(app: &AppHandle) -> Result<(), String> {
     )?)
     .map_err(|error| error.to_string())?;
 
-    // Stage 2 & Stage 3: hold icon lock briefly for set_menu + set_tooltip only,
-    // immediately release it (no re-entrant update_tooltip), then update actions/error.
+    // Publish the action map only after Tauri accepts the menu.
     state.commit_refresh(actions, |icon| {
         let icon = icon.as_ref().ok_or("托盘图标暂不可用")?;
         icon.set_menu(Some(menu))
@@ -1131,6 +1133,26 @@ mod tests {
         assert_eq!(first.error, None);
         assert!(second.available);
         assert_eq!(second.error.as_deref(), Some("transient"));
+    }
+
+    #[test]
+    fn tray_callbacks_leave_icon_available_to_the_focus_handler() {
+        let state = TrayState::default();
+        state.available.store(true, Ordering::Release);
+
+        // Tauri blocks a background caller until the main thread runs its
+        // callback. Probe the focus handler's lock *during* that wait, without
+        // hanging the test suite if either path regresses.
+        let mut menu_unlocked = false;
+        state
+            .commit_refresh(HashMap::new(), |_| {
+                menu_unlocked = state.icon.try_lock().is_ok();
+                Ok(())
+            })
+            .unwrap();
+        let mut tooltip_unlocked = false;
+        state.with_icon(|_| tooltip_unlocked = state.icon.try_lock().is_ok());
+        assert_eq!((menu_unlocked, tooltip_unlocked), (true, true));
     }
 
     #[test]
