@@ -41,3 +41,10 @@
 .part { padding: var(--space-1_25); cursor: pointer; color: var(--text); }
 .part svg { flex: none; }
 .center :focus-visible, .handoff :focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+
+.usagePanel { font-size: var(--fs-caption); min-width: 0; }
+.usagePanel summary { cursor: pointer; color: var(--accent-ink); font-weight: 600; padding-block: var(--space-1); }
+.usage { display: grid; min-width: 0; gap: var(--space-2); max-height: 32vh; overflow: auto; padding: var(--space-3); border-radius: var(--radius-lg); background: var(--surface-2); }
+.usage article { display: grid; gap: var(--space-1); border-top: 1px solid var(--line-strong); padding-top: var(--space-2); overflow-wrap: anywhere; }
+.usage article > div { display: flex; flex-wrap: wrap; gap: var(--space-3); font-variant-numeric: tabular-nums; }
+.usage small { color: var(--text-2); font-size: inherit; }

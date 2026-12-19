@@ -2,6 +2,17 @@
 
 范围：R17（主流高频 CLI 的专属 ACP 方言归一化与活体验证脚手架）。本清单将三类事实严格区分：**适配器私有方言归一化代码**、**脱敏 Fixture 离线回归**、**真实 CLI 活体握手与对话证据**。拥有方言归一化代码或通过脱敏 Fixture 测试，绝不自动把适配器的 `AcpCapability` 从 `unverified` 升级为 `supported`。
 
+## 2026-12-19 补充验证
+
+Windows x64 使用独立的 CLI 二进制进行 ACP v1 初始化。测试只核对协议返回，没有发送模型提示词。以下入口保留 `unverified`，完整对话、工具调用、取消、恢复和跨设备审批仍需实际运行。
+
+| 工具 | 版本 | 证据 |
+|---|---|---|
+| GitHub Copilot CLI | 1.0.129 | [初始化样本](../../tests/fixtures/copilot/acp-initialize.json) |
+| Goose | 1.64.0 | [初始化样本](../../tests/fixtures/goose/acp-initialize.json) |
+
+运行 `cargo test --manifest-path src-tauri/Cargo.toml --lib null_raw_input_and_empty_label_keep_the_plan_visible` 可复验字段回退。当 `rawInput` 和 `input` 同时为空，OpenCode 仍能从 `args` 读取计划。条目名称优先取首个非空文本，次序由各适配器声明。Antigravity、Cline、Cursor 和 Kimi Code 同样保留空字段后的参数回退。
+
 ## 当前验收矩阵
 
 | 目标 (`tool_id`) | 适配器方言模块 | ACP 入口命令 | 脱敏 Fixture | 活体握手 (`initialize`) | 活体对话（Plan / Subagent / AskUser / Usage） | 当前发布状态 |

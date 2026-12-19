@@ -1,3 +1,4 @@
+import { TaskUsage } from './TaskUsage';
 import { useDeferredValue, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { AcpSessionSnapshot } from '../../types/acp';
@@ -95,10 +96,11 @@ function projectKey(row: TaskEntry) {
 }
 
 export function TaskCenter({ entries, recent, onJump, onArchive, onHandoff, onClose, canHandoff }: Props) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [query, setQuery] = useState('');
   const search = useDeferredValue(query);
   const [section, setSection] = useState('all');
+  const [usageOpen, setUsageOpen] = useState(false);
   const [stars, setStars] = useState(readStars);
   const [host, setHost] = useState('');
   const [project, setProject] = useState('');
@@ -167,6 +169,10 @@ export function TaskCenter({ entries, recent, onJump, onArchive, onHandoff, onCl
             onClick={() => { setSection(key); setChecked([]); }}>{label}<span>{count}</span></button>;
         })}
       </div>
+      <details className={styles.usagePanel} onToggle={event => setUsageOpen(event.currentTarget.open)}>
+        <summary>{i18n.language.startsWith('zh') ? '任务用量与费用' : 'Task usage and costs'}</summary>
+        {usageOpen && <TaskUsage entries={selection.length ? selection : visible} />}
+      </details>
       <div className={styles.results}>
         {visible.map(entry => {
           const id = taskIdentity(entry);

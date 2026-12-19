@@ -11540,7 +11540,7 @@ mod refinement_tests {
         let fixture: Value = serde_json::from_str(include_str!("../../../tests/fixtures/acp/antigravity-v1.json")).unwrap();
         let agy = &crate::adapters::ANTIGRAVITY;
         // Adapter launch flags, AcpYolo::Args ownership, & terminal login args.
-        assert_eq!(agy.acp_terminal_login_args(), Some(vec!["--login".to_owned()]));
+        assert_eq!(agy.acp_terminal_login_args(), Some(vec!["login".to_owned()]));
         assert!(agy.acp_accepts_agent());
         assert!(agy.acp_accepts_session_options());
         let agy_yolo = agy.acp().entry.expect("antigravity acp entry").yolo;

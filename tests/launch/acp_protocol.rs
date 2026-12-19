@@ -83,11 +83,21 @@ fn drain(agent: &mut Agent) -> Vec<Value> {
     text.lines().filter(|line| !line.trim().is_empty()).map(|line| serde_json::from_str(line).unwrap()).collect()
 }
 
+// These launch probes use the local filesystem convention. The wire-only
+// fixture below still uses its explicit POSIX root on every platform.
+fn fixture_docs() -> &'static str {
+    if cfg!(windows) { r"C:\work\docs" } else { "/work/docs" }
+}
+
+fn fixture_binary(name: &str) -> String {
+    if cfg!(windows) { format!(r"C:\tools\{name}-bin.exe") } else { format!("/usr/local/bin/{name}-bin") }
+}
+
 fn server(name: &str, transport: McpTransportKind, url: &str) -> McpServerSpec {
     McpServerSpec {
         name: name.into(),
         transport,
-        command: if transport == McpTransportKind::Stdio { format!("/usr/local/bin/{name}-bin") } else { String::new() },
+        command: if transport == McpTransportKind::Stdio { fixture_binary(name) } else { String::new() },
         args: Vec::new(),
         environment: Default::default(),
         url: url.into(),
@@ -97,7 +107,7 @@ fn server(name: &str, transport: McpTransportKind, url: &str) -> McpServerSpec {
 
 fn environment() -> SessionEnvironment {
     SessionEnvironment {
-        additional_directories: vec!["/work/docs".into()],
+        additional_directories: vec![fixture_docs().into()],
         system_prompt: Some(SystemPromptSpec { text: "只用中文回答".into(), mode: SystemPromptMode::Append }),
         mcp_servers: vec![
             server("files", McpTransportKind::Stdio, ""),
@@ -186,14 +196,14 @@ fn an_auto_launch_speaks_v2_and_sends_only_declared_environment_parts() {
     assert!(declared.get("terminal").is_none(), "v2 不发布客户端终端能力：{declared}");
 
     let params = &session["params"];
-    assert_eq!(params["additionalDirectories"], json!(["/work/docs"]));
+    assert_eq!(params["additionalDirectories"], json!([fixture_docs()]));
     assert_eq!(
         params["systemPrompt"],
         json!({ "mode": "append", "content": [{ "type": "text", "text": "只用中文回答" }] }),
         "官方 v2 systemPrompt：mode + 非空 content"
     );
     assert_eq!(params["mcpServers"][0]["type"], "stdio");
-    assert_eq!(params["mcpServers"][0]["command"], "/usr/local/bin/files-bin");
+    assert_eq!(params["mcpServers"][0]["command"], fixture_binary("files"));
     assert_eq!(params["mcpServers"][0]["env"], json!([]));
     assert_eq!(params["mcpServers"][1]["type"], "http");
     assert_eq!(params["mcpServers"][1]["headers"], json!([]));
@@ -455,7 +465,7 @@ fn an_undeclared_environment_is_not_sent_and_each_field_says_why() {
     let mut start = spec(directory.path());
     start.protocol = ProtocolPreference::Auto;
     start.session_environment = SessionEnvironment {
-        additional_directories: vec!["/work/docs".into()],
+        additional_directories: vec![fixture_docs().into()],
         system_prompt: Some(SystemPromptSpec { text: "覆盖".into(), mode: SystemPromptMode::Override }),
         mcp_servers: vec![server("legacy", McpTransportKind::Sse, "https://example.test/sse")],
         initial_settings: Vec::new(),
@@ -499,7 +509,7 @@ fn a_v1_environment_keeps_sse_and_sends_no_system_prompt() {
     let directory = temp_dir();
     let mut start = spec(directory.path());
     start.session_environment = SessionEnvironment {
-        additional_directories: vec!["/work/docs".into()],
+        additional_directories: vec![fixture_docs().into()],
         system_prompt: Some(SystemPromptSpec { text: "只用中文".into(), mode: SystemPromptMode::Append }),
         mcp_servers: vec![server("legacy", McpTransportKind::Sse, "https://example.test/sse")],
         initial_settings: Vec::new(),
@@ -520,7 +530,7 @@ fn a_v1_environment_keeps_sse_and_sends_no_system_prompt() {
     assert!(skipped_codes(&snapshot).contains(&"environment_not_applied"));
     close(&snapshot.id).unwrap();
     let session = worker.join().unwrap();
-    assert_eq!(session["params"]["additionalDirectories"], json!(["/work/docs"]));
+    assert_eq!(session["params"]["additionalDirectories"], json!([fixture_docs()]));
     assert_eq!(session["params"]["mcpServers"][0]["type"], "sse", "v1 仍编码 SSE");
     assert!(session["params"].get("systemPrompt").is_none(), "v1 不发送自定义系统提示字段");
 }

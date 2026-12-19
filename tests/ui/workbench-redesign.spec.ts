@@ -216,3 +216,23 @@ test('returning to a background conversation shows only new results and offers a
   await summary.getByRole('button', { name: '收起概览' }).click();
   await expect(summary).toHaveCount(0);
 });
+
+test('task usage keeps per-model details separate from a reported fee and missing counters', async ({ page }) => {
+  const sessions = tasks();
+  sessions[0].info = { ...sessions[0].info, usage: { used: 1024, size: 4096,
+    cost: { amount: 0.91, currency: 'USD' },
+    meta: { turnInputTokens: 180, turnOutputTokens: 24, modelUsage: [{ model: 'fixture-fast', totalTokens: 204 }] },
+  } };
+  await installAcpMock(page, { conversations: sessions });
+  await openWorkbench(page);
+  await page.locator('[data-open-task-center]').click();
+  await page.getByText('任务用量与费用', { exact: true }).click();
+  const panel = page.locator('[data-task-usage]');
+  await expect(panel.locator('article')).toHaveCount(2);
+  await panel.getByRole('searchbox').fill('fixture-fast');
+  await expect(panel.locator('article')).toHaveCount(1);
+  await expect(panel).toContainText('0.91 USD');
+  await expect(panel).toContainText('180 / 24');
+  await expect(panel).toContainText('204 tokens');
+  await expect(panel).not.toContainText('1024 tokens');
+});
