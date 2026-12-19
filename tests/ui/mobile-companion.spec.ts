@@ -7246,3 +7246,131 @@ for (const steer of [true, false]) {
     expect(calls[0].params.action).toEqual({ turn_id: 'turn-verified', interrupt: !steer });
   });
 }
+
+// Explicit benchmark only. Point CLIORA_MOBILE_DIST_DIR at each production
+// build and run with one worker so both builds share this exact IPC fixture.
+if (process.env.CLIORA_PERF_COMPARE === '1') {
+  test('companion workload comparison', async ({ page }) => {
+    const issues: string[] = [];
+    page.on('pageerror', error => issues.push(error.message));
+    const timeline = Array.from({ length: 800 }, (_, i) => ({
+      kind: 'message', id: 'history-' + i, role: i % 2 ? 'agent' : 'user', turnId: 't-' + i,
+      text: i % 2
+        ? '**检查完成** · ' + i + '\n\n~~~ts\nconst active = tasks.filter(t => t.running);\n~~~\n\n'
+        : '核对任务状态',
+      truncated: false, subagent: null, protocolBound: true,
+    }));
+    await installMobileCompanionBridge(page, {
+      paired: true, emptyAttention: true,
+      acpMainOverride: { state: 'ready', pending: [], timeline, seq: 10 },
+    });
+    await page.goto(baseUrl);
+    const card = page.getByTestId('acp-session-card-acp-main');
+    await expect(card).toBeVisible();
+    const opened = Date.now();
+    await card.click();
+    await expect(page.getByTestId('acp-msg-history-799')).toBeInViewport();
+    const openMs = Date.now() - opened;
+
+    const measure = (phase: 'live' | 'gap' | 'multi') => page.evaluate(async (phase) => {
+      const ctl = (window as any).__MOBILE_TEST_CONTROL__;
+      const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+      const mark = 'mark-' + phase + '-done';
+      const chunk = (sessionId: string, messageId: string, i: number, last: number) => ({
+        kind: 'chunk', seq: 10 + i, role: 'agent', sessionId, messageId,
+        turnId: sessionId === 'acp-main' ? 't-799' : 'turn-b',
+        text: i === last ? ' ' + mark : ' xx', truncated: false, subagent: null,
+      });
+      const catchUp = (updates: unknown[]) => ctl.emit({
+        kind: 'subscribed',
+        payload: { host_id: 'host-studio', result: { pty_replays: [], acp_catchups: updates } },
+      });
+      const extra = Array.from({ length: 5 }, (_, k) => 'extra-' + k);
+      if (phase === 'multi') {
+        for (const id of extra) ctl.addExtraAcpSession(id, id, 'second-' + id);
+        catchUp(extra.map(id => ({
+          mode: 'full_snapshot', session_id: id,
+          snapshot: {
+            id, state: 'ready', seq: 10, pending: [],
+            timeline: [{
+              kind: 'message', role: 'agent', id: 'm-' + id, text: 'second-' + id,
+              turnId: 'turn-b', truncated: false, subagent: null,
+            }],
+          },
+        })));
+      }
+      await frame();
+      const start = performance.now();
+      if (phase === 'live') {
+        for (let i = 1; i <= 240; i++) {
+          ctl.emitAcpEvent('acp-main', chunk('acp-main', 'history-799', i, 240));
+          if (i % 20 === 0) await frame();
+        }
+      } else if (phase === 'gap') {
+        const events = Array.from({ length: 2500 }, (_, i) => chunk('acp-main', 'history-799', i + 241, 2740));
+        catchUp([{ mode: 'delta', session_id: 'acp-main', events }]);
+      } else {
+        for (let i = 1; i <= 100; i++) {
+          for (const id of extra) ctl.emitAcpEvent(id, chunk(id, 'm-' + id, i, 100));
+          ctl.emitAcpEvent('acp-main', chunk('acp-main', 'history-799', 2740 + i, 2840));
+        }
+      }
+      for (let i = 0; i < 120; i++) {
+        await frame();
+        if (document.querySelector('[data-testid="acp-msg-history-799"]')?.textContent?.includes(mark)) {
+          return performance.now() - start;
+        }
+      }
+      throw new Error('Missing final chunk in ' + phase);
+    }, phase);
+    const live = await measure('live');
+    const gap = await measure('gap');
+    const multi = await measure('multi');
+    const input = await page.getByTestId('acp-composer-input').evaluate(async (element: HTMLTextAreaElement) => {
+      const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+      const samples: number[] = [];
+      const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value')!.set!;
+      for (let i = 0; i < 15; i++) {
+        await frame();
+        const start = performance.now();
+        setter.call(element, 'verify ' + i);
+        element.dispatchEvent(new Event('input', { bubbles: true }));
+        await frame();
+        samples.push(performance.now() - start);
+      }
+      return samples.sort((a, b) => a - b)[7];
+    });
+    const scroll = await page.locator('.session-scroll').evaluate(async element => {
+      const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+      await frame();
+      const start = performance.now();
+      for (let i = 0; i < 25; i++) {
+        element.scrollTop -= 96;
+        await frame();
+      }
+      return (performance.now() - start) / 25;
+    });
+    await page.evaluate(() => {
+      const ctl = (window as any).__MOBILE_TEST_CONTROL__;
+      ctl.addExtraAcpSession('switch', 'Switch', 'Second task loaded');
+      ctl.emitLocalNotification({
+        id: 'switch-to-test', hostId: 'host-studio', hostName: 'Studio-Linux',
+        kind: 'approval', title: 'Switch', body: 'Second task', sessionId: 'switch',
+        sessionKind: 'acp', timestamp: 1765600360,
+      });
+    });
+    const open = page.getByTestId('local-notification-open-btn');
+    await expect(open).toBeVisible();
+    const start = Date.now();
+    await open.click();
+    await expect(page.getByTestId('acp-timeline')).toContainText('Second task loaded');
+    const switchMs = Date.now() - start;
+    const session = await page.context().newCDPSession(page);
+    await session.send('HeapProfiler.collectGarbage');
+    const heap = (await session.send('Runtime.getHeapUsage')).usedSize;
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+    console.log('COMPANION-PERF ' + JSON.stringify({ openMs, live, gap, multi, input, scroll, switchMs, heap, overflow, issues }));
+    expect(issues).toEqual([]);
+    expect(overflow).toBeLessThanOrEqual(1);
+  });
+}
