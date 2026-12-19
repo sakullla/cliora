@@ -217,6 +217,60 @@ test('returning to a background conversation shows only new results and offers a
   await expect(summary).toHaveCount(0);
 });
 
+test('verification shows the real exit and source in the turn and Git panel, with no effect from drafting checks', async ({ page }) => {
+  await page.setViewportSize({ width: 720, height: 740 });
+  await installAcpMock(page, { conversations: [snapshot({ id: 'a1' })] });
+  await page.addInitScript(() => {
+    const api = (window as any).__TAURI_INTERNALS__;
+    const invoke = api.invoke.bind(api);
+    api.invoke = (name: string, args: object) => name === 'git_delivery_status'
+      ? Promise.resolve({ available: true, branch: 'topic', stagedFiles: [], unstagedFiles: [],
+        untrackedFiles: [], conflictedFiles: [], recentCommits: [], ahead: 0, behind: 0 })
+      : invoke(name, args);
+  });
+  await openWorkbench(page);
+  await expect(page.locator('[data-acp-body=a1]')).toBeVisible();
+  const edit = toolItem('edit', { toolKind: 'edit', status: 'completed', content: [
+    { type: 'diff', path: 'C:/work/a.ts', oldText: 'old', newText: 'new' },
+  ] });
+  const finish = (seq: number, check: ReturnType<typeof toolItem>) => page.evaluate(({ seq, timeline }) => {
+    (window as any).__acpSessionState('a1', { seq, timeline });
+  }, { seq, timeline: [edit, check, agentMessage('reply', 'Done'),
+    { kind: 'turn', id: 'end-' + seq, reason: 'end_turn', turnId: 'turn-1' }] });
+  const command = (title: string, text: string) => toolItem('check', {
+    title, toolKind: 'execute', status: 'completed', content: [{ type: 'text', text, truncated: false }],
+  });
+  await finish(2, command('git status', 'Exit code: 0'));
+  const summary = page.locator('[data-activity-summary=turn]');
+  await expect(summary.locator('[data-verification=notRun]')).toContainText('验证未执行');
+  await summary.getByRole('button', { name: '验证草稿' }).click();
+  await expect(page.locator('[data-acp-input-wrap] textarea')).toHaveValue(/相关测试/);
+  await expect(summary.locator('[data-verification=notRun]')).toBeVisible();
+  expect(await page.evaluate(() => (window as any).__acpTest.prompts)).toEqual([]);
+  await finish(3, command('npm test', 'Done'));
+  await expect(summary.locator('[data-verification=unknown]')).toContainText('验证结果未知');
+  await finish(4, command('npm test', 'Exit code: 7'));
+  await summary.locator('[data-verification=failed] summary').click();
+  const source = summary.locator('[data-check-source="tool:check"]');
+  await expect(source).toContainText('npm test');
+  await expect(source).toContainText('退出码 7');
+  await source.click();
+  await expect(page.locator('[data-item-id="tool:check"][data-located]')).toBeInViewport();
+  await summary.getByRole('button', { name: 'Git', exact: true }).click();
+  const panel = page.locator('[data-git-delivery-panel]');
+  await panel.locator('[data-verification=failed] summary').click();
+  await expect(panel.locator('[data-check-source]')).toContainText('退出码 7');
+  await finish(5, command('npm test', 'Command exited with code 0.'));
+  await expect(panel.locator('[data-verification=passed]')).toContainText('验证通过');
+  await expect(summary.locator('[data-verification=passed]')).toContainText('验证通过');
+  for (const width of [720, 900, 1360]) {
+    await page.setViewportSize({ width, height: 740 });
+    await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
+  }
+  await panel.locator('[data-check-source]').click();
+  await expect(page.locator('[data-item-id="tool:check"][data-located]')).toBeInViewport();
+});
+
 test('task usage keeps per-model details separate from a reported fee and missing counters', async ({ page }) => {
   const sessions = tasks();
   sessions[0].info = { ...sessions[0].info, usage: { used: 1024, size: 4096,

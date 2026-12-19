@@ -1,6 +1,6 @@
-import type { AcpSessionSnapshot, AcpTimelineItem } from '../../types/acp';
+import type { AcpSessionSnapshot, AcpTerminalExit, AcpTimelineItem, AcpToolCall } from '../../types/acp';
 import type { WorkbenchSession } from '../../types/launch';
-import { visibleMessageText } from './acp/acpView.ts';
+import { activityCommandTitle, parseCommandOutput, visibleMessageText } from './acp/acpView.ts';
 import type { TaskState } from './sessionTaskState';
 import { buildAcpConversationSummary, safeTruncatePreservingSecrets } from './acp/acpSummary.ts';
 
@@ -44,6 +44,102 @@ export function handoffText(text: string): string {
   return text.replace(/\{\{cliora-secret:[^}]*\}\}/gi, '[…]')
     .replace(/-----BEGIN [^-]*PRIVATE KEY-----[\s\S]*?(?:-----END [^-]*PRIVATE KEY-----|$)/g, '[…]')
     .split(/\r?\n/).map(line => /(?:\b(?:authorization|bearer)\s*[:\s]|(?:token|password|secret|api[_-]?key)["']?\s*[:=]|(?:sk-|ghp_|github_pat_)[\w-]{10,}|:\/\/[^\s/]+:[^\s/]+@)/i.test(line) ? '[…]' : line).join('\n');
+}
+
+type CheckState = 'unknown' | 'failed' | 'passed';
+type Check = {
+  itemId: string;
+  command: string;
+  exitCode: number | null;
+  signal: string | null;
+  state: CheckState;
+};
+
+function commandOf(call: AcpToolCall) {
+  if (call.rawInput) {
+    try {
+      const input = JSON.parse(call.rawInput);
+      const cmd = typeof input === 'string' || Array.isArray(input)
+        ? input : input?.command ?? input?.cmd ?? input?.argv;
+      if (Array.isArray(cmd)) return cmd.join(' ').trim();
+      if (typeof cmd === 'string') return [cmd, ...(Array.isArray(input.args) ? input.args : [])].join(' ').trim();
+    } catch { /* A partial input isn't evidence that a titled check really ran. */ return null; }
+  }
+  return activityCommandTitle(call.title || '').trim();
+}
+
+// Only direct check invocations. A shell pipeline, an echo of a command or
+// another program's success cannot establish the exit status of a check.
+function checkKind(command: string | null) {
+  if (!command || command.endsWith('…')) return 'unknown';
+  if (/(?:^|\s)(?:--(?:help|version|list|listTests|dry-run|no-run|collect-only)|-h)(?:\s|$)/.test(command)) return 'other';
+  const direct = /^(?:(?:npm|pnpm|yarn|bun)(?: run)? (?:test|verify|check|typecheck|lint|build)(?::[\w:-]+)?|cargo (?:test|check|clippy|build)|(?:npx )?(?:playwright test|jest|vitest|tsc|eslint)|node --test|(?:python3? -m )?pytest|python3? -m unittest|go test|dotnet test|make (?:test|check))(?=\s|$)/.test(command);
+  const compound = /[;&|\r\n<>\x60]/.test(command) || command.includes('$(');
+  if (direct) return compound ? 'unknown' : 'check';
+  if ((compound || /^(?:bash|sh|zsh|cmd|pwsh|powershell)\b/i.test(command))
+    && /\b(?:test|verify|check|lint|build|pytest|vitest|jest)\b/.test(command)) return 'unknown';
+  return 'other';
+}
+
+// Timeline tool updates replace the object. Don't rescan historical output on
+// each streamed token or terminal update while the drawer is open.
+const reportedCodes = new WeakMap<AcpToolCall, number | null>();
+function reportedCode(item: AcpToolCall) {
+  const cached = reportedCodes.get(item);
+  if (cached !== undefined) return cached;
+  const codes = item.content.flatMap(part => part.type === 'text' ? [parseCommandOutput(part.text).exitCode] : []);
+  if (item.output?.text) codes.push(parseCommandOutput(item.output.text).exitCode);
+  const code = codes.find(value => value != null && value !== 0) ?? codes.find(value => value === 0) ?? null;
+  reportedCodes.set(item, code);
+  return code;
+}
+
+export function verificationEvidence(snapshot: Pick<AcpSessionSnapshot, 'timeline' | 'terminals' | 'resume'> | null | undefined,
+  scope?: ReadonlySet<string>): { state: CheckState | 'notRun'; checks: Check[]; stale: boolean } {
+  const checks: Check[] = [];
+  const latest = new Map<string, CheckState>();
+  let incomplete = !snapshot || (!scope && snapshot.resume === 'resumed');
+  let ambiguous = false;
+  let stale = false;
+  const terminals = new Map(snapshot?.terminals?.map(terminal => [terminal.terminalId, terminal]));
+  for (const item of snapshot?.timeline ?? []) {
+    if (scope && !scope.has(item.id)) continue;
+    if (item.kind === 'notice' && item.code === 'trimmed') incomplete = true;
+    if (item.kind !== 'tool') continue;
+    if (item.content.some(part => part.type === 'diff') || ['edit', 'move', 'delete'].includes(item.toolKind)) {
+      if (latest.size) stale = true;
+      latest.clear();
+    }
+    if (item.toolKind !== 'execute' || item.status === 'pending') continue;
+    const links = item.content.filter(part => part.type === 'terminal');
+    const add = (command: string | null, exit?: AcpTerminalExit | null) => {
+      const kind = checkKind(command);
+      if (kind === 'unknown') ambiguous = true;
+      if (!command || kind !== 'check') return;
+      const exitCode = links.length ? exit?.exitCode ?? null : reportedCode(item);
+      const signal = exit?.signal ?? null;
+      const failed = item.status === 'failed' || item.output?.error || signal || (exitCode != null && exitCode !== 0);
+      const state = failed ? 'failed' : item.status === 'completed' && exitCode === 0 ? 'passed' : 'unknown';
+      latest.set(command, state);
+      const safe = /--(?:token|password|secret|api[-_]?key)\b/i.test(command) ? '[…]' : handoffText(command);
+      checks.push({ command: safe, itemId: item.id, state, exitCode, signal });
+    };
+    if (links.length) {
+      for (const link of links) {
+        const terminal = terminals.get(link.terminalId);
+        add(terminal?.command?.trim() || commandOf(item), terminal?.exitStatus);
+      }
+    } else {
+      add(commandOf(item));
+    }
+  }
+  // Retain every source for inspection, but a retry supersedes the same command.
+  // Earlier checks do not certify edits made after they ran.
+  stale = stale && !latest.size;
+  const states = new Set(latest.values());
+  const state = states.has('failed') ? 'failed' : states.has('unknown') || stale || ambiguous ? 'unknown'
+    : states.has('passed') ? 'passed' : incomplete ? 'unknown' : 'notRun';
+  return { state, checks, stale };
 }
 
 export function isActivityError(item: AcpTimelineItem): boolean {

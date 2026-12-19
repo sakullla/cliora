@@ -19,6 +19,7 @@ import {
 
 import {
   activityAfter, activityCursor, handoffParts, handoffText, taskChanges, taskIdentity, taskMatches,
+  verificationEvidence,
 } from '../../src/features/sessions/taskCenterModel.ts';
 
 import { finishCompareCandidates, planRejectedWorktreeCleanup } from '../../src/features/sessions/compare/compareGroupModel.ts';
@@ -67,6 +68,55 @@ test('return summary tracks in-place tool/stream updates and excludes reloaded o
   assert.deepEqual(taskChanges(activityAfter({ id: 'a', timeline }, cursor)), { failures: 1, replies: 1, commands: 0, files: [] });
   assert.deepEqual(activityAfter({ id: 'b', timeline }, cursor), []);
   assert.deepEqual(activityAfter({ id: 'a', timeline: [timeline[0]] }, cursor), []);
+});
+
+test('verification requires a check command and actual exit evidence, never prose or tool completion', () => {
+  const call = (command, text = '', overrides = {}) => ({
+    kind: 'tool', toolKind: 'execute', status: 'completed', id: 's1', title: 'Run npm test',
+    rawInput: JSON.stringify({ command }), content: [{ type: 'text', text }], ...overrides,
+  });
+  const evidence = (...timeline) => verificationEvidence({ timeline, terminals: [] });
+  assert.equal(verificationEvidence(null).state, 'unknown');
+  assert.equal(evidence({ kind: 'notice', code: 'trimmed' }).state, 'unknown');
+  assert.equal(evidence({ kind: 'message', role: 'agent', text: 'Tests passed' },
+    ...['pwd', 'git status', 'echo npm test', 'npm test --help'].map(cmd =>
+      call(cmd, 'Exit code: 0'))).state, 'notRun');
+  assert.equal(evidence(call('npm test || true', 'Exit code: 0')).state, 'unknown');
+  assert.equal(evidence(call('npm test', 'Exit code: 0', { rawInput: '{"command":"npm test…' })).state, 'unknown');
+  assert.equal(evidence(call('echo hello', 'Exit code: 0', { rawInput: '"echo npm test"' })).state, 'notRun');
+  assert.equal(evidence(call('npm test', '', { status: 'pending' })).state, 'notRun');
+  assert.equal(evidence(call('npm test', 'all tests passed')).state, 'unknown');
+  assert.equal(evidence(call('npm test', 'Exit code: 0', { status: 'cancelled' })).state, 'unknown');
+  assert.equal(evidence(call('npm test', '', { status: 'failed' })).state, 'failed');
+  const failed = call('cargo test --lib', 'Command exited with code 17.\nCommand output:\nOK');
+  const passed = call('cargo test --lib', 'Exit code: 0', { id: 's2' });
+  const result = evidence(failed);
+  assert.equal(result.state, 'failed');
+  assert.deepEqual(result.checks.map(row => [row.command, row.exitCode, row.itemId]), [['cargo test --lib', 17, 's1']]);
+  assert.equal(evidence(failed, passed).state, 'passed');
+  assert.equal(evidence(failed, call('npm test', 'Exit status: 0')).state, 'failed');
+  assert.equal(evidence(passed, { kind: 'tool', toolKind: 'edit', content: [] }).state, 'unknown');
+  assert.equal(evidence(call('npm run test:unit', 'Exit code: 0')).state, 'passed');
+  assert.doesNotMatch(JSON.stringify(evidence(call('npm test --token=synthetic_value'))), /synthetic_value/);
+});
+
+test('verification links terminal exits to the exact tool and confines turn and away summaries to their sources', () => {
+  const tool = { kind: 'tool', id: 's1', toolKind: 'execute', title: '运行 cargo test',
+    status: 'completed', content: [{ type: 'terminal', terminalId: 't' }] };
+  const snapshot = { timeline: [tool], terminals: [
+    { terminalId: 'unrelated', command: 'npm test', exitStatus: { exitCode: 0 } },
+    { terminalId: 't', command: 'node --test', exitStatus: null },
+  ] };
+  assert.equal(verificationEvidence(snapshot).state, 'unknown');
+  assert.equal(verificationEvidence({ timeline: [tool], terminals: [] }).state, 'unknown');
+  snapshot.terminals[1].exitStatus = { signal: 'SIGTERM', exitCode: null };
+  assert.equal(verificationEvidence(snapshot).state, 'failed');
+  snapshot.terminals[1].exitStatus = { signal: null, exitCode: 0 };
+  const result = verificationEvidence(snapshot);
+  assert.equal(result.state, 'passed');
+  assert.equal(result.checks[0].command, 'node --test');
+  assert.equal(result.checks[0].itemId, 's1');
+  assert.equal(verificationEvidence(snapshot, new Set(['s2'])).state, 'notRun');
 });
 
 const STAGE_LABELS = {

@@ -522,10 +522,11 @@ export const AcpInspector = memo(function AcpInspector({
   );
   const gitDeliveryProps = useMemo(() => ({
     localSupported: localWorkspaceSupported,
+    verificationSnapshot: snapshot,
     onAskAgentPrompt,
     latestAgentReply,
     onGitChanged: onRefreshWorktree,
-  }), [localWorkspaceSupported, onAskAgentPrompt, latestAgentReply, onRefreshWorktree]);
+  }), [localWorkspaceSupported, snapshot, onAskAgentPrompt, latestAgentReply, onRefreshWorktree]);
 
   const worktreeEntries = useMemo(
     () => (worktreeChanges?.available ? worktreeChangesToEntries(worktreeChanges.files, worktreeFileDiffs) : []),
@@ -1206,6 +1207,8 @@ export const AcpInspector = memo(function AcpInspector({
               {(gitDeliveryOpen || (effectiveFilesScope === 'worktree' && worktreeChanges?.available)) && (
                 <AcpGitDeliveryPanel
                   directory={snapshot.directory}
+                  verificationSnapshot={snapshot}
+                  onLocateCheck={onLocateItem}
                   variant="inspector"
                   defaultSection={gitDeliverySection}
                   sectionNonce={gitDeliverySectionNonce}

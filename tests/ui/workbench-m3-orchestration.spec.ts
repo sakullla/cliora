@@ -354,6 +354,23 @@ test.describe('M3 Desktop Orchestration (R10 Grid, R11 Steer, R12 Side-chat, R13
     await expect(summaryDrawer).toBeVisible();
     await expect(summaryDrawer.locator('[data-compare-summary-card]')).toHaveCount(3);
 
+    const cards = summaryDrawer.locator('[data-compare-summary-card]');
+    const evidence = ['git status', 'npm test', 'cargo test'].map((title, index) => toolItem('check', {
+      title, toolKind: 'execute', status: 'completed',
+      content: [{ type: 'text', text: 'Exit code: ' + (index === 1 ? 2 : 0), truncated: false }],
+    }));
+    await page.evaluate(items => items.forEach((item, index) => {
+      (window as any).__acpSessionState(['a1', 'a-2', 'a-3'][index], { seq: 2, timeline: [item] });
+    }), evidence);
+    await expect(cards.nth(0).locator('[data-verification=notRun]')).toBeVisible();
+    await expect(cards.nth(1).locator('[data-verification=failed]')).toBeVisible();
+    await expect(cards.nth(2).locator('[data-verification=passed]')).toBeVisible();
+    await cards.nth(1).locator('[data-verification] summary').click();
+    await expect(cards.nth(1).locator('[data-check-source]')).toContainText('退出码 2');
+    await cards.nth(1).locator('[data-check-source]').click();
+    await expect(page.locator('[data-acp-body=a-2] [data-item-id="tool:check"][data-located]')).toBeInViewport();
+    await compareGroupEl.locator('[data-compare-group-summary]').click();
+
     await page.screenshot({ path: `${ARTIFACT_DIR}/m3-r13-compare-summary.png`, fullPage: false });
 
     // A real end event freezes the duration even if the drawer is reopened.

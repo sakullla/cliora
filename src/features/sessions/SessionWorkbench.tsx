@@ -932,6 +932,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   const inboxWaitSinceRef = useRef<Map<string, number>>(new Map());
   const pendingCrossActionRef = useRef<
     | { kind: 'locatePending'; sessionId: string }
+    | { kind: 'locateItem'; sessionId: string; itemId: string }
     | { kind: 'revealMatch'; sessionId: string; hit: CrossSessionAcpMatch }
     | null
   >(null);
@@ -7289,7 +7290,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     sessionId: string;
     targetId: string;
     focusTerminal: boolean;
-    afterMount?: { kind: 'locatePending' } | { kind: 'revealMatch'; hit: CrossSessionAcpMatch };
+    afterMount?: { kind: 'locatePending' } | { kind: 'locateItem'; itemId: string } | { kind: 'revealMatch'; hit: CrossSessionAcpMatch };
   }) => {
     const { sessionId, targetId, focusTerminal, afterMount } = options;
     rememberSelection(targetId, sessionId);
@@ -7306,11 +7307,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     setArchivedCollapsed(false);
     setCollapsedProjects((current) => (current.size ? new Set() : current));
     pendingSelectionId.current = sessionId;
-    pendingCrossActionRef.current = afterMount
-      ? (afterMount.kind === 'locatePending'
-        ? { kind: 'locatePending', sessionId }
-        : { kind: 'revealMatch', sessionId, hit: afterMount.hit })
-      : null;
+    pendingCrossActionRef.current = afterMount ? { ...afterMount, sessionId } : null;
     if (afterMount) setCrossActionTick((tick) => tick + 1);
     setSelectedId(sessionId);
     if (focusTerminal) {
@@ -7342,6 +7339,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         }
         if (pendingAction.kind === 'locatePending') {
           handle.locatePendingOrAsk();
+        } else if (pendingAction.kind === 'locateItem') {
+          handle.locateItem(pendingAction.itemId);
         } else {
           if (findOpen && findQuery.trim()) {
             const matches = handle.findMatches(findQuery, findCase);
@@ -9202,6 +9201,10 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         />}
         <CompareSummaryDrawer
           open={Boolean(compareSummaryGroupId)}
+          store={acpStore}
+          onLocateCheck={(sessionId, itemId) => jumpToSessionAcrossHosts({
+            sessionId, targetId: activeTargetId, focusTerminal: false, afterMount: { kind: 'locateItem', itemId },
+          })}
           group={compareGroups.find((item) => item.id === compareSummaryGroupId) ?? null}
           sessionsById={new Map(scopedSessions.map((item) => [item.id, item]))}
           snapshotsById={new Map([...conversations.keys()].map((id) => [id, acpStore.get(id)?.snapshot]).filter((entry): entry is [string, AcpSessionSnapshot] => Boolean(entry[1])))}

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import { ToolIcon } from '../../../components/ToolIcon';
@@ -12,6 +12,8 @@ import {
   type CompareGroup,
 } from './compareGroupModel';
 import { taskChanges } from '../taskCenterModel';
+import type { AcpStore } from '../acpStore';
+import { VerificationSummary } from '../VerificationSummary';
 import styles from './Compare.module.css';
 
 export type CompareSummaryDrawerProps = {
@@ -19,6 +21,8 @@ export type CompareSummaryDrawerProps = {
   group: CompareGroup | null;
   sessionsById: ReadonlyMap<string, WorkbenchSession>;
   snapshotsById: ReadonlyMap<string, AcpSessionSnapshot>;
+  store: AcpStore;
+  onLocateCheck: (sessionId: string, itemId: string) => void;
   onFetchChanges: (sessionId: string) => Promise<AcpWorktreeChanges | null>;
   onInspectWorktreeCleanup: (worktreePath: string) => Promise<WorktreeCleanupInspection>;
   onCloseCandidate: (sessionId: string) => Promise<void>;
@@ -30,6 +34,17 @@ export type CompareSummaryDrawerProps = {
   onCandidatesCleaned: (groupId: string, candidateIds: ReadonlySet<string>) => void;
   onClose: () => void;
 };
+
+// A terminal exit does not necessarily change the workbench's rail summary.
+function CandidateChecks({ store, sessionId, onLocate }: {
+  store: AcpStore;
+  sessionId: string;
+  onLocate: (itemId: string) => void;
+}) {
+  const subscribe = useCallback((notify: () => void) => store.subscribe(sessionId, notify), [store, sessionId]);
+  const snapshot = useSyncExternalStore(subscribe, () => store.get(sessionId)?.snapshot);
+  return <VerificationSummary snapshot={snapshot} onLocate={onLocate} />;
+}
 
 function formatDuration(ms: number): string {
   const secs = Math.max(0, Math.round(ms / 1000));
@@ -48,6 +63,8 @@ export function CompareSummaryDrawer({
   group,
   sessionsById,
   snapshotsById,
+  store,
+  onLocateCheck,
   onFetchChanges,
   onInspectWorktreeCleanup,
   onCloseCandidate,
@@ -358,6 +375,11 @@ export function CompareSummaryDrawer({
                     </div>
                   )}
 
+                  {candidate.sessionId && !candidate.launchError && <CandidateChecks store={store}
+                    sessionId={candidate.sessionId} onLocate={itemId => {
+                      if (candidate.sessionId) onLocateCheck(candidate.sessionId, itemId);
+                      onClose();
+                    }} />}
                   <div className={styles.cardActions}>
                     <button
                       type="button"

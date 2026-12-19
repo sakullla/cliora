@@ -196,6 +196,7 @@ export type AcpConversationHandle = AcpComposerHandle & {
   revealMatch: (match: AcpFindMatch | null, options?: { repeat?: boolean; suspend?: boolean }) => void;
   /** Jumps to the next pending approval or focuses/expands the live Action Dock. */
   locatePendingOrAsk: () => boolean;
+  locateItem: (itemId: string) => void;
 };
 
 /**
@@ -1779,6 +1780,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
       });
     },
     locatePendingOrAsk: () => locatePendingOrAskRef.current(),
+    locateItem: itemId => timelineRef.current?.scrollToItem(itemId),
   }), [onSend, onRevokeGrants, setInspectorPreference, handleForkSession, openSummaryNewForTurn, openChanges, openGitDelivery, openFiles, openOutline, openSideChat]);
   handleRef.current = handle;
   useImperativeHandle(ref, () => handle, [handle]);

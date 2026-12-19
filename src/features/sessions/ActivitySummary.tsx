@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 import { Icon } from '../../components/Icon';
 import type { AcpSessionSnapshot, AcpTimelineItem } from '../../types/acp';
 import { activityAfter, activityCursor, isActivityError, taskChanges } from './taskCenterModel';
+import { VerificationSummary } from './VerificationSummary';
 import styles from './AcpConversation.module.css';
 
 type Props = {
@@ -21,7 +22,7 @@ function describe(items: AcpTimelineItem[], sinceAway: boolean) {
   const changes = taskChanges(items);
   if (!changes.replies && !changes.files.length && !changes.commands && !error) return null;
   if (!sinceAway && !changes.files.length && !changes.commands && !error) return null;
-  return { ...changes, first: first?.id, error: error?.id, sinceAway };
+  return { ...changes, first: first?.id, error: error?.id, sinceAway, scope: new Set(items.map(item => item.id)) };
 }
 
 export function ActivitySummary({ active, snapshot, onLocate, onReview, onVerify, onGit }: Props) {
@@ -63,6 +64,7 @@ export function ActivitySummary({ active, snapshot, onLocate, onReview, onVerify
       {!!summary.files.length && <span title={summary.files.join('\n')}>{t('sessions.readFiles')} {summary.files.length}</span>}
       {!!summary.commands && <span>{t('sessions.readCommands')} {summary.commands}</span>}
     </button>
+    <VerificationSummary snapshot={snapshot} scope={summary.scope} onLocate={onLocate} />
     {!!summary.files.length && <button type="button" onClick={onReview}>{zh ? '审阅' : 'Review'}</button>}
     {onVerify && !waiting && <button type="button" onClick={onVerify}
       title={zh ? '在草稿中准备验证请求' : 'Draft a verification request'}>{zh ? '验证草稿' : 'Draft checks'}</button>}

@@ -3,7 +3,7 @@ import { memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useMe
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import { writeClipboard } from '../../../lib/clipboard';
-import type { AcpDiffChange, AcpHunkRange, AcpHunkRevertResult, AcpReviewFileDiff, AcpReviewScope } from '../../../types/acp';
+import type { AcpDiffChange, AcpHunkRange, AcpHunkRevertResult, AcpReviewFileDiff, AcpReviewScope, AcpSessionSnapshot } from '../../../types/acp';
 import { AcpCopyButton } from './AcpCopyButton';
 import { AcpDiff, type AcpDiffHunkReview } from './AcpDiff';
 import { AcpGitDeliveryPanel } from './AcpGitDeliveryPanel';
@@ -143,6 +143,7 @@ export type AcpDiffDrawerProps = {
   /** Optional native Git delivery controls (R1) shown in a collapsible drawer strip. */
   gitDelivery?: {
     localSupported: boolean;
+    verificationSnapshot?: AcpSessionSnapshot;
     onAskAgentPrompt?: (prompt: string) => void | Promise<void>;
     latestAgentReply?: string | null;
     onGitChanged?: () => void;
@@ -1123,6 +1124,8 @@ export const AcpDiffDrawer = memo(function AcpDiffDrawer({
     {gitDeliveryOpen && gitDelivery && directory && (
       <AcpGitDeliveryPanel
         directory={directory}
+        verificationSnapshot={gitDelivery.verificationSnapshot}
+        onLocateCheck={onLocateStep}
         variant="drawer"
         localSupported={gitDelivery.localSupported}
         onAskAgentPrompt={gitDelivery.onAskAgentPrompt}

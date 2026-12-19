@@ -13,6 +13,8 @@ import type {
   GitPushResult,
 } from '../../../types/gitDelivery';
 import { parseAgentCommitReply } from './m1Models';
+import { VerificationSummary } from '../VerificationSummary';
+import type { AcpSessionSnapshot } from '../../../types/acp';
 import styles from './AcpGitDeliveryPanel.module.css';
 
 export { parseAgentCommitReply };
@@ -21,6 +23,8 @@ export type GitDeliverySection = 'commit' | 'merge' | 'pr';
 
 export type AcpGitDeliveryPanelProps = {
   directory: string;
+  verificationSnapshot?: AcpSessionSnapshot;
+  onLocateCheck?: (itemId: string) => void;
   /** Optional layout variant: inline inside Inspector, drawer inside DiffDrawer, or dialog inside WorktreeCloseDialog. */
   variant?: 'inspector' | 'drawer' | 'dialog';
   /** Initial expanded section. */
@@ -54,6 +58,8 @@ function unavailableText(reason: string | null | undefined, t: (k: string) => st
 
 export const AcpGitDeliveryPanel = memo(function AcpGitDeliveryPanel({
   directory,
+  verificationSnapshot,
+  onLocateCheck,
   variant = 'inspector',
   defaultSection = 'commit',
   sectionNonce = 0,
@@ -361,6 +367,7 @@ export const AcpGitDeliveryPanel = memo(function AcpGitDeliveryPanel({
   return (
     <section className={styles.panel} data-variant={variant} data-git-delivery-panel="">
       {review.prompt}
+      <VerificationSummary snapshot={verificationSnapshot} onLocate={onLocateCheck} />
       <div className={styles.header}>
         <div className={styles.headerLeft}>
           <span className={styles.branchChip} data-git-delivery-branch="">
