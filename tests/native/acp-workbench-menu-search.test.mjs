@@ -21,6 +21,26 @@ import {
   activityAfter, activityCursor, handoffParts, handoffText, taskChanges, taskIdentity, taskMatches,
 } from '../../src/features/sessions/taskCenterModel.ts';
 
+import { finishCompareCandidates, planRejectedWorktreeCleanup } from '../../src/features/sessions/compare/compareGroupModel.ts';
+
+test('comparison cleanup requires matching inspection and completion timestamps freeze at first observation', () => {
+  const candidate = { id: 'c1', sessionId: 's1', worktreePath: '/repo/wt', startedAt: 100, finishedAt: null };
+  const group = { candidates: [candidate, { ...candidate, id: 'c2', sessionId: 's2', worktreePath: '/repo/kept' }] };
+  const plan = inspection => planRejectedWorktreeCleanup(group, 'c2', { c1: inspection })[0];
+  const inspection = { managed: true, worktreePath: '/repo/wt', cleanAndMerged: true,
+    otherRunningSessions: [], dirtyFiles: [], unmergedCommits: [] };
+  assert.equal(plan(null).blockedReason, 'inspection_unavailable');
+  assert.equal(plan({ ...inspection, worktreePath: '/repo/kept' }).blockedReason, 'inspection_unavailable');
+  assert.equal(plan({ ...inspection, otherRunningSessions: ['s1'] }).blockedReason, 'other_sessions_running');
+  assert.equal(plan(inspection).blockedReason, null);
+  const groups = [group];
+  assert.equal(finishCompareCandidates(groups, new Map([['s1', 50]])), groups);
+  const observed = finishCompareCandidates(groups, new Map([['s1', 500]]));
+  assert.equal(observed[0].candidates[0].finishedAt, 500);
+  assert.equal(observed[0].candidates[1].finishedAt, null);
+  assert.equal(finishCompareCandidates(observed, new Map([['s1', 1100]])), observed);
+});
+
 test('task center scopes matching, identity and handoff to the selected visible source', () => {
   const item = { kind: 'message', id: 'm1', role: 'agent', text: 'Public update\napi_key=example-secret' };
   const tool = { kind: 'tool', id: 't1', status: 'completed', locations: [], content: [

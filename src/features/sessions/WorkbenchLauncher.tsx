@@ -82,6 +82,10 @@ export type LauncherQuickProject = {
   name: string;
   path: string;
   toolId?: string | null;
+  preferredTool?: string | null;
+  toolName?: string;
+  interaction?: 'acp' | 'terminal';
+  unavailable?: boolean;
   isRemote?: boolean;
 };
 
@@ -1663,6 +1667,7 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                       <div className={styles.quickList}>
                         {recentProjects.map((project) => {
                           const busyItem = quickBusyId === `project:${project.id}`;
+                          const target = [project.toolName, t(project.interaction === 'acp' ? 'sessions.acpModeChat' : 'sessions.acpModeTerminal')].filter(Boolean).join(' · ');
                           return (
                             <button
                               key={`${project.isRemote ? 'remote:' : 'local:'}${project.id}`}
@@ -1671,7 +1676,7 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                               data-launcher-quick-project={project.id}
                               disabled={launching || (!!quickBusyId && !busyItem)}
                               aria-label={t('sessions.launcherQuickProjectAria', { name: project.name })}
-                              title={`${project.name}\n${displayPath(project.path)}`}
+                              title={`${project.name}\n${displayPath(project.path)}\n${target}`}
                               onClick={() => onQuickLaunchProject?.(project)}
                             >
                               <span className={styles.quickIcon} aria-hidden="true">
@@ -1679,10 +1684,10 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                               </span>
                               <span className={styles.quickCopy}>
                                 <strong>{project.name}</strong>
-                                <small>{shortPath(displayPath(project.path))}</small>
+                                <small>{target} · {shortPath(displayPath(project.path))}</small>
                               </span>
                               <span className={styles.quickAction} aria-hidden="true">
-                                <span>{busyItem ? t('sessions.loading') : t('sessions.launcherQuickLaunch')}</span>
+                                <span>{busyItem ? t('sessions.loading') : project.unavailable ? t('sessions.pickToolLabel') : t('sessions.launcherQuickLaunch')}</span>
                                 <Icon name="arrowRight" size={12} />
                               </span>
                             </button>

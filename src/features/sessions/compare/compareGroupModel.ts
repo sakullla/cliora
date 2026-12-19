@@ -222,8 +222,12 @@ export function planRejectedWorktreeCleanup(
     let requiresForceConfirm = false;
     let blockedReason: string | null = null;
 
-    if (inspection) {
-      if (!inspection.managed) {
+    if (!inspection || inspection.worktreePath !== candidate.worktreePath
+      || !Array.isArray(inspection.otherRunningSessions) || !Array.isArray(inspection.dirtyFiles)
+      || !Array.isArray(inspection.unmergedCommits) || typeof inspection.cleanAndMerged !== 'boolean') {
+      blockedReason = 'inspection_unavailable';
+    } else {
+      if (inspection.managed !== true) {
         blockedReason = 'unmanaged_worktree';
       } else if (inspection.otherRunningSessions.length > 0) {
         blockedReason = 'other_sessions_running';
@@ -244,6 +248,23 @@ export function planRejectedWorktreeCleanup(
     });
   }
   return items;
+}
+
+/** Record a first observed end once, never substitute the time a drawer was reopened. */
+export function finishCompareCandidates(groups: CompareGroup[], finished: ReadonlyMap<string, number>): CompareGroup[] {
+  let changed = false;
+  const next = groups.map(group => {
+    let updated = false;
+    const candidates = group.candidates.map(candidate => {
+      if (!candidate.sessionId || candidate.finishedAt != null) return candidate;
+      const ended = finished.get(candidate.sessionId);
+      if (ended == null || ended < candidate.startedAt) return candidate;
+      changed = updated = true;
+      return { ...candidate, finishedAt: ended };
+    });
+    return updated ? { ...group, candidates } : group;
+  });
+  return changed ? next : groups;
 }
 
 /** Marks one candidate as adopted inside a group list. */

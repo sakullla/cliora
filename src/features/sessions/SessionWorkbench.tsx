@@ -85,6 +85,7 @@ import {
   markCompareCandidateAdopted,
   markCompareCandidatesCleaned,
   readStoredCompareGroups,
+  finishCompareCandidates,
   remapCompareGroupSessionIds,
   validateCompareLaunch,
   writeStoredCompareGroups,
@@ -1174,6 +1175,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
 
   const [newDialogOpen, setNewDialogOpen] = useState(false);
   const dialogPrefillDraftOnly = useRef(false);
+  const launcherGeneration = useRef(0);
   const [launchToolId, setLaunchToolId] = useState(readLastLaunchTool);
   const [workspaceValue, setWorkspaceValue] = useState('__home');
   // The last name each workspace value had while it was still offered, so a vanished choice
@@ -1819,6 +1821,38 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     return () => window.clearTimeout(timer);
   }, [gridLayout]);
 
+  // Only measure sessions observed running here or started by this window.
+  // A restored, already-ended candidate has no trustworthy completion time.
+  const trackedCandidates = useRef(new Set<string>());
+  useEffect(() => {
+    const finished = new Map<string, number>();
+    const watch: Array<() => void> = [];
+    for (const group of compareGroups) {
+      for (const candidate of group.candidates) {
+        const id = candidate.sessionId;
+        if (!id || candidate.finishedAt != null || candidate.cleanedUp) continue;
+        const observe = (initial: boolean) => {
+          const snapshot = acpStore.get(id)?.snapshot;
+          const terminal = !snapshot && sessions.find(row => row.id === id);
+          const ended = snapshot
+            ? snapshot.state === 'closed' || snapshot.state === 'failed' || (snapshot.state === 'ready' && !!snapshot.lastTurnReason)
+            : terminal && !terminal.running && (terminal.exitCode != null || terminal.exitReason === 'process_exit');
+          if (ended && trackedCandidates.current.delete(id)) {
+            const now = Date.now();
+            if (initial) finished.set(id, now);
+            else setCompareGroups(groups => finishCompareCandidates(groups, new Map([[id, now]])));
+          } else if (snapshot?.state === 'running' || (terminal && terminal.running)) {
+            trackedCandidates.current.add(id);
+          }
+        };
+        observe(true);
+        if (candidate.interaction === 'acp') watch.push(acpStore.subscribe(id, () => observe(false)));
+      }
+    }
+    if (finished.size) setCompareGroups(groups => finishCompareCandidates(groups, finished));
+    return () => watch.forEach(unsubscribe => unsubscribe());
+  }, [compareGroups, sessions, acpStore]);
+
   // Persist Compare Groups cleanly to localStorage.
   useEffect(() => {
     writeStoredCompareGroups(compareGroups);
@@ -2137,6 +2171,10 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     () => choiceUnavailable ? '' : terminalTools.some((item) => item.id === launchToolId) ? launchToolId : terminalTools[0]?.id ?? '',
     [terminalTools, launchToolId, choiceUnavailable],
   );
+  // Invalidating on cleanup also covers closing and reopening the exact same
+  // workspace, switching away and back, or unmounting during a native prompt.
+  useLayoutEffect(() => () => { launcherGeneration.current++; },
+    [active, activeTargetId, effectiveLaunchToolId, workspaceValue, endpointId, launcherOpen, newDialogOpen, dialogInteraction, compareMode]);
   const launchSelection = useRef({ host: activeTargetId, tool: effectiveLaunchToolId, workspace: workspaceValue, open: launcherOpen });
   launchSelection.current = { host: activeTargetId, tool: effectiveLaunchToolId, workspace: workspaceValue, open: launcherOpen };
   const selectedLaunchTool = useMemo(
@@ -4178,6 +4216,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     setWorktreeMenuOpen(false);
     setDialogError('');
     setEndpointId('');
+    launcherGeneration.current++;
     dialogPrefillDraftOnly.current = !!prefill?.prefillDraftOnly;
     setCompareMode(false);
     setInitialPrompt(prefill?.initialPrompt ?? '');
@@ -4453,7 +4492,11 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   /** `fallback` retries the same launch as an explicit terminal start in the same
    *  directory, which is the documented recovery when a conversation cannot start. */
   async function launchFromDialog(fallback?: 'terminal') {
-    if (dialogPrefillDraftOnly.current && (fallback || dialogInteraction !== 'acp')) {
+    const generation = launcherGeneration.current;
+    const prefillOnly = dialogPrefillDraftOnly.current;
+    const rawDraft = initialPrompt;
+    const isCurrent = () => generation === launcherGeneration.current && launchSelection.current.open;
+    if (prefillOnly && (fallback || dialogInteraction !== 'acp')) {
       setDialogError(t('sessions.launchDraftOnly'));
       return;
     }
@@ -4482,12 +4525,11 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
             },
           } : {}),
         };
-        const prefillOnly = dialogPrefillDraftOnly.current;
-        const rawDraft = initialPrompt;
         const snapshot = await acp.startEndpoint(endpointId, prefillOnly ? null : (rawDraft.trim() || null), endpointOptions);
         if (endpointOptions.sessionEnvironment) acpEnvironmentsRef.current.set(snapshot.id, endpointOptions.sessionEnvironment);
         if (prefillOnly && rawDraft.trim()) writeAcpDraft(snapshot.id, rawDraft);
         registerConversation(snapshot);
+        if (!isCurrent()) return;
         onFailure(null);
         dialogPrefillDraftOnly.current = false;
         setNewDialogOpen(false);
@@ -4506,7 +4548,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           });
         }
       } catch (value) {
-        setDialogError(formatFailure(value, t('sessions.acpEndpointLaunchFailed'), t('sessions.failureHint')));
+        if (isCurrent()) setDialogError(formatFailure(value, t('sessions.acpEndpointLaunchFailed'), t('sessions.failureHint')));
       } finally {
         newLaunchPending.current = false;
         setLaunchingNew(false);
@@ -4532,13 +4574,12 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     setNotice('');
     try {
       if (activeTargetId !== 'local' && !activeRemoteTarget) throw new Error(t('sessions.workspaceUnavailable', { path: activeTargetId }));
-      if (!fallback && dialogInteraction === 'acp' && !await ensureAcpDependency(selectedLaunchTool, activeTargetId, () => {
-        const latest = launchSelection.current;
-        return latest.open && latest.tool === effectiveLaunchToolId && latest.host === activeTargetId && latest.workspace === workspaceValue;
-      })) return;
+      if (!fallback && dialogInteraction === 'acp' && !await ensureAcpDependency(selectedLaunchTool, activeTargetId, isCurrent)) return;
+      if (!isCurrent()) return;
       let useWorkbench = launchSettings?.selected === 'workbench';
       if (launchSettings && launchSettings.selected !== 'workbench') {
         const updated = await native.setPreferredTerminal('workbench').catch(() => null);
+        if (!isCurrent()) return;
         if (updated) setLaunchSettings(updated);
         useWorkbench = updated?.selected === 'workbench';
       }
@@ -4551,14 +4592,13 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       const remotePath = !activeRemoteTarget ? '' : workspaceValue === '__home' ? remoteHomePath : workspaceValue.startsWith('rpath:') ? workspaceValue.slice('rpath:'.length) : '';
       if (activeRemoteTarget && remotePath) {
         const project = await ensureRemoteProject(activeRemoteTarget.id, remotePath, effectiveLaunchToolId, remoteProjects);
+        if (!isCurrent()) return;
         mergeRemoteProject(project);
         rememberRemoteDir(activeRemoteTarget.id, effectiveLaunchToolId, remotePath);
         projectId = `remote:${project.id}`;
       }
       const directory = !activeRemoteTarget && workspaceValue.startsWith('custom:') ? workspaceValue.slice('custom:'.length) : null;
       // The secondary path opens a terminal with no task: no prompt, no generated title or branch.
-      const prefillOnly = dialogPrefillDraftOnly.current && !fallback && dialogInteraction === 'acp';
-      const rawDraft = initialPrompt;
       const effectiveInteraction = fallback ?? dialogInteraction;
       const payloadAttachments = attachmentPayload(initialAttachments);
       if (payloadAttachments.length > 0 && effectiveInteraction !== 'acp') {
@@ -4595,10 +4635,12 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
             },
           } : {}),
         };
+        if (!isCurrent()) return;
         const snapshot = await acp.startCustomAgent(effectiveLaunchToolId, resolvedDirectory, customOptions);
         if (customOptions.sessionEnvironment) acpEnvironmentsRef.current.set(snapshot.id, customOptions.sessionEnvironment);
         if (prefillOnly && rawDraft.trim()) writeAcpDraft(snapshot.id, rawDraft);
         registerConversation(snapshot);
+        if (!isCurrent()) return;
         onFailure(null);
         dialogPrefillDraftOnly.current = false;
         setNewDialogOpen(false);
@@ -4616,6 +4658,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       if (wantsWorktree && target) {
         try {
           const fresh = await native.worktreeBasePreview(target, baseChoice, taskLine);
+          if (!isCurrent()) return;
           preview = fresh && typeof fresh === 'object' ? fresh : null;
           setBasePreview(preview);
           setBaseError('');
@@ -4625,6 +4668,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           setBaseError(formatFailure(error, t('sessions.worktreeBaseFailed'), t('sessions.failureHint')));
         }
       }
+      if (!isCurrent()) return;
       const confirmed = wantsWorktree && !!target && !!preview?.available;
       // A repository that answered "no usable base" has to be answered by the
       // user, never silently created from HEAD (R2). An unanswered preview means
@@ -4718,6 +4762,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         if (target && (setupKnown ? setupCommand.trim() !== prepareSavedCommand.trim() : !!setupCommand.trim())) {
           try {
             const saved = await native.saveWorktreePrepare(target, setupCommand);
+            if (!isCurrent()) return;
             setupCommand = saved.command;
             setPrepareCommand(saved.command);
             setPrepareSavedCommand(saved.command);
@@ -4734,6 +4779,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           if (changedCopy) {
             try {
               const savedCopy = await native.saveWorktreeCopyFiles(target, worktreeCopyFiles);
+              if (!isCurrent()) return;
               setWorktreeCopyFiles(savedCopy.paths);
               setWorktreeCopyFilesSaved(savedCopy.paths);
               setWorktreeCopyFilesError('');
@@ -4748,6 +4794,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         const prepare = !!setupCommand.trim() || !setupKnown;
         const operationId = newWorktreeOperationId();
         const watched = selectedIdRef.current;
+        if (!isCurrent()) return;
         const tracked: LaunchRequest = { ...request, worktree: { ...baseOptions, operationId } };
         setWorktreeOps((current) => [...current, {
           operationId,
@@ -4777,12 +4824,14 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         });
         return;
       }
+      if (!isCurrent()) return;
       const result = await native.launchCli(request);
       if (result.warnings?.length) setNotice(result.warnings.join('\n'));
       const opened = await adoptLaunchResult(result);
       if (opened) {
         if (launchAcpEnv) acpEnvironmentsRef.current.set(opened, launchAcpEnv);
         if (prefillOnly && rawDraft.trim()) writeAcpDraft(opened, rawDraft);
+        if (!isCurrent()) return;
         dialogPrefillDraftOnly.current = false;
         onFailure(null);
         setNewDialogOpen(false);
@@ -4800,11 +4849,12 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         if (Array.isArray(listed)) applyListedSessions(listed);
         return;
       }
+      if (!isCurrent()) return;
       dialogPrefillDraftOnly.current = false;
       setNewDialogOpen(false);
       setNotice(result.status === 'desktop_requested' ? t('sessions.desktopOpened') : t('sessions.externalOpened'));
     } catch (value) {
-      setDialogError(formatFailure(value, t('sessions.launchFailed'), t('sessions.failureHint')));
+      if (isCurrent()) setDialogError(formatFailure(value, t('sessions.launchFailed'), t('sessions.failureHint')));
     } finally { newLaunchPending.current = false; setLaunchingNew(false); refreshLedger(); }
   }
 
@@ -7541,6 +7591,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           const sessionId = result.sessionId ?? null;
           if (!sessionId) throw new Error(t('sessions.compareLaunchMissingSession'));
           launchedSessionIds.push(sessionId);
+          trackedCandidates.current.add(sessionId);
           let resolvedDirectory: string | null = null;
           let resolvedBranch: string | null = null;
           if (candidate.interaction === 'acp') {
@@ -7795,15 +7846,27 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     return () => { alive = false; };
   }, [emptyLauncherVisible, active, activeRemoteTarget, terminalToolKey]);
 
+  function recentProjectChoice(project: LauncherQuickProject) {
+    const host = project.isRemote ? activeTargetId : 'local';
+    const workspace = (project.isRemote ? 'remote:' : 'project:') + project.id;
+    const choice = readProjectChoice(host, workspace);
+    const toolId = choice?.tool ?? project.preferredTool ?? effectiveLaunchToolId;
+    const tool = terminalTools.find(item => item.id === toolId);
+    const supportsAcp = !!tool?.acp && tool.acp.state !== 'unsupported';
+    const interaction = choice?.interaction ?? (supportsAcp ? launchInteraction(tool, launchSettings, { remote: project.isRemote }) : 'terminal');
+    return { ...project, toolId, toolName: tool?.name ?? toolId, interaction, workspace, remembered: !!choice,
+      unavailable: !tool || (interaction === 'acp' && !supportsAcp) };
+  }
+
   const launcherRecentProjects = useMemo<LauncherQuickProject[]>(() => {
     if (activeRemoteTarget) {
       return availableRemoteProjects.slice(0, 4).map((project) => ({
         id: project.id,
         name: project.name,
         path: project.path,
-        toolId: project.preferredTool ?? null,
+        preferredTool: project.preferredTool ?? null,
         isRemote: true,
-      }));
+      })).map(recentProjectChoice);
     }
     return [...availableProjects]
       .filter((project) => !project.workspaceBacked && !!project.path)
@@ -7813,18 +7876,27 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         id: project.id,
         name: project.name,
         path: project.path!,
-        toolId: project.preferredTool ?? null,
+        preferredTool: project.preferredTool ?? null,
         isRemote: false,
-      }));
-  }, [activeRemoteTarget, availableRemoteProjects, availableProjects]);
+      })).map(recentProjectChoice);
+  }, [activeRemoteTarget, activeTargetId, availableRemoteProjects, availableProjects, terminalTools, launchSettings, choiceVersion, effectiveLaunchToolId]);
 
   async function launchQuickProject(project: LauncherQuickProject, fallback?: 'terminal') {
     if (launchingNew || newLaunchPending.current || quickBusyId) return;
-    const toolId = (project.toolId && terminalTools.some((item) => item.id === project.toolId))
-      ? project.toolId
-      : effectiveLaunchToolId;
-    const tool = terminalTools.find((item) => item.id === toolId) ?? null;
-    if (!toolId || !tool) return;
+    const selected = recentProjectChoice(project);
+    const { toolId, workspace } = selected;
+    const tool = terminalTools.find((item) => item.id === toolId);
+    if (!tool || selected.unavailable || selected.interaction !== project.interaction || toolId !== project.toolId) {
+      setWorkspaceValue(workspace);
+      setBusinessSelection(null);
+      setLaunchToolId(toolId);
+      setInteractionChoice(selected.interaction);
+      setChoiceVersion(version => version + 1);
+      setDialogError(t('sessions.launchUnavailable'));
+      return;
+    }
+    const generation = launcherGeneration.current;
+    const stillCurrent = () => generation === launcherGeneration.current && launchSelection.current.open;
     newLaunchPending.current = true;
     setQuickBusyId(`project:${project.id}`);
     setQuickError(null);
@@ -7838,12 +7910,12 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         const updated = await native.setPreferredTerminal('workbench').catch(() => null);
         if (updated) { setLaunchSettings(updated); settings = updated; }
       }
-      const acpSupported = Boolean(tool.acp && tool.acp.state !== 'unsupported');
-      const wantsAcp = !fallback && acpSupported && launchInteraction(tool, settings, { remote: !!project.isRemote }) === 'acp';
-      const interaction: 'acp' | 'terminal' = wantsAcp ? 'acp' : 'terminal';
+      if (!stillCurrent()) return;
+      const interaction = fallback ?? selected.interaction;
       chosenInteraction = interaction;
       const targetHost = project.isRemote ? activeTargetId : 'local';
-      if (interaction === 'acp' && !await ensureAcpDependency(tool, targetHost, () => launchSelection.current.open && launchSelection.current.host === activeTargetId)) return;
+      if (interaction === 'acp' && !await ensureAcpDependency(tool, targetHost, stillCurrent)) return;
+      if (!stillCurrent()) return;
       const yoloOk = launchYoloSupport(tool, interaction).available;
       const mode = preferredLaunchMode(settings, 'project', yoloOk);
       const storedAcp = settings ? (!settings.interactionError && settings.interaction === 'acp') : savedInteraction === 'acp';
@@ -7855,7 +7927,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         mode,
         directory: project.isRemote ? null : project.path,
         worktreeIntent: 'given',
-        ...(interaction === 'acp' || storedAcp || fallback === 'terminal' ? { interaction } : {}),
+        ...(selected.remembered || interaction === 'acp' || storedAcp || fallback === 'terminal' ? { interaction } : {}),
         ...(interaction === 'acp' ? { acpProtocol: defaultAcpProtocol(tool) } : {}),
       };
       const result = await native.launchCli(request);
@@ -8930,6 +9002,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           active={active}
           canClose={newDialogOpen && scopedSessions.length > 0}
           onClose={() => {
+            launcherGeneration.current++;
             setNewDialogOpen(false);
             setInitialPrompt('');
             setInitialAttachments([]);
@@ -9133,16 +9206,13 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           sessionsById={new Map(scopedSessions.map((item) => [item.id, item]))}
           snapshotsById={new Map([...conversations.keys()].map((id) => [id, acpStore.get(id)?.snapshot]).filter((entry): entry is [string, AcpSessionSnapshot] => Boolean(entry[1])))}
           onFetchChanges={(sessionId) => acp.worktreeChanges(sessionId).catch(() => null)}
-          onInspectWorktreeCleanup={(worktreePath, excludeSessionId) => native.inspectWorktreeCleanup(worktreePath, excludeSessionId)}
-          onCleanupWorktree={async (worktreePath, confirm, sessionId) => {
-            if (sessionId) {
-              try {
-                if (conversations.has(sessionId)) await acp.close(sessionId);
-                else await native.closeWorkbenchSession(sessionId);
-              } catch { /* Session may already be ended. */ }
-            }
-            await native.cleanupWorktree(worktreePath, confirm);
+          onInspectWorktreeCleanup={path => native.inspectWorktreeCleanup(path, null)}
+          onCloseCandidate={async id => {
+            if (acpStore.has(id)) await acp.close(id);
+            else await native.closeWorkbenchSession(id);
+            setReload(value => value + 1);
           }}
+          onCleanupWorktree={(path, confirm) => native.cleanupWorktree(path, confirm)}
           onInspectDiff={(sessionId) => {
             setSelectedId(sessionId);
             requestAnimationFrame(() => acpHandles.current.get(sessionId)?.openChanges({ preferDiff: true }));

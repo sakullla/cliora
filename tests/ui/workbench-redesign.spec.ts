@@ -109,6 +109,76 @@ test('handoff previews only selected sanitized items and creates an unsent draft
   expect(prompts).toEqual([]);
 });
 
+test('closing then reopening during handoff preflight cancels the old launch without sending its text', async ({ page }) => {
+  await installAcpMock(page, { conversations: tasks() });
+  await page.addInitScript(() => {
+    const api = (window as any).__TAURI_INTERNALS__;
+    const invoke = api.invoke.bind(api);
+    api.invoke = async (name: string, args: object) => {
+      if (name === 'get_launch_settings') return { ...await invoke(name, args), selected: 'windows_terminal' };
+      if (name === 'set_preferred_terminal') {
+        await new Promise(resolve => { (window as any).__finishPreflight = resolve; });
+      }
+      return invoke(name, args);
+    };
+  });
+  await openWorkbench(page);
+  await page.locator('[data-open-task-center]').click();
+  await page.locator('[data-task-row=a1]').getByRole('button', { name: '交接' }).click();
+  const dialog = page.locator('[data-task-handoff]');
+  await dialog.getByRole('checkbox', { name: /Auth boundary/ }).check();
+  await dialog.getByRole('button', { name: '选择目标工具与主机' }).click();
+  await page.locator('[data-launcher-submit]').click();
+  await page.waitForFunction(() => !!(window as any).__finishPreflight);
+  await page.keyboard.press('Escape');
+  await expect(page.locator('[data-workbench-launcher]')).toHaveCount(0);
+  await page.getByRole('button', { name: '新建会话', exact: true }).click();
+  await page.locator('[data-launcher-input]').fill('New unrelated draft');
+  await page.evaluate(() => (window as any).__finishPreflight());
+  await expect(page.locator('[data-launcher-submit]')).toBeEnabled();
+  await expect(page.locator('[data-launcher-input]')).toHaveValue('New unrelated draft');
+  expect(await page.evaluate(() => (window as any).__acpTest.launches)).toEqual([]);
+});
+
+test('recent projects use host-specific saved choices and recover missing tools without launching', async ({ page }) => {
+  await installAcpMock(page, { conversations: [] });
+  await page.addInitScript(() => {
+    const api = (window as any).__TAURI_INTERNALS__;
+    const invoke = api.invoke.bind(api);
+    api.invoke = async (name: string, args: object) => {
+      if (name === 'list_projects') return ['p1', 'p2'].map(id => ({
+        id, name: 'Project ' + id, path: 'C:/repos/' + id, available: true, preferredTool: 'codex', lastOpened: 1,
+      }));
+      if (name === 'get_launch_settings') return { ...await invoke(name, args), interaction: 'terminal' };
+      if (name === 'list_cli_adapters') {
+        const list = await invoke(name, args);
+        list.registered.push({ ...list.registered[0], id: 'secondary', name: 'Secondary' });
+        list.managedIds.push('secondary');
+        return list;
+      }
+      return invoke(name, args);
+    };
+    for (const [host, project, tool] of [['local', 'p1', 'secondary'], ['ssh', 'p1', 'missing'], ['local', 'p2', 'missing']]) {
+      localStorage.setItem('cliora.launch.choice.v1.' + JSON.stringify([host, 'project:' + project]), JSON.stringify({ tool, interaction: 'acp' }));
+    }
+  });
+  await openWorkbench(page);
+  const row = page.locator('[data-launcher-quick-project=p1]');
+  await expect(row).toContainText('Secondary · 对话');
+  await page.locator('[data-launcher-input]').fill('Untouched draft');
+  await page.locator('[data-launcher-quick-project=p2]').click();
+  await expect(page.locator('[data-choice-unavailable]')).toBeVisible();
+  await expect(page.locator('[data-launcher-input]')).toHaveValue('Untouched draft');
+  expect(await page.evaluate(() => (window as any).__acpTest.launches)).toEqual([]);
+  await page.locator('[data-project-choice]').click();
+  await expect(page.locator('[data-choice-unavailable]')).toHaveCount(0);
+  await page.locator('[data-launcher-input]').clear();
+  await row.click();
+  await expect.poll(() => page.evaluate(() => (window as any).__acpTest.launches[0])).toMatchObject({
+    projectId: 'p1', toolId: 'secondary', interaction: 'acp',
+  });
+});
+
 test('@ history requires explicit item selection, limits scope and preserves the editable draft', async ({ page }) => {
   const entries = [...tasks(), snapshot({ id: 'a3', directory: 'C:/other', timeline: [agentMessage('m3', 'Outside scope')] })];
   await installAcpMock(page, { conversations: entries });

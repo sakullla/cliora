@@ -252,7 +252,10 @@ test.describe('M3 Desktop Orchestration (R10 Grid, R11 Steer, R12 Side-chat, R13
       const internals = (window as any).__TAURI_INTERNALS__;
       if (!internals?.invoke) return;
       const origInvoke = internals.invoke.bind(internals);
-      (window as any).__cleanedWorktrees = [];
+      const fixture = window as any;
+      fixture.__cleanedWorktrees = [];
+      fixture.__closedCandidates = [];
+      fixture.__inspectionMode = 'pending';
       internals.invoke = async (command: string, args: Record<string, any> = {}) => {
         if (command === 'list_projects') {
           return [{ id: 'proj-git', name: 'cliora-repo', path: 'C:/work/cliora-repo', available: true, toolId: 'claude_code', updatedAt: 1 }];
@@ -280,7 +283,11 @@ test.describe('M3 Desktop Orchestration (R10 Grid, R11 Steer, R12 Side-chat, R13
         }
         if (command === 'inspect_worktree_cleanup') {
           const path = String(args.path ?? '');
-          const isDirty = path.includes('a1');
+          if (fixture.__inspectionMode === 'pending') {
+            await new Promise<void>(resolve => { (fixture.__releaseChecks ??= []).push(resolve); });
+          }
+          if (fixture.__inspectionMode === 'failed') throw new Error('unavailable');
+          const isDirty = path.includes('a1') || fixture.__inspectionMode === 'changed';
           return {
             managed: true,
             worktreePath: path,
@@ -294,7 +301,12 @@ test.describe('M3 Desktop Orchestration (R10 Grid, R11 Steer, R12 Side-chat, R13
             detail: null,
           };
         }
+        if (command === 'acp_close' || command === 'close_workbench_session') fixture.__closedCandidates.push(args.sessionId);
         if (command === 'cleanup_worktree') {
+          if (fixture.__inspectionMode === 'confirm') {
+            fixture.__inspectionMode = 'changed';
+            return { removed: false, needsConfirmation: true, detail: 'Content changed after inspection' };
+          }
           (window as any).__cleanedWorktrees.push({ path: args.path, confirm: args.confirm });
           return { removed: true };
         }
@@ -344,19 +356,53 @@ test.describe('M3 Desktop Orchestration (R10 Grid, R11 Steer, R12 Side-chat, R13
 
     await page.screenshot({ path: `${ARTIFACT_DIR}/m3-r13-compare-summary.png`, fullPage: false });
 
+    // A real end event freezes the duration even if the drawer is reopened.
+    await page.evaluate(() => (window as any).__acpSessionState('a1', { seq: 3, state: 'ready', lastTurnReason: 'end_turn' }));
+    const duration = summaryDrawer.locator('[data-compare-duration]').first();
+    await expect(duration).toHaveAttribute('data-compare-duration', /^\d+$/);
+    const finished = await duration.getAttribute('data-compare-duration');
+    await summaryDrawer.locator('[data-compare-summary-close]').click();
+    await compareGroupEl.locator('[data-compare-group-summary]').click();
+    await expect(duration).toHaveAttribute('data-compare-duration', finished!);
+
     // Adopt the 2nd candidate -> cleanup section appears for the 2 rejected candidates.
     await summaryDrawer.locator('[data-compare-adopt]').nth(1).click();
     await expect(summaryDrawer.locator('[data-compare-cleanup-section]')).toBeVisible();
     await expect(summaryDrawer.locator('[data-compare-cleanup-row]')).toHaveCount(2);
+
+    const cleanup = summaryDrawer.locator('[data-compare-cleanup-submit]');
+    await page.waitForFunction(() => (window as any).__releaseChecks?.length === 2);
+    await expect(cleanup).toBeDisabled();
+    await page.evaluate(() => {
+      const fixture = window as any;
+      fixture.__inspectionMode = 'failed';
+      fixture.__releaseChecks.forEach((resolve: () => void) => resolve());
+    });
+    await expect(summaryDrawer.getByText(/无法确认工作树状态/)).toHaveCount(2);
+    await expect(cleanup).toBeDisabled();
+    await page.evaluate(() => { (window as any).__inspectionMode = 'clean'; });
+    await summaryDrawer.locator('[data-compare-check-again]').click();
+    await expect(cleanup).toBeEnabled();
 
     // Trying to clean up without confirming the dirty rejected worktree is safely blocked!
     await summaryDrawer.locator('[data-compare-cleanup-submit]').click();
     await expect(summaryDrawer.locator('[data-compare-cleanup-error]')).toBeVisible();
     expect(await page.evaluate(() => (window as any).__cleanedWorktrees.length)).toBe(0);
 
-    // Explicitly check the dirty-worktree confirmation checkbox -> cleanup succeeds safely!
+    // The selected clean tree turns dirty just before the native delete.
+    // A resolved IPC is not proof that anything was actually removed.
+    await summaryDrawer.locator('[data-compare-cleanup-row]').first().locator('input').first().uncheck();
+    await page.evaluate(() => { (window as any).__inspectionMode = 'confirm'; });
+    await cleanup.click();
+    await expect(summaryDrawer.locator('[data-compare-cleanup-error]')).toContainText('Content changed after inspection');
+    await expect(summaryDrawer.locator('[data-compare-cleanup-row]')).toHaveCount(2);
+    await expect(summaryDrawer.locator('[data-compare-cleanup-done]')).toHaveCount(0);
+    expect(await page.evaluate(() => (window as any).__closedCandidates)).toEqual([]);
+    await summaryDrawer.locator('[data-compare-cleanup-row]').first().locator('input').first().check();
+    await expect(summaryDrawer.locator('[data-compare-confirm-dirty]')).toHaveCount(2);
     await summaryDrawer.locator('[data-compare-confirm-dirty]').first().check();
-    await summaryDrawer.locator('[data-compare-cleanup-submit]').click();
+    await summaryDrawer.locator('[data-compare-confirm-dirty]').last().check();
+    await cleanup.click();
     await expect(summaryDrawer.locator('[data-compare-cleanup-done]')).toBeVisible();
     expect(await page.evaluate(() => (window as any).__cleanedWorktrees.length)).toBe(2);
   });
