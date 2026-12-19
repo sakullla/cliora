@@ -167,7 +167,11 @@ fn a_target_terminal_runs_through_the_fixed_wrapper_and_reports_its_exit() {
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(output.status.success());
         assert!(stdout.contains("done"), "{stdout}");
+        #[cfg(not(windows))]
         assert!(stdout.contains(root.to_str().unwrap()), "命令应当在目标目录中运行：{stdout}");
+        // Git for Windows reports the physical POSIX path, e.g. /c/Users/...
+        #[cfg(windows)]
+        assert_eq!(stdout.lines().next(), Some(channel.root()), "命令应当在目标目录中运行：{stdout}");
         // A shell line is the agent's own single string: it runs as one command.
         let mut shell = channel.command(&root.display().to_string(), "printf '%s' \"$((1 + 2))\"", &[], true);
         let output = shell.stdout(Stdio::piped()).stderr(Stdio::piped()).output().unwrap();
@@ -201,6 +205,7 @@ fn a_target_terminal_leaves_no_process_behind_and_sees_no_local_token() {
         let mut sleeper = channel.command(&root.display().to_string(), "sleep", &["30".into()], false);
         let mut sleeper = sleeper.stdout(Stdio::null()).stderr(Stdio::null()).spawn().unwrap();
         std::thread::sleep(Duration::from_millis(150));
+        #[cfg(unix)]
         let pid = sleeper.id();
         let _ = sleeper.kill();
         let deadline = Instant::now() + Duration::from_secs(5);
@@ -211,14 +216,17 @@ fn a_target_terminal_leaves_no_process_behind_and_sees_no_local_token() {
             assert!(Instant::now() < deadline, "终端进程未在终止后退出");
             std::thread::sleep(Duration::from_millis(20));
         }
-        // The wrapper was one process: nothing of it survives its pid.
-        let alive = std::process::Command::new("sh")
-            .arg("-c")
-            .arg(format!("kill -0 {pid} 2>/dev/null && echo alive || true"))
-            .output()
-            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_owned())
-            .unwrap_or_default();
-        assert!(alive.is_empty(), "终端进程结束之后不得残留：{alive}");
+        // Windows verifies the actual child handle above. A native PID is
+        // not a Git Bash PID. Only POSIX can probe the exec'd process by PID.
+        #[cfg(unix)]
+        {
+            let probe = std::process::Command::new("sh")
+                .arg("-c")
+                .arg(format!("! kill -0 {pid} 2>/dev/null"))
+                .status()
+                .unwrap();
+            assert!(probe.success(), "终端进程结束之后不得残留：{pid}");
+        }
     });
     std::env::remove_var(crate::secrets::session::ENV);
     drop(decoy_dir);

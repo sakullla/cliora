@@ -4140,6 +4140,10 @@ pub(crate) fn write_acp_text(
     path: &str,
     content: &[u8],
 ) -> Result<(), RemoteError> {
+    #[cfg(all(test, windows))]
+    if let Some(result) = tests::windows_fixture::write_text(target, path, content) {
+        return result;
+    }
     agent_call(
         target,
         "session.write_text",
@@ -4441,9 +4445,11 @@ pub fn ensure_enabled(db: &Database) -> Result<(), RemoteError> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    #[cfg(unix)]
     use std::path::PathBuf;
     use std::sync::Arc;
+
+    #[cfg(windows)]
+    pub(super) mod windows_fixture;
 
     fn local_pools() -> &'static std::sync::Mutex<BTreeMap<String, Arc<agent_pool::AgentPool>>> {
         static POOLS: std::sync::OnceLock<
@@ -4468,29 +4474,29 @@ pub(crate) mod tests {
             .unwrap()
             .get(&operations::target_identity(target))
             .cloned()?;
+        #[cfg(windows)]
+        let mut command = windows_fixture::shell();
+        #[cfg(not(windows))]
         let mut command = Command::new("sh");
+        #[cfg(not(windows))]
         command
             .env_clear()
             .env("HOME", &home)
             .env(
                 "PATH",
                 format!("{home}/.local/bin:{home}/bin:/usr/local/bin:/usr/bin:/bin"),
-            )
-            .arg("-c")
+            );
+        command.arg("-c")
             .arg(format!("export HOME={}\n{command_line}", shell_quote(&home)));
         Some(command)
     }
 
     fn posix_output(script: &str) -> std::process::Output {
-        let mut command = if cfg!(windows) {
-            let mut command = Command::new("wsl.exe");
-            command.args(["--exec", "sh", "-s"]);
-            command
-        } else {
-            let mut command = Command::new("sh");
-            command.arg("-s");
-            command
-        };
+        #[cfg(windows)]
+        let mut command = windows_fixture::shell();
+        #[cfg(not(windows))]
+        let mut command = Command::new("sh");
+        command.arg("-s");
         hide_console_window(&mut command);
         let mut child = command
             .stdin(Stdio::piped())
@@ -4556,36 +4562,8 @@ pub(crate) mod tests {
         }
     }
 
-    #[cfg(not(unix))]
-    pub(super) fn with_acp_fixture_transport(target: &RemoteTarget, run: impl FnOnce(&str)) {
-        let result = posix_output("mktemp -d /tmp/cliora-local-transport-XXXXXX");
-        assert!(result.status.success());
-        let home = String::from_utf8(result.stdout).unwrap().trim().to_owned();
-        assert!(
-            home.starts_with("/tmp/cliora-local-transport-")
-                && home
-                    .rsplit('/')
-                    .next()
-                    .unwrap()
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '-')
-        );
-        struct Cleanup(String, String);
-        impl Drop for Cleanup {
-            fn drop(&mut self) {
-                local_homes().lock().unwrap().remove(&self.1);
-                assert!(
-                    posix_output(&format!("rm -rf -- {}", shell_quote(&self.0)))
-                        .status
-                        .success()
-                );
-            }
-        }
-        let identity = operations::target_identity(target);
-        let _cleanup = Cleanup(home.clone(), identity.clone());
-        assert!(local_homes().lock().unwrap().insert(identity, home.clone()).is_none());
-        run(&home);
-    }
+    #[cfg(windows)]
+    pub(super) use windows_fixture::with_acp_fixture_transport;
 
     #[test]
     fn local_transport_early_stdin_exit_retains_failure_and_rejects_partial_success() {
@@ -4611,7 +4589,6 @@ pub(crate) mod tests {
             .cloned()
     }
 
-    #[cfg(unix)]
     pub(crate) fn real_agent_binary() -> PathBuf {
         static AGENT_BIN: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
         AGENT_BIN
