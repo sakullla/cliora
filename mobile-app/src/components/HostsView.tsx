@@ -313,7 +313,7 @@ export function HostsView({
   };
 
   const onlineHostCount = useMemo(
-    () => hosts.filter((h) => getHostStatus(h)?.state === 'connected').length,
+    () => hosts.filter((h) => h.enabled !== false && getHostStatus(h)?.state === 'connected').length,
     [hosts, getHostStatus],
   );
 

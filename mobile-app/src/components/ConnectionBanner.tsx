@@ -14,9 +14,11 @@ import type {
 type ConnectionBannerProps = {
   effectiveState: ConnectionState;
   status: ConnectionStatus;
+  hostDisabled?: boolean;
   hostEndpoints?: EndpointCandidate[] | null;
   endedInfo?: SessionEndedInfo | null;
   onRetry: () => void;
+  onEnableHost?: () => void;
   onSwitchHost: () => void;
   onOpenPair: () => void;
 };
@@ -24,14 +26,49 @@ type ConnectionBannerProps = {
 export function ConnectionBanner({
   effectiveState,
   status,
+  hostDisabled = false,
   hostEndpoints,
   endedInfo,
   onRetry,
+  onEnableHost,
   onSwitchHost,
   onOpenPair,
 }: ConnectionBannerProps) {
   const { t } = useMobileI18n();
   const model = describeConnectionBanner(effectiveState, status.reason);
+
+  if (hostDisabled && !model.revoked && effectiveState !== 'session_ended') {
+    return (
+      <div
+        className="conn-banner conn-banner--info"
+        role="status"
+        data-testid="connection-banner"
+        data-connection-state={model.state}
+        data-host-disabled="true"
+      >
+        <div className="conn-banner__body">
+          <div className="conn-banner__title">{t('conn.disabled.title')}</div>
+          <div className="conn-banner__detail">{t('conn.disabled.detail')}</div>
+        </div>
+        <div className="conn-banner__actions">
+          {onEnableHost && (
+            <button
+              type="button"
+              className="btn btn--sm btn--primary"
+              onClick={onEnableHost}
+              data-testid="conn-banner-enable-btn"
+            >
+              {t('conn.enableHost')}
+            </button>
+          )}
+          <button type="button" className="btn btn--sm btn--ghost" onClick={onSwitchHost}>
+            {t('conn.switchHost')}
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   if (!model.visible) return null;
 
   const lanOnly =

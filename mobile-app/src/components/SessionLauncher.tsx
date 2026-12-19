@@ -577,9 +577,10 @@ export function SessionLauncher({
     const autoKey = `${hostId ?? 'default'}:${targetId}`;
     if (dirAutoBrowseKeyRef.current === autoKey) return;
     if (dirListing || dirLoading || dirUnsupportedHost || dirError) return;
-    const startPath =
+    const rawStartPath =
       customDirectory.trim() ||
       (targetId === 'local' ? effectiveCatalog?.home_directory ?? null : null);
+    const startPath = rawStartPath ? displayPath(stripWindowsVerbatimPrefix(rawStartPath)) : null;
     if (startPath) {
       setDirInput((prev) => (prev.trim() ? prev : startPath));
     }
@@ -750,7 +751,9 @@ export function SessionLauncher({
       setWorkspaceId('');
       setRepositoryId('');
       setCustomDirectory(
-        nextTargetId === 'local' ? effectiveCatalog?.home_directory ?? '' : '',
+        nextTargetId === 'local' && effectiveCatalog?.home_directory
+          ? displayPath(stripWindowsVerbatimPrefix(effectiveCatalog.home_directory))
+          : '',
       );
     }
     setActivePicker(null);
@@ -1386,7 +1389,10 @@ export function SessionLauncher({
                 </div>
                 <div className="launcher-history-card__title">{title}</div>
                 {compactDir && (
-                  <div className="meta-text mono-wrap" title={entry.directory}>
+                  <div
+                    className="meta-text mono-wrap"
+                    title={displayPath(stripWindowsVerbatimPrefix(entry.directory))}
+                  >
                     {compactDir}
                   </div>
                 )}
@@ -1455,7 +1461,10 @@ export function SessionLauncher({
         </div>
         <div className="launcher-history-card__title">{item.title || item.id}</div>
         {compactDir && (
-          <div className="meta-text mono-wrap" title={item.cwd ?? undefined}>
+          <div
+            className="meta-text mono-wrap"
+            title={item.cwd ? displayPath(stripWindowsVerbatimPrefix(item.cwd)) : undefined}
+          >
             {compactDir}
           </div>
         )}
@@ -2227,7 +2236,9 @@ export function SessionLauncher({
                 ) : (
                   filteredProjects.map((project) => {
                     const isSelected = locationKind === 'project' && projectId === project.id;
-                    const cleanPath = project.path ? displayPath(project.path) : '';
+                    const cleanPath = project.path
+                      ? displayPath(stripWindowsVerbatimPrefix(project.path))
+                      : '';
                     return (
                       <button
                         key={project.id}
@@ -2270,7 +2281,7 @@ export function SessionLauncher({
                       locationKind === 'workspace' &&
                       workspaceId === repo.workspaceId &&
                       repositoryId === repo.repositoryId;
-                    const cleanRepoDir = displayPath(repo.directory);
+                    const cleanRepoDir = displayPath(stripWindowsVerbatimPrefix(repo.directory));
                     return (
                       <button
                         key={repo.key}
@@ -2653,7 +2664,9 @@ export function SessionLauncher({
                         </span>
                         <span className="pill pill--neutral">{t('launch.worktreeExisting')}</span>
                       </div>
-                      <span className="meta-text mono-wrap">{displayPath(wt.path)}</span>
+                      <span className="meta-text mono-wrap">
+                        {displayPath(stripWindowsVerbatimPrefix(wt.path))}
+                      </span>
                     </div>
                     {isSelected && <IconCheck size={16} />}
                   </button>
@@ -3051,7 +3064,11 @@ export function SessionLauncher({
                     historyDetail.session.toolId,
                     effectiveCatalog?.adapters,
                   )}{' '}
-                  · {historyDetail.session.cwd ? displayPath(historyDetail.session.cwd) : '—'} ·{' '}
+                  ·{' '}
+                  {historyDetail.session.cwd
+                    ? displayPath(stripWindowsVerbatimPrefix(historyDetail.session.cwd))
+                    : '—'}{' '}
+                  ·{' '}
                   {formatCompactTokens(historyDetail.totals?.total)} tokens
                 </div>
                 {historyDetail.messages.map((msg) => {

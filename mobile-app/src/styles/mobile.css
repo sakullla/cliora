@@ -3904,7 +3904,6 @@ html[data-keyboard-open="true"] .sticky-dock {
 
 .layer2-dot--live {
   background: var(--accent);
-  animation: pulseDot 1.3s ease-in-out infinite;
 }
 
 .layer2-dot--warn {
@@ -4205,7 +4204,6 @@ html[data-keyboard-open="true"] .sticky-dock {
   height: 6px;
   border-radius: 50%;
   background: var(--accent);
-  animation: pulseDot 1.2s ease-in-out infinite;
 }
 
 .ctx-rate-text {

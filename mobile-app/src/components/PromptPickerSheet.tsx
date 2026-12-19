@@ -121,6 +121,7 @@ export function PromptPickerSheet({
     <MobileSheet
       open={open}
       onClose={onClose}
+      dismissible={!insertingId}
       tall
       elevated={elevated}
       testId="prompt-picker-sheet"
