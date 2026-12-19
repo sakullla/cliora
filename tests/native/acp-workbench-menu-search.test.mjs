@@ -94,6 +94,9 @@ test('verification requires a check command and actual exit evidence, never pros
   assert.equal(result.state, 'failed');
   assert.deepEqual(result.checks.map(row => [row.command, row.exitCode, row.itemId]), [['cargo test --lib', 17, 's1']]);
   assert.equal(evidence(failed, passed).state, 'passed');
+  assert.equal(evidence({ ...failed, subagent: 'api' }, { ...passed, subagent: 'web' }).state, 'failed');
+  assert.equal(evidence({ ...failed, rawInput: '{"command":"cargo test --lib","cwd":"/api"}' },
+    { ...passed, rawInput: '{"command":"cargo test --lib","cwd":"/web"}' }).state, 'failed');
   assert.equal(evidence(failed, call('npm test', 'Exit status: 0')).state, 'failed');
   assert.equal(evidence(passed, { kind: 'tool', toolKind: 'edit', content: [] }).state, 'unknown');
   assert.equal(evidence(call('npm run test:unit', 'Exit code: 0')).state, 'passed');
@@ -116,6 +119,14 @@ test('verification links terminal exits to the exact tool and confines turn and 
   assert.equal(result.state, 'passed');
   assert.equal(result.checks[0].command, 'node --test');
   assert.equal(result.checks[0].itemId, 's1');
+  const second = { ...tool, id: 's2', content: [{ type: 'terminal', terminalId: 't2' }] };
+  const retry = (cwd, subagent) => verificationEvidence({ timeline: [tool, second], terminals: [
+    { terminalId: 't', command: 'npm test', cwd: '/repo/api', subagent: 'worker', exitStatus: { exitCode: 1 } },
+    { terminalId: 't2', command: 'npm test', cwd, subagent, exitStatus: { exitCode: 0 } },
+  ] }).state;
+  assert.equal(retry('/repo/web', 'worker'), 'failed');
+  assert.equal(retry('/repo/api', 'other'), 'failed');
+  assert.equal(retry('/repo/api', 'worker'), 'passed');
   assert.equal(verificationEvidence(snapshot, new Set(['s2'])).state, 'notRun');
 });
 

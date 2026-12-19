@@ -55,6 +55,15 @@ type Check = {
   state: CheckState;
 };
 
+function commandDirectory(call: AcpToolCall): string | null {
+  if (!call.rawInput) return null;
+  try {
+    const input = JSON.parse(call.rawInput);
+    const dir = input?.cwd ?? input?.workdir ?? input?.workingDirectory ?? input?.working_directory;
+    return typeof dir === 'string' && dir ? dir : null;
+  } catch { return null; }
+}
+
 function commandOf(call: AcpToolCall) {
   if (call.rawInput) {
     try {
@@ -112,7 +121,7 @@ export function verificationEvidence(snapshot: Pick<AcpSessionSnapshot, 'timelin
     }
     if (item.toolKind !== 'execute' || item.status === 'pending') continue;
     const links = item.content.filter(part => part.type === 'terminal');
-    const add = (command: string | null, exit?: AcpTerminalExit | null) => {
+    const add = (command: string | null, exit?: AcpTerminalExit | null, cwd?: string, subagent?: string | null) => {
       const kind = checkKind(command);
       if (kind === 'unknown') ambiguous = true;
       if (!command || kind !== 'check') return;
@@ -120,14 +129,15 @@ export function verificationEvidence(snapshot: Pick<AcpSessionSnapshot, 'timelin
       const signal = exit?.signal ?? null;
       const failed = item.status === 'failed' || item.output?.error || signal || (exitCode != null && exitCode !== 0);
       const state = failed ? 'failed' : item.status === 'completed' && exitCode === 0 ? 'passed' : 'unknown';
-      latest.set(command, state);
+      // A successful retry only supersedes the same check on the same target.
+      latest.set(JSON.stringify([command, cwd || commandDirectory(item), item.subagent, subagent]), state);
       const safe = /--(?:token|password|secret|api[-_]?key)\b/i.test(command) ? '[…]' : handoffText(command);
       checks.push({ command: safe, itemId: item.id, state, exitCode, signal });
     };
     if (links.length) {
       for (const link of links) {
         const terminal = terminals.get(link.terminalId);
-        add(terminal?.command?.trim() || commandOf(item), terminal?.exitStatus);
+        add(terminal?.command?.trim() || commandOf(item), terminal?.exitStatus, terminal?.cwd, terminal?.subagent);
       }
     } else {
       add(commandOf(item));
