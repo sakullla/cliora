@@ -6,6 +6,7 @@
 //! settlement, and `_meta.quota.model_usage` attribution without any Codex ID
 //! branch in shared `src-tauri/src/acp/`.
 
+use crate::adapters::event_fields::str_any;
 use serde_json::Value;
 
 use crate::acp::capabilities::{
@@ -18,7 +19,7 @@ use crate::adapters::{AcpAdapterProjection, AcpSubagentProjection};
 const MAX_PLAN_ENTRIES: usize = 200;
 
 fn raw_input_object(update: &Value) -> Option<Value> {
-    let raw = update.get("rawInput").or_else(|| update.get("input"))?;
+    let raw = update.get("rawInput").filter(|field| !field.is_null()).or_else(|| update.get("input"))?;
     match raw {
         Value::Object(_) => Some(raw.clone()),
         Value::String(text) => serde_json::from_str::<Value>(text).ok().filter(Value::is_object),
@@ -27,19 +28,12 @@ fn raw_input_object(update: &Value) -> Option<Value> {
 }
 
 fn raw_output_object(update: &Value) -> Option<Value> {
-    let raw = update.get("rawOutput").or_else(|| update.get("output"))?;
+    let raw = update.get("rawOutput").filter(|field| !field.is_null()).or_else(|| update.get("output"))?;
     match raw {
         Value::Object(_) => Some(raw.clone()),
         Value::String(text) => serde_json::from_str::<Value>(text).ok().filter(Value::is_object),
         _ => None,
     }
-}
-
-fn str_any<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a str> {
-    keys.iter()
-        .find_map(|key| value.get(*key).and_then(Value::as_str))
-        .map(str::trim)
-        .filter(|text| !text.is_empty())
 }
 
 fn tool_name(update: &Value) -> Option<String> {

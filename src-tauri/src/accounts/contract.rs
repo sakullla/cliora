@@ -109,6 +109,9 @@ pub struct NativeLogin {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct NativeLoginSnapshot {
+    pub native_quota_available: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub native_quota: Option<Vec<crate::adapters::official::NativeQuotaBucket>>,
     pub tool_id: String,
     pub logins: Vec<NativeLogin>,
     pub checked_at: i64,

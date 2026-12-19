@@ -12,6 +12,7 @@ pub(crate) mod copilot;
 pub(crate) mod goose;
 mod acp_remote;
 mod contract;
+mod event_fields;
 pub(crate) mod cursor;
 pub(crate) mod deepseek;
 pub(crate) mod devin;

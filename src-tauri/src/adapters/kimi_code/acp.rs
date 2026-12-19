@@ -5,6 +5,7 @@
 //! `_meta.kimi` usage metadata strictly inside the Kimi Code adapter so shared
 //! `src-tauri/src/acp/` remains CLI-agnostic.
 
+use crate::adapters::event_fields::str_any;
 use serde_json::Value;
 
 use crate::acp::capabilities::{
@@ -18,7 +19,7 @@ const MAX_PLAN_ENTRIES: usize = 200;
 
 fn raw_input_object(update: &Value) -> Option<Value> {
     let raw = update
-        .get("rawInput")
+        .get("rawInput").filter(|field| !field.is_null())
         .or_else(|| update.get("input"))
         .or_else(|| update.get("args"))?;
     match raw {
@@ -31,7 +32,7 @@ fn raw_input_object(update: &Value) -> Option<Value> {
 }
 
 fn raw_output_object(update: &Value) -> Option<Value> {
-    let raw = update.get("rawOutput").or_else(|| update.get("output"))?;
+    let raw = update.get("rawOutput").filter(|field| !field.is_null()).or_else(|| update.get("output"))?;
     match raw {
         Value::Object(_) => Some(raw.clone()),
         Value::String(text) => serde_json::from_str::<Value>(text)
@@ -39,13 +40,6 @@ fn raw_output_object(update: &Value) -> Option<Value> {
             .filter(Value::is_object),
         _ => None,
     }
-}
-
-fn str_any<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a str> {
-    keys.iter()
-        .find_map(|key| value.get(*key).and_then(Value::as_str))
-        .map(str::trim)
-        .filter(|text| !text.is_empty())
 }
 
 fn kimi_meta(value: &Value) -> Option<&Value> {

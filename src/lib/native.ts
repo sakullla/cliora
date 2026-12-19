@@ -500,7 +500,7 @@ export const native = {
   revealNativePluginPath: (target: PluginTarget, pluginId: string, path: string | null) => command<void>('reveal_native_plugin_path', { target, pluginId, path }),
   saveNativePluginFile: (target: PluginTarget, pluginId: string, path: string, original: string, edited: string) => command<ApplyOutcome>('save_native_plugin_file', { target, pluginId, path, original, edited }),
   accountCapabilities: () => command<AccountCapability[]>('account_capabilities'),
-  discoverNativeLogins: (toolId: string) => command<NativeLoginSnapshot>('discover_native_logins', { toolId }),
+  discoverNativeLogins: (toolId: string, includeQuota = false) => command<NativeLoginSnapshot>('discover_native_logins', { toolId, ...(includeQuota ? { includeQuota } : {}) }),
   adoptNativeCodexAccount: (label: string) => command<AuthAccount>('adopt_native_codex_account', { label }),
   adoptNativeAccount: (toolId: string, label: string) => command<AuthAccount>('adopt_native_account', { toolId, label }),
   listAccounts: () => command<AuthAccount[]>('list_accounts'),

@@ -223,12 +223,14 @@ pub fn account_capabilities() -> Vec<crate::accounts::AccountCapability> {
 #[tauri::command]
 pub async fn discover_native_logins(
     app: AppHandle,
+    include_quota: Option<bool>,
     tool_id: String,
 ) -> Result<crate::accounts::NativeLoginSnapshot, ApiError> {
     let db = app.state::<AppState>().database(&app)?;
     let home = home()?;
     blocking(move || {
-        crate::accounts::discovery::discover(&db, &home, &tool_id).map_err(native_error)
+        crate::accounts::discovery::discover_current(&db, &home, &tool_id, include_quota.unwrap_or(false))
+            .map_err(native_error)
     })
     .await
 }
@@ -8003,7 +8005,7 @@ pub async fn discover_remote_native_logins(
             .filter(|adapter| adapter.remote_capabilities().accounts.state == "supported")
             .ok_or_else(|| native_error("此 CLI 未声明远程账号观察端口".into()))?;
         let logins = adapter.remote_native_logins(&target).map_err(native_error)?;
-        Ok(crate::accounts::NativeLoginSnapshot { tool_id, logins, checked_at: crate::accounts::now() })
+        Ok(crate::accounts::NativeLoginSnapshot { tool_id, logins, native_quota_available: false, native_quota: None, checked_at: crate::accounts::now() })
     }).await
 }
 

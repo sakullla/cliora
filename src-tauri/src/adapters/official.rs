@@ -32,3 +32,15 @@ pub fn get(tool: &str) -> Result<&'static dyn OfficialUsageAdapter, UsageError> 
         .and_then(|a| a.official_usage())
         .ok_or_else(|| UsageError::configuration("此 CLI 未提供官方额度适配"))
 }
+
+#[derive(Clone, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativeQuotaBucket {
+    pub label: String,
+    pub remaining: f64,
+    pub reset_at: Option<i64>,
+}
+
+pub trait NativeQuotaAdapter: Sync {
+    fn current_quota(&self, executable: &Path, context: &NativeContext) -> Result<Vec<NativeQuotaBucket>, String>;
+}

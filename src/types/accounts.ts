@@ -1,6 +1,7 @@
 export type AccountState = 'signed_out' | 'pending' | 'signed_in' | 'expired' | 'error' | 'unknown';
 export type NativeLogin = { provider: string; authKind: 'oauth' | 'api_key' | 'provider'; state: AccountState; identity: AccountIdentity | null; detail: string | null; managedAccountId: string | null };
-export type NativeLoginSnapshot = { toolId: string; logins: NativeLogin[]; checkedAt: number };
+export type NativeQuotaBucket = { label: string; remaining: number; resetAt: number | null };
+export type NativeLoginSnapshot = { nativeQuotaAvailable?: boolean; nativeQuota?: NativeQuotaBucket[]; toolId: string; logins: NativeLogin[]; checkedAt: number };
 export type AccountIdentity = { subject: string; email: string | null; plan: string | null; source: string };
 export type NativeContext = {
   id: string; toolId: string; root: string; configRoot: string; authFiles: string[];

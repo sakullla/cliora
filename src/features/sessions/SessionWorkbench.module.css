@@ -764,7 +764,7 @@
 .rail[data-docked] .session { min-height: 48px; padding-left: var(--space-2); border-radius: var(--radius-lg); }
 .rail[data-docked]:not([data-slim]) .session[aria-selected='true'] .sessionSub { color: var(--accent-ink); }
 .rail:not([data-slim]):not([data-strip]) .sessionMeta[data-task='needsYou'] .sessionState {
-  color: var(--warning); background: var(--warning-soft); padding: 2px 5px; border-radius: var(--radius-sm);
+  color: var(--warning); background: var(--warning-soft); padding: var(--space-0_5) var(--space-1_25); border-radius: var(--radius-sm);
 }
 .rail[data-docked] .sessionIconWrap { width: 28px; height: 28px; background: color-mix(in srgb, var(--text) 3.5%, transparent); box-shadow: none; }
 .rail[data-docked] .session[aria-selected='true'] .sessionIconWrap { background: color-mix(in srgb, var(--text) 4.5%, transparent); box-shadow: none; }

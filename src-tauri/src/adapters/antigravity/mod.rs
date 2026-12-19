@@ -191,7 +191,19 @@ const REMOTE_NATIVE_DOCUMENTS: &[super::RemoteNativeDocument] = &[
 
 pub struct Antigravity;
 
+mod accounts;
+
 impl CliAdapter for Antigravity {
+    fn accounts(&self) -> Option<&dyn super::accounts::AccountAdapter> {
+        Some(self)
+    }
+    fn login_args(&self) -> Option<Vec<String>> {
+        Some(vec!["login".into()])
+    }
+    fn login_hint(&self) -> &'static str {
+        "运行 agy login 进行浏览器登录，凭据由原生 CLI 管理。"
+    }
+
     fn remote_resource_layout(&self) -> super::RemoteResourceLayout {
         super::RemoteResourceLayout {
             mcp: Some(super::RemoteMcpLayout {
@@ -246,8 +258,8 @@ impl CliAdapter for Antigravity {
         )
     }
 
-    fn acp_terminal_login_args(&self) -> Option<Vec<String>> {
-        Some(vec!["--login".into()])
+    fn native_quota(&self) -> Option<&dyn super::official::NativeQuotaAdapter> {
+        Some(self)
     }
 
     fn acp_accepts_agent(&self) -> bool {
@@ -1013,9 +1025,9 @@ impl CliAdapter for Antigravity {
                 state: "available",
                 reason: "只读双根索引 conversation_summaries.db（1.3 ~/.gemini/antigravity 与 1.5.9 ~/.gemini/antigravity-cli，按会话 ID 去重）与 brain/<id>/transcript_full.jsonl；用量来自 conversations/<id>.db gen_metadata protobuf，1.5.9 缺用量库时以转录行计数降级补充（字段不符时按行跳过并降级 partial，不猜测）",
             },
-            login: None,
+            login: Some(super::LoginCapability { hint: self.login_hint() }),
             management: ManagementCapabilities {
-                accounts: false,
+                accounts: true,
                 mcp: true,
                 skills: true,
                 agents: true,
@@ -2084,13 +2096,13 @@ mod tests {
         // evidence run. Plugins: the 1.5.9 evidence run pinned the
         // ~/.gemini/config/plugins storage and the config.json ledger (see
         // plugins.rs). Typed settings: the two persisted keys of the signed-in
-        // evidence machine (see [`configuration`]). Accounts (keyring login
-        // never adopted) and official quota (/usage is a TUI panel) stay
-        // absent.
+        // evidence machine (see [`configuration`]). 1.6 exposes read-only status and manual quota.
+        // Managed credentials and scheduled usage queries remain unavailable.
         assert!(Antigravity.configuration().is_some());
         assert!(Antigravity.agents().is_some());
         assert!(Antigravity.plugins().is_some());
-        assert!(Antigravity.accounts().is_none());
+        assert!(Antigravity.accounts().unwrap().show_native_logins());
+        assert!(Antigravity.native_quota().is_some());
         assert!(Antigravity.official_usage().is_none());
         // No native file ever carries a key and no secret is written to
         // settings.json: the headless channel is env-only.
@@ -2139,9 +2151,9 @@ mod tests {
             crate::adapters::history_association_facet(&Antigravity).unwrap().state,
             "available"
         );
-        assert!(descriptor.login.is_none());
+        assert!(descriptor.login.is_some());
         assert!(descriptor.management.mcp && descriptor.management.skills);
-        assert!(!descriptor.management.accounts);
+        assert!(descriptor.management.accounts);
         assert!(descriptor.management.agents);
         assert!(descriptor.management.plugins);
         assert!(!descriptor.management.project_plugins);

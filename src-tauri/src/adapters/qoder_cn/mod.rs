@@ -102,7 +102,19 @@ fn resolve_config_root(home: &Path, directory: &str, explicit: Option<&Path>, cl
     Ok(PathBuf::from(normalized.to_string_lossy().nfc().collect::<String>()))
 }
 
+mod accounts;
+
 impl CliAdapter for QoderAdapter {
+    fn accounts(&self) -> Option<&dyn super::accounts::AccountAdapter> {
+        Some(self)
+    }
+    fn login_args(&self) -> Option<Vec<String>> {
+        Some(vec!["login".into()])
+    }
+    fn login_hint(&self) -> &'static str {
+        "运行 qoderclicn login 登录中国版账号，凭据由原生 CLI 管理。"
+    }
+
     fn remote_resource_layout(&self) -> super::RemoteResourceLayout {
         super::RemoteResourceLayout { mcp: Some(super::RemoteMcpLayout { relative: ".qoder/settings.json", format: "json", table: "mcpServers", nested: false }), skill_root: Some(".qoder/skills"), agent_root: None, agent_extension: None }
     }
@@ -371,6 +383,18 @@ impl CliAdapter for QoderAdapter {
         let value = |pointer: &str| local_settings.pointer(pointer).or_else(|| settings.pointer(pointer)).and_then(Value::as_str).map(str::to_owned);
         InspectionFields { model: value("/model/name"), reasoning_effort: value("/model/reasoningEffort"), ..InspectionFields::default() }
     }
+    fn supports_project_model_override(&self) -> bool { true }
+    fn project_model_override_range(&self) -> Option<(&'static str, &'static str)> {
+        Some(("1.1.0", "2.0.0"))
+    }
+    fn project_model_args(&self, model: Option<&str>) -> Result<Vec<String>, String> {
+        let Some(model) = model else { return Ok(vec![]) };
+        if model.trim().is_empty() || model.trim().starts_with('-') || model.chars().any(char::is_control)
+            || model.chars().count() > 200 {
+            return Err("Qoder CN 启动模型无效，请填写模型名称或 ID".into());
+        }
+        Ok(vec!["--model".into(), model.trim().into()])
+    }
     fn launch_args(&self, session: Option<&str>, mode: LaunchMode) -> Result<Vec<String>, String> {
         // The working directory is provided by the shared terminal session
         // (qoder's documented --cwd semantics); only mode flags are generated.
@@ -453,7 +477,7 @@ impl CliAdapter for QoderAdapter {
             id: self.id(),
             configuration: self.configuration().map(|port| port.describe(Scope::Global)),
             management: super::ManagementCapabilities {
-                accounts: false,
+                accounts: true,
                 mcp: self.supports_mcp(),
                 skills: self.supports_skills(),
                 agents: self.agents().is_some_and(|port| port.capability().supported),
@@ -465,10 +489,10 @@ impl CliAdapter for QoderAdapter {
                 memory: self.published_memory(),
                 memory_reason: "",
             },
-            login: None,
+            login: Some(super::LoginCapability { hint: self.login_hint() }),
             name: self.name(),
             interface_formats: self.interface_formats(),
-            project_model_override: false,
+            project_model_override: self.supports_project_model_override(),
             yolo_available: self.launch_args(None, LaunchMode::Yolo).is_ok(),
             launch_form: self.launch_form(),
             native_config: Facet {

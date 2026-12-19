@@ -24,7 +24,7 @@
 /* An expanded install panel can be tall; let it scroll with the page instead of pinning it. */
 .chrome:has(.chromeInstall details[open]) { position: relative; background: var(--surface); backdrop-filter: none; }
 
-.chromeHead { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; min-width: 0; }
+.chromeHead { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; min-width: 0; }
 .chromeTitle {
   grid-column: 1;
   display: flex;

@@ -544,3 +544,10 @@ extensions:
         }
     }
 }
+
+/// A read-only process launched from the user's home. No auth file can be adopted.
+pub fn status_context(id: &str, home: &std::path::Path) -> NativeContext {
+    let mut ctx = context(id, home.to_path_buf(), "");
+    ctx.auth_files.clear();
+    ctx
+}

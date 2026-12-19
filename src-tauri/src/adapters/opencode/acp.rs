@@ -5,6 +5,7 @@
 //! notices, and `_meta.opencode` / `_meta.tokens` usage attribution strictly
 //! inside the OpenCode adapter so shared `src-tauri/src/acp/` stays CLI-agnostic.
 
+use crate::adapters::event_fields::str_any;
 use serde_json::Value;
 
 use crate::acp::capabilities::{
@@ -18,7 +19,7 @@ const MAX_PLAN_ENTRIES: usize = 200;
 
 fn raw_input_object(update: &Value) -> Option<Value> {
     let raw = update
-        .get("rawInput")
+        .get("rawInput").filter(|field| !field.is_null())
         .or_else(|| update.get("input"))
         .or_else(|| update.get("args"))?;
     match raw {
@@ -31,7 +32,7 @@ fn raw_input_object(update: &Value) -> Option<Value> {
 }
 
 fn raw_output_object(update: &Value) -> Option<Value> {
-    let raw = update.get("rawOutput").or_else(|| update.get("output"))?;
+    let raw = update.get("rawOutput").filter(|field| !field.is_null()).or_else(|| update.get("output"))?;
     match raw {
         Value::Object(_) => Some(raw.clone()),
         Value::String(text) => serde_json::from_str::<Value>(text)
@@ -39,13 +40,6 @@ fn raw_output_object(update: &Value) -> Option<Value> {
             .filter(Value::is_object),
         _ => None,
     }
-}
-
-fn str_any<'a>(value: &'a Value, keys: &[&str]) -> Option<&'a str> {
-    keys.iter()
-        .find_map(|key| value.get(*key).and_then(Value::as_str))
-        .map(str::trim)
-        .filter(|text| !text.is_empty())
 }
 
 fn opencode_meta(value: &Value) -> Option<&Value> {
@@ -322,6 +316,18 @@ mod tests {
     fn fixture() -> Value {
         serde_json::from_str(include_str!("../../../../tests/fixtures/acp/opencode-v1-v2.json"))
             .expect("valid opencode fixture")
+    }
+
+    #[test]
+    fn null_raw_input_and_empty_label_keep_the_plan_visible() {
+        let update = serde_json::json!({
+            "toolName": " ", "name": "todowrite", "rawInput": null,
+            "input": {"todos": [{"content":" ", "step":"Run checks"}]}
+        });
+        let Some(AcpAdapterProjection::PlanSteps { entries, .. }) = normalize_tool_call(&update) else {
+            panic!("missing plan");
+        };
+        assert_eq!(entries[0].content, "Run checks");
     }
 
     #[test]

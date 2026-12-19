@@ -1,3 +1,4 @@
+import { ToolHealth } from './ToolHealth';
 import { useRemoteReads, RemoteReadStatus, RemoteReadVisibility } from '../../lib/remoteReads';
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -775,6 +776,10 @@ export function ToolWorkspacePage({ managedTools, remoteTargetId = 'local', init
     <div className={styles.chromeHead} data-tools-chrome-head>
       {toolHeading}
       {workspace && <div className={styles.chromeInstall}><InstallPanel toolName={descriptor.name} heading={false} collapsed={resource !== 'config'} probe={workspace.probe} acp={descriptor.acp} remoteTargetId={isRemote ? remoteTargetId : null} acpRefreshToken={acpRefreshToken} customPath={customPath} busy={busy} loading={loading} onCustomPath={setCustomPath} onSavePath={() => void savePath()} onMaintain={(action, source, lineVersion, target) => void maintain(action, source, false, lineVersion, target)} onMaintainAcp={(action, options) => void maintain(action, undefined, false, undefined, options?.target, options?.from)} onUsePath={path => void usePath(path)} /></div>}
+      {workspace?.probe.tool === toolId && <ToolHealth key={context} tool={descriptor} workspace={workspace}
+        remote={isRemote} source={[liveText.label, liveText.value].filter(Boolean).join(' · ')} loading={loading}
+        retry={() => void reload(toolId, scope, projectPath, true)} openConfig={() => void switchResource('config')}
+        openAccounts={supported.accounts ? () => void switchResource('accounts') : undefined} />}
     </div>
     <div className={styles.taskBar} data-tools-taskbar><div className={styles.views} role="tablist" aria-label={t('tools.workspace.tasksAria')} onKeyDown={navigateChoices}>{resourceViews.filter((id) => supported[id]).map((id) => { const label = t(`tools.workspace.view.${id}`); const shortcutIndex = resourceViews.findIndex((view) => view === id) + 1; return <button role="tab" key={id} id={`tools-${id}-tab`} aria-controls={`tools-${id}-panel`} aria-selected={resource === id} aria-keyshortcuts={`Alt+${shortcutIndex}`} tabIndex={resource === id ? 0 : -1} title={t('tools.workspace.viewTitle', { label, index: shortcutIndex })} className={resource === id ? styles.selected : ''} onClick={() => void switchResource(id)}>{label}</button>; })}</div><div className={styles.scopeBar} data-tools-scope hidden={resource === 'memory'}><FilterSelect className={styles.projectSelect} label={t('tools.workspace.scopeLabel')} value={scope === 'global' ? '__global__' : projectPath} forceSearch searchLabel={t('home.launcher.searchLabel')} options={scopeOptions} onChange={value => void switchScope(value === '__global__' ? 'global' : 'project', value === '__global__' ? '' : value)} onPickFolder={() => void pickProject()} pickFolderLabel={t('common.filterSelect.pickFolder')} /></div></div>
     </div>

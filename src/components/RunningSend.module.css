@@ -2,9 +2,9 @@
   display: inline-flex;
   flex: none;
   align-items: stretch;
-  border-radius: 9px;
-  background: var(--accent, #087859);
-  color: var(--on-accent, white);
+  border-radius: var(--radius-lg);
+  background: var(--accent);
+  color: var(--on-accent);
   overflow: hidden;
 }
 .group > button, .dialog button {
@@ -12,7 +12,7 @@
   align-items: center;
   justify-content: center;
   min-height: 32px;
-  padding: 0 11px;
+  padding: 0 var(--space-2_5);
   border: none;
   font: inherit;
   font-size: 13px;
@@ -24,29 +24,29 @@
 }
 .group > button + button {
   border-inline-start: 1px solid color-mix(in srgb, currentColor 26%, transparent);
-  padding: 0 8px;
+  padding: 0 var(--space-2);
 }
-.group[data-mobile] > button { min-height: 38px; min-width: 38px; padding-inline: 9px; }
-.group > button:hover { background: #0002; }
+.group[data-mobile] > button { min-height: 38px; min-width: 38px; padding-inline: var(--space-2); }
+.group > button:hover { background: color-mix(in srgb, currentColor 12%, transparent); }
 .group > button:focus-visible { outline: 2px solid currentColor; outline-offset: -4px; }
 .group > button:disabled { opacity: .65; cursor: wait; }
 .dialog {
   margin: auto;
-  padding: 22px;
-  border: 1px solid var(--border, #8884);
-  border-radius: 16px;
+  padding: var(--space-6);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-2xl);
   background: var(--surface, Canvas);
   color: var(--text, CanvasText);
   width: min(360px, 90vw);
-  box-shadow: 0 18px 60px #0002;
+  box-shadow: var(--shadow-lg);
 }
-.dialog::backdrop { background: #10182266; }
+.dialog::backdrop { background: var(--overlay); }
 .dialog strong { font-size: 16px; }
-.dialog p { font-size: 14px; line-height: 1.6; margin: 10px 0 20px; }
-.dialog > div { display: flex; justify-content: end; gap: 10px; }
-.dialog button { min-height: 40px; border-radius: 9px; background: #8882; }
-.dialog button[data-confirm] { background: #b83730; color: white; }
+.dialog p { font-size: 14px; line-height: 1.6; margin: var(--space-2_5) 0 var(--space-5); }
+.dialog > div { display: flex; justify-content: end; gap: var(--space-2_5); }
+.dialog button { min-height: 40px; border-radius: var(--radius-lg); background: var(--surface-2); }
+.dialog button[data-confirm] { background: var(--danger); color: var(--on-danger); }
 
 .dialog { max-height: 85dvh; overflow: auto; overflow-wrap: anywhere; }
-.dialog ul { max-height: 32dvh; overflow: auto; font: 12px/1.7 monospace; padding-inline-start: 18px; }
+.dialog ul { max-height: 32dvh; overflow: auto; font: 12px/1.7 monospace; padding-inline-start: var(--space-5); }
 .dialog li { white-space: pre-wrap; }

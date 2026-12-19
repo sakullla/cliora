@@ -191,6 +191,14 @@ pub(crate) fn run(
     context: &NativeContext,
     args: &[&str],
 ) -> Result<(bool, Vec<u8>), String> {
+    run_status(executable, context, args).map(|(code, bytes)| (code == Some(0), bytes))
+}
+
+pub(crate) fn run_status(
+    executable: &Path,
+    context: &NativeContext,
+    args: &[&str],
+) -> Result<(Option<i32>, Vec<u8>), String> {
     let _permit = ProbePermit::acquire()?;
     let mut process = Process(
         command(executable, context, args)?
@@ -222,7 +230,7 @@ pub(crate) fn run(
         }
         std::thread::sleep(Duration::from_millis(25));
     };
-    Ok((status.success(), bytes))
+    Ok((status.code(), bytes))
 }
 
 pub(crate) fn output(

@@ -15,6 +15,11 @@ async function setup(page: Page) {
       // Each scope answers with its own saved profile so a stale row would be visible.
       const scope = args.scope === 'project' ? 'project' : 'global';
       if (command === 'get_registered_tool_workspace') return { probe: { tool: args.toolId, selectedPath: '/fixture/cli', installations: [], nativeFiles: [], nativeWrites: { state: 'supported', reason: '' }, interfaceFormats: ['openai_responses'], providerPresets: [], dependencies: [] }, profiles: [{ id: `${scope}-config`, tool: args.toolId, name: scope === 'project' ? '项目配置项' : '全局配置项', version: 1, revision: `${scope}-1`, inheritCommon: false, files: {}, suppressed: {}, nativeCredentials: {}, connection: null }], binding: null, common: null, snapshots: [], recoveryNeeded: [], customPath: null };
+      if (command === 'discover_native_logins') return {
+        toolId: args.toolId, nativeQuotaAvailable: true, checkedAt: 1782000000,
+        logins: [{ state: 'signed_in', authKind: 'oauth', provider: 'Mock', detail: 'Native login' }],
+        nativeQuota: args.includeQuota ? [{ label: 'Daily', remaining: 0.625, resetAt: 1782100000000 }] : undefined,
+      };
       if (command === 'account_capabilities') return [{ toolId: 'supported', managedLogin: true, methods: ['browser'], reason: 'fixture' }];
       if (command === 'scan_native_plugins') return { target: args.target, capability: { version: '1.0.0', sources: 'package', actions: ['install'], project: false, detail: '' }, entries: [], baseline: 'fixture', detail: '' };
       if (['list_accounts', 'list_usage_queries', 'list_usage_cache', 'usage_presets'].includes(command)) return [];
@@ -95,4 +100,24 @@ test('capability tabs follow the keyboard and never land on a hidden capability'
   // 配置 is the only capability here, so the move stays on it instead of selecting a hidden tab.
   await expect(config).toHaveAttribute('aria-selected', 'true');
   await expect(page.getByRole('tab')).toHaveCount(1);
+});
+
+test('tool diagnostics opens the right account and only reads live quota on request', async ({ page }) => {
+  await setup(page);
+  await page.getByRole('button', { name: '工具诊断' }).click();
+  const dialog = page.getByRole('dialog', { name: '工具诊断' });
+  await expect(dialog).toContainText('配置来源');
+  await dialog.getByRole('button', { name: '检查账号' }).click();
+  const quota = page.getByRole('button', { name: '查询额度' });
+  await expect(quota).toBeVisible();
+  await expect(page.getByText('剩余 62.5%')).toHaveCount(0);
+  await quota.click();
+  await expect(page.getByText('剩余 62.5%')).toBeVisible();
+  expect(await page.evaluate(() => (window as any).capabilitiesHarness.calls.filter(
+    (item: any) => item.command === 'discover_native_logins' && item.args.includeQuota,
+  ))).toHaveLength(1);
+  await openCli(page, 'Unsupported CLI');
+  await expect(quota).toHaveCount(0);
+  await page.getByRole('button', { name: '工具诊断' }).click();
+  await expect(dialog.getByRole('button', { name: '检查账号' })).toHaveCount(0);
 });

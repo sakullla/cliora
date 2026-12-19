@@ -306,7 +306,8 @@ function AccountRow({ account, run, isCurrent, busy, capability, method, remote,
   </li>;
 }
 export function AccountsPanel({ toolId, state, onOpenProfile, onOpenUsage }: { toolId: string; state: ReturnType<typeof useAccounts> } & AccountNavigation) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const zh = i18n.language.startsWith('zh');
   const metadata = uiAdapterFor(toolId).accounts;
   const currentTool = useRef(toolId); currentTool.current = toolId;
   const live = useRef(true); useEffect(() => { live.current = true; return () => { live.current = false; }; }, []);
@@ -322,13 +323,14 @@ export function AccountsPanel({ toolId, state, onOpenProfile, onOpenUsage }: { t
   const discoverySequence = useRef(0);
   const remote = state.remote;
   const remoteReads = useRemoteReads(state.remoteTargetId, toolId);
-  async function discover() {
+  async function discover(includeQuota = false) {
+    setNativeLogins(previous => previous?.nativeQuota ? { ...previous, nativeQuota: undefined } : previous);
     const sequence = ++discoverySequence.current;
     setNativeLoading(true); setNativeError('');
     try {
       const value = state.remoteTargetId
         ? await remoteReads.native.discoverRemoteNativeLogins(state.remoteTargetId, toolId, { fresh: true })
-        : await readNativeLogins(toolId);
+        : includeQuota ? await native.discoverNativeLogins(toolId, true) : await readNativeLogins(toolId);
       if (live.current && discoverySequence.current === sequence) setNativeLogins(value);
     }
     catch (value) { if (live.current && discoverySequence.current === sequence) setNativeError(errorText(value, t('tools.accounts.nativeReadFailed'))); }
@@ -349,6 +351,26 @@ export function AccountsPanel({ toolId, state, onOpenProfile, onOpenUsage }: { t
     {!nativeAvailable && <p role="alert">{t('tools.accounts.nativeOnly')}</p>}
     <section className={accountStyles.nativeLogin} aria-label={t('tools.accounts.nativeTitle')}><div className={styles.header}><div><h3>{t('tools.accounts.nativeTitle')}</h3>{!remote && <p>{metadata?.nativeDescription ?? t('tools.accounts.nativeDefaultDescription')}</p>}</div><div className={styles.actions}><span className={accountStyles.readOnlyTag}>{t('tools.accounts.nativeReadOnly')}</span><Button variant="ghost" size="sm" disabled={!remoteReads.active || nativeLoading || !nativeAvailable} onClick={() => void discover()}>{nativeLoading ? t('tools.accounts.nativeChecking') : t('tools.accounts.nativeCheck')}</Button></div></div>
       {nativeLoading && !nativeLogins && <div className={accountStyles.nativeLoading} role="status" aria-label={t('tools.accounts.nativeLoading')}><NativeLoginSkeleton /></div>}
+      {!remote && nativeLogins?.toolId === toolId && nativeLogins.nativeQuotaAvailable
+        && nativeLogins.logins.some(login => login.state === 'signed_in') && (
+        <section className={accountStyles.quota} aria-busy={nativeLoading}>
+          <div className={styles.header}>
+            <h4>{zh ? '当前 CLI 登录的官方额度' : 'Official quota for the current CLI login'}</h4>
+            <Button size="sm" disabled={!remoteReads.active || nativeLoading} onClick={() => void discover(true)}>
+              {zh ? '查询额度' : 'Check quota'}
+            </Button>
+          </div>
+          {nativeLogins.nativeQuota?.map(({ label, remaining, resetAt }, index) => (
+            <label key={index}>
+              <span>{label}</span>
+              <progress value={remaining} max={1} />
+              <strong>{zh ? '剩余 ' : ''}{Number((remaining * 100).toFixed(1))}%{zh ? '' : ' left'}</strong>
+              {resetAt != null && <small>{zh ? '重置于 ' : 'Resets '}{new Date(resetAt).toLocaleString(i18n.language)}</small>}
+            </label>
+          ))}
+          {nativeLogins.nativeQuota && <small>{zh ? '查询于 ' : 'Checked '}{new Date(nativeLogins.checkedAt * 1000).toLocaleString(i18n.language)}</small>}
+        </section>
+      )}
       {nativeError && <p role="alert">{nativeError}</p>}
       {nativeLogins && !nativeLogins.logins.length && (!state.loading && !state.accounts.length
         ? <EmptyState icon="monitor" title={t('tools.accounts.nativeEmptyTitle')} detail={t('tools.accounts.nativeEmpty')} action={<Button variant="primary" disabled={!remoteReads.active || nativeLoading || !nativeAvailable} onClick={() => void discover()}>{t('tools.accounts.rediscover')}</Button>} />

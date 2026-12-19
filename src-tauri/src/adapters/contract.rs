@@ -2046,6 +2046,11 @@ pub trait CliAdapter: Sync {
         )
     }
     fn supports_skills(&self) -> bool { false }
+    /// On-demand quota for the CLI's current native login. Never bound to a
+    /// profile or cached under a managed identity.
+    fn native_quota(&self) -> Option<&dyn super::official::NativeQuotaAdapter> {
+        None
+    }
     fn official_usage(&self) -> Option<&dyn super::official::OfficialUsageAdapter> {
         None
     }

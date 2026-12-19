@@ -153,12 +153,18 @@ fn five_added_adapters_declare_their_delivered_dimensions() {
         let adapter = registry.get(id).unwrap();
         let descriptor = adapter.descriptor();
         assert_eq!(descriptor.id, id);
-        // Nothing fabricated: none of the five ships an official quota
-        // adapter, managed accounts or a login surface.
-        assert!(adapter.official_usage().is_none(), "{id} 不声明官方额度");
-        assert!(adapter.accounts().is_none(), "{id} 不声明账号代管");
-        assert!(descriptor.login.is_none(), "{id} 不声明登录");
-        assert!(!descriptor.management.accounts);
+        assert!(adapter.official_usage().is_none(), "{id} 无托管账号官方额度");
+        assert_eq!(adapter.native_quota().is_some(), id == "antigravity");
+        assert_eq!(descriptor.management.accounts, id == "qoder_cn");
+        assert_eq!(descriptor.login.is_some(), id == "qoder_cn");
+        if id == "qoder_cn" {
+            let accounts = adapter.accounts().unwrap();
+            assert!(accounts.show_native_logins());
+            assert!(!accounts.capability().managed_login);
+            assert!(!accounts.capability().import_native);
+        } else {
+            assert!(adapter.accounts().is_none());
+        }
         // Config editing, launching and MCP/Skills resources are delivered by
         // all five additions.
         assert!(adapter.supports_mcp(), "{id} 应交付 MCP");
@@ -381,11 +387,18 @@ fn six_added_adapters_declare_their_delivered_dimensions() {
         ] {
             assert_eq!(facet.state, "available", "{id} 的 {dimension} 状态");
         }
-        // Nothing fabricated: no quota, accounts or login surface anywhere.
-        assert!(adapter.accounts().is_none(), "{id} 不声明账号代管");
-        assert!(adapter.official_usage().is_none(), "{id} 不声明官方额度");
-        assert!(descriptor.login.is_none(), "{id} 不声明登录");
-        assert!(!descriptor.management.accounts, "{id} 无账号管理");
+        assert!(adapter.official_usage().is_none(), "{id} 无托管账号官方额度");
+        assert_eq!(adapter.native_quota().is_some(), id == "antigravity");
+        assert_eq!(descriptor.management.accounts, id == "antigravity");
+        assert_eq!(descriptor.login.is_some(), id == "antigravity");
+        if id == "antigravity" {
+            let accounts = adapter.accounts().unwrap();
+            assert!(accounts.show_native_logins());
+            assert!(!accounts.capability().managed_login);
+            assert!(!accounts.capability().import_native);
+        } else {
+            assert!(adapter.accounts().is_none());
+        }
         assert_eq!(
             descriptor.management.plugins,
             adapter
@@ -2048,4 +2061,36 @@ fn omp_registers_default_off_with_verified_lifecycle_only() {
     );
     assert!(pi.accounts().is_some());
     assert!(pi.descriptor().configuration.is_some());
+}
+
+#[test]
+fn published_management_matches_runtime_ports() {
+    for adapter in Registry::builtins().iter() {
+        let descriptor = crate::adapters::PublishedDescriptor::from_adapter(adapter);
+        let accounts = adapter.accounts().map(|a| a.capability());
+        let manual = adapter.native_quota().is_some();
+        if manual {
+            let native = adapter.accounts().expect("native quota requires a login observer");
+            assert!(native.show_native_logins(), "{}", adapter.id());
+            assert!(descriptor.descriptor.management.accounts);
+        }
+        if descriptor.descriptor.management.accounts {
+            assert!(accounts.is_some(), "{} missing account port", adapter.id());
+        }
+        let acp = descriptor.descriptor.acp;
+        if acp.state == "supported" {
+            assert_eq!(acp.evidence, "interactive", "{}", adapter.id());
+        }
+        if std::env::var_os("CLIORA_PRINT_CAPABILITIES").is_some() {
+            println!("CLIORA_PORTS {}", serde_json::json!({
+                "id": adapter.id(),
+                "descriptor": descriptor,
+                "observer": adapter.accounts().is_some_and(|a| a.show_native_logins()),
+                "managed": accounts.is_some_and(|a| a.managed_login),
+                "nativeQuota": manual,
+                "official": adapter.official_usage().is_some(),
+                "remoteHistory": adapter.remote_history_layout().is_some()
+            }));
+        }
+    }
 }
