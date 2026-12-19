@@ -10,6 +10,7 @@
 //! credentials resolve from `api_key` inside config.toml (no shell env). See
 //! docs/sakullla-workflow/2026-10-03-new-cli-adapters-default-off for sources.
 
+mod acp;
 pub(crate) mod configuration;
 pub(crate) mod memory;
 pub(crate) mod agents;
@@ -125,6 +126,22 @@ impl CliAdapter for KimiCode {
                 yolo: Some(super::AcpYolo::Client),
             },
         )
+    }
+
+    fn acp_user_question(&self, tool: &Value) -> bool {
+        acp::is_user_question(tool)
+    }
+
+    fn acp_normalize_tool_call(&self, update: &Value) -> Option<super::AcpAdapterProjection> {
+        acp::normalize_tool_call(update)
+    }
+
+    fn acp_normalize_notification(&self, method: &str, params: &Value) -> Option<super::AcpAdapterProjection> {
+        acp::normalize_notification(method, params)
+    }
+
+    fn acp_extract_usage_meta(&self, update: &Value) -> Option<crate::acp::AcpUsageMeta> {
+        acp::extract_usage_meta(update)
     }
 
     fn npm_package(&self) -> &'static str {

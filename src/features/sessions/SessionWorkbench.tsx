@@ -88,6 +88,7 @@ import {
 import { readAcpContextTarget, type AcpContextActions } from './acp/acpContextTarget';
 import type {
   AcpAttachment,
+  AcpCustomAgentSummary,
   AcpEndpointSummary,
   AcpEvent,
   AcpInitialSetting,
@@ -95,6 +96,7 @@ import type {
   AcpProtocolPreference,
   AcpSessionEnvironment,
   AcpSessionSnapshot,
+  CustomAgentLaunchOptions,
   AcpSystemPromptMode,
   EndpointLaunchOptions,
 } from '../../types/acp';
@@ -1168,6 +1170,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   /** A saved endpoint is a launch source of its own: it has no local tool or
    *  directory, and it is never replaced by one when it fails. */
   const [endpointRows, setEndpointRows] = useState<AcpEndpointSummary[]>([]);
+  const [customAgentRows, setCustomAgentRows] = useState<AcpCustomAgentSummary[]>([]);
   const [endpointId, setEndpointId] = useState('');
   /** In-memory session environment (additionalDirectories, systemPrompt, mcpServers) launched in this window so clones inherit it without persisting credentials. */
   const acpEnvironmentsRef = useRef<Map<string, AcpSessionEnvironment>>(new Map());
@@ -1990,8 +1993,41 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     // The host switch changes where a CLI runs. It does not change which CLI
     // choices are available in the launcher. Remote probing is shown on the
     // quick-start page, but must never hide options from the normal launcher.
-    () => tools.filter((item) => item.launchForm !== 'desktop' && item.launch?.state !== 'unsupported'),
-    [tools],
+    () => {
+      const builtIn = tools.filter((item) => item.launchForm !== 'desktop' && item.launch?.state !== 'unsupported');
+      if (activeTargetId !== 'local' || customAgentRows.length === 0) return builtIn;
+      const customDescriptors: AdapterDescriptor[] = customAgentRows.map((agent) => ({
+        id: agent.toolId,
+        name: agent.name,
+        interfaceFormats: [],
+        projectModelOverride: false,
+        yoloAvailable: true,
+        launchForm: 'terminal',
+        nativeConfig: { state: 'unsupported', reason: '' },
+        launch: { state: 'supported', reason: '' },
+        resume: { state: 'unsupported', reason: '' },
+        resources: { state: 'unsupported', reason: '' },
+        history: { state: 'unsupported', reason: '' },
+        acp: {
+          state: 'supported',
+          evidence: 'handshake',
+          reason: agent.description ?? '',
+          defaultProtocol: 'auto',
+          entry: {
+            executable: agent.command,
+            args: agent.args,
+            origin: 'native',
+            environment: { set: [], bindInstallation: [], remove: [] },
+            versionRangeReason: '',
+            capabilities: { session: true, authorization: true, cancel: true, resume: true },
+            rejectsSystemProgram: false,
+            yolo: { kind: 'client' },
+          },
+        },
+      }));
+      return [...builtIn, ...customDescriptors];
+    },
+    [tools, activeTargetId, customAgentRows],
   );
   const effectiveLaunchToolId = useMemo(
     () => terminalTools.some((item) => item.id === launchToolId) ? launchToolId : terminalTools[0]?.id ?? '',
@@ -2606,6 +2642,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     setMode: (id, modeId) => acp.setMode(id, modeId),
     setConfig: (id, configId, value) => acp.setConfig(id, configId, value),
     setAutoApprove: (id, enabled) => acp.setAutoApprove(id, enabled),
+    setPermissionProfile: (id, profile) => acp.setPermissionProfile(id, profile),
     addPermissionRule: async (id, requestId) => { await acp.addPermissionRule(id, requestId); },
     authenticate: (id, methodId) => acp.authenticate(id, methodId),
     loginTerminal: async (id) => { const row = acpSessionRow(id); if (row) await launchInDirectory(row, 'terminal', true); },
@@ -3888,6 +3925,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     void acp.endpoints().then((rows) => {
       if (live) setEndpointRows(Array.isArray(rows) ? rows : []);
     }).catch(() => { if (live) setEndpointRows([]); });
+    void acp.customAgentsEnabled().then((rows) => {
+      if (live) setCustomAgentRows(Array.isArray(rows) ? rows : []);
+    }).catch(() => { if (live) setCustomAgentRows([]); });
     return () => { live = false; };
   }, [launcherOpen]);
 
@@ -4294,6 +4334,41 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       // The dialog's own choice decides this launch. It only falls back to the
       // saved preference when that preference picked the worktree and no base can
       // be confirmed, which keeps the historical plain-directory behaviour.
+      if (effectiveLaunchToolId.startsWith('custom:') && !remoteLaunch) {
+        const resolvedDirectory = dialogPrepareDirectory() ?? '';
+        const servers = acpServerSpecs();
+        const effectiveInitialSettings = launchInitialSettings(
+          acpInitialSettings,
+          readAcpConfigCatalog(effectiveLaunchToolId, acpProtocol),
+        );
+        const hasEnv = acpDirectories.length > 0 || !!acpPrompt.trim() || servers.length > 0 || effectiveInitialSettings.length > 0;
+        const customOptions: CustomAgentLaunchOptions = {
+          protocol: acpProtocol,
+          mode: launchMode,
+          projectId,
+          initialPrompt: promptText,
+          ...(hasEnv ? {
+            sessionEnvironment: {
+              ...(acpDirectories.length ? { additionalDirectories: acpDirectories } : {}),
+              ...(acpPrompt.trim() ? { systemPrompt: { text: acpPrompt.trim(), mode: acpPromptMode } } : {}),
+              ...(servers.length ? { mcpServers: servers } : {}),
+              ...(effectiveInitialSettings.length ? { initialSettings: effectiveInitialSettings } : {}),
+            },
+          } : {}),
+        };
+        const snapshot = await acp.startCustomAgent(effectiveLaunchToolId, resolvedDirectory, customOptions);
+        if (customOptions.sessionEnvironment) acpEnvironmentsRef.current.set(snapshot.id, customOptions.sessionEnvironment);
+        if (prefillOnly && rawDraft.trim()) writeAcpDraft(snapshot.id, rawDraft);
+        registerConversation(snapshot);
+        onFailure(null);
+        dialogPrefillDraftOnly.current = false;
+        setNewDialogOpen(false);
+        setInitialPrompt('');
+        setInitialAttachments([]);
+        pendingSelectionId.current = snapshot.id;
+        setSelectedId(snapshot.id);
+        return;
+      }
       const wantsWorktree = !remoteLaunch && !resume && useWorkbench && dialogPlace === 'worktree';
       const target = wantsWorktree ? dialogPrepareDirectory() : null;
       // The creation always follows the current task text, so a preview left over

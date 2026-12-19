@@ -265,6 +265,10 @@ pub struct AcpToolCall {
     pub turn_id: String,
     pub subagent: Option<String>,
     pub permission: Option<AcpPermissionRequest>,
+    /// Set when Cliora's tiered permission profile auto-approved this call
+    /// without prompting (R14).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auto_allowed: Option<super::permission_profile::AcpProfileBasis>,
 }
 
 /// A tool result read from `rawOutput`. `error` marks a result the tool itself
@@ -298,6 +302,9 @@ pub struct AcpNotice {
     /// The stored rule a `rule_allowed` notice was allowed by.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub rule: Option<super::permission_rules::AcpRuleBasis>,
+    /// The tiered permission profile basis on a `profile_allowed` or `yolo_allowed` notice (R14).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub profile: Option<super::permission_profile::AcpProfileBasis>,
 }
 
 /// The end of one turn and its reason, from the closed set the host reports.
@@ -1796,6 +1803,7 @@ impl Timeline {
                 subagent: subagent.map(ToOwned::to_owned),
                 capabilities: Vec::new(),
                 permission: None,
+                auto_allowed: None,
             },
         };
         merge_tool(&mut call, update);
@@ -1833,6 +1841,7 @@ impl Timeline {
                 subagent: subagent.map(ToOwned::to_owned),
                 capabilities: Vec::new(),
                 permission: None,
+                auto_allowed: None,
             },
         };
         merge_tool_v2(&mut call, update, media);
@@ -1868,6 +1877,7 @@ impl Timeline {
                 subagent: subagent.map(ToOwned::to_owned),
                 capabilities: Vec::new(),
                 permission: None,
+                auto_allowed: None,
             },
         };
         let block = update.get("content").filter(|value| !value.is_null());
@@ -2266,6 +2276,17 @@ impl Timeline {
         Some(call.clone())
     }
 
+    pub fn set_tool_auto_allowed(
+        &mut self,
+        id: &str,
+        basis: Option<super::permission_profile::AcpProfileBasis>,
+    ) -> Option<AcpToolCall> {
+        let index = self.position(id)?;
+        let AcpTimelineItem::Tool(call) = &mut self.items[index] else { return None };
+        call.auto_allowed = basis;
+        Some(call.clone())
+    }
+
     /// Pi UI questions are synthetic tool calls with no later completion event.
     pub fn finish_permission(&mut self, id: &str, answer: Option<&str>) -> Option<AcpToolCall> {
         let AcpTimelineItem::Tool(call) = self.get(id)? else { return None };
@@ -2412,6 +2433,7 @@ impl Timeline {
             source: "host",
             subagent: None,
             rule: None,
+            profile: None,
         });
         if let Some(position) = self.position(TRIMMED_NOTICE_ID) {
             self.weight = self.weight.saturating_sub(self.items[position].weight());

@@ -203,6 +203,18 @@ export type AcpPermissionRule = {
   createdAt: number;
 };
 
+/** Shared-service tiered permission profile (R14). */
+export type AcpPermissionProfile = 'manual' | 'workspace_safe' | 'auto_yolo';
+
+/** Transparent audit basis for a request auto-allowed by Cliora's tiered permission profile (R14). */
+export type AcpProfileBasis = {
+  profile: AcpPermissionProfile;
+  reasonCode: string;
+  toolKind: string;
+  target?: string;
+  summary: string;
+};
+
 /** The rule a `rule_allowed` notice was allowed by. */
 export type AcpRuleBasis = {
   ruleId: string;
@@ -241,6 +253,8 @@ export type AcpToolCall = {
   turnId: string;
   subagent: string | null;
   permission: AcpPermissionRequest | null;
+  /** Set when Cliora's tiered permission profile auto-approved this call (R14). */
+  autoAllowed?: AcpProfileBasis | null;
 };
 
 /** A notice in the conversation. `code` is stable ('trimmed' marks dropped
@@ -256,6 +270,8 @@ export type AcpNotice = {
   subagent: string | null;
   /** On a `rule_allowed` notice: the saved rule that allowed the request. */
   rule?: AcpRuleBasis;
+  /** On a `profile_allowed` or `yolo_allowed` notice: the tiered profile basis (R14). */
+  profile?: AcpProfileBasis;
 };
 
 export type AcpTurnReason = 'end_turn' | 'limit' | 'refusal' | 'cancelled' | 'disconnected' | 'failed' | 'unknown';
@@ -845,6 +861,10 @@ export type AcpSessionSnapshot = {
   autoApprove?: boolean;
   /** Whether `autoApprove` may be switched while running (the entry's YOLO is the host's own). */
   autoApproveToggle?: boolean;
+  /** Active shared-service tiered permission profile (R14). */
+  permissionProfile?: AcpPermissionProfile;
+  /** True when launched in YOLO with a runtime-locked adapter (`AcpYolo::Args`/`Mode`) (R14). */
+  permissionProfileLocked?: boolean;
   /** Unix timestamp (ms) when the session entered `stopping`; null/absent otherwise (ADR-12). */
   stoppingSince?: number | null;
 };
@@ -1148,4 +1168,99 @@ export type AcpUndoResult = {
   reason: string | null;
   /** Paths written back; for changed_since_revert the paths edited since the revert. */
   paths: string[];
+};
+
+/** One environment variable on a custom local stdio ACP agent (R16). */
+export type AcpCustomAgentEnvVar = {
+  key: string;
+  value?: string | null;
+  credentialReference?: string | null;
+};
+
+/** Full local desktop configuration for a custom stdio ACP agent (R16). */
+export type AcpCustomAgent = {
+  id: string;
+  name: string;
+  command: string;
+  args: string[];
+  cwd?: string | null;
+  env: AcpCustomAgentEnvVar[];
+  probeCapabilities: boolean;
+  enabled: boolean;
+  confirmed: boolean;
+  sourceUrl?: string | null;
+  packageSpec?: string | null;
+  version?: string | null;
+  description?: string | null;
+  updatedAt: number;
+};
+
+/** Read-only sanitized summary for launcher & mobile `LaunchCatalog` (R16). */
+export type AcpCustomAgentSummary = {
+  id: string;
+  toolId: string;
+  name: string;
+  command: string;
+  args: string[];
+  enabled: boolean;
+  confirmed: boolean;
+  sourceUrl?: string | null;
+  packageSpec?: string | null;
+  version?: string | null;
+  description?: string | null;
+};
+
+/** Outcome of a real stdio JSON-RPC `initialize` handshake test (R16). */
+export type CustomAgentHandshakeResult = {
+  ok: boolean;
+  agentName: string | null;
+  agentVersion: string | null;
+  protocolVersion: number | null;
+  capabilities: AcpAgentDescriptor | null;
+  error: string | null;
+  diagnostics: string[];
+};
+
+/** Optional launch overrides when starting a custom local stdio ACP session (R16). */
+export type CustomAgentLaunchOptions = {
+  protocol?: AcpProtocolPreference | null;
+  mode?: 'normal' | 'yolo' | null;
+  projectId?: string | null;
+  resumeNativeId?: string | null;
+  sessionEnvironment?: AcpSessionEnvironment | null;
+  initialPrompt?: string | null;
+};
+
+/** One configured official or private ACP Registry JSON source (R16). */
+export type AcpRegistrySource = {
+  id: string;
+  name: string;
+  url: string;
+  official: boolean;
+  enabled: boolean;
+};
+
+/** One parsed agent entry from an ACP Registry JSON document (R16). */
+export type AcpRegistryEntry = {
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  repository?: string | null;
+  homepage?: string | null;
+  command: string;
+  args: string[];
+  packageSpec?: string | null;
+  sourceId: string;
+  sourceName: string;
+  sourceUrl: string;
+};
+
+/** Result of fetching official + private ACP Registry sources (with offline cache fallback) (R16). */
+export type AcpRegistryFetchResult = {
+  entries: AcpRegistryEntry[];
+  sources: AcpRegistrySource[];
+  fromCache: boolean;
+  cachedAt: number | null;
+  warnings: string[];
 };

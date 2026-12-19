@@ -2765,6 +2765,8 @@ mod tests {
             suggestions: Vec::new(),
             auto_approve: false,
             auto_approve_toggle: false,
+            permission_profile: crate::acp::AcpPermissionProfile::Manual,
+            permission_profile_locked: false,
             stopping_since: None,
         }
     }

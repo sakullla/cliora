@@ -46,6 +46,7 @@ import {
   type AcpCatalogSelector,
   type AcpConfigCatalog,
 } from './acp/acpConfigCatalog';
+import { ensureAcpConfigCatalogBridge } from './acp/acpConfigCatalogBridge';
 import {
   ACP_IMAGE_BYTES,
   ACP_IMAGE_LIMIT,
@@ -419,6 +420,9 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
   // The tool's remembered selectors decide whether the Advanced Settings modal offers
   // session options at all; the main launcher canvas stays minimal with no inline strip.
   const catalogVersion = useSyncExternalStore(subscribeAcpConfigCatalog, acpConfigCatalogVersion, acpConfigCatalogVersion);
+  useEffect(() => {
+    if (open && nativeAvailable) void ensureAcpConfigCatalogBridge();
+  }, [open]);
   const settingsCatalog = useMemo(
     () => (open && selectedToolId ? readAcpConfigCatalog(selectedToolId, acpProtocol) : null),
     // catalogVersion re-reads after a session records a new catalog in this window.

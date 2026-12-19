@@ -1,0 +1,69 @@
+{
+  "//": "Sanitized Cline (cline --acp) v1/v2 ACP dialect fixture: focus_chain/task_progress checklist plan, new_task subagent, ask_followup_question prompt, cline/condense_completed, _meta.cline usage attribution, and schema-drift fallback.",
+  "focusChainToolCall": {
+    "sessionUpdate": "tool_call",
+    "toolCallId": "cline-plan-1",
+    "title": "focus_chain",
+    "kind": "other",
+    "status": "completed",
+    "_meta": { "cline": { "toolName": "focus_chain" } },
+    "rawInput": {
+      "task_progress": "- [x] Inspect SQLite catalog\n- [-] Add custom stdio agent CRUD\n- [ ] Verify offline registry cache"
+    }
+  },
+  "newTaskToolCall": {
+    "sessionUpdate": "tool_call",
+    "toolCallId": "cline-sub-1",
+    "title": "new_task",
+    "kind": "other",
+    "status": "completed",
+    "_meta": { "cline": { "toolName": "new_task" } },
+    "rawInput": {
+      "context": "Draft migration script for catalog v1",
+      "mode": "act",
+      "model": "anthropic/claude-sonnet-4"
+    },
+    "rawOutput": {
+      "taskId": "cline-task-77",
+      "summary": "Generated migration SQL"
+    }
+  },
+  "askFollowupTool": {
+    "toolCallId": "cline-q-1",
+    "title": "ask_followup_question",
+    "kind": "other",
+    "_meta": { "cline": { "toolName": "ask_followup_question" } },
+    "rawInput": {
+      "question": "Should we clear legacy localStorage after migration?",
+      "options": ["Yes, clear immediately", "Keep backup copy"]
+    }
+  },
+  "usageUpdate": {
+    "sessionUpdate": "usage_update",
+    "used": 18300,
+    "size": 200000,
+    "_meta": {
+      "cline": {
+        "provider": "openrouter",
+        "model": "anthropic/claude-sonnet-4",
+        "tokensIn": 15400,
+        "tokensOut": 2900,
+        "cacheReads": 4200,
+        "totalCost": 0.084
+      }
+    }
+  },
+  "condenseNotification": {
+    "taskId": "cline-main-1",
+    "summary": "Condensed 24 earlier messages"
+  },
+  "schemaDriftToolCall": {
+    "sessionUpdate": "tool_call",
+    "toolCallId": "cline-drift-1",
+    "title": "focus_chain",
+    "kind": "other",
+    "status": "completed",
+    "_meta": { "cline": { "toolName": "focus_chain" } },
+    "rawInput": { "task_progress": "plain text without checklist items" }
+  }
+}

@@ -5,11 +5,14 @@ import {
   ACP_CONFIG_CATALOG_STORAGE_KEY,
   acpConfigCatalogVersion,
   catalogSelectorsFromConfig,
+  hydrateAcpConfigCatalog,
   initialSettingsSummary,
   launchInitialSettings,
   readAcpConfigCatalog,
   readAcpConfigCatalogs,
   recordAcpConfigCatalog,
+  resetAcpConfigCatalogState,
+  setAcpConfigCatalogBackend,
   subscribeAcpConfigCatalog,
   withInitialSetting,
 } from '../../src/features/sessions/acp/acpConfigCatalog.ts';
@@ -128,4 +131,56 @@ test('a launch sends only what the entry shows, addressed with the catalog ids',
   assert.deepEqual(launchInitialSettings([], catalog), []);
   assert.deepEqual(launchInitialSettings(settings, null), [], 'no catalog, no entry, nothing sent');
   assert.deepEqual(initialSettingsSummary([], catalog), []);
+});
+
+test('R15: hydrates from SQLite backend, silently migrates legacy localStorage once, clears legacy key, and supports custom agent IDs', async () => {
+  const legacyStorage = memoryStorage();
+  // Seed legacy localStorage with a built-in tool and a custom agent ID.
+  recordAcpConfigCatalog('open_code', 'auto', optionsConfig, legacyStorage, 100);
+  recordAcpConfigCatalog('custom:team-bot', 'auto', optionsConfig, legacyStorage, 200);
+  assert.ok(legacyStorage.getItem(ACP_CONFIG_CATALOG_STORAGE_KEY));
+
+  const sqliteStore = [
+    {
+      toolId: 'claude',
+      protocol: 'auto',
+      selectors: [{ selector: 'model', configId: 'model', options: [{ value: 'claude-sonnet-4-6', name: 'Sonnet 4.6' }] }],
+      updatedAt: 500,
+    },
+  ];
+  const recordedCalls = [];
+  const backend = {
+    async list() { return [...sqliteStore]; },
+    async record(toolId, protocol, selectors) {
+      recordedCalls.push({ toolId, protocol, selectors });
+      sqliteStore.unshift({ toolId, protocol, selectors, updatedAt: Date.now() });
+      return true;
+    },
+    async importEntries(entries) {
+      for (const entry of entries) {
+        if (!sqliteStore.some((item) => item.toolId === entry.toolId && item.protocol === entry.protocol)) {
+          sqliteStore.push(entry);
+        }
+      }
+      return [...sqliteStore];
+    },
+  };
+
+  setAcpConfigCatalogBackend(backend);
+  try {
+    const merged = await hydrateAcpConfigCatalog(backend, legacyStorage);
+    assert.equal(merged.length, 3);
+    assert.equal(legacyStorage.getItem(ACP_CONFIG_CATALOG_STORAGE_KEY), null, 'legacy localStorage key must be cleared after migration');
+    assert.equal(readAcpConfigCatalog('claude', 'auto')?.selectors[0].options[0].value, 'claude-sonnet-4-6');
+    assert.ok(readAcpConfigCatalog('open_code', 'auto'));
+    assert.ok(readAcpConfigCatalog('custom:team-bot', 'auto'));
+
+    // Recording new selectors writes to SQLite backend, never back to legacyStorage.
+    assert.equal(recordAcpConfigCatalog('custom:my-stdio', 'auto', optionsConfig, undefined, 900), true);
+    assert.equal(recordedCalls.length, 1);
+    assert.equal(recordedCalls[0].toolId, 'custom:my-stdio');
+    assert.equal(legacyStorage.getItem(ACP_CONFIG_CATALOG_STORAGE_KEY), null, 'must never write back to localStorage');
+  } finally {
+    resetAcpConfigCatalogState();
+  }
 });

@@ -185,6 +185,15 @@ export const AcpToolCard = memo(function AcpToolCard({
         {arriving && <span className={styles.toolInput} data-acp-raw-progress={call.rawInput?.length ?? 0}>{t('sessions.acpToolInputProgress', { count: call.rawInput?.length ?? 0 })}</span>}
       </button>
       {!waitingApproval && <AcpDuration sessionId={snapshot.id} id={call.id} running={acpIsLive(snapshot) && stepRunning(call.status)} kind="card" />}
+      {call.autoAllowed && <span
+        className={styles.autoApproveBadge}
+        data-acp-tool-auto-allowed={call.autoAllowed.profile}
+        data-profile-reason={call.autoAllowed.reasonCode}
+        title={call.autoAllowed.summary}
+      >
+        <Icon name="shield" size={11} />
+        <span>{t(call.autoAllowed.profile === 'workspace_safe' ? 'sessions.acpToolAutoAllowedBadge_workspace_safe' : 'sessions.acpToolAutoAllowedBadge_auto_yolo')}</span>
+      </span>}
       {receiptDocked
         ? null
         : quietCompleted

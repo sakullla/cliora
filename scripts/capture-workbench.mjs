@@ -258,6 +258,8 @@ async function installWorkbenchFixture(page, { theme, empty = false, acpMode = n
       ] : [],
       autoApprove: false,
       autoApproveToggle: true,
+      permissionProfile: 'manual',
+      permissionProfileLocked: false,
       stoppingSince: null,
     }] : null;
     if (acpMode) {
@@ -378,6 +380,21 @@ async function installWorkbenchFixture(page, { theme, empty = false, acpMode = n
           if (command === 'acp_draft_attachments_set') return null;
           if (command === 'acp_draft_attachments_delete') return null;
           if (command === 'acp_set_auto_approve') return null;
+          if (command === 'acp_set_permission_profile') return null;
+          if (command === 'acp_config_catalog_list') return [];
+          if (command === 'acp_config_catalog_record') return true;
+          if (command === 'acp_config_catalog_import') return [];
+          if (command === 'acp_custom_agents_list') return [];
+          if (command === 'acp_custom_agents_enabled') return [];
+          if (command === 'acp_custom_agent_save') return args.agent || null;
+          if (command === 'acp_custom_agent_delete') return null;
+          if (command === 'acp_custom_agent_store_secret') return 'acp-custom-env-capture';
+          if (command === 'acp_custom_agent_test') return { ok: true, agentName: 'Mock', agentVersion: '1.0.0', protocolVersion: 1, capabilities: null, error: null, diagnostics: [] };
+          if (command === 'acp_start_custom_agent') return acpFixture ? acpFixture[0] : null;
+          if (command === 'acp_registry_sources') return [];
+          if (command === 'acp_registry_save_source') return [];
+          if (command === 'acp_registry_delete_source') return [];
+          if (command === 'acp_registry_fetch') return { entries: [], sources: [], fromCache: true, cachedAt: null, warnings: [] };
           if (command === 'acp_add_permission_rule') return null;
           if (command === 'acp_permission_rules_list') return [];
           if (command === 'acp_permission_rule_delete') return null;

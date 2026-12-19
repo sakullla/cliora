@@ -2,7 +2,7 @@ import { createContext, memo, useId, useMemo, useState } from 'react';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
-import type { AcpNotice, AcpRuleBasis, AcpToolKind } from '../../../types/acp';
+import type { AcpNotice, AcpPermissionProfile, AcpRuleBasis, AcpToolKind } from '../../../types/acp';
 import { AcpCopyButton } from './AcpCopyButton';
 import { useViewMemory } from './acpRenderCache';
 import { toolKindView } from './acpView';
@@ -11,15 +11,18 @@ import { parseAutoApprovalNotice } from './timelineModel';
 import styles from './acp.module.css';
 
 /**
- * The running conversation's auto-approval switch (ADR-9), provided by the conversation
- * only when its snapshot offers `autoApproveToggle`. The input's settings row is its one
- * home: a pill on the inline row, and on a folded row an icon while it is on or a switch
- * at the top of the settings menu while it is off.
+ * The running conversation's auto-approval & tiered permission profile controls (ADR-9, R14).
+ * Keeps `enabled` / `toggle` for quick Auto-YOLO toggling alongside `profile` / `setProfile`
+ * for the 3-tier `Manual` / `Workspace Safe` / `Auto-YOLO` selector.
  */
 export type AcpAutoApproveControl = {
   enabled: boolean;
   busy: boolean;
   toggle: (enabled: boolean) => Promise<void>;
+  profile?: AcpPermissionProfile;
+  locked?: boolean;
+  canAutoYolo?: boolean;
+  setProfile?: (profile: AcpPermissionProfile) => Promise<void>;
 };
 
 export const AcpAutoApproveContext = createContext<AcpAutoApproveControl | null>(null);
@@ -32,13 +35,14 @@ export function ruleScopeText(t: TFunction, rule: Pick<AcpRuleBasis, 'toolKind' 
 }
 
 /**
- * Quiet, single-line audit row for a host `yolo_allowed` or `rule_allowed` notice.
+ * Quiet, single-line audit row for a host `yolo_allowed`, `profile_allowed`, or
+ * `rule_allowed` notice.
  *
  * Replaces the old multi-line amber warning wall with a structured 1-line row
  * (muted shield badge + single-line truncated command/action + subtle decision
  * pill). Long or multi-line actions expand on click into a bounded, copyable
  * detail panel; search hits or locate actions open it automatically. A request a
- * saved rule allowed always expands, and its panel names the rule as the reason.
+ * saved rule or tiered permission profile allowed always expands and states its basis.
  */
 export const AcpAutoApproval = memo(function AcpAutoApproval({
   item,
@@ -64,7 +68,8 @@ export const AcpAutoApproval = memo(function AcpAutoApproval({
   const bodyId = useId();
   const parsed = useMemo(() => parseAutoApprovalNotice(item.text), [item.text]);
   const rule = item.rule ?? null;
-  const expandable = parsed.expandable || !!rule;
+  const profileBasis = item.profile ?? null;
+  const expandable = parsed.expandable || !!rule || !!profileBasis;
   const [override, setOverride] = useViewMemory<boolean | null>(`auto:${item.id}`, null);
   const shouldOpen = forceOpen || findActive || located;
   const forceKey = shouldOpen ? `open:${locateNonce}:${findActive ? 1 : 0}` : '';
@@ -74,12 +79,16 @@ export const AcpAutoApproval = memo(function AcpAutoApproval({
     if (shouldOpen && expandable) setOverride(true);
   }
   const open = expandable && (override ?? false);
-  const badgeLabel = rule ? t('sessions.acpRuleAllowedBadge') : parsed.label || t('sessions.acpAutoAllowedBadge');
+  const badgeLabel = rule
+    ? t('sessions.acpRuleAllowedBadge')
+    : item.code === 'profile_allowed' || profileBasis?.profile === 'workspace_safe'
+      ? t('sessions.acpProfileAllowedBadge')
+      : parsed.label || t('sessions.acpAutoAllowedBadge');
   const findState = findActive ? 'active' : undefined;
 
   const rowContent = <>
     {expandable && <Icon name="chevronRight" size={10} className={`${styles.disclosure} ${styles.autoApproveChevron}`} />}
-    <span className={styles.autoApproveBadge}>
+    <span className={styles.autoApproveBadge} data-profile={profileBasis?.profile}>
       <Icon name="shield" size={11} />
       <span>{badgeLabel}</span>
       {parsed.separator && <span className={styles.srOnly}>{parsed.separator}</span>}
@@ -100,6 +109,7 @@ export const AcpAutoApproval = memo(function AcpAutoApproval({
     data-code={item.code || undefined}
     data-auto-approve=""
     data-rule-id={rule?.ruleId}
+    data-profile-reason={profileBasis?.reasonCode}
     data-embedded={embedded || undefined}
     data-expandable={expandable || undefined}
     data-open={open || undefined}
@@ -121,6 +131,9 @@ export const AcpAutoApproval = memo(function AcpAutoApproval({
     {open && <div id={bodyId} className={styles.autoApproveBody} data-auto-approve-body="">
       {rule && <p className={styles.autoApproveBasis} data-auto-approve-basis="">
         {t('sessions.acpRuleAllowedBasis', { scope: ruleScopeText(t, rule) })}
+      </p>}
+      {!rule && profileBasis && <p className={styles.autoApproveBasis} data-auto-approve-basis="" data-profile-basis={profileBasis.reasonCode}>
+        {t('sessions.acpProfileAllowedBasis', { summary: profileBasis.summary })}
       </p>}
       <pre className={styles.autoApprovePre}>{renderRuns(parsed.subject, searchQuery, searchCase)}</pre>
       <AcpCopyButton text={parsed.subject} label={t('sessions.acpAutoAllowedCopy')} className={styles.autoApproveCopy} />
