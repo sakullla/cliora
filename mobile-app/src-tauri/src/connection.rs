@@ -2187,7 +2187,7 @@ fn extract_request_session_id(request: &RpcRequest) -> Option<String> {
         | RpcRequest::AcpSubagentHistory { session_id, .. }
         | RpcRequest::AcpSendPrompt { session_id, .. }
         | RpcRequest::AcpStopTurn { session_id }
-        | RpcRequest::AcpForceStop { session_id }
+        | RpcRequest::AcpForceStop { session_id, .. }
         | RpcRequest::AcpSetMode { session_id, .. }
         | RpcRequest::AcpSetConfig { session_id, .. }
         | RpcRequest::AcpCancelWorkItem { session_id, .. }
@@ -2344,6 +2344,7 @@ mod tests {
             },
             RpcRequest::AcpForceStop {
                 session_id: "acp-4".to_owned(),
+                turn_id: Some("turn-4".to_owned()),
             },
             RpcRequest::AcpCancelWorkItem {
                 session_id: "acp-5".to_owned(),
@@ -2378,6 +2379,10 @@ mod tests {
                 child_session_id: "child-1".to_owned(),
                 offset: Some(0),
                 limit: Some(50),
+            },
+            RpcRequest::AcpForceStop {
+                session_id: "acp-12".to_owned(),
+                turn_id: None,
             },
         ];
 
