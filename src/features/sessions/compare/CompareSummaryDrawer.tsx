@@ -11,6 +11,7 @@ import {
   type CompareCandidateRecord,
   type CompareGroup,
 } from './compareGroupModel';
+import { taskChanges } from '../taskCenterModel';
 import styles from './Compare.module.css';
 
 export type CompareSummaryDrawerProps = {
@@ -83,6 +84,7 @@ export function CompareSummaryDrawer({
   useEffect(() => {
     if (!open || !group) return undefined;
     let cancelled = false;
+    setChangesBySession({});
     setLoadingChanges(true);
     const ids = group.candidates.map((item) => item.sessionId).filter((id): id is string => Boolean(id));
     void Promise.all(
@@ -103,7 +105,7 @@ export function CompareSummaryDrawer({
     });
     return () => { cancelled = true; };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, groupId]);
+  }, [open, groupId, candidateKey]);
 
   useEffect(() => {
     if (!open || !group || !adoptedCandidateId) return undefined;
@@ -211,6 +213,7 @@ export function CompareSummaryDrawer({
       case 'needs_input': return t('sessions.compareStatusNeedsInput');
       case 'completed': return t('sessions.compareStatusCompleted');
       case 'failed': return t('sessions.compareStatusFailed');
+      case 'unknown': return t('sessions.compareUnknown');
       case 'stopped': return t('sessions.compareStatusStopped');
       default: return t('sessions.compareStatusLaunching');
     }
@@ -258,6 +261,8 @@ export function CompareSummaryDrawer({
             {metrics.map((metric) => {
               const { candidate } = metric;
               const adopted = group.adoptedCandidateId === candidate.id;
+              const snapshot = candidate.sessionId ? snapshotsById.get(candidate.sessionId) : null;
+              const results = snapshot ? taskChanges(snapshot.timeline) : null;
               return (
                 <article
                   key={candidate.id}
@@ -285,16 +290,17 @@ export function CompareSummaryDrawer({
                     <div className={styles.cleanupWarn}>{candidate.launchError}</div>
                   ) : (
                     <div className={styles.statsRow}>
-                      <span data-compare-files-count="">{t('sessions.compareFilesChanged', { count: metric.changedFiles })}</span>
-                      <span className={styles.diffPlus}>+{metric.additions}</span>
-                      <span className={styles.diffMinus}>-{metric.deletions}</span>
-                      <span>{formatDuration(metric.durationMs)}</span>
-                      {metric.tokensUsed != null && (
-                        <span>{t('sessions.compareTokensUsed', { count: metric.tokensUsed })}</span>
-                      )}
-                      {metric.costUsd != null && (
-                        <span>${metric.costUsd.toFixed(4)}</span>
-                      )}
+                      {metric.diffAvailable ? <>
+                        <span data-compare-files-count="">{t('sessions.compareFilesChanged', { count: metric.changedFiles })}</span>
+                        <span className={styles.diffPlus}>+{metric.additions}</span>
+                        <span className={styles.diffMinus}>-{metric.deletions}</span>
+                      </> : !loadingChanges && <span>{t('sessions.compareDiffUnknown')}</span>}
+                      {(candidate.finishedAt != null || ['running', 'needs_input', 'launching'].includes(metric.status)) &&
+                        <span>{formatDuration(metric.durationMs)}</span>}
+                      <span>{metric.tokensUsed != null ? t('sessions.compareTokensUsed', { count: metric.tokensUsed }) : t('sessions.compareUsageUnknown')}</span>
+                      {metric.reportedCost && <span>{metric.reportedCost.amount.toFixed(4)} {metric.reportedCost.currency}</span>}
+                      {results && !!results.commands && <span>{t('sessions.readCommands')} {results.commands}</span>}
+                      {results && !!results.failures && <span className={styles.diffMinus}>{t('sessions.readErrors')} {results.failures}</span>}
                     </div>
                   )}
 

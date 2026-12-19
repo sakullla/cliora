@@ -5,19 +5,41 @@
 .acpBody {
   container: acp-body / inline-size;
   /* One reading column for the timeline, the plan, the status row and the input card.
-     It is 860px at the default size and widens with the conversation's font size, so a
+     It is 800px at the default size and widens with the conversation's font size, so a
      line holds about as many characters at every size. A wide pane (a 1440p or 4K
      window, a maximised stage) widens it further with the pane — 60% of its width — up
-     to 1.6 times that, so the conversation does not sit in a narrow strip between two
+     to 1.4 times that, so the conversation does not sit in a narrow strip between two
      empty fields, while prose never runs into lines too long to read. The units resolve
      where the column is used, against this body. */
-  --acp-column-base: min(calc(820px * var(--acp-font-scale, 1)), 1040px);
+  --acp-column-base: min(calc(800px * var(--acp-font-scale, 1)), 1040px);
   --acp-column: clamp(var(--acp-column-base), 62cqi, calc(var(--acp-column-base) * 1.4));
   position: relative;
   display: flex; flex: 1 1 auto; flex-direction: row; min-height: 0; min-width: 0;
   background: var(--acp-canvas);
   color: var(--text);
 }
+.activitySummary {
+  display: flex; align-items: center; gap: var(--space-1); flex: none;
+  max-width: var(--acp-column); width: 100%; min-width: 0; margin-inline: auto;
+  border-radius: var(--radius-lg); background: var(--accent-soft); color: var(--accent-ink);
+  font-size: var(--acp-fs-meta, 12px); font-variant-numeric: tabular-nums;
+}
+.activitySummary button {
+  display: inline-flex; align-items: center; flex: none; gap: var(--space-2);
+  min-height: 30px; padding: var(--space-1) var(--space-2); background: transparent;
+  border: none; border-radius: var(--radius); color: inherit; font: inherit; box-shadow: none; cursor: pointer;
+}
+.activitySummary button:first-child { flex: 1; min-width: 0; justify-content: flex-start; }
+.activitySummary button:first-child :is(span, strong) { white-space: nowrap; text-overflow: ellipsis; overflow: hidden; }
+.activitySummary button:first-child strong { flex-shrink: 0; }
+.activitySummary button[data-summary-error] { color: var(--danger); }
+.activitySummary button:hover { background: var(--row-hover); }
+.activitySummary button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+@container acp-body (max-width: 520px) {
+  .activitySummary button:first-child span { display: none; }
+  .activitySummary button:first-child strong { flex-shrink: 1; }
+}
+
 .acpMain {
   display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; min-width: 0;
   gap: var(--space-2); padding: var(--space-3) var(--space-4) var(--space-3);

@@ -17,6 +17,38 @@ import {
   searchOpenAcpSessions,
 } from '../../src/features/sessions/acp/acpSearch.ts';
 
+import {
+  activityAfter, activityCursor, handoffParts, handoffText, taskChanges, taskIdentity, taskMatches,
+} from '../../src/features/sessions/taskCenterModel.ts';
+
+test('task center scopes matching, identity and handoff to the selected visible source', () => {
+  const item = { kind: 'message', id: 'm1', role: 'agent', text: 'Public update\napi_key=example-secret' };
+  const tool = { kind: 'tool', id: 't1', status: 'completed', locations: [], content: [
+    { type: 'diff', path: 'lib/sample.ts', newText: 'private diff body' },
+  ], rawInput: 'private arguments' };
+  const entry = { session: { id: 't' }, tool: 'Tool', hostId: 'local', project: 'Dashboard',
+    snapshot: { directory: '/tmp', timeline: [item, tool, { ...item, id: 'm2', role: 'thought', text: 'private reasoning' }] } };
+  assert.notEqual(taskIdentity(entry), taskIdentity({ ...entry, hostId: 'ssh' }));
+  assert.ok(taskMatches(entry, 'UPDATE'));
+  assert.ok(taskMatches(entry, 'sample.ts'));
+  assert.ok(taskMatches(entry, 'Dashboard'));
+  assert.equal(taskMatches(entry, 'private'), false);
+  const parts = handoffParts(entry, 'en', 'Summary');
+  assert.deepEqual(parts.map(part => part.id), ['summary', 'message:m1', 'path:lib/sample.ts']);
+  assert.doesNotMatch(JSON.stringify(parts), /private|example-secret/);
+  assert.doesNotMatch(handoffText('Bearer abc\n{{cliora-secret:abc}}\nhttps://user:pass@host/'), /abc|user:pass/);
+});
+
+test('return summary tracks in-place tool/stream updates and excludes reloaded or unrelated history', () => {
+  const tool = { kind: 'tool', id: 't', toolKind: 'execute', status: 'in_progress', content: [] };
+  const message = { kind: 'message', id: 'm', role: 'agent', text: 'Hello' };
+  const cursor = activityCursor({ id: 'a', timeline: [tool, message] });
+  const timeline = [{ ...message, id: 'history' }, { ...tool, status: 'failed' }, { ...message, text: 'Hello again' }];
+  assert.deepEqual(taskChanges(activityAfter({ id: 'a', timeline }, cursor)), { failures: 1, replies: 1, commands: 0, files: [] });
+  assert.deepEqual(activityAfter({ id: 'b', timeline }, cursor), []);
+  assert.deepEqual(activityAfter({ id: 'a', timeline: [timeline[0]] }, cursor), []);
+});
+
 const STAGE_LABELS = {
   acpHistoryOpen: '历史会话…',
   acpForkConversation: '分叉为新会话',

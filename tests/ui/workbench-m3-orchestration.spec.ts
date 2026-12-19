@@ -320,6 +320,11 @@ test.describe('M3 Desktop Orchestration (R10 Grid, R11 Steer, R12 Side-chat, R13
     await page.locator('[data-compare-add-candidate]').click();
     await expect(page.locator('[data-compare-candidate-row]')).toHaveCount(3);
     await page.locator('textarea').first().fill('为登录流程补充速率限制与单元测试');
+    // No ordinary send button or hotkey can launch a single task in compare mode.
+    await expect(page.locator('[data-launcher-submit]')).toHaveCount(0);
+    await page.locator('[data-launcher-input]').press('Control+Enter');
+    await expect(page.locator('[data-compare-launcher]')).toBeVisible();
+    expect(await page.evaluate(() => (window as any).__acpTest.launches)).toHaveLength(0);
     await page.locator('[data-compare-launch-submit]').click();
 
     // All 3 candidates launch in isolated Worktrees and auto-open in 3-pane grid!

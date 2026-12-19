@@ -136,6 +136,10 @@ export type WorkbenchLauncherProps = {
 
   // Workspace selection
   workspaceValue: string;
+  draftOnly: boolean;
+  choiceSaved: boolean;
+  choiceUnavailable: boolean;
+  onSaveChoice: (remember: boolean) => void;
   workspaceSelectOptions: FilterSelectOption[];
   workspaceUnavailable: boolean;
   workspaceValueLabel: (value: string) => string;
@@ -279,6 +283,10 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
     selectedTool,
     onPickTool,
     workspaceValue,
+    draftOnly,
+    choiceSaved,
+    choiceUnavailable,
+    onSaveChoice,
     workspaceSelectOptions,
     workspaceUnavailable,
     workspaceValueLabel,
@@ -423,6 +431,7 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
 
   const conversation = !endpointId && dialogInteraction === 'acp';
   const isChatSubmit = Boolean(endpointId) || conversation;
+  const comparing = compareMode && !endpointId && !draftOnly;
   const showPlace = !endpointId && !activeRemoteTarget && !resumeLatest;
   const worktreeOptions = showPlace && dialogPlace === 'worktree' && !!prepareDirectory;
   const resumeOption = !endpointId && !!selectedTool?.resumeLatestAvailable && !activeRemoteTarget && dialogInteraction === 'terminal';
@@ -538,8 +547,8 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
   const worktreeMissingFolder = !endpointId && showPlace && dialogPlace === 'worktree' && !prepareDirectory;
   const worktreeBaseBlocked = worktreeOptions && ((!!basePreview && !basePreview.available) || !!baseError);
   const hasPayloadAttachments = initialAttachments.some((item) => item.type === 'image' || item.type === 'file');
-  const terminalAttachmentsBlocked = !isChatSubmit && hasPayloadAttachments;
-  const canSubmit = !launching && !terminalAttachmentsBlocked && (!!endpointId || (!!selectedToolId && !workspaceUnavailable && !acpUnavailable));
+  const terminalAttachmentsBlocked = !comparing && !isChatSubmit && hasPayloadAttachments;
+  const canSubmit = !comparing && !launching && !compareLaunching && !terminalAttachmentsBlocked && (!!endpointId || (!!selectedToolId && !workspaceUnavailable && !acpUnavailable));
 
   const localWorkspaceDir = !endpointId && !activeRemoteTarget ? prepareDirectory : null;
   const activeMention = useMemo(() => {
@@ -915,9 +924,51 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
           ) : (
             <>
               <header className={styles.hero}>
-                <h2>{t('sessions.launcherTitle')}</h2>
-                <p>{t('sessions.launcherSubtitle')}</p>
+                <span className={styles.heroMark}><Icon name="sparkle" size={23} /></span>
+                <div>
+                  <h2>{t('sessions.launcherTitle')}</h2>
+                  <p>{draftOnly ? t('sessions.launchDraftOnly') : t('sessions.launcherSubtitle')}</p>
+                </div>
               </header>
+
+              {!draftOnly && !endpointId && (
+                <div className={styles.modeRow}>
+                  {/* Chat / Terminal segmented control */}
+                  {accessOption && !comparing && (
+                    <span data-launcher-interaction="">
+                      <Segmented<'acp' | 'terminal'>
+                        size="sm"
+                        label={t('sessions.launchInteractionLabel')}
+                        value={dialogInteraction}
+                        options={[
+                          { value: 'acp', label: t('sessions.acpModeChat'), icon: <Icon name="chat" size={12} /> },
+                          { value: 'terminal', label: t('sessions.acpModeTerminal'), icon: <Icon name="terminal" size={12} /> },
+                        ]}
+                        onChange={(next) => {
+                          onSelectInteraction(next);
+                          onClearDialogError();
+                        }}
+                      />
+                    </span>
+                  )}
+
+                  {/* Multi-Agent Same-Prompt Parallel Worktree Compare toggle (R13) */}
+                  {onToggleCompareMode && (
+                    <button
+                      type="button"
+                      className={styles.advancedTrigger}
+                      data-launcher-compare-toggle=""
+                      disabled={compareLaunching || launching}
+                      aria-pressed={compareMode}
+                      data-active={compareMode ? 'true' : undefined}
+                      onClick={() => onToggleCompareMode(!compareMode)}
+                    >
+                      <Icon name="migration" size={13} />
+                      <span>{t('sessions.compareToggleLabel')}</span>
+                    </button>
+                  )}
+                </div>
+              )}
 
               {/* In-place launch error banner preserving prompt draft */}
               {dialogError && (
@@ -926,7 +977,7 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                   <div className={styles.alertCopy}>
                     <p>{dialogError}</p>
                   </div>
-                  {conversation && (
+                  {conversation && !draftOnly && !comparing && (
                     <div className={styles.alertActions}>
                       <Button
                         size="sm"
@@ -1002,7 +1053,7 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                     )}
                   </div>
 
-                  <div className={styles.pickerField}>
+                  {!comparing && <div className={styles.pickerField}>
                     <span className={styles.pickerLabel}>{t('sessions.pickToolLabel')}</span>
                     <FilterSelect
                       label={t('sessions.pickToolLabel')}
@@ -1012,7 +1063,24 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                       searchLabel={t('sessions.searchCliTool')}
                       onChange={onPickTool}
                     />
-                  </div>
+                  </div>}
+                </div>
+              )}
+
+              {!endpointId && !comparing && choiceUnavailable && (
+                <p className={styles.alertBanner} role="alert" data-choice-unavailable="">{t('sessions.launchUnavailable')}</p>
+              )}
+              {!endpointId && !comparing && workspaceValue !== '__home' && !workspaceUnavailable && (
+                <div className={styles.projectChoice}>
+                  <span title={prepareDirectory ?? workspaceValueLabel(workspaceValue)}>
+                    {activeRemoteTarget?.name ?? t('sessions.acpTransportTarget_local')} · {prepareDirectory ?? workspaceValueLabel(workspaceValue)}
+                  </span>
+                  <button type="button" className={styles.advancedTrigger} data-project-choice=""
+                    aria-pressed={choiceSaved} disabled={launching || (!choiceSaved && (!selectedToolId || acpUnavailable))}
+                    onClick={() => onSaveChoice(!choiceSaved)}>
+                    <Icon name={choiceSaved ? 'check' : 'pin'} size={13} />
+                    {choiceSaved ? t('sessions.launchForget') : t('sessions.launchRemember')}
+                  </button>
                 </div>
               )}
 
@@ -1119,7 +1187,7 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                         return;
                       }
                     }
-                    if (isChatSubmit && event.key === 'Enter' && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
+                    if (!comparing && isChatSubmit && event.key === 'Enter' && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
                       event.preventDefault();
                       if (!event.repeat && canSubmit) onLaunch();
                     }
@@ -1209,6 +1277,26 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                     event.target.value = '';
                   }}
                 />
+                {!initialPrompt && !initialAttachments.length && !draftOnly && (
+                  <div className={styles.starters} role="group" aria-label={t('sessions.launchStarters')}>
+                    {([
+                      ['Review', 'search', t('sessions.launcherSlashReview')],
+                      ['Fix', 'alert', t('sessions.launcherSlashFix')],
+                      ['Test', 'check', t('sessions.launcherSlashTest')],
+                      ['Refactor', 'branch', t('sessions.launchStarterRefactorPrompt')],
+                    ] as const).map(([key, icon, text]) => (
+                      <button type="button" key={key} data-launch-starter={key} title={text} disabled={launching}
+                        onClick={() => {
+                          onChangeInitialPrompt(text);
+                          setCaret(text.length);
+                          scheduleCaret(text, text.length);
+                        }}>
+                        <Icon name={icon} size={13} />
+                        {t(`sessions.launchStarter${key}`)}
+                      </button>
+                    ))}
+                  </div>
+                )}
                 <div className={styles.composerFoot} data-launcher-composer-foot="">
                   <div className={styles.composerFootLead} data-launcher-composer-lead="">
                     <PromptPicker
@@ -1221,7 +1309,7 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                       onPick={(prompt) => onChangeInitialPrompt(initialPrompt ? `${initialPrompt}\n${prompt.body}` : prompt.body)}
                     />
                   </div>
-                  <div className={styles.composerFootTail} data-launcher-composer-tail="">
+                  {!comparing && <div className={styles.composerFootTail} data-launcher-composer-tail="">
                     {!isChatSubmit && (
                       <span className={styles.composerHint} aria-hidden="true">
                         {t('sessions.launcherModEnterHint', { shortcut: modLabel })}
@@ -1238,11 +1326,12 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                     >
                       {launching
                         ? t('sessions.loading')
+                        : draftOnly ? t('sessions.launchDraftAction')
                         : isChatSubmit
                           ? t('sessions.launcherSend')
                           : t('sessions.launcherStartTerminal')}
                     </Button>
-                  </div>
+                  </div>}
                 </div>
               </div>
 
@@ -1269,7 +1358,7 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
               )}
 
               {/* Blocking ACP unavailable notice */}
-              {conversation && !launchAcp.usable && (
+              {!comparing && conversation && !launchAcp.usable && (
                 <div className={styles.alertBanner} data-tone="warning" role="alert" data-acp-launch="" data-acp-state={launchAcp.state}>
                   <Icon name="alert" size={14} />
                   <span className={styles.alertCopy}>
@@ -1280,7 +1369,7 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                     <Button
                       size="sm"
                       variant="secondary"
-                      disabled={launching}
+                      disabled={launching || draftOnly}
                       onClick={() => onLaunch('terminal')}
                       icon={<Icon name="terminal" size={13} />}
                     >
@@ -1343,27 +1432,8 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
               )}
 
               {/* Grouped direct option pills below the composer card */}
-              <div className={styles.optionsRow}>
+              {!comparing && <div className={styles.optionsRow}>
                 <div className={styles.optionsGroup} data-options-group="runtime" aria-label={t('sessions.launcherGroupRuntime')}>
-                  {/* Chat / Terminal segmented control */}
-                  {accessOption && (
-                    <span data-launcher-interaction="">
-                      <Segmented<'acp' | 'terminal'>
-                        size="sm"
-                        label={t('sessions.launchInteractionLabel')}
-                        value={dialogInteraction}
-                        options={[
-                          { value: 'acp', label: t('sessions.acpModeChat'), icon: <Icon name="chat" size={12} /> },
-                          { value: 'terminal', label: t('sessions.acpModeTerminal'), icon: <Icon name="terminal" size={12} /> },
-                        ]}
-                        onChange={(next) => {
-                          onSelectInteraction(next);
-                          onClearDialogError();
-                        }}
-                      />
-                    </span>
-                  )}
-
                   {/* Normal / YOLO segmented control (capability-gated) */}
                   <Segmented<LaunchMode>
                     size="sm"
@@ -1390,20 +1460,6 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                     />
                   )}
 
-                  {/* Multi-Agent Same-Prompt Parallel Worktree Compare toggle (R13) */}
-                  {!endpointId && onToggleCompareMode && (
-                    <button
-                      type="button"
-                      className={styles.advancedTrigger}
-                      data-launcher-compare-toggle=""
-                      aria-pressed={compareMode}
-                      data-active={compareMode ? 'true' : undefined}
-                      onClick={() => onToggleCompareMode(!compareMode)}
-                    >
-                      <Icon name="migration" size={13} />
-                      <span>{t('sessions.compareToggleLabel')}</span>
-                    </button>
-                  )}
                 </div>
 
                 {/* Lightweight Advanced options modal trigger */}
@@ -1427,10 +1483,10 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                     </button>
                   </div>
                 )}
-              </div>
+              </div>}
 
               {/* Multi-Agent Same-Prompt Parallel Worktree Compare configuration (R13) */}
-              {!endpointId && compareMode && onChangeCompareCandidates && onLaunchCompare && (
+              {comparing && onChangeCompareCandidates && onLaunchCompare && (
                 <CompareLauncherPanel
                   tools={terminalTools}
                   isRemote={activeTargetId !== 'local'}
@@ -1438,6 +1494,7 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                   basePreview={basePreview}
                   prompt={initialPrompt}
                   candidates={compareCandidates}
+                  attachmentsBlocked={initialAttachments.length > 0}
                   launching={compareLaunching || launching}
                   onChangeCandidates={onChangeCompareCandidates}
                   onLaunchCompare={onLaunchCompare}
@@ -1558,7 +1615,7 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
               )}
 
               {/* Empty-state quick access to recent projects & recent sessions */}
-              {!canClose && nativeAvailable && !endpointId && (recentProjects.length > 0 || recentSessions.length > 0 || !!quickError) && (
+              {!canClose && !comparing && !draftOnly && nativeAvailable && !endpointId && (recentProjects.length > 0 || recentSessions.length > 0 || !!quickError) && (
                 <div className={styles.quickArea} data-launcher-quick-entry="">
                   {quickError && (
                     <div className={styles.alertBanner} role="alert" data-launcher-quick-error="">

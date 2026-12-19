@@ -28,7 +28,7 @@ export type CompareCandidateSpec = {
   interaction: 'acp' | 'terminal';
 };
 
-export type CompareCandidateStatus = 'launching' | 'running' | 'needs_input' | 'completed' | 'failed' | 'stopped';
+export type CompareCandidateStatus = 'launching' | 'running' | 'needs_input' | 'completed' | 'failed' | 'stopped' | 'unknown';
 
 export type CompareCandidateRecord = {
   id: string;
@@ -72,6 +72,7 @@ export type CompareCandidateMetrics = {
   durationMs: number;
   tokensUsed: number | null;
   costUsd: number | null;
+  reportedCost: { amount: number; currency: string } | null;
   diffAvailable: boolean;
 };
 
@@ -163,12 +164,12 @@ export function computeCandidateMetrics(
     } else if (snap.state === 'closed') {
       status = snap.lastTurnReason === 'end_turn' ? 'completed' : 'stopped';
     } else if (snap.state === 'ready') {
-      status = snap.lastTurnReason === 'end_turn' ? 'completed' : snap.lastTurnReason === 'cancelled' ? 'stopped' : 'completed';
+      status = snap.lastTurnReason === 'end_turn' ? 'completed' : snap.lastTurnReason === 'cancelled' ? 'stopped' : 'unknown';
     }
   } else if (candidate.sessionId) {
     if (options.running) status = 'running';
     else if (options.exitCode != null && options.exitCode !== 0) status = 'failed';
-    else status = 'completed';
+    else status = options.exitCode === 0 ? 'completed' : 'unknown';
   }
 
   const files = options.changes?.available ? options.changes.files : [];
@@ -179,11 +180,12 @@ export function computeCandidateMetrics(
     if (typeof file.deletions === 'number' && Number.isFinite(file.deletions)) deletions += file.deletions;
   }
 
-  const endMs = candidate.finishedAt ?? (status === 'running' || status === 'launching' || status === 'needs_input' ? now : now);
+  const endMs = candidate.finishedAt ?? now;
   const durationMs = Math.max(0, endMs - candidate.startedAt);
   const usage = options.snapshot?.info?.usage ?? null;
   const tokensUsed = usage && typeof usage.used === 'number' ? usage.used : null;
-  const costUsd = usage?.cost && typeof usage.cost.amount === 'number' ? usage.cost.amount : null;
+  const reportedCost = usage?.cost && Number.isFinite(usage.cost.amount) && usage.cost.currency?.trim() ? usage.cost : null;
+  const costUsd = reportedCost?.currency.toUpperCase() === 'USD' ? reportedCost.amount : null;
 
   return {
     candidate,
@@ -194,6 +196,7 @@ export function computeCandidateMetrics(
     durationMs,
     tokensUsed,
     costUsd,
+    reportedCost,
     diffAvailable: Boolean(options.changes?.available),
   };
 }

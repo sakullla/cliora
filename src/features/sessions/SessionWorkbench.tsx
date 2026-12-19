@@ -100,6 +100,9 @@ import { uploadDisplayName, useSessionUploads, type SessionUploadTask } from './
 import uploadStyles from './sessionUploads.module.css';
 import { AcpConversation, type AcpConversationBridge, type AcpConversationHandle, type AcpFindMatch, type AcpInspectorSummary } from './AcpConversation';
 import type { AcpPresetStore, AcpServerDraft } from './acpPresetModel';
+import { TaskCenter } from './TaskCenter';
+import { readProjectChoice, writeProjectChoice } from './projectLaunchChoice';
+import type { TaskEntry } from './taskCenterModel';
 import { WorkbenchLauncher, type LauncherQuickProject, type QuickProjectDirectory } from './WorkbenchLauncher';
 import { acpIsLive, acpRow, acpTurnActive } from './acpSession';
 import { createAcpStore, type AcpSummary } from './acpStore';
@@ -916,6 +919,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   const [railSearch, setRailSearch] = useState('');
   const [gitRoots, setGitRoots] = useState<Record<string, GitRootInfo>>({});
   const [inboxOpen, setInboxOpen] = useState(false);
+  const [taskCenterOpen, setTaskCenterOpen] = useState(false);
+  const openTaskCenter = useCallback(() => setTaskCenterOpen(true), []);
   const [workbenchPaletteOpen, setWorkbenchPaletteOpen] = useState(false);
   const [paletteHistory, setPaletteHistory] = useState<HistorySession[]>([]);
   const inboxAnchorRef = useRef<HTMLElement | null>(null);
@@ -2122,9 +2127,15 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       setCompareCandidates(createDefaultCompareCandidates(terminalTools, launchToolId));
     }
   }, [compareCandidates.length, terminalTools, launchToolId]);
+  const [choiceVersion, setChoiceVersion] = useState(0);
+  const savedChoice = useMemo(
+    () => launcherOpen ? readProjectChoice(activeTargetId, workspaceValue) : null,
+    [activeTargetId, workspaceValue, launcherOpen, choiceVersion],
+  );
+  const choiceUnavailable = savedChoice?.tool === launchToolId && !terminalTools.some(tool => tool.id === launchToolId);
   const effectiveLaunchToolId = useMemo(
-    () => terminalTools.some((item) => item.id === launchToolId) ? launchToolId : terminalTools[0]?.id ?? '',
-    [terminalTools, launchToolId],
+    () => choiceUnavailable ? '' : terminalTools.some((item) => item.id === launchToolId) ? launchToolId : terminalTools[0]?.id ?? '',
+    [terminalTools, launchToolId, choiceUnavailable],
   );
   const launchSelection = useRef({ host: activeTargetId, tool: effectiveLaunchToolId, workspace: workspaceValue, open: launcherOpen });
   launchSelection.current = { host: activeTargetId, tool: effectiveLaunchToolId, workspace: workspaceValue, open: launcherOpen };
@@ -4145,7 +4156,12 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   useEffect(() => {
     if (!launcherOpen) return;
     if (workspaceOwner.current !== activeTargetId) {
-      adoptWorkspaceTarget(activeTargetId);
+      const workspace = adoptWorkspaceTarget(activeTargetId);
+      const choice = readProjectChoice(activeTargetId, workspace);
+      if (choice) {
+        setLaunchToolId(choice.tool);
+        if (!dialogPrefillDraftOnly.current) setInteractionChoice(choice.interaction);
+      }
     }
   }, [launcherOpen, activeTargetId]);
   useEffect(() => {
@@ -4163,6 +4179,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     setDialogError('');
     setEndpointId('');
     dialogPrefillDraftOnly.current = !!prefill?.prefillDraftOnly;
+    setCompareMode(false);
     setInitialPrompt(prefill?.initialPrompt ?? '');
     setInitialAttachments([]);
     const dialogTarget = targetOverride || activeTargetId;
@@ -4240,7 +4257,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       }
     }
     if (prefill?.toolId && terminalTools.some((item) => item.id === prefill.toolId)) nextToolId = prefill.toolId;
-    if (prefill) setLaunchToolId(nextToolId);
+    const choice = prefill?.toolId ? null : readProjectChoice(dialogTarget, nextWorkspaceValue);
+    if (choice) nextToolId = choice.tool;
+    if (prefill || choice) setLaunchToolId(nextToolId);
     // Each opening starts from the saved default mode, not the previous dialog's choice.
     launchModeTouched.current = false;
     applyPreferredMode(launchSettings, dialogModeTarget(nextWorkspaceValue), nextToolId);
@@ -4255,7 +4274,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     setAcpPromptMode('append');
     setAcpServers([]);
     setAcpInitialSettings([]);
-    setInteractionChoice(prefill?.interaction ?? null);
+    setInteractionChoice(prefill?.interaction ?? choice?.interaction ?? null);
     setNewDialogOpen(true);
   }
 
@@ -4359,6 +4378,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       if (path) {
         setCustomRemotePath(path);
         setWorkspaceValue(`rpath:${path}`);
+        restoreChoiceForWorkspace(`rpath:${path}`);
       }
       return;
     }
@@ -4368,6 +4388,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       if (typeof picked === 'string' && picked.trim()) {
         const clean = picked.trim();
         const repoOption = businessRepositoryOptions.find((option) => sameDirectory(option.selection.directory, clean));
+        restoreChoiceForWorkspace(repoOption?.value ?? `custom:${clean}`);
         if (repoOption) {
           setBusinessSelection(repoOption.selection);
           setWorkspaceValue(repoOption.value);
@@ -4432,6 +4453,14 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   /** `fallback` retries the same launch as an explicit terminal start in the same
    *  directory, which is the documented recovery when a conversation cannot start. */
   async function launchFromDialog(fallback?: 'terminal') {
+    if (dialogPrefillDraftOnly.current && (fallback || dialogInteraction !== 'acp')) {
+      setDialogError(t('sessions.launchDraftOnly'));
+      return;
+    }
+    if (choiceUnavailable && !endpointId) {
+      setDialogError(t('sessions.launchUnavailable'));
+      return;
+    }
     if (endpointId) {
       if (newLaunchPending.current) return;
       newLaunchPending.current = true;
@@ -6588,6 +6617,15 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       });
     }
     items.push({
+      id: 'action:tasks',
+      category: 'actions',
+      label: t('sessions.centerTitle'),
+      keywords: 'tasks favorites organize archive search 任务 收藏 整理 归档 搜索',
+      icon: 'grid',
+      priority: 8,
+      run: openTaskCenter,
+    });
+    items.push({
       id: 'action:inbox',
       category: 'actions',
       label: t('sessions.wbPaletteActionOpenInbox'),
@@ -6883,6 +6921,14 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     } catch { /* Browser previews have no native drag events. */ }
     return () => { alive = false; stop?.(); setDropTarget(null); };
   }, [active]);
+
+  function restoreChoiceForWorkspace(value: string) {
+    const choice = readProjectChoice(activeTargetId, value);
+    if (!choice) return null;
+    setLaunchToolId(choice.tool);
+    if (!dialogPrefillDraftOnly.current) setInteractionChoice(choice.interaction);
+    return choice.tool;
+  }
 
   function pickLaunchTool(value: string) {
     setLaunchToolId(value);
@@ -7442,7 +7488,11 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   }
 
   async function launchCompareGroup() {
-    if (compareLaunching || launchingNew) return;
+    if (compareLaunching || launchingNew || dialogPrefillDraftOnly.current) return;
+    if (initialAttachments.length) {
+      setDialogError(t('sessions.compareAttachmentsBlocked'));
+      return;
+    }
     const validation = validateCompareLaunch(initialPrompt, compareCandidates);
     if (!validation.valid) {
       setDialogError(t('sessions.compareNeedPrompt'));
@@ -7563,6 +7613,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         setGridLayout(openSessionsInGrid(launchedSessionIds, compareGridTopology(launchedSessionIds.length)));
       }
       setNotice(t('sessions.compareLaunchedNotice', { count: launchedSessionIds.length }));
+      if (candidateRecords.some(candidate => candidate.launchError)) setCompareSummaryGroupId(groupId);
     } finally {
       setCompareLaunching(false);
     }
@@ -7944,7 +7995,35 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     items={globalInboxItems}
     onToggle={toggleInbox}
   /> : null;
-  const rail = <SessionRail sessions={railSessions} total={scopedSessions.length} inboxSlot={railInboxSlot} collapsedProjects={collapsedProjects} onToggleProjectGroup={railToggleProjectGroup} compareGroups={compareGroups} collapsedCompareGroups={collapsedCompareGroups} onToggleCompareGroup={toggleCompareGroupCollapsed} onOpenCompareSummary={(groupId) => setCompareSummaryGroupId(groupId)} onFocusCompareGroup={focusCompareGroupInGrid} onNewSessionForProject={railNewSessionForProject} renamingSessionId={renamingSessionId} onCommitRename={railCommitRename} onCancelRename={railCancelRename} running={runningCount} ended={endedCount} search={railSearch} selectedId={selectedId} narrow={false} slim={railDocked && railSlim} docked={railDocked} drawer={!railDocked} busy={!!busy} canLaunch={terminalTools.length > 0}
+  // Keep timeline search and cross-host projections off the streaming path
+  // until the user opens the task center.
+  const taskEntries: TaskEntry[] = [];
+  if (taskCenterOpen) {
+    const seen = new Set<string>();
+    for (const session of [...sessions, ...conversationRows]) {
+      if (seen.has(session.id) || ephemeralSideChatIds.has(session.id)) continue;
+      seen.add(session.id);
+      const remote = remoteProjects.find(row => 'remote:' + row.id === session.projectId);
+      const hostId = libraryHostId(session.projectId, remoteProjects) ?? session.targetId ?? '';
+      const target = remoteTargets.find(host => host.id === hostId);
+      taskEntries.push({
+        session,
+        hostId,
+        host: hostId === 'local' ? t('sessions.inboxHostLocal') : target?.name || session.hostLabel || hostId || 'SSH',
+        available: hostId === 'local' || Boolean(remoteSshEnabled && target?.enabled && remote),
+        title: stableTitle(taskTitle(session) || railPlaceOf(session) || toolName(session)),
+        project: remote?.name ?? railPlaceOf(session),
+        tool: toolName(session),
+        branch: gitContexts.get(session.id)?.branch,
+        task: taskStateFor(taskEvidenceOf(session)),
+        state: taskLabelOf(session),
+        archived: isSessionArchived(session, archivedIds),
+        unread: unreadIds.has(session.id),
+        snapshot: acpStore.get(session.id)?.snapshot,
+      });
+    }
+  }
+  const rail = <SessionRail onOpenTaskCenter={openTaskCenter} sessions={railSessions} total={scopedSessions.length} inboxSlot={railInboxSlot} collapsedProjects={collapsedProjects} onToggleProjectGroup={railToggleProjectGroup} compareGroups={compareGroups} collapsedCompareGroups={collapsedCompareGroups} onToggleCompareGroup={toggleCompareGroupCollapsed} onOpenCompareSummary={(groupId) => setCompareSummaryGroupId(groupId)} onFocusCompareGroup={focusCompareGroupInGrid} onNewSessionForProject={railNewSessionForProject} renamingSessionId={renamingSessionId} onCommitRename={railCommitRename} onCancelRename={railCancelRename} running={runningCount} ended={endedCount} search={railSearch} selectedId={selectedId} narrow={false} slim={railDocked && railSlim} docked={railDocked} drawer={!railDocked} busy={!!busy} canLaunch={terminalTools.length > 0}
     endedCollapsed={endedCollapsed} archivedCollapsed={archivedCollapsed}
     onToggleEnded={toggleEndedCollapsed} onToggleArchived={toggleArchivedCollapsed} onSearch={setRailSearch} onSelect={railSelect} onNewSession={railNewSession} onOpenMenu={railOpenMenu} onRemove={railRemove} onClearEnded={railClearEnded} onClearArchived={railClearArchived} onToggleSlim={railToggleSlim} onReorder={railReorder} />;
 
@@ -8893,6 +8972,22 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           selectedTool={selectedLaunchTool}
           onPickTool={pickLaunchTool}
           workspaceValue={workspaceValue}
+          draftOnly={dialogPrefillDraftOnly.current}
+          choiceSaved={!!savedChoice}
+          choiceUnavailable={choiceUnavailable}
+          onSaveChoice={(save) => {
+            if (!writeProjectChoice(activeTargetId, workspaceValue, save
+              ? { tool: effectiveLaunchToolId, interaction: dialogInteraction } : null)) {
+              setDialogError(t('sessions.launchChoiceError'));
+              return;
+            }
+            setChoiceVersion(version => version + 1);
+            if (!save) {
+              if (choiceUnavailable) setLaunchToolId(readLastLaunchTool());
+              if (!dialogPrefillDraftOnly.current) setInteractionChoice(null);
+            }
+            setDialogError('');
+          }}
           workspaceSelectOptions={workspaceSelectOptions}
           workspaceUnavailable={workspaceUnavailable}
           workspaceValueLabel={workspaceValueLabel}
@@ -8917,6 +9012,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
               const project = availableRemoteProjects.find((item) => 'remote:' + item.id === value);
               if (project?.preferredTool && terminalTools.some((item) => item.id === project.preferredTool)) { setLaunchToolId(project.preferredTool); nextToolId = project.preferredTool; }
             }
+            nextToolId = restoreChoiceForWorkspace(value) ?? nextToolId;
             if (!launchModeTouched.current) applyPreferredMode(launchSettings, dialogModeTarget(value), nextToolId);
           }}
           onUseHomeWorkspace={() => {
@@ -8938,7 +9034,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           initialPrompt={initialPrompt}
           onChangeInitialPrompt={setInitialPrompt}
           initialAttachments={initialAttachments}
-          onChangeInitialAttachments={setInitialAttachments}
+          onChangeInitialAttachments={dialogPrefillDraftOnly.current ? undefined : setInitialAttachments}
           promptContext={dialogPromptContext}
           businessWorkspaces={businessWorkspaces}
           dialogInteraction={dialogInteraction}
@@ -9762,6 +9858,59 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
         }
       } : undefined}
     />
+    {taskCenterOpen && <TaskCenter
+      entries={taskEntries}
+      recent={recentSessionIds}
+      onClose={() => setTaskCenterOpen(false)}
+      canHandoff={!launcherOpen && !busy && terminalTools.length > 0}
+      onJump={(entry, query) => {
+        setTaskCenterOpen(false);
+        const hit = query && entry.snapshot ? searchOpenAcpSessions([{
+          sessionId: entry.session.id, title: entry.title, toolId: entry.session.toolId, toolName: entry.tool,
+          projectId: entry.session.projectId ?? null, directory: entry.session.directory, snapshot: entry.snapshot,
+        }], query, false).groups[0]?.matches.find(match => match.itemRole !== 'thought') : null;
+        if (hit) {
+          setFindMode('current');
+          setFindCase(false);
+          setFindQuery(query);
+          openFind();
+        }
+        jumpToSessionAcrossHosts({
+          sessionId: entry.session.id, targetId: entry.hostId, focusTerminal: !entry.snapshot,
+          afterMount: hit ? { kind: 'revealMatch', hit } : entry.task === 'needsYou' ? { kind: 'locatePending' } : undefined,
+        });
+      }}
+      onArchive={(entries, archive) => {
+        const next = new Set(archivedIds);
+        for (const { session } of entries) {
+          for (const key of [session.id, archiveRemoteKey(session)]) {
+            if (!key) continue;
+            if (archive) next.add(key);
+            else next.delete(key);
+          }
+        }
+        setArchivedIds(next);
+        writeStoredArchivedSessions(next);
+        setArchivedCollapsed(false);
+      }}
+      onHandoff={(source, text) => {
+        const entry = taskEntries.find(row => row.hostId === source.hostId && row.session.id === source.session.id);
+        setTaskCenterOpen(false);
+        if (!entry?.available || launcherOpen || busy) {
+          setActionError(t('sessions.centerUnavailable'));
+          return;
+        }
+        if (entry.hostId !== activeTargetId) onRemoteTargetChange?.(entry.hostId);
+        const project = entry.session.projectId;
+        openNewSessionDialog({
+          ...(project?.startsWith('remote:') ? { remoteProjectId: project.slice(7) }
+            : entry.session.directory ? { directory: entry.session.directory } : {}),
+          initialPrompt: text, interaction: 'acp', prefillDraftOnly: true,
+        }, entry.hostId);
+        launchModeTouched.current = true;
+        setLaunchMode('normal');
+      }}
+    />}
     <WorkbenchCommandPalette
       open={workbenchPaletteOpen}
       items={workbenchPaletteItems}

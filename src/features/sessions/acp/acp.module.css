@@ -336,7 +336,10 @@ details[open] > summary > .disclosure,
   line-height: var(--acp-line-height, 1.65);
   letter-spacing: -.004em;
 }
-.timeline .timelineInner [data-tone='chat'] p { margin-bottom: var(--space-3_5); }
+.timeline .timelineInner [data-tone='chat'] :is(p, li, blockquote) { overflow-wrap: anywhere; }
+.timeline .timelineInner [data-tone='chat'] p { margin-bottom: var(--space-3); }
+.timeline .timelineInner [data-tone='chat'] p:last-child { margin-bottom: 0; }
+.timeline .timelineInner [data-tone='chat'] a { text-underline-offset: .18em; }
 .timeline .timelineInner [data-tone='chat'] h1,
 .timeline .timelineInner [data-tone='chat'] h2,
 .timeline .timelineInner [data-tone='chat'] h3 {
@@ -511,11 +514,11 @@ details[open] > summary > .disclosure,
 .message[data-role='user'] { flex-direction: row-reverse; align-items: flex-start; gap: var(--space-2); }
 .userBubble {
   display: flex; flex-direction: column; gap: var(--space-2); max-width: min(82%, 68ch); min-width: 0;
-  padding: var(--space-2_5) var(--space-4);
-  border: 1px solid color-mix(in srgb, var(--acp-user-border) 82%, transparent);
-  border-radius: var(--radius-xl) var(--radius-xl) var(--radius-xs) var(--radius-xl);
-  background: var(--acp-user-bg);
-  box-shadow: var(--shadow-xs);
+  padding: var(--space-3) var(--space-4);
+  border: 1px solid color-mix(in srgb, var(--acp-user-border) 62%, transparent);
+  border-radius: var(--radius-xl) var(--radius-xl) var(--radius-sm) var(--radius-xl);
+  background: color-mix(in srgb, var(--acp-user-bg) 94%, var(--accent));
+  overflow-wrap: anywhere;
 }
 .userCommandHead { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1_5); min-width: 0; }
 .userMessageText { min-width: 0; }

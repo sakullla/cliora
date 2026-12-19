@@ -251,6 +251,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   onStop: () => void;
   /** Force-stop a stuck turn after the stopping grace period expires (ADR-12). */
   onForceStop?: () => void;
+  onHistoryReference?: (insert: (text: string) => void) => void;
   onListFiles: (query: string) => Promise<AcpFileList>;
   /** Reads a dropped image file for its preview (see native acp.readImage). */
   onReadImage: (path: string) => Promise<AcpImageFile>;
@@ -290,6 +291,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   onImmediateSend,
   onStop,
   onForceStop,
+  onHistoryReference,
   onListFiles,
   onReadImage,
   onWithdrawAccess,
@@ -2465,6 +2467,19 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
       <p className={styles.menuHead}>
         <Icon name={slashOpen ? 'command' : 'file'} size={12} />
         <span data-acp-menu-head={slashOpen ? 'commands' : mentionCategory}>{slashOpen ? t('sessions.acpCommandsLabel') : t(mentionHeadKey(mentionCategory, canListFiles))}</span>
+        {!slashOpen && mention && onHistoryReference && <button type="button" className={styles.menuTab}
+          data-mention-history="" onMouseDown={event => event.preventDefault()} onClick={() => {
+            setDismissed(mentionKey);
+            onHistoryReference(text => {
+              if (sessionIdRef.current !== sessionId || draftRef.current !== draft) {
+                setNotices(current => [...new Set([...current, t('sessions.referenceStale')])]);
+                return;
+              }
+              const prefix = draft.slice(0, mention.start);
+              const inserted = prefix + text;
+              setText(inserted + draft.slice(caret), inserted.length);
+            });
+          }}><Icon name="clock" size={12} />{t('sessions.referenceHistory')}</button>}
         {!slashOpen && canListFiles && fileState.truncated && <span className={styles.menuNote}>{t('sessions.acpFilesTruncated')}</span>}
       </p>
       {!slashOpen && <div className={styles.menuTabsBar}><div className={styles.menuTabs} role="tablist" aria-label={isZh ? '引用类别' : 'Mention categories'} data-acp-mention-categories="">

@@ -2,7 +2,7 @@ import { useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
 import type { LaunchMode, WorktreeBasePreview } from '../../../types/launch';
-import type { AdapterDescriptor } from '../../../types/native';
+import { launchYoloSupport, type AdapterDescriptor } from '../../../types/native';
 import {
   COMPARE_MAX_CANDIDATES,
   COMPARE_MIN_CANDIDATES,
@@ -18,6 +18,7 @@ export type CompareLauncherPanelProps = {
   isGitRepo: boolean;
   basePreview: WorktreeBasePreview | null;
   prompt: string;
+  attachmentsBlocked: boolean;
   candidates: CompareCandidateSpec[];
   launching: boolean;
   onChangeCandidates: (next: CompareCandidateSpec[]) => void;
@@ -50,6 +51,7 @@ export function CompareLauncherPanel({
   isGitRepo,
   basePreview,
   prompt,
+  attachmentsBlocked,
   candidates,
   launching,
   onChangeCandidates,
@@ -110,7 +112,7 @@ export function CompareLauncherPanel({
     onChangeCandidates(candidates.filter((_, idx) => idx !== index));
   }
 
-  const canLaunch = eligibility.allowed && validation.valid && !launching;
+  const canLaunch = eligibility.allowed && validation.valid && !launching && !attachmentsBlocked;
 
   return (
     <section className={styles.panel} aria-label={t('sessions.compareModeTitle')} data-compare-launcher="">
@@ -129,6 +131,13 @@ export function CompareLauncherPanel({
           </span>
         )}
       </div>
+
+      {attachmentsBlocked && (
+        <div className={styles.disabledBanner} role="alert">
+          <Icon name="alert" size={14} />
+          <span>{t('sessions.compareAttachmentsBlocked')}</span>
+        </div>
+      )}
 
       {!eligibility.allowed && (
         <div className={styles.disabledBanner} role="status" data-compare-disabled-reason={eligibility.reason}>
@@ -152,6 +161,8 @@ export function CompareLauncherPanel({
                 const tool = tools.find((item) => item.id === toolId);
                 updateCandidate(index, {
                   toolId,
+                  model: '',
+                  mode: 'normal',
                   label: `${tool?.name ?? toolId} #${CANDIDATE_LETTERS[index] ?? index + 1}`,
                   interaction: tool?.acp?.state === 'supported' ? 'acp' : 'terminal',
                 });
@@ -166,8 +177,8 @@ export function CompareLauncherPanel({
               className={styles.textInput}
               aria-label={t('sessions.compareCandidateModel', { index: index + 1 })}
               data-compare-candidate-model={index}
-              disabled={!eligibility.allowed || launching}
-              placeholder={t('sessions.compareModelPlaceholder')}
+              disabled={!eligibility.allowed || launching || candidate.interaction !== 'acp'}
+              placeholder={candidate.interaction === 'acp' ? t('sessions.compareModelPlaceholder') : t('sessions.acpModeTerminal')}
               value={candidate.model ?? ''}
               onChange={(event) => updateCandidate(index, { model: event.target.value })}
             />
@@ -180,7 +191,9 @@ export function CompareLauncherPanel({
               onChange={(event) => updateCandidate(index, { mode: event.target.value as LaunchMode })}
             >
               <option value="normal">{t('sessions.modeNormal')}</option>
-              <option value="yolo">{t('sessions.modeYolo')}</option>
+              <option value="yolo" disabled={!launchYoloSupport(tools.find(tool => tool.id === candidate.toolId) ?? null, candidate.interaction).available}>
+                {t('sessions.modeYolo')}
+              </option>
             </select>
             <button
               type="button"

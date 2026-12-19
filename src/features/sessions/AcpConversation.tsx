@@ -96,6 +96,8 @@ import {
 import type { ProcessActivity } from './acp/timelineModel';
 import acpStyles from './acp/acp.module.css';
 import workbenchStyles from './SessionWorkbench.module.css';
+import { HistoryReference } from './TaskCenter';
+import { ActivitySummary } from './ActivitySummary';
 import styles from './AcpConversation.module.css';
 
 export type { AcpFindMatch } from './acp/acpSearch';
@@ -443,6 +445,14 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
 }, ref) {
   const { t, i18n } = useTranslation();
   const snapshot = conversation.snapshot;
+  const [reference, setReference] = useState<{
+    target: string;
+    sources: AcpSessionSnapshot[];
+    insert: (text: string) => void;
+  } | null>(null);
+  useEffect(() => {
+    if (!active || !focused || reference?.target !== snapshot.id) setReference(null);
+  }, [active, focused, snapshot.id, reference?.target]);
   // This conversation's "show detailed process" switch (ADR-4).
   const detailView = useAcpDetail(snapshot.id);
   const snapshotRef = useRef(snapshot);
@@ -1978,6 +1988,14 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     >
       <div className={styles.acpMain} data-acp-main="">
         <span className={acpStyles.srOnly} data-acp-state={snapshot.state} role="status">{t(acpStateKey(snapshot.state))}</span>
+        {active && focused && reference?.target === snapshot.id && <HistoryReference sources={reference.sources}
+          onClose={() => { setReference(null); composerRef.current?.focus(); }}
+          onInsert={text => {
+            if (live && store.get(snapshot.id)) reference.insert(text);
+            setReference(null);
+          }} />}
+        <ActivitySummary key={snapshot.id} active={viewActive} snapshot={snapshot}
+          onLocate={id => timelineRef.current?.scrollToItem(id, { focus: false })} />
         {timelineVisited && <AcpTimeline
           ref={timelineRef}
           onActivity={setActivity}
@@ -2138,6 +2156,22 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
               }}
               onStop={() => void run('stop', onStop)}
               onForceStop={() => void run('forceStop', onForceStop)}
+              onHistoryReference={snapshot.transport?.target === 'endpoint' || snapshot.connection?.target === 'endpoint'
+                ? undefined : insert => {
+                  // Read only the already-loaded history of the same project or exact folder.
+                  // Never load a native transcript or reach into another host for a mention.
+                  const sources: AcpSessionSnapshot[] = [];
+                  for (const id of store.summaries().keys()) {
+                    const other = store.get(id)?.snapshot;
+                    if (!other || id === snapshot.id || !other.timeline.length) continue;
+                    if (other.transport?.target === 'endpoint' || other.connection?.target === 'endpoint') continue;
+                    if (other.hasSshOwner !== snapshot.hasSshOwner || other.projectId !== snapshot.projectId) continue;
+                    if (snapshot.hasSshOwner && !snapshot.projectId?.startsWith('remote:')) continue;
+                    if (!snapshot.projectId && (!snapshot.directory || snapshot.directory !== other.directory)) continue;
+                    sources.push(other);
+                  }
+                  setReference({ target: snapshot.id, sources, insert });
+                }}
               onListFiles={onListFiles}
               onReadImage={onReadImage}
               onWithdrawAccess={(requestId) => onAnswerAccess(requestId, 'deny')}

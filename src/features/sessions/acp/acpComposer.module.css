@@ -465,6 +465,7 @@
   color: var(--text-2); font-size: var(--fs-micro); font-weight: var(--fw-semibold);
 }
 .menuHead > svg { flex: none; color: var(--accent); }
+.menuHead .menuTab[data-mention-history] { margin-left: auto; color: var(--accent-ink); gap: var(--space-1); }
 .menuNote { font-weight: var(--fw-medium); color: var(--text-3); }
 /* `@` picker: clean single-column popover, the same width as the `/` menu. */
 .menuMention { min-width: 0; }

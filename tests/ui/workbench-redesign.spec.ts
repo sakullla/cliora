@@ -1,0 +1,148 @@
+import { expect, test } from './sharedPage';
+import { agentMessage, installAcpMock, openWorkbench, snapshot, toolItem } from './acpMock';
+import { installPlatformFixture, openWorkbench as openTerminalWorkbench } from './workbenchMock';
+
+function tasks() {
+  return [
+    snapshot({ id: 'a1', timeline: [agentMessage('m1', 'Auth boundary review\ntoken=hidden_test_value')] }),
+    snapshot({ id: 'a2', timeline: [agentMessage('m2', 'Pagination results')] }),
+  ];
+}
+
+test('starter templates only populate an empty editable launcher, even on narrow displays', async ({ page }) => {
+  await page.setViewportSize({ width: 720, height: 670 });
+  await installAcpMock(page, { conversations: [] });
+  await openWorkbench(page);
+  const input = page.locator('[data-launcher-input]');
+  const buttons = page.locator('[data-launch-starter]');
+  await expect(buttons).toHaveCount(4);
+  await page.locator('[data-launch-starter=Refactor]').click();
+  await expect(input).toHaveValue(/简化实现/);
+  await expect(input).toBeFocused();
+  await expect(buttons).toHaveCount(0);
+  await expect(page.locator('[data-launcher-submit]')).toBeInViewport();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  expect(await page.evaluate(() => (window as any).__acpTest.launches)).toEqual([]);
+});
+
+test('project choices are explicit, reversible and never authorize YOLO', async ({ page }) => {
+  await installPlatformFixture(page);
+  await page.addInitScript(() => {
+    (window as any).__projects = [{ id: 'p1', name: 'Project X', path: 'C:/repos/project', available: true,
+      preferredTool: 'codex', lastOpened: 1, modelOverrides: {}, selectedProfiles: {}, appliedProfiles: {} }];
+  });
+  await openTerminalWorkbench(page);
+  await page.getByRole('button', { name: '新建会话', exact: true }).click();
+  await page.getByRole('button', { name: '工作目录 / 项目' }).click();
+  await page.getByRole('option', { name: /Project X/ }).click();
+  const choice = page.locator('[data-project-choice]');
+  await choice.click();
+  await expect(choice).toHaveAttribute('aria-pressed', 'true');
+  const saved = () => page.evaluate(() => localStorage.getItem('cliora.launch.choice.v1.' + JSON.stringify(['local', 'project:p1'])));
+  expect(JSON.parse((await saved())!)).toEqual({ tool: 'codex', interaction: expect.stringMatching(/^(acp|terminal)$/) });
+  await choice.click();
+  await expect(choice).toHaveAttribute('aria-pressed', 'false');
+  expect(await saved()).toBeNull();
+});
+
+test('task center finds message text, favorites a task and archives/restores multiple sessions', async ({ page }) => {
+  await installAcpMock(page, { conversations: tasks() });
+  await openWorkbench(page);
+  await page.locator('[data-open-task-center]').click();
+  const center = page.locator('[data-task-center]');
+  const search = center.getByRole('searchbox');
+  await search.fill('PAGINATION');
+  await expect(center.locator('[data-task-row]')).toHaveCount(1);
+  await center.locator('[data-task-row=a2]').getByRole('button', { name: /^收藏/ }).click();
+  await search.fill('');
+  await center.locator('[data-task-tab=star]').click();
+  await expect(center.locator('[data-task-row=a2]')).toBeVisible();
+  await center.locator('[data-task-tab=all]').click();
+  for (const id of ['a1', 'a2']) await center.locator('[data-task-row=' + id + '] input').check();
+  await center.getByRole('button', { name: /归档所选/ }).click();
+  await expect(center.locator('[data-task-row]')).toHaveCount(0);
+  await center.locator('[data-task-tab=archived]').click();
+  for (const id of ['a1', 'a2']) await center.locator('[data-task-row=' + id + '] input').check();
+  await center.getByRole('button', { name: /恢复所选/ }).click();
+  await center.locator('[data-task-tab=all]').click();
+  await expect(center.locator('[data-task-row]')).toHaveCount(2);
+});
+
+test('task center project selection and keyboard search reveal the matching reply', async ({ page }) => {
+  const entries = tasks();
+  entries[1].directory = 'C:/work/second-project';
+  await installAcpMock(page, { conversations: entries });
+  await openWorkbench(page);
+  await page.locator('[data-open-task-center]').click();
+  const center = page.locator('[data-task-center]');
+  await center.getByRole('button', { name: '所有项目' }).click();
+  await page.getByRole('option', { name: /second-project/ }).click();
+  await expect(center.locator('[data-task-row]')).toHaveCount(1);
+  const search = center.getByRole('searchbox');
+  await search.fill('pagination');
+  await expect(center.locator('[data-task-row=a2] button').first()).toBeEnabled();
+  await search.press('Enter');
+  await expect(page.locator('[data-pane-session=a2] [data-find-hit=active]')).toContainText('Pagination');
+});
+
+test('handoff previews only selected sanitized items and creates an unsent draft in a new conversation', async ({ page }) => {
+  await installAcpMock(page, { conversations: tasks() });
+  await openWorkbench(page);
+  await page.locator('[data-open-task-center]').click();
+  await page.locator('[data-task-row=a1]').getByRole('button', { name: '交接' }).click();
+  const dialog = page.locator('[data-task-handoff]');
+  const next = dialog.getByRole('button', { name: '选择目标工具与主机' });
+  await expect(next).toBeDisabled();
+  await dialog.getByRole('checkbox', { name: /Auth boundary/ }).check();
+  const text = 'Auth boundary review\n[…]';
+  await expect(dialog.locator('textarea')).toHaveValue(text);
+  await next.click();
+  await expect(page.locator('[data-launcher-input]')).toHaveValue(text);
+  await expect(page.locator('[data-launcher-compare-toggle]')).toHaveCount(0);
+  await expect(page.locator('[data-launcher-interaction]')).toHaveCount(0);
+  await page.locator('[data-launcher-submit]').click();
+  await expect(page.locator('[data-acp-input-wrap] textarea:visible')).toHaveValue(text);
+  const { launches, prompts } = await page.evaluate(() => (window as any).__acpTest);
+  expect(launches).toHaveLength(1);
+  expect(launches[0].initialPrompt ?? null).toBeNull();
+  expect(launches[0].mode).toBe('normal');
+  expect(prompts).toEqual([]);
+});
+
+test('@ history requires explicit item selection, limits scope and preserves the editable draft', async ({ page }) => {
+  const entries = [...tasks(), snapshot({ id: 'a3', directory: 'C:/other', timeline: [agentMessage('m3', 'Outside scope')] })];
+  await installAcpMock(page, { conversations: entries });
+  await openWorkbench(page);
+  const input = page.locator('[data-acp-body=a1] [data-acp-input-wrap] textarea');
+  await input.fill('Please check @');
+  await page.locator('[data-mention-history]').click();
+  const picker = page.locator('[data-reference-picker]');
+  await expect(picker.getByRole('button')).toHaveCount(1);
+  await picker.getByRole('button', { name: /a2/ }).click();
+  const modal = page.locator('[data-task-handoff]');
+  const insert = modal.getByRole('button', { name: '插入草稿' });
+  await expect(insert).toBeDisabled();
+  await modal.getByRole('checkbox', { name: 'Pagination results' }).check();
+  await expect(modal.locator('textarea')).toHaveValue('Pagination results');
+  await insert.click();
+  await expect(input).toHaveValue('Please check Pagination results');
+  await expect(input).toBeFocused();
+  expect(await page.evaluate(() => (window as any).__acpTest.prompts)).toEqual([]);
+});
+
+test('returning to a background conversation shows only new results and offers an error jump', async ({ page }) => {
+  const initial = tasks();
+  await installAcpMock(page, { conversations: initial });
+  await openWorkbench(page);
+  await page.locator('[role=tab][data-session-id=a2]').click();
+  await expect(page.locator('[data-acp-body=a2]')).toBeVisible();
+  await page.evaluate((timeline) => (window as any).__acpSessionState('a1', { seq: 2, timeline }),
+    [...initial[0].timeline, agentMessage('m3', 'Additional update'), toolItem('test', { status: 'failed', toolKind: 'execute' })]);
+  await page.locator('[role=tab][data-session-id=a1]').click();
+  const summary = page.locator('[data-activity-summary=away]');
+  await expect(summary).toContainText('回复 1');
+  await expect(summary.locator('[data-summary-error]')).toContainText('错误 1');
+  await summary.locator('[data-summary-error]').click();
+  await summary.getByRole('button', { name: '收起概览' }).click();
+  await expect(summary).toHaveCount(0);
+});

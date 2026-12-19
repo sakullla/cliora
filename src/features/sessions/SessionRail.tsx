@@ -239,6 +239,7 @@ export type SessionRailProps = {
   total: number;
   /** Optional cross-host Global Inbox trigger docked in the rail header (R3). */
   inboxSlot?: ReactNode;
+  onOpenTaskCenter: () => void;
   /** Folded project/directory group keys persisted by the workbench (R2). */
   collapsedProjects?: ReadonlySet<string>;
   onToggleProjectGroup?: (groupKey: string) => void;
@@ -287,7 +288,7 @@ export type SessionRailProps = {
  * The session list is memoised: the workbench re-renders for many reasons, and the list only
  * has to follow the facts it shows.
  */
-export const SessionRail = memo(function SessionRail({ sessions, total, inboxSlot, collapsedProjects, onToggleProjectGroup, compareGroups = [], collapsedCompareGroups, onToggleCompareGroup, onOpenCompareSummary, onFocusCompareGroup, onNewSessionForProject, renamingSessionId = null, onCommitRename, onCancelRename, running, ended, search, selectedId, narrow, slim, docked = false, drawer = false, busy, canLaunch, endedCollapsed, archivedCollapsed = true, onSearch, onSelect, onNewSession, onOpenMenu, onRemove, onClearEnded, onClearArchived, onToggleSlim, onToggleEnded, onToggleArchived, onReorder }: SessionRailProps) {
+export const SessionRail = memo(function SessionRail({ sessions, total, inboxSlot, onOpenTaskCenter, collapsedProjects, onToggleProjectGroup, compareGroups = [], collapsedCompareGroups, onToggleCompareGroup, onOpenCompareSummary, onFocusCompareGroup, onNewSessionForProject, renamingSessionId = null, onCommitRename, onCancelRename, running, ended, search, selectedId, narrow, slim, docked = false, drawer = false, busy, canLaunch, endedCollapsed, archivedCollapsed = true, onSearch, onSelect, onNewSession, onOpenMenu, onRemove, onClearEnded, onClearArchived, onToggleSlim, onToggleEnded, onToggleArchived, onReorder }: SessionRailProps) {
   const { t } = useTranslation();
   const listRef = useRef<HTMLDivElement>(null);
   const press = useRef<DragPress | null>(null);
@@ -610,6 +611,10 @@ export const SessionRail = memo(function SessionRail({ sessions, total, inboxSlo
           {inboxSlot}
         </div>
       )}
+      <button type="button" className={styles.taskCenterLink} data-open-task-center="" aria-label={t('sessions.centerTitle')} title={t('sessions.centerTitle')} onClick={onOpenTaskCenter}>
+        <Icon name="grid" size={15} />
+        {!compact && !narrow && <><span>{t('sessions.centerTitle')}</span><Icon name="arrowUpRight" size={14} /></>}
+      </button>
       {/* With enough sessions to search, search and new session share one row so the list starts higher. */}
       {showSearch && <div className={styles.railTools}>
         <div className={styles.railSearchField} data-field-frame="">
