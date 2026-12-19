@@ -2803,6 +2803,10 @@ pub trait CliAdapter: Sync {
         }
         Ok(Vec::new())
     }
+    /// Optional [since, before) range for displaying agent selection.
+    fn agent_launch_range(&self) -> Option<(&'static str, &'static str)> {
+        None
+    }
     /// Version-aware agent selection arguments. The default ignores the
     /// version and keeps `launch_agent_args`, so fixed-shape adapters never
     /// change. Adapters whose selection flag follows the install line refuse
@@ -3425,6 +3429,8 @@ pub struct PublishedDescriptor {
     /// (`LaunchRequest::agent`). Derived from `launch_agent_args`, never
     /// inferred from the tool id.
     pub agent_launch_available: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_launch_range: Option<(&'static str, &'static str)>,
     /// Session-only launch parameters this adapter publishes. The UI renders
     /// selectors only when the resolved installation satisfies the range.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -3459,6 +3465,7 @@ impl PublishedDescriptor {
         let model_range = adapter.project_model_override_range();
         Self {
             resume_latest_available: adapter.resume_latest_args(LaunchMode::Normal).is_ok(),
+            agent_launch_range: adapter.agent_launch_range(),
             agent_launch_available: adapter.launch_agent_args(Some("probe")).is_ok(),
             launch_session_options: adapter.launch_session_option_specs(),
             launch_session_options_since: session_range.map(|(since, _)| since),

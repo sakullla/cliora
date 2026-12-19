@@ -869,6 +869,9 @@ impl CliAdapter for Antigravity {
             .map(|name| vec!["--agent".into(), name.into()])
             .unwrap_or_default())
     }
+    fn agent_launch_range(&self) -> Option<(&'static str, &'static str)> {
+        Some(("1.5", "2.0"))
+    }
     /// The flag was verified on the 1.5.9 line only: the local 1.3.1 help has
     /// no `--agent`, so an identified older or unverified major refuses the
     /// selection instead of passing a flag the CLI may not know.
@@ -2353,6 +2356,7 @@ mod tests {
             .map(crate::adapters::contract::CliAdapter::id)
             .collect();
         assert_eq!(publishers, ["antigravity", "copilot"]);
+        assert_eq!(crate::adapters::PublishedDescriptor::from_adapter(&Antigravity).agent_launch_range, Some(("1.5", "2.0")));
     }
 
     #[test]

@@ -22,7 +22,7 @@ const MAX_PLAN_ENTRIES: usize = 200;
 
 /// Parse `rawInput` whether the upstream agent sent a JSON object or a JSON-encoded string.
 fn raw_input_object(update: &Value) -> Option<Value> {
-    let raw = update.get("rawInput").filter(|field| !field.is_null()).or_else(|| update.get("input")).or_else(|| update.get("args"))?;
+    let raw = update.get("rawInput").filter(|field| !field.is_null()).or_else(|| update.get("input").filter(|field| !field.is_null())).or_else(|| update.get("args"))?;
     match raw {
         Value::Object(_) => Some(raw.clone()),
         Value::String(text) => serde_json::from_str::<Value>(text).ok().filter(Value::is_object),

@@ -10,3 +10,5 @@
 - `CliAdapter::native_quota()` 面向当前本机 CLI 登录。只在用户点击查询，且相同安装和上下文刚刚检查为已登录时执行。返回有限的分组名称、剩余比例和重置时刻。重置时间为 Unix 毫秒，登录检查时间沿用 Unix 秒。SSH 端和旧客户端没有此能力。不得将结果写到托管账号缓存。托管账号的 `official_usage()` 与历史消费统计各自独立。
 - 私密字段在 Rust 端进入私有基线。若配置与 MCP 扩展共用一个文件，统一处理环境变量和请求头，测试从打开草稿到保存再读取的完整路径。
 - 在工具页打开“工具诊断”，核对实际路径、版本、依赖、配置来源和能力证据。更换主机或工具后检查旧结果已清除。验证只读账号无接管与退出按钮。用 `cargo test --manifest-path src-tauri/Cargo.toml --lib published_management_matches_runtime_ports -- --nocapture` 核对注册表。设置 `CLIORA_PRINT_CAPABILITIES=1` 可以同时导出静态声明，输出不读取用户配置。
+
+诊断通过 `agent_launch_range`、`project_model_override_range` 与 ACP 入口版本范围核对选中的安装。版本范围与后端启动校验同步维护，过往握手证据单列。

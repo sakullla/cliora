@@ -20,7 +20,7 @@ const MAX_PLAN_ENTRIES: usize = 200;
 fn raw_input_object(update: &Value) -> Option<Value> {
     let raw = update
         .get("rawInput").filter(|field| !field.is_null())
-        .or_else(|| update.get("input"))
+        .or_else(|| update.get("input").filter(|field| !field.is_null()))
         .or_else(|| update.get("args"))?;
     match raw {
         Value::Object(_) => Some(raw.clone()),
@@ -322,7 +322,7 @@ mod tests {
     fn null_raw_input_and_empty_label_keep_the_plan_visible() {
         let update = serde_json::json!({
             "toolName": " ", "name": "todowrite", "rawInput": null,
-            "input": {"todos": [{"content":" ", "step":"Run checks"}]}
+            "input": null, "args": {"todos": [{"content":" ", "step":"Run checks"}]}
         });
         let Some(AcpAdapterProjection::PlanSteps { entries, .. }) = normalize_tool_call(&update) else {
             panic!("missing plan");

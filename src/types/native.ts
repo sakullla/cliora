@@ -98,6 +98,7 @@ export type AdapterDescriptor = {
   resumeLatestAvailable?: boolean;
   /** Whether a new-session launch may carry an agent selection. */
   agentLaunchAvailable?: boolean;
+  agentLaunchRange?: [string, string];
   /** Session-only launch parameters; selectors render only inside the published version range. */
   launchSessionOptions?: { id: string; label: string; labelEn?: string; choices: string[]; default?: string | null }[];
   launchSessionOptionsSince?: string;

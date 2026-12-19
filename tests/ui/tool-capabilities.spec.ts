@@ -2,19 +2,23 @@ import { type Page } from '@playwright/test';
 import { expect, test } from './sharedPage';
 import { openCli } from './cli-switcher';
 
-async function setup(page: Page) {
-  await page.addInitScript(() => {
+async function setup(page: Page, selectedVersion = "") {
+  await page.addInitScript((version) => {
     const full = { accounts: true, mcp: true, skills: true, agents: true, plugins: true, projectPlugins: false };
     const none = { accounts: false, mcp: false, skills: false, agents: false, plugins: false, projectPlugins: false };
     const state = { calls: [] as Array<{ command: string; args: any }> };
     Object.assign(window, { isTauri: true, capabilitiesHarness: state, __TAURI_INTERNALS__: { invoke: async (command: string, args: any) => {
       state.calls.push({ command, args });
       if (command === 'get_bootstrap') return { preferences: { schema_version: 1, managed_tools: ['supported', 'unsupported'], theme: 'system' }, tools: [{ id: 'supported', name: 'Supported CLI' }, { id: 'unsupported', name: 'Unsupported CLI' }] };
-      if (command === 'list_cli_adapters') return { registered: [{ id: 'supported', name: 'Supported CLI', interfaceFormats: ['openai_responses'], management: full }, { id: 'unsupported', name: 'Unsupported CLI', interfaceFormats: ['openai_responses'], management: none }], managedIds: ['supported', 'unsupported'], preservedUnknown: [] };
+      if (command === 'list_cli_adapters') return { registered: [{ id: 'supported', name: 'Supported CLI', interfaceFormats: ['openai_responses'], management: full,
+        agentLaunchAvailable: true, agentLaunchRange: ['1.5', '2.0'], projectModelOverride: true,
+        projectModelOverrideSince: '1.5', projectModelOverrideBefore: '2.0',
+        acp: { state: 'unverified', evidence: 'handshake', reason: 'fixture handshake',
+          entry: { versionRange: ['1.5', '2.0'], versionRangeReason: '需 1.5 或更高版本' } } }, { id: 'unsupported', name: 'Unsupported CLI', interfaceFormats: ['openai_responses'], management: none }], managedIds: ['supported', 'unsupported'], preservedUnknown: [] };
       if (command === 'list_projects') return [{ id: 'project', name: '测试项目', path: '/fixture/project', available: true, selectedProfiles: {}, appliedProfiles: {} }];
       // Each scope answers with its own saved profile so a stale row would be visible.
       const scope = args.scope === 'project' ? 'project' : 'global';
-      if (command === 'get_registered_tool_workspace') return { probe: { tool: args.toolId, selectedPath: '/fixture/cli', installations: [], nativeFiles: [], nativeWrites: { state: 'supported', reason: '' }, interfaceFormats: ['openai_responses'], providerPresets: [], dependencies: [] }, profiles: [{ id: `${scope}-config`, tool: args.toolId, name: scope === 'project' ? '项目配置项' : '全局配置项', version: 1, revision: `${scope}-1`, inheritCommon: false, files: {}, suppressed: {}, nativeCredentials: {}, connection: null }], binding: null, common: null, snapshots: [], recoveryNeeded: [], customPath: null };
+      if (command === 'get_registered_tool_workspace') return { probe: { tool: args.toolId, selectedPath: '/fixture/cli', installations: version ? [{ path: '/fixture/cli', status: 'available', source: 'fixture', version }] : [], nativeFiles: [], nativeWrites: { state: 'supported', reason: '' }, interfaceFormats: ['openai_responses'], providerPresets: [], dependencies: [] }, profiles: [{ id: `${scope}-config`, tool: args.toolId, name: scope === 'project' ? '项目配置项' : '全局配置项', version: 1, revision: `${scope}-1`, inheritCommon: false, files: {}, suppressed: {}, nativeCredentials: {}, connection: null }], binding: null, common: null, snapshots: [], recoveryNeeded: [], customPath: null };
       if (command === 'discover_native_logins') return {
         toolId: args.toolId, nativeQuotaAvailable: true, checkedAt: 1782000000,
         logins: [{ state: 'signed_in', authKind: 'oauth', provider: 'Mock', detail: 'Native login' }],
@@ -28,7 +32,7 @@ async function setup(page: Page) {
       if (command.startsWith('plugin:event|')) return 1;
       return null;
     } } });
-  });
+  }, selectedVersion);
   await page.goto('/');
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工具' }).click();
 }
@@ -121,3 +125,21 @@ test('tool diagnostics opens the right account and only reads live quota on requ
   await page.getByRole('button', { name: '工具诊断' }).click();
   await expect(dialog.getByRole('button', { name: '检查账号' })).toHaveCount(0);
 });
+
+for (const version of ['1.3.1', '1.6.0']) {
+  test('diagnostics separates recorded evidence from the selected version ' + version, async ({ page }) => {
+    await setup(page, version);
+    await page.getByRole('button', { name: '工具诊断' }).click();
+    const dialog = page.getByRole('dialog', { name: '工具诊断' });
+    await expect(dialog).toContainText('适配记录 · fixture handshake');
+    if (version === '1.3.1') {
+      await expect(dialog).toContainText('需 1.5 或更高版本');
+      await expect(dialog).not.toContainText('启动时选择 Agent');
+      await expect(dialog).not.toContainText('项目模型');
+    } else {
+      await expect(dialog).toContainText('已握手，完整对话待验证');
+      await expect(dialog).toContainText('启动时选择 Agent');
+      await expect(dialog).toContainText('项目模型');
+    }
+  });
+}

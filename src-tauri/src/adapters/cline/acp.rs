@@ -21,7 +21,7 @@ const MAX_PLAN_ENTRIES: usize = 200;
 fn raw_input_object(update: &Value) -> Option<Value> {
     let raw = update
         .get("rawInput").filter(|field| !field.is_null())
-        .or_else(|| update.get("input"))
+        .or_else(|| update.get("input").filter(|field| !field.is_null()))
         .or_else(|| update.get("args"))?;
     match raw {
         Value::Object(_) => Some(raw.clone()),

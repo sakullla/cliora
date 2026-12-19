@@ -1,3 +1,4 @@
+import { versionInRange } from '../../types/launch';
 import { useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../components/Icon';
@@ -30,6 +31,14 @@ export function ToolHealth({ tool, workspace, remote, source, loading, retry, op
   const changed = workspace.appliedFileState === 'changed';
   const title = zh ? '工具诊断' : 'Tool diagnostics';
   const acp = tool.acp;
+  const version = selected?.version;
+  const inRange = (range?: [string, string]) => !missing && versionInRange(version, range?.[0], range?.[1]);
+  const canChooseModel = !missing && tool.launchForm !== 'desktop' && tool.projectModelOverride
+    && versionInRange(version, tool.projectModelOverrideSince, tool.projectModelOverrideBefore);
+  const canChooseAgent = tool.agentLaunchAvailable && inRange(tool.agentLaunchRange);
+  const acpIssue = missing ? (zh ? '未找到安装' : 'Missing installation')
+    : !inRange(acp?.entry?.versionRange) ? (acp?.entry?.versionRangeReason || (zh ? '当前版本不可用' : 'Incompatible version'))
+    : null;
   const localHistory = ['available', 'supported'].includes(tool.history?.state);
   const history = !remote && localHistory;
   const resources = tool.management;
@@ -37,8 +46,8 @@ export function ToolHealth({ tool, workspace, remote, source, loading, retry, op
     resources.mcp && 'MCP', resources.skills && 'Skills', resources.agents && 'Agents',
     resources.plugins && (zh ? '插件' : 'Plugins'), resources.memory && (zh ? '记忆' : 'Memory'),
     (resources.rules?.project || resources.rules?.global) && (zh ? '规则' : 'Rules'),
-    tool.projectModelOverride && (zh ? '项目模型' : 'Project model'),
-    tool.agentLaunchAvailable && (zh ? '启动时选择 Agent' : 'Agent selection'),
+    canChooseModel && (zh ? '项目模型' : 'Project model'),
+    canChooseAgent && (zh ? '启动时选择 Agent' : 'Agent selection'),
   ].filter(Boolean) : [];
   const auth = !remote && tool.login;
   const needsAttention = missing || changed || !!issues.length || !!workspace.nativeContextError || !!workspace.recoveryNeeded?.length;
@@ -98,14 +107,14 @@ export function ToolHealth({ tool, workspace, remote, source, loading, retry, op
       </section>
       <section>
         <h4>{zh ? '对话与历史' : 'Chat and history'}</h4>
-        <p>ACP · {remote ? (zh ? '需在目标主机核验' : 'Verify on the target host') : acp?.state === 'supported'
+        <p>ACP · {remote ? (zh ? '需在目标主机核验' : 'Verify on the target host') : acpIssue || (acp?.state === 'supported'
           ? (zh ? '已验证对话' : 'Chat verified') : acp?.state === 'unverified'
             ? (acp.evidence === 'handshake' ? (zh ? '已握手，完整对话待验证' : 'Handshake only') : (zh ? '待验证' : 'Unverified'))
-            : (zh ? '未提供' : 'Unavailable')}</p>
+            : (zh ? '未提供' : 'Unavailable'))}</p>
         {capabilities.length > 0 && <p>{zh ? '管理能力' : 'Management'} · {capabilities.join(' / ')}</p>}
         {!remote && tool.resume?.state && <p>{zh ? '会话恢复' : 'Session resume'} · {tool.resume.state === 'available'
           ? (zh ? '可用' : 'Available') : tool.resume.reason || (zh ? '未提供' : 'Unavailable')}</p>}
-        {!remote && acp?.reason && <p>{acp.reason}</p>}
+        {!remote && acp?.reason && <p>{zh ? '适配记录' : 'Adapter evidence'} · {acp.reason}</p>}
         {acp?.entry?.dependency && <p>{acp.entry.dependency.name} · {acp.entry.dependency.installHint}</p>}
         <p>{zh ? '原生历史' : 'Native history'} · {history ? (zh ? '可在记录页检索' : 'Search in Records') :
           remote ? (zh ? '在记录页按主机检查可用索引' : 'Check the host index in Records') : tool.history?.reason || (zh ? '未提供' : 'Unavailable')}</p>
