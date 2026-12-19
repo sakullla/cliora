@@ -1955,15 +1955,29 @@ impl Session {
             return Err("ACP 消息超过远端会话的 32 MiB 上限，请减少附件后重试".into());
         }
         frame.push(b'\n');
-        let mut writer = guard(&self.writer);
+        // Access and elicitation register under turn -> writer. Never wait for
+        // a blocked pipe while holding turn. Revalidate after any contention.
+        let mut writer = if let Some(id) = expected {
+            loop {
+                let turn = guard(&self.turn);
+                if !turn.as_ref().is_some_and(|turn| turn.id == id) {
+                    return Err("当前轮次已变化，请重新选择发送方式".into());
+                }
+                match self.writer.try_lock() {
+                    Ok(writer) => break writer,
+                    Err(std::sync::TryLockError::Poisoned(error)) => break error.into_inner(),
+                    Err(std::sync::TryLockError::WouldBlock) => {
+                        drop(turn);
+                        drop(guard(&self.writer));
+                    }
+                }
+            }
+        } else {
+            guard(&self.writer)
+        };
         let Some(writer) = writer.as_mut() else {
             return Err("会话已结束，无法继续对话".into());
         };
-        // A newer prompt cannot get on the wire between this check and the
-        // write. Never hold the turn lock during pipe I/O.
-        if expected.is_some_and(|id| self.current_turn_id() != id) {
-            return Err("当前轮次已变化，请重新选择发送方式".into());
-        }
         writer
             .write_all(&frame)
             .and_then(|()| writer.flush())
@@ -9602,6 +9616,47 @@ mod refinement_tests {
                     labels: vec![],
                 },
             });
+            assert!(queue(&id, queue::QueueOp::Guide {
+                turn_id: target.clone(), interrupt: !native,
+                prompt: queue::GuidePrompt::Draft {
+                    text: "长".repeat(200_001), attachments: vec![], labels: vec![],
+                },
+            }).is_err());
+            let image = queue(&id, queue::QueueOp::Add {
+                text: "image".into(), attachments: vec![png_attachment().1],
+                labels: vec![], immediate: false,
+            }).unwrap().queue.items[0].id.clone();
+            assert!(queue(&id, queue::QueueOp::Guide {
+                turn_id: target.clone(), interrupt: !native,
+                prompt: queue::GuidePrompt::Queued { id: image.clone() },
+            }).is_err());
+            queue(&id, queue::QueueOp::Remove { id: image }).unwrap();
+
+            // Access registration can run before the ordered publication of a
+            // pending card. A competing action must observe the registration.
+            let session = lookup(&id).unwrap();
+            let turn = guard(&session.turn);
+            let barrier = Arc::new(std::sync::Barrier::new(2));
+            let started = barrier.clone();
+            let (other, bound) = (id.clone(), target.clone());
+            let contender = std::thread::spawn(move || {
+                started.wait();
+                queue(&other, queue::QueueOp::Guide {
+                    turn_id: bound, interrupt: !native,
+                    prompt: queue::GuidePrompt::Draft {
+                        text: "while pending".into(), attachments: vec![], labels: vec![],
+                    },
+                }).is_err()
+            });
+            barrier.wait();
+            let (sender, _rx) = std::sync::mpsc::channel();
+            guard(&session.accesses).push(access::PendingAccess {
+                request_id: "guard".into(), item_id: "access".into(), turn_id: target.clone(),
+                subagent: None, kind: access::AccessKind::Read, by_user: false, rpc_id: None, sender,
+            });
+            drop(turn);
+            assert!(contender.join().unwrap());
+            guard(&session.accesses).clear();
             assert!(guide("previous".into(), !native).is_err());
             assert!(guide(target.clone(), native).is_err());
             assert!(snapshot_of(&id).queue.items.is_empty());

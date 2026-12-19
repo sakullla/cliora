@@ -362,18 +362,25 @@ fn promote_to_steer(state: &mut QueueState, id: &str) {
     state.items.insert(0, item);
 }
 
+fn validate_queued_prompt(text: &str, attachments: &[AcpAttachment]) -> Result<(), String> {
+    if text.trim().is_empty() && attachments.is_empty() {
+        return Err("提示词为空".into());
+    }
+    if text.chars().nth(MAX_TEXT).is_some() {
+        return Err(format!("排队消息最多 {MAX_TEXT} 个字符，请缩短后重试"));
+    }
+    Ok(())
+}
+
 /// Apply one change to a queue. Returns the prompt a `Remove` took out.
 pub fn apply(state: &mut QueueState, op: QueueOp) -> Result<Option<QueuedPrompt>, String> {
     match op {
         QueueOp::Guide { .. } => return Err("中途操作需要校验当前轮次".into()),
         QueueOp::Add { text, attachments, labels, immediate } => {
-            if text.trim().is_empty() && attachments.is_empty() {
-                return Err("提示词为空".into());
-            }
+            validate_queued_prompt(&text, &attachments)?;
             if state.items.len() >= MAX_ITEMS {
                 return Err(format!("最多排队 {MAX_ITEMS} 条消息"));
             }
-            let text: String = text.chars().take(MAX_TEXT).collect();
             let resolved_intent = if immediate { QueueIntent::Steer } else { QueueIntent::Queue };
             let item = QueuedPrompt {
                 id: new_id(),
@@ -392,13 +399,10 @@ pub fn apply(state: &mut QueueState, op: QueueOp) -> Result<Option<QueuedPrompt>
             }
         }
         QueueOp::AddSteer { text, attachments, labels } => {
-            if text.trim().is_empty() && attachments.is_empty() {
-                return Err("提示词为空".into());
-            }
+            validate_queued_prompt(&text, &attachments)?;
             if state.items.len() >= MAX_ITEMS {
                 return Err(format!("最多排队 {MAX_ITEMS} 条消息"));
             }
-            let text: String = text.chars().take(MAX_TEXT).collect();
             let item = QueuedPrompt {
                 id: new_id(),
                 text,
@@ -413,7 +417,8 @@ pub fn apply(state: &mut QueueState, op: QueueOp) -> Result<Option<QueuedPrompt>
         }
         QueueOp::Update { id, text } => {
             let item = state.items.iter_mut().find(|item| item.id == id).ok_or("这条排队消息已不在队列中")?;
-            item.text = text.chars().take(MAX_TEXT).collect();
+            validate_queued_prompt(&text, &item.attachments)?;
+            item.text = text;
             item.editing = false;
         }
         QueueOp::Edit { id } => {
@@ -603,7 +608,7 @@ impl Session {
                 apply(&mut probe, op.clone())?;
                 checked_size(&probe)?;
                 json!({ "op": "add", "item": {
-                    "id": new_id(), "text": text.chars().take(MAX_TEXT).collect::<String>(),
+                    "id": new_id(), "text": text,
                     "attachments": attachments, "labels": labels, "immediate": immediate,
                     "intent": if *immediate { "steer" } else { "queue" },
                     "params": params,
@@ -615,7 +620,7 @@ impl Session {
                 apply(&mut probe, op.clone())?;
                 checked_size(&probe)?;
                 json!({ "op": "add", "item": {
-                    "id": new_id(), "text": text.chars().take(MAX_TEXT).collect::<String>(),
+                    "id": new_id(), "text": text,
                     "attachments": attachments, "labels": labels, "immediate": true,
                     "intent": "steer",
                     "params": params,
@@ -624,8 +629,9 @@ impl Session {
             QueueOp::Update { id, text } => {
                 let attachments = guard(&self.queue).items.iter().find(|item| &item.id == id)
                     .map(|item| item.attachments.clone()).ok_or("这条排队消息已不在队列中")?;
+                validate_queued_prompt(text, &attachments)?;
                 let params = self.prepared_params(text, &attachments)?;
-                json!({ "op": "update", "id": id, "text": text.chars().take(MAX_TEXT).collect::<String>(), "params": params })
+                json!({ "op": "update", "id": id, "text": text, "params": params })
             }
             QueueOp::Edit { id } => json!({ "op": "edit", "id": id }),
             QueueOp::Move { id, delta } => json!({ "op": "move", "id": id, "delta": delta.signum() }),
@@ -652,7 +658,6 @@ impl Session {
             let mut next = guard(&self.queue).clone();
             let op = match prompt {
                 GuidePrompt::Draft { text, attachments, labels } => {
-                    self.check_attachments(&attachments)?;
                     QueueOp::AddSteer { text, attachments, labels }
                 }
                 GuidePrompt::Queued { id } => {
@@ -663,15 +668,19 @@ impl Session {
                 }
             };
             apply(&mut next, op)?;
+            let head = next.items.first().ok_or("找不到排队消息")?;
+            validate_queued_prompt(&head.text, &head.attachments)?;
+            self.check_attachments(&head.attachments)?;
             checked_size(&next)?;
-            let pending = self.has_pending_approval();
             let running = *guard(&self.state) == "running";
             let supports_native = self.native_steer_supported();
             let cancel = {
                 let mut slot = guard(&self.turn);
                 let turn = slot.as_mut().ok_or("当前轮次已结束")?;
                 let live = running && !turn.cancel_requested && turn.phase == super::TurnPhase::Sent;
-                check_guide(target, &turn.id, live, pending, supports_native, interrupt)?;
+                // Access and form requests register while holding this same
+                // turn lock. Do not accept an interrupt based on an older view.
+                check_guide(target, &turn.id, live, self.has_pending_approval(), supports_native, interrupt)?;
                 if interrupt {
                     turn.cancel_requested = true;
                 }
