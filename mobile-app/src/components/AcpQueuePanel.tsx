@@ -12,12 +12,16 @@ type AcpQueuePanelProps = {
   sendNowLabel?: string;
   onSendNow: (id: string) => void;
   sending: boolean;
+  newText: string;
+  setNewText: (text: string) => void;
+  onAdd: () => void;
   onMutated: () => void;
 };
 
-export function AcpQueuePanel({ sessionId, queue, capabilities, sendNowLabel, onSendNow, sending, onMutated }: AcpQueuePanelProps) {
+export function AcpQueuePanel({
+  sessionId, queue, capabilities, sendNowLabel, onSendNow, sending, onMutated, newText, setNewText, onAdd,
+}: AcpQueuePanelProps) {
   const { t } = useMobileI18n();
-  const [newText, setNewText] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingText, setEditingText] = useState('');
   const [busy, setBusy] = useState(false);
@@ -34,15 +38,6 @@ export function AcpQueuePanel({ sessionId, queue, capabilities, sendNowLabel, on
     } finally {
       setBusy(false);
     }
-  };
-
-  const handleAdd = async () => {
-    const trimmed = newText.trim();
-    if (!trimmed) return;
-    await runAction(async () => {
-      await remoteRpc.acpQueueAdd(sessionId, trimmed, []);
-      setNewText('');
-    });
   };
 
   const handleSaveEdit = async (itemId: string) => {
@@ -94,8 +89,8 @@ export function AcpQueuePanel({ sessionId, queue, capabilities, sendNowLabel, on
             <button
               type="button"
               className="btn btn--sm btn--primary"
-              disabled={busy || !newText.trim()}
-              onClick={handleAdd}
+              disabled={busy || sending || !newText.trim()}
+              onClick={onAdd}
               data-testid="queue-add-btn"
             >
               + {t('queue.addBtn')}

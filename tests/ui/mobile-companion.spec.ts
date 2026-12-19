@@ -839,6 +839,7 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
     }
     let deferredMethod = '';
     let finishRequest: ((fail?: boolean) => void) | null = null;
+    let loseNextAck = '';
     const deferredConnectResolvers: Array<() => void> = [];
     const deferredOverviewResolvers: Array<() => void> = [];
 
@@ -2303,6 +2304,7 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
       emitLocalNotification,
       emitLocalNotificationAction,
       deferNext: (method: string) => { deferredMethod = method; },
+      dropNextAck: (method: string) => { loseNextAck = method; },
       hasDeferred: () => finishRequest !== null,
       releaseDeferred: (fail?: boolean) => finishRequest?.(fail),
       getSessionSnapshot: (id: string) => structuredClone(findAcp(id)),
@@ -2726,8 +2728,14 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
           }
           case 'mobile_notify_foreground':
             return { ...connStatus };
-          case 'mobile_send_rpc':
-            return handleRpc(args.request, args.hostId ?? null);
+          case 'mobile_send_rpc': {
+            const response = await handleRpc(args.request, args.hostId ?? null);
+            if (loseNextAck === args.request.method) {
+              loseNextAck = '';
+              throw { code: 'rpc_timeout', message: 'No reply' };
+            }
+            return response;
+          }
           case 'mobile_get_overview': {
             const targetHostId = args.hostId ?? activeHostId ?? hostA.hostId;
             const isHostB = targetHostId === hostB.hostId;
@@ -6759,6 +6767,155 @@ test('M2 R7, R8 & R9: sw.js served cleanly, LAN discovery route update, Route HT
   await assertNoHorizontalOverflow(page, 'm2-r8-r9-hosts-390');
 
   expect(pageErrors).toEqual([]);
+});
+
+test('older mobile comments stay local until their host and session are confirmed', async ({ page }) => {
+  await installMobileCompanionBridge(page, { paired: true });
+  await page.addInitScript(() => {
+    localStorage.setItem('cliora:acp-diff-comments', JSON.stringify({
+      'acp-main': [{ id: 'legacy', path: 'src/removed.rs', line: 2, body: 'Review older note' }],
+      '["other","acp-main"]': [{ id: 'other', path: 'lib.rs', line: 2, body: 'Other host' }],
+    }));
+  });
+  await page.goto(baseUrl);
+  await page.getByTestId('acp-session-card-acp-main').click();
+  await page.getByTestId('session-more-btn').click();
+  await page.getByTestId('acp-menu-diff').click();
+  const recovery = page.getByTestId('diff-legacy');
+  await recovery.locator('summary').click();
+  await expect(recovery).toContainText('host-studio');
+  await expect(recovery).toContainText('acp-main');
+  await expect(recovery).toContainText('Review older note');
+  await expect(recovery).not.toContainText('Other host');
+  await expect(page.getByTestId('diff-comments-send-btn')).toHaveCount(0);
+  await assertNoHorizontalOverflow(page, 'mobile-legacy');
+  await page.getByTestId('diff-legacy-confirm').click();
+  await expect(recovery).toHaveCount(0);
+  await expect(page.getByTestId('diff-comment-card-legacy')).toContainText('Review older note');
+  await expect(page.getByTestId('diff-comments-send-btn')).toBeVisible();
+  const data = await page.evaluate(() => JSON.parse(localStorage.getItem('cliora:acp-diff-comments')!));
+  expect(data['acp-main']).toBeUndefined();
+  expect(data['["host-studio","acp-main"]'][0].body).toBe('Review older note');
+  expect(data['["other","acp-main"]'][0].body).toBe('Other host');
+});
+
+async function openDraftSession(page: Page, state: 'running' | 'ready') {
+  await installMobileCompanionBridge(page, { paired: true, emptyAttention: true });
+  await page.goto(baseUrl);
+  const card = page.getByTestId('acp-session-card-acp-main');
+  await expect(card).toBeVisible();
+  await page.evaluate(state => {
+    (window as any).__MOBILE_TEST_CONTROL__.mutateAcpSession('acp-main', { state, pending: [], seq: 20 });
+  }, state);
+  await card.click();
+}
+
+test('mobile attachment drafts survive switching, offline reconnect and failure, and block incomplete sends after reload', async ({ page }) => {
+  await openDraftSession(page, 'ready');
+  const input = page.getByTestId('acp-composer-input');
+  await input.fill('Check @authz');
+  await page.getByTestId('mention-file-src/authz.rs').click();
+  await page.getByTestId('acp-photo-input').setInputFiles({
+    name: 'review.png', mimeType: 'image/png', buffer: Buffer.from([137, 80, 78, 71]),
+  });
+  const thumb = page.getByTestId('draft-attachments').locator('img');
+  await expect(thumb).toHaveCount(1);
+  await page.getByTestId('session-back-btn').click();
+  await page.getByTestId('acp-session-card-acp-main').click();
+  await page.evaluate(() => (window as any).__MOBILE_TEST_CONTROL__.setConnectionState('host_offline', 'sleeping'));
+  await expect(input).toBeDisabled();
+  await page.evaluate(() => (window as any).__MOBILE_TEST_CONTROL__.setConnectionState('connected', null));
+  await expect(input).toBeEnabled();
+  await expect(page.getByTestId('draft-file-src/authz.rs')).toBeVisible();
+  await expect(thumb).toHaveAttribute('src', 'data:image/png;base64,iVBORw==');
+  await page.evaluate(() => (window as any).__MOBILE_TEST_CONTROL__.deferNext('acp_send_prompt'));
+  await page.getByTestId('acp-send-btn').click();
+  await expect.poll(() => page.evaluate(() => (window as any).__MOBILE_TEST_CONTROL__.hasDeferred())).toBeTruthy();
+  await page.evaluate(() => (window as any).__MOBILE_TEST_CONTROL__.releaseDeferred(true));
+  await expect(page.getByTestId('acp-check-delivery')).toBeVisible();
+  await expect(thumb).toBeVisible();
+  await expect(page.getByTestId('draft-file-src/authz.rs')).toBeVisible();
+  await page.reload();
+  await page.getByTestId('acp-session-card-acp-main').click();
+  await expect(page.getByTestId('acp-missing-attachments')).toContainText('2 个附件');
+  await expect(page.getByTestId('acp-check-delivery')).toBeVisible();
+  await expect(input).toHaveValue(/Check @src\/authz.rs/);
+  await expect(page.getByTestId('acp-send-btn')).toBeDisabled();
+});
+
+for (const running of [true, false]) {
+  test('lost mobile ACK checks for ' + (running ? 'a queue item' : 'a user message') + ' without replay', async ({ page }) => {
+    await page.setViewportSize({ width: running ? 360 : 1280, height: running ? 504 : 800 });
+    await openDraftSession(page, running ? 'running' : 'ready');
+    const method = running ? 'acp_queue_add' : 'acp_send_prompt';
+    await page.evaluate(method => (window as any).__MOBILE_TEST_CONTROL__.dropNextAck(method), method);
+    const input = page.getByTestId('acp-composer-input');
+    await input.fill('Check once');
+    await page.getByTestId(running ? 'acp-enqueue-btn' : 'acp-send-btn').click();
+    const check = page.getByTestId('acp-check-delivery');
+    await expect(check).toBeVisible();
+    await expect(input).toHaveValue('Check once');
+    await input.press('Control+Enter');
+    await expect(page.locator('[data-testid="acp-enqueue-btn"],[data-testid="acp-send-btn"]')).toBeDisabled();
+    await check.click();
+    await expect(page.getByTestId('acp-delivery-sheet')).toContainText(running ? '队列中出现' : '对话中出现');
+    await expect(page.getByTestId('acp-delivery-release')).toHaveCount(0);
+    await assertNoHorizontalOverflow(page, 'mobile-lost-ack');
+    await page.getByTestId('acp-delivery-discard').click();
+    await expect(input).toHaveValue('');
+    expect(await page.evaluate(() => (window as any).__MOBILE_TEST_CONTROL__.rpcLog
+      .filter((r: any) => ['acp_queue_add', 'acp_send_prompt'].includes(r.method)))).toHaveLength(1);
+  });
+}
+
+test('lost mobile ACK in the queue panel cannot replay or consume the chat draft', async ({ page }) => {
+  await openDraftSession(page, 'ready');
+  await page.getByTestId('acp-composer-input').fill('Keep draft');
+  await page.getByTestId('session-more-btn').click();
+  await page.getByTestId('acp-menu-queue').click();
+  await page.evaluate(() => (window as any).__MOBILE_TEST_CONTROL__.dropNextAck('acp_queue_add'));
+  await page.getByTestId('queue-add-input').fill('Queue only');
+  await page.getByTestId('queue-add-btn').click();
+  await page.getByTestId('acp-check-delivery').click();
+  await expect(page.getByTestId('acp-delivery-sheet')).toContainText('队列中出现');
+  await expect(page.getByTestId('queue-add-btn')).toBeDisabled();
+  await page.getByTestId('acp-delivery-discard').click();
+  await expect(page.getByTestId('queue-add-input')).toHaveValue('');
+  await expect(page.getByTestId('queue-item-q-2')).toContainText('Queue only');
+  await page.getByTestId('session-back-btn').click();
+  await page.getByTestId('acp-session-card-acp-main').click();
+  await expect(page.getByTestId('acp-composer-input')).toHaveValue('Keep draft');
+});
+
+test('lost mobile ACK requires a fresh snapshot and an explicit unlock before retry', async ({ page }) => {
+  await openDraftSession(page, 'running');
+  await page.evaluate(() => (window as any).__MOBILE_TEST_CONTROL__.deferNext('acp_queue_add'));
+  const input = page.getByTestId('acp-composer-input');
+  const send = page.getByTestId('acp-enqueue-btn');
+  await input.fill('Check retry');
+  await send.click();
+  await expect.poll(() => page.evaluate(() => (window as any).__MOBILE_TEST_CONTROL__.hasDeferred())).toBeTruthy();
+  await page.getByTestId('session-back-btn').click();
+  await page.getByTestId('acp-session-card-acp-main').click();
+  await expect(send).toBeDisabled();
+  await page.evaluate(() => {
+    const ctl = (window as any).__MOBILE_TEST_CONTROL__;
+    ctl.releaseDeferred(true);
+    ctl.mutateAcpSession('acp-main', { seq: 10 });
+  });
+  const check = page.getByTestId('acp-check-delivery');
+  await check.click();
+  await expect(page.getByTestId('mobile-toast')).toContainText('未能获取最新记录');
+  await expect(send).toBeDisabled();
+  await page.evaluate(() => (window as any).__MOBILE_TEST_CONTROL__.mutateAcpSession('acp-main', { seq: 21 }));
+  await check.click();
+  await expect(send).toBeDisabled();
+  await page.getByTestId('acp-delivery-release').click();
+  await expect(input).toHaveValue('Check retry');
+  await send.click();
+  await expect(input).toHaveValue('');
+  expect(await page.evaluate(() => (window as any).__MOBILE_TEST_CONTROL__.rpcLog
+    .filter((r: any) => r.method === 'acp_queue_add'))).toHaveLength(2);
 });
 
 test('mobile review keeps drafts, validates the exact batch and ignores stale reconnect snapshots', async ({ page }) => {

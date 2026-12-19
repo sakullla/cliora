@@ -10,11 +10,59 @@ import {
   uniqueSecretNotices,
 } from '../../mobile-app/src/models/companionModels.ts';
 import { WebHostSyncState } from '../../mobile-app/src/lib/webEngine/sync.ts';
+import { checkSubmission, composerDraft, sendRejected } from '../../mobile-app/src/models/composerDraft.ts';
 import {
   notificationEnabled,
   recordActivity,
   setNotificationEnabled,
 } from '../../mobile-app/src/lib/notificationPreferences.ts';
+
+test('attachment and send state belongs to one host and session, including an ACK after switching', () => {
+  const a = composerDraft('studio', 'main');
+  a.setDraftText('one');
+  a.setDraftImages([{ id: 'i', dataBase64: 'abc' }]);
+  a.setDraftFiles([{ id: 'f', path: 'src/index.ts' }]);
+  const snapshot = { seq: 5, timeline: [] };
+  const sent = a.begin(snapshot);
+  assert.ok(sent);
+  for (const other of [composerDraft('studio', 'secondary'), composerDraft('remote', 'main')]) {
+    assert.deepEqual(other.read().images, []);
+    assert.deepEqual(other.read().files, []);
+    assert.equal(other.read().text, '');
+    assert.equal(other.read().submission, undefined);
+  }
+  const back = composerDraft('studio', 'main');
+  assert.equal(back.read().images[0].dataBase64, 'abc');
+  assert.equal(back.read().files[0].path, 'src/index.ts');
+  assert.equal(back.begin(snapshot), undefined);
+  back.setDraftText('newer draft');
+  back.setDraftFiles(items => [...items, { id: 'new' }]);
+  a.finish(sent, 'consume');
+  assert.equal(back.read().text, 'newer draft');
+  assert.deepEqual(back.read().images, []);
+  assert.deepEqual(back.read().files, [{ id: 'new' }]);
+  back.clear();
+});
+
+test('ambiguous sends survive remount and only new matches warn of potential replay', () => {
+  const draft = composerDraft('studio', 'retry');
+  draft.setDraftText('repeat');
+  const old = { kind: 'message', id: 'old', role: 'user', text: 'repeat' };
+  const snapshot = { seq: 7, timeline: [old], queue: { items: [{ id: 'old', text: old.text }] } };
+  const intent = draft.begin(snapshot);
+  draft.finish(intent, 'unknown');
+  assert.equal(composerDraft('studio', 'retry').begin(snapshot), undefined);
+  assert.equal(checkSubmission(intent, { ...snapshot, seq: 6 }), 'stale');
+  assert.equal(checkSubmission(intent, snapshot), 'absent');
+  assert.equal(checkSubmission(intent, { ...snapshot, timeline: [{ ...old, id: 'x', subagent: 'child' }] }), 'absent');
+  assert.equal(checkSubmission(intent, { ...snapshot, timeline: [{ ...old, id: 'x' }] }), 'message');
+  assert.equal(checkSubmission(intent, { ...snapshot, queue: { items: [{ ...old, id: 'y' }] } }), 'queued');
+  assert.equal(sendRejected('invalid_request'), true);
+  for (const code of ['rpc_timeout', 'host_offline', 'reconnecting', 'internal_error', 'unknown']) {
+    assert.equal(sendRejected(code), false);
+  }
+  draft.clear();
+});
 
 test('task center combines questions and permissions only in one execution target and session', () => {
   const approval = {

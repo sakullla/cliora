@@ -7,6 +7,7 @@ import {
   type DiffHunkRange,
 } from '@cliora/features/sessions/acp/diffHunksModel';
 import {
+  ACP_DIFF_COMMENTS_MAX,
   addDiffComment,
   clearDiffComments,
   commentsForPath,
@@ -16,6 +17,7 @@ import {
   reviewStatus,
   normalizeReviewPath,
   readDiffComments,
+  remapDiffComments,
   removeDiffComment,
   subscribeDiffComments,
   updateDiffComment,
@@ -49,6 +51,7 @@ export type DiffFileJumpRequest = {
 
 type AcpDiffRewindPanelProps = {
   commentKey?: string;
+  commentHost?: string;
   sessionId: string;
   directory?: string | null;
   selectedFileRequest?: DiffFileJumpRequest | null;
@@ -128,6 +131,7 @@ function resolveMatchingFilePath(
 export function AcpDiffRewindPanel({
   sessionId,
   commentKey = sessionId,
+  commentHost,
   directory,
   selectedFileRequest,
   capabilities,
@@ -163,6 +167,9 @@ export function AcpDiffRewindPanel({
     getSessionCommentsSnapshot,
     getSessionCommentsSnapshot,
   );
+  const legacy = useSyncExternalStore(subscribeDiffComments, () =>
+    commentHost && commentKey !== sessionId && !sessionId.startsWith('[') ? readDiffComments(sessionId) : null);
+  const canRecover = legacy && legacy.length + sessionComments.length <= ACP_DIFF_COMMENTS_MAX;
   const [commentTarget, setCommentTarget] = useState<CommentDraftTarget | null>(null);
   const [commentBody, setCommentBody] = useState('');
   const [editingCommentId, setEditingCommentId] = useState<string | null>(null);
@@ -178,6 +185,11 @@ export function AcpDiffRewindPanel({
     () => (selectedPath ? commentsForPath(sessionComments, selectedPath, directory) : []),
     [sessionComments, selectedPath, directory],
   );
+  const unlistedComments = useMemo(() => {
+    if (!sessionComments.length) return [];
+    const paths = new Set(changes?.files.map(file => normalizeReviewPath(file.path, directory)));
+    return sessionComments.filter(note => !paths.has(normalizeReviewPath(note.path, directory)));
+  }, [sessionComments, changes, directory]);
 
   const selectedFileRequestRef = useRef<DiffFileJumpRequest | null>(selectedFileRequest ?? null);
   selectedFileRequestRef.current = selectedFileRequest ?? null;
@@ -668,6 +680,29 @@ export function AcpDiffRewindPanel({
         onToast={onToast}
       />
 
+      {legacy && legacy.length > 0 && (
+        <details className="card diff-comments-bar" data-testid="diff-legacy">
+          <summary>{t('diff.legacy.title', { count: legacy.length })}</summary>
+          <div className="meta-text">{t('diff.legacy.check')}</div>
+          <strong className="mono-wrap">{[commentHost, sessionId, directory].filter(Boolean).join(' · ')}</strong>
+          {legacy.map(note => (
+            <div key={note.id} className="diff-comment-card">
+              <span className="mono-wrap">{note.path}:{note.line}</span>
+              <div className="diff-comment-card__body">{note.body}</div>
+            </div>
+          ))}
+          {!canRecover && <div role="alert">{t('diff.legacy.full')}</div>}
+          <button type="button" className="btn btn--primary" disabled={!canRecover}
+            data-testid="diff-legacy-confirm" onClick={() => {
+              if (readDiffComments(sessionId) === legacy && readDiffComments(commentKey) === sessionComments) {
+                remapDiffComments(sessionId, commentKey);
+              }
+            }}>
+            {t('diff.legacy.move')}
+          </button>
+        </details>
+      )}
+
       {/* Review Comments Summary & Submit Bar (R5) */}
       {sessionComments.length > 0 && (
         <div className="card diff-comments-bar" data-testid="diff-comments-bar">
@@ -702,6 +737,12 @@ export function AcpDiffRewindPanel({
               {t('diff.comment.readonlyHint')}
             </div>
           )}
+          {unlistedComments.map(note => (
+            <div key={note.id}>
+              <span className="mono-wrap">{note.path}</span>
+              {renderCommentCard(note)}
+            </div>
+          ))}
         </div>
       )}
 

@@ -472,12 +472,13 @@ function CompanionAppInner() {
   }, []);
 
   const refreshAcpSnapshot = useCallback(
-    async (sessionId: string): Promise<AcpSessionSnapshot | null> => {
+    async (sessionId: string, requireFresh = false): Promise<AcpSessionSnapshot | null> => {
       const requestedHostId = activeHostIdRef.current;
       try {
         const received = await remoteRpc.acpGetSnapshot(sessionId, requestedHostId);
         if (activeHostIdRef.current !== requestedHostId || received.id !== sessionId) return null;
         const snap = preferRecentSnapshot(acpSessionsRef.current[sessionId], received);
+        if (requireFresh && snap !== received) return null;
         setAcpSessions((prev) => {
           const next = { ...prev, [snap.id]: preferRecentSnapshot(prev[snap.id], snap) };
           acpSessionsRef.current = next;
@@ -2336,9 +2337,8 @@ function CompanionAppInner() {
           onSessionForked={handleSessionForked}
           onSessionClosed={handleSessionClosed}
           onBack={() => setActiveSession(null)}
-          onRefreshSnapshot={async (id) => {
-            if (activeHostIdRef.current === activeHostId) await refreshAcpSnapshot(id);
-          }}
+          onRefreshSnapshot={async (id, requireFresh) => activeHostIdRef.current === activeHostId
+            ? refreshAcpSnapshot(id, requireFresh) : null}
           onToast={showToast}
         />
       );

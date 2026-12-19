@@ -2246,17 +2246,16 @@ mod tests {
             RpcRequest::GitDeliveryStatus {
                 session_id: "acp-m2".into(),
             },
-            RpcRequest::GitStage {
-                session_id: "acp-m2".into(),
-                paths: None,
-                unstage: false,
-            },
-            RpcRequest::GitCommit {
-                session_id: "acp-m2".into(),
-                title: "t".into(),
-                body: None,
-                stage_all: false,
-            },
+            serde_json::from_value(json!({
+                "method": "git_stage",
+                "params": { "session_id": "acp-m2", "paths": null, "unstage": false }
+            }))
+            .expect("legacy git_stage without expected_revision"),
+            serde_json::from_value(json!({
+                "method": "git_commit",
+                "params": { "session_id": "acp-m2", "title": "t", "body": null, "stage_all": false }
+            }))
+            .expect("legacy git_commit without expected_revision"),
             RpcRequest::GitPush {
                 session_id: "acp-m2".into(),
                 remote: None,

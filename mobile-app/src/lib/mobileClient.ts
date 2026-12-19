@@ -727,12 +727,13 @@ export const remoteRpc = {
     sessionId: string,
     text: string,
     attachments: RemoteAcpAttachment[] = [],
+    hostId?: string | null,
   ): Promise<ActionAckPayload> =>
     expectKind(
       await mobileApi.sendRpc({
         method: 'acp_send_prompt',
         params: { session_id: sessionId, text, attachments },
-      }),
+      }, hostId),
       'action_ack',
     ),
 
@@ -905,12 +906,13 @@ export const remoteRpc = {
     text: string,
     attachments: RemoteAcpAttachment[] = [],
     action?: TurnAction,
+    hostId?: string | null,
   ): Promise<ActionAckPayload> =>
     expectKind(
       await mobileApi.sendRpc({
         method: 'acp_queue_add',
         params: { session_id: sessionId, text, attachments, ...(action && { action: { turn_id: action.turnId, interrupt: action.interrupt } }) },
-      }),
+      }, hostId),
       'action_ack',
     ),
 
