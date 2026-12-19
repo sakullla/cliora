@@ -355,6 +355,18 @@ test('line comments can be added with Ctrl+Enter, edited and deleted, and "send 
   await editInput.press('Control+Enter');
   await expect(card.locator('[data-diff-comment-body]')).toHaveText('请在注释里说明为什么改成 20');
 
+  await drawer.locator('[data-acp-diff-comments-send]').click();
+  const reviewDraft = page.locator('[data-acp-body="a1"] [data-acp-input-wrap] textarea');
+  await expect(reviewDraft).toHaveValue(/请在注释里说明为什么改成 20/);
+  await card.locator('[data-diff-comment-edit]').click();
+  await editInput.fill('修订后的意见');
+  await editInput.press('Control+Enter');
+  await drawer.locator('[data-acp-diff-comments-send]').click();
+  await expect(reviewDraft).toHaveValue(/修订后的意见/);
+  await expect(reviewDraft).not.toHaveValue(/请在注释里说明为什么改成 20/);
+  await card.locator('[data-diff-comment-edit]').click();
+  await editInput.fill('请在注释里说明为什么改成 20');
+  await editInput.press('Control+Enter');
   // A second comment on the added line of the other hunk, then delete it.
   const otherRow = drawer.locator('[data-diff-hunk-group="1"] [data-op="insert"]').first();
   await otherRow.hover();
@@ -363,6 +375,9 @@ test('line comments can be added with Ctrl+Enter, edited and deleted, and "send 
   await drawer.locator('[data-diff-comment-save]').click();
   await expect(drawer.locator('[data-diff-comment-card]')).toHaveCount(2);
   await expect(drawer.locator('[data-acp-diff-comments-count]')).toContainText('2 条批注');
+  await drawer.locator('[data-acp-diff-comments-send]').click();
+  await expect(reviewDraft).toHaveValue(/临时意见/);
+  expect((await reviewDraft.inputValue()).match(/## Diff Review/g)).toHaveLength(1);
   await drawer.locator('[data-diff-comment-card]').filter({ hasText: '临时意见' }).locator('[data-diff-comment-delete]').click();
   await expect(drawer.locator('[data-diff-comment-card]')).toHaveCount(1);
   await expect(drawer.locator('[data-acp-diff-comments-count]')).toContainText('1 条批注');

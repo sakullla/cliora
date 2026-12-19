@@ -50,6 +50,7 @@ fn new_acp_rpcs_roundtrip_and_method_names() {
         ),
         (
             RpcRequest::AcpForceStop {
+                turn_id: None,
                 session_id: "acp-1".to_owned(),
             },
             "acp_force_stop",
@@ -192,6 +193,7 @@ fn new_acp_rpcs_enforce_readonly_vs_control_authz_tiers() {
             value: json!("claude-sonnet"),
         },
         RpcRequest::AcpForceStop {
+            turn_id: None,
             session_id: "acp-1".to_owned(),
         },
         RpcRequest::AcpCancelWorkItem {

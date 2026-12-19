@@ -50,4 +50,3 @@
 .dialog { max-height: 85dvh; overflow: auto; overflow-wrap: anywhere; }
 .dialog ul { max-height: 32dvh; overflow: auto; font: 12px/1.7 monospace; padding-inline-start: 18px; }
 .dialog li { white-space: pre-wrap; }
-

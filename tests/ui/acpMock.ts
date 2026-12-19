@@ -972,6 +972,7 @@ export async function installAcpMock(page: Page, config: Config = {}) {
           if (command === 'acp_delete_native_session') { state.deletions.push([args.sessionId, args.nativeId]); return null; }
           if (command === 'acp_cancel') {
             state.cancels.push(args.sessionId);
+            if ((state as any).holdStop) return new Promise(() => {});
             if (state.failCancel) throw { message: state.failCancel };
             const turns = turnEnds(args.sessionId);
             (schedules[args.sessionId] ??= { handled: turns.at(-1)?.id ?? null, inFlight: undefined, sending: false }).stopped = true;

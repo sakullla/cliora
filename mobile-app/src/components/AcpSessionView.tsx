@@ -408,14 +408,10 @@ export function AcpSessionView({
     lastActivityAtRef.current = Date.now();
   }, [snapshot.seq, snapshot.timeline.length, snapshot.state]);
 
-  // Track stoppingSince for Force Stop affordance (R3)
+  // A queued successor may start without an intermediate idle snapshot.
   useEffect(() => {
-    if (snapshot.state === 'stopping') {
-      setStoppingSince((prev) => prev ?? Date.now());
-    } else if (!turnActive) {
-      setStoppingSince(null);
-    }
-  }, [snapshot.state, turnActive]);
+    setStoppingSince(snapshot.state === 'stopping' ? snapshot.stoppingSince ?? Date.now() : null);
+  }, [snapshot.id, snapshot.state, snapshot.foreground?.actionTurnId, snapshot.stoppingSince]);
 
   // Observe snapshot text deltas for live & turn-average TPS (R6)
   useEffect(() => {
@@ -1017,14 +1013,13 @@ export function AcpSessionView({
   const handleStopTurn = async () => {
     setBusyAction('stop');
     setComposerError(null);
-    setStoppingSince((prev) => prev ?? Date.now());
     try {
       await remoteRpc.acpStopTurn(snapshot.id);
       await onRefreshSnapshot(snapshot.id);
     } catch (err) {
       setComposerError(formatRpcError(err));
     } finally {
-      setBusyAction(null);
+      setBusyAction(action => action === 'stop' ? null : action);
     }
   };
 
@@ -1032,7 +1027,7 @@ export function AcpSessionView({
     setBusyAction('force_stop');
     setComposerError(null);
     try {
-      await remoteRpc.acpForceStop(snapshot.id);
+      await remoteRpc.acpForceStop(snapshot.id, snapshot.foreground?.actionTurnId);
       await onRefreshSnapshot(snapshot.id);
     } catch (err) {
       setComposerError(formatRpcError(err));
@@ -1578,7 +1573,7 @@ export function AcpSessionView({
           },
         ];
 
-  const showForceStop = turnActive && capabilities.canWriteSession &&
+  const showForceStop = snapshot.state === 'stopping' && sessionLive && capabilities.canWriteSession &&
     forceStopAvailable(stoppingSince, nowMs, FORCE_STOP_UNLOCK_MS);
 
   const hasDraftPayload = Boolean(
@@ -2569,7 +2564,7 @@ export function AcpSessionView({
                       <button
                         type="button"
                         className="capsule-action-btn capsule-action-btn--danger-pill"
-                        disabled={busyAction !== null}
+                        disabled={busyAction !== null && busyAction !== 'stop'}
                         onClick={() => delivery.confirmForce(() => void handleForceStop())}
                         data-testid="acp-force-stop-btn"
                       >

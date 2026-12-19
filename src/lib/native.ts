@@ -1025,7 +1025,7 @@ export const acp = {
   deleteNativeSession: (sessionId: string, nativeId: string) => command<void>('acp_delete_native_session', { sessionId, nativeId }),
   cancel: (sessionId: string) => command<void>('acp_cancel', { sessionId }),
   /** Force-stop a stuck turn that ignored `session/cancel` (ADR-12). */
-  forceStop: (sessionId: string) => command<void>('acp_force_stop', { sessionId }),
+  forceStop: (sessionId: string, turnId?: string) => command<void>('acp_force_stop', { sessionId, turnId }),
   respondPermission: (sessionId: string, requestId: string, optionId: string | null = null) =>
     command<void>('acp_respond_permission', { sessionId, requestId, optionId }),
   /** Switch to a mode the agent declared. A refusal rejects and the host republishes

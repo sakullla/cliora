@@ -742,9 +742,9 @@ export const remoteRpc = {
       'action_ack',
     ),
 
-  acpForceStop: async (sessionId: string): Promise<ActionAckPayload> =>
+  acpForceStop: async (sessionId: string, turnId?: string): Promise<ActionAckPayload> =>
     expectKind(
-      await mobileApi.sendRpc({ method: 'acp_force_stop', params: { session_id: sessionId } }),
+      await mobileApi.sendRpc({ method: 'acp_force_stop', params: { session_id: sessionId, ...(turnId ? { turn_id: turnId } : {}) } }),
       'action_ack',
     ),
 

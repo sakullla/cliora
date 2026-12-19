@@ -698,7 +698,7 @@ export type RpcRequest =
     }
   | { method: 'acp_send_prompt'; params: { session_id: string; text: string; attachments: RemoteAcpAttachment[] } }
   | { method: 'acp_stop_turn'; params: { session_id: string } }
-  | { method: 'acp_force_stop'; params: { session_id: string } }
+  | { method: 'acp_force_stop'; params: { session_id: string; turn_id?: string } }
   | { method: 'acp_set_mode'; params: { session_id: string; mode_id: string } }
   | { method: 'acp_set_config'; params: { session_id: string; config_id: string; value: unknown } }
   | {

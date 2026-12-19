@@ -246,6 +246,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   turnBusy: boolean;
   /** Something else (a stop, a close) is in flight. */
   busy: boolean;
+  stopPending?: boolean;
   canSend: boolean;
   onSend: (text: string, attachments: AcpAttachment[]) => Promise<void>;
   /** Called before an immediate send ("立即发送" / queued sendNow) interrupts the turn so the timeline stays pinned to bottom (R4). */
@@ -288,6 +289,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   live,
   turnBusy,
   busy,
+  stopPending,
   canSend,
   onSend,
   onImmediateSend,
@@ -2341,7 +2343,7 @@ export const AcpComposer = forwardRef<AcpComposerHandle, {
   const showForceStop = isStopping && forceStopReady && Boolean(onForceStop);
   const stopDisabled = busy || isStopping;
   const stopButton = showForceStop
-    ? <button type="button" className={styles.button} data-variant="force-stop" disabled={busy} aria-label={t('sessions.acpForceStop')} title={t('sessions.acpForceStopHint')} onClick={forceStopTurn}><Icon name="square" size={12} />{t('sessions.acpForceStop')}</button>
+    ? <button type="button" className={styles.button} data-variant="force-stop" disabled={busy && !stopPending} aria-label={t('sessions.acpForceStop')} title={t('sessions.acpForceStopHint')} onClick={forceStopTurn}><Icon name="square" size={12} />{t('sessions.acpForceStop')}</button>
     : <button type="button" className={styles.button} data-variant="stop" disabled={stopDisabled} aria-label={isStopping ? t('sessions.acpStopping') : t('sessions.acpStop')} title={t('sessions.acpStopHint')} onClick={stopTurn}><Icon name="square" size={12} />{isStopping ? t('sessions.acpStopping') : t('sessions.acpStop')}</button>;
   const sendHint = t('sessions.acpSendHint', { mod: modLabel });
   const queueing = live && phase.action === 'stop' && hasDraft && canSend;

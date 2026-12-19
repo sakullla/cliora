@@ -2773,7 +2773,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   acpBridge.current = {
     send: (id, text, attachments) => promptConversation(id, text, attachments),
     stop: (id) => stopConversation(id),
-    forceStop: (id) => forceStopConversation(id),
+    forceStop: (id, turnId) => forceStopConversation(id, turnId),
     answer: (id, requestId, optionId) => answerConversation(id, requestId, optionId),
     answerAccess: (id, accessId, decision) => answerConversationAccess(id, accessId, decision),
     revokeGrants: (id, kinds) => acp.revokeGrants(id, kinds),
@@ -5078,9 +5078,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   }
 
   /** Force-stop a stuck turn after the stopping grace period expires (ADR-12). */
-  async function forceStopConversation(sessionId: string) {
+  async function forceStopConversation(sessionId: string, turnId?: string) {
     try {
-      await acp.forceStop(sessionId);
+      await acp.forceStop(sessionId, turnId);
     } catch (error) {
       const fresh = await acp.session(sessionId).catch(() => null);
       if (fresh) {

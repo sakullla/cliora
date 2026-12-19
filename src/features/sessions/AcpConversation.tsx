@@ -215,7 +215,7 @@ export type AcpConversationHandle = AcpComposerHandle & {
 export type AcpConversationBridge = {
   send: (sessionId: string, text: string, attachments: AcpAttachment[]) => Promise<void>;
   stop: (sessionId: string) => Promise<void>;
-  forceStop: (sessionId: string) => Promise<void>;
+  forceStop: (sessionId: string, turnId?: string) => Promise<void>;
   answer: (sessionId: string, requestId: string, optionId: string | null) => Promise<void>;
   answerAccess: (sessionId: string, accessId: string, decision: AccessAnswer) => Promise<void>;
   revokeGrants: (sessionId: string, kinds: AcpAccessKind[]) => Promise<void>;
@@ -473,7 +473,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
 
   const onSend = useCallback((text: string, attachments: AcpAttachment[]) => bridge.current.send(sessionId, text, attachments), [bridge, sessionId]);
   const onStop = useCallback(() => bridge.current.stop(sessionId), [bridge, sessionId]);
-  const onForceStop = useCallback(() => bridge.current.forceStop(sessionId), [bridge, sessionId]);
+  const onForceStop = useCallback(() => bridge.current.forceStop(sessionId, snapshot.foreground?.actionTurnId), [bridge, sessionId, snapshot.foreground?.actionTurnId]);
   const onAnswer = useCallback((requestId: string, optionId: string | null) => bridge.current.answer(sessionId, requestId, optionId), [bridge, sessionId]);
   const onAnswerAccess = useCallback((accessId: string, decision: AccessAnswer) => bridge.current.answerAccess(sessionId, accessId, decision), [bridge, sessionId]);
   const onRevokeGrants = useCallback((kinds: AcpAccessKind[]) => bridge.current.revokeGrants(sessionId, kinds), [bridge, sessionId]);
@@ -1010,16 +1010,26 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   useEffect(() => {
     reconcileReviewQueue(sessionId, snapshot);
   }, [sessionId, snapshot.queue, snapshot.timeline, snapshot.seq]);
+  const insertedReview = useRef<{ id: string; block: string } | null>(null);
   const insertDiffComments = useCallback((markdown: string): boolean => {
     if (!markdown.trim()) return false;
-    const join = (existing: string) => existing.includes(markdown.trimEnd()) ? existing : (existing.trim() ? `${existing.replace(/\s+$/, '')}\n\n${markdown}` : markdown);
     const composer = composerRef.current;
+    const existing = composer ? composer.draftText() : readAcpDraft(sessionId);
+    const prior = insertedReview.current;
+    const block = markdown.trimEnd();
+    let next: string;
+    if (existing.includes(block)) next = existing;
+    else if (prior?.id === sessionId && existing.includes(prior.block)) {
+      next = existing.replace(prior.block, () => block);
+    } else if (existing.includes('## Diff Review (')) {
+      // A manually revised or restored block cannot safely be overwritten.
+      return false;
+    } else next = existing.trim() ? `${existing.trimEnd()}\n\n${markdown}` : markdown;
     if (composer) {
-      if (!composer.fillDraft(join(composer.draftText()), { allowHidden: true })) return false;
+      if (!composer.fillDraft(next, { allowHidden: true })) return false;
       composer.focus();
-      return true;
-    }
-    writeAcpDraft(sessionId, join(readAcpDraft(sessionId)));
+    } else writeAcpDraft(sessionId, next);
+    insertedReview.current = { id: sessionId, block };
     return true;
   }, [sessionId]);
   const diffCommentsValue = useMemo<AcpDiffCommentsContextValue>(() => ({
@@ -1810,17 +1820,19 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   };
 
   async function run(key: string, action: () => Promise<void>) {
-    if (pendingRef.current) return;
+    if (pendingRef.current && !(key === 'forceStop' && pendingRef.current === 'stop')) return;
     pendingRef.current = key;
     setPending(key);
     setError('');
     try {
       await action();
     } catch (value) {
-      setError(String((value as { message?: string })?.message ?? value));
+      if (pendingRef.current === key) setError(String((value as { message?: string })?.message ?? value));
     } finally {
-      pendingRef.current = '';
-      setPending('');
+      if (pendingRef.current === key) {
+        pendingRef.current = '';
+        setPending('');
+      }
     }
   }
 
@@ -2156,6 +2168,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
               live={live}
               turnBusy={turnBusy}
               busy={!!pending}
+              stopPending={pending === 'stop'}
               canSend={canSend}
               promptContext={promptContext}
               workspaces={workspaces}

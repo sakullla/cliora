@@ -1740,7 +1740,7 @@ export default {
   acpDiffCommentsClear: '清空',
   acpDiffCommentsClearAria: '清空全部批注',
   acpDiffCommentsInserted: '批注已填入输入框，确认后再发送',
-  acpDiffCommentsInsertFailed: '无法填入输入框，可以先复制 Markdown',
+  acpDiffCommentsInsertFailed: '请核对输入框里已有的批注，或复制 Markdown 后手动合并。',
   acpRevertToast: '已回退：{{target}}',
   acpRevertUndo: '撤销',
   acpRevertUndone: '已撤销回退：{{paths}}',

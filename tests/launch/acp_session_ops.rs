@@ -2438,16 +2438,12 @@ fn stopping_repeat_cancel_resends_cancel_and_force_stop_recovers_turn_cards_and_
         let cancel2 = agent.next_line();
         assert_eq!(cancel2["method"], "session/cancel");
 
-        // force_stop best-effort resends session/cancel before settling locally.
-        let cancel3 = agent.next_line();
-        assert_eq!(cancel3["method"], "session/cancel");
-
         // Wait until the test verifies force_stop settled, then send a late reply
         // to the abandoned first prompt; it must be ignored.
         late_rx.recv_timeout(Duration::from_secs(8)).unwrap();
         reply(&agent, &first_prompt, json!({ "stopReason": "end_turn" }));
 
-        // Turn 2: force_stop directly while a permission card is pending must withdraw
+        // Turn 2: stop while a permission card is pending must withdraw
         // the card and settle the stuck turn.
         let second_prompt = agent.next_line();
         assert_eq!(second_prompt["method"], "session/prompt");
@@ -2500,7 +2496,18 @@ fn stopping_repeat_cancel_resends_cancel_and_force_stop_recovers_turn_cards_and_
 
     // 3) Force-stop writes force_stopped notice, settles the turn as cancelled,
     // restores ready, and pauses the normal queue.
-    force_stop(&id).unwrap();
+    let target = snapshot_of(&id).foreground.action_turn_id.unwrap();
+    assert!(force_stop(&id, Some("stale")).is_err());
+    let held = lookup(&id).unwrap();
+    let blocked_writer = guard(&held.writer);
+    let (done_tx, done_rx) = channel();
+    let stopped_id = id.clone();
+    let stopper = std::thread::spawn(move || {
+        done_tx.send(force_stop(&stopped_id, Some(&target))).unwrap();
+    });
+    done_rx.recv_timeout(Duration::from_secs(3)).expect("force stop must not wait for stdin").unwrap();
+    drop(blocked_writer);
+    stopper.join().unwrap();
     let settled = wait_for(
         || {
             let snap = snapshot_of(&id);
@@ -2518,7 +2525,7 @@ fn stopping_repeat_cancel_resends_cancel_and_force_stop_recovers_turn_cards_and_
 
     // 4) Idempotent when called while idle: no error, no duplicate force_stopped notice.
     let notice_count = notices(&settled).iter().filter(|code| **code == "force_stopped").count();
-    force_stop(&id).unwrap();
+    force_stop(&id, None).unwrap();
     let after_idle_force = snapshot_of(&id);
     assert_eq!(after_idle_force.state, "ready");
     assert_eq!(
@@ -2533,10 +2540,13 @@ fn stopping_repeat_cancel_resends_cancel_and_force_stop_recovers_turn_cards_and_
     assert_eq!(snapshot_of(&id).state, "ready");
     assert_eq!(snapshot_of(&id).last_turn_reason, "cancelled");
 
-    // 6) Force-stop directly on a waiting_permission turn withdraws its pending card.
+    // 6) Stopping a waiting_permission turn withdraws its pending card.
     prompt(&id, "带未决卡片的卡住轮次").unwrap();
     wait_pending(&id, "902");
-    force_stop(&id).unwrap();
+    assert!(force_stop(&id, None).is_err(), "legacy clients cannot stop a fresh turn");
+    assert!(!snapshot_of(&id).pending.is_empty());
+    cancel(&id).unwrap();
+    force_stop(&id, None).unwrap();
     let after_card_force = wait_for(
         || {
             let snap = snapshot_of(&id);
@@ -2568,8 +2578,6 @@ fn force_stop_drives_immediate_queued_prompt_and_notifies_remote_ssh_owner() {
             assert_eq!(stuck["method"], "session/prompt");
             let cancel1 = agent.next_line();
             assert_eq!(cancel1["method"], "session/cancel");
-            let cancel2 = agent.next_line();
-            assert_eq!(cancel2["method"], "session/cancel");
 
             // Immediate queued prompt arrives automatically after force_stop settles the stuck turn.
             let next = agent.next_line();
@@ -2593,7 +2601,7 @@ fn force_stop_drives_immediate_queued_prompt_and_notifies_remote_ssh_owner() {
         .unwrap();
         cancel(&id).unwrap();
         wait_for(|| (snapshot_of(&id).state == "stopping").then_some(()), "进入 stopping");
-        force_stop(&id).unwrap();
+        force_stop(&id, None).unwrap();
 
         let dispatched = second_rx.recv_timeout(Duration::from_secs(8)).unwrap();
         assert_eq!(dispatched["params"]["prompt"][0]["text"], "立即插队消息");
@@ -2619,8 +2627,6 @@ fn force_stop_drives_immediate_queued_prompt_and_notifies_remote_ssh_owner() {
             assert_eq!(stuck["method"], "session/prompt");
             let cancel1 = agent.next_line();
             assert_eq!(cancel1["method"], "session/cancel");
-            let cancel2 = agent.next_line();
-            assert_eq!(cancel2["method"], "session/cancel");
             let remote_force = agent.next_line();
             assert_eq!(remote_force["method"], "_cliora/force_stop");
             let _ = remote_force_tx.send(());
@@ -2637,7 +2643,7 @@ fn force_stop_drives_immediate_queued_prompt_and_notifies_remote_ssh_owner() {
         wait_for(|| (snapshot_of(&id).state == "running").then_some(()), "远端进入 running");
         cancel(&id).unwrap();
         wait_for(|| (snapshot_of(&id).state == "stopping").then_some(()), "远端进入 stopping");
-        force_stop(&id).unwrap();
+        force_stop(&id, None).unwrap();
         remote_force_rx.recv_timeout(Duration::from_secs(8)).unwrap();
         let snap = snapshot_of(&id);
         assert_eq!(snap.state, "ready");
@@ -2650,11 +2656,11 @@ fn force_stop_drives_immediate_queued_prompt_and_notifies_remote_ssh_owner() {
 
 #[test]
 fn force_stop_does_not_double_settle_when_agent_replies_during_cancel_io() {
-    // Part A (v1): agent replies immediately with end_turn the instant force_stop
-    // withdraws the open permission card (before force_stop reaches finish_turn).
+    // Part A (v1): agent replies immediately with end_turn after settlement.
     {
         let directory = temp_dir();
         let (io, mut agent) = pair();
+        let (late_tx, late_rx) = channel();
         let worker = std::thread::spawn(move || {
             agent.handshake(false);
             let stuck = agent.next_line();
@@ -2663,7 +2669,7 @@ fn force_stop_does_not_double_settle_when_agent_replies_during_cancel_io() {
             let withdraw = agent.next_line();
             assert_eq!(withdraw["id"], 910);
             assert_eq!(withdraw["result"]["outcome"]["outcome"], "cancelled");
-            // Race: agent answers the prompt immediately upon seeing the withdrawn card.
+            late_rx.recv_timeout(Duration::from_secs(8)).unwrap();
             reply(&agent, &stuck, json!({ "stopReason": "end_turn" }));
             let cancel = agent.next_line();
             assert_eq!(cancel["method"], "session/cancel");
@@ -2683,7 +2689,9 @@ fn force_stop_does_not_double_settle_when_agent_replies_during_cancel_io() {
         )
         .unwrap();
 
-        force_stop(&id).unwrap();
+        cancel(&id).unwrap();
+        force_stop(&id, None).unwrap();
+        late_tx.send(()).unwrap();
         let settled = wait_for(
             || {
                 let snap = snapshot_of(&id);
@@ -2707,13 +2715,13 @@ fn force_stop_does_not_double_settle_when_agent_replies_during_cancel_io() {
         worker.join().unwrap();
     }
 
-    // Part B (v2): agent emits terminal state_update(idle, end_turn) the instant
-    // force_stop resends session/cancel; must not double-settle or corrupt the
+    // Part B (v2): agent emits terminal state_update(idle, end_turn) after force_stop; must not double-settle or corrupt the
     // immediate queued turn that follows.
     {
         let directory = temp_dir();
         let (io, mut agent) = pair();
         let (next_tx, next_rx) = channel();
+        let (late_tx, late_rx) = channel();
         let worker = std::thread::spawn(move || {
             initialize(
                 &mut agent,
@@ -2733,7 +2741,7 @@ fn force_stop_does_not_double_settle_when_agent_replies_during_cancel_io() {
             }));
             let cancel = agent.next_line();
             assert_eq!(cancel["method"], "session/cancel");
-            // Race: agent immediately sends state_update(idle, end_turn) during force_stop I/O.
+            late_rx.recv_timeout(Duration::from_secs(8)).unwrap();
             agent.send(json!({
                 "jsonrpc": "2.0",
                 "method": "session/update",
@@ -2779,7 +2787,9 @@ fn force_stop_does_not_double_settle_when_agent_replies_during_cancel_io() {
         )
         .unwrap();
 
-        force_stop(&id).unwrap();
+        cancel(&id).unwrap();
+        force_stop(&id, None).unwrap();
+        late_tx.send(()).unwrap();
         let dispatched = next_rx.recv_timeout(Duration::from_secs(8)).unwrap();
         assert_eq!(dispatched["params"]["prompt"][0]["text"], "v2 立即续发");
         wait_for(

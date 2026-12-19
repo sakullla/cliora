@@ -452,6 +452,8 @@ pub enum RpcRequest {
     },
     AcpForceStop {
         session_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        turn_id: Option<String>,
     },
     AcpSetMode {
         session_id: String,

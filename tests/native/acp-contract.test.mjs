@@ -356,9 +356,9 @@ test('acp_force_stop and stoppingSince stay synchronized across host, TS, store,
   assert.ok(rustStructs().get('AcpStatus').includes('stoppingSince'), 'Rust AcpStatus lacks stopping_since');
   assert.match(block(typesTs, 'export type AcpSessionSnapshot = {'), /stoppingSince\?: number \| null;/);
   assert.match(block(typesTs, 'export type AcpStatus = {'), /stoppingSince\?: number \| null;/);
-  assert.match(commandsRs, /#\[tauri::command\]\s*pub async fn acp_force_stop\(session_id: String\)/);
+  assert.match(commandsRs, /#\[tauri::command\]\s*pub async fn acp_force_stop\(session_id: String, turn_id: Option<String>\)/);
   assert.match(libRs, /commands::acp_force_stop,/);
-  assert.match(nativeTs, /forceStop: \(sessionId: string\) => command<void>\('acp_force_stop', \{ sessionId \}\)/);
+  assert.match(nativeTs, /forceStop: \(sessionId: string, turnId\?: string\) => command<void>\('acp_force_stop', \{ sessionId, turnId \}\)/);
   assert.match(read('src/features/sessions/acp/AcpComposer.tsx'), /export const FORCE_STOP_DELAY_MS = 6000;/);
   assert.match(read('src/features/sessions/acp/AcpComposer.tsx'), /data-variant="force-stop"/);
   assert.match(read('remote-agent/src/acp_owner.py'), /elif method == "_cliora\/force_stop" and self\.live:/);

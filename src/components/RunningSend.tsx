@@ -85,4 +85,3 @@ export function useRunningSend(session: AcpSessionSnapshot, writable: boolean, z
     confirmForce: (run: () => void) => setConfirmation({ key, run, force: true }),
   };
 }
-

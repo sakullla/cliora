@@ -84,4 +84,3 @@ export function useGitConfirmation(target: string, status: GitDeliveryStatus | n
   </dialog>;
   return { prompt, request };
 }
-

@@ -219,7 +219,7 @@ pub fn extract_session_id(request: &RpcRequest) -> Option<&str> {
         | RpcRequest::AcpSubagentHistory { session_id, .. }
         | RpcRequest::AcpSendPrompt { session_id, .. }
         | RpcRequest::AcpStopTurn { session_id }
-        | RpcRequest::AcpForceStop { session_id }
+        | RpcRequest::AcpForceStop { session_id, .. }
         | RpcRequest::AcpSetMode { session_id, .. }
         | RpcRequest::AcpSetConfig { session_id, .. }
         | RpcRequest::AcpCancelWorkItem { session_id, .. }

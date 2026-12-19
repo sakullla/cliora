@@ -498,6 +498,8 @@ test('running turn supports queueing follow-ups, Stop, and 6-second Force-Stop e
   await input.press('Enter');
   await expect(page.locator('[data-acp-queue]')).toContainText('下一条跟进任务');
 
+  // An unanswered normal stop must not block escalation.
+  await page.evaluate(() => { (window as any).__acpTest.holdStop = true; });
   // Clicking Stop calls acp_cancel.
   const stopBtn = page.locator('[data-acp-actions] button').filter({ hasText: /停止/ }).first();
   await expect(stopBtn).toBeVisible();

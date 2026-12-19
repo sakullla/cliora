@@ -221,8 +221,8 @@ fn dispatch_blocking(ctx: &RpcContext, request: RpcRequest) -> Result<RpcRespons
                 detail: None,
             }))
         }
-        RpcRequest::AcpForceStop { session_id } => {
-            crate::acp::force_stop(&session_id).map_err(map_session_error)?;
+        RpcRequest::AcpForceStop { session_id, turn_id } => {
+            crate::acp::force_stop(&session_id, turn_id.as_deref()).map_err(map_session_error)?;
             Ok(RpcResponse::ActionAck(ActionAckPayload {
                 settled: true,
                 already_settled: false,
@@ -3506,6 +3506,7 @@ mod tests {
                 value: json!("high"),
             },
             RpcRequest::AcpForceStop {
+                turn_id: None,
                 session_id: "acp-42".to_owned(),
             },
             RpcRequest::AcpCancelWorkItem {
@@ -3700,6 +3701,7 @@ mod tests {
                 value: json!("sonnet"),
             },
             RpcRequest::AcpForceStop {
+                turn_id: None,
                 session_id: "nonexistent-acp-rpc-test".to_owned(),
             },
             RpcRequest::AcpCancelWorkItem {
@@ -3968,7 +3970,7 @@ mod tests {
                     },
             } => {
                 let canon = root.path().canonicalize().unwrap();
-                assert_eq!(parent, canon.to_string_lossy());
+                assert_eq!(parent, super::normalize_display_path(&canon.to_string_lossy()));
                 assert!(!truncated);
                 assert!(!is_git_repo);
                 assert_eq!(items.len(), 2);

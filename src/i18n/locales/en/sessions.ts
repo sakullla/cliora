@@ -1740,7 +1740,7 @@ export default {
   acpDiffCommentsClear: 'Clear',
   acpDiffCommentsClearAria: 'Clear all comments',
   acpDiffCommentsInserted: 'Comments added to the message box; review and send',
-  acpDiffCommentsInsertFailed: 'Could not add to the message box; copy the Markdown instead',
+  acpDiffCommentsInsertFailed: 'Review the existing comments in the message box or copy Markdown to merge manually.',
   acpRevertToast: 'Reverted: {{target}}',
   acpRevertUndo: 'Undo',
   acpRevertUndone: 'Revert undone: {{paths}}',

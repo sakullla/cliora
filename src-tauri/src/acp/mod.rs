@@ -5458,6 +5458,7 @@ impl Session {
             let open = guard(&self.turn).as_ref().is_some_and(|turn| turn.id == turn_id);
             if open && !matches!(*guard(&self.state), "closed" | "failed") {
                 *guard(&self.state) = "stopping";
+                guard(&self.foreground).action_turn_id = Some(turn_id.clone());
                 let mut since = guard(&self.stopping_since);
                 if since.is_none() {
                     *since = Some(now_epoch_ms());
@@ -5475,32 +5476,36 @@ impl Session {
                 WireVersion::V1 => protocol::v1::cancel(&native),
                 WireVersion::V2 => protocol::v2::cancel(&native),
             };
-            self.write_value(&json!({ "jsonrpc": "2.0", "method": "session/cancel", "params": params }))?;
+            self.write_for_turn(&json!({ "jsonrpc": "2.0", "method": "session/cancel", "params": params }), Some(&turn_id))?;
         }
         Ok(())
     }
 
     /// Force-stop a stuck turn that did not settle after `session/cancel` (ADR-12).
     /// Idempotent when no turn is active: re-settles state and returns `Ok(())`.
-    fn force_stop_turn(&self) -> Result<(), String> {
+    fn force_stop_turn(&self, expected_turn: Option<&str>) -> Result<(), String> {
         if matches!(*guard(&self.state), "closed" | "failed") {
             return Ok(());
         }
-        let native = guard(&self.native_session_id).clone().unwrap_or_default();
-        let (turn_id, phase) = {
+        let turn_id = {
             let mut turn = guard(&self.turn);
             let Some(turn) = turn.as_mut() else {
                 drop(turn);
                 self.settle_state();
                 return Ok(());
             };
+            // The user confirmed a particular stopping turn. A queued successor
+            // can already be running when the desktop or phone reply arrives.
+            if !turn.cancel_requested || guard(&self.stopping_since).is_none()
+                || expected_turn.is_some_and(|id| id != turn.id) {
+                return Err("停止目标已变化，请重新确认当前轮次".into());
+            }
             if turn.force_stopping {
                 return Ok(());
             }
             turn.cancel_requested = true;
             turn.force_stopping = true;
             let turn_id = turn.id.clone();
-            let phase = turn.phase;
             let prompt_request_id = turn.prompt_request_id.take();
             // Register this turn as force-stopped and drop its stuck `session/prompt`
             // waiter BEFORE any agent I/O (`withdraw_*` / `session/cancel`), while
@@ -5518,22 +5523,11 @@ impl Session {
             } else {
                 guard(&self.requests).retain(|_, waiting| waiting.method != "session/prompt");
             }
-            (turn_id, phase)
+            turn_id
         };
-        let mut withdrew = self.withdraw_permissions(|_| true);
-        withdrew |= self.withdraw_accesses(|_| true);
-        withdrew |= self.withdraw_elicitations(|_| true);
-        withdrew |= self.withdraw_urls(|_| true);
-        if withdrew {
-            self.emit_pending();
-        }
-        if phase == TurnPhase::Sent {
-            let params = match self.version() {
-                WireVersion::V1 => protocol::v1::cancel(&native),
-                WireVersion::V2 => protocol::v2::cancel(&native),
-            };
-            let _ = self.write_value(&json!({ "jsonrpc": "2.0", "method": "session/cancel", "params": params }));
-        }
+        // Normal cancellation already withdrew approvals and sent cancel.
+        // A blocked stdin must not prevent local settlement or be retried
+        // against a newer prompt.
         self.push_notice_for_turn(
             "host",
             "warning",
@@ -5543,7 +5537,7 @@ impl Session {
             None,
         );
         self.finish_turn_inner(&turn_id, "cancelled", true);
-        if self.ssh_owner.is_some() {
+        if self.ssh_owner.is_some() && self.writer.try_lock().is_ok() {
             let timeout = self.timeout.min(Duration::from_secs(5));
             if let Err(error) = self.request_raw("_cliora/force_stop", json!({}), timeout) {
                 self.diagnostic(&format!("远端强制停止未确认：{}", error.message));
@@ -7087,8 +7081,8 @@ pub fn cancel(id: &str) -> Result<(), String> {
     lookup(id)?.cancel_turn()
 }
 
-pub fn force_stop(id: &str) -> Result<(), String> {
-    lookup(id)?.force_stop_turn()
+pub fn force_stop(id: &str, expected_turn: Option<&str>) -> Result<(), String> {
+    lookup(id)?.force_stop_turn(expected_turn)
 }
 
 fn now_epoch_ms() -> u64 {
