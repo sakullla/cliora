@@ -19,6 +19,7 @@ import type {
 import type { AcpPromptCapabilities } from '../../../src/types/acp.ts';
 import type { HistorySession } from '../../../src/types/history.ts';
 import type { NumberedDiffRow } from '../../../src/lib/textDiff.ts';
+import { isLikelyInlineMath } from '../../../src/lib/mathGuard.ts';
 
 // ---------------------------------------------------------------------------
 // 1. Attention prioritization (R3, ADR-4)
@@ -254,6 +255,16 @@ export type CapabilitySet = {
   canWritePty: boolean;
   canTakePtyWidth: boolean;
   canAttachRemoteSession: boolean;
+  /** R2: Git Stage / Commit / Push / Merge / PR requires Control + HighRiskPersistent. */
+  canGitWrite: boolean;
+  /** R6: Compact / Rename / Archive / History delete require Control. */
+  canManageSession: boolean;
+  /** R9: Web Push subscribe / unsubscribe requires Control. */
+  canMutateWebPush: boolean;
+  /** R14: Emergency brake downgrade to `manual` is ALWAYS allowed under Control. */
+  canDowngradePermissionProfile: boolean;
+  /** R14: Upgrading to `workspace_safe` or `auto_yolo` requires Control + HighRiskPersistent. */
+  canUpgradePermissionProfile: boolean;
 };
 
 export function deriveCapabilities(input: {
@@ -284,7 +295,82 @@ export function deriveCapabilities(input: {
     canWritePty: canWriteSession,
     canTakePtyWidth: canWriteSession,
     canAttachRemoteSession: canControl,
+    canGitWrite: highRiskUnlocked,
+    canManageSession: canControl,
+    canMutateWebPush: canControl,
+    canDowngradePermissionProfile: canControl,
+    canUpgradePermissionProfile: highRiskUnlocked,
   };
+}
+
+export type PermissionProfileValue = 'manual' | 'workspace_safe' | 'auto_yolo';
+
+/** Derives effective R14 permission profile for both new and legacy desktop snapshots. */
+export function resolveSessionPermissionProfile(snapshot: {
+  permissionProfile?: PermissionProfileValue | null;
+  autoApprove?: boolean | null;
+}): PermissionProfileValue {
+  if (
+    snapshot.permissionProfile === 'manual' ||
+    snapshot.permissionProfile === 'workspace_safe' ||
+    snapshot.permissionProfile === 'auto_yolo'
+  ) {
+    return snapshot.permissionProfile;
+  }
+  return snapshot.autoApprove ? 'auto_yolo' : 'manual';
+}
+
+/**
+ * Evaluates whether a mobile device may switch a session from `current` to `target` (R14):
+ * - Emergency brake switch to `manual` is ALWAYS allowed under `Control`.
+ * - Any non-noop switch to `workspace_safe` or `auto_yolo` (including `auto_yolo -> workspace_safe`)
+ *   is gated by `HighRiskPersistent` (`canUpgradePermissionProfile`), matching backend `authz.rs`.
+ * - Runtime-locked adapters (`locked === true`) cannot be switched.
+ */
+export function evaluatePermissionProfileSwitch(input: {
+  current: PermissionProfileValue;
+  target: PermissionProfileValue;
+  capabilities: CapabilitySet;
+  locked?: boolean;
+  autoApproveToggle?: boolean;
+}): { allowed: true } | { allowed: false; reason: 'readonly' | 'offline' | 'locked' | 'high_risk_locked' | 'auto_yolo_unsupported' } {
+  if (input.capabilities.isReadOnly) {
+    return { allowed: false, reason: 'readonly' };
+  }
+  if (!input.capabilities.isConnected) {
+    return { allowed: false, reason: 'offline' };
+  }
+  if (input.locked) {
+    return { allowed: false, reason: 'locked' };
+  }
+  if (input.target === 'auto_yolo' && input.autoApproveToggle === false) {
+    return { allowed: false, reason: 'auto_yolo_unsupported' };
+  }
+  if (input.target === input.current) {
+    return { allowed: true };
+  }
+  if (input.target === 'manual') {
+    return input.capabilities.canDowngradePermissionProfile
+      ? { allowed: true }
+      : { allowed: false, reason: 'readonly' };
+  }
+  return input.capabilities.canUpgradePermissionProfile
+    ? { allowed: true }
+    : { allowed: false, reason: 'high_risk_locked' };
+}
+
+/** Formats an R3 line-range reference (`@relative/path:L12` or `@relative/path:L12-L25`). */
+export function formatWorkspaceLineRangeMention(
+  relativePath: string,
+  startLine: number,
+  endLine?: number | null,
+): string {
+  const cleanPath = relativePath.trim().replace(/^\/+/, '');
+  const a = Math.max(1, Math.floor(startLine));
+  const b = endLine != null && Number.isFinite(endLine) ? Math.max(1, Math.floor(endLine)) : a;
+  const lo = Math.min(a, b);
+  const hi = Math.max(a, b);
+  return lo === hi ? `@${cleanPath}:L${lo}` : `@${cleanPath}:L${lo}-L${hi}`;
 }
 
 export type ControlActionKind =
@@ -1390,6 +1476,7 @@ export type MarkdownTableAlignment = 'left' | 'center' | 'right' | null;
 
 export type MarkdownBlock =
   | { type: 'code'; language: string; code: string }
+  | { type: 'math'; latex: string }
   | { type: 'heading'; level: 1 | 2 | 3; text: string }
   | { type: 'blockquote'; text: string }
   | { type: 'list'; ordered: boolean; items: string[] }
@@ -1404,9 +1491,25 @@ export type MarkdownBlock =
 export type MarkdownInlineToken =
   | { type: 'text'; text: string }
   | { type: 'code'; text: string }
+  | { type: 'math'; text: string }
   | { type: 'bold'; text: string }
   | { type: 'italic'; text: string }
   | { type: 'link'; label: string; href: string };
+
+export type MarkdownTaskListItem = {
+  checked: boolean;
+  text: string;
+};
+
+/** Parses a GFM task list marker (`[ ] ...` or `[x] ...` / `[X] ...`) from a list item body. */
+export function parseTaskListItem(raw: string): MarkdownTaskListItem | null {
+  const match = /^\[([ xX])\]\s+(.*)$/.exec(raw);
+  if (!match) return null;
+  return {
+    checked: match[1].toLowerCase() === 'x',
+    text: match[2],
+  };
+}
 
 const TABLE_DELIMITER_CELL_RE = /^:?-+:?$/;
 
@@ -1504,11 +1607,44 @@ function isMarkdownTableBodyStop(line: string): boolean {
     !line.trim() ||
     !line.includes('|') ||
     /^```/.test(line) ||
+    /^[ \t]*\$\$/.test(line) ||
     /^(#{1,3})\s+/.test(line) ||
     /^>\s?/.test(line) ||
     /^\s*[-*+]\s+/.test(line) ||
     /^\s*\d+\.\s+/.test(line)
   );
+}
+
+const STANDALONE_DISPLAY_MATH_RE = /^[ \t]*\$\$([^$\r\n]+?)\$\$[ \t]*$/;
+const DISPLAY_MATH_OPEN_RE = /^[ \t]*\$\$[ \t]*$/;
+
+function matchDisplayMathBlock(
+  lines: readonly string[],
+  startIndex: number,
+): { latex: string; nextIndex: number } | null {
+  const firstLine = lines[startIndex];
+  const single = STANDALONE_DISPLAY_MATH_RE.exec(firstLine);
+  if (single && single[1].trim()) {
+    return { latex: single[1].trim(), nextIndex: startIndex + 1 };
+  }
+  if (!DISPLAY_MATH_OPEN_RE.test(firstLine)) {
+    return null;
+  }
+  const mathLines: string[] = [];
+  let cursor = startIndex + 1;
+  while (cursor < lines.length && !DISPLAY_MATH_OPEN_RE.test(lines[cursor])) {
+    mathLines.push(lines[cursor]);
+    cursor += 1;
+  }
+  // Unclosed `$$` (e.g. during streaming): leave as plain paragraph instead of swallowing text.
+  if (cursor >= lines.length || !DISPLAY_MATH_OPEN_RE.test(lines[cursor])) {
+    return null;
+  }
+  const latex = mathLines.join('\n').trim();
+  if (!latex) {
+    return null;
+  }
+  return { latex, nextIndex: cursor + 1 };
 }
 
 export function parseLightweightMarkdown(input: string): MarkdownBlock[] {
@@ -1534,6 +1670,14 @@ export function parseLightweightMarkdown(input: string): MarkdownBlock[] {
         i += 1;
       }
       blocks.push({ type: 'code', language, code: codeLines.join('\n') });
+      continue;
+    }
+
+    // Closed display math block `$$...$$`
+    const mathBlock = matchDisplayMathBlock(lines, i);
+    if (mathBlock) {
+      blocks.push({ type: 'math', latex: mathBlock.latex });
+      i = mathBlock.nextIndex;
       continue;
     }
 
@@ -1618,6 +1762,7 @@ export function parseLightweightMarkdown(input: string): MarkdownBlock[] {
       i < lines.length &&
       lines[i].trim() &&
       !/^```/.test(lines[i]) &&
+      !matchDisplayMathBlock(lines, i) &&
       !/^(#{1,3})\s+/.test(lines[i]) &&
       !/^>\s?/.test(lines[i]) &&
       !/^\s*[-*+]\s+/.test(lines[i]) &&
@@ -1637,7 +1782,97 @@ export function parseLightweightMarkdown(input: string): MarkdownBlock[] {
 
 const INLINE_TOKEN_RE = /(`[^`\n]+`)|(\*\*[^*\n]+?\*\*)|(\[[^\]\n]+\]\(https?:\/\/[^\s)]+\))|(\*[^*\n]+?\*)/g;
 
-/** Safely tokenizes inline markdown (`code`, **bold**, *italic*, https links) without HTML injection. */
+function isAsciiAlnumChar(ch: string | undefined): boolean {
+  if (!ch) return false;
+  const code = ch.charCodeAt(0);
+  return (code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+function isAsciiDigitChar(ch: string | undefined): boolean {
+  if (!ch) return false;
+  const code = ch.charCodeAt(0);
+  return code >= 48 && code <= 57;
+}
+
+function isAsciiIdentStartChar(ch: string | undefined): boolean {
+  if (!ch) return false;
+  const code = ch.charCodeAt(0);
+  return ch === '_' || (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+}
+
+/** Splits a plain-text run into text + currency-guarded inline `$...$` math tokens. */
+function splitInlineMathTokens(text: string): MarkdownInlineToken[] {
+  if (!text || !text.includes('$')) {
+    return text ? [{ type: 'text', text }] : [];
+  }
+  const out: MarkdownInlineToken[] = [];
+  let buf = '';
+  const flushBuf = () => {
+    if (buf) {
+      out.push({ type: 'text', text: buf });
+      buf = '';
+    }
+  };
+
+  let i = 0;
+  const len = text.length;
+  while (i < len) {
+    const ch = text[i];
+    if (ch === '\\' && text[i + 1] === '$') {
+      buf += '$';
+      i += 2;
+      continue;
+    }
+    if (ch === '$' && text[i + 1] !== '$') {
+      const prev = i > 0 ? text[i - 1] : undefined;
+      const next = text[i + 1];
+      const validOpen = !isAsciiAlnumChar(prev) && !!next && next !== ' ' && next !== '\t' && next !== '$';
+      if (validOpen) {
+        let search = i + 1;
+        let closeIdx = -1;
+        while (search < len) {
+          const cur = text[search];
+          if (cur === '\n' || cur === '\r' || cur === '`') break;
+          if (cur === '\\' && search + 1 < len) {
+            search += 2;
+            continue;
+          }
+          if (cur === '$') {
+            if (text[search + 1] === '$') break;
+            closeIdx = search;
+            break;
+          }
+          search += 1;
+        }
+        if (closeIdx !== -1) {
+          const inner = text.slice(i + 1, closeIdx);
+          const beforeClose = text[closeIdx - 1];
+          const afterClose = text[closeIdx + 1];
+          const envVarPattern =
+            (beforeClose === '/' || beforeClose === ':' || beforeClose === '.' || beforeClose === '-') &&
+            isAsciiIdentStartChar(afterClose);
+          const validClose =
+            beforeClose !== ' ' &&
+            beforeClose !== '\t' &&
+            !isAsciiDigitChar(afterClose) &&
+            !envVarPattern;
+          if (validClose && isLikelyInlineMath(inner)) {
+            flushBuf();
+            out.push({ type: 'math', text: inner });
+            i = closeIdx + 1;
+            continue;
+          }
+        }
+      }
+    }
+    buf += ch;
+    i += 1;
+  }
+  flushBuf();
+  return out;
+}
+
+/** Safely tokenizes inline markdown (`code`, $math$, **bold**, *italic*, https links) without HTML injection. */
 export function parseInlineMarkdown(input: string): MarkdownInlineToken[] {
   const tokens: MarkdownInlineToken[] = [];
   let lastIndex = 0;
@@ -1646,7 +1881,7 @@ export function parseInlineMarkdown(input: string): MarkdownInlineToken[] {
   let match: RegExpExecArray | null;
   while ((match = INLINE_TOKEN_RE.exec(input)) !== null) {
     if (match.index > lastIndex) {
-      tokens.push({ type: 'text', text: input.slice(lastIndex, match.index) });
+      tokens.push(...splitInlineMathTokens(input.slice(lastIndex, match.index)));
     }
     const full = match[0];
     if (match[1]) {
@@ -1660,7 +1895,7 @@ export function parseInlineMarkdown(input: string): MarkdownInlineToken[] {
       if (href.startsWith('http://') || href.startsWith('https://')) {
         tokens.push({ type: 'link', label, href });
       } else {
-        tokens.push({ type: 'text', text: full });
+        tokens.push(...splitInlineMathTokens(full));
       }
     } else if (match[4]) {
       tokens.push({ type: 'italic', text: full.slice(1, -1) });
@@ -1669,7 +1904,7 @@ export function parseInlineMarkdown(input: string): MarkdownInlineToken[] {
   }
 
   if (lastIndex < input.length) {
-    tokens.push({ type: 'text', text: input.slice(lastIndex) });
+    tokens.push(...splitInlineMathTokens(input.slice(lastIndex)));
   }
   return tokens;
 }

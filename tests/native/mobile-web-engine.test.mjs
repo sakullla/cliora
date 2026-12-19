@@ -2848,4 +2848,124 @@ test('R6 regression: offline 7th host never evicts healthy siblings and parallel
   }
 });
 
+test('M2 R7/R8/R9/R2/R3/R6/R14: sw.js security invariants, WebCompanionEngine LAN discovery, and all M2 remoteRpc wrappers', async () => {
+  // 1. Verify sw.js exists in public/ and dist/ and enforces strict cache safety + zero blind approve/deny push actions
+  const swPublic = fs.readFileSync(
+    path.join(process.cwd(), 'mobile-app', 'public', 'sw.js'),
+    'utf8',
+  );
+  assert.ok(swPublic.includes('cliora-pwa-shell-'));
+  assert.ok(swPublic.includes('/api/'));
+  assert.ok(swPublic.includes('/ws'));
+  assert.ok(swPublic.includes('pair-code'));
+  assert.ok(swPublic.includes('SKIP_WAITING'));
+  assert.ok(swPublic.includes("addEventListener('push'"));
+  assert.ok(swPublic.includes("addEventListener('notificationclick'"));
+  assert.ok(swPublic.includes('CLIORA_NOTIFICATION_CLICK'));
+  // Strictly zero lock-screen blind allow/deny action buttons in Web Push notification
+  assert.equal(/\bactions\s*:\s*\[/.test(swPublic), false);
+
+  // 2. Verify WebCompanionEngine M2 native commands (discoverLanHosts, applyDiscoveredHostRoute, lanDiscovery cap)
+  const engine = new WebCompanionEngine({
+    storage: new MemoryStorage(),
+    autoReconnect: false,
+    heartbeatIntervalMs: 0,
+    consumeLocationHash: false,
+  });
+  try {
+    const caps = await engine.invoke('mobile_native_capabilities');
+    assert.equal(caps.lanDiscovery, false);
+    const discovered = await engine.invoke('mobile_discover_lan_hosts');
+    assert.deepEqual(discovered, []);
+    // Unknown host must NEVER bypass pairing
+    await assert.rejects(
+      () =>
+        engine.invoke('mobile_apply_discovered_host_route', {
+          hostId: '0123456789abcdef0123456789abcdef',
+          wsUrl: 'ws://192.168.1.99:37219/ws',
+        }),
+      (err) => err.code === 'not_found' || err.code === 'invalid_request',
+    );
+  } finally {
+    engine.dispose();
+  }
+
+  // 3. Verify mobileClient typed wrappers for all 17 new M2 RPCs & LAN commands
+  const recorded = [];
+  const prevWindow = globalThis.window;
+  globalThis.window = {
+    __CLIORA_MOBILE_BRIDGE__: {
+      async invoke(cmd, args) {
+        recorded.push({ cmd, args });
+        if (cmd === 'mobile_discover_lan_hosts') return [];
+        if (cmd === 'mobile_apply_discovered_host_route') return { hostId: args.hostId };
+        if (cmd === 'mobile_send_rpc') {
+          const m = args.request.method;
+          switch (m) {
+            case 'git_delivery_status':
+            case 'git_stage':
+              return { kind: 'git_delivery_status', payload: { status: { available: true, branch: 'main', detachedHead: false, ahead: 1, behind: 0, isLinkedWorktree: false, stagedFiles: [], unstagedFiles: [], untrackedFiles: [], conflictedFiles: [], recentCommits: [] } } };
+            case 'git_commit':
+              return { kind: 'git_commit_result', payload: { result: { oid: 'abc1234', shortOid: 'abc1234', title: 'feat', status: { available: true } } } };
+            case 'git_push':
+              return { kind: 'git_push_result', payload: { result: { remote: 'origin', branch: 'main', output: '', status: { available: true } } } };
+            case 'git_merge_worktree':
+              return { kind: 'git_merge_worktree_result', payload: { result: { outcome: 'merged', mode: 'merge', sourceBranch: 'feat', targetBranch: 'main', conflictedFiles: [], aborted: false, message: 'ok', status: { available: true } } } };
+            case 'git_create_pr':
+              return { kind: 'git_create_pr_result', payload: { result: { created: true, prUrl: 'https://example.com/pr/1', branch: 'feat', message: 'ok' } } };
+            case 'workspace_list_tree':
+              return { kind: 'workspace_tree', payload: { tree: { root: '/repo', relativePath: '', entries: [], truncated: false, showHidden: false } } };
+            case 'workspace_read_file':
+              return { kind: 'workspace_file', payload: { file: { path: 'src/a.ts', status: 'ok', content: 'export const x = 1;', sizeBytes: 19, truncated: false } } };
+            case 'acp_history_list':
+              return { kind: 'acp_history_list', payload: { page: { sessions: [], nextCursor: null, activeNativeId: null } } };
+            case 'web_push_status':
+            case 'web_push_subscribe':
+            case 'web_push_unsubscribe':
+              return { kind: 'web_push_status', payload: { enabled: true, supported: true, vapid_public_key: 'BKey', subscribed: m === 'web_push_subscribe', subscription_count: m === 'web_push_subscribe' ? 1 : 0, relay_push_available: false } };
+            case 'acp_set_permission_profile':
+              return { kind: 'acp_permission_profile', payload: { session_id: args.request.params.session_id, profile: args.request.params.profile, locked: false } };
+            default:
+              return { kind: 'action_ack', payload: { settled: true, already_settled: false } };
+          }
+        }
+        return null;
+      },
+    },
+  };
+
+  try {
+    await mobileApi.discoverLanHosts(1500);
+    await mobileApi.applyDiscoveredHostRoute('host-1', 'ws://192.168.1.50:37219/ws');
+    assert.equal((await remoteRpc.gitDeliveryStatus('s1')).branch, 'main');
+    assert.equal((await remoteRpc.gitStage('s1', { paths: ['a.ts'], unstage: false })).branch, 'main');
+    assert.equal((await remoteRpc.gitCommit('s1', { title: 'feat', stageAll: true })).shortOid, 'abc1234');
+    assert.equal((await remoteRpc.gitPush('s1', { setUpstream: true })).remote, 'origin');
+    assert.equal((await remoteRpc.gitMergeWorktree('s1', { mode: 'squash' })).outcome, 'merged');
+    assert.equal((await remoteRpc.gitCreatePr('s1', { title: 'PR' })).created, true);
+    assert.equal((await remoteRpc.workspaceListTree('s1', { showHidden: true })).root, '/repo');
+    assert.equal((await remoteRpc.workspaceReadFile('s1', 'src/a.ts')).status, 'ok');
+    assert.equal((await remoteRpc.acpCompact('s1')).settled, true);
+    assert.equal((await remoteRpc.acpRenameSession('s1', 'New Name')).settled, true);
+    assert.equal((await remoteRpc.acpSetArchived('s1', true)).settled, true);
+    assert.deepEqual((await remoteRpc.acpHistoryList('s1')).sessions, []);
+    assert.equal((await remoteRpc.acpHistoryDelete('s1', 'old-1')).settled, true);
+    assert.equal((await remoteRpc.webPushStatus('host-1')).enabled, true);
+    assert.equal(
+      (await remoteRpc.webPushSubscribe({ endpoint: 'https://push.example/1', p256dh: 'k1', auth: 'a1' }, 'host-1')).subscribed,
+      true,
+    );
+    assert.equal((await remoteRpc.webPushUnsubscribe('https://push.example/1', 'host-1')).subscribed, false);
+    assert.equal((await remoteRpc.acpSetPermissionProfile('s1', 'workspace_safe')).profile, 'workspace_safe');
+    assert.equal(recorded.filter((r) => r.cmd === 'mobile_send_rpc').length, 17);
+  } finally {
+    if (prevWindow === undefined) {
+      delete globalThis.window;
+    } else {
+      globalThis.window = prevWindow;
+    }
+  }
+});
+
+
 

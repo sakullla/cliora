@@ -2567,6 +2567,14 @@ export function SessionLauncher({
                       <div className="switcher-item__top">
                         <span className="switcher-item__title">{adapter.name}</span>
                         <span className="meta-text">{adapter.id}</span>
+                        {adapter.custom && (
+                          <span
+                            className="pill pill--neutral"
+                            data-testid={`launcher-custom-badge-${adapter.id}`}
+                          >
+                            {t('launcher.customAgentBadge')}
+                          </span>
+                        )}
                         {isPreferred && (
                           <span className="pill pill--accent">{t('launch.toolPreferred')}</span>
                         )}

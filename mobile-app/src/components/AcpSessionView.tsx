@@ -31,12 +31,14 @@ import {
 import {
   buildEffectiveElicitationContent,
   clearSessionDraft,
+  evaluatePermissionProfileSwitch,
   extractDirectoryBasename,
   formatRemainingCountdown,
   formatShortSessionId,
   formatToolDisplayName,
   isPersistentPermissionOptionKind,
   loadSessionDraft,
+  resolveSessionPermissionProfile,
   saveSessionDraft,
   validateImageAttachment,
   type AdapterCatalogLookupInput,
@@ -46,6 +48,7 @@ import type {
   AcpAccess,
   AcpCancelWorkItemKind,
   AcpElicitation,
+  AcpPermissionProfile,
   AcpSessionSnapshot,
   AcpTimelineItem,
   RemoteAcpAttachment,
@@ -65,16 +68,20 @@ import {
 } from './AcpComposerExtras';
 import { AcpContextChip } from './AcpContextChip';
 import { AcpDiffRewindPanel, type DiffFileJumpRequest } from './AcpDiffRewindPanel';
+import { AcpFileBrowserPanel } from './AcpFileBrowserPanel';
 import { AcpQueuePanel } from './AcpQueuePanel';
 import {
   AcpExportSheet,
   AcpForkEditSheet,
+  AcpNativeHistorySheet,
   AcpOutlineList,
   AcpOutlineSheet,
+  AcpRenameSessionSheet,
   AcpSearchBar,
 } from './AcpSessionTools';
 import { AcpTimelineCards } from './AcpTimelineCards';
 import {
+  IconArchive,
   IconArrowDown,
   IconArrowUp,
   IconAutoTheme,
@@ -83,17 +90,21 @@ import {
   IconChevronDown,
   IconChevronLeft,
   IconDownload,
+  IconEdit,
   IconFile,
   IconFileDiff,
+  IconFolder,
   IconLayers,
   IconList,
   IconLock,
+  IconMinimize,
   IconMoon,
   IconMoreHorizontal,
   IconPanelRight,
   IconPlus,
   IconRefresh,
   IconSearch,
+  IconShield,
   IconStopCircle,
   IconSun,
 } from './Icons';
@@ -101,8 +112,8 @@ import { MobileSheet } from './MobileSheet';
 import { useMobileTheme } from './MobileThemeProvider';
 import { PromptPickerSheet } from './PromptPickerSheet';
 
-type AcpSubTab = 'chat' | 'diff' | 'queue';
-type AcpInspectorTab = 'diff' | 'queue' | 'outline';
+type AcpSubTab = 'chat' | 'diff' | 'files' | 'queue';
+type AcpInspectorTab = 'diff' | 'files' | 'queue' | 'outline';
 
 type DraftImage = {
   id: string;
@@ -313,6 +324,9 @@ export function AcpSessionView({
   const [forceExpandedItems, setForceExpandedItems] = useState<Set<string>>(() => new Set());
   const [outlineOpen, setOutlineOpen] = useState(false);
   const [exportOpen, setExportOpen] = useState(false);
+  const [renameOpen, setRenameOpen] = useState(false);
+  const [renameError, setRenameError] = useState<string | null>(null);
+  const [nativeHistoryOpen, setNativeHistoryOpen] = useState(false);
   const [forkEditMessage, setForkEditMessage] = useState<AcpMessage | null>(null);
   const [forkError, setForkError] = useState<string | null>(null);
 
@@ -458,9 +472,15 @@ export function AcpSessionView({
     const el = scrollRef.current;
     if (!el) return;
     const distanceFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
-    const isNear = distanceFromBottom < 88;
+    const isNear = distanceFromBottom < 56;
     nearBottomRef.current = isNear;
     setShowScrollToBottom(!isNear && el.scrollHeight > el.clientHeight + 120);
+  };
+
+  const handleTimelineWheel = (event: React.WheelEvent<HTMLDivElement>) => {
+    if (event.deltaY < -4) {
+      nearBottomRef.current = false;
+    }
   };
 
   const showChatPane = isWide || subTab === 'chat';
@@ -485,16 +505,35 @@ export function AcpSessionView({
 
   useEffect(() => {
     if (!jumpItemId || !showChatPane) return;
-    const frame = window.requestAnimationFrame(() => {
+    let cancelled = false;
+    let attempts = 0;
+    let frameId = 0;
+
+    const tryFocusTarget = () => {
+      if (cancelled) return;
       const container = scrollRef.current;
       if (!container) return;
       const target = container.querySelector<HTMLElement>(
         `[data-item-id="${CSS.escape(jumpItemId)}"]`,
       );
-      target?.scrollIntoView({ behavior: 'instant', block: 'center' });
-      setJumpItemId(null);
-    });
-    return () => window.cancelAnimationFrame(frame);
+      if (target) {
+        target.scrollIntoView({ behavior: 'instant', block: 'center' });
+        setJumpItemId(null);
+        return;
+      }
+      attempts += 1;
+      if (attempts < 10) {
+        frameId = window.requestAnimationFrame(tryFocusTarget);
+      } else {
+        setJumpItemId(null);
+      }
+    };
+
+    frameId = window.requestAnimationFrame(tryFocusTarget);
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(frameId);
+    };
   }, [jumpItemId, showChatPane]);
 
   // Search matches (R4)
@@ -741,6 +780,40 @@ export function AcpSessionView({
     });
   };
 
+  const handleInsertLineRef = useCallback(
+    (mentionText: string, relativePath: string) => {
+      setDraftText((prev) => {
+        const trimmed = prev.trim();
+        if (!trimmed) return `${mentionText} `;
+        const sep = prev.endsWith(' ') || prev.endsWith('\n') ? '' : ' ';
+        return `${prev}${sep}${mentionText} `;
+      });
+      setDraftFiles((prev) =>
+        prev.some((f) => f.path === relativePath)
+          ? prev
+          : [
+              ...prev,
+              {
+                id: `file-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+                name: baseName(relativePath),
+                path: relativePath,
+              },
+            ],
+      );
+      if (!isWide) {
+        setSubTab('chat');
+      }
+      window.requestAnimationFrame(() => {
+        const el = textareaRef.current;
+        if (el) {
+          el.focus();
+          el.setSelectionRange(el.value.length, el.value.length);
+        }
+      });
+    },
+    [isWide],
+  );
+
   const handleOpenDiffFile = useCallback(
     (path: string) => {
       setSelectedDiffRequest((prev) => ({ path, nonce: (prev?.nonce ?? 0) + 1 }));
@@ -817,20 +890,6 @@ export function AcpSessionView({
       setDraftImages([]);
       setDraftFiles([]);
       clearSessionDraft(draftHostKey, snapshot.id);
-      await onRefreshSnapshot(snapshot.id);
-    } catch (err) {
-      setComposerError(formatRpcError(err));
-    } finally {
-      setBusyAction(null);
-    }
-  };
-
-  const handleSendDirectCommand = async (commandText: string) => {
-    if (!canCompose || busyAction !== null) return;
-    setBusyAction('send');
-    setComposerError(null);
-    try {
-      await remoteRpc.acpSendPrompt(snapshot.id, commandText, []);
       await onRefreshSnapshot(snapshot.id);
     } catch (err) {
       setComposerError(formatRpcError(err));
@@ -1138,6 +1197,97 @@ export function AcpSessionView({
     }
   };
 
+  const handleCompactContext = async () => {
+    if (!capabilities.canManageSession || !sessionLive || busyAction !== null) return;
+    setBusyAction('compact');
+    setComposerError(null);
+    try {
+      await remoteRpc.acpCompact(snapshot.id);
+      onToast(t('acp.menu.compactDone'));
+      await onRefreshSnapshot(snapshot.id);
+    } catch (err) {
+      if (isUnsupportedHostMethodError(err) && hasCompactCommand(snapshot.commands)) {
+        try {
+          await remoteRpc.acpSendPrompt(snapshot.id, '/compact', []);
+          onToast(t('acp.menu.compactDone'));
+          await onRefreshSnapshot(snapshot.id);
+          return;
+        } catch (fallbackErr) {
+          setComposerError(formatRpcError(fallbackErr));
+          return;
+        }
+      }
+      setComposerError(formatRpcError(err));
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleRenameSession = async (nextTitle: string) => {
+    if (!capabilities.canManageSession || busyAction !== null) return;
+    setBusyAction('rename');
+    setRenameError(null);
+    try {
+      await remoteRpc.acpRenameSession(snapshot.id, nextTitle);
+      setRenameOpen(false);
+      onToast(t('acp.menu.renameSaved'));
+      await onRefreshSnapshot(snapshot.id);
+    } catch (err) {
+      setRenameError(formatRpcError(err));
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const handleToggleArchive = async () => {
+    if (!capabilities.canManageSession || busyAction !== null) return;
+    const nextArchived = !Boolean(snapshot.archived);
+    setBusyAction('archive');
+    setComposerError(null);
+    try {
+      await remoteRpc.acpSetArchived(snapshot.id, nextArchived);
+      onToast(nextArchived ? t('acp.menu.archivedToast') : t('acp.menu.unarchivedToast'));
+      await onRefreshSnapshot(snapshot.id);
+    } catch (err) {
+      setComposerError(formatRpcError(err));
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
+  const currentPermissionProfile: AcpPermissionProfile = resolveSessionPermissionProfile(snapshot);
+  const permissionProfileLocked = Boolean(snapshot.permissionProfileLocked);
+
+  const handleSetPermissionProfile = async (target: AcpPermissionProfile) => {
+    if (busyAction !== null) return;
+    const check = evaluatePermissionProfileSwitch({
+      current: currentPermissionProfile,
+      target,
+      capabilities,
+      locked: permissionProfileLocked,
+      autoApproveToggle: snapshot.autoApproveToggle,
+    });
+    if (!check.allowed) {
+      onToast(
+        check.reason === 'locked'
+          ? t('acp.profile.lockedHint')
+          : t('acp.profile.upgradeLockedHint'),
+      );
+      return;
+    }
+    setBusyAction(`profile-${target}`);
+    setComposerError(null);
+    try {
+      await remoteRpc.acpSetPermissionProfile(snapshot.id, target);
+      onToast(t('acp.profile.updatedToast', { profile: t(`acp.profile.${target}`) }));
+      await onRefreshSnapshot(snapshot.id);
+    } catch (err) {
+      setComposerError(formatRpcError(err));
+    } finally {
+      setBusyAction(null);
+    }
+  };
+
   const handleRespondPermission = async (
     requestId: string,
     optionId: string | null,
@@ -1262,6 +1412,7 @@ export function AcpSessionView({
   const toolDisplayName =
     formatToolDisplayName(snapshot.toolId, adapterCatalog) || snapshot.toolId;
   const title =
+    snapshot.customTitle?.trim() ||
     snapshot.info?.title ||
     extractDirectoryBasename(
       snapshot.directory,
@@ -1313,7 +1464,7 @@ export function AcpSessionView({
   const hasDraftPayload = Boolean(
     draftText.trim() || draftImages.length > 0 || draftFiles.length > 0,
   );
-  const canCompact = canCompose && hasCompactCommand(snapshot.commands);
+  const canCompact = canCompose && sessionLive;
   const showSuggestions =
     !turnActive && canCompose && (snapshot.suggestions?.length ?? 0) > 0;
   const waitedMs = Math.max(0, nowMs - lastActivityAtRef.current);
@@ -1443,7 +1594,11 @@ export function AcpSessionView({
               <span>{t('acp.menu.backToChat')}</span>
             </button>
             <span className="session-subview-bar__title">
-              {subTab === 'diff' ? t('acp.tab.diff') : t('acp.tab.queue')}
+              {subTab === 'diff'
+                ? t('acp.tab.diff')
+                : subTab === 'files'
+                  ? t('files.tab')
+                  : t('acp.tab.queue')}
             </span>
           </div>
         )}
@@ -1480,6 +1635,7 @@ export function AcpSessionView({
           ref={scrollRef}
           className="session-scroll"
           onScroll={showChatPane ? handleTimelineScroll : undefined}
+          onWheel={showChatPane ? handleTimelineWheel : undefined}
         >
           {capabilities.isReadOnly && (
             <div className="notice-box notice-box--info" data-testid="acp-readonly-notice">
@@ -1523,6 +1679,13 @@ export function AcpSessionView({
               canSubmitComments={canCompose && sessionLive}
               refreshToken={worktreeRefreshToken}
               onSubmitReviewComments={(md) => handleSubmitReviewComments(md)}
+              onToast={onToast}
+            />
+          ) : !isWide && subTab === 'files' ? (
+            <AcpFileBrowserPanel
+              sessionId={snapshot.id}
+              canInsertRef={canCompose}
+              onInsertLineRef={handleInsertLineRef}
               onToast={onToast}
             />
           ) : !isWide && subTab === 'queue' ? (
@@ -1591,6 +1754,8 @@ export function AcpSessionView({
                 busyAction={busyAction}
                 jumpItemId={jumpItemId}
                 hostId={hostId}
+                scrollContainerRef={scrollRef}
+                followBottomRef={nearBottomRef}
                 searchQuery={searchOpen ? searchQuery : ''}
                 activeSearchItemId={activeSearchMatch?.itemId ?? null}
                 searchMatchedItemIds={searchMatchedItemIds}
@@ -2253,7 +2418,7 @@ export function AcpSessionView({
                   rateFits={rateFits}
                   canCompact={canCompact}
                   busy={busyAction !== null}
-                  onCompact={() => void handleSendDirectCommand('/compact')}
+                  onCompact={() => void handleCompactContext()}
                 />
 
                 {turnActive && capabilities.canWriteSession ? (
@@ -2326,9 +2491,11 @@ export function AcpSessionView({
             aria-label={
               inspectorTab === 'diff'
                 ? t('acp.tab.diff')
-                : inspectorTab === 'queue'
-                  ? t('acp.tab.queue')
-                  : t('acp.tools.outline')
+                : inspectorTab === 'files'
+                  ? t('files.tab')
+                  : inspectorTab === 'queue'
+                    ? t('acp.tab.queue')
+                    : t('acp.tools.outline')
             }
             data-testid="acp-inspector-drawer"
           >
@@ -2346,6 +2513,14 @@ export function AcpSessionView({
                       {diffBadgeCount}
                     </span>
                   )}
+                </button>
+                <button
+                  type="button"
+                  className={`segmented__btn ${inspectorTab === 'files' ? 'is-active' : ''}`}
+                  onClick={() => setInspectorTab('files')}
+                  data-testid="acp-inspector-tab-files"
+                >
+                  {t('files.tab')}
                 </button>
                 <button
                   type="button"
@@ -2385,6 +2560,13 @@ export function AcpSessionView({
                   canSubmitComments={canCompose && sessionLive}
                   refreshToken={worktreeRefreshToken}
                   onSubmitReviewComments={(md) => handleSubmitReviewComments(md)}
+                  onToast={onToast}
+                />
+              ) : inspectorTab === 'files' ? (
+                <AcpFileBrowserPanel
+                  sessionId={snapshot.id}
+                  canInsertRef={canCompose}
+                  onInsertLineRef={handleInsertLineRef}
                   onToast={onToast}
                 />
               ) : inspectorTab === 'queue' ? (
@@ -2538,6 +2720,26 @@ export function AcpSessionView({
                 onClick={() => {
                   setMenuOpen(false);
                   if (isWide) {
+                    setInspectorTab('files');
+                    setInspectorOpen(true);
+                  } else {
+                    setSubTab('files');
+                  }
+                }}
+                data-testid="acp-menu-files"
+              >
+                <span className="menu-action-row__lead">
+                  <IconFolder size={15} />
+                  <span>{t('files.tab')}</span>
+                </span>
+              </button>
+
+              <button
+                type="button"
+                className="menu-action-row"
+                onClick={() => {
+                  setMenuOpen(false);
+                  if (isWide) {
                     setInspectorTab('queue');
                     setInspectorOpen(true);
                   } else {
@@ -2610,6 +2812,71 @@ export function AcpSessionView({
           <div className="menu-group">
             <div className="menu-group__label">{t('acp.menu.controls')}</div>
             <div className="settings-group card">
+              {/* R14 Shared-Service Tiered Permission Profile Selector */}
+              <div
+                className="settings-row settings-row--stacked"
+                data-testid="acp-permission-profile-selector"
+              >
+                <span className="settings-row__label">
+                  <IconShield size={13} /> {t('acp.profile.title')}
+                </span>
+                <div className="segmented segmented--compact">
+                  {(['manual', 'workspace_safe', 'auto_yolo'] as const).map((prof) => {
+                    const active = currentPermissionProfile === prof;
+                    const gate = evaluatePermissionProfileSwitch({
+                      current: currentPermissionProfile,
+                      target: prof,
+                      capabilities,
+                      locked: permissionProfileLocked,
+                      autoApproveToggle: snapshot.autoApproveToggle,
+                    });
+                    const isLockedUpgrade = !gate.allowed && gate.reason === 'high_risk_locked';
+                    return (
+                      <button
+                        key={prof}
+                        type="button"
+                        className={`segmented__btn ${active ? 'is-active' : ''}`}
+                        disabled={!gate.allowed || busyAction !== null}
+                        title={
+                          !gate.allowed
+                            ? gate.reason === 'locked'
+                              ? t('acp.profile.lockedHint')
+                              : t('acp.profile.upgradeLockedHint')
+                            : undefined
+                        }
+                        onClick={() => void handleSetPermissionProfile(prof)}
+                        data-testid={`acp-profile-opt-${prof}`}
+                      >
+                        {isLockedUpgrade && <IconLock size={11} />}
+                        <span>{t(`acp.profile.${prof}`)}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+                {permissionProfileLocked ? (
+                  <span className="meta-text" data-testid="acp-profile-locked-hint">
+                    {t('acp.profile.lockedHint')}
+                  </span>
+                ) : !capabilities.canUpgradePermissionProfile && !capabilities.isReadOnly ? (
+                  <span className="meta-text" data-testid="acp-profile-upgrade-hint">
+                    {t('acp.profile.upgradeLockedHint')}
+                  </span>
+                ) : null}
+                {currentPermissionProfile !== 'manual' &&
+                  capabilities.canDowngradePermissionProfile &&
+                  !permissionProfileLocked && (
+                    <button
+                      type="button"
+                      className="btn btn--xs btn--danger-outline"
+                      disabled={busyAction !== null}
+                      onClick={() => void handleSetPermissionProfile('manual')}
+                      data-testid="acp-profile-emergency-brake"
+                    >
+                      {t('acp.profile.emergencyBrake')}
+                    </button>
+                  )}
+              </div>
+
               <div className="settings-row">
                 <span className="settings-row__label">
                   {t('acp.autoApprove')}
@@ -2633,6 +2900,79 @@ export function AcpSessionView({
                   </span>
                 </button>
               </div>
+
+              {/* R6 Session Maintenance: Compact / Rename / Archive / Native History */}
+              {capabilities.canManageSession && sessionLive && (
+                <button
+                  type="button"
+                  className="menu-action-row"
+                  disabled={busyAction !== null}
+                  onClick={() => {
+                    setMenuOpen(false);
+                    void handleCompactContext();
+                  }}
+                  data-testid="acp-menu-compact"
+                >
+                  <span className="menu-action-row__lead">
+                    <IconMinimize size={15} />
+                    <span>{t('acp.menu.compact')}</span>
+                  </span>
+                </button>
+              )}
+
+              {capabilities.canManageSession && (
+                <button
+                  type="button"
+                  className="menu-action-row"
+                  disabled={busyAction !== null}
+                  onClick={() => {
+                    setMenuOpen(false);
+                    setRenameError(null);
+                    setRenameOpen(true);
+                  }}
+                  data-testid="acp-menu-rename"
+                >
+                  <span className="menu-action-row__lead">
+                    <IconEdit size={15} />
+                    <span>{t('acp.menu.rename')}</span>
+                  </span>
+                </button>
+              )}
+
+              {capabilities.canManageSession && (
+                <button
+                  type="button"
+                  className="menu-action-row"
+                  disabled={busyAction !== null}
+                  onClick={() => {
+                    setMenuOpen(false);
+                    void handleToggleArchive();
+                  }}
+                  data-testid="acp-menu-archive"
+                >
+                  <span className="menu-action-row__lead">
+                    <IconArchive size={15} />
+                    <span>
+                      {snapshot.archived ? t('acp.menu.unarchive') : t('acp.menu.archive')}
+                    </span>
+                  </span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                className="menu-action-row"
+                onClick={() => {
+                  setMenuOpen(false);
+                  setNativeHistoryOpen(true);
+                }}
+                data-testid="acp-menu-agent-history"
+              >
+                <span className="menu-action-row__lead">
+                  <IconList size={15} />
+                  <span>{t('acp.menu.agentHistory')}</span>
+                </span>
+              </button>
 
               {canMenuReconnect && (
                 <button
@@ -2810,6 +3150,26 @@ export function AcpSessionView({
           setForkError(null);
         }}
         onSubmit={(messageId, editedText) => void handleForkEditSubmit(messageId, editedText)}
+      />
+
+      <AcpRenameSessionSheet
+        open={renameOpen}
+        initialTitle={snapshot.customTitle?.trim() || snapshot.info?.title || ''}
+        busy={busyAction === 'rename'}
+        error={renameError}
+        onClose={() => {
+          setRenameOpen(false);
+          setRenameError(null);
+        }}
+        onSubmit={(nextTitle) => void handleRenameSession(nextTitle)}
+      />
+
+      <AcpNativeHistorySheet
+        open={nativeHistoryOpen}
+        sessionId={snapshot.id}
+        canDelete={capabilities.canManageSession}
+        onClose={() => setNativeHistoryOpen(false)}
+        onToast={onToast}
       />
     </div>
   );

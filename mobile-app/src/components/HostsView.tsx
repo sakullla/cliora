@@ -3,17 +3,25 @@ import { useMobileI18n } from '../i18n/mobileI18n';
 import {
   canRedeemSameOriginShortCode,
   isUnsupportedHostMethodError,
+  mobileApi,
   normalizeCommandError,
   remoteRpc,
 } from '../lib/mobileClient';
+import {
+  evaluateWebPushContextSupport,
+  subscribeBrowserWebPush,
+  unsubscribeBrowserWebPush,
+} from '../lib/pwaServiceWorker';
 import { normalizeRouteOutcome } from '../models/companionModels';
 import type {
   ConnectionStatus,
   DeviceIdentitySummary,
+  DiscoveredLanHost,
   EndpointCandidate,
   HostProfileSummary,
   NotifyChannelsStatusPayload,
   TransportKind,
+  WebPushStatusPayload,
 } from '../types/companion';
 import {
   IconArrowDown,
@@ -52,6 +60,8 @@ type HostsViewProps = {
   onRemoveHost: (hostId: string) => void;
   onOpenPair: () => void;
   onUpdateDeviceName: (name: string) => Promise<void>;
+  lanDiscoverySupported?: boolean;
+  onApplyDiscoveredRoute?: (hostId: string, wsUrl: string) => Promise<HostProfileSummary | void>;
   onToast?: (message: string) => void;
 };
 
@@ -61,6 +71,28 @@ type PushPanelState = {
   error: string | null;
   data: NotifyChannelsStatusPayload | null;
 };
+
+type WebPushPanelState = {
+  loading: boolean;
+  unsupported: boolean;
+  error: string | null;
+  data: WebPushStatusPayload | null;
+};
+
+function inferCurrentOriginWsEndpoint(): { kind: TransportKind; url: string } | null {
+  if (typeof window === 'undefined' || !window.location) return null;
+  const { protocol, host, hostname } = window.location;
+  if ((protocol !== 'http:' && protocol !== 'https:') || !host) return null;
+  const lowerHost = hostname.toLowerCase();
+  if (lowerHost === 'tauri.localhost' || lowerHost.endsWith('.tauri.localhost')) return null;
+  const wsProto = protocol === 'https:' ? 'wss:' : 'ws:';
+  const kind: TransportKind = lowerHost.endsWith('.ts.net')
+    ? 'tailscale'
+    : protocol === 'https:'
+      ? 'tunnel'
+      : 'lan';
+  return { kind, url: `${wsProto}//${host}/ws` };
+}
 
 type EditableEndpointRow = {
   key: string;
@@ -98,6 +130,8 @@ export function HostsView({
   onRemoveHost,
   onOpenPair,
   onUpdateDeviceName,
+  lanDiscoverySupported = false,
+  onApplyDiscoveredRoute,
   onToast,
 }: HostsViewProps) {
   const { t, locale, setLocale, formatTimestamp } = useMobileI18n();
@@ -116,11 +150,21 @@ export function HostsView({
 
   // Per-host Offline Push Coverage state (R6)
   const [pushByHost, setPushByHost] = useState<Record<string, PushPanelState>>({});
+  const [webPushByHost, setWebPushByHost] = useState<Record<string, WebPushPanelState>>({});
+  const [webPushBusyHostId, setWebPushBusyHostId] = useState<string | null>(null);
   const [testingChannelKey, setTestingChannelKey] = useState<string | null>(null);
   const [testFeedbackByHost, setTestFeedbackByHost] = useState<
     Record<string, { ok: boolean; message: string }>
   >({});
   const loadedPushHostsRef = useRef<Set<string>>(new Set());
+
+  // R8 Native LAN mDNS Discovery state
+  const [lanScanning, setLanScanning] = useState(false);
+  const [lanResults, setLanResults] = useState<DiscoveredLanHost[] | null>(null);
+  const [lanApplyingHostId, setLanApplyingHostId] = useState<string | null>(null);
+
+  const webPushSupport = useMemo(() => evaluateWebPushContextSupport(), []);
+  const currentOriginSuggestion = useMemo(() => inferCurrentOriginWsEndpoint(), []);
 
   useEffect(() => {
     setDeviceNameDraft(identity?.deviceName ?? '');
@@ -171,7 +215,43 @@ export function HostsView({
     }
   }, []);
 
-  // Automatically fetch offline push status for connected hosts once they come online
+  const loadWebPushStatus = useCallback(async (hostId: string) => {
+    setWebPushByHost((prev) => ({
+      ...prev,
+      [hostId]: {
+        loading: true,
+        unsupported: false,
+        error: null,
+        data: prev[hostId]?.data ?? null,
+      },
+    }));
+    try {
+      const data = await remoteRpc.webPushStatus(hostId);
+      setWebPushByHost((prev) => ({
+        ...prev,
+        [hostId]: { loading: false, unsupported: false, error: null, data },
+      }));
+    } catch (err) {
+      if (isUnsupportedHostMethodError(err)) {
+        setWebPushByHost((prev) => ({
+          ...prev,
+          [hostId]: { loading: false, unsupported: true, error: null, data: null },
+        }));
+      } else {
+        setWebPushByHost((prev) => ({
+          ...prev,
+          [hostId]: {
+            loading: false,
+            unsupported: false,
+            error: normalizeCommandError(err).message,
+            data: prev[hostId]?.data ?? null,
+          },
+        }));
+      }
+    }
+  }, []);
+
+  // Automatically fetch offline push & Web Push VAPID status for connected hosts once online
   useEffect(() => {
     for (const host of hosts) {
       const status = getHostStatus(host);
@@ -179,11 +259,115 @@ export function HostsView({
       if (isConnected && !loadedPushHostsRef.current.has(host.hostId)) {
         loadedPushHostsRef.current.add(host.hostId);
         void loadPushStatus(host.hostId);
+        void loadWebPushStatus(host.hostId);
       } else if (!isConnected && loadedPushHostsRef.current.has(host.hostId)) {
         loadedPushHostsRef.current.delete(host.hostId);
       }
     }
-  }, [hosts, getHostStatus, loadPushStatus]);
+  }, [hosts, getHostStatus, loadPushStatus, loadWebPushStatus]);
+
+  const handleToggleWebPush = async (host: HostProfileSummary) => {
+    if (webPushBusyHostId) return;
+    const state = webPushByHost[host.hostId]?.data;
+    if (!state) return;
+    setWebPushBusyHostId(host.hostId);
+    setWebPushByHost((prev) => ({
+      ...prev,
+      [host.hostId]: {
+        ...(prev[host.hostId] ?? { loading: false, unsupported: false, data: state }),
+        error: null,
+      },
+    }));
+    try {
+      if (state.subscribed) {
+        const endpoint = await unsubscribeBrowserWebPush();
+        const next = await remoteRpc.webPushUnsubscribe(endpoint, host.hostId);
+        setWebPushByHost((prev) => ({
+          ...prev,
+          [host.hostId]: { loading: false, unsupported: false, error: null, data: next },
+        }));
+        onToast?.(t('hosts.webPushDisabledToast'));
+      } else {
+        if (!state.vapid_public_key) {
+          throw new Error(t('hosts.webPushHostDisabled'));
+        }
+        const sub = await subscribeBrowserWebPush(state.vapid_public_key);
+        const next = await remoteRpc.webPushSubscribe(
+          {
+            endpoint: sub.endpoint,
+            p256dh: sub.p256dh,
+            auth: sub.auth,
+            label: identity?.deviceName ?? null,
+          },
+          host.hostId,
+        );
+        setWebPushByHost((prev) => ({
+          ...prev,
+          [host.hostId]: { loading: false, unsupported: false, error: null, data: next },
+        }));
+        onToast?.(t('hosts.webPushEnabledToast'));
+      }
+    } catch (err) {
+      const rawMsg = err instanceof Error ? err.message : normalizeCommandError(err).message;
+      const friendly =
+        rawMsg === 'notification_permission_denied'
+          ? t('hosts.webPushPermissionDenied')
+          : rawMsg === 'insecure_http'
+            ? t('hosts.webPushHttpsRequired')
+            : rawMsg;
+      setWebPushByHost((prev) => ({
+        ...prev,
+        [host.hostId]: {
+          ...(prev[host.hostId] ?? { loading: false, unsupported: false, data: state }),
+          error: friendly,
+        },
+      }));
+      onToast?.(friendly);
+    } finally {
+      setWebPushBusyHostId(null);
+    }
+  };
+
+  const handleScanLanHosts = async () => {
+    if (lanScanning) return;
+    setLanScanning(true);
+    try {
+      const found = await mobileApi.discoverLanHosts(2500);
+      setLanResults(found ?? []);
+    } catch (err) {
+      onToast?.(normalizeCommandError(err).message);
+      setLanResults([]);
+    } finally {
+      setLanScanning(false);
+    }
+  };
+
+  const handleApplyDiscoveredLanHost = async (entry: DiscoveredLanHost) => {
+    if (!entry.isPaired || lanApplyingHostId) return;
+    const targetId = entry.matchedHostId || entry.hostId;
+    setLanApplyingHostId(targetId);
+    try {
+      if (onApplyDiscoveredRoute) {
+        await onApplyDiscoveredRoute(targetId, entry.wsUrl);
+      } else {
+        await mobileApi.applyDiscoveredHostRoute(targetId, entry.wsUrl);
+      }
+      onToast?.(t('hosts.lanRouteUpdated', { name: entry.hostName }));
+      setLanResults((prev) =>
+        prev
+          ? prev.map((item) =>
+              (item.matchedHostId || item.hostId) === targetId
+                ? { ...item, ipChanged: false }
+                : item,
+            )
+          : prev,
+      );
+    } catch (err) {
+      onToast?.(normalizeCommandError(err).message);
+    } finally {
+      setLanApplyingHostId(null);
+    }
+  };
 
   const handleSaveName = async () => {
     const trimmed = deviceNameDraft.trim();
@@ -329,15 +513,79 @@ export function HostsView({
               </span>
             )}
           </h2>
-          <button
-            type="button"
-            className="btn btn--sm btn--primary"
-            onClick={onOpenPair}
-            data-testid="hosts-pair-new-btn"
-          >
-            + {t('hosts.pairNew')}
-          </button>
+          <div className="action-row">
+            {lanDiscoverySupported && (
+              <button
+                type="button"
+                className="btn btn--sm btn--secondary"
+                disabled={lanScanning}
+                onClick={() => void handleScanLanHosts()}
+                data-testid="hosts-lan-discover-btn"
+              >
+                <IconRefresh size={13} />
+                <span>{lanScanning ? t('hosts.lanDiscovering') : t('hosts.lanDiscoverBtn')}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn btn--sm btn--primary"
+              onClick={onOpenPair}
+              data-testid="hosts-pair-new-btn"
+            >
+              + {t('hosts.pairNew')}
+            </button>
+          </div>
         </div>
+
+        {/* R8 Discovered LAN Hosts Panel */}
+        {lanResults !== null && (
+          <div className="card lan-discover-panel" data-testid="hosts-lan-discover-results">
+            <div className="card__label">{t('hosts.lanDiscoverTitle')}</div>
+            {lanResults.length === 0 ? (
+              <div className="meta-text">{t('hosts.lanDiscoverEmpty')}</div>
+            ) : (
+              <div className="card-list">
+                {lanResults.map((entry) => {
+                  const targetId = entry.matchedHostId || entry.hostId;
+                  return (
+                    <div
+                      key={`${entry.hostId}-${entry.wsUrl}`}
+                      className="lan-discover-row"
+                      data-testid={`lan-discovered-${targetId}`}
+                    >
+                      <div className="lan-discover-row__info">
+                        <div className="lan-discover-row__top">
+                          <span className="card__title">{entry.hostName}</span>
+                          {entry.isPaired ? (
+                            entry.ipChanged && (
+                              <span className="pill pill--warning">{t('hosts.lanIpChanged')}</span>
+                            )
+                          ) : (
+                            <span className="pill pill--neutral">
+                              {t('hosts.lanUnpairedBadge')}
+                            </span>
+                          )}
+                        </div>
+                        <div className="meta-text mono-wrap">{entry.wsUrl}</div>
+                      </div>
+                      {entry.isPaired && entry.ipChanged && (
+                        <button
+                          type="button"
+                          className="btn btn--xs btn--primary"
+                          disabled={lanApplyingHostId === targetId}
+                          onClick={() => void handleApplyDiscoveredLanHost(entry)}
+                          data-testid={`lan-update-route-${targetId}`}
+                        >
+                          {t('hosts.lanUpdateRouteBtn')}
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
 
         {hosts.length === 0 ? (
           <div className="card card--muted">
@@ -385,6 +633,7 @@ export function HostsView({
                     : t('transport.offline');
 
               const pushState = pushByHost[host.hostId];
+              const webPushState = webPushByHost[host.hostId];
               const pushChannels = pushState?.data?.channels ?? [];
               const enabledPushCount = pushChannels.filter((c) => c.enabled).length;
               const testFeedback = testFeedbackByHost[host.hostId];
@@ -629,6 +878,89 @@ export function HostsView({
                           <IconLock size={11} />
                           <span>{t('hosts.pushSecurityNote')}</span>
                         </div>
+                      </>
+                    ) : null}
+                  </div>
+
+                  {/* R9 Self-Hosted Web Push (VAPID) Subscription Panel */}
+                  <div
+                    className="push-status-panel webpush-panel"
+                    data-testid={`host-webpush-panel-${host.hostId}`}
+                  >
+                    <div className="push-status-panel__head">
+                      <span className="push-status-panel__title">
+                        <IconBell size={13} />
+                        <span>{t('hosts.webPushTitle')}</span>
+                        {webPushState?.data && (
+                          <span
+                            className={`pill ${
+                              webPushState.data.subscribed ? 'pill--ok' : 'pill--neutral'
+                            }`}
+                            data-testid={`host-webpush-badge-${host.hostId}`}
+                          >
+                            {webPushState.data.subscribed
+                              ? t('hosts.webPushSubscribed', {
+                                  count: Math.max(1, webPushState.data.subscription_count),
+                                })
+                              : t('hosts.webPushNotSubscribed')}
+                          </span>
+                        )}
+                      </span>
+                    </div>
+
+                    {!webPushSupport.supported ? (
+                      <div
+                        className="notice-box notice-box--info"
+                        data-testid={`host-webpush-https-hint-${host.hostId}`}
+                      >
+                        {webPushSupport.reason === 'insecure_http'
+                          ? t('hosts.webPushHttpsRequired')
+                          : t('hosts.webPushUnsupportedBrowser')}
+                      </div>
+                    ) : !isConnected ? (
+                      <div className="meta-text">{t('hosts.pushOfflineHint')}</div>
+                    ) : webPushState?.unsupported ? (
+                      <div
+                        className="meta-text"
+                        data-testid={`host-webpush-unsupported-${host.hostId}`}
+                      >
+                        {t('hosts.pushUnsupportedHost')}
+                      </div>
+                    ) : webPushState?.loading && !webPushState.data ? (
+                      <div className="meta-text">{t('common.loading')}</div>
+                    ) : webPushState?.data ? (
+                      <>
+                        {!webPushState.data.enabled || !webPushState.data.vapid_public_key ? (
+                          <div className="meta-text">{t('hosts.webPushHostDisabled')}</div>
+                        ) : (
+                          <div className="action-row">
+                            <button
+                              type="button"
+                              className={`btn btn--xs ${
+                                webPushState.data.subscribed ? 'btn--secondary' : 'btn--primary'
+                              }`}
+                              disabled={
+                                isReadOnlyHost ||
+                                webPushBusyHostId === host.hostId
+                              }
+                              onClick={() => void handleToggleWebPush(host)}
+                              data-testid={`host-webpush-toggle-${host.hostId}`}
+                            >
+                              {isReadOnlyHost && <IconLock size={11} />}
+                              <span>
+                                {webPushBusyHostId === host.hostId
+                                  ? t('hosts.webPushWorking')
+                                  : webPushState.data.subscribed
+                                    ? t('hosts.webPushDisableBtn')
+                                    : t('hosts.webPushEnableBtn')}
+                              </span>
+                            </button>
+                          </div>
+                        )}
+                        {webPushState.error && (
+                          <div className="notice-box notice-box--danger">{webPushState.error}</div>
+                        )}
+                        <div className="meta-text">{t('hosts.webPushPrivacyHint')}</div>
                       </>
                     ) : null}
                   </div>
@@ -892,6 +1224,38 @@ export function HostsView({
           <p className="meta-text" style={{ margin: 0 }}>
             {t('hosts.editRoutesDesc')}
           </p>
+
+          {/* R8 Origin Inference & Tailscale HTTPS Setup Guidance */}
+          <div className="notice-box notice-box--info route-guidance-box" data-testid="host-routes-guidance">
+            <div className="card__label">{t('hosts.routeGuidanceTitle')}</div>
+            <div className="meta-text">{t('hosts.routeTailscaleTip')}</div>
+            {currentOriginSuggestion && (
+              <button
+                type="button"
+                className="btn btn--xs btn--secondary"
+                disabled={savingRoutes}
+                onClick={() => {
+                  setRouteDrafts((prev) => {
+                    if (prev.some((row) => row.url.trim() === currentOriginSuggestion.url)) {
+                      return prev;
+                    }
+                    return [
+                      {
+                        key: `ep-origin-${Date.now()}`,
+                        kind: currentOriginSuggestion.kind,
+                        url: currentOriginSuggestion.url,
+                      },
+                      ...prev,
+                    ];
+                  });
+                  setRouteError(null);
+                }}
+                data-testid="host-routes-use-origin-btn"
+              >
+                {t('hosts.routeUseOriginBtn', { url: currentOriginSuggestion.url })}
+              </button>
+            )}
+          </div>
 
           <div className="route-editor-list" data-testid="host-routes-list">
             {routeDrafts.map((row, idx) => (

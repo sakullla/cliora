@@ -1,4 +1,5 @@
-import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject, type RefObject } from 'react';
+import { useVirtualizer } from '@tanstack/react-virtual';
 import { buildNumberedDiffRows, type NumberedDiffLineRow } from '@cliora/lib/textDiff';
 import {
   activityCommandTitle,
@@ -24,6 +25,7 @@ import {
   locateTimelineAnchor,
   parseAutoApprovalNotice,
   processRichEntries,
+  segmentKey,
   segmentOptions,
   type MergedSubagentDispatch,
   type ProcessActivity,
@@ -70,9 +72,45 @@ import {
 import { MarkdownContent, SyntaxCodeRuns, renderSearchMarkedText } from './MarkdownContent';
 
 const LONG_MESSAGE_LINE_THRESHOLD = 14;
-const HISTORY_PAGE_SIZE = 80;
 const PROCESS_RECENT_STEPS = 8;
 const SUBAGENT_HISTORY_PAGE_SIZE = 50;
+const VIRTUAL_OVERSCAN = 6;
+const VIRTUAL_ROW_GAP = 10;
+
+function estimateSegmentHeight(segment: TimelineSegment | undefined): number {
+  if (!segment) return 72;
+  switch (segment.kind) {
+    case 'startup':
+      return 44;
+    case 'toolGroup':
+      return 48;
+    case 'subagent':
+      return 64;
+    case 'process':
+      return segment.interrupted ? 180 : 56;
+    case 'item': {
+      const item = segment.item;
+      switch (item.kind) {
+        case 'message': {
+          if (item.role === 'thought') return 46;
+          const lines = Math.max(1, Math.ceil((item.text?.length ?? 0) / 48));
+          return Math.min(640, 48 + lines * 22);
+        }
+        case 'tool':
+          return item.status === 'failed' ? 140 : 48;
+        case 'turn':
+          return 28;
+        case 'notice':
+        case 'compaction':
+          return 44;
+        case 'plan':
+          return 96;
+        default:
+          return 64;
+      }
+    }
+  }
+}
 
 export type AcpTimelineCardsProps = {
   snapshot: AcpSessionSnapshot;
@@ -81,6 +119,8 @@ export type AcpTimelineCardsProps = {
   busyAction: string | null;
   jumpItemId: string | null;
   hostId?: string | null;
+  scrollContainerRef?: RefObject<HTMLDivElement | null>;
+  followBottomRef?: MutableRefObject<boolean>;
   searchQuery?: string;
   activeSearchItemId?: string | null;
   searchMatchedItemIds?: ReadonlySet<string>;
@@ -410,6 +450,8 @@ export function AcpTimelineCards({
   busyAction,
   jumpItemId,
   hostId,
+  scrollContainerRef,
+  followBottomRef,
   searchQuery = '',
   activeSearchItemId = null,
   searchMatchedItemIds,
@@ -433,6 +475,8 @@ export function AcpTimelineCards({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [lightbox, setLightbox] = useState<{ src: string; alt: string } | null>(null);
   const [tickNow, setTickNow] = useState<number>(() => Date.now());
+  const listWrapRef = useRef<HTMLDivElement | null>(null);
+  const [scrollMargin, setScrollMargin] = useState(0);
 
   // Unified process folding aligned with desktop `AcpProcess` & `acpSearch.ts` (R4, R5, R15)
   const segments = useMemo(
@@ -456,24 +500,59 @@ export function AcpTimelineCards({
     return () => window.clearInterval(id);
   }, [hasRunningProcess]);
 
-  const [historyStart, setHistoryStart] = useState(() =>
-    Math.max(0, segments.length - HISTORY_PAGE_SIZE),
-  );
-  const firstVisible = Math.min(historyStart, Math.max(0, segments.length - HISTORY_PAGE_SIZE));
-  const prependAnchor = useRef<{ element: Element; top: number } | null>(null);
+  // Measure offset of the virtual list within the `.session-scroll` container so top
+  // banners/notices never skew virtualizer viewport math.
   useLayoutEffect(() => {
-    const anchor = prependAnchor.current;
-    prependAnchor.current = null;
-    if (!anchor?.element.isConnected) return;
-    const container = anchor.element.closest('.session-scroll');
-    if (container) container.scrollTop += anchor.element.getBoundingClientRect().top - anchor.top;
-  }, [firstVisible]);
+    const scrollEl = scrollContainerRef?.current;
+    const listEl = listWrapRef.current;
+    if (!scrollEl || !listEl) return;
+    const updateMargin = () => {
+      const next = Math.max(
+        0,
+        Math.round(
+          listEl.getBoundingClientRect().top -
+            scrollEl.getBoundingClientRect().top +
+            scrollEl.scrollTop,
+        ),
+      );
+      setScrollMargin((prev) => (prev === next ? prev : next));
+    };
+    updateMargin();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(updateMargin);
+    ro.observe(scrollEl);
+    return () => ro.disconnect();
+  }, [scrollContainerRef, snapshot.id, snapshot.state]);
 
+  const virtualizer = useVirtualizer({
+    count: segments.length,
+    getScrollElement: () => scrollContainerRef?.current ?? null,
+    estimateSize: (index) => estimateSegmentHeight(segments[index]),
+    getItemKey: (index) => segmentKey(segments[index]),
+    overscan: VIRTUAL_OVERSCAN,
+    gap: VIRTUAL_ROW_GAP,
+    scrollMargin,
+  });
+
+  const virtualItems = virtualizer.getVirtualItems();
+  const totalVirtualSize = virtualizer.getTotalSize();
+
+  // Keep pinned to bottom when sticky auto-follow is active and virtualized height grows
   useLayoutEffect(() => {
-    if (!jumpItemId || !firstVisible) return;
+    if (!followBottomRef?.current) return;
+    const scrollEl = scrollContainerRef?.current;
+    if (!scrollEl) return;
+    scrollEl.scrollTop = scrollEl.scrollHeight;
+  }, [totalVirtualSize, segments.length, snapshot.seq, followBottomRef, scrollContainerRef]);
+
+  // Scroll virtualizer directly to any jumped or search-matched item (even off-screen in 200+ list)
+  useLayoutEffect(() => {
+    if (!jumpItemId || segments.length === 0) return;
     const { index } = locateTimelineAnchor(segments, { key: jumpItemId, itemId: jumpItemId });
-    if (index >= 0 && index < firstVisible) setHistoryStart(Math.max(0, index - 1));
-  }, [jumpItemId, segments, firstVisible]);
+    if (index >= 0) {
+      virtualizer.scrollToIndex(index, { align: 'center', behavior: 'auto' });
+    }
+  }, [jumpItemId, segments, virtualizer]);
 
   const terminalsById = useMemo(() => {
     const map = new Map<string, AcpTerminal>();
@@ -1741,25 +1820,52 @@ export function AcpTimelineCards({
     }
   };
 
+  const useVirtual = Boolean(scrollContainerRef);
+
   return (
     <>
-      {firstVisible > 0 && (
-        <button
-          type="button"
-          className="btn btn--ghost btn--sm"
-          data-testid="acp-load-earlier"
-          onClick={(event) => {
-            const element = event.currentTarget.nextElementSibling;
-            if (element) {
-              prependAnchor.current = { element, top: element.getBoundingClientRect().top };
-            }
-            setHistoryStart(Math.max(0, firstVisible - HISTORY_PAGE_SIZE));
+      {useVirtual ? (
+        <div
+          ref={listWrapRef}
+          className="acp-virtual-list"
+          data-testid="acp-virtual-list"
+          data-virtualized="true"
+          data-virtual-total={segments.length}
+          data-virtual-rendered={virtualItems.length}
+          style={{
+            position: 'relative',
+            width: '100%',
+            height: `${totalVirtualSize}px`,
+            minWidth: 0,
           }}
         >
-          {t('acp.loadEarlier')}
-        </button>
+          {virtualItems.map((virtualRow) => {
+            const segment = segments[virtualRow.index];
+            if (!segment) return null;
+            return (
+              <div
+                key={virtualRow.key}
+                data-index={virtualRow.index}
+                data-acp-virtual-row=""
+                ref={virtualizer.measureElement}
+                className="acp-virtual-row"
+                style={{
+                  position: 'absolute',
+                  top: 0,
+                  left: 0,
+                  width: '100%',
+                  minWidth: 0,
+                  transform: `translateY(${virtualRow.start - virtualizer.options.scrollMargin}px)`,
+                }}
+              >
+                {renderSegment(segment)}
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        segments.map(renderSegment)
       )}
-      {segments.slice(firstVisible).map(renderSegment)}
 
       {lightbox && (
         <div

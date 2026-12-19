@@ -12,6 +12,7 @@ export default defineConfig({
     alias: {
       '@cliora': repoSrcDir,
     },
+    dedupe: ['react', 'react-dom'],
   },
   server: {
     port: 1421,

@@ -7009,6 +7009,596 @@ html[data-keyboard-open="true"] .composer-capsule__input {
   font-family: var(--font-mono);
 }
 
+/* ==========================================================================
+   Milestone M2: Virtualized Timeline, Rich Markdown, R2 Git Delivery,
+   R3 File Browser, R6 Maintenance, R7 PWA Banner, R8/R9 Discovery & Web Push
+   ========================================================================== */
+
+/* R5: Virtualized ACP timeline rows */
+.acp-virtual-list {
+  position: relative;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.acp-virtual-row {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+/* R5: GFM Task Lists */
+.md-task-list {
+  list-style: none;
+  padding-left: 4px;
+}
+
+.md-task-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+}
+
+.md-task-checkbox {
+  margin-top: 3px;
+  flex-shrink: 0;
+  accent-color: var(--accent);
+}
+
+.md-task-text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.md-task-text--done {
+  color: var(--text-3);
+  text-decoration: line-through;
+}
+
+/* R5: Lazy Mermaid Diagrams */
+.md-mermaid-card {
+  max-width: 100%;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.md-mermaid-card__status {
+  color: var(--text-3);
+  font-weight: 400;
+}
+
+.md-mermaid-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.md-mermaid-card__fallback {
+  padding: 6px 10px;
+  font-size: 11.5px;
+  color: var(--warning);
+  background: var(--warning-soft);
+  border-bottom: 1px solid var(--line);
+}
+
+.md-mermaid-card__diagram {
+  padding: 12px;
+  background: var(--surface);
+  overflow-x: auto;
+  max-width: 100%;
+  -webkit-overflow-scrolling: touch;
+}
+
+.md-mermaid-card__diagram svg {
+  max-width: 100%;
+  height: auto;
+  display: block;
+  margin: 0 auto;
+}
+
+/* R5: Lazy KaTeX Math */
+.md-math-inline {
+  display: inline-block;
+  max-width: 100%;
+  vertical-align: middle;
+}
+
+.md-math-display {
+  margin: 8px 0;
+  padding: 8px 10px;
+  border-radius: var(--radius-xs);
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  overflow-x: auto;
+  max-width: 100%;
+  -webkit-overflow-scrolling: touch;
+  text-align: center;
+}
+
+.md-math-display--fallback {
+  text-align: left;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.md-math-fallback {
+  font-family: var(--font-mono);
+}
+
+/* R2: Mobile Git Delivery Panel */
+.git-delivery-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.git-delivery-card__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.git-delivery-card__branch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.git-delivery-card__title {
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--text);
+  word-break: break-word;
+}
+
+.git-delivery-card__head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.git-delivery-card__pills {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.git-recent__toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  border: 0;
+  background: transparent;
+  padding: 4px 0;
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.git-recent__list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--line);
+}
+
+.git-recent__row {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  font-size: 11.5px;
+  min-width: 0;
+}
+
+.git-recent__oid {
+  font-size: 11px;
+  color: var(--accent-ink);
+  flex-shrink: 0;
+}
+
+.git-recent__subject {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+}
+
+.git-actions-drawer {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+
+.git-locked-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.git-action-block {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--line);
+}
+
+.git-action-block:first-child {
+  padding-top: 0;
+  border-top: 0;
+}
+
+.git-file-stage-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 180px;
+  overflow-y: auto;
+}
+
+.git-file-stage-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12px;
+}
+
+.git-file-stage-row__path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.git-conflict-list {
+  margin: 4px 0 6px;
+  padding-left: 16px;
+  font-size: 11.5px;
+}
+
+/* R3: Read-Only Workspace File Browser & Code Viewer */
+.files-panel {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.file-tree-card {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.file-tree__toolbar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.file-tree__hidden-toggle {
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.file-tree__list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.file-tree__row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 34px;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  color: var(--text);
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+  min-width: 0;
+}
+
+.file-tree__row:hover {
+  background: var(--surface-hover);
+}
+
+.file-tree__row.is-active {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+
+.file-tree__chev {
+  display: inline-flex;
+  color: var(--text-3);
+  flex-shrink: 0;
+}
+
+.file-tree__name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file-tree__size {
+  font-size: 11px;
+  color: var(--text-3);
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.file-tree__status {
+  padding: 4px 8px;
+}
+
+.file-viewer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.file-viewer__header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.file-viewer__path {
+  flex: 1;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 600;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file-viewer__search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.file-viewer__search-input-wrap {
+  flex: 1;
+  min-width: 140px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--control-line);
+  background: var(--surface-2);
+  color: var(--text-3);
+}
+
+.file-viewer__search-input {
+  border: 0;
+  background: transparent;
+  padding: 6px 0;
+  min-height: 32px;
+  width: 100%;
+}
+
+.file-viewer__search-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.file-viewer__quote-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 6px 8px;
+  border-radius: var(--radius-xs);
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+}
+
+.file-viewer__quote-ref {
+  font-size: 12px;
+  color: var(--accent-ink);
+  font-weight: 600;
+}
+
+.file-viewer__quote-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.file-code-lines {
+  border: 1px solid var(--line);
+  border-radius: var(--radius-xs);
+  background: var(--surface-2);
+  overflow-x: auto;
+  max-width: 100%;
+  max-height: 60vh;
+  overflow-y: auto;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  -webkit-overflow-scrolling: touch;
+}
+
+.file-code-line {
+  display: flex;
+  align-items: flex-start;
+  min-width: max-content;
+  padding: 0 8px 0 0;
+  cursor: pointer;
+}
+
+.file-code-line:hover {
+  background: var(--surface-hover);
+}
+
+.file-code-line.is-selected {
+  background: var(--accent-soft);
+}
+
+.file-code-line.is-search-active {
+  outline: 1px solid var(--accent);
+}
+
+.file-code-line__ln {
+  min-width: 42px;
+  padding: 0 8px 0 6px;
+  border: 0;
+  background: transparent;
+  color: var(--text-3);
+  text-align: right;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  user-select: none;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.file-code-line__code {
+  white-space: pre;
+  color: var(--text);
+}
+
+/* R6: Native Agent History List */
+.native-history-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+
+.native-history-row__main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.native-history-row__title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  flex-wrap: wrap;
+}
+
+.native-history-row__actions {
+  flex-shrink: 0;
+}
+
+/* R7: PWA Update Prompt Banner */
+.pwa-update-banner {
+  position: fixed;
+  left: 12px;
+  right: 12px;
+  bottom: calc(68px + env(safe-area-inset-bottom, 0px));
+  z-index: 65;
+  max-width: 520px;
+  margin: 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--accent-line);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-md);
+  font-size: 12.5px;
+  color: var(--text);
+}
+
+.pwa-update-banner__actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+/* R8: LAN Discovery & Route Guidance */
+.lan-discover-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.lan-discover-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.lan-discover-row:last-child {
+  border-bottom: 0;
+}
+
+.lan-discover-row__info {
+  flex: 1;
+  min-width: 0;
+}
+
+.lan-discover-row__top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.route-guidance-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-items: flex-start;
+}
+
+/* R9: Web Push Panel */
+.webpush-panel {
+  margin-top: 2px;
+}
+
 /* Global reduced-motion compliance (Quiet Studio, R3) */
 @media (prefers-reduced-motion: reduce) {
   *,

@@ -31,6 +31,7 @@ import {
   type CapabilitySet,
 } from '../models/companionModels';
 import { IconCheck, IconEdit, IconMessage, IconPlus, IconSend, IconTrash } from './Icons';
+import { AcpGitDeliverySection } from './AcpGitDeliverySection';
 import { MobileSheet } from './MobileSheet';
 import type {
   AcpCheckpointList,
@@ -621,7 +622,7 @@ export function AcpDiffRewindPanel({
     }
   };
 
-  if (loading) {
+  if (loading && !changes) {
     return <div className="muted-center">{t('common.loading')}</div>;
   }
 
@@ -648,6 +649,20 @@ export function AcpDiffRewindPanel({
           </button>
         </div>
       )}
+
+      {/* R2 Mobile Git Delivery Status & Controlled Actions */}
+      <AcpGitDeliverySection
+        sessionId={sessionId}
+        capabilities={capabilities}
+        refreshToken={refreshToken}
+        onRefreshParent={() => void loadAll()}
+        onSendAgentPrompt={
+          onSubmitReviewComments
+            ? (promptText) => onSubmitReviewComments(promptText, [])
+            : undefined
+        }
+        onToast={onToast}
+      />
 
       {/* Review Comments Summary & Submit Bar (R5) */}
       {sessionComments.length > 0 && (

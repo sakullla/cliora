@@ -82,6 +82,7 @@ export function WorkbenchView({
 }: WorkbenchViewProps) {
   const { t } = useMobileI18n();
   const [hostFilter, setHostFilter] = useState<string>('all');
+  const [showArchived, setShowArchived] = useState(false);
   const [nowSecs, setNowSecs] = useState<number>(() => Math.floor(Date.now() / 1000));
 
   useEffect(() => {
@@ -205,9 +206,22 @@ export function WorkbenchView({
     [pinnedAttention, hostFilter, remoteHostLookup],
   );
 
-  const visibleAcp = useMemo(
+  const filteredAcpByHost = useMemo(
     () => acpSessions.filter((s) => matchesHostFilter(resolveAcpHost(s))),
     [acpSessions, hostFilter, remoteHostLookup],
+  );
+
+  const archivedAcpCount = useMemo(
+    () => filteredAcpByHost.filter((s) => Boolean(s.archived)).length,
+    [filteredAcpByHost],
+  );
+
+  const visibleAcp = useMemo(
+    () =>
+      showArchived
+        ? filteredAcpByHost
+        : filteredAcpByHost.filter((s) => !s.archived),
+    [filteredAcpByHost, showArchived],
   );
 
   const visiblePty = useMemo(
@@ -564,6 +578,18 @@ export function WorkbenchView({
                 {t('wb.sessionsTitle')}
                 <span className="section__count">{visibleAcp.length + visiblePty.length}</span>
               </h2>
+              {archivedAcpCount > 0 && (
+                <button
+                  type="button"
+                  className="btn btn--xs btn--ghost"
+                  onClick={() => setShowArchived((prev) => !prev)}
+                  data-testid="wb-toggle-archived-btn"
+                >
+                  {showArchived
+                    ? t('wb.hideArchived', { count: archivedAcpCount })
+                    : t('wb.showArchived', { count: archivedAcpCount })}
+                </button>
+              )}
             </div>
 
             {visibleAcp.length + visiblePty.length === 0 ? (
@@ -574,6 +600,7 @@ export function WorkbenchView({
                   const toolName =
                     formatToolDisplayName(session.toolId, launchCatalog?.adapters) || session.toolId;
                   const title =
+                    session.customTitle?.trim() ||
                     session.info?.title ||
                     extractDirectoryBasename(
                       session.directory,
@@ -606,6 +633,14 @@ export function WorkbenchView({
                         <div className="session-card__tags">
                           <span className="kind-tag kind-tag--acp">{t('wb.kind.acp')}</span>
                           <span className="session-card__host">{hostDisplay}</span>
+                          {session.archived && (
+                            <span
+                              className="pill pill--neutral"
+                              data-testid={`acp-archived-badge-${session.id}`}
+                            >
+                              {t('wb.archivedBadge')}
+                            </span>
+                          )}
                         </div>
                         <span className={`status-inline status-inline--${statusTone}`}>
                           <span className={`status-dot status-dot--${statusTone}`} />
