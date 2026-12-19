@@ -287,7 +287,7 @@ test('R1 Git Delivery Panel: stage, rule prefill commit, safe conflict abort + e
   await expect(panel.locator('[data-git-open-web-pr]')).toBeVisible();
 });
 
-test('R3 Workspace File Browser: lazy tree, binary guard, code viewer, and @path:L12-25 composer insertion', async ({ page }) => {
+test('R3 Workspace File Browser: lazy tree, binary guard, code viewer, and @path:L12-L25 composer insertion', async ({ page }) => {
   await installAcpMock(page, { conversations: [m1Snapshot()] });
   await installM1BackendHandlers(page);
   await openWorkbench(page);
@@ -310,17 +310,17 @@ test('R3 Workspace File Browser: lazy tree, binary guard, code viewer, and @path
   await expect(inspector.locator('[data-acp-file-status="binary"]')).toBeVisible();
   await inspector.locator('[data-acp-file-back]').click();
 
-  // Open source file, select line range L12-25, insert into ACP composer
+  // Open source file, select line range L12-L25, insert into ACP composer
   await browser.locator('[data-workspace-entry="src/app.ts"]').click();
   const viewer = inspector.locator('[data-acp-file-viewer="src/app.ts"]');
   await expect(viewer).toBeVisible();
   await viewer.locator('[data-file-line-num="12"]').click();
   await viewer.locator('[data-file-line-num="25"]').click({ modifiers: ['Shift'] });
-  await expect(viewer.locator('[data-acp-file-selection-ref]')).toHaveText('@src/app.ts:L12-25');
+  await expect(viewer.locator('[data-acp-file-selection-ref]')).toHaveText('@src/app.ts:L12-L25');
 
   await viewer.locator('[data-acp-file-insert-ref]').click();
   const composerInput = page.locator('[data-acp-body="a1"] textarea').first();
-  await expect(composerInput).toHaveValue(/@src\/app\.ts:L12-25/);
+  await expect(composerInput).toHaveValue(/@src\/app\.ts:L12-L25/);
 });
 
 test('R4 Workbench Cmd+K / Ctrl+K Command Palette & Inspector Follow Mode toggle', async ({ page }) => {

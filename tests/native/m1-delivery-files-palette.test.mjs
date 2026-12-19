@@ -84,8 +84,8 @@ test('R4 Follow Mode auto-tracks a.ts -> b.ts, yields on manual switch, queues c
 
 test('R3 formatLineReference and splitRunsByLine format single/range references and syntax lines accurately', () => {
   assert.equal(formatLineReference('src/app.ts', 12), '@src/app.ts:L12');
-  assert.equal(formatLineReference('src/app.ts', 12, 25), '@src/app.ts:L12-25');
-  assert.equal(formatLineReference('src\\nested\\file.rs', 25, 12), '@src/nested/file.rs:L12-25');
+  assert.equal(formatLineReference('src/app.ts', 12, 25), '@src/app.ts:L12-L25');
+  assert.equal(formatLineReference('src\\nested\\file.rs', 25, 12), '@src/nested/file.rs:L12-L25');
   assert.equal(formatLineReference('/leading/slash.ts', 1, 1), '@leading/slash.ts:L1');
 
   const lines = splitRunsByLine([

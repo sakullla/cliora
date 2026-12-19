@@ -22,7 +22,7 @@ export function formatLineReference(relativePath: string, startLine: number, end
   const b = endLine != null ? Math.max(1, Math.floor(endLine)) : a;
   const lo = Math.min(a, b);
   const hi = Math.max(a, b);
-  return lo === hi ? `@${cleanPath}:L${lo}` : `@${cleanPath}:L${lo}-${hi}`;
+  return lo === hi ? `@${cleanPath}:L${lo}` : `@${cleanPath}:L${lo}-L${hi}`;
 }
 
 /** Split flat Lezer highlight runs containing newlines into one array of runs per source line. */
