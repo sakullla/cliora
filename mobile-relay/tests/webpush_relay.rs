@@ -79,11 +79,48 @@ async fn webpush_endpoint_is_disabled_by_default_and_refuses_unauthenticated_or_
         .unwrap();
     assert_eq!(unauth.status().as_u16(), 401);
 
-    // Valid HMAC but SSRF private IP endpoint -> 400
+    // Valid HMAC but SSRF private IPv4 and IPv6/IPv4-mapped endpoints -> 400
     let room_id = "room-ssrf-test";
     let token = derive_room_token(&secret, room_id);
     let ts = unix_now();
-    let nonce = "nonce-ssrf-1";
+    for (idx, bad_endpoint) in [
+        "https://192.168.1.1/admin",
+        "https://[::1]/admin",
+        "https://[::ffff:127.0.0.1]/admin",
+        "https://[fc00::1]/admin",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let nonce = format!("nonce-ssrf-{idx}");
+        let mac = compute_relay_register_mac(
+            token.as_slice(),
+            room_id,
+            RelayRole::Host,
+            Some("webpush"),
+            ts,
+            &nonce,
+        )
+        .unwrap();
+        let ssrf = client
+            .post(format!("{base}/webpush/deliver"))
+            .header("X-Cliora-Room-Id", room_id)
+            .header("X-Cliora-Timestamp", ts.to_string())
+            .header("X-Cliora-Nonce", &nonce)
+            .header("X-Cliora-Mac", &mac)
+            .json(&serde_json::json!({
+                "endpoint": bad_endpoint,
+                "authorization": "vapid t=a.b.c, k=pub",
+                "ciphertext_b64": B64_STD.encode([7u8; 64]),
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(ssrf.status().as_u16(), 400, "SSRF must be blocked for {bad_endpoint}");
+    }
+
+    // Replayed nonce -> 401
+    let nonce = "nonce-ssrf-0";
     let mac = compute_relay_register_mac(
         token.as_slice(),
         room_id,
@@ -93,23 +130,6 @@ async fn webpush_endpoint_is_disabled_by_default_and_refuses_unauthenticated_or_
         nonce,
     )
     .unwrap();
-    let ssrf = client
-        .post(format!("{base}/webpush/deliver"))
-        .header("X-Cliora-Room-Id", room_id)
-        .header("X-Cliora-Timestamp", ts.to_string())
-        .header("X-Cliora-Nonce", nonce)
-        .header("X-Cliora-Mac", &mac)
-        .json(&serde_json::json!({
-            "endpoint": "https://192.168.1.1/admin",
-            "authorization": "vapid t=a.b.c, k=pub",
-            "ciphertext_b64": B64_STD.encode([7u8; 64]),
-        }))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(ssrf.status().as_u16(), 400);
-
-    // Replayed nonce -> 401
     let replay = client
         .post(format!("{base}/webpush/deliver"))
         .header("X-Cliora-Room-Id", room_id)

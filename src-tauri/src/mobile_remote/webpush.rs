@@ -217,7 +217,37 @@ fn decode_b64_flexible(raw: &str) -> Result<Vec<u8>, String> {
         .map_err(|err| format!("Base64 解码失败：{err}"))
 }
 
-/// Validate a browser PushManager subscription (`endpoint`, `p256dh`, `auth`).
+fn is_forbidden_push_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            v4.is_private()
+                || v4.is_loopback()
+                || v4.is_link_local()
+                || v4.is_multicast()
+                || v4.is_unspecified()
+                || v4.is_broadcast()
+                || (v4.octets()[0] == 100 && (64..=127).contains(&v4.octets()[1]))
+        }
+        std::net::IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return is_forbidden_push_ip(std::net::IpAddr::V4(mapped));
+            }
+            if let Some(compat) = v6.to_ipv4() {
+                if !v6.is_loopback() && !v6.is_unspecified() {
+                    return is_forbidden_push_ip(std::net::IpAddr::V4(compat));
+                }
+            }
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                || (v6.segments()[0] & 0xfe00) == 0xfc00
+                || (v6.segments()[0] & 0xffc0) == 0xfe80
+        }
+    }
+}
+
+/// Validate a browser PushManager subscription (`endpoint`, `p256dh`, `auth`), enforcing
+/// HTTPS and SSRF protection against loopback/private/link-local IPv4 & IPv6 targets.
 pub fn validate_subscription_inputs(
     endpoint: &str,
     p256dh: &str,
@@ -225,16 +255,50 @@ pub fn validate_subscription_inputs(
     allow_loopback_http: bool,
 ) -> Result<([u8; 65], [u8; 16]), String> {
     let trimmed = endpoint.trim();
+    if trimmed.is_empty() || trimmed.len() > 2048 || trimmed.chars().any(char::is_control) {
+        return Err("推送端点不是合法 URL".to_owned());
+    }
     let parsed = url::Url::parse(trimmed).map_err(|_| "推送端点不是合法 URL".to_owned())?;
     let host = parsed
-        .host_str()
+        .host()
         .ok_or_else(|| "推送端点缺少主机名".to_owned())?;
-    let is_loopback = matches!(host, "127.0.0.1" | "localhost" | "::1");
-    if parsed.scheme() != "https" && !(allow_loopback_http && parsed.scheme() == "http" && is_loopback) {
-        return Err("Web Push 订阅端点必须使用 HTTPS".to_owned());
-    }
-    if trimmed.len() > 2048 {
-        return Err("推送端点 URL 过长".to_owned());
+
+    let is_loopback_host = match &host {
+        url::Host::Domain(d) => d.eq_ignore_ascii_case("localhost"),
+        url::Host::Ipv4(v4) => v4.is_loopback(),
+        url::Host::Ipv6(v6) => v6.is_loopback(),
+    };
+
+    if allow_loopback_http && is_loopback_host {
+        if !matches!(parsed.scheme(), "http" | "https") {
+            return Err("Web Push 订阅端点仅支持 http/https".to_owned());
+        }
+    } else {
+        if parsed.scheme() != "https" {
+            return Err("Web Push 订阅端点必须使用 HTTPS".to_owned());
+        }
+        match host {
+            url::Host::Domain(domain) => {
+                let lower = domain.to_ascii_lowercase();
+                if lower == "localhost"
+                    || lower.ends_with(".localhost")
+                    || lower.ends_with(".local")
+                    || lower.ends_with(".internal")
+                {
+                    return Err("禁止将本地或内网地址注册为 Web Push 端点".to_owned());
+                }
+            }
+            url::Host::Ipv4(v4) => {
+                if is_forbidden_push_ip(std::net::IpAddr::V4(v4)) {
+                    return Err("禁止将私网或回环 IPv4 地址注册为 Web Push 端点".to_owned());
+                }
+            }
+            url::Host::Ipv6(v6) => {
+                if is_forbidden_push_ip(std::net::IpAddr::V6(v6)) {
+                    return Err("禁止将私网或回环 IPv6 地址注册为 Web Push 端点".to_owned());
+                }
+            }
+        }
     }
 
     let p256_bytes = decode_b64_flexible(p256dh)?;
@@ -389,6 +453,15 @@ fn hash_endpoint(endpoint: &str) -> String {
     hex_lower(&digest[..16])
 }
 
+fn derive_device_scoped_sub_id(device_id: &str, endpoint: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(device_id.as_bytes());
+    hasher.update([0u8]);
+    hasher.update(endpoint.trim().as_bytes());
+    let digest = hasher.finalize();
+    format!("wp-{}", hex_lower(&digest[..16]))
+}
+
 fn hex_lower(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() * 2);
     for b in bytes {
@@ -460,7 +533,7 @@ pub fn upsert_subscription(
     {
         existing.id.clone()
     } else {
-        format!("wp-{}", &endpoint_hash[..16])
+        derive_device_scoped_sub_id(device_id, &trimmed_endpoint)
     };
 
     let secret = WebPushSubscriptionSecret {
@@ -1165,5 +1238,83 @@ mod tests {
         assert!(req_lossy.to_ascii_lowercase().contains("authorization: vapid t="));
         assert!(!req_lossy.contains("Fix tests"), "ciphertext must not contain plaintext");
         assert!(!req_lossy.contains("top-secret-uuid"));
+    }
+
+    #[test]
+    fn desktop_webpush_rejects_ssrf_and_isolates_subscriptions_per_device() {
+        let rng = SystemRandom::new();
+        let ua_priv = EphemeralPrivateKey::generate(&ECDH_P256, &rng).unwrap();
+        let ua_pub = ua_priv.compute_public_key().unwrap();
+        let mut auth = [0u8; 16];
+        rng.fill(&mut auth).unwrap();
+        let p256dh = B64_URL.encode(ua_pub.as_ref());
+        let auth_b64 = B64_URL.encode(auth);
+
+        // 1. SSRF rejection on desktop subscribe (IPv4, IPv6, IPv4-mapped IPv6, link-local, localhost, .local)
+        for bad in [
+            "https://127.0.0.1/push",
+            "https://localhost/push",
+            "https://169.254.169.254/latest",
+            "https://192.168.1.5/push",
+            "https://100.64.0.1/push",
+            "https://[::1]/push",
+            "https://[fc00::1]/push",
+            "https://[fe80::1]/push",
+            "https://[::ffff:127.0.0.1]/push",
+            "https://[::ffff:169.254.169.254]/push",
+            "https://printer.local/push",
+            "http://fcm.googleapis.com/fcm/send/abc",
+        ] {
+            assert!(
+                validate_subscription_inputs(bad, &p256dh, &auth_b64, false).is_err(),
+                "must reject SSRF/insecure desktop Web Push endpoint: {bad}"
+            );
+        }
+
+        // 2. Per-device isolation: device B registering the exact same endpoint MUST NOT overwrite device A.
+        let db = Database::open(std::path::Path::new(":memory:")).unwrap();
+        let creds = TestCreds::default();
+        let shared_endpoint = "https://fcm.googleapis.com/fcm/send/shared-endpoint-token";
+
+        let sub_a = upsert_subscription(
+            &db,
+            &creds,
+            "device-a",
+            shared_endpoint,
+            &p256dh,
+            &auth_b64,
+            Some("Phone A"),
+            false,
+        )
+        .unwrap();
+        let sub_b = upsert_subscription(
+            &db,
+            &creds,
+            "device-b",
+            shared_endpoint,
+            &p256dh,
+            &auth_b64,
+            Some("Phone B"),
+            false,
+        )
+        .unwrap();
+
+        assert_ne!(sub_a.id, sub_b.id);
+        let all = list_subscription_metas(&db).unwrap();
+        assert_eq!(all.len(), 2);
+        assert!(all.iter().any(|m| m.device_id == "device-a" && m.id == sub_a.id));
+        assert!(all.iter().any(|m| m.device_id == "device-b" && m.id == sub_b.id));
+        assert!(creds.lookup(&sub_credential_id(&sub_a.id)).unwrap().is_some());
+        assert!(creds.lookup(&sub_credential_id(&sub_b.id)).unwrap().is_some());
+
+        // Removing device B's subscription leaves device A intact in both metadata and CredentialStore.
+        let removed =
+            remove_device_subscriptions(&db, &creds, "device-b", Some(shared_endpoint)).unwrap();
+        assert_eq!(removed, 1);
+        let remaining = list_subscription_metas(&db).unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].device_id, "device-a");
+        assert!(creds.lookup(&sub_credential_id(&sub_a.id)).unwrap().is_some());
+        assert!(creds.lookup(&sub_credential_id(&sub_b.id)).unwrap().is_none());
     }
 }

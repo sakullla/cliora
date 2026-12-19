@@ -198,6 +198,11 @@ impl WebPushForwarder {
         if let Err(msg) = validate_push_endpoint(&req.endpoint, config.allow_loopback_web_push) {
             return bad_req(&msg);
         }
+        if !config.allow_loopback_web_push {
+            if let Err(msg) = resolve_and_verify_push_host(&req.endpoint).await {
+                return bad_req(&msg);
+            }
+        }
         let auth_trimmed = req.authorization.trim();
         if !auth_trimmed.to_ascii_lowercase().starts_with("vapid ")
             || auth_trimmed.len() > 2048
@@ -299,31 +304,77 @@ pub fn validate_push_endpoint(endpoint: &str, allow_loopback: bool) -> Result<()
     }
     let parsed = url::Url::parse(trimmed).map_err(|_| "invalid push endpoint URL".to_owned())?;
     let host = parsed
-        .host_str()
+        .host()
         .ok_or_else(|| "push endpoint missing host".to_owned())?;
 
-    if allow_loopback && matches!(host, "127.0.0.1" | "localhost" | "::1") {
-        if matches!(parsed.scheme(), "http" | "https") {
-            return Ok(());
+    if allow_loopback {
+        let is_loopback_host = match &host {
+            url::Host::Domain(d) => d.eq_ignore_ascii_case("localhost"),
+            url::Host::Ipv4(v4) => v4.is_loopback(),
+            url::Host::Ipv6(v6) => v6.is_loopback(),
+        };
+        if is_loopback_host {
+            if matches!(parsed.scheme(), "http" | "https") {
+                return Ok(());
+            }
+            return Err("unsupported scheme".to_owned());
         }
-        return Err("unsupported scheme".to_owned());
     }
 
     if parsed.scheme() != "https" {
         return Err("push endpoint must use https".to_owned());
     }
-    if host.eq_ignore_ascii_case("localhost") || host.ends_with(".local") {
-        return Err("local push endpoint is forbidden".to_owned());
-    }
-    if let Ok(ip) = host.parse::<IpAddr>() {
-        if is_forbidden_ip(ip) {
-            return Err("private or loopback IP push endpoint is forbidden".to_owned());
+
+    match host {
+        url::Host::Domain(domain) => {
+            let lower = domain.to_ascii_lowercase();
+            if lower == "localhost"
+                || lower.ends_with(".localhost")
+                || lower.ends_with(".local")
+                || lower.ends_with(".internal")
+            {
+                return Err("local push endpoint is forbidden".to_owned());
+            }
+        }
+        url::Host::Ipv4(v4) => {
+            if is_forbidden_ip(IpAddr::V4(v4)) {
+                return Err("private or loopback IPv4 push endpoint is forbidden".to_owned());
+            }
+        }
+        url::Host::Ipv6(v6) => {
+            if is_forbidden_ip(IpAddr::V6(v6)) {
+                return Err("private or loopback IPv6 push endpoint is forbidden".to_owned());
+            }
         }
     }
     Ok(())
 }
 
-fn is_forbidden_ip(ip: IpAddr) -> bool {
+async fn resolve_and_verify_push_host(endpoint: &str) -> Result<(), String> {
+    let parsed = url::Url::parse(endpoint.trim()).map_err(|_| "invalid push endpoint URL".to_owned())?;
+    let Some(host_str) = parsed.host_str() else {
+        return Err("push endpoint missing host".to_owned());
+    };
+    let port = parsed.port_or_known_default().unwrap_or(443);
+    // Strip IPv6 brackets if present before passing to lookup_host.
+    let lookup_host = host_str.trim_start_matches('[').trim_end_matches(']');
+    let addrs = tokio::net::lookup_host((lookup_host, port))
+        .await
+        .map_err(|_| "failed to resolve push endpoint host".to_owned())?;
+    let mut resolved_any = false;
+    for addr in addrs {
+        resolved_any = true;
+        if is_forbidden_ip(addr.ip()) {
+            return Err("push endpoint resolved to a private or loopback IP".to_owned());
+        }
+    }
+    if !resolved_any {
+        return Err("push endpoint resolved to no addresses".to_owned());
+    }
+    Ok(())
+}
+
+pub(crate) fn is_forbidden_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
             v4.is_private()
@@ -335,11 +386,53 @@ fn is_forbidden_ip(ip: IpAddr) -> bool {
                 || (v4.octets()[0] == 100 && (64..=127).contains(&v4.octets()[1]))
         }
         IpAddr::V6(v6) => {
+            if let Some(mapped) = v6.to_ipv4_mapped() {
+                return is_forbidden_ip(IpAddr::V4(mapped));
+            }
+            if let Some(compat) = v6.to_ipv4() {
+                if !v6.is_loopback() && !v6.is_unspecified() {
+                    return is_forbidden_ip(IpAddr::V4(compat));
+                }
+            }
             v6.is_loopback()
                 || v6.is_unspecified()
                 || v6.is_multicast()
                 || (v6.segments()[0] & 0xfe00) == 0xfc00
                 || (v6.segments()[0] & 0xffc0) == 0xfe80
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rejects_ipv6_ipv4_mapped_and_private_ssrf_targets() {
+        for bad in [
+            "https://[::1]/push",
+            "https://[fc00::1]/push",
+            "https://[fd12:3456::1]/push",
+            "https://[fe80::1]/push",
+            "https://[::ffff:127.0.0.1]/push",
+            "https://[::ffff:169.254.169.254]/latest",
+            "https://[::ffff:10.0.0.1]/push",
+            "https://127.0.0.1/push",
+            "https://169.254.169.254/latest/meta-data",
+            "https://192.168.1.10/push",
+            "https://100.64.0.1/push",
+            "https://localhost/push",
+            "https://foo.local/push",
+            "http://fcm.googleapis.com/fcm/send/abc",
+        ] {
+            assert!(
+                validate_push_endpoint(bad, false).is_err(),
+                "must reject SSRF/insecure push endpoint: {bad}"
+            );
+        }
+
+        assert!(validate_push_endpoint("https://fcm.googleapis.com/fcm/send/abc", false).is_ok());
+        assert!(validate_push_endpoint("http://[::1]:8080/push", true).is_ok());
+        assert!(validate_push_endpoint("http://127.0.0.1:8080/push", true).is_ok());
     }
 }
