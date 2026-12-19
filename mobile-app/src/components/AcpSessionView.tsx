@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { acpHasTopLevelTimelinePlan, acpIsLive, acpTurnActive } from '@cliora/features/sessions/acpSession';
 import { collectBatchablePermissions } from '@cliora/features/sessions/acp/acpBatchApproval';
+import { sanitizeExportToolInput } from '@cliora/features/sessions/acp/acpExport';
 import { acpDisplayVars } from '@cliora/features/sessions/acp/acpDisplay';
 import {
   createAcpRateTracker,
@@ -317,6 +318,7 @@ export function AcpSessionView({
 
   // Dock & scroll
   const [reviewMode, setReviewMode] = useState<'approval' | 'answer' | 'all' | null>(null);
+  const [answering, setAnswering] = useState(false);
   const [questionDrafts, setQuestionDrafts] = useState<Record<string, string>>({});
   const [preview, setPreview] = useState<{ mode: 'allow' | 'reject'; fingerprint: string } | null>(null);
   const closeReview = () => {
@@ -654,6 +656,32 @@ export function AcpSessionView({
     [secretNotices, snapshot.id],
   );
 
+  const approvalDetails = useMemo(() => {
+    const details = new Map<string, { subject: string; description: string; input: string; paths: string[] }>();
+    for (const tool of standardPendingItems) {
+      if (tool.kind !== 'tool' || !tool.permission) continue;
+      details.set(tool.permission.requestId, {
+        subject: sanitizeExportToolInput(tool.permission.subject),
+        description: sanitizeExportToolInput(tool.permission.description),
+        input: sanitizeExportToolInput(tool.rawInput),
+        paths: (tool.locations ?? []).filter((location) => location.path).map((location) =>
+          sanitizeExportToolInput(location.path) + (location.line != null ? ':' + location.line : '')),
+      });
+    }
+    return details;
+  }, [standardPendingItems]);
+
+  const renderApprovalDetails = (requestId: string) => {
+    const details = approvalDetails.get(requestId);
+    if (!details) return null;
+    return <>
+      {details.description && <span className="meta-text">{details.description}</span>}
+      {details.subject && <code className="mono-wrap">{details.subject}</code>}
+      {details.input && details.input !== details.subject && <code className="mono-wrap">{details.input}</code>}
+      {details.paths.length > 0 && <code className="mono-wrap">{details.paths.join('\n')}</code>}
+    </>;
+  };
+
   const batchPlan = useMemo(
     () => collectBatchablePermissions(standardPendingItems),
     [standardPendingItems],
@@ -680,13 +708,20 @@ export function AcpSessionView({
     ? [...standardPendingItems].sort((a, b) => Number(b.kind === 'elicitation') - Number(a.kind === 'elicitation'))
     : standardPendingItems;
   const batchEntries = (mode: 'allow' | 'reject') =>
-    (mode === 'allow' ? batchPlan.allowOnce : batchPlan.rejectOnce).map((entry) => {
-      const tool = standardPendingItems.find((item) => item.id === entry.itemId);
-      return { ...entry, subject: tool?.kind === 'tool' ? tool.permission?.subject : undefined,
-        description: tool?.kind === 'tool' ? tool.permission?.description : undefined };
+    (mode === 'allow' ? batchPlan.allowOnce : batchPlan.rejectOnce).flatMap((entry) => {
+      const details = approvalDetails.get(entry.requestId);
+      if (!details) return [];
+      const { subject, input, paths } = details;
+      const incomplete = [input, subject, ...paths].some((value) => value.endsWith('…'));
+      const hasInput = input && !['{}', '[]', 'null', '""'].includes(input)
+        && (!input.includes('[REDACTED]') || /"(?:command|cmd|path)"\s*:\s*"(?!\[REDACTED\])[^"]+"/i.test(input));
+      if (mode === 'allow' && (incomplete || (!subject && !paths.length && !hasInput))) return [];
+      return [{ ...entry, ...details }];
     });
+  const batchFingerprint = (rows: ReturnType<typeof batchEntries>) =>
+    JSON.stringify([hostId, snapshot.id, snapshot.directory, snapshot.projectId, rows]);
   const previewEntries = preview ? batchEntries(preview.mode) : [];
-  const batchCurrent = preview && preview.fingerprint === JSON.stringify(previewEntries)
+  const batchCurrent = preview && preview.fingerprint === batchFingerprint(previewEntries)
     && previewEntries.length > 1 && capabilities.canApproveStandard;
 
   // Slash & @ Mention triggers (R2)
@@ -1361,7 +1396,7 @@ export function AcpSessionView({
     setComposerError(null);
     setBusyAction(`perm-${requestId}`);
     try {
-      const ack = await remoteRpc.acpRespondPermission(snapshot.id, requestId, optionId, cancelled);
+      const ack = await remoteRpc.acpRespondPermission(snapshot.id, requestId, optionId, cancelled, hostId);
       if (ack.already_settled) {
         onToast(t('acp.alreadySettled'));
       }
@@ -1402,6 +1437,7 @@ export function AcpSessionView({
           option_id: item.optionId,
           cancelled: false,
         })),
+        hostId,
       );
       if (ack.already_settled) {
         onToast(t('acp.alreadySettled'));
@@ -1892,8 +1928,7 @@ export function AcpSessionView({
                   {batchCurrent ? previewEntries.map((entry) => (
                     <div key={entry.requestId} className="dock-card">
                       <strong>{entry.title}</strong>
-                      {entry.description && <span>{entry.description}</span>}
-                      {entry.subject && <code className="mono-wrap">{entry.subject}</code>}
+                      {renderApprovalDetails(entry.requestId)}
                     </div>
                   )) : <div role="status">{t('acp.review.changed')}</div>}
                 </div>
@@ -1912,7 +1947,10 @@ export function AcpSessionView({
               {/* Dedicated Multi-Step AskUserQuestion Card (R3) */}
               {userQuestionItems.length > 0 && (
                 <AcpAskUserCard
+                  hostId={hostId ?? ''}
                   sessionId={snapshot.id}
+                  submitting={answering}
+                  setSubmitting={setAnswering}
                   items={userQuestionItems}
                   questionDrafts={questionDrafts}
                   setQuestionDrafts={setQuestionDrafts}
@@ -1936,8 +1974,7 @@ export function AcpSessionView({
                       data-testid={`dock-perm-${perm.requestId}`}
                     >
                       <div className="dock-card__title">{item.title || item.callId}</div>
-                      {perm.description && <div className="meta-text">{perm.description}</div>}
-                      {perm.subject && <div className="meta-text mono-wrap">{perm.subject}</div>}
+                      {renderApprovalDetails(perm.requestId)}
 
                       {capabilities.canApproveStandard && (
                         <div className="action-row">
@@ -2274,7 +2311,7 @@ export function AcpSessionView({
                   return rows.length < 2 ? null : (
                     <button key={mode} type="button" className="btn btn--secondary btn--sm"
                       disabled={busyAction !== null}
-                      onClick={() => setPreview({ mode, fingerprint: JSON.stringify(rows) })}
+                      onClick={() => setPreview({ mode, fingerprint: batchFingerprint(rows) })}
                       data-testid={`batch-${mode}-btn`}>
                       {t(mode === 'allow' ? 'acp.review.allow' : 'acp.review.reject', { count: rows.length })}
                     </button>

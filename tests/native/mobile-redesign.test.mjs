@@ -2,6 +2,9 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import {
   buildPinnedAttentionList,
+  buildRemoteHostLookup,
+  matchesAttentionTarget,
+  resolveSessionRemoteHost,
   groupAttention,
   preferRecentSnapshot,
   uniqueSecretNotices,
@@ -9,6 +12,7 @@ import {
 import { WebHostSyncState } from '../../mobile-app/src/lib/webEngine/sync.ts';
 import {
   notificationEnabled,
+  recordActivity,
   setNotificationEnabled,
 } from '../../mobile-app/src/lib/notificationPreferences.ts';
 
@@ -69,4 +73,40 @@ test('notification opt-out isolates hosts and kinds even without browser storage
   assert.equal(notificationEnabled('b', 'completed'), true);
   setNotificationEnabled('a', 'completed', true);
   assert.equal(notificationEnabled('a', 'completed'), true);
+});
+
+test('activity replaces duplicate events only within the source host and session and never keeps payload text', () => {
+  const event = { id: 'one', hostId: 'A', kind: 'completed', timestamp: 5,
+    sessionId: 's1', sessionKind: 'acp', title: 'synthetic title', body: 'synthetic body' };
+  let history = recordActivity([], event, 'A');
+  history[0].read = true;
+  assert.equal(recordActivity(history, event, 'A'), history);
+  history = recordActivity(history, { ...event, hostId: 'B' }, 'B');
+  history = recordActivity(history, { ...event, sessionId: 's2' }, 'A');
+  assert.equal(history.length, 3);
+  assert.equal(history[2].read, true);
+  const updated = recordActivity(history, { ...event, timestamp: 6 }, 'A');
+  assert.equal(updated.length, 3);
+  assert.equal(updated[0].read, false);
+  assert.doesNotMatch(JSON.stringify(updated), /synthetic/);
+});
+
+test('ambiguous session IDs cannot redirect a local task to an SSH project or another remote target', () => {
+  const local = { session_id: 's', target_id: null, host_label: 'local' };
+  const ssh = { ...local, target_id: 'gpu', host_label: 'GPU' };
+  const lookup = buildRemoteHostLookup({
+    attention: [local, ssh], remoteTargets: [{ id: 'gpu', projects: [{ id: 'p' }] }],
+  });
+  const session = { id: 's', projectId: 'local-project' };
+  assert.equal(resolveSessionRemoteHost(session, lookup).isRemote, false);
+  assert.equal(matchesAttentionTarget(local, session, lookup), true);
+  assert.equal(matchesAttentionTarget(ssh, session, lookup), false);
+  const remote = { id: 's', projectId: 'remote:p', transport: { kind: 'sshStdio', target: 'remote' } };
+  assert.equal(matchesAttentionTarget(local, remote, lookup), false);
+  assert.equal(matchesAttentionTarget(ssh, remote, lookup), true);
+  assert.equal(matchesAttentionTarget(ssh, { ...remote, targetId: 'other' }, lookup), false);
+  const conflict = buildRemoteHostLookup({
+    remoteTargets: [{ id: 'gpu', projects: [{ id: 'p' }] }, { id: 'other', projects: [{ id: 'p' }] }],
+  });
+  assert.equal(matchesAttentionTarget(ssh, remote, conflict), false);
 });

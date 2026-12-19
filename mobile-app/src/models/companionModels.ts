@@ -929,7 +929,7 @@ export function resolveNotificationNavigationTarget(
   if (kind === 'secret_desktop_only' || sessionKind === 'secret_prompt' || !sessionId) {
     return { screen: 'workbench' };
   }
-  if (sessionKind === 'pty' || knownPtySessionIds.has(sessionId)) {
+  if (sessionKind === 'pty' || (!sessionKind && knownPtySessionIds.has(sessionId))) {
     return { screen: 'pty', sessionId };
   }
   return { screen: 'acp', sessionId };
@@ -946,6 +946,25 @@ export type RemoteHostLookup = {
   projectToTargetId: ReadonlyMap<string, string>;
   sessionHostBySessionId: ReadonlyMap<string, { targetId: string | null; hostLabel: string }>;
 };
+
+export function matchesAttentionTarget(
+  item: AttentionItem,
+  session: { id: string; projectId?: string | null; targetId?: string | null; hostLabel?: string | null;
+    transport?: { kind: string; target?: string | null } | null },
+  lookup: RemoteHostLookup,
+): boolean {
+  if (session.id !== item.session_id) return false;
+  const remoteProject = session.projectId?.startsWith('remote:');
+  const projectTarget = remoteProject ? lookup.projectToTargetId.get(session.projectId!) : null;
+  const ssh = session.transport?.kind === 'sshStdio';
+  const explicit = session.targetId || (ssh ? session.transport?.target : null);
+  const direct = explicit && explicit !== 'remote' && explicit !== 'local' ? explicit : null;
+  if (direct && projectTarget && direct !== projectTarget) return false;
+  const actual = direct || projectTarget;
+  if (item.target_id) return item.target_id === actual;
+  return !actual && !ssh && !remoteProject && (!item.host_label || item.host_label === 'local')
+    && (!session.hostLabel || session.hostLabel === 'local');
+}
 
 export type RemoteHostLookupInput = {
   remoteTargets?: ReadonlyArray<{
@@ -981,14 +1000,22 @@ export function buildRemoteHostLookup(input: RemoteHostLookupInput): RemoteHostL
   const projectToTargetId = new Map<string, string>();
   const sessionHostBySessionId = new Map<string, { targetId: string | null; hostLabel: string }>();
 
+  const ambiguousProjects = new Set<string>();
   const registerProjectMapping = (rawKey: string | null | undefined, targetId: string | null | undefined) => {
     const key = rawKey?.trim();
     const tid = targetId?.trim();
     if (!key || !tid) return;
     const bare = key.startsWith('remote:') ? key.slice('remote:'.length).trim() : key;
-    if (!bare) return;
-    if (!projectToTargetId.has(bare)) projectToTargetId.set(bare, tid);
-    if (!projectToTargetId.has(`remote:${bare}`)) projectToTargetId.set(`remote:${bare}`, tid);
+    if (!bare || ambiguousProjects.has(bare)) return;
+    const prior = projectToTargetId.get(bare);
+    if (prior && prior !== tid) {
+      ambiguousProjects.add(bare);
+      projectToTargetId.delete(bare);
+      projectToTargetId.delete('remote:' + bare);
+      return;
+    }
+    projectToTargetId.set(bare, tid);
+    projectToTargetId.set('remote:' + bare, tid);
   };
 
   for (const target of input.remoteTargets ?? []) {
@@ -1015,13 +1042,21 @@ export function buildRemoteHostLookup(input: RemoteHostLookupInput): RemoteHostL
     registerProjectMapping(entry.projectId, entry.targetId);
   }
 
+  const seenTargets = new Map<string, string | null>();
+  const ambiguousSessions = new Set<string>();
   for (const item of input.attention ?? []) {
     const sid = item.session_id?.trim();
     if (!sid) continue;
     const tid = item.target_id?.trim() || null;
     const rawLabel = item.host_label?.trim() || '';
     const isRemote = Boolean(tid || (rawLabel && rawLabel !== 'local'));
-    if (!isRemote) continue;
+    const identity = tid || (isRemote ? rawLabel : null);
+    if (seenTargets.has(sid) && seenTargets.get(sid) !== identity) {
+      ambiguousSessions.add(sid);
+      sessionHostBySessionId.delete(sid);
+    }
+    seenTargets.set(sid, identity);
+    if (!isRemote || ambiguousSessions.has(sid)) continue;
     const label = (tid && targetNameById.get(tid)) || (rawLabel && rawLabel !== 'local' ? rawLabel : tid || 'SSH');
     sessionHostBySessionId.set(sid, { targetId: tid, hostLabel: label });
   }
@@ -1084,15 +1119,11 @@ export function resolveSessionRemoteHost(
     };
   }
 
-  const fromAttention = session.id ? lookup.sessionHostBySessionId.get(session.id) : undefined;
-  if (fromAttention) {
-    return {
-      isRemote: true,
-      targetId: fromAttention.targetId,
-      hostLabel: fromAttention.hostLabel,
-    };
+  // A remote task may share a session id with a local session. Only use attention
+  // as a display fallback when the session itself proves it belongs to SSH.
+  if (session.hostLabel && session.hostLabel !== 'local') {
+    return { isRemote: true, targetId: null, hostLabel: session.hostLabel };
   }
-
   return { isRemote: false, targetId: null, hostLabel: 'local' };
 }
 

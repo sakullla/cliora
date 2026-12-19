@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   buildAskUserSteps,
   computeAskUserProgress,
@@ -15,7 +15,10 @@ import type { CapabilitySet } from '../models/companionModels';
 import { IconCheck, IconSparkles } from './Icons';
 
 export type AcpAskUserCardProps = {
+  hostId: string;
   sessionId: string;
+  submitting: boolean;
+  setSubmitting: (value: boolean) => void;
   items: readonly AskUserQuestionItem[];
   questionDrafts: Record<string, string>;
   setQuestionDrafts: React.Dispatch<React.SetStateAction<Record<string, string>>>;
@@ -32,7 +35,10 @@ export type AcpAskUserCardProps = {
  * requests, powered by desktop's pure `askUserModel.ts` progression & serial submission runner.
  */
 export function AcpAskUserCard({
+  hostId,
   sessionId,
+  submitting,
+  setSubmitting,
   items,
   questionDrafts,
   setQuestionDrafts,
@@ -56,7 +62,14 @@ export function AcpAskUserCard({
     () => steps[0]?.stepKey ?? null,
   );
   const [missingIds, setMissingIds] = useState<ReadonlySet<string>>(() => new Set());
-  const [submitting, setSubmitting] = useState(false);
+  // A closed sheet ends this run. Its parent keeps the submission lock until the RPC resolves.
+  const pending = useRef(pendingSet);
+  const generation = useRef(0);
+  const running = useRef(false);
+  useLayoutEffect(() => { pending.current = pendingSet; }, [pendingSet]);
+  useLayoutEffect(() => () => {
+    generation.current += 1;
+  }, [hostId, sessionId, capabilities.canApproveStandard]);
 
   useEffect(() => {
     const currentIndex = steps.findIndex((s) => s.stepKey === activeStepKey);
@@ -80,7 +93,7 @@ export function AcpAskUserCard({
   const currentStep = steps[activeIndex] ?? steps[0];
   const currentSelected = questionDrafts[currentStep.requestId] ?? '';
   const options = currentStep.item.permission.options ?? [];
-  const isActionDisabled = disabled || submitting || !capabilities.canApproveStandard;
+  const isActionDisabled = disabled || submitting || !hostId || !capabilities.canApproveStandard;
 
   const handleSelectOption = (requestId: string, optionId: string) => {
     if (isActionDisabled) return;
@@ -99,7 +112,7 @@ export function AcpAskUserCard({
   };
 
   const handleSubmit = async () => {
-    if (isActionDisabled) return;
+    if (isActionDisabled || running.current) return;
     const validation = validateAskUserSteps(steps, {}, questionDrafts);
     if (!validation.valid) {
       setMissingIds(new Set(validation.missingQuestionIds));
@@ -113,25 +126,31 @@ export function AcpAskUserCard({
       return;
     }
 
+    const run = generation.current;
+    let uncertain = false;
+    running.current = true;
     setSubmitting(true);
     let anyAlreadySettled = false;
     try {
       const result = await runBatchAskUserSubmit(validation.plan, {
-        isStillPending: (reqId) => pendingSet.has(reqId),
+        isCancelled: () => uncertain || generation.current !== run,
+        isStillPending: (reqId) => pending.current.has(reqId),
+        onSubmitFailed: () => { uncertain = true; },
         respondElicitation: async () => {},
         answerQuestion: async (reqId, optionId) => {
-          const ack = await remoteRpc.acpRespondPermission(sessionId, reqId, optionId, false);
+          const ack = await remoteRpc.acpRespondPermission(sessionId, reqId, optionId, false, hostId);
+          if (!ack.settled && !ack.already_settled) throw new Error(t('acp.review.uncertain'));
           if (ack.already_settled) {
             anyAlreadySettled = true;
           }
         },
       });
 
-      if (anyAlreadySettled || result.expired > 0) {
+      if (generation.current === run && (anyAlreadySettled || result.expired > 0)) {
         onToast(t('acp.alreadySettled'));
       }
       if (result.failed > 0 && result.failedErrors.length > 0) {
-        onError(result.failedErrors[0]);
+        onError(t('acp.review.uncertain') + ' · ' + result.failedErrors[0]);
       }
       if (result.succeededIds.length > 0) {
         setQuestionDrafts((prev) => {
@@ -150,12 +169,14 @@ export function AcpAskUserCard({
           : normalizeCommandError(err).message,
       );
     } finally {
+      running.current = false;
       setSubmitting(false);
     }
   };
 
   const handleCancelCurrent = async () => {
-    if (isActionDisabled) return;
+    if (isActionDisabled || running.current || !pending.current.has(currentStep.requestId)) return;
+    running.current = true;
     setSubmitting(true);
     try {
       const ack = await remoteRpc.acpRespondPermission(
@@ -163,6 +184,7 @@ export function AcpAskUserCard({
         currentStep.requestId,
         null,
         true,
+        hostId,
       );
       if (ack.already_settled) {
         onToast(t('acp.alreadySettled'));
@@ -171,6 +193,7 @@ export function AcpAskUserCard({
     } catch (err) {
       onError(normalizeCommandError(err).message);
     } finally {
+      running.current = false;
       setSubmitting(false);
     }
   };

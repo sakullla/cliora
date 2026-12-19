@@ -757,6 +757,12 @@ const zhMessages = {
   'pair.error.short_code_failed': '短码兑换失败，请确认短码未过期且手机与桌面端在同一 Wi-Fi 或同一跨网入口。',
 
   // Local Notifications (R8)
+  'wb.targetMismatch': '无法确认执行环境，请刷新任务后重试',
+  'acp.review.uncertain': '提交结果不明，请核对后再试',
+  'notif.history': '通知',
+  'notif.unread': '未读',
+  'notif.markRead': '标为已读',
+  'notif.markAll': '全部已读',
   'notif.settings': '本机应用内提醒',
   'notif.approval': '待审批',
   'notif.answer': '待回答',
@@ -1659,6 +1665,12 @@ const enMessages: Record<MobileMessageKey, string> = {
   'pair.error.short_code_failed': 'Short code redemption failed. Verify it has not expired and desktop is reachable on the same Wi-Fi or cross-network origin.',
 
   // Local Notifications (R8)
+  'wb.targetMismatch': 'Could not verify the execution target. Refresh tasks and try again.',
+  'acp.review.uncertain': 'Submission uncertain. Check before retrying.',
+  'notif.history': 'Notifications',
+  'notif.unread': 'Unread',
+  'notif.markRead': 'Mark read',
+  'notif.markAll': 'Mark all read',
   'notif.settings': 'In-app alerts on this device',
   'notif.approval': 'Approval required',
   'notif.answer': 'Input needed',

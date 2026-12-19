@@ -18,11 +18,13 @@ import {
   registerPwaServiceWorker,
   type PwaSwHandle,
 } from './lib/pwaServiceWorker';
-import { knownNotificationKind, notificationEnabled } from './lib/notificationPreferences';
+import { activityKey, knownNotificationKind, notificationEnabled, recordActivity, type ActivityNotice } from './lib/notificationPreferences';
 import { useMobileViewport } from './hooks/useMobileViewport';
 import { useWideLayout } from './hooks/useWideLayout';
 import {
   buildPinnedAttentionList,
+  buildRemoteHostLookup,
+  matchesAttentionTarget,
   groupAttention,
   preferRecentSnapshot,
   uniqueSecretNotices,
@@ -177,6 +179,11 @@ function CompanionAppInner() {
   const [quickSwitcherQuery, setQuickSwitcherQuery] = useState('');
   const [quickSwitcherIndex, setQuickSwitcherIndex] = useState(0);
   const [toast, setToast] = useState<string | null>(null);
+  const [activity, setActivity] = useState<ActivityNotice[]>([]);
+  const markRead = useCallback((key?: string) => {
+    setActivity((prev) => prev.map((entry) => !entry.read && (!key || entry.key === key)
+      ? { ...entry, read: true } : entry));
+  }, []);
   const [inAppNotification, setInAppNotification] = useState<LocalNotificationPayload | null>(null);
   const [pwaUpdateAvailable, setPwaUpdateAvailable] = useState(false);
   const pwaSwRef = useRef<PwaSwHandle | null>(null);
@@ -232,13 +239,14 @@ function CompanionAppInner() {
   }, []);
 
   const showInAppNotification = useCallback((payload: LocalNotificationPayload) => {
-    const key = JSON.stringify([payload.hostId, payload.kind, payload.id]);
+    const key = activityKey(payload);
     const recent = lastNotifications.current;
     if ((recent.get(key) ?? -1) >= payload.timestamp) return;
     recent.set(key, payload.timestamp);
     if (recent.size > 128) recent.delete(recent.keys().next().value!);
     const host = hostsRef.current.find((h) => h.hostId === payload.hostId);
     if (!host || host.enabled === false || !notificationEnabled(payload.hostId, payload.kind)) return;
+    setActivity((prev) => recordActivity(prev, payload, host.hostName));
     setInAppNotification({ ...payload, hostName: host.hostName, title: '', body: '' });
     if (notifTimerRef.current) {
       window.clearTimeout(notifTimerRef.current);
@@ -467,7 +475,7 @@ function CompanionAppInner() {
     async (sessionId: string): Promise<AcpSessionSnapshot | null> => {
       const requestedHostId = activeHostIdRef.current;
       try {
-        const received = await remoteRpc.acpGetSnapshot(sessionId);
+        const received = await remoteRpc.acpGetSnapshot(sessionId, requestedHostId);
         if (activeHostIdRef.current !== requestedHostId || received.id !== sessionId) return null;
         const snap = preferRecentSnapshot(acpSessionsRef.current[sessionId], received);
         setAcpSessions((prev) => {
@@ -1362,11 +1370,12 @@ function CompanionAppInner() {
   const otherHostsAttentionCount = otherHostsAttention.length;
   const pinnedAttentionCount = activePinnedAttentionCount + otherHostsAttentionCount;
 
-  // Browser tab unread attention count badge (R5, R6 cross-host total)
+  const unreadCount = activity.filter((entry) => !entry.read).length;
   useEffect(() => {
     if (typeof document === 'undefined') return;
-    document.title = formatUnreadDocumentTitle(pinnedAttentionCount, DEFAULT_DOCUMENT_TITLE);
-  }, [pinnedAttentionCount]);
+    const title = formatUnreadDocumentTitle(pinnedAttentionCount, DEFAULT_DOCUMENT_TITLE);
+    document.title = unreadCount ? title + ' · ' + t('notif.unread') + ' ' + unreadCount : title;
+  }, [pinnedAttentionCount, unreadCount, t]);
 
   // Keep WebCompanionEngine aware of the currently visible active session for alert suppression (R5)
   useEffect(() => {
@@ -1440,7 +1449,7 @@ function CompanionAppInner() {
   );
 
   const navigateFromNotificationRoute = useCallback(
-    async (route: LocalNotificationRoute) => {
+    async (route: LocalNotificationRoute, task?: AttentionItem) => {
       dismissInAppNotification();
       setHostMenuOpen(false);
       setPairSheetOpen(false);
@@ -1485,8 +1494,20 @@ function CompanionAppInner() {
         return;
       }
 
+      const verifyTarget = async (session: WorkbenchSession | AcpSessionSnapshot) => {
+        if (!task) return true;
+        const catalog = session.projectId?.startsWith('remote:')
+          ? await remoteRpc.launchCatalog(expectedHostId).catch(() => null) : null;
+        if (activeHostIdRef.current !== expectedHostId) return false;
+        const lookup = buildRemoteHostLookup({
+          remoteProjects: catalog?.projects, remoteTargets: catalog?.remote_targets,
+        });
+        if (matchesAttentionTarget(task, session, lookup)) return true;
+        showToast(t('wb.targetMismatch'));
+        return false;
+      };
       if (target.screen === 'pty') {
-        if (!knownPtyIds.has(target.sessionId)) {
+        if (!knownPtyIds.has(target.sessionId) || task) {
           const refreshed = await loadWorkbench();
           if (expectedHostId && activeHostIdRef.current !== expectedHostId) {
             return;
@@ -1495,7 +1516,8 @@ function CompanionAppInner() {
             (refreshed?.pty_sessions ?? Object.values(ptySessionsRef.current)).map((p) => p.id),
           );
         }
-        if (knownPtyIds.has(target.sessionId)) {
+        const pty = ptySessionsRef.current[target.sessionId];
+        if (knownPtyIds.has(target.sessionId) && pty && await verifyTarget(pty)) {
           setActiveSession({ kind: 'pty', sessionId: target.sessionId });
         } else {
           setActiveSession(null);
@@ -1509,7 +1531,7 @@ function CompanionAppInner() {
       if (expectedHostId && activeHostIdRef.current !== expectedHostId) {
         return;
       }
-      if (snap && snap.id === target.sessionId) {
+      if (snap && snap.id === target.sessionId && await verifyTarget(snap)) {
         setActiveSession({ kind: 'acp', sessionId: target.sessionId, attention });
       } else {
         setActiveSession(null);
@@ -1742,6 +1764,7 @@ function CompanionAppInner() {
     const wasActiveHost = hostId === activeHostIdRef.current;
     try {
       const list = await mobileApi.removeHost(hostId);
+      setActivity((prev) => prev.filter((entry) => entry.hostId !== hostId));
       const nextActiveHostId = list.activeHostId ?? null;
       setHosts(list.hosts);
       hostsRef.current = list.hosts;
@@ -2091,7 +2114,7 @@ function CompanionAppInner() {
         sessionId: item.session_id ?? null,
         sessionKind: item.session_kind ?? null,
         kind: item.kind,
-      });
+      }, item);
     },
     [navigateFromNotificationRoute],
   );
@@ -2107,6 +2130,12 @@ function CompanionAppInner() {
       activeSessionKind={activeSession?.kind ?? null}
       attention={activeHostCanShowAttention ? attention : []}
       secretNotices={activeHostCanShowAttention ? secretNotices : []}
+      activity={activity}
+      onRead={markRead}
+      onOpenActivity={(entry) => {
+        markRead(entry.key);
+        void navigateFromNotificationRoute(entry);
+      }}
       otherHostsAttention={otherHostsAttention}
       acpSessions={Object.values(acpSessions)}
       ptySessions={Object.values(ptySessions)}
@@ -2115,7 +2144,7 @@ function CompanionAppInner() {
       attachingId={attachingId}
       onOpenAcp={(id, kind) => void handleOpenAcp(id, kind)}
       onOpenPty={handleOpenPty}
-      onOpenOtherHostAttention={handleOpenOtherHostAttention}
+      onOpenAttention={handleOpenOtherHostAttention}
       onAttachRemote={(entry) => void handleAttachRemote(entry)}
       onOpenQuickLaunch={() => openLauncher('new', null)}
       onOpenPair={() => {
@@ -2154,14 +2183,10 @@ function CompanionAppInner() {
           <button
             type="button"
             className="notif-banner__main"
-            onClick={() =>
-              void navigateFromNotificationRoute({
-                hostId: inAppNotification.hostId,
-                sessionId: inAppNotification.sessionId ?? null,
-                sessionKind: inAppNotification.sessionKind ?? null,
-                kind: inAppNotification.kind,
-              })
-            }
+            onClick={() => {
+              markRead(activityKey(inAppNotification));
+              void navigateFromNotificationRoute(inAppNotification);
+            }}
             data-testid="local-notification-open-btn"
           >
             <div className="notif-banner__header">
@@ -2312,7 +2337,7 @@ function CompanionAppInner() {
           onSessionClosed={handleSessionClosed}
           onBack={() => setActiveSession(null)}
           onRefreshSnapshot={async (id) => {
-            await refreshAcpSnapshot(id);
+            if (activeHostIdRef.current === activeHostId) await refreshAcpSnapshot(id);
           }}
           onToast={showToast}
         />

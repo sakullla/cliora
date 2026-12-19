@@ -409,3 +409,17 @@ html[data-keyboard-open="true"] .launcher-composer__input { min-height: 72px; }
 .local-alert-settings summary { font-weight: 600; padding-block: 12px; cursor: pointer; }
 .local-alert-settings label { display: flex; gap: 10px; align-items: center; min-height: 44px; }
 .local-alert-settings input { width: 18px; height: 18px; accent-color: var(--accent); }
+
+.activity-tray { font-size: 14px; }
+.activity-tray summary { min-height: 44px; line-height: 44px; font-weight: 650; cursor: pointer; }
+.activity-tray summary span { float: right; font-size: 12px; color: var(--accent-ink); }
+.activity-list { max-height: 38vh; overflow: auto; overscroll-behavior: contain; }
+.activity-entry { display: flex; align-items: center; border-top: 1px solid var(--line); gap: 6px; }
+.activity-entry__open {
+  flex: 1; min-width: 0; background: transparent; text-align: start; color: var(--text);
+  border: 0; padding: 10px 2px; overflow-wrap: anywhere;
+}
+.activity-entry__open span { display: block; color: var(--text-3); font-size: 12px; }
+.activity-entry[data-read='true'] strong { color: var(--text-2); font-weight: 450; }
+.activity-entry .btn { min-height: 44px; font-size: 12px; }
+.review-stack code.mono-wrap { white-space: pre-wrap; overflow-wrap: anywhere; }

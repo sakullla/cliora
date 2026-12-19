@@ -5,7 +5,8 @@ import { fileURLToPath } from 'node:url';
 import { expect, test, type Page } from '@playwright/test';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const MOBILE_DIST_DIR = path.resolve(__dirname, '../../mobile-app/dist');
+// Isolate preview builds when native tests embed the default dist at compile time.
+const MOBILE_DIST_DIR = process.env.CLIORA_MOBILE_DIST_DIR || path.resolve(__dirname, '../../mobile-app/dist');
 
 const MIME_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -836,6 +837,8 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
         extraPtySessions[extraPty.id] = extraPty;
       }
     }
+    let deferredMethod = '';
+    let finishRequest: ((fail?: boolean) => void) | null = null;
     const deferredConnectResolvers: Array<() => void> = [];
     const deferredOverviewResolvers: Array<() => void> = [];
 
@@ -849,7 +852,17 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
 
     const handleRpc = async (request: { method: string; params?: any }, targetHostId?: string | null) => {
       const effectiveHostId = targetHostId ?? activeHostId;
-      rpcLog.push({ ...request, hostId: effectiveHostId });
+      rpcLog.push({ ...request, hostId: effectiveHostId, explicitHostId: targetHostId });
+      if (deferredMethod === request.method) {
+        deferredMethod = '';
+        await new Promise<void>((resolve, reject) => {
+          finishRequest = (fail) => {
+            finishRequest = null;
+            if (fail) reject({ code: 'timeout', message: 'timeout' });
+            else resolve();
+          };
+        });
+      }
       const { method, params } = request;
       if (opts.unsupportedMethods?.includes(method)) {
         throw {
@@ -2278,6 +2291,9 @@ async function installMobileCompanionBridge(page: Page, options: HarnessOptions 
       emit,
       emitLocalNotification,
       emitLocalNotificationAction,
+      deferNext: (method: string) => { deferredMethod = method; },
+      hasDeferred: () => finishRequest !== null,
+      releaseDeferred: (fail?: boolean) => finishRequest?.(fail),
       getSessionSnapshot: (id: string) => structuredClone(findAcp(id)),
       setVisualViewport: (height: number, offsetTop = 0) => {
         if (!fakeVisualViewport) return;
@@ -2823,6 +2839,11 @@ test('Attention pinning order, Prompt Secrets red line, and unattached SSH sessi
     .locator('[data-testid^="attention-card-"]')
     .evaluateAll((els) => els.map((el) => el.getAttribute('data-attention-kind')));
   expect(kinds).toEqual(['approval', 'failure', 'secret_desktop_only']);
+  const localCard = page.getByTestId('acp-session-card-acp-main');
+  await expect(localCard).not.toContainText('Prod GPU');
+  await page.getByTestId('attention-open-attn-fail').click();
+  await expect(page.getByTestId('mobile-toast')).toContainText('无法确认执行环境');
+  await expect(page.getByTestId('acp-session-view')).toHaveCount(0);
   const group = page.getByTestId('attention-card-attn-approval');
   await expect(group.getByTestId('attention-open-attn-answer')).toBeVisible();
   await expect(group.getByTestId('attention-open-attn-approval')).toContainText('2');
@@ -5175,7 +5196,11 @@ test('1280x800 Web wide-screen 3-pane workbench, collapsible Diff/Queue inspecto
   }
   await page.setViewportSize({ width: 1280, height: 800 });
 
-  // 8. Clearing attention updates browser document.title back to clean 'Cliora'
+  // 8. Clearing the pending tasks leaves the independently unread alert.
+  await page.getByTestId('activity-history').locator('summary').click();
+  await expect(page.getByTestId('activity-unread')).toContainText('1');
+  await page.getByTestId('activity-read-all').click();
+  await expect.poll(() => page.title()).toBe('(3) Cliora');
   await page.evaluate(() => {
     (window as any).__MOBILE_TEST_CONTROL__.emitAttentionUpdate([], []);
   });
@@ -6819,4 +6844,184 @@ test('per-host event switches and duplicate suppression protect notification pre
   await expect(banner).toHaveCount(0);
   await notify('approval', 4);
   await expect(banner).toBeVisible();
+});
+
+for (const change of ['reopen', 'host switch', 'downgrade', 'expired', 'timeout', 'none']) {
+  test('AskUser serial dispatch respects ' + change + ' during a delayed first answer', async ({ page }) => {
+    const questions = ['first', 'second'].map((id) => ({
+      kind: 'tool', id, callId: id, title: 'AskUserQuestion', toolKind: 'other', status: 'pending',
+      content: [], locations: [], rawInput: null, capabilities: [], turnId: 'turn', subagent: null,
+      permission: {
+        requestId: id, turnId: 'turn', description: id,
+        options: [{ optionId: 'yes', name: 'Yes', kind: 'allow_once' }],
+        userQuestion: { question: id, header: id, multiSelect: false },
+      },
+    }));
+    await installMobileCompanionBridge(page, { paired: true, hostBConnected: true,
+      acpMainOverride: { pending: ['first', 'second'], timeline: questions },
+    });
+    await page.goto(baseUrl);
+    await page.getByTestId('attention-open-attn-answer').click();
+    await page.getByTestId('ask-user-opt-first-yes').click();
+    await page.getByTestId('ask-user-opt-second-yes').click();
+    await page.evaluate(() => (window as any).__MOBILE_TEST_CONTROL__.deferNext('acp_respond_permission'));
+    await page.getByTestId('ask-user-submit-btn').click();
+    await expect.poll(() => page.evaluate(() => (window as any).__MOBILE_TEST_CONTROL__.hasDeferred())).toBe(true);
+    if (change === 'reopen') {
+      await page.getByTestId('acp-review-close').click();
+      await page.getByTestId('acp-dock-collapse-btn').click();
+      await expect(page.getByTestId('ask-user-submit-btn')).toBeDisabled();
+    } else if (change === 'host switch') {
+      await page.evaluate(() => (window as any).__MOBILE_TEST_CONTROL__.emitLocalNotificationAction({
+        hostId: 'host-macmini', sessionId: 'acp-macmini', sessionKind: 'acp', kind: 'completed',
+      }));
+      await expect(page.getByTestId('mobile-app-shell')).toHaveAttribute('data-active-host', 'MacMini-Build');
+      await expect(page.getByTestId('approval-sheet')).toHaveCount(0);
+    } else if (change === 'downgrade') {
+      await page.evaluate(() => (window as any).__MOBILE_TEST_CONTROL__.setDevicePolicy('readonly', false));
+      await expect(page.getByTestId('acp-composer-input')).toBeDisabled();
+    } else if (change === 'expired') {
+      await page.evaluate(() => {
+        const ctl = (window as any).__MOBILE_TEST_CONTROL__;
+        const snapshot = ctl.getSessionSnapshot('acp-main');
+        snapshot.seq += 10;
+        snapshot.pending = ['first'];
+        ctl.mutateAcpSession(snapshot.id, snapshot);
+        ctl.emit({ kind: 'subscribed', payload: { host_id: 'host-studio', result: {
+          acp_catchups: [{ mode: 'full_snapshot', session_id: snapshot.id, latest_seq: snapshot.seq, snapshot }],
+        } } });
+      });
+      await expect(page.getByTestId('ask-user-step-1')).toHaveCount(0);
+    }
+    await page.evaluate((fail) => (window as any).__MOBILE_TEST_CONTROL__.releaseDeferred(fail), change === 'timeout');
+    if (change === 'timeout') {
+      await expect(page.getByTestId('approval-sheet')).toContainText('提交结果不明');
+    } else if (change === 'none') {
+      await expect(page.getByTestId('acp-ask-user-card')).toHaveCount(0);
+    } else if (change !== 'host switch') {
+      await expect(page.getByTestId('ask-user-opt-first-yes')).toHaveCount(0);
+    }
+    const calls = await page.evaluate(() => (window as any).__MOBILE_TEST_CONTROL__.rpcLog
+      .filter((r: any) => r.method === 'acp_respond_permission'));
+    expect(calls.map((r: any) => r.params.request_id)).toEqual(change === 'none' ? ['first', 'second'] : ['first']);
+    expect(calls.every((r: any) => r.explicitHostId === 'host-studio')).toBe(true);
+  });
+}
+
+test('approval displays sanitized input and paths, invalidating a preview on parameter changes', async ({ page }) => {
+  await installMobileCompanionBridge(page, { paired: true });
+  await page.goto(baseUrl);
+  await expect(page.getByTestId('workbench-view')).toBeVisible();
+  await page.evaluate(() => {
+    const ctl = (window as any).__MOBILE_TEST_CONTROL__;
+    const snapshot = ctl.getSessionSnapshot('acp-main');
+    for (const tool of snapshot.timeline.filter((item: any) => item.kind === 'tool')) {
+      tool.title = 'Run command';
+      tool.permission.subject = null;
+      tool.permission.description = '';
+      tool.locations = [{ path: 'src/index.ts', line: 19 }];
+      tool.rawInput = JSON.stringify({ command: 'run ' + tool.id, password: 'synthetic-hidden' });
+    }
+    ctl.mutateAcpSession(snapshot.id, { timeline: snapshot.timeline });
+  });
+  await page.getByTestId('attention-open-attn-approval').click();
+  const sheet = page.getByTestId('approval-sheet');
+  await expect(sheet).toContainText('run tool-1');
+  await expect(sheet).toContainText('src/index.ts:19');
+  await expect(sheet).not.toContainText('synthetic-hidden');
+  await page.getByTestId('batch-allow-btn').click();
+  await expect(sheet).toContainText('run tool-2');
+  await expect(sheet).toContainText('run tool-1');
+  await expect(sheet).not.toContainText('synthetic-hidden');
+  for (const input of ['different command', '']) {
+    await page.evaluate((value) => {
+      const ctl = (window as any).__MOBILE_TEST_CONTROL__;
+      const snapshot = ctl.getSessionSnapshot('acp-main');
+      const tool = snapshot.timeline.find((item: any) => item.id === 'tool-1');
+      tool.rawInput = value;
+      if (!value) tool.locations = [];
+      snapshot.seq += value ? 1 : 2;
+      ctl.emit({ kind: 'subscribed', payload: { host_id: 'host-studio', result: {
+        acp_catchups: [{ mode: 'full_snapshot', session_id: snapshot.id, latest_seq: snapshot.seq, snapshot }],
+      } } });
+    }, input);
+    await expect(page.getByTestId('batch-confirm-btn')).toBeDisabled();
+  }
+  await page.getByTestId('acp-review-close').click();
+  await page.getByTestId('acp-dock-collapse-btn').click();
+  await expect(page.getByTestId('batch-allow-btn')).toHaveCount(0);
+});
+
+test('cached PTY delta never replaces the full replay and overlapping catchup only appends fresh bytes', async ({ page }) => {
+  await installMobileCompanionBridge(page, { paired: true });
+  await page.goto(baseUrl);
+  const open = page.getByTestId('pty-session-card-pty-main');
+  const mirror = page.getByTestId('pty-transcript-mirror');
+  await open.click();
+  await expect(mirror).toContainText('running 42 tests');
+  const delta = (offset: number, text: string) => page.evaluate(({ offset, text }) => {
+    (window as any).__MOBILE_TEST_CONTROL__.emit({ kind: 'subscribed', payload: {
+      host_id: 'host-studio', result: {
+        pty_replays: [{ session_id: 'pty-main', data_base64: btoa(text), start_offset: offset,
+          end_offset: offset + text.length, cols: 77, rows: 26, truncated: false,
+          owner: { mode: 'mobile', device_id: 'dev-iphone-1' } }],
+      },
+    } });
+  }, { offset, text });
+  for (const tail of ['old delta', '']) {
+    await delta(1080, tail);
+    await page.getByTestId('session-back-btn').click();
+    await open.click();
+    await expect(mirror).toContainText('running 42 tests');
+    await expect(mirror).not.toContainText('old delta');
+    await expect(page.getByTestId('pty-width-owner-badge')).toHaveAttribute('data-width-mode', 'desktop');
+  }
+  await page.getByTestId('session-back-btn').click();
+  await page.evaluate(() => (window as any).__MOBILE_TEST_CONTROL__.deferNext('pty_replay'));
+  await open.click();
+  await expect.poll(() => page.evaluate(() => (window as any).__MOBILE_TEST_CONTROL__.hasDeferred())).toBe(true);
+  await delta(1078, 'xxnew-tail');
+  await expect(page.getByTestId('pty-width-owner-badge')).toHaveAttribute('data-width-mode', 'mobile');
+  await page.evaluate(() => (window as any).__MOBILE_TEST_CONTROL__.releaseDeferred());
+  await expect(mirror).toContainText('running 42 tests');
+  await expect(mirror).toContainText('new-tail');
+  await expect(mirror).not.toContainText('xxnew-tail');
+  await expect(page.getByTestId('pty-width-owner-badge')).toHaveAttribute('data-width-mode', 'mobile');
+});
+
+test('activity retains desensitized completion, disconnect and quota records separately from tasks', async ({ page }) => {
+  await installMobileCompanionBridge(page, { paired: true, emptyAttention: true, hostBConnected: true });
+  await page.goto(baseUrl);
+  await expect(page.getByTestId('attention-clear-bar')).toBeVisible();
+  await page.evaluate(() => {
+    const ctl = (window as any).__MOBILE_TEST_CONTROL__;
+    for (const hostId of ['host-studio', 'host-macmini']) {
+      for (const timestamp of [9, 9, 7]) {
+        ctl.emitLocalNotification({ kind: 'completed', hostId, id: 'joined', timestamp,
+          sessionKind: 'acp', sessionId: 'acp-main', title: 'hidden caption', body: 'sensitive body' });
+      }
+    }
+    ctl.emitLocalNotification({ kind: 'quota', hostId: 'host-studio', id: 'quota', timestamp: 12 });
+    ctl.setHostConnectionState('host-macmini', 'host_offline', 'connection_lost');
+  });
+  await page.getByTestId('local-notification-dismiss-btn').click();
+  const history = page.getByTestId('activity-history');
+  await history.locator('summary').click();
+  await expect(history.getByTestId('activity-entry')).toHaveCount(4);
+  await expect(history).not.toContainText('hidden caption');
+  await expect(history).not.toContainText('sensitive body');
+  await expect(page.getByTestId('attention-clear-bar')).toBeVisible();
+  await expect.poll(() => page.title()).toBe('Cliora · 未读 4');
+  await history.locator('[data-kind="disconnected"]').getByRole('button', { name: '标为已读' }).click();
+  await expect(page.getByTestId('activity-unread')).toContainText('3');
+  await history.locator('[data-kind="completed"][data-host="host-studio"] .activity-entry__open').click();
+  await expect(page.getByTestId('acp-session-view')).toBeVisible();
+  await page.getByTestId('session-back-btn').click();
+  await history.locator('summary').click();
+  await expect(history.locator('[data-kind="completed"][data-host="host-macmini"]')).toHaveAttribute('data-read', 'false');
+  await expect(history.locator('[data-kind="completed"][data-host="host-studio"]')).toHaveAttribute('data-read', 'true');
+  await page.getByTestId('activity-read-all').click();
+  await expect.poll(() => page.title()).toBe('Cliora');
+  await expect(history.getByTestId('activity-entry')).toHaveCount(4);
+  await assertNoHorizontalOverflow(page, 'mobile-notification-history');
 });

@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { displayPath } from '@cliora/lib/paths';
+import { knownNotificationKind, type ActivityNotice } from '../lib/notificationPreferences';
 import { useMobileI18n } from '../i18n/mobileI18n';
 import { canRedeemSameOriginShortCode } from '../lib/mobileClient';
 import {
@@ -43,6 +44,9 @@ type WorkbenchViewProps = {
   activeSessionKind?: 'acp' | 'pty' | null;
   attention: AttentionItem[];
   secretNotices: SecretApprovalReadonlyNotice[];
+  activity: ActivityNotice[];
+  onRead: (key?: string) => void;
+  onOpenActivity: (entry: ActivityNotice) => void;
   otherHostsAttention?: CrossHostAttentionEntry[];
   acpSessions: AcpSessionSnapshot[];
   ptySessions: WorkbenchSession[];
@@ -51,7 +55,7 @@ type WorkbenchViewProps = {
   attachingId: string | null;
   onOpenAcp: (sessionId: string, kind?: 'approval' | 'answer') => void;
   onOpenPty: (sessionId: string) => void;
-  onOpenOtherHostAttention?: (hostId: string, item: AttentionItem) => void;
+  onOpenAttention: (hostId: string, item: AttentionItem) => void;
   onAttachRemote: (entry: RemoteSessionIndexEntry) => void;
   onOpenQuickLaunch: () => void;
   onOpenPair: () => void;
@@ -68,6 +72,9 @@ export function WorkbenchView({
   activeSessionKind = null,
   attention,
   secretNotices,
+  activity,
+  onRead,
+  onOpenActivity,
   otherHostsAttention = [],
   acpSessions,
   ptySessions,
@@ -76,7 +83,7 @@ export function WorkbenchView({
   attachingId,
   onOpenAcp,
   onOpenPty,
-  onOpenOtherHostAttention,
+  onOpenAttention,
   onAttachRemote,
   onOpenQuickLaunch,
   onOpenPair,
@@ -116,10 +123,10 @@ export function WorkbenchView({
   const resolveAcpHost = (s: AcpSessionSnapshot) => {
     const isSshTransport = s.transport?.kind === 'sshStdio';
     const transportTargetId =
-      isSshTransport && s.transport?.target && s.transport.target !== 'local'
+      isSshTransport && s.transport?.target && s.transport.target !== 'local' && s.transport.target !== 'remote'
         ? s.transport.target
         : null;
-    const transportHostName = isSshTransport && s.transport?.name ? s.transport.name : null;
+    const transportHostName = isSshTransport ? s.transport.name || 'SSH' : null;
     return resolveSessionRemoteHost(
       {
         id: s.id,
@@ -313,6 +320,7 @@ export function WorkbenchView({
 
   const otherTasks = hostFilter === 'all' ? otherHostsAttention : [];
   const taskCount = visibleAttention.length + otherTasks.length;
+  const unread = activity.filter((entry) => !entry.read).length;
   const renderTask = (item: AttentionGroup, remote?: CrossHostAttentionEntry) => {
     const isSecret = item.kind === 'secret_desktop_only';
     const countdown = formatRemainingCountdown(item.expires_at, nowSecs);
@@ -324,7 +332,7 @@ export function WorkbenchView({
     const source = [remote?.hostName, environment, item.project_name].filter(Boolean).join(' · ');
     const tool = item.tool_id && (formatToolDisplayName(item.tool_id, launchCatalog?.adapters) || item.tool_id);
     return (
-      <article key={testId} data-testid={testId} data-attention-kind={item.kind}
+      <article key={JSON.stringify([testId, item.session_id, item.target_id, item.session_kind])} data-testid={testId} data-attention-kind={item.kind}
         className={`task-entry task-entry--${item.kind}`}>
         <div className="task-entry__source">
           {isSecret ? <IconShield size={15} /> : <span className="task-entry__dot" />}
@@ -343,13 +351,11 @@ export function WorkbenchView({
           const id = request.session_id;
           return (
             <button key={request.item_id} type="button" className="task-entry__action"
-              disabled={!id || Boolean(remote && !onOpenOtherHostAttention)}
+              disabled={!id || !(remote?.hostId || activeHost?.hostId)}
               data-testid={remote ? `cross-host-attention-open-${remote.hostId}-${request.item_id}` : `attention-open-${request.item_id}`}
               onClick={() => {
-                if (!id) return;
-                if (remote) onOpenOtherHostAttention?.(remote.hostId, request);
-                else if (request.session_kind === 'pty') onOpenPty(id);
-                else onOpenAcp(id, request.kind === 'approval' || request.kind === 'answer' ? request.kind : undefined);
+                const hostId = remote?.hostId ?? activeHost?.hostId;
+                if (id && hostId) onOpenAttention(hostId, request);
               }}>
               <span>
                 <strong>{label}{request.pending_count > 1 ? ` · ${request.pending_count}` : ''}</strong>
@@ -455,6 +461,37 @@ export function WorkbenchView({
               </>
             )}
           </section>
+
+          {activity.length > 0 && (
+            <details className="activity-tray" data-testid="activity-history">
+              <summary>
+                {t('notif.history')}
+                <span data-testid="activity-unread">{t('notif.unread')} · {unread}</span>
+              </summary>
+              {unread > 0 && (
+                <button className="btn btn--ghost" type="button" onClick={() => onRead()}
+                  data-testid="activity-read-all">{t('notif.markAll')}</button>
+              )}
+              <div className="activity-list">
+                {activity.map((entry) => (
+                  <div key={entry.key} className="activity-entry" data-read={entry.read}
+                    data-testid="activity-entry" data-host={entry.hostId} data-kind={entry.kind}>
+                    <button type="button" className="activity-entry__open" onClick={() => onOpenActivity(entry)}>
+                      <strong>{t(`notif.${knownNotificationKind(entry.kind)}`)}</strong>
+                      <span>{[entry.hostName, entry.sessionId && formatShortSessionId(entry.sessionId),
+                        new Date(entry.timestamp < 1e12 ? entry.timestamp * 1000 : entry.timestamp).toLocaleString(),
+                      ].filter(Boolean).join(' · ')}</span>
+                    </button>
+                    {!entry.read && (
+                      <button type="button" className="btn btn--ghost" onClick={() => onRead(entry.key)}>
+                        {t('notif.markRead')}
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </details>
+          )}
 
           {/* Active ACP & PTY Sessions (clean, de-noised Graphite & Jade cards) */}
           <section className="section" data-testid="active-sessions-section">

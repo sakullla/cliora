@@ -666,9 +666,9 @@ export const remoteRpc = {
   ): Promise<{ items: AttentionItem[]; secret_notices: SecretApprovalReadonlyNotice[] }> =>
     expectKind(await mobileApi.sendRpc({ method: 'attention_list' }, hostId), 'attention_list'),
 
-  acpGetSnapshot: async (sessionId: string): Promise<AcpSessionSnapshot> =>
+  acpGetSnapshot: async (sessionId: string, hostId?: string | null): Promise<AcpSessionSnapshot> =>
     expectKind(
-      await mobileApi.sendRpc({ method: 'acp_get_snapshot', params: { session_id: sessionId } }),
+      await mobileApi.sendRpc({ method: 'acp_get_snapshot', params: { session_id: sessionId } }, hostId),
       'acp_snapshot',
     ).session,
 
@@ -849,24 +849,26 @@ export const remoteRpc = {
     requestId: string,
     optionId: string | null,
     cancelled = false,
+    hostId?: string | null,
   ): Promise<ActionAckPayload> =>
     expectKind(
       await mobileApi.sendRpc({
         method: 'acp_respond_permission',
         params: { session_id: sessionId, request_id: requestId, option_id: optionId, cancelled },
-      }),
+      }, hostId),
       'action_ack',
     ),
 
   acpRespondBatchPermission: async (
     sessionId: string,
     decisions: BatchPermissionDecision[],
+    hostId?: string | null,
   ): Promise<ActionAckPayload> =>
     expectKind(
       await mobileApi.sendRpc({
         method: 'acp_respond_batch_permission',
         params: { session_id: sessionId, decisions },
-      }),
+      }, hostId),
       'action_ack',
     ),
 
@@ -1093,8 +1095,8 @@ export const remoteRpc = {
       'action_ack',
     ),
 
-  launchCatalog: async (): Promise<LaunchCatalogPayload> =>
-    expectKind(await mobileApi.sendRpc({ method: 'launch_catalog' }), 'launch_catalog'),
+  launchCatalog: async (hostId?: string | null): Promise<LaunchCatalogPayload> =>
+    expectKind(await mobileApi.sendRpc({ method: 'launch_catalog' }, hostId), 'launch_catalog'),
 
   listDirectories: async (params?: {
     targetId?: string | null;

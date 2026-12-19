@@ -46,6 +46,7 @@ import type {
   AcpToolCall,
   AcpTurnEnd,
 } from '@cliora/types/acp';
+import { sanitizeExportToolInput } from '@cliora/features/sessions/acp/acpExport';
 import { useMobileI18n, type MobileMessageKey } from '../i18n/mobileI18n';
 import { isUnsupportedHostMethodError, normalizeCommandError, remoteRpc } from '../lib/mobileClient';
 import { computeDiffLineNumberDigits, type CapabilitySet } from '../models/companionModels';
@@ -732,6 +733,7 @@ export function AcpTimelineCards({
     const defaultOpen = item.status === 'failed';
     const forcedOpen = Boolean(forceExpandedItems?.has(item.id));
     const isOpen = forcedOpen || (item.id in expandedItems ? expandedItems[item.id] : defaultOpen);
+    const shownInput = isOpen ? sanitizeExportToolInput(item.rawInput) : '';
     const isActive = item.status === 'pending' || item.status === 'in_progress';
     const canCancelTool =
       capabilities.canWriteSession && isActive && (item.capabilities ?? []).includes('cancel');
@@ -798,16 +800,16 @@ export function AcpTimelineCards({
             className={frameless ? 'acp-step__body' : 'tool-capsule__body'}
             data-testid={`tool-body-${item.id}`}
           >
-            {item.rawInput && (
+            {shownInput && (
               <pre className="code-box">
-                {looksLikeJson(item.rawInput) ? (
+                {looksLikeJson(shownInput) ? (
                   <SyntaxCodeRuns
-                    code={item.rawInput}
+                    code={shownInput}
                     language="json"
                     searchQuery={searchQuery}
                   />
                 ) : (
-                  renderSearchMarkedText(item.rawInput, searchQuery)
+                  renderSearchMarkedText(shownInput, searchQuery)
                 )}
               </pre>
             )}

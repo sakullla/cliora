@@ -1,3 +1,32 @@
+import type { LocalNotificationPayload, LocalNotificationRoute } from '../types/companion.ts';
+
+export type ActivityNotice = LocalNotificationRoute & {
+  key: string;
+  hostName: string;
+  read: boolean;
+  timestamp: number;
+};
+
+export function activityKey(event: LocalNotificationPayload): string {
+  return JSON.stringify([event.hostId, event.sessionKind, event.sessionId, event.kind, event.id]);
+}
+
+/** Keep route metadata only. A newer revision replaces the same event without losing other hosts. */
+export function recordActivity(
+  history: ActivityNotice[],
+  event: LocalNotificationPayload,
+  hostName: string,
+): ActivityNotice[] {
+  const key = activityKey(event);
+  const previous = history.find((entry) => entry.key === key);
+  if (previous && previous.timestamp >= event.timestamp) return history;
+  const entry: ActivityNotice = {
+    key, hostName, read: false, timestamp: event.timestamp, hostId: event.hostId,
+    sessionId: event.sessionId, sessionKind: event.sessionKind, kind: event.kind,
+  };
+  return [entry, ...history.filter((existing) => existing.key !== key)].slice(0, 128);
+}
+
 export const notificationKinds = [
   'approval', 'answer', 'completed', 'failure', 'disconnected', 'quota', 'secret_desktop_only',
 ] as const;

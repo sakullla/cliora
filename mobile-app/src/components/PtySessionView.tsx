@@ -137,6 +137,7 @@ export function PtySessionView({
   const activeCols = grid?.cols ?? 100;
   const activeRows = grid?.rows ?? 30;
 
+  const initialGridRef = useRef(grid);
   const gridRef = useRef(grid);
   gridRef.current = grid;
   const fontSizeRef = useRef(fontSize);
@@ -194,6 +195,11 @@ export function PtySessionView({
     let appended = '';
     for (const chunk of chunks) {
       const raw = decodeBase64Bytes(chunk.dataBase64);
+      if (!raw.length) continue;
+      if (streamEndOffsetRef.current !== null && chunk.offset > streamEndOffsetRef.current) {
+        setTruncated(true);
+        decoderRef.current = new TextDecoder('utf-8', { fatal: false });
+      }
       const res = ptyBytesPastEnd(raw, chunk.offset, streamEndOffsetRef.current);
       streamEndOffsetRef.current = res.endOffset;
       if (res.bytes.length > 0) {
@@ -210,37 +216,20 @@ export function PtySessionView({
   }, []);
 
   const applyReplayPayload = useCallback(
-    (replay: PtyReplayPayload, forceReset: boolean) => {
+    (replay: PtyReplayPayload) => {
       const raw = decodeBase64Bytes(replay.data_base64);
-      const currentEnd = streamEndOffsetRef.current;
-      const needsReset =
-        forceReset ||
-        Boolean(replay.truncated) ||
-        currentEnd === null ||
-        replay.start_offset > currentEnd;
-
-      onGridUpdatedRef.current({
-        session_id: replay.session_id,
-        cols: replay.cols,
-        rows: replay.rows,
-        owner: replay.owner,
-      });
-
-      if (needsReset) {
-        setTruncated(Boolean(replay.truncated));
-        writeDecodedBytes(raw, true);
-        streamEndOffsetRef.current = replay.end_offset;
-      } else {
-        const res = ptyBytesPastEnd(raw, replay.start_offset, currentEnd);
-        if (res.bytes.length > 0) {
-          writeDecodedBytes(res.bytes, false);
-        }
-        streamEndOffsetRef.current = Math.max(
-          currentEnd,
-          replay.end_offset,
-          res.endOffset ?? replay.end_offset,
-        );
+      // The host grid can change while this full replay is in flight. The newer event wins.
+      if (gridRef.current === initialGridRef.current) {
+        onGridUpdatedRef.current({
+          session_id: replay.session_id,
+          cols: replay.cols,
+          rows: replay.rows,
+          owner: replay.owner,
+        });
       }
+      setTruncated(Boolean(replay.truncated));
+      writeDecodedBytes(raw, true);
+      streamEndOffsetRef.current = replay.end_offset;
     },
     [writeDecodedBytes],
   );
@@ -392,26 +381,24 @@ export function PtySessionView({
     setTruncated(false);
     setPlainTranscript('');
 
-    const initialReconnect = lastAppliedReconnectSeqRef.current;
+    initialGridRef.current = gridRef.current;
+    const drainBuffer = () => {
+      replayReadyRef.current = true;
+      const queued = pendingLiveRef.current;
+      pendingLiveRef.current = [];
+      applyLiveChunkList(queued.sort((a, b) => a.offset - b.offset));
+    };
     remoteRpc
       .ptyReplay(session.id, null)
       .then((replay) => {
-        if (cancelled || lastAppliedReconnectSeqRef.current !== initialReconnect) return;
-        applyReplayPayload(replay, true);
-        replayReadyRef.current = true;
-        if (pendingLiveRef.current.length > 0) {
-          const queued = pendingLiveRef.current;
-          pendingLiveRef.current = [];
-          applyLiveChunkList(queued);
-        }
+        if (cancelled) return;
+        applyReplayPayload(replay);
+        drainBuffer();
       })
       .catch((err) => {
-        if (!cancelled && lastAppliedReconnectSeqRef.current === initialReconnect) {
-          replayReadyRef.current = true;
-          applyLiveChunkList(pendingLiveRef.current);
-          pendingLiveRef.current = [];
-          setError(normalizeCommandError(err).message);
-        }
+        if (cancelled) return;
+        drainBuffer();
+        setError(normalizeCommandError(err).message);
       });
     return () => {
       cancelled = true;
@@ -423,14 +410,16 @@ export function PtySessionView({
     if (!reconnectReplay) return;
     if (reconnectReplay.seq <= lastAppliedReconnectSeqRef.current) return;
     lastAppliedReconnectSeqRef.current = reconnectReplay.seq;
-    applyReplayPayload(reconnectReplay.replay, false);
-    replayReadyRef.current = true;
-    if (pendingLiveRef.current.length > 0) {
-      const queued = pendingLiveRef.current;
-      pendingLiveRef.current = [];
-      applyLiveChunkList(queued);
+    const { replay, seq } = reconnectReplay;
+    // The subscription only carries bytes after the last offset. It is never an initial snapshot.
+    const chunk = { seq, offset: replay.start_offset, dataBase64: replay.data_base64 };
+    if (!replayReadyRef.current) {
+      pendingLiveRef.current.push(chunk);
+      return;
     }
-  }, [reconnectReplay, applyReplayPayload, applyLiveChunkList]);
+    if (replay.truncated && replay.start_offset > (streamEndOffsetRef.current ?? 0)) setTruncated(true);
+    applyLiveChunkList([chunk]);
+  }, [reconnectReplay, applyLiveChunkList]);
 
   // Buffer or append live PTY output chunks monotonically using exact UTF-8 byte offsets
   useEffect(() => {
