@@ -1055,3 +1055,225 @@ test('R7: Global Inbox hides trigger at 0 items across rail/collapsed/focus/laun
   await expect(inbox).toHaveCount(0);
   expect(pageErrors).toEqual([]);
 });
+
+test('R13: Global Inbox mark-read suppresses background PTY repaint loops, excludes working state, supports failed mark-read, re-arms on OSC133/view/exit, and preserves blocking bell', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  await page.addInitScript(() => {
+    Object.assign(window, {
+      __moreSessions: [
+        { id: 's-bg', toolId: 'claude_code', projectId: null, directory: 'C:/work/bg', mode: 'normal', running: true, exitCode: null, startedAt: Date.now() - 25_000 },
+        { id: 's-bell', toolId: 'codex', projectId: null, directory: 'C:/work/bell', mode: 'normal', running: true, exitCode: null, startedAt: Date.now() - 20_000 },
+      ],
+    });
+  });
+
+  await installWorkbenchMock(page);
+  await page.addInitScript(() => {
+    const origInvoke = (window as unknown as { __TAURI_INTERNALS__: { invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> } }).__TAURI_INTERNALS__.invoke;
+    (window as unknown as { __TAURI_INTERNALS__: { invoke: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> } }).__TAURI_INTERNALS__.invoke = async (cmd, args) => {
+      if (cmd === 'replay_workbench_session') {
+        const replayed = ((window as unknown as { __replayedIds?: string[] }).__replayedIds ??= []);
+        if (typeof args?.sessionId === 'string' && !replayed.includes(args.sessionId)) replayed.push(args.sessionId);
+      }
+      return origInvoke(cmd, args);
+    };
+  });
+
+  await page.goto('/');
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
+  await expect(page.locator('[data-session-id="s1"]')).toBeVisible();
+  await expect.poll(async () => page.evaluate(() => (window as unknown as { __replayedIds?: string[] }).__replayedIds ?? [])).toEqual(
+    expect.arrayContaining(['s-bg', 's-bell']),
+  );
+
+  const trigger = page.locator('[data-inbox-trigger]').first();
+  const inbox = page.locator('[data-global-inbox]');
+
+  // 1. While background PTY is actively working (outputActive=true), it is NOT classified as done-unread;
+  // once output settles (1.5s idle window), it enters the "done" section.
+  await page.evaluate(() => {
+    (window as unknown as { __output: (text: string, sessionId?: string) => void }).__output('step 1 working...\r\n', 's-bg');
+  });
+  await expect(page.locator('[data-session-id="s-bg"]')).toHaveAttribute('title', /正在输出|输出中|运行中|处理中|Streaming|Working/);
+  await expect(page.locator('[data-inbox-trigger]')).toHaveCount(0);
+
+  await expect(trigger).toBeVisible();
+  await trigger.click();
+  await expect(inbox.locator('[data-inbox-section="done"] [data-inbox-item="s-bg"]')).toBeVisible();
+
+  // 2. Single-item mark-read clears s-bg and hides trigger; repeated background TUI repaints/heartbeats must NOT bring it back!
+  await inbox.locator('[data-inbox-mark-read="s-bg"]').click();
+  await expect(page.locator('[data-inbox-trigger]')).toHaveCount(0);
+  await expect(inbox.locator('[data-inbox-empty]')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(inbox).toHaveCount(0);
+
+  for (let tick = 1; tick <= 3; tick += 1) {
+    await page.evaluate((n) => {
+      (window as unknown as { __output: (text: string, sessionId?: string) => void }).__output(`\x1b[2K\rheartbeat 00:0${n}\r\n`, 's-bg');
+    }, tick);
+    await page.waitForTimeout(250);
+  }
+  await page.waitForTimeout(2000);
+  await expect(page.locator('[data-inbox-trigger]')).toHaveCount(0);
+  await page.keyboard.press('Control+Shift+I');
+  await expect(inbox.locator('[data-inbox-empty]')).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  // 3. Explicit OSC 133 command completion (C -> D) un-mutes dismissed PTY and surfaces it again!
+  await page.evaluate(() => {
+    (window as unknown as { __output: (text: string, sessionId?: string) => void }).__output('\x1b]133;C\x07npm test ok\r\n\x1b]133;D;0\x07', 's-bg');
+  });
+  await expect(trigger).toBeVisible();
+  await trigger.click();
+  await expect(inbox.locator('[data-inbox-section="done"] [data-inbox-item="s-bg"]')).toBeVisible();
+  await inbox.locator('[data-inbox-mark-all]').click();
+  await expect(page.locator('[data-inbox-trigger]')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+
+  // Another plain repaint stays muted after mark-all-read.
+  await page.evaluate(() => {
+    (window as unknown as { __output: (text: string, sessionId?: string) => void }).__output('\x1b[2K\rclock 00:05\r\n', 's-bg');
+  });
+  await page.waitForTimeout(2000);
+  await expect(page.locator('[data-inbox-trigger]')).toHaveCount(0);
+
+  // 4. Viewing s-bg and switching away re-arms unread tracking on subsequent real output.
+  await page.locator('[data-session-id="s-bg"]').click();
+  await expect(page.locator('[data-session-id="s-bg"]')).toHaveAttribute('aria-selected', 'true');
+  await page.locator('[data-session-id="s1"]').click();
+  await expect(page.locator('[data-session-id="s1"]')).toHaveAttribute('aria-selected', 'true');
+
+  await page.evaluate(() => {
+    (window as unknown as { __output: (text: string, sessionId?: string) => void }).__output('new work after view\r\n', 's-bg');
+  });
+  await expect(trigger).toBeVisible();
+  await trigger.click();
+  await expect(inbox.locator('[data-inbox-section="done"] [data-inbox-item="s-bg"]')).toBeVisible();
+  await inbox.locator('[data-inbox-mark-read="s-bg"]').click();
+  await expect(page.locator('[data-inbox-trigger]')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+
+  // 5. Process exit with non-zero code (running: true -> false) un-mutes s-bg into "failed" section,
+  // where single mark-read & mark-all-read are available and clear both inbox and Dock attention badge!
+  await page.evaluate(() => {
+    (window as unknown as { __exit: (code: number | null, sessionId?: string) => void }).__exit(1, 's-bg');
+  });
+  await expect(trigger).toBeVisible();
+  await trigger.click();
+  const failedRow = inbox.locator('[data-inbox-section="failed"] [data-inbox-item="s-bg"]');
+  await expect(failedRow).toBeVisible();
+  await expect(inbox.locator('[data-inbox-mark-all]')).toBeVisible();
+  await expect(failedRow.locator('[data-inbox-mark-read="s-bg"]')).toBeVisible();
+  await failedRow.locator('[data-inbox-mark-read="s-bg"]').click();
+  await expect(inbox.locator('[data-inbox-section="failed"]')).toHaveCount(0);
+  await expect(page.locator('[data-inbox-trigger]')).toHaveCount(0);
+  await expect.poll(async () => page.evaluate(() => {
+    const snaps = (window as unknown as { __attentionSnapshots?: Array<{ sessions?: Array<{ sessionId: string; reason: string | null }> }> }).__attentionSnapshots ?? [];
+    const last = snaps[snaps.length - 1];
+    return (last?.sessions ?? []).filter((item) => item.reason != null).map((item) => item.sessionId);
+  })).not.toContain('s-bg');
+  await page.keyboard.press('Escape');
+
+  // 6. High-priority blocking bell on a previously dismissed session is NEVER swallowed by read-mute.
+  await page.evaluate(() => {
+    (window as unknown as { __output: (text: string, sessionId?: string) => void }).__output('s-bell initial output\r\n', 's-bell');
+  });
+  await expect(trigger).toBeVisible();
+  await trigger.click();
+  await inbox.locator('[data-inbox-mark-read="s-bell"]').click();
+  await expect(page.locator('[data-inbox-trigger]')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+
+  await page.evaluate(() => {
+    (window as unknown as { __output: (text: string, sessionId?: string) => void }).__output('\x07', 's-bell');
+  });
+  await expect(trigger).toBeVisible();
+  await trigger.click();
+  await expect(inbox.locator('[data-inbox-section="blocking"] [data-inbox-item="s-bell"]')).toBeVisible();
+  expect(pageErrors).toEqual([]);
+});
+
+test('R13: Background ACP turn completion re-arms dismissed inbox item, stays excluded while running, and failed ACP clears via mark-all-read', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  const mainSnap = snapshot({
+    id: 'acp-main',
+    toolId: 'codex',
+    directory: 'C:/repos/main',
+    info: { title: 'Main ACP' },
+    timeline: [userMessage('u1', 'Stay here'), agentMessage('a1', 'Ready.')],
+  });
+  const bgSnap = snapshot({
+    id: 'acp-bg',
+    toolId: 'codex',
+    directory: 'C:/repos/bg',
+    state: 'running',
+    info: { title: 'Background ACP' },
+    timeline: [userMessage('u2', 'Run long task')],
+  });
+
+  await installAcpMock(page, { conversations: [mainSnap, bgSnap] });
+  await openAcpWorkbench(page);
+  await expect(page.locator('[data-session-id="acp-main"]')).toHaveAttribute('aria-selected', 'true');
+
+  const emitAcpStatus = (state: 'running' | 'ready' | 'failed', seq: number, endReason: string = '') =>
+    page.evaluate(({ state, seq, endReason }) => {
+      (window as unknown as { __acpEvent: (ev: Record<string, unknown>) => void }).__acpEvent({
+        sessionId: 'acp-bg',
+        seq,
+        kind: 'status',
+        status: {
+          state,
+          foreground: { state: state === 'running' ? 'running' : 'unknown', stopReason: null, insertion: { state: 'none', messageId: null, idempotencyKey: null } },
+          background: { known: false, items: [] },
+          pending: [],
+          lastTurnReason: state === 'ready' ? 'end_turn' : '',
+          endReason,
+        },
+      });
+    }, { state, seq, endReason });
+
+  // While acp-bg is running (working), inbox has 0 items.
+  await expect(page.locator('[data-session-id="acp-bg"] [data-task="working"]')).toBeVisible();
+  await expect(page.locator('[data-inbox-trigger]')).toHaveCount(0);
+
+  // Turn 1 finishes (running -> ready) -> enters "done" section.
+  await emitAcpStatus('ready', 2);
+  const trigger = page.locator('[data-inbox-trigger]').first();
+  await expect(trigger).toBeVisible();
+  await trigger.click();
+  const inbox = page.locator('[data-global-inbox]');
+  await expect(inbox.locator('[data-inbox-section="done"] [data-inbox-item="acp-bg"]')).toBeVisible();
+
+  // Mark read -> disappears and trigger hides.
+  await inbox.locator('[data-inbox-mark-read="acp-bg"]').click();
+  await expect(page.locator('[data-inbox-trigger]')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+
+  // Turn 2 starts (ready -> running) -> still not in inbox while running;
+  // then finishes (running -> ready) -> re-armed and appears in "done" again!
+  await emitAcpStatus('running', 3);
+  await expect(page.locator('[data-session-id="acp-bg"] [data-task="working"]')).toBeVisible();
+  await expect(page.locator('[data-inbox-trigger]')).toHaveCount(0);
+  await emitAcpStatus('ready', 4);
+  await expect(trigger).toBeVisible();
+  await trigger.click();
+  await expect(inbox.locator('[data-inbox-section="done"] [data-inbox-item="acp-bg"]')).toBeVisible();
+  await inbox.locator('[data-inbox-mark-read="acp-bg"]').click();
+  await expect(page.locator('[data-inbox-trigger]')).toHaveCount(0);
+  await page.keyboard.press('Escape');
+
+  // Background ACP fails -> enters "failed" section and clears cleanly via "Mark all read"!
+  await emitAcpStatus('failed', 5, 'failed');
+  await expect(trigger).toBeVisible();
+  await trigger.click();
+  await expect(inbox.locator('[data-inbox-section="failed"] [data-inbox-item="acp-bg"]')).toBeVisible();
+  await inbox.locator('[data-inbox-mark-all]').click();
+  await expect(inbox.locator('[data-inbox-section="failed"]')).toHaveCount(0);
+  await expect(page.locator('[data-inbox-trigger]')).toHaveCount(0);
+  expect(pageErrors).toEqual([]);
+});

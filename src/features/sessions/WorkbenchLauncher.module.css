@@ -436,33 +436,40 @@
 
 .composerFootLead {
   display: flex;
-  flex: 1 1 auto;
+  flex: 1 1 240px;
   align-items: center;
   gap: var(--space-1_5);
   min-width: 0;
+  max-width: 100%;
   overflow-x: auto;
   scrollbar-width: none;
 }
 
 .promptPicker {
   display: inline-flex;
+  flex-wrap: nowrap;
   align-items: center;
   gap: var(--space-1);
+  min-width: 0;
 }
 
 /* The prompt row uses one control size: every button is `sm` height with caption text,
  * matching the send button at the other end of the row (D32). */
 .promptPicker :global(button) {
+  flex: none;
   min-height: var(--control-h-sm);
   font-size: var(--fs-caption);
+  white-space: nowrap;
 }
 
 .promptPickerLabel {
   display: inline-flex;
+  flex: none;
   align-items: center;
   gap: var(--space-1);
   color: var(--text-3);
   font-size: var(--fs-caption);
+  white-space: nowrap;
 }
 
 .composerFootTail {
@@ -470,6 +477,7 @@
   flex: none;
   align-items: center;
   gap: var(--space-2_5);
+  max-width: 100%;
   margin-left: auto;
 }
 
@@ -1239,13 +1247,6 @@
 .composerCard[data-drop-hover] {
   border-color: var(--accent);
   background: color-mix(in srgb, var(--accent) 5%, var(--acp-surface));
-}
-
-.attachBtn[data-variant] {
-  height: var(--control-h-sm);
-  min-height: var(--control-h-sm);
-  font-size: var(--fs-caption);
-  white-space: nowrap;
 }
 
 .attachTray {

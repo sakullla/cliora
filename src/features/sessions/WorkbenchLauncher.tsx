@@ -348,7 +348,6 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
     pendingCaretRef.current = { value, pos };
     setCaretTick((tick) => tick + 1);
   }, []);
-  const fileInputRef = useRef<HTMLInputElement>(null);
   const attachmentSeqRef = useRef(0);
   const [caret, setCaret] = useState(0);
   const [attachError, setAttachError] = useState('');
@@ -1182,7 +1181,6 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                 )}
                 {attachError && <p className={styles.attachError} role="alert">{attachError}</p>}
                 <input
-                  ref={fileInputRef}
                   type="file"
                   multiple
                   hidden
@@ -1191,8 +1189,8 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                     event.target.value = '';
                   }}
                 />
-                <div className={styles.composerFoot}>
-                  <div className={styles.composerFootLead}>
+                <div className={styles.composerFoot} data-launcher-composer-foot="">
+                  <div className={styles.composerFootLead} data-launcher-composer-lead="">
                     <PromptPicker
                       active={active && open}
                       className={styles.promptPicker}
@@ -1202,22 +1200,8 @@ export function WorkbenchLauncher(props: WorkbenchLauncherProps) {
                       workspaces={businessWorkspaces}
                       onPick={(prompt) => onChangeInitialPrompt(initialPrompt ? `${initialPrompt}\n${prompt.body}` : prompt.body)}
                     />
-                    {onChangeInitialAttachments && (
-                      <Button
-                        size="sm"
-                        variant="ghost"
-                        className={styles.attachBtn}
-                        data-launcher-attach=""
-                        aria-label={t('sessions.launcherAttachFile')}
-                        title={t('sessions.launcherAttachFile')}
-                        icon={<Icon name="plus" size={13} />}
-                        onClick={() => fileInputRef.current?.click()}
-                      >
-                        {t('sessions.launcherAttachFile')}
-                      </Button>
-                    )}
                   </div>
-                  <div className={styles.composerFootTail}>
+                  <div className={styles.composerFootTail} data-launcher-composer-tail="">
                     {!isChatSubmit && (
                       <span className={styles.composerHint} aria-hidden="true">
                         {t('sessions.launcherModEnterHint', { shortcut: modLabel })}

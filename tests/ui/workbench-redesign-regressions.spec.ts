@@ -558,3 +558,106 @@ test('R8: redesigned history dialog hides raw ID text while supporting ID search
   await expect(page.locator('[data-acp-body="a1"]')).toBeVisible();
   expect(pageErrors).toEqual([]);
 });
+
+test('R12: launcher composer footer omits attach button, keeps prompts + hint + submit on one row at regular desktop widths, preserves paste image guard, and avoids overflow on narrow viewports', async ({ page }) => {
+  const pageErrors: string[] = [];
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+
+  await installAcpMock(page, {
+    conversations: [
+      snapshot({
+        id: 'a1',
+        directory: 'C:/repos/demo',
+        info: { title: '主会话' },
+        timeline: [userMessage('u1', '核对启动画布底栏排布'), agentMessage('m1', '收到。')],
+      }),
+    ],
+    promptFixtures: [
+      { id: 'p1', title: '代码审查清单', body: '请逐项审查本次变更的边界条件。', favorite: true },
+      { id: 'p2', title: '生成变更说明', body: '总结本次提交的用户可见改动。' },
+      { id: 'p3', title: '排查构建失败', body: '定位当前构建报错并给出最小修复。' },
+    ],
+  });
+
+  await openWorkbench(page);
+  await page.getByRole('button', { name: '新建会话', exact: true }).click();
+  const launcher = page.locator('[data-workbench-launcher]');
+  await expect(launcher).toBeVisible();
+
+  // Wait for quick prompt pills to render in the footer lead area.
+  const foot = launcher.locator('[data-launcher-composer-foot]');
+  const lead = launcher.locator('[data-launcher-composer-lead]');
+  const tail = launcher.locator('[data-launcher-composer-tail]');
+  const submit = launcher.locator('[data-launcher-submit]');
+  await expect(lead.getByRole('button', { name: '代码审查清单' })).toBeVisible();
+  await expect(lead.getByRole('button', { name: '查找提示词' })).toBeVisible();
+
+  // R12: Visible "+ Attach file or image" button is removed in both Chat and Terminal modes.
+  await expect(launcher.locator('[data-launcher-attach]')).toHaveCount(0);
+  await expect(foot).not.toContainText('附加文件或图片');
+
+  const assertSingleRowAtWidth = async (width: number) => {
+    await page.setViewportSize({ width, height: 800 });
+    await expect(lead).toBeVisible();
+    await expect(tail).toBeVisible();
+    const [footBox, leadBox, tailBox, overflow] = await Promise.all([
+      foot.boundingBox(),
+      lead.boundingBox(),
+      tail.boundingBox(),
+      page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
+    ]);
+    expect(footBox).not.toBeNull();
+    expect(leadBox).not.toBeNull();
+    expect(tailBox).not.toBeNull();
+    expect(Math.abs(leadBox!.y - tailBox!.y)).toBeLessThanOrEqual(8);
+    expect(tailBox!.x).toBeGreaterThanOrEqual(leadBox!.x + leadBox!.width - 1);
+    expect(footBox!.height).toBeLessThanOrEqual(48);
+    expect(overflow).toBeLessThanOrEqual(0);
+  };
+
+  // Chat mode: single row at regular desktop widths.
+  await assertSingleRowAtWidth(1360);
+  await assertSingleRowAtWidth(1100);
+
+  // Switch to Terminal mode (adds Ctrl+Enter shortcut hint + "打开终端"): still no attach button and stays single row!
+  await launcher.locator('[data-launcher-interaction]').getByRole('radio', { name: /终端/ }).click();
+  await expect(launcher.locator('[data-launcher-attach]')).toHaveCount(0);
+  await expect(tail).toContainText('打开终端');
+  await assertSingleRowAtWidth(1360);
+  await assertSingleRowAtWidth(1100);
+
+  // Clipboard image paste remains functional and terminal mode still blocks with explicit warning (never silently drops).
+  await launcher.locator('[data-launcher-interaction]').getByRole('radio', { name: /对话/ }).click();
+  await launcher.locator('[data-launcher-input]').evaluate((el) => {
+    const dt = new DataTransfer();
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    dt.items.add(new File([pngBytes], 'paste-shot.png', { type: 'image/png' }));
+    const pasteEvent = new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData: dt });
+    el.dispatchEvent(pasteEvent);
+  });
+  await expect(launcher.locator('[data-launcher-attachments]')).toBeVisible();
+  await expect(launcher.locator('[data-launcher-attachments]')).toContainText('paste-shot.png');
+  await expect(submit).toBeEnabled();
+
+  await launcher.locator('[data-launcher-interaction]').getByRole('radio', { name: /终端/ }).click();
+  await expect(launcher.locator('[data-launcher-attachments-blocked]')).toBeVisible();
+  await expect(submit).toBeDisabled();
+  await launcher.locator('[data-launcher-attachments] button').first().click();
+  await expect(launcher.locator('[data-launcher-attachments-blocked]')).toHaveCount(0);
+  await expect(submit).toBeEnabled();
+
+  // Narrow viewports: graceful adaptation with zero horizontal page overflow and submit button fully inside viewport.
+  for (const width of [560, 420]) {
+    await page.setViewportSize({ width, height: 800 });
+    await expect(submit).toBeVisible();
+    const [submitBox, overflow] = await Promise.all([
+      submit.boundingBox(),
+      page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth),
+    ]);
+    expect(submitBox).not.toBeNull();
+    expect(submitBox!.x).toBeGreaterThanOrEqual(0);
+    expect(submitBox!.x + submitBox!.width).toBeLessThanOrEqual(width);
+    expect(overflow).toBeLessThanOrEqual(0);
+  }
+  expect(pageErrors).toEqual([]);
+});

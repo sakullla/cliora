@@ -234,7 +234,7 @@ export function GlobalInboxPanel({
           {totalCount > 0 && <span className={styles.headCount}>{totalCount}</span>}
         </div>
         <div className={styles.headActions}>
-          {grouped.done.length > 0 && (
+          {(grouped.done.length > 0 || grouped.failed.length > 0) && (
             <Button
               size="sm"
               variant="ghost"
@@ -315,7 +315,7 @@ export function GlobalInboxPanel({
                           </span>
                         </span>
                       </button>
-                      {section === 'done' && (
+                      {(section === 'done' || section === 'failed') && (
                         <IconButton
                           size="sm"
                           className={styles.markReadBtn}

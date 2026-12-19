@@ -962,6 +962,53 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   const [canvasWidth, setCanvasWidth] = useState(0);
   const switchableSessionIdsRef = useRef<string[]>([]);
   const [unreadIds, setUnreadIds] = useState<Set<string>>(() => new Set());
+  const [dismissedInboxDoneIds, setDismissedInboxDoneIds] = useState<Set<string>>(() => new Set());
+  const dismissedInboxDoneIdsRef = useRef(dismissedInboxDoneIds);
+  dismissedInboxDoneIdsRef.current = dismissedInboxDoneIds;
+  const previousCommandByIdRef = useRef<Map<string, TerminalCommandState | null>>(new Map());
+  const prevSessionRunningRef = useRef<Map<string, boolean>>(new Map());
+  const dismissInboxReadIds = useCallback((ids: Iterable<string>) => {
+    const toAdd = Array.from(ids);
+    if (!toAdd.length) return;
+    const currentRef = dismissedInboxDoneIdsRef.current;
+    let needsChange = false;
+    for (const id of toAdd) {
+      if (!currentRef.has(id)) { needsChange = true; break; }
+    }
+    if (!needsChange) return;
+    const nextRef = new Set(currentRef);
+    for (const id of toAdd) nextRef.add(id);
+    dismissedInboxDoneIdsRef.current = nextRef;
+    setDismissedInboxDoneIds((current) => {
+      let changed = false;
+      const next = new Set(current);
+      for (const id of toAdd) {
+        if (!next.has(id)) { next.add(id); changed = true; }
+      }
+      return changed ? next : current;
+    });
+  }, []);
+  const clearDismissedInboxReadIds = useCallback((ids: Iterable<string>) => {
+    const toDelete = Array.from(ids);
+    if (!toDelete.length) return;
+    const currentRef = dismissedInboxDoneIdsRef.current;
+    let needsChange = false;
+    for (const id of toDelete) {
+      if (currentRef.has(id)) { needsChange = true; break; }
+    }
+    if (!needsChange) return;
+    const nextRef = new Set(currentRef);
+    for (const id of toDelete) nextRef.delete(id);
+    dismissedInboxDoneIdsRef.current = nextRef;
+    setDismissedInboxDoneIds((current) => {
+      let changed = false;
+      const next = new Set(current);
+      for (const id of toDelete) {
+        if (next.delete(id)) changed = true;
+      }
+      return changed ? next : current;
+    });
+  }, []);
   const [gitContexts, setGitContexts] = useState<Map<string, WorkbenchGitContext | null>>(() => new Map());
   // Keep only the current menu's list, rather than every repository ever visited.
   const [gitWorktrees, setGitWorktrees] = useState<{ anchor: string; trees: WorkbenchWorktree[] } | null>(null);
@@ -1580,6 +1627,14 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       const known = acpStore.known(event.sessionId);
       // Folded with the other events of this frame, then only that session's view renders.
       acpStore.push(event);
+      if (event.kind === 'status' && event.status.state === 'running') {
+        clearDismissedInboxReadIds([event.sessionId]);
+      } else if (event.kind === 'item' && event.item.kind === 'turn') {
+        clearDismissedInboxReadIds([event.sessionId]);
+        if (!activeRef.current || !visibleIdsRef.current.includes(event.sessionId)) {
+          setUnreadIds((current) => toggleInSet(current, event.sessionId, true));
+        }
+      }
       // A conversation this window has not seen yet (another window started it): read the
       // full snapshot rather than rendering a fragment of its event stream.
       if (!known && event.kind !== 'snapshot' && !reading.has(event.sessionId)) {
@@ -1716,7 +1771,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     if (!active) return;
     setUnreadIds((current) => visibleIds.some((id) => current.has(id)) ? new Set([...current].filter((id) => !visibleIds.includes(id))) : current);
     setAttentionIds((current) => visibleIds.some((id) => current.has(id)) ? new Set([...current].filter((id) => !visibleIds.includes(id))) : current);
-  }, [active, visibleIds]);
+    clearDismissedInboxReadIds(visibleIds);
+  }, [active, visibleIds, clearDismissedInboxReadIds]);
   // Returning focus or visibility to the workbench immediately clears bell/unread marks on
   // currently visible sessions and forces an authoritative attention snapshot sync (R8).
   useEffect(() => {
@@ -1726,6 +1782,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       if (shown.length) {
         setAttentionIds((current) => shown.some((id) => current.has(id)) ? new Set([...current].filter((id) => !shown.includes(id))) : current);
         setUnreadIds((current) => shown.some((id) => current.has(id)) ? new Set([...current].filter((id) => !shown.includes(id))) : current);
+        clearDismissedInboxReadIds(shown);
       }
       setAttentionSyncSeq((seq) => seq + 1);
     };
@@ -1738,7 +1795,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       window.removeEventListener('focus', clearVisibleAndSync);
       document.removeEventListener('visibilitychange', onVisibility);
     };
-  }, []);
+  }, [clearDismissedInboxReadIds]);
   useEffect(() => {
     if (!active) return;
     setAttentionSyncSeq((seq) => seq + 1);
@@ -1755,6 +1812,51 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       return new Set([...current].filter((id) => runningIds.has(id)));
     });
   }, [sessions]);
+  // Real process exit (running: true -> false) un-mutes dismissed inbox read state
+  // and marks background confirmed-ended sessions unread (R13).
+  useEffect(() => {
+    const prevMap = prevSessionRunningRef.current;
+    const currentIds = new Set<string>();
+    const exitedIds: string[] = [];
+    const unreadExitedIds: string[] = [];
+    for (const item of sessions) {
+      currentIds.add(item.id);
+      const wasRunning = prevMap.get(item.id);
+      if (wasRunning === true && !item.running) {
+        exitedIds.push(item.id);
+        if ((!activeRef.current || !visibleIdsRef.current.includes(item.id)) && sessionConfirmedEnded(item)) {
+          unreadExitedIds.push(item.id);
+        }
+      }
+      prevMap.set(item.id, item.running);
+    }
+    for (const id of [...prevMap.keys()]) {
+      if (!currentIds.has(id)) prevMap.delete(id);
+    }
+    if (exitedIds.length) clearDismissedInboxReadIds(exitedIds);
+    if (unreadExitedIds.length) {
+      setUnreadIds((current) => {
+        let changed = false;
+        const next = new Set(current);
+        for (const id of unreadExitedIds) {
+          if (!next.has(id)) { next.add(id); changed = true; }
+        }
+        return changed ? next : current;
+      });
+    }
+  }, [sessions, clearDismissedInboxReadIds]);
+  // Prune stale dismissed read-mute records once session/ACP lists settle (R13).
+  useEffect(() => {
+    if (!sessionListSucceeded || !acpListReady) return;
+    const activeSessionIds = new Set<string>();
+    for (const item of sessions) activeSessionIds.add(item.id);
+    for (const id of conversations.keys()) activeSessionIds.add(id);
+    const stale: string[] = [];
+    for (const id of dismissedInboxDoneIdsRef.current) {
+      if (!activeSessionIds.has(id)) stale.push(id);
+    }
+    if (stale.length) clearDismissedInboxReadIds(stale);
+  }, [sessions, conversations, sessionListSucceeded, acpListReady, clearDismissedInboxReadIds]);
   useEffect(() => {
     setSplit((current) => current && current.every((id) => scopedSessions.some((item) => item.id === id)) ? current : null);
   }, [scopedSessions]);
@@ -1779,6 +1881,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
    */
   const acpNoticeRef = useRef(new Map<string, { previous: AcpNoticeState; at: number }>());
   useEffect(() => {
+    const unmuteAcpIds: string[] = [];
+    const unreadAcpIds: string[] = [];
     for (const [id, summary] of conversations) {
       const snapshot = acpStore.get(id)?.snapshot;
       const next: AcpNoticeState = {
@@ -1788,6 +1892,20 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       };
       const entry = acpNoticeRef.current.get(id) ?? null;
       const kind = entry ? acpNoticeEdge(entry.previous, next) : null;
+      if (entry) {
+        const wasRunning = entry.previous.state === 'running' || entry.previous.state === 'stopping';
+        const startedNewTurn = entry.previous.state !== 'running' && next.state === 'running';
+        const finishedTurn = kind === 'turn'
+          || kind === 'disconnected'
+          || (wasRunning && (next.state === 'ready' || next.state === 'ended' || next.state === 'failed'))
+          || (entry.previous.state !== 'failed' && next.state === 'failed');
+        if (startedNewTurn || finishedTurn) {
+          unmuteAcpIds.push(id);
+        }
+        if (finishedTurn && (!activeRef.current || !visibleIdsRef.current.includes(id))) {
+          unreadAcpIds.push(id);
+        }
+      }
       // The first sight of a conversation only records where it already stands.
       const now = Date.now();
       const allowed = kind != null && acpNoticeAllowed({
@@ -1800,9 +1918,20 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       acpNoticeRef.current.set(id, { previous: next, at: allowed ? now : entry?.at ?? 0 });
       if (allowed && kind) playWorkbenchChime(acpNoticeChime(kind));
     }
+    if (unmuteAcpIds.length) clearDismissedInboxReadIds(unmuteAcpIds);
+    if (unreadAcpIds.length) {
+      setUnreadIds((current) => {
+        let changed = false;
+        const next = new Set(current);
+        for (const id of unreadAcpIds) {
+          if (!next.has(id)) { next.add(id); changed = true; }
+        }
+        return changed ? next : current;
+      });
+    }
     // A closed conversation starts over if it ever comes back: nothing is remembered for it.
     for (const id of [...acpNoticeRef.current.keys()]) if (!conversations.has(id)) acpNoticeRef.current.delete(id);
-  }, [conversations, acpStore]);
+  }, [conversations, acpStore, clearDismissedInboxReadIds]);
 
   // WebView2 can resolve a stale container query width; observe the actual workbench instead.
   useEffect(() => {
@@ -2383,6 +2512,20 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       });
     },
     command: (id, value) => {
+      const prev = previousCommandByIdRef.current.get(id) ?? null;
+      if (value) previousCommandByIdRef.current.set(id, value);
+      else previousCommandByIdRef.current.delete(id);
+      if (value) {
+        const commandFinished = prev?.phase === 'running' && (value.phase === 'finished' || (value.finished && !prev.finished));
+        const programFinished = prev?.program?.state === 'working' && value.program?.state !== 'working';
+        const programErrored = prev?.program?.state !== 'error' && value.program?.state === 'error';
+        if ((commandFinished || programFinished || programErrored) && dismissedInboxDoneIdsRef.current.has(id)) {
+          clearDismissedInboxReadIds([id]);
+          if (!activeRef.current || !visibleIdsRef.current.includes(id)) {
+            setUnreadIds((current) => toggleInSet(current, id, true));
+          }
+        }
+      }
       setCommandById((current) => {
         if (current.has(id) && current.get(id) === value) return current;
         const next = new Map(current);
@@ -2392,7 +2535,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     },
     outputActive: (id, isActive) => {
       setActiveOutputIds((current) => toggleInSet(current, id, isActive));
-      if (isActive && !visibleIdsRef.current.includes(id)) setUnreadIds((current) => toggleInSet(current, id, true));
+      if (isActive && !visibleIdsRef.current.includes(id) && !dismissedInboxDoneIdsRef.current.has(id)) {
+        setUnreadIds((current) => toggleInSet(current, id, true));
+      }
     },
     outputWritten: (id) => scheduleFindRefresh(id),
     shortcut: (action) => {
@@ -3416,6 +3561,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       return next;
     });
     setUnreadIds((current) => toggleInSet(current, id, false));
+    clearDismissedInboxReadIds([id]);
+    previousCommandByIdRef.current.delete(id);
+    prevSessionRunningRef.current.delete(id);
     setGitContexts((current) => { if (!current.has(id)) return current; const next = new Map(current); next.delete(id); return next; });
     setReviewStates((current) => { if (!current.has(id)) return current; const next = new Map(current); next.delete(id); return next; });
     setCodeStatuses((current) => { if (!current.has(id)) return current; const next = new Map(current); next.delete(id); return next; });
@@ -4471,6 +4619,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       && target !== 'remote'
       && target !== 'endpoint';
     const outgoing = local && promptSecretTokens(text).length ? await localSessionPrompt(text, session.toolId) : text;
+    clearDismissedInboxReadIds([sessionId]);
     await acp.prompt(sessionId, outgoing, attachments);
   }
 
@@ -4836,6 +4985,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     }
     try {
       await native.writeWorkbenchSession(session.id, encodeBase64(new TextEncoder().encode(rawText)));
+      clearDismissedInboxReadIds([session.id]);
       if (selectedIdRef.current === session.id) handles.current.get(session.id)?.focus();
       return true;
     } catch (error) {
@@ -4917,6 +5067,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     setFeedbackBusy(true);
     try {
       const outcome = await native.twiglaneFeedbackSend(preview.feedbackId, session.id);
+      clearDismissedInboxReadIds([session.id, outcome.sessionId]);
       // 原生解析出的目标会话可能是恢复出来的新 id，面板跟着它走。
       onFeedbackChange?.({ ...preview, sessionId: outcome.sessionId, state: outcome.state });
       setNotice(t('sessions.feedbackSent'));
@@ -6303,7 +6454,6 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     for (const session of allLoaded) {
       const evidence = taskEvidenceOf(session);
       const task = taskStateFor(evidence);
-      const bucket = taskBucketFor(task, evidence);
       const host = libraryHostId(session.projectId, remoteProjects) ?? 'local';
       const targetId = host === 'local' ? 'local' : host;
       const hostLabel = targetId === 'local'
@@ -6312,9 +6462,10 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       const review = reviewStates.get(session.id) ?? null;
       const hasReviewFollowup = (review?.status === 'returned' && !dismissedDeliveryKeys.has(reviewResultKey(review)))
         || (feedback?.sessionId === session.id && feedback.state === 'prepared');
-      const isBlocking = bucket === 'attention' || evidence.attention != null || evidence.bell;
-      const isUnreadFailed = !isBlocking && task === 'error' && evidence.unread;
-      const isDoneUnread = !isBlocking && !isUnreadFailed && !hasReviewFollowup && unreadIds.has(session.id);
+      const isBlocking = task === 'needsYou' || evidence.attention != null || evidence.bell;
+      const isDismissedRead = dismissedInboxDoneIds.has(session.id);
+      const isUnreadFailed = !isBlocking && task === 'error' && evidence.unread && !isDismissedRead;
+      const isDoneUnread = !isBlocking && !isUnreadFailed && !hasReviewFollowup && task !== 'working' && unreadIds.has(session.id) && !isDismissedRead;
 
       let section: GlobalInboxItem['section'] | null = null;
       if (isBlocking) section = 'blocking';
@@ -6358,29 +6509,35 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       if (!activeKeys.has(key)) inboxWaitSinceRef.current.delete(key);
     }
     return items;
-  }, [sessions, conversationRows, remoteProjects, remoteTargets, activeTargetId, reviewStates, dismissedDeliveryKeys, feedback, unreadIds, attentionIds, activeOutputIds, clock, codeStatusReviews, commandById, conversations, customSessionNames, gitContexts, gitRoots, ledger, projects, semanticsById, t, titles, tools]);
+  }, [sessions, conversationRows, remoteProjects, remoteTargets, activeTargetId, reviewStates, dismissedDeliveryKeys, dismissedInboxDoneIds, feedback, unreadIds, attentionIds, activeOutputIds, clock, codeStatusReviews, commandById, conversations, customSessionNames, gitContexts, gitRoots, ledger, projects, semanticsById, t, titles, tools]);
 
   const markInboxDoneRead = useCallback((sessionId: string) => {
+    dismissInboxReadIds([sessionId]);
     setUnreadIds((current) => {
       if (!current.has(sessionId)) return current;
       const next = new Set(current);
       next.delete(sessionId);
       return next;
     });
-  }, []);
+  }, [dismissInboxReadIds]);
 
   const markAllInboxDoneRead = useCallback(() => {
-    const doneIds = new Set(globalInboxItems.filter((item) => item.section === 'done').map((item) => item.sessionId));
-    if (!doneIds.size) return;
+    const clearableIds = new Set(
+      globalInboxItems
+        .filter((item) => item.section === 'done' || item.section === 'failed')
+        .map((item) => item.sessionId),
+    );
+    if (!clearableIds.size) return;
+    dismissInboxReadIds(clearableIds);
     setUnreadIds((current) => {
       let changed = false;
       const next = new Set(current);
-      for (const id of doneIds) {
+      for (const id of clearableIds) {
         if (next.delete(id)) changed = true;
       }
       return changed ? next : current;
     });
-  }, [globalInboxItems]);
+  }, [dismissInboxReadIds, globalInboxItems]);
 
   const jumpToSessionAcrossHosts = useCallback((options: {
     sessionId: string;
