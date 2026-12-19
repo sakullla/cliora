@@ -9666,6 +9666,66 @@ mod refinement_tests {
         }
     }
 
+    #[test]
+    fn checked_guidance_rejects_stale_files_without_cancelling_the_active_turn() {
+        let directory = temp_dir();
+        let path = directory.path().join("note.md");
+        std::fs::write(&path, "test").unwrap();
+        let (io, mut agent) = pair();
+        let worker = std::thread::spawn(move || {
+            v2_open(&mut agent, "files");
+            let first = agent.next_line();
+            assert_eq!(first["method"], "session/prompt");
+            reply(&agent, &first, json!({"messageId":"u-1"}));
+            agent
+        });
+        let id = open(v2_spec(directory.path()), io).unwrap().id;
+        prompt(&id, "start").unwrap();
+        let mut agent = worker.join().unwrap();
+        let target = snapshot_of(&id).foreground.action_turn_id.unwrap();
+        let guide = |prompt| queue(&id, queue::QueueOp::Guide {
+            turn_id: target.clone(), interrupt: true, prompt,
+        });
+        let attachments = vec![AcpAttachment::File { path: "note.md".into() }];
+        let draft = queue::GuidePrompt::Draft {
+            text: "draft".into(), attachments: attachments.clone(), labels: vec![],
+        };
+        let queued = queue(&id, queue::QueueOp::Add {
+            text: "queued".into(), attachments, labels: vec![], immediate: false,
+        }).unwrap().queue;
+        let promote = queue::GuidePrompt::Queued { id: queued.items[0].id.clone() };
+        let assert_rejected = |reason: &str| {
+            for prompt in [draft.clone(), promote.clone()] {
+                let result = guide(prompt);
+                // guide writes session/cancel synchronously before returning.
+                assert!(agent.buffer.is_empty());
+                assert_eq!(agent.inbox.try_recv(), Err(std::sync::mpsc::TryRecvError::Empty), "unexpected cancel");
+                assert!(result.unwrap_err().contains(reason));
+                let snapshot = snapshot_of(&id);
+                assert_eq!(snapshot.state, "running");
+                assert_eq!(snapshot.foreground.action_turn_id.as_ref(), Some(&target));
+                assert_eq!(snapshot.queue, queued);
+            }
+        };
+        std::fs::remove_file(&path).unwrap();
+        assert_rejected("文件不存在");
+        std::fs::create_dir(&path).unwrap();
+        assert_rejected("目标不是普通文件");
+        std::fs::remove_dir(&path).unwrap();
+        std::fs::write(&path, "restored").unwrap();
+        guide(promote).unwrap();
+        assert_eq!(agent.next_line()["method"], "session/cancel");
+        update(&agent, "files", json!({"sessionUpdate":"state_update","state":"idle","stopReason":"cancelled"}));
+        let next = agent.next_line();
+        assert_eq!(next["method"], "session/prompt");
+        assert_eq!(next["params"]["prompt"][0]["text"], "queued");
+        assert_eq!(next["params"]["prompt"][1]["type"], "resource_link");
+        reply(&agent, &next, json!({"messageId":"u-2"}));
+        update(&agent, "files", json!({"sessionUpdate":"state_update","state":"idle","stopReason":"end_turn"}));
+        wait_for(|| (snapshot_of(&id).state == "ready").then_some(()), "附件恢复后可提前发送");
+        close(&id).unwrap();
+    }
+
     fn png_attachment() -> (Vec<u8>, AcpAttachment) {
         let png = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4];
         let encoded = base64::engine::general_purpose::STANDARD.encode(&png);

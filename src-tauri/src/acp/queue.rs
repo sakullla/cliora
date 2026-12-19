@@ -652,29 +652,37 @@ impl Session {
         if self.remote_queue() {
             return Err("远端会话请使用排队发送".into());
         }
-        let native = guard(&self.native_session_id).clone().ok_or("会话尚未连接")?;
-        let cancel_on_wire = {
+        // File resolution, decoding media and sizing the proposed queue must
+        // not block turn completion, approval registration or queue edits.
+        let previous = guard(&self.queue).clone();
+        let mut next = previous.clone();
+        let op = match prompt {
+            GuidePrompt::Draft { text, attachments, labels } => {
+                QueueOp::AddSteer { text, attachments, labels }
+            }
+            GuidePrompt::Queued { id } => {
+                if !next.items.iter().any(|item| item.id == id && !item.editing) {
+                    return Err("排队消息已变更，请刷新后重试".into());
+                }
+                QueueOp::Steer { id }
+            }
+        };
+        apply(&mut next, op)?;
+        let head = next.items.first().ok_or("找不到排队消息")?;
+        validate_queued_prompt(&head.text, &head.attachments)?;
+        self.preflight_guide_attachments(&head.attachments)?;
+        checked_size(&next)?;
+        let committed = next.clone();
+
+        let native = {
             let _order = self.order();
-            let mut next = guard(&self.queue).clone();
-            let op = match prompt {
-                GuidePrompt::Draft { text, attachments, labels } => {
-                    QueueOp::AddSteer { text, attachments, labels }
-                }
-                GuidePrompt::Queued { id } => {
-                    if !next.items.iter().any(|item| item.id == id && !item.editing) {
-                        return Err("排队消息已变更，请刷新后重试".into());
-                    }
-                    QueueOp::Steer { id }
-                }
-            };
-            apply(&mut next, op)?;
-            let head = next.items.first().ok_or("找不到排队消息")?;
-            validate_queued_prompt(&head.text, &head.attachments)?;
-            self.check_attachments(&head.attachments)?;
-            checked_size(&next)?;
+            if *guard(&self.queue) != previous {
+                return Err("排队消息已变更，请刷新后重试".into());
+            }
+            let native = guard(&self.native_session_id).clone().ok_or("会话尚未连接")?;
             let running = *guard(&self.state) == "running";
             let supports_native = self.native_steer_supported();
-            let cancel = {
+            {
                 let mut slot = guard(&self.turn);
                 let turn = slot.as_mut().ok_or("当前轮次已结束")?;
                 let live = running && !turn.cancel_requested && turn.phase == super::TurnPhase::Sent;
@@ -684,18 +692,17 @@ impl Session {
                 if interrupt {
                     turn.cancel_requested = true;
                 }
-                *guard(&self.queue) = next.clone();
-                interrupt
-            };
+                *guard(&self.queue) = committed;
+            }
             if interrupt {
                 *guard(&self.state) = "stopping";
                 *guard(&self.stopping_since) = Some(super::now_epoch_ms());
                 self.publish_status();
             }
             self.queue_changed(&next);
-            cancel
+            native
         };
-        if cancel_on_wire && self.current_turn_id() == target {
+        if interrupt && self.current_turn_id() == target {
             let params = match self.version() {
                 WireVersion::V1 => protocol::v1::cancel(&native),
                 WireVersion::V2 => protocol::v2::cancel(&native),

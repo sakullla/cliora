@@ -223,6 +223,21 @@ impl Session {
         Ok(())
     }
 
+    /// Check that each file can at least be linked before interrupting a turn.
+    /// Do not read contents or authorize outside paths here. file_block resolves
+    /// the path again and handles approval under the new turn.
+    pub(super) fn preflight_guide_attachments(&self, attachments: &[AcpAttachment]) -> Result<(), String> {
+        self.check_attachments(attachments)?;
+        for attachment in attachments {
+            if let AcpAttachment::File { path } = attachment {
+                let target = safe_fs::resolve_target(&self.directory, &self.requested_path(path), Expect::File)
+                    .map_err(|error| format!("无法附带文件 {path}：{error}"))?;
+                file_uri(target.path())?;
+            }
+        }
+        Ok(())
+    }
+
     /// The prompt's content blocks and the labels the timeline shows. Runs
     /// under the turn: a file outside the directory waits for its approval.
     pub(super) fn prompt_blocks(
