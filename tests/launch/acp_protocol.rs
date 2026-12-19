@@ -824,21 +824,9 @@ fn v2_fork_and_close_ack_wait_prevent_self_occupancy_while_preserving_real_exter
         locks1.lock().unwrap().insert("v2-parent-lock".into());
         reply(&agent1, &created, json!({ "sessionId": "v2-parent-lock" }));
 
-        let fork = agent1.next_line();
-        assert_eq!(fork["method"], "session/fork");
-        assert_eq!(fork["params"]["sessionId"], "v2-parent-lock");
-        locks1.lock().unwrap().insert("v2-fork-lock".into());
-        reply(&agent1, &fork, json!({ "sessionId": "v2-fork-lock" }));
-
-        // Fork release must wait for session/close acknowledgement even with async unlock latency.
-        let close_fork = agent1.next_line();
-        assert_eq!(close_fork["method"], "session/close");
-        assert_eq!(close_fork["params"]["sessionId"], "v2-fork-lock");
-        std::thread::sleep(Duration::from_millis(40));
-        locks1.lock().unwrap().remove("v2-fork-lock");
-        reply(&agent1, &close_fork, json!({}));
-
-        // Tab close must also wait (bounded) for session/close ack before dropping writer.
+        // Under R14 Launch fork, Process 1 never receives session/fork or fork
+        // session/close; its next request is tab close waiting (bounded) for
+        // session/close ack before dropping writer.
         let close_parent = agent1.next_line();
         assert_eq!(close_parent["method"], "session/close");
         assert_eq!(close_parent["params"]["sessionId"], "v2-parent-lock");
@@ -852,40 +840,54 @@ fn v2_fork_and_close_ack_wait_prevent_self_occupancy_while_preserving_real_exter
     let p1 = open(start1, io1).unwrap();
     assert!(locks.lock().unwrap().contains("v2-parent-lock"));
 
-    // Fork while Process 1 stays live.
+    // Launch fork while Process 1 stays live returns AcpForkSource without
+    // touching Process 1 or locking the forked session in Process 1.
     let envelope = match fork_session_prepare(&p1.id, None, None, None).unwrap() {
         ForkTarget::Launch(env) => env,
         ForkTarget::Endpoint(_) => panic!("expected launch target"),
     };
-    assert_eq!(envelope.resume_native_id.as_deref(), Some("v2-fork-lock"));
-    assert!(!locks.lock().unwrap().contains("v2-fork-lock"), "v2 分叉后必须同步等待释放锁");
+    assert_eq!(envelope.resume_native_id, None, "Launch 分叉由子进程直接执行 session/fork，不预先回填 resume_native_id");
+    let fork_source = envelope.fork_source.clone().expect("Launch 分叉必须携带 fork_source");
+    assert_eq!(fork_source.source_native_id, "v2-parent-lock");
+    assert!(!locks.lock().unwrap().contains("v2-fork-lock"), "父进程不得提前持有分叉会话锁");
     assert!(locks.lock().unwrap().contains("v2-parent-lock"), "父会话锁必须保留");
 
-    // Process 2 resumes v2-fork-lock while Process 1 stays live.
+    // Process 2 executes session/fork directly (and same-process replay) while Process 1 stays live.
     let dir2 = temp_dir();
     let (io2, mut agent2) = pair();
     let locks2 = Arc::clone(&locks);
     let worker2 = std::thread::spawn(move || {
-        initialize_v2(&mut agent2, json!({ "session": { "resume": {} } }));
-        let resume = agent2.next_line();
-        assert_eq!(resume["method"], "session/resume");
-        let target = resume["params"]["sessionId"].as_str().unwrap().to_owned();
-        if !locks2.lock().unwrap().insert(target.clone()) {
-            refuse(&agent2, &resume, -32602, "Invalid request: This Codex session is in use by another Codex client", Value::Null);
-            return;
-        }
-        reply(&agent2, &resume, json!({}));
+        initialize_v2(&mut agent2, json!({ "session": { "fork": {}, "resume": {} } }));
+        let fork = agent2.next_line();
+        assert_eq!(fork["method"], "session/fork");
+        assert_eq!(fork["params"]["sessionId"], "v2-parent-lock");
+        assert!(
+            locks2.lock().unwrap().insert("v2-fork-lock".into()),
+            "分叉会话锁必须首次由子进程独占获取"
+        );
+        reply(&agent2, &fork, json!({ "sessionId": "v2-fork-lock" }));
+
+        // Same-process history replay belongs to Process 2 itself (zero cross-client lock conflict).
+        let replay = agent2.next_line();
+        assert_eq!(replay["method"], "session/resume");
+        assert_eq!(replay["params"]["sessionId"], "v2-fork-lock");
+        assert!(locks2.lock().unwrap().contains("v2-fork-lock"));
+        reply(&agent2, &replay, json!({}));
+        update(&agent2, "v2-fork-lock", json!({ "sessionUpdate": "replay_complete" }));
+
         let close_req = agent2.next_line();
         assert_eq!(close_req["method"], "session/close");
-        locks2.lock().unwrap().remove(&target);
+        assert_eq!(close_req["params"]["sessionId"], "v2-fork-lock");
+        locks2.lock().unwrap().remove("v2-fork-lock");
         reply(&agent2, &close_req, json!({}));
     });
     let mut start2 = spec(dir2.path());
     start2.protocol = ProtocolPreference::Auto;
-    start2.resume_native_id = envelope.resume_native_id.clone();
-    let p2 = open(start2, io2).expect("v2 进程 1 存活时，进程 2 恢复分叉会话必须成功");
+    let p2 = open_fork(start2, fork_source, io2).expect("v2 进程 1 存活时，子进程直接执行 session/fork 必须成功");
     assert_eq!(p2.resume, "resumed");
+    assert_eq!(p2.native_session_id.as_deref(), Some("v2-fork-lock"));
     close(&p2.id).unwrap();
+    assert!(!locks.lock().unwrap().contains("v2-fork-lock"));
     worker2.join().unwrap();
 
     // Closing Process 1 waits for session/close ack, eliminating immediate-reopen lock race.

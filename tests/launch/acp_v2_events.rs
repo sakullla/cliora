@@ -1922,3 +1922,228 @@ fn v2_subagent_terminal_state_withdraws_only_its_own_pending_and_registers_sessi
     close(&snapshot.id).unwrap();
     worker.join().unwrap();
 }
+
+#[test]
+fn v2_codex_sparse_collab_completion_keeps_subagent_running_and_child_scoped_state_update_with_session_id_settles() {
+    let directory = temp_dir();
+    let (io, mut agent) = pair();
+    let (perm1_tx, perm1_rx) = std::sync::mpsc::channel::<Value>();
+    let (perm2_tx, perm2_rx) = std::sync::mpsc::channel::<Value>();
+    let worker = std::thread::spawn(move || {
+        v2_open(&mut agent, "v2-sparse-root");
+        let p = agent.next_line();
+        reply(&agent, &p, json!({ "messageId": "u-1" }));
+
+        // 1) spawnAgent starts in_progress with receiverThreadIds and no agentsStates.
+        update(
+            &agent,
+            "v2-sparse-root",
+            json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "tc-spawn-sparse",
+                "title": "collabAgentToolCall",
+                "status": "in_progress",
+                "_meta": { "codex": { "toolName": "collabAgentToolCall" } },
+                "rawInput": {
+                    "tool": "spawnAgent",
+                    "prompt": "Run checks",
+                    "receiverThreadIds": ["child-sparse-1"]
+                }
+            }),
+        );
+
+        // 2) Child opens a v2 permission request BEFORE sparse completion arrives.
+        agent.send(json!({
+            "jsonrpc": "2.0",
+            "id": 931,
+            "method": "session/request_permission",
+            "params": {
+                "sessionId": "child-sparse-1",
+                "subject": { "toolCall": { "toolCallId": "sparse-perm-1", "kind": "execute", "title": "cargo check" } },
+                "options": [{ "optionId": "allow", "name": "允许", "kind": "allow_once" }]
+            }
+        }));
+
+        // 3) Sparse tool_call_update(status=completed) omits rawInput and agentsStates.
+        update(
+            &agent,
+            "v2-sparse-root",
+            json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "tc-spawn-sparse",
+                "status": "completed"
+            }),
+        );
+        // 4) Completed sendInput without agentsStates and completed subAgentActivity without explicit state.
+        update(
+            &agent,
+            "v2-sparse-root",
+            json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "tc-send-input",
+                "title": "collabAgentToolCall",
+                "status": "completed",
+                "rawInput": {
+                    "tool": "sendInput",
+                    "receiverThreadIds": ["child-sparse-1"],
+                    "message": "Continue checking"
+                }
+            }),
+        );
+        update(
+            &agent,
+            "v2-sparse-root",
+            json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "tc-act-sparse",
+                "title": "subAgentActivity",
+                "status": "completed",
+                "rawInput": {
+                    "agentThreadId": "child-sparse-1",
+                    "agentPath": "/root/checker",
+                    "summary": "Finished step 1"
+                }
+            }),
+        );
+
+        // 5) Provisional spawnAgent (no receiverThreadIds initially) migrating on sparse completed update.
+        update(
+            &agent,
+            "v2-sparse-root",
+            json!({
+                "sessionUpdate": "tool_call",
+                "toolCallId": "tc-spawn-prov",
+                "title": "collabAgentToolCall",
+                "status": "in_progress",
+                "rawInput": {
+                    "tool": "spawnAgent",
+                    "prompt": "Background lint"
+                }
+            }),
+        );
+        update(
+            &agent,
+            "v2-sparse-root",
+            json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "tc-spawn-prov",
+                "status": "completed",
+                "rawOutput": {
+                    "receiverThreadIds": ["child-migrated-1"]
+                }
+            }),
+        );
+
+        // Permission 931 MUST stay open until explicitly answered by user (NOT cancelled!).
+        let ans1 = agent.next_line();
+        let _ = perm1_tx.send(ans1);
+
+        // Child opens a second permission, then terminates via child-scoped subagent_state_update
+        // that ALSO repeats sessionId = "child-sparse-1" in the payload.
+        agent.send(json!({
+            "jsonrpc": "2.0",
+            "id": 932,
+            "method": "session/request_permission",
+            "params": {
+                "sessionId": "child-sparse-1",
+                "subject": { "toolCall": { "toolCallId": "sparse-perm-2", "kind": "execute", "title": "cargo clippy" } },
+                "options": [{ "optionId": "allow", "name": "允许", "kind": "allow_once" }]
+            }
+        }));
+        update(
+            &agent,
+            "child-sparse-1",
+            json!({
+                "sessionUpdate": "subagent_state_update",
+                "sessionId": "child-sparse-1",
+                "state": "failed",
+                "stopReason": "error"
+            }),
+        );
+        let ans2 = agent.next_line();
+        let _ = perm2_tx.send(ans2);
+
+        update(&agent, "child-migrated-1", json!({ "sessionUpdate": "state_update", "state": "idle" }));
+        update(&agent, "v2-sparse-root", json!({ "sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn" }));
+        agent.stay_connected();
+    });
+
+    let mut start = v2_spec(directory.path());
+    start.tool_id = "codex".into();
+    let snapshot = open(start, io).unwrap();
+    prompt_with(&snapshot.id, "验证稀疏协作完成与子会话自身状态更新", &[], None).unwrap();
+
+    // Wait until all sparse updates + migrated child are processed, and verify
+    // child-sparse-1 is STILL running with permission 931 still pending!
+    let (snap_mid, perm1_req_id) = wait_for(
+        || {
+            let current = snapshot_of(&snapshot.id);
+            let migrated_ok = current.timeline.iter().any(|item| {
+                matches!(
+                    item,
+                    AcpTimelineItem::Subagent(s)
+                        if s.session_id == "child-migrated-1" && s.state.as_deref() == Some("running")
+                )
+            });
+            let sub1 = current.timeline.iter().find_map(|item| match item {
+                AcpTimelineItem::Subagent(s) if s.session_id == "child-sparse-1" => Some(s),
+                _ => None,
+            })?;
+            let req_id = tools(&current)
+                .into_iter()
+                .find(|t| t.subagent.as_deref() == Some("child-sparse-1") && t.call_id == "sparse-perm-1")
+                .and_then(|t| t.permission.map(|p| p.request_id))?;
+            if migrated_ok
+                && sub1.title.as_deref() == Some("checker")
+                && sub1.description.as_deref() == Some("Continue checking")
+            {
+                Some((current, req_id))
+            } else {
+                None
+            }
+        },
+        "稀疏完成更新后子任务仍保持 running 且待答权限未被撤回",
+    );
+    let sub1_mid = snap_mid
+        .timeline
+        .iter()
+        .find_map(|item| match item {
+            AcpTimelineItem::Subagent(s) if s.session_id == "child-sparse-1" => Some(s),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(sub1_mid.state.as_deref(), Some("running"), "稀疏 collab/sendInput/activity 完成不得误置 idle");
+
+    // Answer permission 931 -> agent receives selected allow (proving it was never withdrawn).
+    respond_permission(&snapshot.id, &perm1_req_id, Some("allow")).unwrap();
+    let ans1 = perm1_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(ans1["id"], 931);
+    assert_eq!(ans1["result"]["outcome"]["outcome"], "selected");
+
+    // Child-scoped subagent_state_update with sessionId="child-sparse-1" must settle it to failed
+    // and automatically withdraw permission 932!
+    let ans2 = perm2_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(ans2["id"], 932);
+    assert_eq!(ans2["result"]["outcome"]["outcome"], "cancelled");
+
+    wait_until_idle(&snapshot.id, Duration::from_secs(8)).unwrap();
+    let final_snap = snapshot_of(&snapshot.id);
+    assert!(
+        !final_snap.diagnostics.iter().any(|d| d.contains("子会话更新指向会话自身")),
+        "子会话作用域下携带自身 sessionId 的 subagent_state_update 不得被当作自环丢弃：{:?}",
+        final_snap.diagnostics
+    );
+    let sub1_final = final_snap
+        .timeline
+        .iter()
+        .find_map(|item| match item {
+            AcpTimelineItem::Subagent(s) if s.session_id == "child-sparse-1" => Some(s),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(sub1_final.state.as_deref(), Some("failed"));
+    assert_eq!(sub1_final.stop_reason.as_deref(), Some("error"));
+
+    close(&snapshot.id).unwrap();
+    worker.join().unwrap();
+}

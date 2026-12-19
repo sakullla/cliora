@@ -243,7 +243,11 @@ fn normalize_codex_subagent_activity(
         .and_then(|v| str_any(v, &["state", "status"]))
         .and_then(|s| map_subagent_state(Some(s)))
         .or_else(|| output.and_then(|v| str_any(v, &["state", "status"])).and_then(|s| map_subagent_state(Some(s))))
-        .or_else(|| map_subagent_state(update.get("status").and_then(Value::as_str)));
+        .or_else(|| {
+            // An activity tool call completing only means the activity step ended,
+            // never that the subagent itself became idle.
+            map_subagent_state(update.get("status").and_then(Value::as_str)).filter(|s| s != "idle")
+        });
     let summary = input
         .and_then(|v| str_any(v, &["summary", "activity", "message", "lastMessage", "last_message"]))
         .or_else(|| output.and_then(|v| str_any(v, &["summary", "message", "result"])))
@@ -286,6 +290,20 @@ fn normalize_codex_collab_tool(
             "collabagenttoolcall"
                 | "collab_agent_tool_call"
                 | "spawnagent"
+                | "spawn_agent"
+                | "sendinput"
+                | "send_input"
+                | "closeagent"
+                | "close_agent"
+                | "resumeagent"
+                | "resume_agent"
+                | "waitagent"
+                | "wait_agent"
+        )
+    ) || matches!(
+        collab_tool.as_deref(),
+        Some(
+            "spawnagent"
                 | "spawn_agent"
                 | "sendinput"
                 | "send_input"
@@ -378,15 +396,23 @@ fn normalize_codex_collab_tool(
         collab_tool.as_deref(),
         Some("spawnagent" | "spawn_agent" | "subagent" | "run_subagent")
     );
+    let is_continue = matches!(
+        collab_tool.as_deref(),
+        Some("sendinput" | "send_input" | "resumeagent" | "resume_agent")
+    );
     let is_close = matches!(collab_tool.as_deref(), Some("closeagent" | "close_agent"));
     let tool_status = update.get("status").and_then(Value::as_str);
     let state = entry_state.or_else(|| {
         if is_close && tool_status == Some("completed") {
             Some("idle".into())
-        } else if is_spawn && matches!(tool_status, Some("completed" | "in_progress" | "pending") | None) {
+        } else if (is_spawn || is_continue)
+            && matches!(tool_status, Some("completed" | "in_progress" | "pending") | None)
+        {
             Some("running".into())
         } else {
-            map_subagent_state(tool_status)
+            // Never map a generic collabAgentToolCall / wait completion without
+            // explicit agentsStates or closeAgent to subagent `idle`.
+            map_subagent_state(tool_status).filter(|s| matches!(s.as_str(), "failed" | "cancelled"))
         }
     });
 
@@ -582,6 +608,99 @@ mod tests {
                 assert_eq!(subagent.title.as_deref(), Some("code-reviewer"));
                 assert_eq!(subagent.state.as_deref(), Some("running"));
                 assert_eq!(subagent.summary.as_deref(), Some("Reviewing PR diff"));
+            }
+            other => panic!("expected SubagentPatch, got {other:?}"),
+        }
+
+        // Completed activity update without explicit subagent state must NOT mark subagent idle.
+        let activity_done = json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "act-1",
+            "title": "subAgentActivity",
+            "status": "completed",
+            "rawInput": {
+                "agentThreadId": "thread-act-9",
+                "summary": "Finished single grep step"
+            }
+        });
+        match normalize_tool_call(&activity_done) {
+            Some(AcpAdapterProjection::SubagentPatch { subagent, .. }) => {
+                assert_eq!(subagent.state, None, "activity completion must not transition subagent to idle");
+            }
+            other => panic!("expected SubagentPatch, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn collab_sparse_completion_and_continue_calls_never_mark_active_subagent_idle() {
+        // Sparse completion update for a generic collabAgentToolCall (e.g. after spawnAgent):
+        let sparse_done = json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "collab-spawn-1",
+            "title": "collabAgentToolCall",
+            "status": "completed",
+            "_meta": { "codex": { "toolName": "collabAgentToolCall" } }
+        });
+        match normalize_tool_call(&sparse_done) {
+            Some(AcpAdapterProjection::SubagentPatch { subagent, suppress_tool }) => {
+                assert!(suppress_tool);
+                assert_eq!(subagent.state, None, "sparse collab completion must not emit idle");
+            }
+            other => panic!("expected SubagentPatch, got {other:?}"),
+        }
+
+        // sendInput / resumeAgent completing without agentsStates keeps subagent running:
+        for action in ["sendInput", "resumeAgent"] {
+            let msg = json!({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": format!("collab-{action}"),
+                "title": "collabAgentToolCall",
+                "status": "completed",
+                "rawInput": {
+                    "tool": action,
+                    "receiverThreadIds": ["thread-sub-202"]
+                }
+            });
+            match normalize_tool_call(&msg) {
+                Some(AcpAdapterProjection::SubagentPatch { subagent, .. }) => {
+                    assert_eq!(subagent.state.as_deref(), Some("running"), "{action} completion must keep running");
+                }
+                other => panic!("expected SubagentPatch for {action}, got {other:?}"),
+            }
+        }
+
+        // wait completing without agentsStates leaves state untouched (None):
+        let wait_no_states = json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "collab-wait-1",
+            "title": "collabAgentToolCall",
+            "status": "completed",
+            "rawInput": {
+                "tool": "wait",
+                "receiverThreadIds": ["thread-sub-202"]
+            }
+        });
+        match normalize_tool_call(&wait_no_states) {
+            Some(AcpAdapterProjection::SubagentPatch { subagent, .. }) => {
+                assert_eq!(subagent.state, None, "wait without agentsStates must not emit idle");
+            }
+            other => panic!("expected SubagentPatch, got {other:?}"),
+        }
+
+        // closeAgent completing explicitly transitions to idle:
+        let close_done = json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "collab-close-1",
+            "title": "collabAgentToolCall",
+            "status": "completed",
+            "rawInput": {
+                "tool": "closeAgent",
+                "receiverThreadIds": ["thread-sub-202"]
+            }
+        });
+        match normalize_tool_call(&close_done) {
+            Some(AcpAdapterProjection::SubagentPatch { subagent, .. }) => {
+                assert_eq!(subagent.state.as_deref(), Some("idle"));
             }
             other => panic!("expected SubagentPatch, got {other:?}"),
         }

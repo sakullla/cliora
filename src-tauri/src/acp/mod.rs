@@ -3161,6 +3161,15 @@ impl Session {
                     }
                 }
             }
+            if let Some(src_raw_input) = src.get("rawInput").and_then(Value::as_object) {
+                if !dst.contains_key("rawInput") {
+                    dst.insert("rawInput".to_owned(), Value::Object(src_raw_input.clone()));
+                } else if let Some(dst_raw_input) = dst.get_mut("rawInput").and_then(Value::as_object_mut) {
+                    for (k, v) in src_raw_input {
+                        dst_raw_input.entry(k.clone()).or_insert_with(|| v.clone());
+                    }
+                }
+            }
         }
         merged
     }
@@ -3185,6 +3194,17 @@ impl Session {
         for key in ["name", "toolName", "title", "_meta"] {
             if let Some(value) = update.get(key) {
                 map.insert(key.to_owned(), value.clone());
+            }
+        }
+        if let Some(raw_input) = update.get("rawInput").or_else(|| update.get("input")).and_then(Value::as_object) {
+            let mut input_id = serde_json::Map::new();
+            for key in ["tool", "action", "type"] {
+                if let Some(value) = raw_input.get(key).filter(|v| v.is_string()) {
+                    input_id.insert(key.to_owned(), value.clone());
+                }
+            }
+            if !input_id.is_empty() {
+                map.insert("rawInput".to_owned(), Value::Object(input_id));
             }
         }
         Value::Object(map)
@@ -3415,18 +3435,26 @@ impl Session {
                 let (entry, migrated_provisional) = {
                     let mut timeline = guard(&self.timeline);
                     let mut migrated = false;
+                    let existing_subagent = match timeline.get(&timeline::subagent_item_id(&target_session_id)) {
+                        Some(AcpTimelineItem::Subagent(existing)) => Some(existing.clone()),
+                        _ => None,
+                    };
                     // Carry forward earlier metadata if migrating from provisional call_id.
                     if let Some(prev) = prev_id.as_deref().filter(|p| *p != target_session_id.as_str()) {
                         let prev_item_id = timeline::subagent_item_id(prev);
                         if let Some(AcpTimelineItem::Subagent(old)) = timeline.get(&prev_item_id).cloned() {
                             merge_subagent_fallback_metadata(&mut patch, &old);
+                            if !patch.contains_key("state")
+                                && existing_subagent.as_ref().and_then(|e| e.state.as_deref()).is_none()
+                            {
+                                if let Some(v) = &old.state {
+                                    patch.insert("state".into(), Value::String(v.clone()));
+                                }
+                            }
                             migrated = timeline.remove(&prev_item_id);
                         }
                     }
-                    let existing_load_state = match timeline.get(&timeline::subagent_item_id(&target_session_id)) {
-                        Some(AcpTimelineItem::Subagent(existing)) => existing.load_state.clone(),
-                        _ => None,
-                    };
+                    let existing_load_state = existing_subagent.and_then(|e| e.load_state);
                     if existing_load_state.is_none() && patch.contains_key("referenceSessionId") {
                         patch.insert("loadState".into(), Value::String("idle".into()));
                     }
@@ -4708,6 +4736,10 @@ impl Session {
             self.diagnostic("子会话更新缺少会话编号，已忽略");
             return;
         };
+        if update_kind == "subagent_state_update" && owner == Some(child) {
+            self.apply_state_update(update, Some(child));
+            return;
+        }
         let native = guard(&self.native_session_id).clone();
         if native.as_deref() == Some(child) || owner == Some(child) {
             self.diagnostic("子会话更新指向会话自身，已忽略");
