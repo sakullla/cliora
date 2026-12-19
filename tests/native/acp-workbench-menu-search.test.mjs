@@ -108,6 +108,13 @@ test('verification requires a check command and actual exit evidence, never pros
   assert.equal(evidence(failed, edit, lint, passed).state, 'passed');
   assert.equal(evidence(failed, edit, lint, passed).stale, false);
   assert.equal(evidence(passed, edit, lint).state, 'unknown');
+  const compile = 'tsc --ignoreConfig --showConfig false --noEmit --noResolve --skipLibCheck missing-fixture-0221.ts';
+  const actualFailure = evidence(call(compile, 'Exit code: 2'), lint);
+  assert.equal(actualFailure.state, 'failed');
+  assert.equal(actualFailure.checks[0].exitCode, 2);
+  assert.equal(evidence(call(compile, 'Exit code: 0')).state, 'passed');
+  assert.equal(evidence(call('npx tsc --showConfig true', 'Exit code: 0')).state, 'notRun');
+  assert.equal(evidence(call('npx tsc --showConfig', 'Exit code: 2'), lint).state, 'unknown');
   for (const cmd of ['npx tsc --showConfig', 'tsc --listFilesOnly', 'tsc -b --dry',
     'npx vitest list', 'jest --showConfig', 'go test -list=.', 'pytest --fixtures',
     'go test -n ./...', 'make test -n', 'make check -ns', 'make test --just-print']) {

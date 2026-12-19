@@ -81,23 +81,29 @@ function commandOf(call: AcpToolCall) {
 // another program's success cannot establish the exit status of a check.
 function checkKind(command: string | null) {
   if (!command || command.endsWith('…')) return 'unknown';
-  if (/(?:^|\s)(?:--(?:help|version|list|listTests|list-tests|listFilesOnly|showConfig|show-config|print-config|collect-only|co|dry-run|dryRun|no-run|init)|-h)(?:[\s=]|$)/i.test(command)) return 'other';
+  const direct = /^(?:(?:npm|pnpm|yarn|bun)(?: run)? (?:test|verify|check|typecheck|lint|build)(?::[\w:-]+)?|cargo (?:test|check|clippy|build)|(?:npx )?(?:playwright test|jest|vitest|tsc|eslint)|node --test|(?:python3? -m )?pytest|python3? -m unittest|go test|dotnet test|make (?:test|check))(?=\s|$)/.test(command);
+  const compound = /[;&|\r\n<>\x60]/.test(command) || command.includes('$(');
+  if (compound || /^(?:bash|sh|zsh|cmd|pwsh|powershell)\b/i.test(command)) {
+    return direct || /\b(?:test|verify|check|lint|build|pytest|vitest|jest)\b/.test(command) ? 'unknown' : 'other';
+  }
+  if (!direct) return 'other';
+  // TypeScript accepts a separate boolean after a switch. Disabling a
+  // reporting option still runs the compiler. Keep the original retry key.
+  const tsc = /^(?:npx )?tsc\s/.test(command);
+  const args = command.split(/\s+/).map(arg => arg.replace(/^(['"])(.*)\1$/, '$2'));
+  const options = args.filter((arg, i) => !(tsc && args[i + 1] === 'false'
+    && /^--(?:showConfig|listFilesOnly|dry|clean|help|version|init)$/i.test(arg)));
+  if (options.some(arg => /^(?:--(?:help|version|list|listTests|list-tests|listFilesOnly|showConfig|show-config|print-config|collect-only|co|dry-run|dryRun|no-run|init)|-h)(?:=|$)/i.test(arg))) return 'query';
   // Short options are tool-specific. For example pytest -n runs workers,
   // whereas make -n and go test -n only print what would be executed.
-  const args = command.split(/\s+/);
   if (/^(?:npx )?vitest\s+(?:list|init|help)(?:\s|$)/.test(command)
-    || (/^(?:npx )?tsc\s/.test(command) && args.some(arg => /^(?:--dry|--clean|-v)$/i.test(arg)))
+    || (tsc && options.some(arg => /^(?:--dry|--clean|-v)$/i.test(arg)))
     || (/^(?:python3? -m )?pytest\s/.test(command) && args.some(arg => /^--fixtures(?:-per-test)?$/.test(arg)))
     || (/^go test\s/.test(command) && args.some(arg => /^--?(?:c|n|list|help|test\.list)(?:=|$)/.test(arg)))
     || (/^make\s/.test(command) && args.some(arg => /^(?:-[a-zA-Z]*[nqtv][a-zA-Z]*|--(?:just-print|recon|question|touch))$/.test(arg)))
     || (/^(?:npm|pnpm|yarn|bun|(?:npx )?(?:jest|vitest|eslint))\s/.test(command) && args.includes('-v'))
-    || args.includes('-V')) return 'other';
-  const direct = /^(?:(?:npm|pnpm|yarn|bun)(?: run)? (?:test|verify|check|typecheck|lint|build)(?::[\w:-]+)?|cargo (?:test|check|clippy|build)|(?:npx )?(?:playwright test|jest|vitest|tsc|eslint)|node --test|(?:python3? -m )?pytest|python3? -m unittest|go test|dotnet test|make (?:test|check))(?=\s|$)/.test(command);
-  const compound = /[;&|\r\n<>\x60]/.test(command) || command.includes('$(');
-  if (direct) return compound ? 'unknown' : 'check';
-  if ((compound || /^(?:bash|sh|zsh|cmd|pwsh|powershell)\b/i.test(command))
-    && /\b(?:test|verify|check|lint|build|pytest|vitest|jest)\b/.test(command)) return 'unknown';
-  return 'other';
+    || args.includes('-V')) return 'query';
+  return 'check';
 }
 
 // Timeline tool updates replace the object. Don't rescan historical output on
@@ -133,10 +139,16 @@ export function verificationEvidence(snapshot: Pick<AcpSessionSnapshot, 'timelin
     const add = (command: string | null, exit?: AcpTerminalExit | null, cwd?: string, subagent?: string | null) => {
       const kind = checkKind(command);
       if (kind === 'unknown') ambiguous = true;
-      if (!command || kind !== 'check') return;
+      if (!command || (kind !== 'check' && kind !== 'query')) return;
       const exitCode = links.length ? exit?.exitCode ?? null : reportedCode(item);
       const signal = exit?.signal ?? null;
       const failed = item.status === 'failed' || item.output?.error || signal || (exitCode != null && exitCode !== 0);
+      if (kind === 'query') {
+        // A failed query is not a passing check. Do not hide a possible
+        // execution failure behind a different successful command.
+        if (failed) ambiguous = true;
+        return;
+      }
       const state = failed ? 'failed' : item.status === 'completed' && exitCode === 0 ? 'passed' : 'unknown';
       // A successful retry only supersedes the same check on the same target.
       latest.set(JSON.stringify([command, cwd || commandDirectory(item), item.subagent, subagent]), { state, revision });
