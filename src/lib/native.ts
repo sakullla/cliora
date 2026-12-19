@@ -25,6 +25,8 @@ import type { ConflictPreview, PortableImportReport, PortableItem, PortablePrevi
 import type { QueryConfig, UsageCache, UsagePreset, UsageSample, DeleteQueryResult, DraftTestReport, SaveQueryResult, UsageError, UsageQuery, UsageQueryDraft } from '../types/usage';
 import type { DirectoryReceipt, LocalRemoteAgentInfo, RemoteCliProbe, RemoteDirectoryListing, RemoteHostPlatform, RemoteProbe, RemoteProject, RemoteTarget, RemoteToolStore, RemoteWriteReceipt } from '../types/remote';
 import type { AcpWorktreeChangedEvent, DevicePermission, IssuedPairingTicket, MobileRemoteChangedEvent, MobileRemoteConfigUpdate, MobileRemoteDiagnosis, MobileRemoteStatus, NotifyChannelDraft, NotifyChannelRecord, NotifyDeliveryResult, PairedDeviceRecord, PtyGridState, RemoteAuditEntry } from '../types/mobileRemote';
+import type { GitCommitDraft, GitCommitRequest, GitCommitResult, GitCreatePrRequest, GitCreatePrResult, GitDeliveryStatus, GitMergeWorktreeRequest, GitMergeWorktreeResult, GitPushRequest, GitPushResult } from '../types/gitDelivery';
+import type { WorkspaceFileContent, WorkspaceTreeListing } from '../types/workspaceFiles';
 import i18n, { bindLanguagePersist } from '../i18n';
 import { prepareLocalSecretPrompt } from './secretCommands';
 
@@ -805,6 +807,35 @@ export const native = {
   listWorktreeLedger: () => command<WorktreeLedgerEntry[]>('list_worktree_ledger'),
   inspectWorktreeCleanup: (path: string, excludeSessionId: string | null = null) => command<WorktreeCleanupInspection>('inspect_worktree_cleanup', { path, excludeSessionId }),
   cleanupWorktree: (path: string, confirm: boolean) => command<WorktreeCleanupReport>('cleanup_worktree', { path, confirm }),
+  gitDeliveryStatus: (directory: string) => command<GitDeliveryStatus>('git_delivery_status', { directory }),
+  gitDeliveryDraftCommit: (directory: string) => command<GitCommitDraft>('git_delivery_draft_commit', { directory }),
+  gitDeliveryStage: (directory: string, paths: string[] | null = null) => command<GitDeliveryStatus>('git_delivery_stage', { directory, paths }),
+  gitDeliveryUnstage: (directory: string, paths: string[] | null = null) => command<GitDeliveryStatus>('git_delivery_unstage', { directory, paths }),
+  gitDeliveryCommit: (directory: string, request: GitCommitRequest) => command<GitCommitResult>('git_delivery_commit', { directory, request }),
+  gitDeliveryMergeWorktree: (directory: string, request: GitMergeWorktreeRequest) => command<GitMergeWorktreeResult>('git_delivery_merge_worktree', { directory, request }),
+  gitDeliveryPush: (directory: string, request: GitPushRequest = {}) => command<GitPushResult>('git_delivery_push', { directory, request }),
+  gitDeliveryCreatePr: (directory: string, request: GitCreatePrRequest) => command<GitCreatePrResult>('git_delivery_create_pr', { directory, request }),
+  workspaceListTree: (
+    directory: string,
+    options?: { relativePath?: string | null; showHidden?: boolean; query?: string | null; limit?: number | null },
+  ) => command<WorkspaceTreeListing>('workspace_list_tree', {
+    directory,
+    relativePath: options?.relativePath ?? null,
+    showHidden: options?.showHidden ?? false,
+    query: options?.query ?? null,
+    limit: options?.limit ?? null,
+  }),
+  workspaceReadFile: (
+    directory: string,
+    relativePath: string,
+    options?: { startLine?: number | null; maxLines?: number | null; maxBytes?: number | null },
+  ) => command<WorkspaceFileContent>('workspace_read_file', {
+    directory,
+    relativePath,
+    startLine: options?.startLine ?? null,
+    maxLines: options?.maxLines ?? null,
+    maxBytes: options?.maxBytes ?? null,
+  }),
   setWorkbenchDirectory: (sessionId: string, directory: string) => command<string>('set_workbench_directory', { sessionId, directory }),
   writeWorkbenchSession,
   resizeWorkbenchSession: (sessionId: string, cols: number, rows: number) => command<void>('resize_workbench_session', { sessionId, cols, rows }),

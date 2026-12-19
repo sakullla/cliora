@@ -1,0 +1,328 @@
+.browser {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+  color: var(--text);
+  font-size: var(--acp-fs-meta, 12px);
+}
+
+.toolbar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1_5);
+  padding: var(--space-1_5) var(--space-2_5);
+  border-bottom: 1px solid var(--line);
+  background: var(--acp-surface);
+}
+
+.searchWrap {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: var(--space-1_5);
+  min-width: 0;
+  padding: var(--space-0_75) var(--space-2);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background: var(--acp-canvas);
+  color: var(--text-soft);
+}
+
+.searchInput {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+}
+
+.iconBtn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  flex: none;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-soft);
+  cursor: pointer;
+}
+
+.iconBtn:hover:not(:disabled) {
+  border-color: var(--line);
+  background: var(--acp-surface-subtle);
+  color: var(--text);
+}
+
+.iconBtn[data-active='true'] {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 10%, transparent);
+}
+
+.treeBody {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  padding: var(--space-1_5) var(--space-1);
+}
+
+.treeList {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.treeRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  width: 100%;
+  padding: var(--space-1) var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text);
+  font-size: 12px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.treeRow:hover {
+  background: var(--acp-surface);
+}
+
+.treeRow[data-selected='true'] {
+  background: color-mix(in srgb, var(--accent) 14%, transparent);
+  color: var(--text);
+}
+
+.treeChevron {
+  flex: none;
+  width: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-soft);
+}
+
+.treeName {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+}
+
+.treePathHint {
+  flex: none;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-soft);
+  font-family: var(--font-mono);
+  font-size: 10px;
+}
+
+.viewer {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.viewerHeader {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-1_5);
+  padding: var(--space-1_5) var(--space-2_5);
+  border-bottom: 1px solid var(--line);
+  background: var(--acp-surface);
+}
+
+.viewerTitle {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1_5);
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.viewerPath {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: var(--fw-semibold);
+}
+
+.viewerMeta {
+  flex: none;
+  color: var(--text-soft);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+}
+
+.findBar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-1_5);
+  padding: var(--space-1) var(--space-2_5);
+  border-bottom: 1px solid var(--line);
+  background: var(--acp-surface-subtle);
+}
+
+.findCount {
+  flex: none;
+  color: var(--text-soft);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.selectionBar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: var(--space-1_5) var(--space-2_5);
+  border-bottom: 1px solid color-mix(in srgb, var(--accent) 40%, var(--line));
+  background: color-mix(in srgb, var(--accent) 10%, var(--acp-surface));
+}
+
+.selectionRef {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: var(--fw-semibold);
+  color: var(--text);
+}
+
+.selectionActions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex: none;
+}
+
+.quoteBtn {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: var(--space-0_75) var(--space-2);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-sm);
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: 11px;
+  font-weight: var(--fw-medium);
+  cursor: pointer;
+}
+
+.quoteBtn:hover {
+  filter: brightness(1.06);
+}
+
+.codeScroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  background: var(--acp-canvas);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.5;
+  tab-size: 2;
+}
+
+.codeTable {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.codeRow {
+  transition: background-color var(--fast) var(--ease);
+}
+
+.codeRow[data-selected='true'] {
+  background: color-mix(in srgb, var(--accent) 16%, transparent);
+}
+
+.codeRow[data-find-active='true'] {
+  background: var(--warning-soft);
+}
+
+.lineNumCell {
+  width: 1%;
+  min-width: 40px;
+  padding: 0 var(--space-2);
+  text-align: right;
+  vertical-align: top;
+  user-select: none;
+  color: var(--text-soft);
+  border-right: 1px solid var(--line);
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+}
+
+.lineNumCell:hover {
+  color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
+}
+
+.codeCell {
+  padding: 0 var(--space-2_5);
+  white-space: pre;
+  vertical-align: top;
+  color: var(--text);
+}
+
+.codeCell mark {
+  background: var(--warning-soft);
+  color: var(--warning);
+  border-radius: var(--radius-xs);
+  padding: 0 1px;
+}
+
+.emptyState {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  padding: var(--space-6) var(--space-4);
+  text-align: center;
+  color: var(--text-soft);
+}
+
+.emptyState p {
+  margin: 0;
+  max-width: 260px;
+  line-height: 1.5;
+}
+
+.truncatedBanner {
+  padding: var(--space-1) var(--space-2_5);
+  font-size: 11px;
+  color: var(--text-soft);
+  border-top: 1px solid var(--line);
+}

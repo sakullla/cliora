@@ -30,6 +30,18 @@ import type {
   AcpWorktreeFileDiff,
 } from '../../../types/acp';
 import { AcpDiffDrawer, type AcpDiffDrawerReview } from './AcpDiffDrawer';
+import { AcpFileBrowser } from './AcpFileBrowser';
+import { AcpGitDeliveryPanel } from './AcpGitDeliveryPanel';
+import {
+  extractLatestAgentEditedPath,
+  initialFollowModeState,
+  pauseFollowMode,
+  readSessionFollowPref,
+  reduceFollowOnAgentEdit,
+  resumeFollowMode,
+  writeSessionFollowPref,
+  type FollowModeState,
+} from './followModeModel';
 import { extractTurnOutline, type TurnOutlineStatus } from './turnOutlineModel';
 import { displayPath, fileChipParts } from './acpView';
 import {
@@ -86,8 +98,8 @@ function worktreeUnavailableMessage(reason: AcpWorktreeChanges['reason'], isZh: 
   }
 }
 
-/** What the drawer's overview shows: the changed files, or the conversation outline (ADR-7). */
-export type AcpInspectorView = 'changes' | 'outline';
+/** What the drawer's overview shows: changed files, read-only workspace files (R3), or conversation outline (ADR-7). */
+export type AcpInspectorView = 'changes' | 'files' | 'outline';
 
 const OUTLINE_STATUS_KEYS: Record<Exclude<TurnOutlineStatus, 'done'>, string> = {
   running: 'sessions.acpOutlineStatusRunning',
@@ -179,13 +191,21 @@ export type AcpInspectorProps = {
   onReviewFileDiff?: (scope: AcpReviewScope, path: string) => Promise<AcpReviewFileDiff>;
   onRevertHunk?: (scope: AcpReviewScope, review: AcpReviewFileDiff, hunk: AcpHunkRange) => Promise<AcpHunkRevertResult>;
   reviewRevision?: number;
-  /** Changes or outline; the outline is offered once the conversation has a prompt. */
+  /** Changes, files, or outline; outline is offered once the conversation has a prompt. */
   view?: AcpInspectorView;
   onViewChange?: (view: AcpInspectorView) => void;
   /** The turn in view, highlighted in the outline. */
   activeTurnId?: string | null;
   /** Brings a turn's prompt into view the way Alt+↑/↓ does. */
   onLocateTurn?: (itemId: string) => void;
+  /** Inserts `@relative/path:Lstart-Lend` from the workspace file browser into the ACP composer (R3). */
+  onInsertFileReference?: (reference: string) => void;
+  /** Sends a commit/conflict refinement prompt to the active Agent (R1). */
+  onAskAgentPrompt?: (prompt: string) => void | Promise<void>;
+  /** Latest assistant reply text so Commit form can 1-click backfill Agent refinement (R1). */
+  latestAgentReply?: string | null;
+  /** Incremented externally (e.g. from Cmd+K palette) to toggle Inspector Follow Mode (R4). */
+  followToggleNonce?: number;
 };
 
 const InspectorFileRow = memo(function InspectorFileRow({
@@ -193,6 +213,7 @@ const InspectorFileRow = memo(function InspectorFileRow({
   directory,
   isZh,
   untracked = false,
+  highlighted = false,
   onSelect,
   onLocate,
   onOpenPath,
@@ -202,6 +223,7 @@ const InspectorFileRow = memo(function InspectorFileRow({
   directory: string;
   isZh: boolean;
   untracked?: boolean;
+  highlighted?: boolean;
   onSelect: (entry: ChangedFileEntry) => void;
   onLocate?: (stepId: string) => void;
   onOpenPath?: (path: string) => void;
@@ -213,7 +235,7 @@ const InspectorFileRow = memo(function InspectorFileRow({
   const canLocateRow = Boolean(onLocate && entry.stepId && entry.stepId !== 'worktree');
 
   return (
-    <div className={styles.fileRow} data-acp-inspector-file={entry.path}>
+    <div className={styles.fileRow} data-acp-inspector-file={entry.path} data-follow-target={highlighted || undefined}>
       <button
         type="button"
         className={styles.fileMainBtn}
@@ -321,6 +343,10 @@ export const AcpInspector = memo(function AcpInspector({
   onViewChange,
   activeTurnId = null,
   onLocateTurn,
+  onInsertFileReference,
+  onAskAgentPrompt,
+  latestAgentReply = null,
+  followToggleNonce = 0,
 }: AcpInspectorProps) {
   const { t, i18n } = useTranslation();
   const isZh = (i18n.resolvedLanguage ?? i18n.language ?? 'zh').toLowerCase().startsWith('zh');
@@ -335,6 +361,12 @@ export const AcpInspector = memo(function AcpInspector({
   const [actionError, setActionError] = useState('');
   const [actionErrorKind, setActionErrorKind] = useState<'' | 'twiglane' | 'external'>('');
   const [openingTwiglane, setOpeningTwiglane] = useState(false);
+  const [gitDeliveryOpen, setGitDeliveryOpen] = useState(false);
+  const [followState, setFollowState] = useState<FollowModeState>(() =>
+    initialFollowModeState(readSessionFollowPref(snapshot.id)),
+  );
+  const [followedPath, setFollowedPath] = useState<string | null>(null);
+  const followToggleNonceRef = useRef(followToggleNonce);
 
   // Checkpoint revert preview dialog state
   const [revertDialog, setRevertDialog] = useState<{
@@ -380,7 +412,104 @@ export const AcpInspector = memo(function AcpInspector({
     setActionError('');
     setRevertDialog(null);
     requestedWorktreeDiffRef.current = null;
+    setGitDeliveryOpen(false);
+    setFollowState(initialFollowModeState(readSessionFollowPref(snapshot.id)));
+    setFollowedPath(null);
   }, [snapshot.id]);
+
+  // Toggle Follow Mode when triggered externally (e.g., from Cmd+K Command Palette).
+  useEffect(() => {
+    if (followToggleNonce === followToggleNonceRef.current) return;
+    followToggleNonceRef.current = followToggleNonce;
+    setFollowState((prev) => {
+      const nextEnabled = !prev.enabled;
+      writeSessionFollowPref(snapshot.id, nextEnabled);
+      return initialFollowModeState(nextEnabled);
+    });
+  }, [followToggleNonce, snapshot.id]);
+
+  const latestAgentEdit = useMemo(
+    () => extractLatestAgentEditedPath(liveTimeline),
+    [liveTimeline],
+  );
+
+  // Auto-track Agent-modified files while Follow Mode is enabled and not paused by user.
+  const diffStateRef = useRef(diffState);
+  diffStateRef.current = diffState;
+  useEffect(() => {
+    if (!open || !followState.enabled || !latestAgentEdit) return;
+    const { state: nextState, autoSwitchTo } = reduceFollowOnAgentEdit(followState, latestAgentEdit);
+    if (nextState !== followState) {
+      setFollowState(nextState);
+    }
+    if (autoSwitchTo) {
+      setFollowedPath(autoSwitchTo);
+      if (view !== 'changes' && onViewChange) {
+        onViewChange('changes');
+      }
+      const currentDiff = diffStateRef.current;
+      if (currentDiff) {
+        onDiffStateChange({
+          ...currentDiff,
+          scope: currentDiff.scope === 'worktree' ? 'all' : currentDiff.scope,
+          activePath: autoSwitchTo,
+        });
+      }
+    }
+  }, [open, followState, latestAgentEdit, view, onViewChange, onDiffStateChange]);
+
+  const toggleFollowMode = useCallback(() => {
+    setFollowState((prev) => {
+      const nextEnabled = !prev.enabled;
+      writeSessionFollowPref(snapshot.id, nextEnabled);
+      if (nextEnabled && latestAgentEdit) {
+        setFollowedPath(latestAgentEdit.path);
+        const currentDiff = diffStateRef.current;
+        if (currentDiff) {
+          onDiffStateChange({ ...currentDiff, activePath: latestAgentEdit.path });
+        }
+        return {
+          enabled: true,
+          paused: false,
+          lastFollowedKey: latestAgentEdit.revisionKey,
+          pendingLatestPath: null,
+          pendingLatestKey: null,
+        };
+      }
+      return initialFollowModeState(nextEnabled);
+    });
+  }, [snapshot.id, latestAgentEdit, onDiffStateChange]);
+
+  const pauseFollowByUser = useCallback(() => {
+    setFollowState((prev) => pauseFollowMode(prev));
+  }, []);
+
+  const handleResumeFollow = useCallback(() => {
+    setFollowState((prev) => {
+      const { state: next, jumpTo } = resumeFollowMode(prev, latestAgentEdit);
+      if (jumpTo) {
+        setFollowedPath(jumpTo);
+        if (view !== 'changes' && onViewChange) onViewChange('changes');
+        const currentDiff = diffStateRef.current;
+        if (currentDiff) {
+          onDiffStateChange({ ...currentDiff, activePath: jumpTo });
+        }
+      }
+      return next;
+    });
+  }, [latestAgentEdit, view, onViewChange, onDiffStateChange]);
+
+  const localWorkspaceSupported = Boolean(
+    snapshot.directory
+    && !snapshot.hasSshOwner
+    && snapshot.transport?.target !== 'endpoint',
+  );
+  const gitDeliveryProps = useMemo(() => ({
+    localSupported: localWorkspaceSupported,
+    onAskAgentPrompt,
+    latestAgentReply,
+    onGitChanged: onRefreshWorktree,
+  }), [localWorkspaceSupported, onAskAgentPrompt, latestAgentReply, onRefreshWorktree]);
 
   const worktreeEntries = useMemo(
     () => (worktreeChanges?.available ? worktreeChangesToEntries(worktreeChanges.files, worktreeFileDiffs) : []),
@@ -619,6 +748,9 @@ export const AcpInspector = memo(function AcpInspector({
   }
 
   function openFileDiff(entry: ChangedFileEntry) {
+    if (followState.enabled && followedPath && entry.path !== followedPath) {
+      pauseFollowByUser();
+    }
     onDiffStateChange({
       scope: effectiveFilesScope,
       segmentId: null,
@@ -636,11 +768,45 @@ export const AcpInspector = memo(function AcpInspector({
         : `${isZh ? 'Git 工作树' : 'Git worktree'}${worktreeChanges?.available ? ` (${worktreeEntries.length})` : ''}`,
   })), [availableScopes, t, filesSection.currentTurn.length, filesSection.all.length, isZh, worktreeChanges?.available, worktreeEntries.length]);
 
+  const outlineOffered = Boolean(onViewChange && onLocateTurn) && hasMainPrompt(liveTimeline);
+  const showFiles = view === 'files';
+  const showOutline = outlineOffered && view === 'outline';
+  const effectiveView: AcpInspectorView = showOutline ? 'outline' : showFiles ? 'files' : 'changes';
+  const inspectorViewOptions = useMemo(() => {
+    const opts: Array<{ value: AcpInspectorView; label: string }> = [
+      { value: 'changes', label: t('sessions.acpChangedFilesTitle') },
+      { value: 'files', label: t('sessions.acpFilesTab') },
+    ];
+    if (outlineOffered) {
+      opts.push({ value: 'outline', label: t('sessions.acpOutlineTab') });
+    }
+    return opts;
+  }, [outlineOffered, t]);
+
   if (!open) return null;
 
   const isOverlay = layout === 'overlay' || diffActive;
-  const outlineOffered = Boolean(onViewChange && onLocateTurn) && hasMainPrompt(liveTimeline);
-  const showOutline = outlineOffered && view === 'outline';
+
+  const followPausedBanner = followState.enabled && followState.paused ? (
+    <div className={styles.followBanner} data-acp-follow-paused="" role="status">
+      <span className={styles.followBannerCopy}>
+        <Icon name="eye" size={12} />
+        <span>
+          {followState.pendingLatestPath
+            ? t('sessions.acpFollowPausedWithFile', { file: fileChipParts(snapshot.directory, followState.pendingLatestPath).name })
+            : t('sessions.acpFollowPausedBanner')}
+        </span>
+      </span>
+      <button
+        type="button"
+        className={styles.followResumeBtn}
+        data-acp-follow-resume=""
+        onClick={handleResumeFollow}
+      >
+        {t('sessions.acpFollowResume')}
+      </button>
+    </div>
+  ) : null;
 
   return (
     <>
@@ -729,7 +895,12 @@ export const AcpInspector = memo(function AcpInspector({
                   });
                 }
               }}
-              onSelectPath={(path) => onDiffStateChange({ ...diffState, activePath: path })}
+              onSelectPath={(path) => {
+                if (followState.enabled && path !== activeDiffPath) {
+                  pauseFollowByUser();
+                }
+                onDiffStateChange({ ...diffState, activePath: path });
+              }}
               onClose={onClose}
               onLocateStep={onLocateItem}
               onOpenPath={onOpenPath}
@@ -744,29 +915,34 @@ export const AcpInspector = memo(function AcpInspector({
               revertBusy={Boolean(revertDialog?.reverting) || turnBusy}
               review={activeDiffReview}
               untrackedPaths={diffState.scope === 'worktree' ? untrackedPaths : undefined}
+              gitDelivery={gitDeliveryProps}
+              onUserScrollDiff={pauseFollowByUser}
+              followBanner={followPausedBanner}
             />
           </div>
         ) : (
           <div className={styles.overview} data-acp-inspector-overview="">
             <div className={styles.head}>
               <div className={styles.headTitle}>
-                {outlineOffered ? (
+                {onViewChange ? (
                   <Segmented<AcpInspectorView>
                     size="sm"
                     role="tablist"
                     label={t('sessions.acpInspectorViews')}
-                    value={showOutline ? 'outline' : 'changes'}
-                    options={[
-                      { value: 'changes', label: t('sessions.acpChangedFilesTitle') },
-                      { value: 'outline', label: t('sessions.acpOutlineTab') },
-                    ]}
-                    onChange={(next) => onViewChange?.(next)}
+                    value={effectiveView}
+                    options={inspectorViewOptions}
+                    onChange={(next) => {
+                      if (next !== 'changes' && followState.enabled) {
+                        pauseFollowByUser();
+                      }
+                      onViewChange(next);
+                    }}
                   />
                 ) : <>
                   <Icon name="file" size={14} />
                   <strong>{t('sessions.acpChangedFilesTitle')}</strong>
                 </>}
-                {!showOutline && scopedSummary.files > 0 && (
+                {effectiveView === 'changes' && scopedSummary.files > 0 && (
                   <span className={styles.headStats}>
                     {scopedSummary.added > 0 && <span className={acpStyles.changedFilesAdded}>{t('sessions.acpDiffAdded', { count: scopedSummary.added })}</span>}
                     {scopedSummary.removed > 0 && <span className={acpStyles.changedFilesRemoved}>{t('sessions.acpDiffRemoved', { count: scopedSummary.removed })}</span>}
@@ -774,7 +950,20 @@ export const AcpInspector = memo(function AcpInspector({
                 )}
               </div>
               <div className={styles.headActions}>
-                {!showOutline && onRefreshWorktree && (
+                <button
+                  type="button"
+                  className={styles.followBtn}
+                  data-acp-follow-toggle=""
+                  data-active={followState.enabled || undefined}
+                  data-paused={(followState.enabled && followState.paused) || undefined}
+                  aria-pressed={followState.enabled}
+                  title={t('sessions.acpFollowActiveHint')}
+                  onClick={toggleFollowMode}
+                >
+                  <Icon name={followState.enabled ? 'eye' : 'eyeOff'} size={11} />
+                  <span>{t('sessions.acpFollowToggle')}</span>
+                </button>
+                {effectiveView === 'changes' && onRefreshWorktree && (
                   <button
                     type="button"
                     className={styles.iconBtn}
@@ -800,6 +989,23 @@ export const AcpInspector = memo(function AcpInspector({
               </div>
             </div>
 
+            {followPausedBanner}
+
+            {showFiles && (
+              <AcpFileBrowser
+                directory={snapshot.directory}
+                available={localWorkspaceSupported}
+                unavailableReason={
+                  snapshot.hasSshOwner
+                    ? worktreeUnavailableMessage('ssh_unverified', isZh)
+                    : snapshot.transport?.target === 'endpoint'
+                      ? worktreeUnavailableMessage('endpoint_unsupported', isZh)
+                      : null
+                }
+                onInsertReference={onInsertFileReference}
+              />
+            )}
+
             {showOutline && onLocateTurn && (
               <InspectorOutline
                 snapshot={snapshot}
@@ -808,7 +1014,7 @@ export const AcpInspector = memo(function AcpInspector({
               />
             )}
 
-            {!showOutline && (availableScopes.length > 1 || onOpenTwiglane) && (
+            {effectiveView === 'changes' && (availableScopes.length > 1 || onOpenTwiglane || localWorkspaceSupported) && (
               <div className={styles.scopeBar} data-acp-inspector-scopes="">
                 {availableScopes.length > 1 && (
                   <Segmented<AcpFilesScope>
@@ -818,6 +1024,18 @@ export const AcpInspector = memo(function AcpInspector({
                     options={scopeOptions}
                     onChange={setFilesScope}
                   />
+                )}
+                {localWorkspaceSupported && (
+                  <button
+                    type="button"
+                    className={styles.twiglaneBtn}
+                    data-acp-inspector-git-delivery-toggle=""
+                    aria-expanded={gitDeliveryOpen || effectiveFilesScope === 'worktree'}
+                    onClick={() => setGitDeliveryOpen((v) => !v)}
+                  >
+                    <Icon name="gitWorktree" size={12} />
+                    <span>{t('sessions.gitDeliveryTitle')}</span>
+                  </button>
                 )}
                 {onOpenTwiglane && (
                   <button
@@ -835,7 +1053,7 @@ export const AcpInspector = memo(function AcpInspector({
               </div>
             )}
 
-            {!showOutline && effectiveFilesScope === 'worktree' && worktreeChanges?.available && worktreeChanges.branch && (
+            {effectiveView === 'changes' && effectiveFilesScope === 'worktree' && worktreeChanges?.available && worktreeChanges.branch && (
               <div className={styles.branchRow}>
                 <span className={styles.worktreeBranchChip} data-acp-worktree-branch="">
                   <Icon name="branch" size={11} />
@@ -847,7 +1065,7 @@ export const AcpInspector = memo(function AcpInspector({
               </div>
             )}
 
-            {!showOutline && actionError && (
+            {effectiveView === 'changes' && actionError && (
               <div className={styles.errorBanner} role="alert" data-acp-inspector-error="">
                 <Icon name="alert" size={12} />
                 <span>{actionError}</span>
@@ -880,7 +1098,7 @@ export const AcpInspector = memo(function AcpInspector({
               </div>
             )}
 
-            {!showOutline && scopedFiles.length > INSPECTOR_FILES_FILTER_THRESHOLD && (
+            {effectiveView === 'changes' && scopedFiles.length > INSPECTOR_FILES_FILTER_THRESHOLD && (
               <div className={styles.filterWrap}>
                 <div className={styles.filterBox} data-field-frame="">
                   <Icon name="search" size={12} />
@@ -907,7 +1125,7 @@ export const AcpInspector = memo(function AcpInspector({
               </div>
             )}
 
-            {!showOutline && <div id={scopePanelId} className={styles.body} data-acp-inspector-body="">
+            {effectiveView === 'changes' && <div id={scopePanelId} className={styles.body} data-acp-inspector-body="">
               {effectiveFilesScope === 'worktree' && worktreeLoading && !worktreeChanges ? (
                 <div className={styles.emptyState} data-acp-worktree-loading="">
                   <Icon name="refresh" size={16} />
@@ -938,6 +1156,7 @@ export const AcpInspector = memo(function AcpInspector({
                       directory={snapshot.directory}
                       isZh={isZh}
                       untracked={effectiveFilesScope === 'worktree' && untrackedPaths.has(entry.path)}
+                      highlighted={Boolean(followState.enabled && !followState.paused && followedPath === entry.path)}
                       onSelect={openFileDiff}
                       onLocate={effectiveFilesScope !== 'worktree' ? onLocateItem : undefined}
                       onOpenPath={onOpenPath ? handleOpenFileExternally : undefined}
@@ -967,6 +1186,16 @@ export const AcpInspector = memo(function AcpInspector({
                     </button>
                   )}
                 </div>
+              )}
+              {(gitDeliveryOpen || (effectiveFilesScope === 'worktree' && worktreeChanges?.available)) && (
+                <AcpGitDeliveryPanel
+                  directory={snapshot.directory}
+                  variant="inspector"
+                  localSupported={localWorkspaceSupported}
+                  onAskAgentPrompt={onAskAgentPrompt}
+                  latestAgentReply={latestAgentReply}
+                  onGitChanged={onRefreshWorktree}
+                />
               )}
             </div>}
           </div>

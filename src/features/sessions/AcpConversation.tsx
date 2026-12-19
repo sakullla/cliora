@@ -171,8 +171,11 @@ export type AcpConversationHandle = AcpComposerHandle & {
   openNewWithSummary: (upToTurnId?: string | null) => void;
   openInspector: () => void;
   openChanges: (options?: { preferDiff?: boolean }) => void;
+  openFiles: () => void;
   openOutline: () => void;
   toggleInspector: () => void;
+  toggleFollowMode: () => void;
+  compactContext: () => void;
   revokeAllGrants: () => Promise<void>;
   findMatches: (query: string, caseSensitive?: boolean) => AcpFindMatch[];
   /** Shows a match. A background refresh that lands on the match already shown changes
@@ -528,6 +531,7 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   const [diffState, setDiffState] = useState<AcpInspectorDiffState | null>(null);
   // ADR-7: the drawer's changes/outline switch, and the turn in view while the outline shows.
   const [inspectorView, setInspectorView] = useState<AcpInspectorView>('changes');
+  const [followToggleNonce, setFollowToggleNonce] = useState(0);
   const [activeTurnId, setActiveTurnId] = useState<string | null>(null);
   // ADR-6: the prompt "回到此处" was opened on, and whether its checkpoints are being read.
   const [rewindMessage, setRewindMessage] = useState<AcpMessage | null>(null);
@@ -1510,6 +1514,60 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
     setDiffState(null);
   }, [setInspectorPreference, sessionId, refreshWorktreeChanges]);
 
+  const insertFileReference = useCallback((reference: string) => {
+    const token = reference.trim();
+    if (!token) return;
+    const appendRef = (existing: string) => {
+      if (!existing.trim()) return `${token} `;
+      const sep = /\s$/.test(existing) ? '' : ' ';
+      return `${existing}${sep}${token} `;
+    };
+    const composer = composerRef.current;
+    if (composer) {
+      composer.fillDraft(appendRef(composer.draftText()), { allowHidden: true });
+      composer.focus();
+      return;
+    }
+    writeAcpDraft(sessionId, appendRef(readAcpDraft(sessionId)));
+  }, [sessionId]);
+
+  const askAgentFromDelivery = useCallback(async (prompt: string) => {
+    const text = prompt.trim();
+    if (!text) return;
+    const composer = composerRef.current;
+    if (canSend && !turnBusy) {
+      if (composer?.submitPlainText) {
+        await composer.submitPlainText(text);
+        return;
+      }
+      await onSend(text, []);
+      return;
+    }
+    if (composer) {
+      composer.fillDraft(text, { allowHidden: true });
+      composer.focus();
+    } else {
+      writeAcpDraft(sessionId, text);
+    }
+  }, [canSend, turnBusy, onSend, sessionId]);
+
+  const latestAgentReply = useMemo(() => {
+    const items = snapshot.timeline ?? [];
+    for (let i = items.length - 1; i >= 0; i -= 1) {
+      const item = items[i];
+      if (item.kind === 'message' && item.role === 'agent' && !item.subagent && item.text.trim()) {
+        return item.text;
+      }
+    }
+    return null;
+  }, [snapshot.timeline]);
+
+  const openFiles = useCallback(() => {
+    setDiffState(null);
+    setInspectorView('files');
+    setInspectorPreference(true);
+  }, [setInspectorPreference]);
+
   const openOutline = useCallback(() => {
     setDiffState(null);
     setInspectorView('outline');
@@ -1545,12 +1603,18 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
       setInspectorPreference(true);
     },
     openChanges,
+    openFiles,
     openOutline,
     toggleInspector: () => {
       const next = !inspectorStateRef.current.open;
       if (!next) setDiffState(null);
       setInspectorPreference(next);
     },
+    toggleFollowMode: () => {
+      setInspectorPreference(true);
+      setFollowToggleNonce((n) => n + 1);
+    },
+    compactContext: () => compactContext(),
     revokeAllGrants: async () => {
       const kinds = snapshotRef.current.grants ?? [];
       if (!kinds.length) return;
@@ -2024,6 +2088,10 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
         onViewChange={setInspectorView}
         activeTurnId={activeTurnId}
         onLocateTurn={locateTurnFromInspector}
+        onInsertFileReference={insertFileReference}
+        onAskAgentPrompt={live ? askAgentFromDelivery : undefined}
+        latestAgentReply={latestAgentReply}
+        followToggleNonce={followToggleNonce}
       /></AcpDiffCommentsContext.Provider>
       {showDropOverlay && <div className={styles.dropOverlay} data-acp-drop-overlay="" aria-hidden="true">
         <div className={styles.dropCard}>
