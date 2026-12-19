@@ -305,12 +305,6 @@ export function deriveCapabilities(input: {
 
 export type PermissionProfileValue = 'manual' | 'workspace_safe' | 'auto_yolo';
 
-const PERMISSION_PROFILE_RANK: Readonly<Record<PermissionProfileValue, number>> = {
-  manual: 0,
-  workspace_safe: 1,
-  auto_yolo: 2,
-};
-
 /** Derives effective R14 permission profile for both new and legacy desktop snapshots. */
 export function resolveSessionPermissionProfile(snapshot: {
   permissionProfile?: PermissionProfileValue | null;
@@ -328,8 +322,9 @@ export function resolveSessionPermissionProfile(snapshot: {
 
 /**
  * Evaluates whether a mobile device may switch a session from `current` to `target` (R14):
- * - Emergency brake downgrade to `manual` (or any lower rank) is allowed under `Control`.
- * - Upgrading to `workspace_safe` or `auto_yolo` requires `HighRiskPersistent`.
+ * - Emergency brake switch to `manual` is ALWAYS allowed under `Control`.
+ * - Any non-noop switch to `workspace_safe` or `auto_yolo` (including `auto_yolo -> workspace_safe`)
+ *   is gated by `HighRiskPersistent` (`canUpgradePermissionProfile`), matching backend `authz.rs`.
  * - Runtime-locked adapters (`locked === true`) cannot be switched.
  */
 export function evaluatePermissionProfileSwitch(input: {
@@ -354,8 +349,7 @@ export function evaluatePermissionProfileSwitch(input: {
   if (input.target === input.current) {
     return { allowed: true };
   }
-  const isUpgrade = PERMISSION_PROFILE_RANK[input.target] > PERMISSION_PROFILE_RANK[input.current];
-  if (!isUpgrade) {
+  if (input.target === 'manual') {
     return input.capabilities.canDowngradePermissionProfile
       ? { allowed: true }
       : { allowed: false, reason: 'readonly' };

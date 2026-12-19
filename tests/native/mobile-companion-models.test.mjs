@@ -2367,7 +2367,7 @@ test('M2 R2/R3/R14/R16: Permission profile emergency brake, Git write high-risk 
     'workspace_safe',
   );
 
-  // Emergency brake: downgrade WorkspaceSafe -> Manual is ALWAYS allowed under Control
+  // Emergency brake: switch to Manual is ALWAYS allowed under Control (from WorkspaceSafe or AutoYolo)
   assert.deepEqual(
     evaluatePermissionProfileSwitch({
       current: 'workspace_safe',
@@ -2376,7 +2376,16 @@ test('M2 R2/R3/R14/R16: Permission profile emergency brake, Git write high-risk 
     }),
     { allowed: true },
   );
-  // Upgrade Manual -> WorkspaceSafe blocked without HighRiskPersistent
+  assert.deepEqual(
+    evaluatePermissionProfileSwitch({
+      current: 'auto_yolo',
+      target: 'manual',
+      capabilities: ctrlBasic,
+    }),
+    { allowed: true },
+  );
+  // Any non-noop switch to WorkspaceSafe or AutoYolo (including auto_yolo -> workspace_safe)
+  // requires HighRiskPersistent, matching backend authz.rs
   assert.deepEqual(
     evaluatePermissionProfileSwitch({
       current: 'manual',
@@ -2385,10 +2394,26 @@ test('M2 R2/R3/R14/R16: Permission profile emergency brake, Git write high-risk 
     }),
     { allowed: false, reason: 'high_risk_locked' },
   );
-  // Upgrade allowed with HighRiskPersistent
+  assert.deepEqual(
+    evaluatePermissionProfileSwitch({
+      current: 'auto_yolo',
+      target: 'workspace_safe',
+      capabilities: ctrlBasic,
+    }),
+    { allowed: false, reason: 'high_risk_locked' },
+  );
+  // Both Manual -> WorkspaceSafe and AutoYolo -> WorkspaceSafe allowed with HighRiskPersistent
   assert.deepEqual(
     evaluatePermissionProfileSwitch({
       current: 'manual',
+      target: 'workspace_safe',
+      capabilities: ctrlHighRisk,
+    }),
+    { allowed: true },
+  );
+  assert.deepEqual(
+    evaluatePermissionProfileSwitch({
+      current: 'auto_yolo',
       target: 'workspace_safe',
       capabilities: ctrlHighRisk,
     }),
