@@ -368,6 +368,7 @@ type RowHandlers = {
   onEditSubmit: (message: AcpMessageItem, text: string) => void;
   onEditCancel: () => void;
   onQuoteMessage: (text: string) => void;
+  onOpenSideChat?: (context: { messageId?: string | null; snippet?: string | null; snippetLabel?: string | null }) => void;
   /** Sends the prompt of the last turn again (R9). */
   onRetryTurn: (target: AcpRetryTarget) => void;
   /** Generates the last normally ended turn again on a fork at its prompt (ADR-4). */
@@ -510,6 +511,7 @@ const SegmentRow = memo(function SegmentRow({
           onEditSubmit={handlers.onEditSubmit}
           onEditCancel={handlers.onEditCancel}
           onQuote={canReuse ? handlers.onQuoteMessage : undefined}
+          onSideChat={handlers.onOpenSideChat}
           onOpenPath={onOpenPath}
           onOpenExternal={onOpenExternal}
           resolveImage={resolveImage}
@@ -556,6 +558,7 @@ const SegmentRow = memo(function SegmentRow({
           onKillTerminal={handlers.onKillTerminal}
           onCancelWorkItem={handlers.onCancelWorkItem}
           onOpenPath={onOpenPath}
+          onSideChat={handlers.onOpenSideChat}
           dockedApproval={dockedApprovals}
           onFocusDock={request && canFocusActionDock ? () => handlers.onFocusActionDock?.(request.requestId) : undefined}
           forceOpen={isFindActive || isLocated}
@@ -1039,6 +1042,8 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
   onRegenerateTurn?: (target: AcpRegenerateTarget) => void;
   /** Quotes an agent reply directly into the composer draft (live sessions only). */
   onQuoteMessage?: (text: string) => void;
+  /** Opens ephemeral Side-chat (旁路提问) from a message or tool card (R12). */
+  onOpenSideChat?: (context: { messageId?: string | null; snippet?: string | null; snippetLabel?: string | null }) => void;
   /** Sends the last turn's prompt again; absent while nothing can be sent (a turn runs,
    *  the session is starting, ended or needs a login), which hides the retry actions. */
   onRetryTurn?: (target: AcpRetryTarget) => void;
@@ -1098,6 +1103,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
   onEditResendCancel,
   onRegenerateTurn,
   onQuoteMessage,
+  onOpenSideChat,
   onRetryTurn,
   onQuickTrigger,
   onOpenPromptPicker,
@@ -1308,6 +1314,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
     onEditResendCancel,
     onRegenerateTurn,
     onQuoteMessage,
+    onOpenSideChat,
     onRetryTurn,
     onFocusActionDock,
   });
@@ -1330,6 +1337,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
     onEditResendCancel,
     onRegenerateTurn,
     onQuoteMessage,
+    onOpenSideChat,
     onRetryTurn,
     onFocusActionDock,
   };
@@ -1358,6 +1366,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, {
     onEditCancel: () => handlersRef.current.onEditResendCancel?.(),
     onRegenerateTurn: (target) => handlersRef.current.onRegenerateTurn?.(target),
     onQuoteMessage: (text) => handlersRef.current.onQuoteMessage?.(text),
+    onOpenSideChat: (context) => handlersRef.current.onOpenSideChat?.(context),
     onRetryTurn: (target) => handlersRef.current.onRetryTurn?.(target),
     onLocateItem: (id) => locateItemRef.current(id),
     onFocusActionDock: (requestId) => handlersRef.current.onFocusActionDock?.(requestId),

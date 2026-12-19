@@ -588,6 +588,7 @@ export type AcpSessionCapabilities = {
   close: boolean;
   fork: boolean;
   compact?: boolean;
+  steer?: boolean;
 };
 
 /** One follow-up prompt suggestion published by `prompt_suggestions_update`. */
@@ -869,18 +870,26 @@ export type AcpSessionSnapshot = {
   stoppingSince?: number | null;
 };
 
+/** Whether a queued prompt waits for the current turn to end or steers mid-turn (R11). */
+export type AcpQueueIntent = 'queue' | 'steer';
+
+/** How mid-turn steering is delivered for this session's negotiated capabilities (R11). */
+export type AcpSteerMode = 'native' | 'interruptFallback';
+
 /** One waiting prompt's attachment, as the queue shows it. */
 export type AcpQueuedAttachment = { kind: 'image' | 'audio' | 'file' | string; name: string };
-export type AcpQueuedPrompt = { id: string; text: string; attachments: AcpQueuedAttachment[]; immediate?: boolean; editing?: boolean };
+export type AcpQueuedPrompt = { id: string; text: string; attachments: AcpQueuedAttachment[]; immediate?: boolean; intent?: AcpQueueIntent; steerMode?: AcpSteerMode; blockedByPending?: boolean; editing?: boolean };
 export type AcpQueue = { items: AcpQueuedPrompt[]; paused: boolean; error: string };
 /** One change to the queue. */
 export type AcpQueueOp =
   | { op: 'add'; text: string; attachments: AcpAttachment[]; labels: AcpQueuedAttachment[]; immediate: boolean }
+  | { op: 'addSteer'; text: string; attachments: AcpAttachment[]; labels: AcpQueuedAttachment[] }
   | { op: 'update'; id: string; text: string }
   | { op: 'edit'; id: string | null }
   | { op: 'move'; id: string; delta: -1 | 1 }
   | { op: 'remove'; id: string }
   | { op: 'sendNow'; id: string }
+  | { op: 'steer'; id: string }
   | { op: 'pause' }
   | { op: 'resume' };
 export type AcpQueueChange = { queue: AcpQueue; taken: { id: string; text: string; attachments: AcpAttachment[]; labels: AcpQueuedAttachment[] } | null };

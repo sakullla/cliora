@@ -296,6 +296,7 @@ export const AcpMessage = memo(function AcpMessage({
   onEditSubmit,
   onEditCancel,
   onQuote,
+  onSideChat,
   onOpenPath,
   onOpenExternal,
   resolveImage,
@@ -335,6 +336,8 @@ export const AcpMessage = memo(function AcpMessage({
   onEditCancel?: () => void;
   /** Quote an agent reply directly into the composer draft. */
   onQuote?: (text: string) => void;
+  /** Open ephemeral Side-chat (旁路提问) with this message as context (R12). */
+  onSideChat?: (context: { messageId: string; snippet: string; snippetLabel?: string }) => void;
   /** Open a local file link or inline-code path in the reply, similar to terminal links. */
   onOpenPath?: (target: string, options?: { allowOutside?: boolean }) => Promise<void>;
   /** Open an external http(s) URL from the reply in the default browser. */
@@ -898,7 +901,18 @@ export const AcpMessage = memo(function AcpMessage({
   >
     <Icon name="quote" size={12} />
   </button> : null;
-  const replyTools = (copy || quote) ? <>{quote}{copy}</> : null;
+  const sideChat = (role === 'agent' && !!onSideChat && !streaming && message.text.trim().length > 0) ? <button
+    type="button"
+    className={`${styles.iconAction} ${styles.messageAction}`}
+    data-acp-message-side-chat=""
+    aria-label={t('sessions.sideChatAskMessage')}
+    title={t('sessions.sideChatAskMessage')}
+    onMouseDown={(event) => event.preventDefault()}
+    onClick={() => onSideChat({ messageId: message.id, snippet: message.text })}
+  >
+    <Icon name="chat" size={12} />
+  </button> : null;
+  const replyTools = (copy || quote || sideChat) ? <>{sideChat}{quote}{copy}</> : null;
 
   const plain = <PlainBody text={message.text} query={searchQuery} caseSensitive={searchCase} />;
   return <div

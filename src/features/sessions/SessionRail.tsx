@@ -10,6 +10,7 @@ import { SessionTitle, stableTitle } from './SessionTitle';
 import { placeParts, type PlaceParts } from './railTitle';
 import { ActivityGlyph } from './SessionTerminal';
 import type { WorkbenchSession } from '../../types/launch';
+import type { CompareGroup } from './compare/compareGroupModel';
 import { remoteSessionMayExist, sessionConfirmedEnded } from './sessionState';
 import type { TaskBucket, TaskState } from './sessionTaskState';
 import styles from './SessionWorkbench.module.css';
@@ -241,6 +242,12 @@ export type SessionRailProps = {
   /** Folded project/directory group keys persisted by the workbench (R2). */
   collapsedProjects?: ReadonlySet<string>;
   onToggleProjectGroup?: (groupKey: string) => void;
+  /** Multi-agent parallel Worktree compare groups rendered as collapsible groups (R13). */
+  compareGroups?: readonly CompareGroup[];
+  collapsedCompareGroups?: ReadonlySet<string>;
+  onToggleCompareGroup?: (groupId: string) => void;
+  onOpenCompareSummary?: (groupId: string) => void;
+  onFocusCompareGroup?: (groupId: string) => void;
   /** Opens the direct-chat launcher prefilled for a specific project/directory group. */
   onNewSessionForProject?: (prefill: RailProjectPrefill) => void;
   /** Row currently undergoing inline frontend rename, if any (R4). */
@@ -280,7 +287,7 @@ export type SessionRailProps = {
  * The session list is memoised: the workbench re-renders for many reasons, and the list only
  * has to follow the facts it shows.
  */
-export const SessionRail = memo(function SessionRail({ sessions, total, inboxSlot, collapsedProjects, onToggleProjectGroup, onNewSessionForProject, renamingSessionId = null, onCommitRename, onCancelRename, running, ended, search, selectedId, narrow, slim, docked = false, drawer = false, busy, canLaunch, endedCollapsed, archivedCollapsed = true, onSearch, onSelect, onNewSession, onOpenMenu, onRemove, onClearEnded, onClearArchived, onToggleSlim, onToggleEnded, onToggleArchived, onReorder }: SessionRailProps) {
+export const SessionRail = memo(function SessionRail({ sessions, total, inboxSlot, collapsedProjects, onToggleProjectGroup, compareGroups = [], collapsedCompareGroups, onToggleCompareGroup, onOpenCompareSummary, onFocusCompareGroup, onNewSessionForProject, renamingSessionId = null, onCommitRename, onCancelRename, running, ended, search, selectedId, narrow, slim, docked = false, drawer = false, busy, canLaunch, endedCollapsed, archivedCollapsed = true, onSearch, onSelect, onNewSession, onOpenMenu, onRemove, onClearEnded, onClearArchived, onToggleSlim, onToggleEnded, onToggleArchived, onReorder }: SessionRailProps) {
   const { t } = useTranslation();
   const listRef = useRef<HTMLDivElement>(null);
   const press = useRef<DragPress | null>(null);
@@ -626,37 +633,116 @@ export const SessionRail = memo(function SessionRail({ sessions, total, inboxSlo
     </div>
 
     <div ref={listRef} className={styles.list} role="tablist" aria-label={t('sessions.listLabel')} aria-orientation={narrow ? 'horizontal' : 'vertical'} data-dragging={drag ? '' : undefined} onKeyDown={onListKeyDown}>
-      {projectGroups.map((group) => <div key={group.key} className={styles.sessionGroup} role="presentation" data-group={group.key} data-group-kind={group.kind}>
-        <div className={styles.groupLabel} role="presentation">
-          {!compact && !narrow
-            ? <button
-                type="button"
-                className={styles.groupToggle}
-                aria-expanded={!group.collapsed}
-                title={group.collapsed ? t('sessions.railGroupExpand', { name: group.label }) : t('sessions.railGroupCollapse', { name: group.label })}
-                onClick={() => onToggleProjectGroup?.(group.key)}
-              >
-                <Icon name="chevronDown" size={11} />
-                <Icon name={group.kind === 'endpoint' ? 'plug' : 'folder'} size={12} className={styles.groupKindIcon} />
-                <span className={styles.groupLabelText}>{group.label}</span>
-                <em>{group.count}</em>
-              </button>
-            : <><span>{group.label}</span>{!compact && <em>{group.count}</em>}</>}
-          {canLaunch && group.prefill && !compact && !narrow && onNewSessionForProject && (
-            <button
-              type="button"
-              className={styles.groupNewBtn}
-              data-group-new={group.key}
-              aria-label={t('sessions.railGroupNewChat', { name: group.label })}
-              title={t('sessions.railGroupNewChat', { name: group.label })}
-              onClick={() => onNewSessionForProject(group.prefill!)}
-            >
-              <Icon name="plus" size={12} />
-            </button>
-          )}
-        </div>
-        {group.visibleItems.map((item) => renderSession(item, group.key, group.label))}
-      </div>)}
+      {(() => {
+        const compareSessionIds = new Set<string>();
+        const renderedCompareGroups = compareGroups
+          .map((group) => {
+            const memberIds = new Set(group.candidates.map((item) => item.sessionId).filter((id): id is string => Boolean(id)));
+            const items = sessions.filter((row) => memberIds.has(row.session.id) && !row.archived);
+            if (!items.length) return null;
+            for (const row of items) compareSessionIds.add(row.session.id);
+            const collapsed = Boolean(collapsedCompareGroups?.has(group.id)) && !narrow && !search.trim();
+            const visibleItems = collapsed ? items.filter((item) => item.session.id === selectedId) : items;
+            return { group, items, visibleItems, collapsed };
+          })
+          .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
+
+        const filteredProjectGroups = compareSessionIds.size > 0
+          ? projectGroups
+              .map((group) => ({
+                ...group,
+                items: group.items.filter((item) => !compareSessionIds.has(item.session.id)),
+                visibleItems: group.visibleItems.filter((item) => !compareSessionIds.has(item.session.id)),
+              }))
+              .filter((group) => group.items.length > 0)
+          : projectGroups;
+
+        return (
+          <>
+            {renderedCompareGroups.map(({ group, items, visibleItems, collapsed }) => (
+              <div key={`compare:${group.id}`} className={styles.sessionGroup} role="presentation" data-group={`compare:${group.id}`} data-group-kind="compare" data-compare-group-id={group.id}>
+                <div className={styles.groupLabel} role="presentation">
+                  {!compact && !narrow
+                    ? <button
+                        type="button"
+                        className={styles.groupToggle}
+                        data-compare-group-toggle={group.id}
+                        aria-expanded={!collapsed}
+                        title={collapsed ? t('sessions.railGroupExpand', { name: group.title }) : t('sessions.railGroupCollapse', { name: group.title })}
+                        onClick={() => onToggleCompareGroup?.(group.id)}
+                      >
+                        <Icon name="chevronDown" size={11} />
+                        <Icon name="migration" size={12} className={styles.groupKindIcon} />
+                        <span className={styles.groupLabelText}>{t('sessions.compareGroupPrefix')} · {group.title}</span>
+                        <em>{items.length}</em>
+                      </button>
+                    : <><span>{group.title}</span>{!compact && <em>{items.length}</em>}</>}
+                  {!compact && !narrow && (
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
+                      {onFocusCompareGroup && (
+                        <button
+                          type="button"
+                          className={styles.groupNewBtn}
+                          data-compare-group-grid={group.id}
+                          aria-label={t('sessions.compareOpenInGrid')}
+                          title={t('sessions.compareOpenInGrid')}
+                          onClick={() => onFocusCompareGroup(group.id)}
+                        >
+                          <Icon name="columns" size={12} />
+                        </button>
+                      )}
+                      {onOpenCompareSummary && (
+                        <button
+                          type="button"
+                          className={styles.groupNewBtn}
+                          data-compare-group-summary={group.id}
+                          aria-label={t('sessions.compareSummaryTitle')}
+                          title={t('sessions.compareSummaryTitle')}
+                          onClick={() => onOpenCompareSummary(group.id)}
+                        >
+                          <Icon name="gitCompare" size={12} />
+                        </button>
+                      )}
+                    </span>
+                  )}
+                </div>
+                {visibleItems.map((item) => renderSession(item, `compare:${group.id}`, group.title))}
+              </div>
+            ))}
+            {filteredProjectGroups.map((group) => <div key={group.key} className={styles.sessionGroup} role="presentation" data-group={group.key} data-group-kind={group.kind}>
+              <div className={styles.groupLabel} role="presentation">
+                {!compact && !narrow
+                  ? <button
+                      type="button"
+                      className={styles.groupToggle}
+                      aria-expanded={!group.collapsed}
+                      title={group.collapsed ? t('sessions.railGroupExpand', { name: group.label }) : t('sessions.railGroupCollapse', { name: group.label })}
+                      onClick={() => onToggleProjectGroup?.(group.key)}
+                    >
+                      <Icon name="chevronDown" size={11} />
+                      <Icon name={group.kind === 'endpoint' ? 'plug' : 'folder'} size={12} className={styles.groupKindIcon} />
+                      <span className={styles.groupLabelText}>{group.label}</span>
+                      <em>{group.items.length}</em>
+                    </button>
+                  : <><span>{group.label}</span>{!compact && <em>{group.items.length}</em>}</>}
+                {canLaunch && group.prefill && !compact && !narrow && onNewSessionForProject && (
+                  <button
+                    type="button"
+                    className={styles.groupNewBtn}
+                    data-group-new={group.key}
+                    aria-label={t('sessions.railGroupNewChat', { name: group.label })}
+                    title={t('sessions.railGroupNewChat', { name: group.label })}
+                    onClick={() => onNewSessionForProject(group.prefill!)}
+                  >
+                    <Icon name="plus" size={12} />
+                  </button>
+                )}
+              </div>
+              {group.visibleItems.map((item) => renderSession(item, group.key, group.label))}
+            </div>)}
+          </>
+        );
+      })()}
       {endedSessions.length > 0 && <div className={styles.sessionGroup} role="presentation" data-group="ended">
         <div className={styles.groupLabel} role="presentation">
           {!compact && !narrow

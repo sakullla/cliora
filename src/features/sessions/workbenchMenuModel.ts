@@ -72,6 +72,8 @@ export type SubmenuPosition = MenuPoint & {
 
 export type StageMoreMenuLabels = {
   acpHistoryOpen: string;
+  acpSideChat?: string;
+  acpSideChatHint?: string;
   acpForkConversation: string;
   acpForkConversationHint: string;
   acpNewWithSummary: string;
@@ -125,6 +127,7 @@ export type StageMoreMenuLabels = {
 
 export type StageMoreMenuCallbacks = {
   onHistory?: () => void;
+  onSideChat?: () => void;
   onFork?: () => void;
   onSummary?: () => void;
   onNewConversation?: () => void;
@@ -496,6 +499,18 @@ export function buildStageMoreMenu(ctx: StageMoreMenuContext): WorkbenchMenuNode
     });
   }
   if (ctx.isAcp) {
+    if (ctx.acpIsLive && labels.acpSideChat) {
+      moreItems.push({
+        kind: 'action',
+        id: 'acp-side-chat',
+        label: labels.acpSideChat,
+        icon: 'chat',
+        disabled: ctx.busy,
+        title: labels.acpSideChatHint,
+        dataAttrs: { 'data-acp-menu-side-chat': '' },
+        onSelect: callbacks?.onSideChat,
+      });
+    }
     if (ctx.acpIsLive && ctx.declaredFork) {
       moreItems.push({
         kind: 'action',

@@ -742,6 +742,8 @@ export const native = {
   restoreWorkbenchSession: (sessionId: string, nativeId: string | null = null) => command<import('../types/launch').WorkbenchRestoreReport>('restore_workbench_session', { sessionId, nativeId }),
   checkpointWorkbenchSessions: () => command<void>('checkpoint_workbench_sessions'),
   forgetWorkbenchRestore: (sessionId: string) => command<void>('forget_workbench_restore', { sessionId }),
+  getWorkbenchGridLayout: () => command<{ topology: string; panes: string[]; ratio: number } | null>('get_workbench_grid_layout'),
+  saveWorkbenchGridLayout: (layout: { topology: string; panes: string[]; ratio: number }) => command<void>('save_workbench_grid_layout', { layout }),
   listRemoteSessions: (targetId?: string) => command<RemoteSessionIndexEntry[]>('list_remote_sessions', { targetId: targetId ?? null }),
   listRemoteHistory: () => command<RemoteSessionIndexEntry[]>('list_remote_history'),
   listRemoteNativeHistory: (targetId: string, refresh = false, options?: RemoteOperationOptions<HistorySession[]>) => remoteCommand<HistorySession[]>('list_remote_native_history', { targetId, refresh }, 'read', options),

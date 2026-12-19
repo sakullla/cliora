@@ -1645,6 +1645,7 @@ impl Session {
     fn emit_pending(&self) {
         let _order = self.order();
         self.emit_update(AcpUpdate::Pending { pending: self.pending_ids() });
+        self.emit_queue_view_ordered();
     }
 
     fn publish_media(&self) {
@@ -1671,6 +1672,9 @@ impl Session {
         };
         let state = *guard(&self.state);
         let stopping_since = if state == "stopping" { *guard(&self.stopping_since) } else { None };
+        let pending = self.pending_ids();
+        let agent = guard(&self.agent).clone();
+        let queue = self.queue_view_for(agent.session_capabilities.steer, !pending.is_empty() || state == "waiting_permission");
         AcpSessionSnapshot {
             id: self.id.clone(),
             has_ssh_owner: self.ssh_owner.is_some(),
@@ -1684,7 +1688,7 @@ impl Session {
             resume: *guard(&self.resume),
             auth_error: guard(&self.auth_error).clone(),
             timeline,
-            pending: self.pending_ids(),
+            pending,
             grants: guard(&self.grants).list(),
             terminals,
             omitted_terminal_ids,
@@ -1693,7 +1697,7 @@ impl Session {
             commands: guard(&self.commands).clone(),
             config: guard(&self.config).clone(),
             info: guard(&self.info).clone(),
-            agent: guard(&self.agent).clone(),
+            agent,
             connection: guard(&self.connection).clone(),
             foreground: guard(&self.foreground).clone(),
             background: guard(&self.background).clone(),
@@ -1706,7 +1710,7 @@ impl Session {
             // carried: two statements the view shows before the user acts.
             services: self.services(),
             transport: guard(&self.transport_status).clone(),
-            queue: self.queue_view(),
+            queue,
             suggestions: guard(&self.suggestions).clone(),
             auto_approve: self.yolo(),
             auto_approve_toggle: self.auto_approve_toggle,
@@ -6711,7 +6715,12 @@ pub fn logout(id: &str, method_id: Option<&str>) -> Result<(), String> {
 /// page), decline or cancel. Opening failure is kept apart from "waiting for
 /// the agent's completion".
 pub fn respond_url_elicitation(id: &str, request_id: &str, action: &str) -> Result<(), String> {
-    lookup(id)?.respond_url_elicitation(request_id, action)
+    let session = lookup(id)?;
+    let result = session.respond_url_elicitation(request_id, action);
+    if result.is_ok() {
+        session.queue_handle_steer();
+    }
+    result
 }
 
 /// Try to open an accepted url elicitation again; the request itself is
@@ -6731,7 +6740,12 @@ pub fn cancel_work_item(id: &str, kind: &str, target: &str, scope: Option<&str>)
 /// Answer an open elicitation form once: accept (with content), decline or
 /// cancel. A late or repeated answer is refused.
 pub fn respond_elicitation(id: &str, request_id: &str, action: &str, content: Option<&Value>) -> Result<(), String> {
-    lookup(id)?.respond_elicitation(request_id, action, content)
+    let session = lookup(id)?;
+    let result = session.respond_elicitation(request_id, action, content);
+    if result.is_ok() {
+        session.queue_handle_steer();
+    }
+    result
 }
 
 /// Files inside the session directory, as relative paths, for `@` references.
@@ -7047,7 +7061,12 @@ pub fn pending_permission_option_kind(
 /// no option withdraws the request. The card is consumed, so a repeated answer
 /// is an error rather than a second protocol reply.
 pub fn respond_permission(id: &str, request_id: &str, option_id: Option<&str>) -> Result<(), String> {
-    lookup(id)?.respond(request_id, option_id)
+    let session = lookup(id)?;
+    let result = session.respond(request_id, option_id);
+    if result.is_ok() {
+        session.queue_handle_steer();
+    }
+    result
 }
 
 /// Answer an out-of-directory approval card: once, for the rest of the
@@ -7055,7 +7074,12 @@ pub fn respond_permission(id: &str, request_id: &str, option_id: Option<&str>) -
 /// answer is an error.
 pub fn respond_access(id: &str, access_id: &str, decision: &str) -> Result<(), String> {
     let answer = AccessAnswer::parse(decision).ok_or("未知的审批答复")?;
-    lookup(id)?.respond_access(access_id, answer)
+    let session = lookup(id)?;
+    let result = session.respond_access(access_id, answer);
+    if result.is_ok() {
+        session.queue_handle_steer();
+    }
+    result
 }
 
 /// Revoke session grants; the next access of each category asks again.
