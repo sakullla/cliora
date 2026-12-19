@@ -693,7 +693,10 @@ fn inspect_status_inner(cwd: &Path, full: bool, hash_worktree: bool) -> GitDeliv
     if !top_out.success {
         return unavailable_status("not_git_repo");
     }
-    let repo_root = top_out.stdout_text().trim().to_owned();
+    let Ok(top) = std::str::from_utf8(&top_out.stdout) else {
+        return unavailable_status("invalid_repo_root");
+    };
+    let repo_root = top.strip_suffix("\r\n").or_else(|| top.strip_suffix('\n')).unwrap_or(top).to_owned();
     if repo_root.is_empty() {
         return unavailable_status("not_git_repo");
     }
@@ -815,17 +818,21 @@ fn validate_git_relative_paths(paths: &[String]) -> Result<Vec<String>, String> 
     }
     let mut out = Vec::with_capacity(paths.len());
     for raw in paths {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+        if raw.is_empty() || raw.contains('\0') {
             return Err("包含无效文件路径".into());
         }
-        let normalized = trimmed.replace('\\', "/");
+        // Porcelain -z returns the literal name. Spaces are significant,
+        // and on Unix a backslash can be part of a file name.
+        #[cfg(windows)]
+        let normalized = raw.replace('\\', "/");
+        #[cfg(not(windows))]
+        let normalized = raw.clone();
         let p = Path::new(&normalized);
         if p.is_absolute() {
             return Err("只允许仓库内的相对路径".into());
         }
         for comp in p.components() {
-            if matches!(comp, Component::ParentDir | Component::RootDir | Component::Prefix(_)) {
+            if !matches!(comp, Component::Normal(_)) {
                 return Err("路径不允许包含上级目录穿越".into());
             }
         }
@@ -851,6 +858,9 @@ fn ensure_available(status: &GitDeliveryStatus) -> Result<(), String> {
 pub fn stage_files(cwd: &Path, paths: Option<&[String]>, expected_revision: Option<&str>) -> Result<GitDeliveryStatus, String> {
     let status = inspect_status_inner(cwd, false, paths.is_none());
     ensure_available(&status)?;
+    // Porcelain paths are relative to the worktree root even when the
+    // session was launched in a nested project.
+    let root = delivery_root(&status)?;
 
     if paths.is_none() {
         // An unmerged index can outlive MERGE_HEAD (e.g. stash apply).
@@ -861,12 +871,16 @@ pub fn stage_files(cwd: &Path, paths: Option<&[String]>, expected_revision: Opti
         check_revision(&status, true, expected_revision)?;
     }
     let out = match paths {
-        None => run_git_cmd(cwd, &["add", "-A"], false)?,
+        None => run_git_cmd(root, &["add", "-A"], false)?,
         Some(list) => {
             let valid = validate_git_relative_paths(list)?;
+            if !valid.iter().all(|path| status.unstaged_files.iter()
+                .chain(&status.untracked_files).any(|file| &file.path == path)) {
+                return Err("待暂存的文件已变化，请刷新后重试。".into());
+            }
             let mut args: Vec<&str> = vec!["--literal-pathspecs", "add", "--"];
             args.extend(valid.iter().map(String::as_str));
-            run_git_cmd(cwd, &args, false)?
+            run_git_cmd(root, &args, false)?
         }
     };
     if !out.success {
@@ -875,31 +889,39 @@ pub fn stage_files(cwd: &Path, paths: Option<&[String]>, expected_revision: Opti
     Ok(inspect_status(cwd))
 }
 
-/// Unstage specific files (relative paths) or all staged changes when `paths` is `None`.
+fn delivery_root(status: &GitDeliveryStatus) -> Result<&Path, String> {
+    status.repo_root.as_deref().map(Path::new)
+        .filter(|path| path.is_absolute() && status.index_revision.is_some())
+        .ok_or_else(|| "无法核对 Git 仓库根目录或索引，请刷新后重试。".to_owned())
+}
+
+/// Unstage specific files (relative paths) or all staged changes.
 pub fn unstage_files(cwd: &Path, paths: Option<&[String]>) -> Result<GitDeliveryStatus, String> {
-    let status = inspect_status(cwd);
+    let status = inspect_status_inner(cwd, false, false);
     ensure_available(&status)?;
+    let root = delivery_root(&status)?;
     let has_head = status.head_oid.is_some();
 
     let out = match paths {
         None => {
             if has_head {
-                run_git_cmd(cwd, &["reset", "HEAD", "--"], false)?
+                run_git_cmd(root, &["reset", "HEAD", "--"], false)?
             } else {
-                run_git_cmd(cwd, &["rm", "--cached", "-r", "--ignore-unmatch", "."], false)?
+                run_git_cmd(root, &["rm", "--cached", "-r", "--ignore-unmatch", "."], false)?
             }
         }
         Some(list) => {
             let valid = validate_git_relative_paths(list)?;
-            if has_head {
-                let mut args: Vec<&str> = vec!["reset", "HEAD", "--"];
-                args.extend(valid.iter().map(String::as_str));
-                run_git_cmd(cwd, &args, false)?
-            } else {
-                let mut args: Vec<&str> = vec!["rm", "--cached", "--ignore-unmatch", "--"];
-                args.extend(valid.iter().map(String::as_str));
-                run_git_cmd(cwd, &args, false)?
+            if !valid.iter().all(|path| status.staged_files.iter().any(|file| &file.path == path)) {
+                return Err("已暂存的文件已变化，请刷新后重试。".into());
             }
+            let mut args = if has_head {
+                vec!["--literal-pathspecs", "reset", "HEAD", "--"]
+            } else {
+                vec!["--literal-pathspecs", "rm", "--cached", "--ignore-unmatch", "--"]
+            };
+            args.extend(valid.iter().map(String::as_str));
+            run_git_cmd(root, &args, false)?
         }
     };
     if !out.success {
@@ -1712,6 +1734,53 @@ mod tests {
         let bare_st = inspect_status(bare.path());
         assert!(!bare_st.available);
         assert_eq!(bare_st.reason.as_deref(), Some("bare_repo"));
+    }
+
+    #[test]
+    fn nested_session_uses_literal_repo_paths_in_both_directions() {
+        let repo = tempfile::tempdir().unwrap();
+        let root = repo.path();
+        init_repo(root);
+        let child = root.join("mobile-app");
+        std::fs::create_dir(&child).unwrap();
+        std::fs::write(child.join("README.md"), "nested").unwrap();
+        git(root, &["add", "-A"]);
+        git(root, &["commit", "-m", "nested project"]);
+        std::fs::write(root.join("README.md"), "root edit").unwrap();
+        std::fs::write(child.join("README.md"), "nested edit").unwrap();
+        let root_file = ["README.md".to_owned()];
+        let nested_file = ["mobile-app/README.md".to_owned()];
+        let staged = stage_files(&child, Some(&root_file), None).unwrap();
+        assert_eq!(staged.staged_files.len(), 1);
+        assert_eq!(staged.staged_files[0].path, root_file[0]);
+        assert_eq!(staged.unstaged_files[0].path, nested_file[0]);
+        stage_files(&child, Some(&nested_file), None).unwrap();
+        let remaining = unstage_files(&child, Some(&root_file)).unwrap();
+        assert_eq!(remaining.staged_files.len(), 1);
+        assert_eq!(remaining.staged_files[0].path, nested_file[0]);
+        assert_eq!(remaining.unstaged_files[0].path, root_file[0]);
+        assert!(stage_files(&child, Some(&[".".to_owned()]), None).is_err());
+    }
+
+    #[test]
+    fn unborn_index_preserves_spaces_and_literal_pathspecs_from_subdirectories() {
+        let repo = tempfile::tempdir().unwrap();
+        let root = repo.path();
+        git(root, &["init", "-b", "main"]);
+        let child = root.join("app");
+        std::fs::create_dir(&child).unwrap();
+        for name in [" [ab].txt", " a.txt", "[ab].txt", "app/nested.txt"] {
+            std::fs::write(root.join(name), name).unwrap();
+        }
+        let literal = [" [ab].txt".to_owned()];
+        let staged = stage_files(&child, Some(&literal), None).unwrap();
+        assert_eq!(staged.staged_files.len(), 1);
+        assert_eq!(staged.staged_files[0].path, literal[0]);
+        git(root, &["add", "-A"]);
+        let left = unstage_files(&child, Some(&literal)).unwrap();
+        assert_eq!(left.untracked_files.len(), 1);
+        assert_eq!(left.untracked_files[0].path, literal[0]);
+        assert!(unstage_files(&child, None).unwrap().staged_files.is_empty());
     }
 
     #[test]
