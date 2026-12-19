@@ -7,10 +7,11 @@ use mobile_protocol::{
     AcpHunkRevertOutcomePayload, AcpRevertOutcomePayload, AcpUndoOutcomePayload, ActionAckPayload,
     AuditEventKind, AuditOutcome, DevicePermission, ElicitationAction, ErrorCode,
     HostStatusPayload, LaunchCatalogPayload, OverviewSnapshotPayload, PtyWidthOwner,
-    RemoteAcpAttachment, RemoteAcpForkPrompt, RemoteLaunchInteraction, RemoteLaunchMode,
-    RemoteLaunchRequest, RemoteNotifyChannelStatus, RemotePromptDocument, RemotePromptSummary,
-    RewindTarget, RpcErrorPayload, RpcRequest, RpcResponse, RpcResult, SubscribeResult,
-    TransportKind, WorkbenchSnapshotPayload, PROTOCOL_NAME,
+    RemoteAcpAttachment, RemoteAcpForkPrompt, RemoteGitMergeMode, RemoteLaunchInteraction,
+    RemoteLaunchMode, RemoteLaunchRequest, RemoteNotifyChannelStatus, RemotePermissionProfile,
+    RemotePromptDocument, RemotePromptSummary, RewindTarget, RpcErrorPayload, RpcRequest,
+    RpcResponse, RpcResult, SubscribeResult, TransportKind, WorkbenchSnapshotPayload,
+    PROTOCOL_NAME,
 };
 use serde_json::{json, Value};
 use tauri::AppHandle;
@@ -26,11 +27,19 @@ use crate::mobile_remote::attention::{
     build_remote_project_host_map, collect_live_attention_with_db, resolve_pty_remote_host,
     RemoteProjectHostMap,
 };
-use crate::mobile_remote::events::acp_catch_up;
+use crate::mobile_remote::events::{
+    acp_catch_up, publish_acp_worktree_changed, publish_permission_profile_changed,
+    publish_session_meta_updated,
+};
+use crate::mobile_remote::git_bridge::{self, GitMergeMode};
 use crate::mobile_remote::notify::{redact_url_for_error, send_test_channel};
 use crate::mobile_remote::storage::{
-    get_device, list_notify_channels, load_config, record_audit, unix_now_secs,
+    get_device, get_session_meta, list_notify_channels, load_all_session_meta, load_config,
+    load_session_permission_profile, record_audit, save_session_permission_profile,
+    set_session_archived, set_session_custom_title, unix_now_secs, RemoteSessionMeta,
 };
+use crate::mobile_remote::webpush;
+use crate::mobile_remote::workspace_bridge;
 
 /// Execution context for one authenticated remote RPC call.
 #[derive(Clone)]
@@ -80,15 +89,18 @@ fn dispatch_blocking(ctx: &RpcContext, request: RpcRequest) -> Result<RpcRespons
 
         // --- ACP Read ---
         RpcRequest::AcpListSessions => {
+            let meta_map = load_all_session_meta(&ctx.db);
             let sessions = crate::acp::list()
                 .into_iter()
-                .filter_map(|s| serde_json::to_value(s).ok())
+                .filter_map(|s| serialize_acp_session_with_meta(&ctx.db, &s, meta_map.get(&s.id)))
                 .collect();
             Ok(RpcResponse::AcpSessions { sessions })
         }
         RpcRequest::AcpGetSnapshot { session_id } => {
             let snap = crate::acp::snapshot(&session_id).map_err(map_session_error)?;
-            let value = to_json(&snap)?;
+            let meta = get_session_meta(&ctx.db, &session_id);
+            let value = serialize_acp_session_with_meta(&ctx.db, &snap, meta.as_ref())
+                .ok_or_else(|| RpcErrorPayload::new(ErrorCode::InternalError, "序列化会话快照失败"))?;
             Ok(RpcResponse::AcpSnapshot { session: value })
         }
         RpcRequest::AcpCatchUp {
@@ -759,6 +771,177 @@ fn dispatch_blocking(ctx: &RpcContext, request: RpcRequest) -> Result<RpcRespons
             ErrorCode::InternalError,
             "NotifyChannelTest must be dispatched asynchronously",
         )),
+
+        // --- R2 Git Delivery ---
+        RpcRequest::GitDeliveryStatus { session_id } => handle_git_delivery_status(&session_id),
+        RpcRequest::GitStage {
+            session_id,
+            paths,
+            unstage,
+        } => handle_git_stage(ctx, &session_id, paths.as_deref(), unstage),
+        RpcRequest::GitCommit {
+            session_id,
+            title,
+            body,
+            stage_all,
+        } => handle_git_commit(ctx, &session_id, &title, body.as_deref(), stage_all),
+        RpcRequest::GitPush {
+            session_id,
+            remote,
+            set_upstream,
+        } => handle_git_push(ctx, &session_id, remote.as_deref(), set_upstream),
+        RpcRequest::GitMergeWorktree {
+            session_id,
+            mode,
+            target_branch,
+            keep_conflicts,
+            squash_message,
+        } => handle_git_merge_worktree(
+            ctx,
+            &session_id,
+            mode,
+            target_branch.as_deref(),
+            keep_conflicts,
+            squash_message.as_deref(),
+        ),
+        RpcRequest::GitCreatePr {
+            session_id,
+            title,
+            body,
+            base_branch,
+            draft,
+        } => handle_git_create_pr(
+            ctx,
+            &session_id,
+            &title,
+            body.as_deref(),
+            base_branch.as_deref(),
+            draft,
+        ),
+
+        // --- R3 Shared Read-Only Workspace Files ---
+        RpcRequest::WorkspaceListTree {
+            session_id,
+            relative_path,
+            show_hidden,
+            query,
+            limit,
+        } => handle_workspace_list_tree(
+            &session_id,
+            relative_path.as_deref(),
+            show_hidden,
+            query.as_deref(),
+            limit,
+        ),
+        RpcRequest::WorkspaceReadFile {
+            session_id,
+            relative_path,
+            start_line,
+            max_lines,
+            max_bytes,
+        } => handle_workspace_read_file(
+            &session_id,
+            &relative_path,
+            start_line,
+            max_lines,
+            max_bytes,
+        ),
+
+        // --- R6 Session Maintenance ---
+        RpcRequest::AcpCompact { session_id } => handle_acp_compact(ctx, &session_id),
+        RpcRequest::AcpRenameSession { session_id, title } => {
+            handle_acp_rename_session(ctx, &session_id, &title)
+        }
+        RpcRequest::AcpSetArchived {
+            session_id,
+            archived,
+        } => handle_acp_set_archived(ctx, &session_id, archived),
+        RpcRequest::AcpHistoryList { session_id, cursor } => {
+            let page = crate::acp::native_sessions(&session_id, cursor.as_deref())
+                .map_err(map_session_error)?;
+            let active_native_id = crate::acp::native_session_id(&session_id);
+            let mut val = to_json(&page)?;
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert(
+                    "activeNativeId".to_owned(),
+                    active_native_id.map(Value::String).unwrap_or(Value::Null),
+                );
+            }
+            Ok(RpcResponse::AcpHistoryList { page: val })
+        }
+        RpcRequest::AcpHistoryDelete {
+            session_id,
+            native_id,
+        } => handle_acp_history_delete(ctx, &session_id, &native_id),
+
+        // --- R9 Self-Hosted VAPID Web Push ---
+        RpcRequest::WebPushStatus => {
+            let payload =
+                webpush::mobile_web_push_status(&ctx.db, &AppCredentialStore, &ctx.device_id)
+                    .map_err(|err| RpcErrorPayload::new(ErrorCode::InternalError, err))?;
+            Ok(RpcResponse::WebPushStatus(payload))
+        }
+        RpcRequest::WebPushSubscribe {
+            endpoint,
+            p256dh,
+            auth,
+            label,
+        } => {
+            let cfg = load_config(&ctx.db)
+                .map_err(|err| RpcErrorPayload::new(ErrorCode::InternalError, err))?;
+            if !cfg.web_push_enabled {
+                return Err(RpcErrorPayload::new(
+                    ErrorCode::UnsupportedCapability,
+                    "桌面端尚未启用 Web Push（VAPID），请先在远程控制设置中开启",
+                ));
+            }
+            webpush::upsert_subscription(
+                &ctx.db,
+                &AppCredentialStore,
+                &ctx.device_id,
+                &endpoint,
+                &p256dh,
+                &auth,
+                label.as_deref(),
+                false,
+            )
+            .map_err(|err| RpcErrorPayload::new(ErrorCode::InvalidRequest, err))?;
+            audit_allowed(
+                ctx,
+                AuditEventKind::ApprovalSubmitted,
+                "web_push_subscribe",
+                None,
+            );
+            let payload =
+                webpush::mobile_web_push_status(&ctx.db, &AppCredentialStore, &ctx.device_id)
+                    .map_err(|err| RpcErrorPayload::new(ErrorCode::InternalError, err))?;
+            Ok(RpcResponse::WebPushStatus(payload))
+        }
+        RpcRequest::WebPushUnsubscribe { endpoint } => {
+            webpush::remove_device_subscriptions(
+                &ctx.db,
+                &AppCredentialStore,
+                &ctx.device_id,
+                endpoint.as_deref(),
+            )
+            .map_err(|err| RpcErrorPayload::new(ErrorCode::InternalError, err))?;
+            audit_allowed(
+                ctx,
+                AuditEventKind::ApprovalSubmitted,
+                "web_push_unsubscribe",
+                None,
+            );
+            let payload =
+                webpush::mobile_web_push_status(&ctx.db, &AppCredentialStore, &ctx.device_id)
+                    .map_err(|err| RpcErrorPayload::new(ErrorCode::InternalError, err))?;
+            Ok(RpcResponse::WebPushStatus(payload))
+        }
+
+        // --- R14 Tiered ACP Permission Profile ---
+        RpcRequest::AcpSetPermissionProfile {
+            session_id,
+            profile,
+        } => handle_acp_set_permission_profile(ctx, &session_id, profile),
     }
 }
 
@@ -831,6 +1014,8 @@ fn handle_workbench_snapshot(ctx: &RpcContext) -> Result<RpcResponse, RpcErrorPa
         .filter_map(|entry| serde_json::to_value(entry).ok())
         .collect();
 
+    let meta_map = load_all_session_meta(&ctx.db);
+
     Ok(RpcResponse::WorkbenchSnapshot(WorkbenchSnapshotPayload {
         host_id: cfg.host_id,
         host_name: cfg.host_name,
@@ -839,7 +1024,7 @@ fn handle_workbench_snapshot(ctx: &RpcContext) -> Result<RpcResponse, RpcErrorPa
         secret_notices: attn.secret_notices,
         acp_sessions: acp_list
             .into_iter()
-            .filter_map(|s| serde_json::to_value(s).ok())
+            .filter_map(|s| serialize_acp_session_with_meta(&ctx.db, &s, meta_map.get(&s.id)))
             .collect(),
         pty_sessions: pty_list
             .into_iter()
@@ -2322,6 +2507,376 @@ async fn handle_notify_channel_test_with_creds(
         ok: result.ok,
         status_code: result.status_code,
         error: result.error,
+    })
+}
+
+fn serialize_acp_session_with_meta(
+    db: &Database,
+    snap: &crate::acp::AcpSessionSnapshot,
+    meta: Option<&RemoteSessionMeta>,
+) -> Option<Value> {
+    let mut val = serde_json::to_value(snap).ok()?;
+    if let Some(obj) = val.as_object_mut() {
+        if let Some(m) = meta {
+            if let Some(ref title) = m.custom_title {
+                obj.insert("customTitle".to_owned(), Value::String(title.clone()));
+            }
+            obj.insert("archived".to_owned(), Value::Bool(m.archived));
+        } else if !obj.contains_key("archived") {
+            obj.insert("archived".to_owned(), Value::Bool(false));
+        }
+        if !obj.contains_key("permissionProfile") {
+            let locked = snap.auto_approve && !snap.auto_approve_toggle;
+            let effective = if snap.auto_approve {
+                RemotePermissionProfile::AutoYolo
+            } else {
+                load_session_permission_profile(db, &snap.id)
+                    .filter(|p| *p != RemotePermissionProfile::AutoYolo)
+                    .unwrap_or(RemotePermissionProfile::Manual)
+            };
+            obj.insert(
+                "permissionProfile".to_owned(),
+                Value::String(effective.as_str().to_owned()),
+            );
+            obj.insert("permissionProfileLocked".to_owned(), Value::Bool(locked));
+        }
+    }
+    Some(val)
+}
+
+fn resolve_local_acp_directory(session_id: &str) -> Result<std::path::PathBuf, RpcErrorPayload> {
+    let snap = crate::acp::snapshot(session_id).map_err(map_session_error)?;
+    if snap.has_ssh_owner {
+        return Err(RpcErrorPayload::new(
+            ErrorCode::UnsupportedCapability,
+            "SSH 远端会话暂不支持本地工作区文件或 Git 写操作",
+        ));
+    }
+    let dir = snap.directory.trim();
+    if dir.is_empty() {
+        return Err(RpcErrorPayload::new(
+            ErrorCode::NotFound,
+            "会话缺少有效本地工作目录",
+        ));
+    }
+    Ok(std::path::PathBuf::from(dir))
+}
+
+fn handle_git_delivery_status(session_id: &str) -> Result<RpcResponse, RpcErrorPayload> {
+    let snap = crate::acp::snapshot(session_id).map_err(map_session_error)?;
+    if snap.has_ssh_owner {
+        let status = git_bridge::GitDeliveryStatus::unavailable(
+            "SSH 远端会话仅支持只读 Worktree Diff，不支持本地 Git 交付操作",
+        );
+        return Ok(RpcResponse::GitDeliveryStatus {
+            status: to_json(&status)?,
+        });
+    }
+    let dir = std::path::PathBuf::from(snap.directory.trim());
+    let status = git_bridge::inspect_status(&dir);
+    Ok(RpcResponse::GitDeliveryStatus {
+        status: to_json(&status)?,
+    })
+}
+
+fn handle_git_stage(
+    ctx: &RpcContext,
+    session_id: &str,
+    paths: Option<&[String]>,
+    unstage: bool,
+) -> Result<RpcResponse, RpcErrorPayload> {
+    let dir = resolve_local_acp_directory(session_id)?;
+    let status = git_bridge::stage_files(&dir, paths, unstage)
+        .map_err(|err| RpcErrorPayload::new(ErrorCode::InvalidRequest, err))?;
+    publish_acp_worktree_changed(session_id, "git_stage");
+    audit_allowed(ctx, AuditEventKind::HighRiskAction, "git_stage", Some(session_id));
+    Ok(RpcResponse::GitDeliveryStatus {
+        status: to_json(&status)?,
+    })
+}
+
+fn handle_git_commit(
+    ctx: &RpcContext,
+    session_id: &str,
+    title: &str,
+    body: Option<&str>,
+    stage_all: bool,
+) -> Result<RpcResponse, RpcErrorPayload> {
+    let dir = resolve_local_acp_directory(session_id)?;
+    let result = git_bridge::commit(&dir, title, body, stage_all)
+        .map_err(|err| RpcErrorPayload::new(ErrorCode::InvalidRequest, err))?;
+    publish_acp_worktree_changed(session_id, "git_commit");
+    audit_allowed(ctx, AuditEventKind::HighRiskAction, "git_commit", Some(session_id));
+    Ok(RpcResponse::GitCommitResult {
+        result: to_json(&result)?,
+    })
+}
+
+fn handle_git_push(
+    ctx: &RpcContext,
+    session_id: &str,
+    remote: Option<&str>,
+    set_upstream: bool,
+) -> Result<RpcResponse, RpcErrorPayload> {
+    let dir = resolve_local_acp_directory(session_id)?;
+    let result = git_bridge::push(&dir, remote, set_upstream)
+        .map_err(|err| RpcErrorPayload::new(ErrorCode::Conflict, err))?;
+    audit_allowed(ctx, AuditEventKind::HighRiskAction, "git_push", Some(session_id));
+    Ok(RpcResponse::GitPushResult {
+        result: to_json(&result)?,
+    })
+}
+
+fn handle_git_merge_worktree(
+    ctx: &RpcContext,
+    session_id: &str,
+    mode: RemoteGitMergeMode,
+    target_branch: Option<&str>,
+    keep_conflicts: bool,
+    squash_message: Option<&str>,
+) -> Result<RpcResponse, RpcErrorPayload> {
+    let dir = resolve_local_acp_directory(session_id)?;
+    let result = git_bridge::merge_worktree(
+        &dir,
+        GitMergeMode::from(mode),
+        target_branch,
+        keep_conflicts,
+        squash_message,
+    )
+    .map_err(|err| RpcErrorPayload::new(ErrorCode::Conflict, err))?;
+    publish_acp_worktree_changed(session_id, "git_merge_worktree");
+    audit_allowed(
+        ctx,
+        AuditEventKind::HighRiskAction,
+        "git_merge_worktree",
+        Some(session_id),
+    );
+    Ok(RpcResponse::GitMergeWorktreeResult {
+        result: to_json(&result)?,
+    })
+}
+
+fn handle_git_create_pr(
+    ctx: &RpcContext,
+    session_id: &str,
+    title: &str,
+    body: Option<&str>,
+    base_branch: Option<&str>,
+    draft: bool,
+) -> Result<RpcResponse, RpcErrorPayload> {
+    let dir = resolve_local_acp_directory(session_id)?;
+    let result = git_bridge::create_pr(&dir, title, body, base_branch, draft)
+        .map_err(|err| RpcErrorPayload::new(ErrorCode::InvalidRequest, err))?;
+    audit_allowed(ctx, AuditEventKind::HighRiskAction, "git_create_pr", Some(session_id));
+    Ok(RpcResponse::GitCreatePrResult {
+        result: to_json(&result)?,
+    })
+}
+
+fn handle_workspace_list_tree(
+    session_id: &str,
+    relative_path: Option<&str>,
+    show_hidden: bool,
+    query: Option<&str>,
+    limit: Option<usize>,
+) -> Result<RpcResponse, RpcErrorPayload> {
+    let dir = resolve_local_acp_directory(session_id)?;
+    let tree = workspace_bridge::list_tree(&dir, relative_path, show_hidden, query, limit)
+        .map_err(|err| RpcErrorPayload::new(ErrorCode::InvalidRequest, err))?;
+    Ok(RpcResponse::WorkspaceTree {
+        tree: to_json(&tree)?,
+    })
+}
+
+fn handle_workspace_read_file(
+    session_id: &str,
+    relative_path: &str,
+    start_line: Option<u32>,
+    max_lines: Option<u32>,
+    max_bytes: Option<u64>,
+) -> Result<RpcResponse, RpcErrorPayload> {
+    let dir = resolve_local_acp_directory(session_id)?;
+    let file = workspace_bridge::read_file(&dir, relative_path, start_line, max_lines, max_bytes)
+        .map_err(|err| {
+            if err.contains("不存在") {
+                RpcErrorPayload::new(ErrorCode::NotFound, err)
+            } else {
+                RpcErrorPayload::new(ErrorCode::InvalidRequest, err)
+            }
+        })?;
+    Ok(RpcResponse::WorkspaceFile {
+        file: to_json(&file)?,
+    })
+}
+
+fn handle_acp_compact(ctx: &RpcContext, session_id: &str) -> Result<RpcResponse, RpcErrorPayload> {
+    let snap = crate::acp::snapshot(session_id).map_err(map_session_error)?;
+    match crate::acp::compact(session_id) {
+        Ok(()) => {
+            audit_allowed(ctx, AuditEventKind::ApprovalSubmitted, "acp_compact", Some(session_id));
+            Ok(RpcResponse::ActionAck(ActionAckPayload {
+                settled: true,
+                already_settled: false,
+                detail: Some("native".to_owned()),
+            }))
+        }
+        Err(native_err) => {
+            let has_slash_compact = snap.commands.iter().any(|cmd| {
+                let n = cmd.name.trim().trim_start_matches('/');
+                n.eq_ignore_ascii_case("compact")
+            });
+            if has_slash_compact {
+                crate::acp::prompt(session_id, "/compact").map_err(map_session_error)?;
+                audit_allowed(ctx, AuditEventKind::ApprovalSubmitted, "acp_compact", Some(session_id));
+                Ok(RpcResponse::ActionAck(ActionAckPayload {
+                    settled: true,
+                    already_settled: false,
+                    detail: Some("slash_command".to_owned()),
+                }))
+            } else {
+                Err(RpcErrorPayload::new(
+                    ErrorCode::UnsupportedCapability,
+                    native_err,
+                ))
+            }
+        }
+    }
+}
+
+fn handle_acp_rename_session(
+    ctx: &RpcContext,
+    session_id: &str,
+    title: &str,
+) -> Result<RpcResponse, RpcErrorPayload> {
+    let _ = crate::acp::snapshot(session_id).map_err(map_session_error)?;
+    let meta = set_session_custom_title(&ctx.db, session_id, title)
+        .map_err(|err| RpcErrorPayload::new(ErrorCode::InternalError, err))?;
+    publish_session_meta_updated(session_id, meta.custom_title.clone(), meta.archived);
+    audit_allowed(
+        ctx,
+        AuditEventKind::ApprovalSubmitted,
+        "acp_rename_session",
+        Some(session_id),
+    );
+    Ok(RpcResponse::ActionAck(ActionAckPayload {
+        settled: true,
+        already_settled: false,
+        detail: meta.custom_title,
+    }))
+}
+
+fn handle_acp_set_archived(
+    ctx: &RpcContext,
+    session_id: &str,
+    archived: bool,
+) -> Result<RpcResponse, RpcErrorPayload> {
+    let _ = crate::acp::snapshot(session_id).map_err(map_session_error)?;
+    let meta = set_session_archived(&ctx.db, session_id, archived)
+        .map_err(|err| RpcErrorPayload::new(ErrorCode::InternalError, err))?;
+    publish_session_meta_updated(session_id, meta.custom_title, meta.archived);
+    audit_allowed(
+        ctx,
+        AuditEventKind::ApprovalSubmitted,
+        "acp_set_archived",
+        Some(session_id),
+    );
+    Ok(RpcResponse::ActionAck(ActionAckPayload {
+        settled: true,
+        already_settled: false,
+        detail: Some(format!("archived={archived}")),
+    }))
+}
+
+fn handle_acp_history_delete(
+    ctx: &RpcContext,
+    session_id: &str,
+    native_id: &str,
+) -> Result<RpcResponse, RpcErrorPayload> {
+    let trimmed = native_id.trim();
+    if trimmed.is_empty() {
+        return Err(RpcErrorPayload::new(
+            ErrorCode::InvalidRequest,
+            "native_id 不能为空",
+        ));
+    }
+    let _ = crate::acp::snapshot(session_id).map_err(map_session_error)?;
+    if crate::acp::native_session_id(session_id).as_deref() == Some(trimmed) {
+        return Err(RpcErrorPayload::new(
+            ErrorCode::Conflict,
+            "禁止删除当前正在运行的活跃会话历史记录",
+        ));
+    }
+    crate::acp::delete_native_session(session_id, trimmed).map_err(map_session_error)?;
+    audit_allowed(
+        ctx,
+        AuditEventKind::ApprovalSubmitted,
+        "acp_history_delete",
+        Some(session_id),
+    );
+    Ok(RpcResponse::ActionAck(ActionAckPayload {
+        settled: true,
+        already_settled: false,
+        detail: Some(trimmed.to_owned()),
+    }))
+}
+
+fn handle_acp_set_permission_profile(
+    ctx: &RpcContext,
+    session_id: &str,
+    profile: RemotePermissionProfile,
+) -> Result<RpcResponse, RpcErrorPayload> {
+    let snap = crate::acp::snapshot(session_id).map_err(map_session_error)?;
+    if matches!(snap.state, "closed" | "failed") {
+        return Err(RpcErrorPayload::new(
+            ErrorCode::SessionEnded,
+            "会话已结束，无法切换权限档位",
+        ));
+    }
+    let locked = snap.auto_approve && !snap.auto_approve_toggle;
+    if locked {
+        return Err(RpcErrorPayload::new(
+            ErrorCode::UnsupportedCapability,
+            "当前会话以启动期锁定参数运行，无法在运行期切换权限档位",
+        ));
+    }
+
+    match profile {
+        RemotePermissionProfile::AutoYolo => {
+            if !snap.auto_approve_toggle {
+                return Err(RpcErrorPayload::new(
+                    ErrorCode::UnsupportedCapability,
+                    "当前工具不支持运行期切换 Auto-YOLO 档位",
+                ));
+            }
+            let mode =
+                crate::acp::set_auto_approve(session_id, true).map_err(map_session_error)?;
+            let _ = crate::workbench_restore::record_mode(&ctx.db, session_id, mode);
+        }
+        RemotePermissionProfile::Manual | RemotePermissionProfile::WorkspaceSafe => {
+            if snap.auto_approve {
+                let mode =
+                    crate::acp::set_auto_approve(session_id, false).map_err(map_session_error)?;
+                let _ = crate::workbench_restore::record_mode(&ctx.db, session_id, mode);
+            }
+        }
+    }
+
+    save_session_permission_profile(&ctx.db, session_id, profile)
+        .map_err(|err| RpcErrorPayload::new(ErrorCode::InternalError, err))?;
+    publish_permission_profile_changed(session_id, profile, false);
+
+    let audit_kind = match profile {
+        RemotePermissionProfile::Manual => AuditEventKind::ApprovalSubmitted,
+        RemotePermissionProfile::WorkspaceSafe | RemotePermissionProfile::AutoYolo => {
+            AuditEventKind::HighRiskAction
+        }
+    };
+    audit_allowed(ctx, audit_kind, "acp_set_permission_profile", Some(session_id));
+
+    Ok(RpcResponse::AcpPermissionProfile {
+        session_id: session_id.to_owned(),
+        profile,
+        locked: false,
     })
 }
 
@@ -4560,5 +5115,257 @@ mod tests {
             RpcResult::Err { error } => assert_eq!(error.code, ErrorCode::InvalidRequest),
             other => panic!("expected InvalidRequest, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn m2_authz_gate_enforces_git_write_locks_permission_brake_and_audit_trail() {
+        use crate::mobile_remote::authz::parse_and_authorize;
+        use crate::mobile_remote::storage::{
+            list_audit, save_config, upsert_paired_device, MobileRemoteConfigUpdate,
+            PairedDeviceRecord,
+        };
+        use mobile_protocol::{DevicePlatform, RemotePermissionProfile, WireMessage};
+
+        let db = Database::open(std::path::Path::new(":memory:")).unwrap();
+        let creds = DummyCreds::default();
+        save_config(
+            &db,
+            &creds,
+            MobileRemoteConfigUpdate {
+                enabled: Some(true),
+                allow_persistent_rules: Some(false),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        upsert_paired_device(
+            &db,
+            &PairedDeviceRecord {
+                device_id: "dev-ro".to_owned(),
+                name: "RO Phone".to_owned(),
+                platform: DevicePlatform::Ios,
+                pubkey_b64: "pub-ro".to_owned(),
+                permission: DevicePermission::Readonly,
+                created_at: 1,
+                last_seen_at: 1,
+                last_transport: None,
+                revoked_at: None,
+            },
+        )
+        .unwrap();
+        upsert_paired_device(
+            &db,
+            &PairedDeviceRecord {
+                device_id: "dev-ctrl".to_owned(),
+                name: "Ctrl Phone".to_owned(),
+                platform: DevicePlatform::Android,
+                pubkey_b64: "pub-ctrl".to_owned(),
+                permission: DevicePermission::Control,
+                created_at: 1,
+                last_seen_at: 1,
+                last_transport: None,
+                revoked_at: None,
+            },
+        )
+        .unwrap();
+
+        let encode = |req: RpcRequest| {
+            serde_json::to_vec(&WireMessage::Request { id: 1, request: req }).unwrap()
+        };
+
+        // Read-only RPCs pass on readonly device.
+        for req in [
+            RpcRequest::GitDeliveryStatus {
+                session_id: "s1".into(),
+            },
+            RpcRequest::WorkspaceListTree {
+                session_id: "s1".into(),
+                relative_path: None,
+                show_hidden: false,
+                query: None,
+                limit: None,
+            },
+            RpcRequest::WorkspaceReadFile {
+                session_id: "s1".into(),
+                relative_path: "README.md".into(),
+                start_line: None,
+                max_lines: None,
+                max_bytes: None,
+            },
+            RpcRequest::AcpHistoryList {
+                session_id: "s1".into(),
+                cursor: None,
+            },
+            RpcRequest::WebPushStatus,
+        ] {
+            assert!(
+                parse_and_authorize(&db, "dev-ro", TransportKind::Lan, &encode(req)).is_ok()
+            );
+        }
+
+        // Git writes rejected on readonly AND locked control device.
+        let git_commit_bytes = encode(RpcRequest::GitCommit {
+            session_id: "s1".into(),
+            title: "feat: test".into(),
+            body: None,
+            stage_all: true,
+        });
+        assert_eq!(
+            parse_and_authorize(&db, "dev-ro", TransportKind::Lan, &git_commit_bytes)
+                .err()
+                .unwrap()
+                .error
+                .code,
+            ErrorCode::ForbiddenReadOnly
+        );
+        assert_eq!(
+            parse_and_authorize(&db, "dev-ctrl", TransportKind::Lan, &git_commit_bytes)
+                .err()
+                .unwrap()
+                .error
+                .code,
+            ErrorCode::ForbiddenHighRiskLocked
+        );
+
+        // R14 emergency brake (Manual) allowed on locked control device, rejected on readonly.
+        let brake_bytes = encode(RpcRequest::AcpSetPermissionProfile {
+            session_id: "s1".into(),
+            profile: RemotePermissionProfile::Manual,
+        });
+        assert!(parse_and_authorize(&db, "dev-ctrl", TransportKind::Lan, &brake_bytes).is_ok());
+        assert_eq!(
+            parse_and_authorize(&db, "dev-ro", TransportKind::Lan, &brake_bytes)
+                .err()
+                .unwrap()
+                .error
+                .code,
+            ErrorCode::ForbiddenReadOnly
+        );
+
+        // R14 upgrade (WorkspaceSafe / AutoYolo) rejected when locked, allowed once unlocked.
+        let upgrade_bytes = encode(RpcRequest::AcpSetPermissionProfile {
+            session_id: "s1".into(),
+            profile: RemotePermissionProfile::WorkspaceSafe,
+        });
+        assert_eq!(
+            parse_and_authorize(&db, "dev-ctrl", TransportKind::Lan, &upgrade_bytes)
+                .err()
+                .unwrap()
+                .error
+                .code,
+            ErrorCode::ForbiddenHighRiskLocked
+        );
+
+        save_config(
+            &db,
+            &creds,
+            MobileRemoteConfigUpdate {
+                allow_persistent_rules: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(parse_and_authorize(&db, "dev-ctrl", TransportKind::Lan, &git_commit_bytes).is_ok());
+        assert!(parse_and_authorize(&db, "dev-ctrl", TransportKind::Lan, &upgrade_bytes).is_ok());
+
+        // Tampered R18/R20 probes trigger exact redline/unsupported errors + audit entries.
+        let force_push_probe = br#"{"type":"request","id":9,"request":{"method":"git_push_force","params":{}}}"#;
+        let err = parse_and_authorize(&db, "dev-ctrl", TransportKind::Lan, force_push_probe)
+            .err()
+            .unwrap()
+            .error;
+        assert_eq!(err.code, ErrorCode::ForbiddenUnsupportedWrite);
+
+        let audit = list_audit(&db, 50).unwrap();
+        assert!(audit
+            .iter()
+            .any(|e| e.action.as_deref() == Some("git_push_force")
+                && e.event_kind == AuditEventKind::ForbiddenRejected
+                && e.reason_code == Some(ErrorCode::ForbiddenUnsupportedWrite)));
+    }
+
+    #[test]
+    fn m2_extended_config_session_meta_and_notification_deep_link_work() {
+        use crate::mobile_remote::attention::{AttentionTracker, BackendAttentionSnapshot};
+        use crate::mobile_remote::events::InternalSignal;
+        use crate::mobile_remote::plan_offline_notifications;
+        use crate::mobile_remote::storage::{
+            load_config, save_config, set_session_archived, set_session_custom_title,
+            MobileRemoteConfigUpdate,
+        };
+        use mobile_protocol::{AttentionItem, AttentionKind, SessionKind};
+
+        let db = Database::open(std::path::Path::new(":memory:")).unwrap();
+        let creds = DummyCreds::default();
+        let saved = save_config(
+            &db,
+            &creds,
+            MobileRemoteConfigUpdate {
+                enabled: Some(true),
+                companion_entry_url: Some("https://mac.tailnet.ts.net".to_owned()),
+                web_push_enabled: Some(true),
+                mdns_enabled: Some(false),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(saved.companion_entry_url, "https://mac.tailnet.ts.net");
+        assert!(saved.web_push_enabled);
+        assert!(!saved.mdns_enabled);
+
+        let reloaded = load_config(&db).unwrap();
+        assert_eq!(reloaded.companion_entry_url, "https://mac.tailnet.ts.net");
+        assert!(reloaded.web_push_enabled);
+        assert!(!reloaded.mdns_enabled);
+
+        // Session rename & archive persistence
+        let meta = set_session_custom_title(&db, "acp-7", "Refactor Auth").unwrap();
+        assert_eq!(meta.custom_title.as_deref(), Some("Refactor Auth"));
+        assert!(!meta.archived);
+        let meta2 = set_session_archived(&db, "acp-7", true).unwrap();
+        assert_eq!(meta2.custom_title.as_deref(), Some("Refactor Auth"));
+        assert!(meta2.archived);
+
+        // Offline notification planner attaches desensitized deep-link (?hostId=...&sessionId=...)
+        let mut cfg = reloaded;
+        cfg.host_id = "host-abc".to_owned();
+        cfg.host_name = "Studio".to_owned();
+        let mut tracker = AttentionTracker::default();
+        let snap = BackendAttentionSnapshot {
+            items: vec![AttentionItem {
+                item_id: "approval:acp-7".to_owned(),
+                kind: AttentionKind::Approval,
+                session_id: Some("acp-7".to_owned()),
+                session_kind: SessionKind::Acp,
+                host_label: "local".to_owned(),
+                target_id: None,
+                title: "Refactor Auth".to_owned(),
+                project_name: Some("cliora".to_owned()),
+                tool_id: Some("claude".to_owned()),
+                summary: "Waiting for tool permission".to_owned(),
+                pending_count: 1,
+                expires_at: None,
+                updated_at: 100,
+                secret_aliases: vec![],
+            }],
+            secret_notices: vec![],
+            running_count: 1,
+        };
+        let planned = plan_offline_notifications(
+            &cfg,
+            0,
+            &mut tracker,
+            &snap,
+            &InternalSignal::AttentionDirty,
+            None,
+            100,
+        );
+        assert_eq!(planned.len(), 1);
+        assert_eq!(
+            planned[0].click_url.as_deref(),
+            Some("https://mac.tailnet.ts.net/?hostId=host-abc&sessionId=acp-7")
+        );
+        assert!(!planned[0].has_unsafe_content());
     }
 }

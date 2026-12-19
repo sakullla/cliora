@@ -115,6 +115,7 @@ export function RemoteControlSettings({
   const relayUrlId = useId();
   const relayRoomId = useId();
   const relayTokenId = useId();
+  const companionEntryUrlId = useId();
 
   const [status, setStatus] = useState<MobileRemoteStatus | null>(null);
   const [devices, setDevices] = useState<PairedDeviceRecord[]>([]);
@@ -139,6 +140,7 @@ export function RemoteControlSettings({
   const [relayUrlDraft, setRelayUrlDraft] = useState('');
   const [relayRoomDraft, setRelayRoomDraft] = useState('');
   const [relayTokenDraft, setRelayTokenDraft] = useState('');
+  const [companionEntryUrlDraft, setCompanionEntryUrlDraft] = useState('');
   const [dockerCopied, setDockerCopied] = useState(false);
   const [quickTunnelUrlCopied, setQuickTunnelUrlCopied] = useState(false);
 
@@ -178,6 +180,7 @@ export function RemoteControlSettings({
     setRelayUrlDraft(next.config.relayUrl);
     setRelayRoomDraft(next.config.relayRoomId);
     setRelayTokenDraft('');
+    setCompanionEntryUrlDraft(next.config.companionEntryUrl ?? '');
   }, []);
 
   const applyFreshStatus = useCallback((next: MobileRemoteStatus, syncDrafts: boolean) => {
@@ -1422,13 +1425,43 @@ export function RemoteControlSettings({
             ) : config.enabled ? (
               <p className={styles.fieldHint}>{t('settings.mobileRemote.tierLanUnavailableHint')}</p>
             ) : null}
+            <div className={styles.row} data-mdns-control="">
+              <div className={styles.rowCopy}>
+                <div className={styles.sectionTitleRow}>
+                  <strong>{t('settings.mobileRemote.mdnsLabel')}</strong>
+                  <Badge tone={status.mdns?.active ? 'success' : 'neutral'} dot={Boolean(status.mdns?.active)}>
+                    {status.mdns?.active
+                      ? t('settings.mobileRemote.mdnsActive')
+                      : t('settings.mobileRemote.mdnsInactive')}
+                  </Badge>
+                </div>
+                <p>{t('settings.mobileRemote.mdnsHint')}</p>
+              </div>
+              <div className={styles.rowControl}>
+                <Switch
+                  aria-label={t('settings.mobileRemote.mdnsLabel')}
+                  checked={config.mdnsEnabled ?? true}
+                  disabled={savingKey !== null}
+                  onChange={(mdnsEnabled) => void applyConfigUpdate(
+                    'mdnsEnabled',
+                    { mdnsEnabled },
+                    t('settings.mobileRemote.mdnsSaved'),
+                  )}
+                />
+              </div>
+            </div>
           </div>
 
           {/* Tier 2: Tailscale Zero-Config */}
           <div className={styles.tierCard} data-network-tier="tailscale" data-ready={tailscaleEndpoints.length > 0 || undefined}>
             <div className={styles.tierHeader}>
               <div className={styles.tierCopy}>
-                <strong>{t('settings.mobileRemote.tierTailscaleTitle')}</strong>
+                <div className={styles.sectionTitleRow}>
+                  <strong>{t('settings.mobileRemote.tierTailscaleTitle')}</strong>
+                  {status.tailscale?.serveHttpsActive && (
+                    <Badge tone="success" dot>{t('settings.mobileRemote.tailscaleServeActive')}</Badge>
+                  )}
+                </div>
                 <p>{t('settings.mobileRemote.tierTailscaleSubtitle')}</p>
               </div>
               <Badge tone={tailscaleEndpoints.length > 0 ? 'success' : 'neutral'} dot={tailscaleEndpoints.length > 0}>
@@ -1438,14 +1471,60 @@ export function RemoteControlSettings({
               </Badge>
             </div>
             {tailscaleEndpoints.length > 0 ? (
-              <ul className={styles.endpointList}>
-                {tailscaleEndpoints.map((ep, idx) => (
-                  <li key={`${ep.url}-${idx}`} className={styles.endpointRow}>
-                    <Badge tone="success">{transportLabel('tailscale')}</Badge>
-                    <code>{ep.url}</code>
-                  </li>
-                ))}
-              </ul>
+              <>
+                <ul className={styles.endpointList}>
+                  {tailscaleEndpoints.map((ep, idx) => (
+                    <li key={`${ep.url}-${idx}`} className={styles.endpointRow}>
+                      <Badge tone="success">{transportLabel('tailscale')}</Badge>
+                      <code>{ep.url}</code>
+                    </li>
+                  ))}
+                </ul>
+                {(status.tailscale?.serveHttpsUrl || status.tailscale?.magicDnsHost) && (
+                  <div className={styles.sectionActions} data-tailscale-quick-fill="">
+                    {status.tailscale.serveHttpsUrl && (
+                      <>
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          size="sm"
+                          disabled={savingKey !== null}
+                          onClick={() => {
+                            const url = status.tailscale?.serveHttpsUrl ?? '';
+                            setCompanionEntryUrlDraft(url);
+                            void applyConfigUpdate(
+                              'companionEntryUrl',
+                              { companionEntryUrl: url },
+                              t('settings.mobileRemote.companionEntryUrlSaved'),
+                            );
+                          }}
+                        >
+                          {t('settings.mobileRemote.tailscaleFillEntryButton')}
+                        </Button>
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          disabled={savingKey !== null}
+                          onClick={() => {
+                            const url = status.tailscale?.serveHttpsUrl ?? '';
+                            setTunnelUrlDraft(url);
+                            setAdvancedNetworkOpen(true);
+                            setBanner({ tone: 'success', text: t('settings.mobileRemote.tailscaleEndpointFilled') });
+                          }}
+                        >
+                          {t('settings.mobileRemote.tailscaleFillTunnelButton')}
+                        </Button>
+                      </>
+                    )}
+                    {!status.tailscale.serveHttpsUrl && status.tailscale.magicDnsHost && (
+                      <span className={styles.fieldHint}>
+                        {`${t('settings.mobileRemote.tailscaleMagicDnsLabel')}: ${status.tailscale.magicDnsHost}`}
+                      </span>
+                    )}
+                  </div>
+                )}
+              </>
             ) : (
               <div className={styles.stepsBox}>
                 <strong>{t('settings.mobileRemote.tierTailscaleGuideTitle')}</strong>
@@ -1859,7 +1938,80 @@ export function RemoteControlSettings({
                     />
                   </div>
                 </div>
+
+                <div className={styles.row} data-web-push-control="">
+                  <div className={styles.rowCopy}>
+                    <div className={styles.sectionTitleRow}>
+                      <strong>{t('settings.mobileRemote.webPushTitle')}</strong>
+                      {status.webPush?.vapidReady && (
+                        <Badge tone="success" dot>{t('settings.mobileRemote.webPushReady')}</Badge>
+                      )}
+                      {(status.webPush?.subscriptionCount ?? 0) > 0 && (
+                        <Badge tone="info">
+                          {t('settings.mobileRemote.webPushSubsCount', { count: status.webPush?.subscriptionCount ?? 0 })}
+                        </Badge>
+                      )}
+                    </div>
+                    <p>{t('settings.mobileRemote.webPushHint')}</p>
+                  </div>
+                  <div className={styles.rowControl}>
+                    <Switch
+                      aria-label={t('settings.mobileRemote.webPushEnabledLabel')}
+                      checked={Boolean(config.webPushEnabled)}
+                      disabled={savingKey !== null}
+                      onChange={(webPushEnabled) => void applyConfigUpdate(
+                        'webPushEnabled',
+                        { webPushEnabled },
+                        t('settings.mobileRemote.webPushSaved'),
+                      )}
+                    />
+                  </div>
+                </div>
               </div>
+
+              <form
+                className={styles.formCard}
+                data-companion-entry-form=""
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  void applyConfigUpdate(
+                    'companionEntryUrl',
+                    { companionEntryUrl: companionEntryUrlDraft.trim() },
+                    t('settings.mobileRemote.companionEntryUrlSaved'),
+                  );
+                }}
+              >
+                <label className={`${styles.field} ${styles.fieldFull}`} htmlFor={companionEntryUrlId}>
+                  <span className={styles.fieldLabel}>{t('settings.mobileRemote.companionEntryUrlLabel')}</span>
+                  <input
+                    id={companionEntryUrlId}
+                    type="url"
+                    value={companionEntryUrlDraft}
+                    placeholder={t('settings.mobileRemote.companionEntryUrlPlaceholder')}
+                    onChange={(e) => setCompanionEntryUrlDraft(e.currentTarget.value)}
+                  />
+                  <span className={styles.fieldHint}>{t('settings.mobileRemote.companionEntryUrlHint')}</span>
+                </label>
+                <div className={styles.formActions}>
+                  {(status.tailscale?.serveHttpsUrl || quickTunnel.publicUrl) && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      disabled={savingKey !== null}
+                      onClick={() => {
+                        const detected = status.tailscale?.serveHttpsUrl || quickTunnel.publicUrl || '';
+                        if (detected) setCompanionEntryUrlDraft(detected);
+                      }}
+                    >
+                      {t('settings.mobileRemote.companionEntryUrlUseDetected')}
+                    </Button>
+                  )}
+                  <Button type="submit" variant="secondary" size="sm" disabled={savingKey !== null}>
+                    {t('settings.mobileRemote.companionEntryUrlSaveButton')}
+                  </Button>
+                </div>
+              </form>
 
               {channels.length === 0 ? (
                 <div className={styles.empty}>

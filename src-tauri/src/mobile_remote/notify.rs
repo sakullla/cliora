@@ -230,10 +230,14 @@ async fn deliver_to_channel_with_status(
                     base64::engine::general_purpose::STANDARD.encode(payload.title.as_bytes())
                 )
             };
-            req.header("X-Title", header_title)
+            let mut ntfy_req = req
+                .header("X-Title", header_title)
                 .header("X-Priority", payload.priority.to_string())
-                .header("X-Tags", payload.tags.join(","))
-                .body(payload.message)
+                .header("X-Tags", payload.tags.join(","));
+            if let Some(click) = payload.click.as_deref().filter(|s| s.is_ascii()) {
+                ntfy_req = ntfy_req.header("X-Click", click);
+            }
+            ntfy_req.body(payload.message)
         }
         NotifyChannelKind::Bark => req.json(&notification.to_bark_payload()),
     };
@@ -268,6 +272,12 @@ pub fn dispatch_offline_nonblocking(
 
     tokio::spawn(async move {
         let _ = dispatch_to_matching_channels(&db, creds.as_ref(), &notification).await;
+        let _ = crate::mobile_remote::webpush::deliver_web_push_to_all(
+            &db,
+            creds.as_ref(),
+            &notification,
+        )
+        .await;
     });
 }
 
@@ -344,6 +354,9 @@ pub async fn send_test_channel(
         return Err("通知通道不存在".into());
     };
     let secret = load_notify_channel_credential(db, creds, channel_id)?;
+    let cfg = crate::mobile_remote::storage::load_config(db).unwrap_or_default();
+    let entry_url = (!cfg.companion_entry_url.trim().is_empty())
+        .then_some(cfg.companion_entry_url.as_str());
     let notification = DesensitizedNotification::new_sanitized(
         NotifyEventType::Test,
         host_id,
@@ -354,7 +367,8 @@ pub async fn send_test_channel(
         None,
         unix_now_secs(),
         "Cliora desktop remote control test notification",
-    );
+    )
+    .with_companion_entry_url(entry_url);
     let client = reqwest::Client::builder()
         .timeout(HTTP_TIMEOUT)
         .build()

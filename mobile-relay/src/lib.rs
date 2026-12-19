@@ -15,6 +15,7 @@ pub mod config;
 pub mod hub;
 pub mod server;
 pub(crate) mod web;
+pub mod webpush;
 
 pub use config::{
     derive_room_token_b64, parse_cli_args, read_secret_file, CliCommand, RelayAuth, RelayConfig,
@@ -24,3 +25,4 @@ pub use config::{
 };
 pub use hub::RelayStats;
 pub use server::{HealthzPayload, RelayHandle, RelayServer};
+pub use webpush::{RelayWebPushRequest, RelayWebPushResponse};

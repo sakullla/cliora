@@ -13,6 +13,7 @@ pub mod attention;
 pub mod authz;
 pub mod diagnose;
 pub mod events;
+pub mod git_bridge;
 pub mod network;
 pub mod notify;
 pub mod qr;
@@ -23,6 +24,8 @@ pub mod session;
 pub mod storage;
 pub mod tunnel;
 pub mod web_assets;
+pub mod webpush;
+pub mod workspace_bridge;
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -45,7 +48,9 @@ use crate::mobile_remote::events::{
     emit_desktop_changed, InternalSignal, MobileRemoteChangedEvent,
 };
 use crate::mobile_remote::network::{
-    build_endpoint_candidates_with_tunnel, normalize_ws_url, select_best_web_base_url,
+    build_endpoint_candidates_with_topology, detect_tailscale_info, normalize_ws_url,
+    select_best_web_base_url, start_mdns_advertiser, MdnsAdvertiserHandle, MdnsStatus,
+    TailscaleInfo,
 };
 use crate::mobile_remote::notify::{
     dispatch_offline_nonblocking, send_test_channel, NotificationThrottle, NotifyDeliveryResult,
@@ -69,6 +74,9 @@ use crate::mobile_remote::tunnel::{
     idle_quick_tunnel_status, spawn_quick_tunnel, QuickTunnelHandle, QuickTunnelStatus,
 };
 use crate::mobile_remote::web_assets::has_embedded_web_bundle;
+use crate::mobile_remote::webpush::{
+    clear_all_subscriptions, desktop_web_push_summary, DesktopWebPushSummary,
+};
 use crate::secrets::approval::{self, ReadonlyObservation};
 
 /// Issued single-use pairing ticket payload returned to desktop Settings & handoff QR views.
@@ -108,6 +116,9 @@ pub struct MobileRemoteStatus {
     pub endpoints: Vec<EndpointCandidate>,
     pub relay: RelayBridgeStatus,
     pub quick_tunnel: QuickTunnelStatus,
+    pub tailscale: TailscaleInfo,
+    pub mdns: MdnsStatus,
+    pub web_push: DesktopWebPushSummary,
     pub web_bundle_embedded: bool,
     pub active_connections: Vec<ActiveConnectionInfo>,
     pub active_device_count: usize,
@@ -127,6 +138,7 @@ struct RuntimeSlot {
     direct_server: Option<DirectServerHandle>,
     relay_bridge: Option<RelayBridgeHandle>,
     quick_tunnel: Option<QuickTunnelHandle>,
+    mdns_advertiser: Option<MdnsAdvertiserHandle>,
     listen_error: Option<String>,
 }
 
@@ -144,6 +156,7 @@ impl Default for RuntimeSlot {
             direct_server: None,
             relay_bridge: None,
             quick_tunnel: None,
+            mdns_advertiser: None,
             listen_error: None,
         }
     }
@@ -227,6 +240,9 @@ fn shutdown_runtime_slot(slot: &mut RuntimeSlot) {
         slot.quick_tunnel_gen = slot.quick_tunnel_gen.wrapping_add(1);
         tunnel.stop_nonblocking();
     }
+    if let Some(mut mdns) = slot.mdns_advertiser.take() {
+        mdns.stop_nonblocking();
+    }
     if let Ok(mut codes) = slot.short_codes.lock() {
         codes.clear();
     }
@@ -275,6 +291,9 @@ pub(crate) fn plan_offline_notifications(
         return Vec::new();
     }
 
+    let entry_url = (!cfg.companion_entry_url.trim().is_empty())
+        .then_some(cfg.companion_entry_url.as_str());
+
     let mut out = Vec::new();
     let skip_secret_from_diff = matches!(signal, InternalSignal::SecretOpened(_));
 
@@ -290,33 +309,39 @@ pub(crate) fn plan_offline_notifications(
             AttentionKind::Answer => NotifyEventType::Answer,
             AttentionKind::Failure => NotifyEventType::Failure,
         };
-        out.push(DesensitizedNotification::new_sanitized(
-            event_type,
-            &cfg.host_id,
-            &cfg.host_name,
-            item.session_id.clone(),
-            Some(&item.title),
-            item.project_name.as_deref(),
-            item.tool_id.as_deref(),
-            now,
-            &item.summary,
-        ));
+        out.push(
+            DesensitizedNotification::new_sanitized(
+                event_type,
+                &cfg.host_id,
+                &cfg.host_name,
+                item.session_id.clone(),
+                Some(&item.title),
+                item.project_name.as_deref(),
+                item.tool_id.as_deref(),
+                now,
+                &item.summary,
+            )
+            .with_companion_entry_url(entry_url),
+        );
     }
 
     match signal {
         InternalSignal::AcpTurnCompleted { session_id } => {
             let (title, tool_id, project_name) = completed_meta.unwrap_or((None, None, None));
-            out.push(DesensitizedNotification::new_sanitized(
-                NotifyEventType::Completed,
-                &cfg.host_id,
-                &cfg.host_name,
-                Some(session_id.clone()),
-                title.as_deref(),
-                project_name.as_deref(),
-                tool_id.as_deref(),
-                now,
-                "Turn completed",
-            ));
+            out.push(
+                DesensitizedNotification::new_sanitized(
+                    NotifyEventType::Completed,
+                    &cfg.host_id,
+                    &cfg.host_name,
+                    Some(session_id.clone()),
+                    title.as_deref(),
+                    project_name.as_deref(),
+                    tool_id.as_deref(),
+                    now,
+                    "Turn completed",
+                )
+                .with_companion_entry_url(entry_url),
+            );
         }
         InternalSignal::SecretOpened(notice) => {
             let summary = if notice.aliases.is_empty() {
@@ -327,17 +352,20 @@ pub(crate) fn plan_offline_notifications(
                     notice.aliases.join(", ")
                 )
             };
-            out.push(DesensitizedNotification::new_sanitized(
-                NotifyEventType::SecretDesktopOnly,
-                &cfg.host_id,
-                &cfg.host_name,
-                notice.session_id.clone(),
-                Some(&notice.source),
-                None,
-                None,
-                now,
-                &summary,
-            ));
+            out.push(
+                DesensitizedNotification::new_sanitized(
+                    NotifyEventType::SecretDesktopOnly,
+                    &cfg.host_id,
+                    &cfg.host_name,
+                    notice.session_id.clone(),
+                    Some(&notice.source),
+                    None,
+                    None,
+                    now,
+                    &summary,
+                )
+                .with_companion_entry_url(entry_url),
+            );
         }
         InternalSignal::AttentionDirty | InternalSignal::SecretCleared { .. } => {}
     }
@@ -431,6 +459,9 @@ pub async fn apply_runtime_state(
         let prev_port = slot.bound_port.lock().ok().and_then(|p| *p);
         let old_direct = slot.direct_server.take();
         let old_relay = slot.relay_bridge.take();
+        if let Some(mut old_mdns) = slot.mdns_advertiser.take() {
+            old_mdns.stop_nonblocking();
+        }
         let should_stop_tunnel = !config.enabled || prev_port != Some(config.bind_port);
         let old_tunnel = if should_stop_tunnel {
             slot.quick_tunnel_gen = slot.quick_tunnel_gen.wrapping_add(1);
@@ -515,6 +546,13 @@ pub async fn apply_runtime_state(
             .map_err(|_| "远程控制运行态锁不可用".to_owned())?;
         let orphan_tunnel = apply_direct_server_result(&mut slot, direct_result);
         slot.relay_bridge = relay_handle;
+        let bound_port = slot.bound_port.lock().ok().and_then(|p| *p);
+        if config.mdns_enabled {
+            if let Some(port) = bound_port {
+                slot.mdns_advertiser =
+                    start_mdns_advertiser(&config.host_id, &config.host_name, port);
+            }
+        }
         orphan_tunnel
     };
 
@@ -594,8 +632,22 @@ fn build_status(
         }
         unique.len()
     };
-    let endpoints =
-        build_endpoint_candidates_with_tunnel(&config, bound_port, quick_tunnel_url.as_deref());
+    let mdns = slot
+        .mdns_advertiser
+        .as_ref()
+        .map(MdnsAdvertiserHandle::status)
+        .unwrap_or_default();
+    let effective_port = bound_port.unwrap_or(config.bind_port);
+    drop(slot);
+
+    let tailscale = detect_tailscale_info(effective_port);
+    let endpoints = build_endpoint_candidates_with_topology(
+        &config,
+        bound_port,
+        quick_tunnel_url.as_deref(),
+        Some(&tailscale),
+    );
+    let web_push = desktop_web_push_summary(db, &AppCredentialStore);
 
     Ok(MobileRemoteStatus {
         config,
@@ -606,12 +658,19 @@ fn build_status(
         endpoints,
         relay,
         quick_tunnel,
+        tailscale,
+        mdns,
+        web_push,
         web_bundle_embedded: has_embedded_web_bundle(),
         active_connections,
         active_device_count,
         paired_device_count,
         pending_secret_approvals,
     })
+}
+
+pub fn clear_web_push_subscriptions(db: &Database) -> Result<usize, String> {
+    clear_all_subscriptions(db, &AppCredentialStore)
 }
 
 // --- Desktop Settings Command Handlers ---
@@ -629,6 +688,8 @@ pub(crate) fn config_update_requires_restart(
 ) -> bool {
     prev.enabled != saved.enabled
         || prev.bind_port != saved.bind_port
+        || prev.mdns_enabled != saved.mdns_enabled
+        || prev.host_name != saved.host_name
         || prev.relay_url != saved.relay_url
         || prev.relay_room_id != saved.relay_room_id
         || prev.has_relay_token != saved.has_relay_token
@@ -870,8 +931,14 @@ pub(crate) fn issue_pairing_ticket_with_creds(
             (bp, qt)
         })
         .unwrap_or((None, None));
-    let endpoints =
-        build_endpoint_candidates_with_tunnel(&config, bound_port, quick_tunnel_url.as_deref());
+    let effective_port = bound_port.unwrap_or(config.bind_port);
+    let tailscale = detect_tailscale_info(effective_port);
+    let endpoints = build_endpoint_candidates_with_topology(
+        &config,
+        bound_port,
+        quick_tunnel_url.as_deref(),
+        Some(&tailscale),
+    );
     let relay_room_id = (!config.relay_room_id.trim().is_empty())
         .then(|| config.relay_room_id.clone());
     let relay_room_token_b64 = if relay_room_id.is_some() {

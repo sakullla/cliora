@@ -11,6 +11,7 @@ pub mod crypto;
 pub mod error;
 pub mod handshake;
 pub mod identity;
+pub mod mdns;
 pub mod notify;
 pub mod pairing;
 pub mod relay;
@@ -58,9 +59,14 @@ pub use identity::{
     derive_id_from_pubkey_bytes, DevicePlatform, EndpointCandidate, IdentityKeyPair,
     PublicIdentity, TransportKind,
 };
+pub use mdns::{
+    decode_host_announcement, encode_default_announcement, encode_host_announcement,
+    encode_ptr_query, is_cliora_service_query, shorten_host_id, MdnsHostRecord, MDNS_MULTICAST_V4,
+    MDNS_PORT, MDNS_SERVICE_TYPE,
+};
 pub use notify::{
-    sanitize_notification_text, BarkPayload, DesensitizedNotification, NotifyChannelKind,
-    NotifyEventType, NtfyPayload,
+    build_desensitized_deep_link, sanitize_notification_text, BarkPayload,
+    DesensitizedNotification, NotifyChannelKind, NotifyEventType, NtfyPayload, WebPushPayload,
 };
 pub use pairing::{
     extract_web_pair_fragment, PairRequest, PairResponse, PairingTicket, PairingTicketStore,
@@ -76,8 +82,9 @@ pub use rpc::{
     AttentionItem, AttentionKind, BatchPermissionDecision, ConnectionState, ElicitationAction,
     HostStatusPayload, HunkRange, LaunchCatalogPayload, OfflineOverviewCache,
     OverviewSnapshotPayload, PtyGridState, PtyReplayPayload, PtyWidthOwner, RemoteAcpAttachment,
-    RemoteAcpForkPrompt, RemoteEvent, RemoteLaunchInteraction, RemoteLaunchMode,
-    RemoteLaunchRequest, RemoteNotifyChannelStatus, RemotePromptDocument, RemotePromptSummary,
-    RewindTarget, RpcRequest, RpcResponse, RpcResult, SecretApprovalReadonlyNotice, SessionKind,
-    SubscribeResult, WireMessage, WorkbenchSnapshotPayload,
+    RemoteAcpForkPrompt, RemoteEvent, RemoteGitMergeMode, RemoteLaunchInteraction,
+    RemoteLaunchMode, RemoteLaunchRequest, RemoteNotifyChannelStatus, RemotePermissionProfile,
+    RemotePromptDocument, RemotePromptSummary, RewindTarget, RpcRequest, RpcResponse, RpcResult,
+    SecretApprovalReadonlyNotice, SessionKind, SubscribeResult, WebPushStatusPayload, WireMessage,
+    WorkbenchSnapshotPayload,
 };

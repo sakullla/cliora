@@ -73,6 +73,8 @@ zeroize = { version = "1.9", features = ["derive"] }
 # rustls client that verifies against the system trust store.
 tungstenite = { version = "0.30", default-features = false, features = ["handshake", "rustls-tls-native-roots"] }
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake", "connect", "rustls-tls-native-roots"] }
+ring = "0.17"
+socket2 = "0.6"
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
 keyring = "4.2"

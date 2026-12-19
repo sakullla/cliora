@@ -32,6 +32,7 @@ use crate::hub::{
     RelayHub, RelayStats,
 };
 use crate::web::{StaticAssetResult, StaticWebDir};
+use crate::webpush::{WebPushForwarder, MAX_WEBPUSH_BODY_BYTES};
 
 /// Maximum HTTP request header size accepted before rejecting with `431`.
 const MAX_HTTP_HEADER_BYTES: usize = 8 * 1024;
@@ -52,10 +53,12 @@ pub struct HealthzPayload {
     pub active_connections: usize,
     pub max_connections: usize,
     pub max_frame_bytes: usize,
+    #[serde(default)]
+    pub web_push_relay_enabled: bool,
 }
 
 impl HealthzPayload {
-    fn from_stats(stats: RelayStats) -> Self {
+    fn from_stats(stats: RelayStats, web_push_relay_enabled: bool) -> Self {
         Self {
             status: "ok".to_owned(),
             protocol: PROTOCOL_NAME.to_owned(),
@@ -64,6 +67,7 @@ impl HealthzPayload {
             active_connections: stats.active_connections,
             max_connections: stats.max_connections,
             max_frame_bytes: stats.max_frame_bytes,
+            web_push_relay_enabled,
         }
     }
 }
@@ -86,11 +90,12 @@ impl RelayServer {
         let listener = TcpListener::bind(config.bind_addr).await?;
         let local_addr = listener.local_addr()?;
         let hub = Arc::new(RelayHub::new(config));
+        let web_push = Arc::new(WebPushForwarder::new());
         let (shutdown_tx, shutdown_rx) = watch::channel(false);
 
         let loop_hub = Arc::clone(&hub);
         let task = tokio::spawn(async move {
-            accept_loop(listener, loop_hub, static_web, shutdown_rx).await;
+            accept_loop(listener, loop_hub, static_web, web_push, shutdown_rx).await;
         });
 
         Ok(RelayHandle {
@@ -153,6 +158,7 @@ async fn accept_loop(
     listener: TcpListener,
     hub: Arc<RelayHub>,
     static_web: Option<StaticWebDir>,
+    web_push: Arc<WebPushForwarder>,
     mut shutdown_rx: watch::Receiver<bool>,
 ) {
     loop {
@@ -168,9 +174,10 @@ async fn accept_loop(
                         let _ = stream.set_nodelay(true);
                         let conn_hub = Arc::clone(&hub);
                         let conn_web = static_web.clone();
+                        let conn_wp = Arc::clone(&web_push);
                         let conn_shutdown = shutdown_rx.clone();
                         tokio::spawn(async move {
-                            handle_tcp_connection(stream, conn_hub, conn_web, conn_shutdown).await;
+                            handle_tcp_connection(stream, conn_hub, conn_web, conn_wp, conn_shutdown).await;
                         });
                     }
                     Err(err) => {
@@ -345,6 +352,7 @@ async fn handle_tcp_connection(
     mut stream: TcpStream,
     hub: Arc<RelayHub>,
     static_web: Option<StaticWebDir>,
+    web_push: Arc<WebPushForwarder>,
     shutdown_rx: watch::Receiver<bool>,
 ) {
     let auth_timeout = hub.config().auth_timeout;
@@ -382,7 +390,8 @@ async fn handle_tcp_connection(
     match path {
         "/healthz" => {
             if method == "GET" || method == "HEAD" {
-                let payload = HealthzPayload::from_stats(hub.stats());
+                let payload =
+                    HealthzPayload::from_stats(hub.stats(), hub.config().enable_web_push);
                 let body = serde_json::to_vec(&payload).unwrap_or_else(|_| b"{}".to_vec());
                 write_http_response(
                     &mut stream,
@@ -404,6 +413,21 @@ async fn handle_tcp_connection(
                 )
                 .await;
             }
+        }
+        "/webpush/deliver" => {
+            if method != "POST" {
+                write_http_response(
+                    &mut stream,
+                    "405 Method Not Allowed",
+                    Some("application/json"),
+                    "Allow: POST\r\n",
+                    br#"{"error":"method_not_allowed"}"#,
+                    true,
+                )
+                .await;
+                return;
+            }
+            handle_web_push_http(&mut stream, &header_bytes, &hub, &web_push).await;
         }
         "/ws" => {
             if method != "GET" {
@@ -992,4 +1016,101 @@ async fn read_register_frame(
         CloseCode::Normal,
         "eof",
     ))
+}
+
+type HeaderList = Vec<(String, String)>;
+
+fn parse_http_headers_and_body_prefix(raw: &[u8]) -> Option<(HeaderList, &[u8])> {
+    let sep = raw.windows(4).position(|w| w == b"\r\n\r\n")?;
+    let header_block = std::str::from_utf8(&raw[..sep]).ok()?;
+    let mut headers = Vec::new();
+    for line in header_block.split("\r\n").skip(1) {
+        if let Some((name, val)) = line.split_once(':') {
+            headers.push((name.trim().to_owned(), val.trim().to_owned()));
+        }
+    }
+    Some((headers, &raw[sep + 4..]))
+}
+
+async fn handle_web_push_http(
+    stream: &mut TcpStream,
+    raw_head: &[u8],
+    hub: &RelayHub,
+    forwarder: &WebPushForwarder,
+) {
+    let Some((headers, body_prefix)) = parse_http_headers_and_body_prefix(raw_head) else {
+        write_http_response(
+            stream,
+            "400 Bad Request",
+            Some("application/json"),
+            "",
+            br#"{"ok":false,"error":"malformed_headers"}"#,
+            true,
+        )
+        .await;
+        return;
+    };
+
+    let content_length: usize = headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("content-length"))
+        .and_then(|(_, v)| v.parse::<usize>().ok())
+        .unwrap_or(body_prefix.len());
+
+    if content_length > MAX_WEBPUSH_BODY_BYTES {
+        write_http_response(
+            stream,
+            "413 Payload Too Large",
+            Some("application/json"),
+            "",
+            br#"{"ok":false,"error":"payload_too_large"}"#,
+            true,
+        )
+        .await;
+        return;
+    }
+
+    let mut body = Vec::with_capacity(content_length.min(MAX_WEBPUSH_BODY_BYTES));
+    body.extend_from_slice(&body_prefix[..body_prefix.len().min(content_length)]);
+    let read_timeout = hub.config().auth_timeout;
+    while body.len() < content_length {
+        let mut chunk = [0u8; 2048];
+        let want = (content_length - body.len()).min(chunk.len());
+        match tokio::time::timeout(read_timeout, stream.read(&mut chunk[..want])).await {
+            Ok(Ok(0)) | Ok(Err(_)) | Err(_) => {
+                write_http_response(
+                    stream,
+                    "408 Request Timeout",
+                    Some("application/json"),
+                    "",
+                    br#"{"ok":false,"error":"body_read_timeout"}"#,
+                    true,
+                )
+                .await;
+                return;
+            }
+            Ok(Ok(n)) => body.extend_from_slice(&chunk[..n]),
+        }
+    }
+
+    let (status_code, resp) = forwarder
+        .handle_deliver(hub.config(), &headers, &body)
+        .await;
+    let status_line = match status_code {
+        200 => "200 OK",
+        400 => "400 Bad Request",
+        401 => "401 Unauthorized",
+        404 => "404 Not Found",
+        _ => "500 Internal Server Error",
+    };
+    let encoded = serde_json::to_vec(&resp).unwrap_or_else(|_| b"{}".to_vec());
+    write_http_response(
+        stream,
+        status_line,
+        Some("application/json"),
+        "X-Content-Type-Options: nosniff\r\n",
+        &encoded,
+        true,
+    )
+    .await;
 }
