@@ -4,6 +4,7 @@
  * Synthetic IPC in Chromium with a painted macOS frame; never native platform acceptance.
  *
  * The default 1160 width is the reported 1160x780 window; 1920 and 2560 are whole 1080p / 2K screens.
+ * The tools scenes are also taken at 1440 whenever several widths are asked for.
  * Point CLIORA_PRODUCT_BUILD_OUT at another build to capture it with the same data and sizes. Scenes
  * reach their state through storage keys, shortcuts and data attributes that do not depend on how
  * the navigation is laid out, so one script serves both builds.
@@ -202,7 +203,7 @@ async function openHomeWithSessions(page, options) {
  */
 export const feedbackScenes = [
   {
-    name: 'tools-maintenance', reported: 1, title: '工具 · CLI 更新中且桥接可更新，三个配置', state: 'running CLI update, bridge update available, exceeded and outdated quotas', kind: 'tools', data: feedbackTools,
+    name: 'tools-maintenance', reported: 1, title: '工具 · CLI 更新中且桥接可更新，三个配置', extraWidths: true, state: 'running CLI update, bridge update available, exceeded and outdated quotas', kind: 'tools', data: feedbackTools,
     run: async (page, { t }) => {
       await openCli(page, 'Claude Code', t);
       await page.locator('[data-profile-id="claude"] [data-quota-metric]').nth(1).waitFor();
@@ -301,7 +302,7 @@ export const feedbackScenes = [
     run: async (page, { t }) => { await searchRecords(page, t); await scrollToMessage(page, 'm4'); },
   },
   {
-    name: 'redesign-tools', round: 2, reported: 8, title: '工具 · 3 个工具、3 个配置，CLI 可更新', state: 'CLI update available, configuration in use with a fresh quota', kind: 'tools', data: redesignTools,
+    name: 'redesign-tools', round: 2, reported: 8, title: '工具 · 3 个工具、3 个配置，CLI 可更新', extraWidths: true, state: 'CLI update available, configuration in use with a fresh quota', kind: 'tools', data: redesignTools,
     run: async (page, { t }) => {
       await openPage(page, t, '工具');
       await page.locator('[data-profile-id="claude"] [data-quota-metric]').nth(1).waitFor();
@@ -338,6 +339,9 @@ export async function prepare(page, scene, { theme, language, url, density = '' 
   await page.goto(url);
 }
 
+/** 1440 is where the tools page has its columns side by side with the least room; 1160 and 1920 both miss it. */
+const extraWidths = (widths) => widths.length > 1 && !widths.includes(1440) ? [1440] : [];
+
 const METRIC_COLUMNS = [
   ['仓库 完整/露出', (m) => m.repositories && `${m.repositories.full}/${m.repositories.partial}`],
   ['配置 可读/总数', (m) => m.configurations && `${m.configurations.ready}/${m.configurations.total}`],
@@ -357,7 +361,8 @@ export async function runFeedbackCapture({ browser, url, out, themes = ['light']
   fs.mkdirSync(out, { recursive: true });
   const manifestName = 'capture-feedback-manifest.json';
   const prune = previousCaptureCleanup(out, manifestName);
-  const tasks = planTasks(feedbackScenes, { themes, widths, full: true, only });
+  const tasks = planTasks(feedbackScenes, { themes, widths, full: true, only })
+    .concat(planTasks(feedbackScenes.filter((scene) => scene.extraWidths), { themes, widths: extraWidths(widths), full: true, only }));
   const shots = [];
   const failures = [];
   await runPool(tasks, jobs, async ({ scene, theme, width, shotName }) => {

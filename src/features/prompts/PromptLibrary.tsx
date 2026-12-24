@@ -397,8 +397,8 @@ export function PromptLibrary({ split = false, context, active, createSignal, di
       {query.error && !stale ? <EmptyState state="error" title={t('library.page.loadFailedTitle', { kind: t('prompts.title') })} detail={query.error} action={<Button onClick={refresh}>{t('prompts.retry')}</Button>} /> : active && rows.map(item => <article className={styles.row} key={item.id} data-library-id={item.id} data-source={item.scope.kind} data-selected={selected[item.id] ? 'true' : undefined}>
         <div className={styles.cardHead}>
           {checkOf(item)}
-          <button type="button" className={styles.rowButton} aria-label={item.title} title={item.title} onClick={() => void edit(item.id, item.version)}><strong data-card-title>{item.title}</strong></button>
-          {item.favorite && <Icon name="star" size={12} className={styles.starMark} />}
+          <span className={styles.cardTitle}><button type="button" className={styles.rowButton} aria-label={item.title} title={item.title} onClick={() => void edit(item.id, item.version)}><strong data-card-title>{item.title}</strong></button>
+          {item.favorite && <Icon name="star" size={12} className={styles.starMark} />}</span>
           <InlineMeta className={styles.cardMeta} items={[scopeLabel(item.scope, workspaces, t), ...item.tags.map(tag => `#${tag}`)]} />
           <div className={styles.rowActions}>
             {copyOf(item)}

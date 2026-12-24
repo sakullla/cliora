@@ -133,7 +133,7 @@
 .backToList { display: none; }
 .detail { display: flex; flex: 1 1 0; flex-direction: column; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable; }
 /* The title row belongs to the reader's sticky bar; the bar itself holds the menu that hangs from it. */
-/* The actions go below a title that would keep less than 180px beside them. */
+/* The actions go below a title that would be cut to less than 180px beside them. */
 .detailHead { display: flex; flex: 1 1 100%; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); min-width: 0; }
 .closedBar { position: sticky; z-index: 3; top: 0; display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-3); padding: var(--space-2) var(--space-5); border-bottom: 1px solid var(--line); background: var(--bg); }
 .detailIntro { display: grid; flex: none; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); padding: var(--space-2) var(--space-5) 0; }
@@ -151,7 +151,10 @@
 .childTrail button { min-height: 24px; padding: 0 var(--space-1_5); border: 1px solid transparent; border-radius: var(--radius-sm); background: transparent; box-shadow: none; color: var(--text-2); }
 .childTrail button:hover:not(:disabled) { background: var(--row-hover); color: var(--text); }
 .childTrail span[aria-current="page"] { color: var(--text); font-weight: var(--fw-semibold); }
-.detailHead h2 { flex: 1 1 180px; margin: 0; min-width: 0; overflow: hidden; color: var(--text); font-size: var(--fs-title); font-weight: var(--fw-semibold); line-height: var(--control-h-sm); text-overflow: ellipsis; white-space: nowrap; }
+/* The hidden copy gives the row the width to lay out with: the title's own, up to 180px. */
+.detailTitle { flex: 1 1 auto; min-width: 0; font-size: var(--fs-title); font-weight: var(--fw-semibold); white-space: nowrap; }
+.detailTitle::before { display: block; max-width: 180px; height: 0; overflow: hidden; content: attr(data-title); visibility: hidden; }
+.detailHead h2 { width: 0; min-width: 100%; margin: 0; overflow: hidden; color: var(--text); font-size: var(--fs-title); font-weight: var(--fw-semibold); line-height: var(--control-h-sm); text-overflow: ellipsis; white-space: nowrap; }
 .detailMeta { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-3); min-width: 0; min-height: var(--control-h-xs); color: var(--text-3); font-size: var(--fs-caption); font-weight: var(--fw-regular); }
 .detailMeta > * { min-width: 0; }
 /* A fact that copies itself: plain text until it is pointed at. */

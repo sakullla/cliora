@@ -160,16 +160,27 @@ div > .feedback { margin-bottom: var(--space-3); }
 .choice[aria-disabled="true"] { cursor: not-allowed; opacity: .5; }
 .choice:focus-visible { outline: var(--focus-ring); outline-offset: -2px; }
 
-/* Name, state, model, sign-in and host read as one line, or as two on a narrow page and beside the quota.
-   The height never depends on the state, so using a configuration moves no row; what does not fit ends in
-   an ellipsis. */
-.profileMain { display: grid; grid-template-columns: fit-content(60%) minmax(0, 1fr); align-items: center; gap: 0 var(--space-2_5); min-width: 0; min-height: var(--choice-w); }
-.profileMain:has(> .profileDetails) { grid-template-columns: fit-content(56%) minmax(0, 1fr) auto; }
+/* The name with its state, then the model with the sign-in and its host: two lines at every width, so none of
+   them pays for the others. The height never depends on the state, so using a configuration moves no row. */
+.profileMain { display: grid; grid-template-columns: minmax(0, max-content) auto minmax(0, 1fr); align-content: center; align-items: center; column-gap: var(--space-1_5); min-width: 0; }
 /* As tall as the state badge, which comes and goes. */
 .profileTitle { display: flex; align-items: center; gap: var(--space-2); min-width: 0; min-height: var(--choice-w); }
 .profileState { flex: none; }
-.profileMeta { max-width: 100%; }
+/* The long wordings of a warning give way to the name; the tooltip and the strip have them in full. */
+.profileState[data-tone="warning"] { flex: 0 1 auto; min-width: 0; }
+.profileName:has(+ .profileState[data-tone="warning"]) { flex: none; max-width: calc(100% - 72px); }
+.profileFacts { --fact-gap: var(--space-3); display: flex; grid-column: 1 / -1; align-items: flex-start; min-width: 0; min-height: 20px; }
+/* A model and a source that do not fit side by side stand on two lines instead of being cut. The dot
+   belongs to the start of the source and is clipped away where the source begins a line. */
+.profileMeta { flex: 0 1 auto; flex-wrap: wrap; gap: 0; max-width: calc(100% + var(--fact-gap)); margin-left: calc(var(--fact-gap) * -1); clip-path: inset(0 0 0 var(--fact-gap)); line-height: 20px; }
+.profileMeta > [aria-hidden] { display: none; }
+.profileMeta > [title] { max-width: 100%; padding-left: var(--fact-gap); }
+.profileMeta > [title]::before, .profileNote > span::before { display: inline-block; width: var(--fact-gap); margin-left: calc(var(--fact-gap) * -1); content: '·'; text-align: center; }
 .profileMeta [data-tone="warn"] { color: var(--warning); font-weight: var(--fw-medium); }
+/* What to do about a warning, beside the facts while a readable part of it fits, else out of sight on a second line. */
+.profileNote { display: flex; flex: 1 1 0; flex-wrap: wrap; height: 20px; min-width: 0; overflow: hidden; color: var(--warning); font-size: var(--fs-caption); font-weight: var(--fw-medium); line-height: 20px; }
+.profileNote::before { flex: none; width: 1px; height: 20px; content: ''; }
+.profileNote > span { flex: 1 1 150px; padding-left: var(--fact-gap); min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .profileActions { display: flex; flex: none; align-items: center; gap: var(--space-1); }
 /* Its place is always kept; clicking the line and the menu do the same. */
 .rowEdit { opacity: 0; transition: opacity var(--fast) var(--ease); }
@@ -182,9 +193,10 @@ div > .feedback { margin-bottom: var(--space-3); }
 .profileDetails { display: contents; }
 .profileDetails::details-content { grid-column: 1 / -1; min-width: 0; }
 .profileDetails:not([open])::details-content { display: none; }
-.profileDetails > summary { position: relative; display: inline-flex; align-items: center; width: fit-content; min-height: 20px; color: var(--text-3); font-size: var(--fs-caption); }
+/* Only the arrow, beside the state; its words are the title and the name of the control. */
+.profileDetails > summary { position: relative; display: inline-flex; grid-row: 1; grid-column: 2; align-items: center; justify-content: center; width: 24px; min-height: 24px; color: var(--text-3); font-size: var(--fs-caption); }
+.profileDetails > summary::before { margin: 0; }
 .profileDetails[open] > summary { color: var(--text-2); }
-/* Beside the name on one line only the arrow fits; its words are the title and the name of the control. */
 .profileDetails > summary > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .profileHistory { display: grid; gap: var(--space-0_5); min-width: 0; color: var(--text-3); font-size: var(--fs-caption); line-height: 1.45; }
 .profileHistory > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -197,12 +209,13 @@ div > .feedback { margin-bottom: var(--space-3); }
 /* With room the quota stands to the right of the name, at one place in every row. */
 @container tools-main (min-width: 880px) {
   @supports (grid-template-columns: subgrid) {
-    .profileRow { grid-template-columns: calc(var(--row-pad-x) + var(--choice-w)) minmax(276px, 1fr) minmax(0, 1.3fr) auto; column-gap: var(--space-2); }
+    .profileRow { grid-template-columns: calc(var(--row-pad-x) + var(--choice-w)) minmax(300px, 1fr) minmax(0, 1.3fr) auto; column-gap: var(--space-2); }
     .profileHead { grid-column: 1 / -1; grid-row: 1; grid-template-columns: subgrid; padding-block: var(--space-3); }
-    .profileMain, .profileMain:has(> .profileDetails) { grid-template-columns: minmax(0, max-content) auto; justify-content: start; align-content: start; }
-    .profileTitle { grid-column: 1 / -1; }
-    .profileMeta { min-height: 20px; }
-    .profileDetails > summary > span { position: static; width: auto; height: auto; clip-path: none; }
+    .profileMain { align-content: start; }
+    /* Beside a quota there is height for the note; without one the facts have the quota's room as well. */
+    .profileRow:has(> section:not([data-empty="true"])) .profileFacts { flex-wrap: wrap; }
+    .profileRow:has(> section:not([data-empty="true"])) .profileNote { flex-basis: 100%; margin-left: calc(var(--fact-gap) * -1); clip-path: inset(0 0 0 var(--fact-gap)); }
+    .profileRow:not(:has(> section:not([data-empty="true"]))) .profileMain { grid-column: 2 / 4; }
     .profileActions { grid-column: 4; justify-content: flex-end; min-width: calc(var(--space-16) + var(--space-6)); }
     .profileRow > section:not([data-empty="true"]) { grid-column: 3; grid-row: 1; align-self: start; padding: var(--space-3) var(--space-4) var(--space-3) var(--space-2); }
   }
@@ -212,24 +225,12 @@ div > .feedback { margin-bottom: var(--space-3); }
   .profileGroup:has(> .profileRow ~ .profileRow) { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1px; }
   .profileGroup:has(> .profileRow ~ .profileRow) > .profileRow { grid-template-columns: minmax(0, 1fr); border-top: 0; box-shadow: 1px 0 0 var(--line), 0 1px 0 var(--line); }
   .profileGroup:has(> .profileRow ~ .profileRow) .profileHead { grid-column: 1; grid-template-columns: var(--choice-w) minmax(0, 1fr) auto; padding-block: var(--space-2); }
-  .profileGroup:has(> .profileRow ~ .profileRow) .profileMain { grid-template-columns: fit-content(60%) minmax(0, 1fr); justify-content: normal; align-content: center; }
-  .profileGroup:has(> .profileRow ~ .profileRow) .profileMain:has(> .profileDetails) { grid-template-columns: fit-content(60%) minmax(0, 1fr) auto; }
-  .profileGroup:has(> .profileRow ~ .profileRow) .profileTitle { grid-column: auto; }
-  .profileGroup:has(> .profileRow ~ .profileRow) .profileDetails > summary > span { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
+  .profileGroup:has(> .profileRow ~ .profileRow) .profileRow .profileMain { grid-column: auto; align-content: center; }
   .profileGroup:has(> .profileRow ~ .profileRow) .profileActions { grid-column: auto; min-width: 0; }
   .profileGroup:has(> .profileRow ~ .profileRow) > .profileRow > section:not([data-empty="true"]) { grid-column: 1; grid-row: 2; padding: 0 var(--row-pad-x) var(--space-3) calc(var(--row-pad-x) + var(--choice-w) + var(--space-2)); }
 }
-/* One short line: a long name takes more of it than the model and the sign-in, which its tooltip and the editor have. */
-@container tools-main (min-width: 600.02px) and (max-width: 879.98px) {
-  .profileMain, .profileMain:has(> .profileDetails) { grid-template-columns: fit-content(68%) minmax(0, 1fr) auto; }
-}
 @container tools-main (max-width: 560px) {
   .rowEdit { display: none; }
-}
-@container tools-main (max-width: 600px) {
-  .profileMain, .profileMain:has(> .profileDetails) { grid-template-columns: minmax(0, max-content) auto; justify-content: start; }
-  .profileTitle { grid-column: 1 / -1; }
-  .profileDetails > summary > span { position: static; width: auto; height: auto; clip-path: none; }
 }
 
 /* Why the rows above wait. It stays in view under a long list. */
@@ -261,7 +262,8 @@ div > .feedback { margin-bottom: var(--space-3); }
 .liveStrip[data-live-tone="unknown"] .liveDot { background: transparent; box-shadow: inset 0 0 0 1.5px var(--text-3); }
 .liveLabel { flex: none; color: var(--text-3); font-weight: var(--fw-medium); }
 .liveStrip[data-live-tone="warning"] .liveLabel { color: var(--warning); }
-.liveNote { flex: 0 1 auto; min-width: 0; margin-left: auto; overflow: hidden; color: var(--warning); text-overflow: ellipsis; white-space: nowrap; }
+/* It gives way before the name of the configuration. */
+.liveNote { flex: 0 1000 auto; min-width: 72px; margin-left: auto; overflow: hidden; color: var(--warning); text-overflow: ellipsis; white-space: nowrap; }
 .liveStrip > strong { min-width: 0; overflow: hidden; color: var(--text); font-weight: var(--fw-semibold); text-overflow: ellipsis; white-space: nowrap; }
 .liveStrip > .liveAction[data-size] { flex: none; min-height: 24px; margin: 0 0 0 auto; padding: 0 var(--space-2_5); font-size: var(--fs-caption); }
 .liveStrip > .liveNote + .liveAction[data-size] { margin-left: 0; }

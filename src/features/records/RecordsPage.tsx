@@ -1117,7 +1117,7 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
   // Title and main action lead the reader's sticky bar; the facts below them scroll away with the text.
   const detailHead = selected && (
         <div className={styles.detailHead}>
-          <h2 title={detailTitle}>{detailTitle}</h2>
+          <div className={styles.detailTitle} data-title={detailTitle}><h2 title={detailTitle}>{detailTitle}</h2></div>
           <div className={styles.detailActions}>
           {openedChild ? <Button size="sm" onClick={() => setChildPath((path) => path.slice(0, -1))}>{t('records.association.back')}</Button> : <>
           {remoteTargetId === 'local' && <button type="button" className={styles.favoriteBtn} disabled={favoriteBusy} data-active={selected.session.favorite || undefined} aria-pressed={selected.session.favorite} onClick={() => void favorite()} aria-label={selected.session.favorite ? t('records.page.unfavoriteAria') : t('records.page.favoriteAria')}>{selected.session.favorite ? t('records.page.favoritedStar') : t('records.page.favoriteStar')}</button>}

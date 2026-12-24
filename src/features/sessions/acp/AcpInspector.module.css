@@ -2007,7 +2007,8 @@
 }
 .stepsItemCard:hover { background: var(--row-hover); }
 
-/* Lies over the row's end while the row is in use, so the title has the whole width. */
+/* Shows while the row is in use. The row then leaves it a place at its end, which the title gives up:
+   the state and the time beside it stay whole. */
 .stepsLocateBtn {
   position: absolute;
   top: 2px;
@@ -2026,10 +2027,14 @@
 }
 .stepsItemCard:hover .stepsLocateBtn,
 .stepsItemCard:focus-within .stepsLocateBtn { opacity: 1; }
+.stepsItemCard:hover > [data-step]::after,
+.stepsItemCard:focus-within > [data-step]::after { flex: none; order: 1; width: calc(26px - var(--space-1_5)); content: ''; }
+.stepsItemCard > [data-step] > div { order: 2; }
 .stepsLocateBtn:hover { background: var(--selected-hover); color: var(--text); }
 .stepsLocateBtn:focus-visible { outline: var(--focus-ring); outline-offset: 1px; }
 @media (hover: none) {
   .stepsItemCard { padding-right: var(--space-7); }
+  .stepsItemCard > [data-step][data-step]::after { content: none; }
   .stepsLocateBtn { opacity: 1; background: transparent; }
 }
 

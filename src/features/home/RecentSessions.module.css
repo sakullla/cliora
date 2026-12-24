@@ -12,11 +12,11 @@
   .list > li:nth-child(n + 3) { display: none; }
 }
 /* Side by side only where a title keeps about 140px beside its place, time and action. */
-@container recent (min-width: 660px) {
+@container recent (min-width: 740px) {
   .list { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: var(--space-5); }
   .list > li + li { border-top: 0; }
 }
-@container recent (min-width: 1000px) {
+@container recent (min-width: 1120px) {
   .list:has(> li:nth-child(3)) { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .list > li:nth-child(n + 3) { display: block; }
   .list > .pending:nth-child(3) { display: flex; }

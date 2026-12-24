@@ -126,6 +126,7 @@
 .rowCheck { flex: none; margin: 0; opacity: 0; transition: opacity var(--fast) var(--ease); }
 li:hover > .rowCheck, li:focus-within > .rowCheck, .row:hover .rowCheck, .row:focus-within .rowCheck, .rowCheck:checked, .library[data-selecting] .rowCheck { opacity: 1; }
 .cardHead { display: flex; align-items: center; gap: var(--space-2_5); min-width: 0; min-height: var(--control-h-sm); }
+.cardTitle { display: contents; }
 .cardHead .rowButton { display: block; flex: 0 1 auto; width: auto; min-height: var(--control-h-sm); min-width: 0; max-width: 58%; }
 .cardHead .rowButton strong { font-size: var(--fs-title); }
 .cardHead .rowButton:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: var(--radius-xs); }
@@ -221,7 +222,15 @@ li:hover > .rowCheck, li:focus-within > .rowCheck, .row:hover .rowCheck, .row:fo
 /* The page beside an open sidebar is narrow long before the window is: the facts go below the title. */
 @container (max-width: 760px) {
   .cardHead { flex-wrap: wrap; }
-  .cardHead .rowButton { max-width: calc(100% - 140px); }
+  /* A long title is cut beside the actions; they go below it only when it would keep less than this. */
+  .cardTitle { display: flex; flex: 1 1 140px; align-items: center; gap: var(--space-2_5); min-width: 0; }
+  .cardHead .rowButton { max-width: 100%; }
   .rowActions { flex-wrap: wrap; }
   .cardMeta { flex-basis: 100%; order: 3; padding-inline-start: calc(var(--check-size) + var(--space-2_5)); }
+}
+/* Narrower still, the title has a line and the facts share the next one with the actions, so a long title
+   changes no height. */
+@container (max-width: 600px) {
+  .cardTitle { flex-basis: calc(100% - var(--check-size) - var(--space-2_5) - 1px); }
+  .cardMeta { flex: 1 1 calc(88px + var(--check-size) + var(--space-2_5)); order: 0; min-width: 0; line-height: 1.3; }
 }

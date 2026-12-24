@@ -6,6 +6,8 @@
 /* Section tabs with the single primary action at the far end. */
 .libraryBar { justify-content: space-between; }
 .sectionTabs { flex: 1 1 auto; }
+/* Every section is in view without scrolling the tabs: their names go before their icons. */
+@container (max-width: 560px) { .sectionTabs svg { display: none; } }
 .tabCount[data-count-state] { color: var(--warning); }
 
 /* Search leads; the two filter picks sit beside it and wrap under it on narrow pages. */

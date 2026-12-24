@@ -204,6 +204,34 @@ test('a failed long command shows its failure folded at 280px and opens to the f
   await expectNoSideScroll(inspector);
 });
 
+test('the button that finds a step in the conversation never lies on its state or time', async ({ page }) => {
+  await installAcpMock(page, { conversations: [conversation([failedCommand(), edit(PATHS[0], 1)])] });
+  const inspector = await openInspector(page);
+  await narrowTo280(page, inspector);
+  await inspector.getByRole('tab').nth(1).click();
+  const rows = inspector.locator('[data-acp-steps-list] > *').filter({ has: page.locator('[data-step]') });
+  await expect(rows).toHaveCount(2);
+  const locate = (row: Locator) => row.getByRole('button', { name: '定位到步骤' });
+  const covered = (row: Locator) => row.evaluate((node) => {
+    const button = node.querySelector(':scope > button')!.getBoundingClientRect();
+    return [...node.querySelectorAll('[data-step] > span')].filter((item) => {
+      const box = item.getBoundingClientRect();
+      return box.width > 0 && box.right > button.left && box.left < button.right && box.bottom > button.top && box.top < button.bottom;
+    }).map((item) => item.textContent);
+  });
+  for (const row of await rows.all()) {
+    await row.hover();
+    await expect(locate(row)).toHaveCSS('opacity', '1');
+    expect(await covered(row)).toEqual([]);
+    // Opened by a click the row keeps the focus, and the button, after the pointer has left.
+    await row.locator('button[aria-expanded]').first().click();
+    await page.mouse.move(0, 0);
+    await expect(locate(row)).toHaveCSS('opacity', '1');
+    expect(await covered(row)).toEqual([]);
+    await expectNoSideScroll(inspector);
+  }
+});
+
 test('a failed step names its reason beside the place it touched', async ({ page }) => {
   await installAcpMock(page, { conversations: [conversation([
     toolItem('edit-failed', {

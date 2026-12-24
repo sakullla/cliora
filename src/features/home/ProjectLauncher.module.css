@@ -158,6 +158,13 @@
   .quickContent { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .quickContent > div:first-child, .quickContent .actions { grid-column: 1 / -1; }
 }
+/* The time of the last use takes the room of the directory a little longer. */
+@container project-list (min-width: 560.02px) and (max-width: 650px) {
+  .projectList:has(.lastUsed) .project:not(.remoteProject) .identity { grid-template-columns: minmax(0, 1fr); grid-template-areas: "title" "context" "meta"; }
+  .projectList:has(.lastUsed) .project:not(.remoteProject) .metaLine { padding-left: calc(var(--space-5) + var(--space-0_5) + var(--space-2)); }
+  .projectList:has(.lastUsed) .project:not(.remoteProject) .metaLine::before { content: none; }
+  .projectList:has(.lastUsed) .project:not(.remoteProject) .lastUsed { margin-left: 0; }
+}
 /* Narrow lists drop the muted line's directory below the context and give the actions their own row. */
 @container project-list (max-width: 560px) {
   .identity { grid-template-columns: minmax(0, 1fr); grid-template-areas: "title" "context" "meta"; }
@@ -177,7 +184,7 @@
   .remoteProject .contextTool { display: none; }
 }
 /* Wide lists read as one line: name, tool and configuration, directory, last used. */
-@container project-list (min-width: 820px) {
+@container project-list (min-width: 920px) {
   .project:not(.remoteProject) { padding-block: var(--space-1); }
   .project:not(.remoteProject) .main { min-height: calc(var(--row-h) - var(--space-1)); }
   .project:not(.remoteProject) .identity { grid-template-columns: minmax(200px, 5fr) minmax(0, 4fr) minmax(0, 6fr); grid-template-areas: "title context meta"; column-gap: var(--space-3); }

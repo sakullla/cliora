@@ -8,6 +8,8 @@
 .header .select button[data-select-trigger] > span,
 .header .select button[data-select-trigger] > span > span { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .meta { display: flex; flex: 1 1 200px; align-items: center; gap: var(--space-2); min-width: 0; overflow: hidden; color: var(--text-3); font-size: var(--fs-caption); white-space: nowrap; }
+/* With a folder it takes a line of its own before the folder is cut to a few letters. */
+.meta:has(> .root) { flex-basis: 380px; }
 .meta > span + span::before { content: '·'; margin-inline-end: var(--space-1); color: var(--text-3); }
 .meta > span { flex: none; }
 .linked { display: inline-flex; align-items: center; gap: var(--space-1); }

@@ -20,6 +20,9 @@ type Options = {
   density?: 'compact' | 'standard' | 'relaxed';
   /** Names of the Claude Code configurations p1, p2, …; the first two carry quotas. */
   names?: string[];
+  /** Models of the same configurations, and the host all of them use. */
+  models?: string[];
+  host?: string;
   /** Name of the first CLI. */
   toolName?: string;
   /** Its ACP bridge has an update as well. */
@@ -71,7 +74,7 @@ async function setup(page: Page, options: Options = {}) {
       reading.metrics = [{ ...reading.metrics[0], used: 800 - hoursAgo * 200, remaining: 200 + hoursAgo * 200 }];
       return { queryId, measuredAt: at, snapshot: { execution: execution(index), source: 'builtin:glm:1', attemptedAt: new Date(at * 1000).toISOString(), measuredAt: new Date(at * 1000).toISOString(), result: reading } };
     });
-    const profile = (id: string, index: number) => ({ id, tool: 'claude_code', name: options.names?.[index] ?? (index ? '备用网关' : '主力订阅'), version: 1, revision: `r${index}`, inheritCommon: false, files: {}, suppressed: {}, nativeCredentials: {}, authentication: { kind: 'api_key' }, connection: { providerId: 'glm', interfaceFormat: 'anthropic_messages', baseUrl: index ? 'https://backup.example.test/v1' : 'https://open.bigmodel.cn/api/anthropic', model: index ? 'glm-5.3-air' : 'glm-5.3', secretRef: null, authEnvVar: null } });
+    const profile = (id: string, index: number) => ({ id, tool: 'claude_code', name: options.names?.[index] ?? (index ? '备用网关' : '主力订阅'), version: 1, revision: `r${index}`, inheritCommon: false, files: {}, suppressed: {}, nativeCredentials: {}, authentication: { kind: 'api_key' }, connection: { providerId: 'glm', interfaceFormat: 'anthropic_messages', baseUrl: options.host ?? (index ? 'https://backup.example.test/v1' : 'https://open.bigmodel.cn/api/anthropic'), model: options.models?.[index] ?? (index ? 'glm-5.3-air' : 'glm-5.3'), secretRef: null, authEnvVar: null } });
     const profiles = (options.names ?? ids).map((_, index) => profile(`p${index + 1}`, index));
     const codexProfiles = ['c1', 'c2'].map((id, index) => ({ ...profile(id, index), tool: 'codex', name: `Codex 配置 ${index + 1}` }));
     const callbacks = new Map<number, (event: unknown) => void>();
@@ -159,11 +162,14 @@ for (const [width, height] of [[1160, 780], [940, 770]]) {
     expect(screen).toMatchObject({ configurations: 2, metrics: 4 });
     expect(screen.firstCardTop).toBeLessThanOrEqual(140);
     expect(await page.evaluate(() => document.getElementById('main')!.scrollTop)).toBe(0);
-    // One line per configuration head, and both quotas of a plan side by side.
+    // The name with its state, the model with its source below, and both quotas of a plan side by side.
     const row = page.locator('[data-profile-id="p1"]');
     const middle = async (text: string) => { const box = (await row.getByText(text, { exact: true }).first().boundingBox())!; return box.y + box.height / 2; };
-    const name = await middle('主力订阅');
-    for (const text of ['正在使用', 'glm-5.3', 'API 密钥 · open.bigmodel.cn']) expect(Math.abs(await middle(text) - name)).toBeLessThanOrEqual(4);
+    const [name, model] = [await middle('主力订阅'), await middle('glm-5.3')];
+    expect(Math.abs(await middle('正在使用') - name)).toBeLessThanOrEqual(4);
+    expect(Math.abs(await middle('API 密钥 · open.bigmodel.cn') - model)).toBeLessThanOrEqual(4);
+    expect(model - name).toBeGreaterThan(12);
+    expect(model - name).toBeLessThanOrEqual(30);
     const [hour, week] = await Promise.all(['hour', 'week'].map(id => row.locator(`[data-quota-metric="${id}"]`).boundingBox()));
     expect(hour!.y).toBe(week!.y);
     expect(week!.x).toBeGreaterThan(hour!.x + hour!.width);
@@ -445,6 +451,43 @@ test('a wide page puts the other configurations in two columns', async ({ page }
   await page.setViewportSize({ width: 1160, height: 780 });
   await expect.poll(async () => (await page.locator('[data-profile-id="p2"]').boundingBox())!.x).toBe((await page.locator('[data-profile-id="p1"]').boundingBox())!.x);
 });
+
+// ---------- What a configuration is: its name, model and source ----------
+
+// An ellipsis is no overflow, so only the width that is left shows whether a text can be read. The one in use
+// also has the arrow for its version details, and a warning adds a long badge and what to do about it.
+for (const locale of ['zh', 'en'] as const) for (const fileState of ['match', 'unknown'] as const) {
+  test(`ordinary names, models and sources are whole beside the quotas (${locale}, file ${fileState})`, async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 780 });
+    await setup(page, { locale, fileState, ageMinutes: 600, names: ['日常开发', 'Backup plan', 'Review only'], models: ['claude-opus-5-5', 'claude-sonnet-4-5-20250929', 'claude-opus-5-5'], host: 'https://relay.example.test' });
+    await expect(page.locator('[data-profile-id="p1"] summary').first()).toBeVisible();
+    const found: Record<string, string[]> = {};
+    for (const folded of [false, true]) {
+      if (folded) await page.keyboard.press('ControlOrMeta+\\');
+      await expect(page.locator('.shell')).toHaveAttribute('data-sidebar-collapsed', String(folded));
+      for (const width of [720, 1160, 1280, 1440, 1920]) {
+        await page.setViewportSize({ width, height: 780 });
+        const problems = await page.locator('[data-tools-board]').evaluate(async (board) => {
+          await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          const old = document.documentElement.dataset.density!;
+          const wrong: string[] = [];
+          for (const density of ['standard', 'relaxed']) {
+            document.documentElement.dataset.density = density;
+            const texts = [...board.querySelectorAll<HTMLElement>('[class*="profileName"], [class*="profileMeta"] > [title]')];
+            if (texts.length !== 9) wrong.push(`${texts.length} texts`);
+            for (const node of texts) if (node.scrollWidth > node.clientWidth) wrong.push(`${density}: ${node.clientWidth} of ${node.scrollWidth}px of "${node.textContent}"`);
+          }
+          document.documentElement.dataset.density = old;
+          const rows = [...board.querySelectorAll('[data-profile-id]')];
+          if (innerWidth >= 1160 && rows.some(row => row.getBoundingClientRect().bottom > innerHeight)) wrong.push('a configuration is below the first screen');
+          return wrong;
+        });
+        if (problems.length) found[`${width} ${folded ? 'folded' : 'open'}`] = problems;
+      }
+    }
+    expect(found).toEqual({});
+  });
+}
 
 // ---------- A folded quota line: name, bar and number first ----------
 

@@ -158,6 +158,19 @@ for (const locale of ['zh', 'en'] as const) {
   });
 }
 
+test('a long prompt title is cut before it adds a line to its row', async ({ page }) => {
+  await open(page, 'zh');
+  await go(page, names.zh.library);
+  const heads = page.locator('main.content [class*="cardHead"]').filter({ has: page.locator('[data-card-title]') });
+  await expect(heads.first()).toBeVisible();
+  for (const width of [800, 840, 920, 1000]) {
+    await page.setViewportSize({ width, height: 900 });
+    // Two lines: the title, and the facts, one of them with the actions.
+    const tall = await heads.evaluateAll((nodes) => nodes.map((node) => Math.round(node.getBoundingClientRect().height)).filter((height) => height > 72));
+    expect(tall, `${width}`).toEqual([]);
+  }
+});
+
 test('ordinary names, versions and hosts on the home page are never cut to a few letters', async ({ page }) => {
   await page.setViewportSize({ width: 1360, height: 1000 });
   await page.addInitScript(mock as (theme: any) => Promise<void>, { home: true, theme: 'light' });
@@ -188,6 +201,26 @@ test('ordinary names, versions and hosts on the home page are never cut to a few
     if (problems.length) found[`${width} ${density}`] = problems;
   }
   expect(found).toEqual({});
+  // The actions of a record go below its title only when they would leave less than 180px of it.
+  await go(page, 'Records');
+  await page.locator('button[data-session-id]').first().click();
+  const head = page.locator('[class*="detailHead"]');
+  await expect(head).toBeVisible();
+  const lines: number[] = [];
+  for (let width = 1160; width <= 1480; width += 16) {
+    await page.setViewportSize({ width, height: 900 });
+    const { fits, lines: count } = await head.evaluate((node) => {
+      const [title, actions] = [node.querySelector('h2')!, node.querySelector('[class*="detailActions"]')!];
+      const range = document.createRange();
+      range.selectNodeContents(title);
+      const [a, b] = [title.getBoundingClientRect(), actions.getBoundingClientRect()];
+      const gap = parseFloat(getComputedStyle(node).columnGap);
+      return { fits: Math.min(180, range.getBoundingClientRect().width) + gap + b.width <= node.clientWidth, lines: b.top < a.bottom && b.bottom > a.top ? 1 : 2 };
+    });
+    expect(count, `${width}`).toBe(fits ? 1 : 2);
+    lines.push(count);
+  }
+  expect(new Set(lines)).toEqual(new Set([1, 2]));
 });
 
 test('a waiting session says the whole reason in the session list', async ({ page }) => {
