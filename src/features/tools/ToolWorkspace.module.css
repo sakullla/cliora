@@ -197,7 +197,7 @@ div > .feedback { margin-bottom: var(--space-3); }
 /* With room the quota stands to the right of the name, at one place in every row. */
 @container tools-main (min-width: 880px) {
   @supports (grid-template-columns: subgrid) {
-    .profileRow { grid-template-columns: calc(var(--row-pad-x) + var(--choice-w)) minmax(0, 1fr) minmax(0, 1.3fr) auto; column-gap: var(--space-2); }
+    .profileRow { grid-template-columns: calc(var(--row-pad-x) + var(--choice-w)) minmax(276px, 1fr) minmax(0, 1.3fr) auto; column-gap: var(--space-2); }
     .profileHead { grid-column: 1 / -1; grid-row: 1; grid-template-columns: subgrid; padding-block: var(--space-3); }
     .profileMain, .profileMain:has(> .profileDetails) { grid-template-columns: minmax(0, max-content) auto; justify-content: start; align-content: start; }
     .profileTitle { grid-column: 1 / -1; }
@@ -218,6 +218,10 @@ div > .feedback { margin-bottom: var(--space-3); }
   .profileGroup:has(> .profileRow ~ .profileRow) .profileDetails > summary > span { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); }
   .profileGroup:has(> .profileRow ~ .profileRow) .profileActions { grid-column: auto; min-width: 0; }
   .profileGroup:has(> .profileRow ~ .profileRow) > .profileRow > section:not([data-empty="true"]) { grid-column: 1; grid-row: 2; padding: 0 var(--row-pad-x) var(--space-3) calc(var(--row-pad-x) + var(--choice-w) + var(--space-2)); }
+}
+/* One short line: a long name takes more of it than the model and the sign-in, which its tooltip and the editor have. */
+@container tools-main (min-width: 600.02px) and (max-width: 879.98px) {
+  .profileMain, .profileMain:has(> .profileDetails) { grid-template-columns: fit-content(68%) minmax(0, 1fr) auto; }
 }
 @container tools-main (max-width: 560px) {
   .rowEdit { display: none; }

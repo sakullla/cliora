@@ -1,3 +1,4 @@
+import { mkdirSync, writeFileSync } from 'node:fs';
 import { type Page } from '@playwright/test';
 import { expect, freshPage, test } from './sharedPage';
 import { openHome } from './loadApp';
@@ -1125,7 +1126,7 @@ test('the view switch stays inside its track at every density and keeps a saved 
   }
 });
 
-/** Rows that need a path beside their name, alone and together. Every kind but `plain` has long branches and a last use. */
+/** Rows that need a path beside their name, alone and together. Every kind but `plain` has long branches and a last use; `detailed` also has a badge beside its longest name. */
 const repositoryMixes = { plain: [], detailed: [], 'same name': ['twin'], missing: ['gone'], 'replaced checkout': ['fallback'], everything: ['twin', 'gone', 'fallback'] } as const;
 
 /** One project per mix, two tools and every row action, as a real setup has them. */
@@ -1142,7 +1143,7 @@ async function installRepositoryMixes(page: Page, locale: 'zh' | 'en') {
         if (mix !== 'plain') projects.push({ id: `used-${id}`, name, path, available: true, workspaceBacked: true, preferredTool: 'codex', lastOpened: Math.floor(Date.now() / 1000) - 47 * 60 - index * 86_400, modelOverrides: {}, selectedProfiles: {}, appliedProfiles: {}, reapplyProfiles: {} });
         // Every third one offers a second checkout, so a picker takes the place of the branch.
         const worktrees = [{ name, branch, path, current: true }, ...(index % 3 === 2 ? [{ name: `${name}-review`, branch: 'feature/review', path: `${path}-review`, current: false }] : [])];
-        return { id, name, favorite: false, locations: [{ id: `location-${id}`, hostId: 'local', path, projectId: mix === 'plain' ? null : `used-${id}`, targetId: null, available: !gone, kind: 'repository', reason: gone ? '目录不存在' : null, worktrees: gone ? [] : worktrees }] };
+        return { id, name, favorite: false, locations: [{ id: `location-${id}`, hostId: 'local', path, projectId: mix === 'plain' ? null : `used-${id}`, targetId: null, available: !gone, kind: mix === 'detailed' && index === 0 ? 'legacy' : 'repository', reason: gone ? '目录不存在' : null, worktrees: gone ? [] : worktrees }] };
       };
       const rows = names.map((name, index) => repository(`${mix}-${index}`, name, `/work/${mix}/mainline/${name}`, index));
       const add = (name: string, folder: string, gone = false) => rows.push(repository(`${mix}-${rows.length}`, name, `/work/${mix}/${folder}/${name}`, rows.length, gone));
@@ -1173,63 +1174,119 @@ async function installRepositoryMixes(page: Page, locale: 'zh' | 'en') {
   await openHome(page);
 }
 
-/** How the list lays its rows out, and every text in it that cannot be read. */
-const repositoryListLayout = (page: Page) => page.locator('[data-business-workspaces] [data-view="list"]').evaluate(list => {
-  const rows = [...list.querySelectorAll<HTMLElement>('[data-repository-id]')];
-  const wrong: string[] = [];
-  for (const row of rows) {
-    const name = row.querySelector<HTMLElement>('strong')!;
-    // Whole, or at least about twenty characters of it.
-    const need = (node: HTMLElement, least: number, what: string) => { if (node.clientWidth < Math.min(node.scrollWidth, least)) wrong.push(`${row.dataset.repositoryId} ${what}: ${node.clientWidth} of ${node.scrollWidth}px`); };
-    need(name, 140, 'name');
-    for (const path of row.querySelectorAll<HTMLElement>('[data-essential] > span')) need(path, 140, 'path');
-    for (const status of row.querySelectorAll<HTMLElement>('[data-essential] > em')) need(status, Infinity, 'status');
-    // The branch gives way first; its start and its icon stay, and the tooltip has all of it.
-    const branch = row.querySelector<HTMLElement>('[class*="branch"] > span');
-    if (branch) need(branch, 40, 'branch');
-    const picker = row.querySelector('select');
-    if (picker && picker.clientWidth < 72) wrong.push(`${row.dataset.repositoryId} picker: ${picker.clientWidth}px`);
-    const parts = [name, ...row.querySelectorAll<HTMLElement>('[data-essential], [class*="branch"], select, time, [class*="rowActions"], [class*="primary"]')].filter(node => node.getClientRects().length).map(node => node.getBoundingClientRect());
-    const outer = row.getBoundingClientRect();
-    parts.forEach((a, index) => {
-      if (a.right > outer.right + 1 || a.left < outer.left - 1) wrong.push(`${row.dataset.repositoryId}: a part leaves its row`);
-      for (const b of parts.slice(index + 1)) if (Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1) wrong.push(`${row.dataset.repositoryId}: two parts overlap`);
-    });
-  }
-  if (list.scrollWidth > list.clientWidth) wrong.push('the list is wider than its room');
-  const boxes = rows.map(row => row.getBoundingClientRect());
-  return { width: list.parentElement!.clientWidth, columns: new Set(boxes.map(box => Math.round(box.x))).size, heights: [...new Set(boxes.map(box => Math.round(box.height)))], wrong };
-});
+type RepositoryLayout = { view: string; density: string; width: number; columns: number; lines: number; heights: number[]; narrowest: Record<string, number>; wrong: string[] };
 
-for (const locale of ['zh', 'en'] as const) {
-  test(`wide repository lists keep every name readable beside paths, branches and last uses (${locale})`, async ({ page }) => {
-    await page.setViewportSize({ width: 1920, height: 1080 });
+/**
+ * How each view lays its rows out at every density, the narrowest cut text of each kind, and everything that cannot be
+ * read: in the room the window gives, or in a project area of each of these widths.
+ */
+const repositoryLayouts = (page: Page, views: string[] = ['list'], widths: number[] = [0]): Promise<RepositoryLayout[]> => page.locator('[data-business-workspaces] [data-view]').evaluate((list: HTMLElement, { views, widths }) => {
+  const shown = list.dataset.view!;
+  const density = document.documentElement.dataset.density;
+  const block = list.closest<HTMLElement>('[data-business-workspaces]')!;
+  const layouts = widths.flatMap(width => views.flatMap(view => ['compact', 'standard', 'relaxed'].map(density => {
+    // Only the attribute differs between the views, so the rows need no new render.
+    block.style.width = width ? `${width}px` : '';
+    list.dataset.view = view;
+    document.documentElement.dataset.density = density;
+    const rows = [...list.querySelectorAll<HTMLElement>('[data-repository-id]')];
+    const wrong: string[] = [];
+    const narrowest: Record<string, number> = {};
+    for (const row of rows) {
+      const id = row.dataset.repositoryId;
+      const name = row.querySelector<HTMLElement>('strong')!;
+      // Whole, or at least this much of it.
+      const need = (node: HTMLElement | null, least: number, what: string) => {
+        if (!node?.getClientRects().length) return;
+        if (node.clientWidth < node.scrollWidth) narrowest[what] = Math.min(narrowest[what] ?? Infinity, node.clientWidth);
+        if (node.clientWidth < Math.min(node.scrollWidth, least)) wrong.push(`${id} ${what}: ${node.clientWidth} of ${node.scrollWidth}px`);
+      };
+      need(name, 140, 'name');
+      for (const path of row.querySelectorAll<HTMLElement>('[data-essential] > span')) need(path, 140, 'path');
+      // Elsewhere the path is a detail, but a few letters of one are only noise.
+      need(row.querySelector('[class*="path"]:not([data-essential]) > span'), 60, 'extra path');
+      for (const status of row.querySelectorAll<HTMLElement>('[data-essential] > em')) need(status, Infinity, 'status');
+      // The branch gives way first; its start and its icon stay, and the tooltip has all of it.
+      need(row.querySelector('[class*="branch"] > span'), 40, 'branch');
+      const picker = row.querySelector('select');
+      if (picker) {
+        narrowest.picker = Math.min(narrowest.picker ?? Infinity, picker.offsetWidth);
+        if (picker.offsetWidth < 72) wrong.push(`${id} picker: ${picker.offsetWidth}px`);
+      }
+      const parts = [name, ...row.querySelectorAll<HTMLElement>('[class*="path"], [class*="branch"], select, time, [class*="rowActions"], [class*="primary"]')].flatMap(node => getComputedStyle(node).display === 'contents' ? [...node.children] : [node]).filter(node => node.getClientRects().length).map(node => node.getBoundingClientRect());
+      const outer = row.getBoundingClientRect();
+      parts.forEach((a, index) => {
+        if (a.right > outer.right + 1 || a.left < outer.left - 1) wrong.push(`${id}: a part leaves its row`);
+        for (const b of parts.slice(index + 1)) if (Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1) wrong.push(`${id}: two parts overlap`);
+      });
+    }
+    if (list.scrollWidth > list.clientWidth) wrong.push(`the ${view} is wider than its room`);
+    const boxes = rows.map(row => row.getBoundingClientRect());
+    // The launch control sits beside the actions on one line and above them on two.
+    const [primary, actions] = ['primary', 'rowActions'].map(part => rows[0].querySelector(`[class*="${part}"]`)!.getBoundingClientRect());
+    return { view, density, width: list.parentElement!.clientWidth, columns: new Set(boxes.map(box => Math.round(box.x))).size, lines: primary.left >= actions.right ? 1 : 2, heights: [...new Set(boxes.map(box => Math.round(box.height)))], narrowest, wrong };
+  })));
+  list.dataset.view = shown;
+  block.style.width = '';
+  if (density) document.documentElement.dataset.density = density; else delete document.documentElement.dataset.density;
+  return layouts;
+}, { views, widths });
+
+async function openRepositoryMix(page: Page, mix: string) {
+  const block = page.locator('[data-business-workspaces]').first();
+  await block.locator('button[data-select-trigger]').first().click();
+  await page.getByRole('option', { name: new RegExp(`^${mix}`) }).click();
+  await expect(block.locator(`[data-repository-id="${mix}-0"]`)).toBeVisible();
+}
+
+// Every width instead of the chosen ones below, for a change to the row layout. Not part of the suite:
+// CLIORA_LAYOUT_SCAN=<report folder> npx playwright test workspace-projects --grep "layout scan"
+const scanFolder = process.env.CLIORA_LAYOUT_SCAN;
+if (scanFolder) for (const locale of ['zh', 'en'] as const) for (const folded of [false, true]) for (const mix of Object.keys(repositoryMixes)) {
+  test(`layout scan: ${mix}, ${locale}, sidebar ${folded ? 'folded' : 'open'}`, async ({ page }) => {
+    test.setTimeout(600_000);
+    await page.addInitScript(value => localStorage.setItem('cliora:sidebar-collapsed', String(value)), folded);
     await install(page);
     await installRepositoryMixes(page, locale);
-    const block = page.locator('[data-business-workspaces]').first();
-    const found: Record<string, unknown> = {};
-    const widths = new Set<number>();
-    for (const mix of Object.keys(repositoryMixes)) {
-      await block.locator('button[data-select-trigger]').first().click();
-      await page.getByRole('option', { name: new RegExp(`^${mix}`) }).click();
-      await expect(block.locator(`[data-repository-id="${mix}-0"]`)).toBeVisible();
-      for (const width of [1830, 1920, 2030, 2200, 2560, 3000]) for (const density of ['compact', 'standard', 'relaxed']) {
-        await page.setViewportSize({ width, height: 1080 });
-        await page.evaluate(value => { document.documentElement.dataset.density = value; }, density);
-        const layout = await repositoryListLayout(page);
-        widths.add(layout.width);
-        // Ordinary repositories pair up from 1120px on; a path that must be read keeps one list until 1900px.
-        const paths = repositoryMixes[mix as keyof typeof repositoryMixes].length > 0;
-        const columns = layout.width >= (paths ? 1900 : 1120) ? 2 : 1;
-        if (layout.columns !== columns) layout.wrong.push(`${layout.columns} columns instead of ${columns}`);
-        if (!paths && layout.heights.length > 1) layout.wrong.push(`rows are ${layout.heights.join(', ')}px high`);
-        if (width === 1920 && !paths && layout.columns !== 2) layout.wrong.push('a 1920px window has room for two columns');
-        if (layout.wrong.length) found[`${mix} ${width} ${density} (${layout.width}px)`] = layout.wrong;
+    await openRepositoryMix(page, mix);
+    const found: Array<RepositoryLayout & { window: number }> = [];
+    for (let window = 720; window <= 3000; window += 12) {
+      await page.setViewportSize({ width: window, height: 1000 });
+      for (const layout of await repositoryLayouts(page, ['list', 'grid'])) found.push({ window, ...layout });
+    }
+    mkdirSync(scanFolder, { recursive: true });
+    writeFileSync(`${scanFolder}/${mix.replace(' ', '-')}-${locale}-${folded ? 'folded' : 'open'}.json`, JSON.stringify(found));
+    expect(found.filter(layout => layout.wrong.length).map(({ window, view, density, width, wrong }) => `${window} ${view} ${density} (${width}px): ${wrong.join('; ')}`)).toEqual([]);
+  });
+}
+
+for (const locale of ['zh', 'en'] as const) {
+  test(`every repository name stays readable beside paths, branches and last uses (${locale})`, async ({ page }) => {
+    await install(page);
+    await installRepositoryMixes(page, locale);
+    const found: Record<string, string[]> = {};
+    for (const [mix, kinds] of Object.entries(repositoryMixes)) {
+      await openRepositoryMix(page, mix);
+      const check = (where: string, layouts: RepositoryLayout[]) => {
+        for (const { view, density, width, columns, lines, wrong } of layouts) {
+          if (view === 'list') {
+            // Two lines until a whole name fits beside the rest. Two lists side by side need twice that, and more when
+            // a path must be read.
+            const expected = { lines: width >= 740 ? 1 : 2, columns: width >= (kinds.length ? 1900 : 1140) ? 2 : 1 };
+            if (lines !== expected.lines || columns !== expected.columns) wrong.push(`${lines} lines in ${columns} columns instead of ${expected.lines} in ${expected.columns}`);
+          }
+          if (wrong.length) found[`${mix}, ${where}, ${view} ${density} (${width}px)`] = wrong;
+        }
+      };
+      for (const width of [720, 1160, 1440, 1920]) {
+        await page.setViewportSize({ width, height: 1000 });
+        check(`${width}px window`, await repositoryLayouts(page, ['list', 'grid']));
       }
+      // Both sides of every width at which the list changes, and of those at which a card column is added.
+      check('breakpoints', await repositoryLayouts(page, ['list'], [444, 640, 740, 780, 940, 1140, 1500, 1800, 1900].flatMap(width => [width - 1, width])));
+      check('breakpoints', await repositoryLayouts(page, ['grid'], [444, 616, 668, 928, 1006, 1240, 1344].flatMap(width => [width - 1, width])));
     }
     expect(found).toEqual({});
-    // The window sizes really reached the widths in question.
-    for (const [from, to] of [[1120, 1160], [1160, 1220], [1220, 1280], [1281, 1700], [1701, 1899], [1900, 2400]]) expect([...widths].some(width => width >= from && width <= to), `${from}-${to}px`).toBe(true);
   });
 }
 
@@ -1239,14 +1296,14 @@ test('searching keeps the repository list layout that fits the whole project', a
   await installRepositoryMixes(page, 'zh');
   const block = page.locator('[data-business-workspaces]').first();
   await switchProject(page, /^same name/);
-  expect((await repositoryListLayout(page)).columns).toBe(1);
+  expect((await repositoryLayouts(page))[0].columns).toBe(1);
   // Only repositories without a path are left, and the list stays as it was.
   await block.getByRole('textbox', { name: '搜索仓库名称或路径' }).fill('ax-');
   await expect(block.locator('[data-repository-id]')).toHaveCount(5);
-  expect((await repositoryListLayout(page)).columns).toBe(1);
+  expect((await repositoryLayouts(page))[0].columns).toBe(1);
   await switchProject(page, /^replaced checkout/);
   await expect(block.locator('[data-notice]')).toHaveCount(1);
-  expect((await repositoryListLayout(page)).columns).toBe(1);
+  expect((await repositoryLayouts(page))[0].columns).toBe(1);
 });
 
 /** Opens a project from the command palette, wherever the page currently is. */

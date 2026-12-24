@@ -49,9 +49,9 @@
 .contextLine { grid-area: context; max-width: 46ch; padding-left: calc(var(--space-5) + var(--space-0_5) + var(--space-2)); color: var(--text-2); font-size: var(--fs-caption); }
 .contextLine:empty { display: none; }
 .contextLine > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* Status badges never shrink; the host address gives way first, then the tool name. */
+/* Status badges and the tool name never shrink; the host address and the configuration give way. */
 .contextLine > .badges { display: inline-flex; flex: none; gap: var(--space-1); overflow: visible; }
-.contextTool { flex: 0 1 auto; }
+.contextTool { flex: none; max-width: 100%; }
 .contextTool[data-missing] { color: var(--warning); font-weight: var(--fw-medium); }
 .contextHost { flex: 0 100 auto; color: var(--text-3); font-family: var(--font-mono); font-size: var(--fs-micro); }
 .contextProfile { flex: 0 100 auto; color: var(--text-2); font-size: var(--fs-caption); }
@@ -167,7 +167,7 @@
   .remoteProject .identity { grid-template-columns: minmax(0, 1fr); }
   .modeBadge { margin-left: var(--space-1); }
 }
-@container project-list (max-width: 420px) {
+@container project-list (max-width: 520px) {
   .main { grid-template-columns: minmax(0, 1fr); }
   .controls { justify-content: flex-end; }
 }
@@ -177,10 +177,10 @@
   .remoteProject .contextTool { display: none; }
 }
 /* Wide lists read as one line: name, tool and configuration, directory, last used. */
-@container project-list (min-width: 760px) {
+@container project-list (min-width: 820px) {
   .project:not(.remoteProject) { padding-block: var(--space-1); }
   .project:not(.remoteProject) .main { min-height: calc(var(--row-h) - var(--space-1)); }
-  .project:not(.remoteProject) .identity { grid-template-columns: minmax(0, 5fr) minmax(0, 4fr) minmax(0, 6fr); grid-template-areas: "title context meta"; column-gap: var(--space-3); }
+  .project:not(.remoteProject) .identity { grid-template-columns: minmax(200px, 5fr) minmax(0, 4fr) minmax(0, 6fr); grid-template-areas: "title context meta"; column-gap: var(--space-3); }
   .project:not(.remoteProject) .contextLine { max-width: none; padding-left: 0; }
   .project:not(.remoteProject) .metaLine::before { content: none; }
 }

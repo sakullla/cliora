@@ -217,6 +217,9 @@ li:hover > .rowCheck, li:focus-within > .rowCheck, .row:hover .rowCheck, .row:fo
 @media (max-width: 760px) {
   .browser, .scopeRow { grid-template-columns: 1fr; }
   .browser { grid-template-rows: minmax(0, 3fr) minmax(0, 2fr); }
+}
+/* The page beside an open sidebar is narrow long before the window is: the facts go below the title. */
+@container (max-width: 760px) {
   .cardHead { flex-wrap: wrap; }
   .cardHead .rowButton { max-width: calc(100% - 140px); }
   .rowActions { flex-wrap: wrap; }

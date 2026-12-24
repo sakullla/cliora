@@ -21,6 +21,10 @@
 .queryTitle > span:first-child { min-width: 0; overflow: hidden; color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-medium); text-overflow: ellipsis; white-space: nowrap; }
 .queryTitle > small { display: inline-flex; flex: none; align-items: center; gap: var(--space-1); color: var(--text-3); white-space: nowrap; }
 .queryTitle > .updated { color: var(--warning); }
+/* The time gives way before the name of the plan; its tooltip has all of it. */
+.queryTitle:has(> .updated) > span:first-child { flex: none; max-width: 60%; }
+.queryTitle > .updated { display: block; flex: 0 1 auto; min-width: 0; line-height: 1.2; overflow: hidden; text-overflow: ellipsis; }
+.updated > svg { margin-right: var(--space-1); vertical-align: -1px; }
 .noReading { color: var(--text-2); }
 .noReading[data-awaited] { min-height: var(--reading-h); }
 /* Quiet until it is wanted: the row under the pointer or the keyboard, an outdated or missing reading, a running refresh. */

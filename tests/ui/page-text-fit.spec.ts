@@ -62,6 +62,26 @@ async function check(page: Page, found: Record<string, string[]>, where: string,
   }
 }
 
+/** A name may be cut, but not to a few letters because its neighbours keep their room: at widths where columns are about to change. */
+async function checkNames(page: Page, found: Record<string, string[]>, where: string, names: string) {
+  for (const width of [800, 840, 880, 1240, 1280]) {
+    await page.setViewportSize({ width, height: 900 });
+    const problems = await page.locator('main.content').evaluate((root, names) => {
+      const before = document.documentElement.dataset.density;
+      const short = ['compact', 'standard', 'relaxed'].flatMap((density) => {
+        document.documentElement.dataset.density = density;
+        const shown = [...root.querySelectorAll<HTMLElement>(names)].filter((node) => node.checkVisibility());
+        if (!shown.length) return [`${density}: no names`];
+        return shown.filter((node) => node.clientWidth < Math.min(node.scrollWidth, 140)).map((node) => `${density}: ${node.clientWidth} of ${node.scrollWidth}px of "${node.textContent?.slice(0, 20)}"`);
+      });
+      if (before) document.documentElement.dataset.density = before;
+      return short;
+    }, names);
+    if (problems.length) found[`names on ${where} ${width}`] = problems;
+  }
+  await page.setViewportSize({ width: 1160, height: 900 });
+}
+
 for (const locale of ['zh', 'en'] as const) {
   test(`home, records and library keep long names readable (${locale})`, async ({ page }) => {
     const found: Record<string, string[]> = {};
@@ -69,11 +89,13 @@ for (const locale of ['zh', 'en'] as const) {
     await go(page, names[locale].home);
     await expect(page.locator('[data-repository-id]').first()).toBeVisible();
     await check(page, found, 'home');
+    await checkNames(page, found, 'home', '[data-business-workspaces] strong[title], [class*="projectTitle"] strong, [data-home-section="recent"] [class*="title"]');
     await go(page, names[locale].records);
     await expect(page.locator('button[data-session-id]').first()).toBeVisible();
     await page.locator('button[data-session-id]').first().click();
     await expect(page.locator('[data-reader-root] [data-message-id]').first()).toBeVisible();
     await check(page, found, 'records');
+    await checkNames(page, found, 'records', '[class*="detailHead"] h2, [class*="rowTitle"]');
     await page.setViewportSize({ width: 1160, height: 900 });
     await page.locator('main').getByRole('tab').nth(1).click();
     await check(page, found, 'usage');
@@ -85,6 +107,8 @@ for (const locale of ['zh', 'en'] as const) {
       await page.setViewportSize({ width: 1160, height: 900 });
       await tabs.nth(index).click();
       await check(page, found, `library ${index}`);
+      // The prompt cards; the other lists stand beside an open entry or use the same row.
+      if (!index) await checkNames(page, found, 'library', '[data-card-title]');
     }
     expect(found).toEqual({});
   });

@@ -247,7 +247,7 @@ pre.lead { font-family: inherit; white-space: pre-wrap; overflow-wrap: anywhere;
 
 /* Beside the open sidebar both columns stay, the list at its smallest. */
 @container document (max-width: 760px) {
-  .split { grid-template-columns: minmax(200px, min(var(--list-width), 38%)) 1px minmax(0, 1fr); }
+  .split { grid-template-columns: minmax(224px, min(var(--list-width), 38%)) 1px minmax(0, 1fr); }
   .header { padding-left: var(--space-4); }
   .tools { gap: var(--space-0_5); }
   .tools > .toggle { gap: var(--space-1); margin-left: var(--space-1_5); }

@@ -9,11 +9,14 @@
 /* As tall as one line of sessions, hairlines and padding included. */
 .recent .state { min-height: calc(var(--row-h) + var(--space-3) + 2 * var(--space-0_5) + 2px); }
 @container recent (min-width: 560px) {
-  .list { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: var(--space-5); }
-  .list > li + li { border-top: 0; }
   .list > li:nth-child(n + 3) { display: none; }
 }
-@container recent (min-width: 860px) {
+/* Side by side only where a title keeps about 140px beside its place, time and action. */
+@container recent (min-width: 660px) {
+  .list { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: var(--space-5); }
+  .list > li + li { border-top: 0; }
+}
+@container recent (min-width: 1000px) {
   .list:has(> li:nth-child(3)) { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .list > li:nth-child(n + 3) { display: block; }
   .list > .pending:nth-child(3) { display: flex; }

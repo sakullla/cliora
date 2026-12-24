@@ -37,7 +37,7 @@
    real height and a saved scroll position stays exact. */
 .list { display: grid; min-width: 0; }
 .row { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "name primary" "details actions"; align-items: center; align-content: start; gap: var(--space-0_5) var(--space-2); min-width: 0; padding: var(--space-1_5) var(--space-1_5) var(--space-1_25) var(--row-pad-x); transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease); }
-.list[data-view="grid"] { grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); gap: var(--space-1_5) var(--space-2); }
+.list[data-view="grid"] { grid-template-columns: repeat(auto-fill, minmax(min(304px, 100%), 1fr)); gap: var(--space-1_5) var(--space-2); }
 .list[data-view="grid"] > .row { border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface); }
 .list[data-view="grid"] > .row:hover,
 .list[data-view="grid"] > .row:focus-within { border-color: var(--control-line-hover); }
@@ -50,6 +50,8 @@
 
 .name { display: flex; grid-area: name; align-items: center; gap: var(--space-1_5); min-width: 0; }
 .name strong { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--fs-body); font-weight: var(--fw-semibold); }
+/* A badge that does not fit beside the name goes below it instead of taking the name's room. */
+.name:has(> strong + *) { flex-wrap: wrap; row-gap: 0; }
 .row[data-state="unavailable"] .name strong { color: var(--text-2); }
 .details { display: flex; grid-area: details; align-items: center; gap: 0 var(--space-2_5); min-width: 0; min-height: var(--control-h-sm); color: var(--text-3); font-size: var(--fs-caption); }
 .path { display: flex; flex: 0 1 auto; flex-wrap: wrap; align-items: baseline; gap: 0 var(--space-2); min-width: 0; overflow: hidden; line-height: 1.45; font-family: var(--font-mono); font-size: var(--fs-micro); white-space: nowrap; }
@@ -92,9 +94,33 @@
 
 /* A card leaves the path to its tooltip unless it is what identifies the repository. */
 .list[data-view="grid"] .path:not([data-essential]) { display: none; }
-/* Wide list: one line per repository in shared columns (name, path, branch, last used, actions, launch). */
-@container workspace (min-width: 640px) {
-  .list[data-view="list"] { --row-columns: minmax(0, 5fr) minmax(0, 4fr) fit-content(180px) auto auto auto; grid-template-columns: var(--row-columns); column-gap: var(--space-3); }
+/* In a card such a path has a line of its own. The branch or its picker shrinks before the last use wraps. */
+.list[data-view="grid"] .details:has(> [data-essential]) { flex-wrap: wrap; }
+.list[data-view="grid"] .path[data-essential] { flex-basis: 100%; }
+.list[data-view="grid"] :is(.place, .branch) { flex: 1 1 72px; max-width: max-content; }
+/* The largest controls need a wider card for the same text. */
+:global(:root[data-density="relaxed"]) .list[data-view="grid"] { grid-template-columns: repeat(auto-fill, minmax(min(330px, 100%), 1fr)); }
+/* Choosing a directory again is a long label, so a card with a missing one keeps it on the last line,
+   beside the reason, and the name has the first line. */
+.list[data-view="grid"] > .row[data-state="unavailable"] { grid-template-columns: minmax(0, 1fr) auto auto; grid-template-areas: "name name actions" "path path used" "status primary primary"; }
+.list[data-view="grid"] > .row[data-state="unavailable"] :is(.details, .path) { display: contents; }
+.list[data-view="grid"] > .row[data-state="unavailable"] .path > span { grid-area: path; }
+.list[data-view="grid"] > .row[data-state="unavailable"] .path > em { grid-area: status; }
+.list[data-view="grid"] > .row[data-state="unavailable"] .used { grid-area: used; justify-self: end; }
+
+/* The list. Where a name of about thirty characters (--name-w) fits beside the other columns a repository
+   is one line, in columns shared by all of them; below that it is the two lines of a card. Each width
+   below is the sum of what its columns need at their widest: the largest controls, the English labels and
+   the action of a missing checkout. The branch (or its picker, 72px) gets what the name leaves.
+   `CLIORA_LAYOUT_SCAN` in tests/ui/workspace-projects.spec.ts checks every width. */
+@container workspace (max-width: 639.98px) {
+  .list[data-view="list"] .details:has(> [data-essential]) { flex-wrap: wrap; }
+  .list[data-view="list"] .path[data-essential] { flex-basis: 100%; }
+  .list[data-view="list"] .path:not([data-essential]) { display: none; }
+  .list[data-view="list"] :is(.place, .branch) { flex: 1 1 72px; max-width: max-content; }
+}
+@container workspace (min-width: 740px) {
+  .list[data-view="list"] { --name-w: calc(242px + var(--row-pad-x)); --row-columns: minmax(var(--name-w), 5fr) minmax(140px, 4fr) fit-content(180px) auto auto auto; grid-template-columns: var(--row-columns); column-gap: var(--space-3); }
   .list[data-view="list"] > .row { grid-column: span 6; grid-template-columns: subgrid; grid-template-areas: none; align-content: center; min-height: calc(var(--row-h) + 1px); padding-block: var(--space-0_5); }
   .list[data-view="list"] > .row > .name { grid-area: 1 / 1; }
   .list[data-view="list"] > .row > .details { display: contents; }
@@ -105,29 +131,34 @@
   .list[data-view="list"] > .row > .rowActions { grid-area: 1 / 5; align-self: center; }
   .list[data-view="list"] > .row > .primary { grid-area: 1 / 6; align-self: center; }
 }
-/* Between the two-line row and the full one: the path stays in the tooltip unless it identifies the repository. */
-@container workspace (min-width: 640px) and (max-width: 759.98px) {
+/* No room for a path column yet: a path that must be read goes under its name, any other into the tooltip. */
+@container workspace (min-width: 740px) and (max-width: 939.98px) {
+  .list[data-view="list"] { --row-columns: minmax(var(--name-w), 1fr) fit-content(0) fit-content(180px) auto auto auto; column-gap: var(--space-2); }
+  .list[data-view="list"] .path { grid-area: 2 / 1 / auto / 5; padding-bottom: var(--space-1); }
   .list[data-view="list"] .path:not([data-essential]) { display: none; }
 }
-/* Very wide, which a 1920px window is with the sidebar open: two such lists side by side instead of one
-   long line. A name keeps 140px there; the branch gives way first. A project with a path that must be read
+/* Two such lists side by side instead of one long line, which a 1920px window has room for with the
+   sidebar open. Half the width goes to the name and at most 92px of branch; the shortcuts stay in the row
+   menu. The first column also holds the line between the lists. A project with a path that must be read
    (same name, missing or replaced checkout) keeps one list until both halves have room for that column. */
-@container workspace (min-width: 1120px) {
-  .list[data-view="list"][data-paths] { --row-columns: minmax(0, 2fr) minmax(0, 3fr) fit-content(180px) auto auto auto; }
+@container workspace (min-width: 1140px) {
   .list[data-view="list"]:not([data-paths]) { grid-template-columns: var(--row-columns) var(--row-columns); }
   .list[data-view="list"]:not([data-paths]) > .row:nth-child(2) { border-top-color: transparent; }
   .list[data-view="list"]:not([data-paths]) > .row:nth-child(even) { border-left: 1px solid var(--line); }
 }
-@container workspace (min-width: 1120px) and (max-width: 1700px) {
-  /* Half the width goes to the name, so a path stays in the tooltip. The first column also holds the
-     row's padding and the line between the two lists. */
-  .list[data-view="list"]:not([data-paths]) { --row-columns: minmax(calc(141px + var(--row-pad-x)), 1fr) fit-content(0) fit-content(150px) auto auto auto; column-gap: var(--space-2); }
+@container workspace (min-width: 1140px) and (max-width: 1799.98px) {
+  .list[data-view="list"]:not([data-paths]) { --row-columns: minmax(var(--name-w), 1fr) fit-content(0) fit-content(150px) auto auto auto; column-gap: var(--space-2); }
   .list[data-view="list"]:not([data-paths]) .path { display: none; }
-  .list[data-view="list"]:not([data-paths]) .place { min-width: 0; }
 }
-@container workspace (min-width: 1120px) and (max-width: 1280px) {
-  /* The largest controls leave a branch or its picker no room here; the row menu has both shortcuts. */
-  :global(:root[data-density="relaxed"]) .list[data-view="list"]:not([data-paths]) .rowActionIcon { display: none; }
+@container workspace (min-width: 1140px) and (max-width: 1499.98px) {
+  .list[data-view="list"]:not([data-paths]) { --name-w: calc(141px + var(--row-pad-x)); --row-columns: minmax(var(--name-w), 1fr) fit-content(0) fit-content(92px) auto auto auto; column-gap: var(--space-1_5); }
+}
+/* The shortcuts give way before a name does; the row menu has both. */
+@container workspace (min-width: 740px) and (max-width: 779.98px) {
+  .list[data-view="list"][data-paths] .rowActionIcon { display: none; }
+}
+@container workspace (min-width: 1140px) and (max-width: 1499.98px) {
+  .list[data-view="list"]:not([data-paths]) .rowActionIcon { display: none; }
 }
 @container workspace (min-width: 1900px) {
   .list[data-view="list"][data-paths] { grid-template-columns: var(--row-columns) var(--row-columns); }

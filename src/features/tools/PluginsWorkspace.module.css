@@ -4,8 +4,9 @@
 .row { display: grid !important; grid-template-columns: auto minmax(0, 1fr) !important; align-items: start; gap: var(--space-2_5); }
 .monogram { display: grid; place-items: center; width: var(--space-8); height: var(--space-8); margin-top: var(--space-0_5); border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-2); color: var(--text-2); font-family: var(--font-display); font-size: var(--fs-body); font-weight: var(--fw-semibold); }
 .rowCopy { display: grid; gap: var(--space-0_5); min-width: 0; }
-.rowTitle { display: flex; align-items: baseline; gap: var(--space-1_5); min-width: 0; }
-.rowTitle > strong { min-width: 0; overflow: hidden; color: var(--text); font-size: var(--fs-body); font-weight: var(--fw-semibold); text-overflow: ellipsis; white-space: nowrap; }
+/* The version goes below a name it would leave less than 130px. */
+.rowTitle { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 var(--space-1_5); min-width: 0; }
+.rowTitle > strong { flex: 1 1 130px; min-width: 0; overflow: hidden; color: var(--text); font-size: var(--fs-body); font-weight: var(--fw-semibold); text-overflow: ellipsis; white-space: nowrap; }
 .rowTitle > small { flex: none; color: var(--text-3); font-family: var(--font-mono); font-size: var(--fs-micro); }
 .rowMeta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); min-width: 0; margin-top: var(--space-1); }
 
