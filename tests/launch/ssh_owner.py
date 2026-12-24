@@ -34,6 +34,14 @@ def catalog(binary, home):
     return rpc(binary, home, "session.list", {})
 
 
+def wait_owner_exit(key):
+    """The owner removes its catalog record after its socket. Deleting HOME before it exits races that write."""
+    deadline = time.monotonic() + 5
+    while f"--session acp owner {key}" in subprocess.run(["ps", "-A", "-ww", "-o", "args="], capture_output=True, text=True, check=True).stdout:
+        assert time.monotonic() < deadline, "the session owner is still running after End"
+        time.sleep(.01)
+
+
 def run(binary):
     signal.signal(signal.SIGALRM, signal.SIG_DFL)
     signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})
@@ -128,6 +136,7 @@ for line in sys.stdin:
                     client.wait(timeout=3)
             subprocess.run([binary, "--session", "acp", "end", key], env={**os.environ, "HOME": work},
                            stdout=subprocess.DEVNULL, timeout=7)
+            wait_owner_exit(key)
             faulthandler.cancel_dump_traceback_later()
     print("Detached turn, replay, permission, identity and exit verified")
 

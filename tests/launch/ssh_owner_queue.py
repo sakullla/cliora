@@ -11,6 +11,8 @@ import tempfile
 import time
 import uuid
 
+from ssh_owner import wait_owner_exit
+
 
 def run(binary):
     signal.signal(signal.SIGALRM, signal.SIG_DFL)
@@ -134,6 +136,7 @@ for line in sys.stdin:
                     client.wait(timeout=3)
             subprocess.run([binary, "--session", "acp", "end", key], env={**os.environ, "HOME": work},
                            stdout=subprocess.DEVNULL, timeout=7)
+            wait_owner_exit(key)
             faulthandler.cancel_dump_traceback_later()
     print("Queued prompt sent while detached; pause, move, remove and resume verified")
 
