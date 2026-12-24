@@ -177,6 +177,17 @@ test('compact quota rounds percentages and keeps extra windows and exact values 
   await expect(page.getByText('剩余 18.5 积分', { exact: true })).toBeVisible();
 });
 
+test('a limit known only by what is used and its total keeps the used amount in details', async ({ page }) => {
+  await setup(page);
+  await harness(page, `(() => { const result = window.quotaHarness.cache[0].success.result; result.metrics = [{ ...result.metrics[0], id: 'individual', label: '个人消费限额', used: 620, remaining: null, total: 1000 }]; })()`);
+  await expect(page.getByText('剩余 38%', { exact: true })).toBeVisible();
+  await openDetails(page);
+  const details = page.locator('[data-quota-metric="individual"][data-detail]');
+  await expect(details.getByText('已用 62%', { exact: true })).toBeVisible();
+  await expect(details.getByText('已用 620 次', { exact: true })).toBeVisible();
+  await expect(details.getByText('总量 1,000 次', { exact: true })).toBeVisible();
+});
+
 test('cached supplier labels stay readable and unknown recovery never claims a reset', async ({ page }) => {
   await setup(page);
   await harness(page, `(() => { window.quotaHarness.queries[0].config.program.provider = 'minimax'; const result = window.quotaHarness.cache[0].success.result; result.metrics[0].label = 'general · 5 小时'; result.metrics[0].window = { recovery: 'unknown', durationSeconds: null, resetsAt: '2028-01-01T00:00:00Z' }; result.metrics[1].label = 'video'; })()`);

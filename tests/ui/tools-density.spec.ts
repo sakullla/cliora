@@ -37,6 +37,12 @@ type Options = {
   longQuotas?: boolean;
   /** The configuration editor answers. */
   editor?: boolean;
+  /** The latest public version of the CLI; the installed one is 2.1.300. */
+  latest?: string;
+  /** The lookup of the latest version waits for `densityHarness.releaseLatest()`. */
+  holdLatest?: boolean;
+  /** Cliora knows no command that updates this installation. */
+  noUpgrade?: boolean;
 };
 
 async function setup(page: Page, options: Options = {}) {
@@ -72,7 +78,7 @@ async function setup(page: Page, options: Options = {}) {
     let callbackId = 0;
     let progress: number | undefined;
     const applied: Record<string, string> = { claude_code: (window as any).appliedProfile ?? 'p1', codex: 'c1' };
-    const harness = { fileState: (options.fileState ?? 'match') as string, calls: [] as string[], applied: [] as string[], applyFails: !!options.applyFails, profiles, finish: null as null | (() => void), fail: null as null | (() => void) };
+    const harness = { fileState: (options.fileState ?? 'match') as string, calls: [] as string[], applied: [] as string[], applyFails: !!options.applyFails, profiles, finish: null as null | (() => void), fail: null as null | (() => void), releaseLatest: null as null | (() => void) };
     Object.assign(window, {
       densityHarness: harness,
       isTauri: true,
@@ -89,12 +95,12 @@ async function setup(page: Page, options: Options = {}) {
           if (command === 'acp_dependency_probe') return { status: 'installed', packageName: '@example/claude-acp', executable: 'claude-acp', path: '/Users/demo/.cliora/acp/bin/claude-acp', version: '0.41.0', managed: true, obsoletePackage: null, obsoletePath: null, detail: null };
           if (command === 'acp_dependency_latest_version') return '0.42.3';
           if (command === 'get_registered_tool_workspace') return {
-            probe: { tool: args.toolId, latestVersionSupported: true, selectedPath: '/Users/demo/.local/bin/claude', installations: [{ path: '/Users/demo/.local/bin/claude', version: '2.1.300', status: 'available', source: 'native', detail: null }], nativeFiles: [{ role: 'settings', path: '/Users/demo/.claude/settings.json', format: 'json', writable: true, reason: null, sensitive: false }], nativeWrites: { state: 'supported', reason: '' }, interfaceFormats: ['anthropic_messages'], providerPresets: [], dependencies: [], installUrl: 'https://example.com/cli', upgradeHint: '', installCommand: null, upgradeCommand: 'claude update', nativeInstallCommand: null, npmInstallCommand: null, majorUpgrade: null },
+            probe: { tool: args.toolId, latestVersionSupported: true, selectedPath: '/Users/demo/.local/bin/claude', installations: [{ path: '/Users/demo/.local/bin/claude', version: '2.1.300', status: 'available', source: 'native', detail: null }], nativeFiles: [{ role: 'settings', path: '/Users/demo/.claude/settings.json', format: 'json', writable: true, reason: null, sensitive: false }], nativeWrites: { state: 'supported', reason: '' }, interfaceFormats: ['anthropic_messages'], providerPresets: [], dependencies: [], installUrl: 'https://example.com/cli', upgradeHint: '', installCommand: null, upgradeCommand: options.noUpgrade ? null : 'claude update', nativeInstallCommand: null, npmInstallCommand: null, majorUpgrade: null },
             profiles: args.toolId === 'claude_code' ? structuredClone(profiles) : codexProfiles, common: null, snapshots: [{ role: 'settings', text: '{}', fingerprint: 'fp', error: null }], recoveryNeeded: [], customPath: null, effectiveContextId: 'ctx', appliedFileState: harness.fileState,
             binding: applied[args.toolId] === 'none' ? null : { scopeKey: 'global', tool: args.toolId, profileId: applied[args.toolId], profileVersion: 1, appliedProfileAvailable: true, appliedSummary: { profileVersion: 1, profileRevision: `r${Number(applied[args.toolId].slice(1)) - 1}`, authentication: { kind: 'api_key' }, contextId: null, providerId: 'glm', baseUrl: null, model: 'glm-5.3' }, commonVersion: null, commonRevision: null, managed: {} },
           };
           if (command === 'apply_registered_native_profile') { harness.applied.push(args.profileId); await wait(options.applyMs); if (harness.applyFails) throw { message: '写入失败：没有权限' }; applied[args.toolId] = args.profileId; harness.fileState = 'match'; return { transactionId: 'apply', changedFiles: [], status: 'written_for_next_session' }; }
-          if (command === 'cli_latest_version') return '2.1.314';
+          if (command === 'cli_latest_version') { if (options.holdLatest && args.toolId === 'claude_code') await new Promise<void>(resolve => { harness.releaseLatest = resolve; }); return options.latest ?? '2.1.314'; }
           if (command === 'maintain_registered_cli') {
             if (progress) callbacks.get(progress)?.({ payload: { toolId: args.toolId, output: 'Downloading package…\nRunning postinstall…' } });
             return new Promise((resolve, reject) => { harness.finish = () => resolve({ output: 'completed', version: '2.1.314' }); harness.fail = () => reject({ message: '网络中断' }); });
@@ -210,6 +216,62 @@ for (const [locale, widths] of Object.entries(allTabsFit)) test(`all seven capab
     await expect.poll(() => tabs.evaluate(node => node.scrollWidth - node.clientWidth), { message: `${width}px` }).toBeLessThanOrEqual(0);
     for (const tab of await tabs.getByRole('tab').all()) await expect(tab).toBeInViewport({ ratio: 1 });
   }
+});
+
+test('the diagnostics stay open when checking again clears the problem', async ({ page }) => {
+  await setup(page, { fileState: 'changed', latest: '2.1.300' });
+  const header = page.locator('[data-workspace-chrome]');
+  const trigger = header.getByRole('button', { name: '工具诊断' });
+  const dialog = page.getByRole('dialog', { name: '工具诊断' });
+  const problem = dialog.getByRole('alert');
+  await expect(header.locator('[data-install-status]')).toHaveText('2.1.300已是最新');
+  // Nothing moved: the focus goes back to the button that opened the dialog.
+  await trigger.click();
+  await expect(problem).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(trigger).toBeFocused();
+
+  await trigger.click();
+  await page.evaluate(() => { (window as any).densityHarness.fileState = 'match'; });
+  await dialog.getByRole('button', { name: '重新检测' }).click();
+  // The result of the check is read in the same dialog, and the keyboard is still in it.
+  await expect(problem).toHaveCount(0);
+  await expect(dialog.getByRole('button', { name: '重新检测' })).toBeEnabled();
+  await expect(dialog).toBeVisible();
+  await expect.poll(() => dialog.evaluate(node => node.contains(document.activeElement))).toBe(true);
+  // The button went into the closed rows meanwhile; the one that opens them takes the focus.
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(trigger).toBeHidden();
+  await expect(header.getByRole('button', { name: '安装与更新', exact: true })).toBeFocused();
+});
+
+test('the diagnostics stay open when the latest version arrives late', async ({ page }) => {
+  await setup(page, { fileState: 'changed', holdLatest: true });
+  const header = page.locator('[data-workspace-chrome]');
+  const dialog = page.getByRole('dialog', { name: '工具诊断' });
+  await header.getByRole('button', { name: '工具诊断' }).click();
+  await expect(dialog.getByRole('alert')).toBeVisible();
+  await expect.poll(() => page.evaluate(() => !!(window as any).densityHarness.releaseLatest)).toBe(true);
+  await page.evaluate(() => (window as any).densityHarness.releaseLatest());
+  // The page behind the dialog has its update entry now.
+  await expect(header.locator('[data-update-entry][data-split]')).toHaveCount(1);
+  await expect(dialog.getByRole('alert')).toBeVisible();
+  await expect.poll(() => dialog.evaluate(node => node.contains(document.activeElement))).toBe(true);
+  await page.keyboard.press('Escape');
+  await expect(dialog).toHaveCount(0);
+  await expect(header.getByRole('button', { name: '更新到 2.1.314' })).toBeVisible();
+  await expect(header.getByRole('button', { name: '安装与更新', exact: true })).toBeFocused();
+});
+
+test('a newer version without a way to update is still named on the header line', async ({ page }) => {
+  await page.setViewportSize({ width: 720, height: 780 });
+  await setup(page, { noUpgrade: true });
+  const header = page.locator('[data-workspace-chrome]');
+  await expect(header.locator('[data-install-status]')).toHaveText('2.1.300最新 2.1.314');
+  await expect(header.locator('[data-install-status]').getByText('最新 2.1.314')).toBeInViewport({ ratio: 1 });
+  await expect(header.locator('[data-update-entry]').getByRole('button')).toHaveCount(1);
 });
 
 test('an outdated reading is stated once, claims no failure and leaves no bare reset', async ({ page }) => {

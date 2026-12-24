@@ -41,6 +41,15 @@ export function usageReading(metric: UsageMetric, short = false): { left: string
         : metric.missingReason ?? '';
   return { left, used };
 }
+/** The exact amounts the reading does not say already: a supplier may report only what is used and the total. */
+export function usageAmounts(metric: UsageMetric): string[] {
+  const { left } = usageReading(metric);
+  const unit = usageUnit(metric);
+  return [
+    metric.used !== null ? i18n.t('tools.quota.used', { amount: usageAmount(metric.used), unit }) : '',
+    metric.total !== null ? i18n.t('tools.quota.total', { amount: usageAmount(metric.total), unit }) : '',
+  ].filter(text => text && text !== left);
+}
 export function usageReset(metric: Pick<UsageMetric, 'window'>, now: number): string {
   const window = metric.window;
   // Without a time there is nothing to announce: a bare "reset" would read as a broken line.

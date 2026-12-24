@@ -51,7 +51,7 @@ globalThis.__clioraUsageI18n = {
 };
 const displaySource = readFileSync(new URL('src/features/tools/usageDisplay.ts', root), 'utf8')
   .replace("import i18n from '../../i18n';", 'const i18n = globalThis.__clioraUsageI18n;');
-const { usageLevel, usagePercent, usageReading, usageReset, usageUnit } = await moduleFrom(displaySource, 'usageDisplay.ts');
+const { usageAmounts, usageLevel, usagePercent, usageReading, usageReset, usageUnit } = await moduleFrom(displaySource, 'usageDisplay.ts');
 const metric = { used: null, remaining: null, total: null, sourcePercent: null, unlimited: false, unit: { kind: 'credits' }, window: null };
 
 test('missing, zero, overage and unlimited remain distinct', () => {
@@ -75,6 +75,16 @@ test('a reading says what is left and what is used together', () => {
   assert.deepEqual(usageReading({ ...metric, sourcePercent: 104 }), { left: '剩余 0%', used: '已用 104%' });
   assert.deepEqual(usageReading({ ...metric, missingReason: '无账户权限' }), { left: '无账户权限', used: '比例未知' });
   assert.deepEqual(usageReading({ ...metric, unlimited: true, neverExpires: true }), { left: '无限额', used: '永不过期' });
+});
+
+test('the details list every known amount that the reading does not say already', () => {
+  // Codex reports a personal spending limit this way: used and total, nothing about what is left.
+  assert.deepEqual(usageAmounts({ ...metric, used: 620, total: 1000 }), ['已用 620 积分', '总量 1,000 积分']);
+  assert.deepEqual(usageAmounts({ ...metric, used: 620, remaining: 380, total: 1000 }), ['已用 620 积分', '总量 1,000 积分']);
+  // Without a total the used amount is the reading itself and is not repeated.
+  assert.equal(usageReading({ ...metric, used: 620 }).left, '已用 620 积分');
+  assert.deepEqual(usageAmounts({ ...metric, used: 620 }), []);
+  assert.deepEqual(usageAmounts(metric), []);
 });
 
 test('expiry is never a reset and elapsed windows wait for fresh data', () => {

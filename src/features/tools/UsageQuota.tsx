@@ -8,7 +8,7 @@ import type { AuthAccount } from '../../types/accounts';
 import type { CredentialDraft, DraftTestReport, QueryConfig, UsageCache, UsageMetric, UsagePreset, UsageQuery, UsageQueryDraft, UsageResult, UsageSample } from '../../types/usage';
 import { GuideDialog } from '../../components/GuideDialog';
 import { CodeEditor } from '../../components/CodeEditor';
-import { usageAmount, usageLevel, usagePercent, usageReading, usageReset, usageUnit } from './usageDisplay';
+import { usageAmount, usageAmounts, usageLevel, usagePercent, usageReading, usageReset, usageUnit } from './usageDisplay';
 import { BurnDown, depletionBeforeReset } from './UsageBurnDown';
 import { QuotaBar } from './QuotaBar';
 import { saveShortcutHint } from '../../lib/shortcut';
@@ -212,12 +212,12 @@ function QuotaMetric({ metric, label, now, samples, detail = false }: { metric: 
   const windowText = [metric.window?.durationSeconds ? t('tools.quota.windowHours', { hours: usageAmount(metric.window.durationSeconds / 3600) }) : '', usageReset(metric, now)].filter(Boolean).join(' · ');
   const depletion = !detail && samples ? depletionBeforeReset(metric, samples, now) : null;
   const level = usageLevel(metric);
-  const amounts = [metric.remaining !== null && metric.used !== null && t('tools.quota.used', { amount: usageAmount(metric.used), unit: usageUnit(metric) }), metric.total !== null && t('tools.quota.total', { amount: usageAmount(metric.total), unit: usageUnit(metric) })].filter(Boolean);
+  const amounts = usageAmounts(metric);
   return <div className={styles.summaryMetric} data-quota-metric={metric.id} data-detail={detail || undefined} data-level={level}>
     <QuotaBar label={label} percent={usagePercent(metric)} left={left} used={used} level={level} ariaLabel={t('tools.quota.percentAria', { label })} />
     {detail ? <>
       <small>{t(`tools.quota.subject.${metric.subject}`)}{t('tools.quota.unitSuffix', { unit: usageUnit(metric) })}</small>
-      {amounts.length > 0 && <span className={styles.values}>{amounts.map(amount => <span key={String(amount)}>{amount}</span>)}</span>}
+      {amounts.length > 0 && <span className={styles.values}>{amounts.map(amount => <span key={amount}>{amount}</span>)}</span>}
       {metric.missingReason && metric.missingReason !== left && <small>{metric.missingReason}</small>}
       {windowText && <small>{windowText}</small>}
       {metric.expiresAt && <small>{t('tools.quota.expiresAt', { time: date(metric.expiresAt) })}</small>}{metric.neverExpires && !metric.unlimited && <small>{t('tools.quota.neverExpires')}</small>}

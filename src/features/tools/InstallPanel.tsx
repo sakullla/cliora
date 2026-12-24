@@ -8,6 +8,7 @@ import { useTranslation } from 'react-i18next';
 import type { AcpCapability, ToolProbe } from '../../types/native';
 import i18n from '../../i18n';
 import { AcpBridgeSection, type AcpBridgeMaintenanceAction } from './AcpBridgeSection';
+import { ToolHealthTrigger } from './ToolHealth';
 import { combineToolStatus, isBehind, type BridgeVersion, type ToolStatus } from './toolStatusModel';
 import { compareVersions, latestVersion, readLatest, type LatestVersion } from './versions';
 import styles from './ToolWorkspace.module.css';
@@ -37,7 +38,7 @@ function isBunCommand(command: string | null | undefined) {
  * uninstall, diagnostics) below. A maintenance run takes the place of the version, so starting one never
  * pushes the configurations down.
  */
-export function InstallPanel({ toolName, broken = false, probe, acp, remoteTargetId = null, acpRefreshToken = 0, customPath, busy, busyReason = '', loading, collapsed = false, progress, running = false, onStatus, diagnostics, diagnosticsFirst = false, onCustomPath, onSavePath, onMaintain, onMaintainAcp, onUsePath }: {
+export function InstallPanel({ toolName, broken = false, probe, acp, remoteTargetId = null, acpRefreshToken = 0, customPath, busy, busyReason = '', loading, collapsed = false, progress, running = false, onStatus, diagnostics, diagnosticsFor = '', diagnosticsFirst = false, onCustomPath, onSavePath, onMaintain, onMaintainAcp, onUsePath }: {
   toolName: string;
   /** Keeps the panel to its one-line summary (the page shows another task); closes it if open. */
   collapsed?: boolean;
@@ -49,8 +50,10 @@ export function InstallPanel({ toolName, broken = false, probe, acp, remoteTarge
   broken?: boolean;
   /** The same reading the tool list shows for this CLI. */
   onStatus?: (status: ToolStatus) => void;
-  /** Opens the diagnostics; it gets the way to open the installation rows. */
-  diagnostics?: (openRows: () => void, labelled: boolean) => ReactNode;
+  /** The diagnostics dialog; its state is kept here because its button moves between the two places. */
+  diagnostics?: (dialog: { open: boolean; onClose: () => void; openInstall: () => void }) => ReactNode;
+  /** What the diagnostics are about; another tool or scope closes them. */
+  diagnosticsFor?: string;
   /** Something needs attention: the diagnostics stand on the header line instead of inside the rows. */
   diagnosticsFirst?: boolean;
   probe: Omit<ToolProbe, 'tool'> & { tool: string };
@@ -108,6 +111,19 @@ export function InstallPanel({ toolName, broken = false, probe, acp, remoteTarge
   const fold = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(startOpen);
   const openRows = () => { setOpen(true); fold.current?.focus({ preventScroll: true }); };
+  const [diagnosing, setDiagnosing] = useState(false);
+  const diagnosticsButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => setDiagnosing(false), [diagnosticsFor]);
+  useEffect(() => {
+    if (!diagnosing) return;
+    // The dialog returns the focus to the button that opened it. That one may have moved meanwhile, even
+    // into the closed rows; then its new place takes the focus, or else the button that opens the rows.
+    return () => { requestAnimationFrame(() => {
+      if (document.activeElement && document.activeElement !== document.body) return;
+      diagnosticsButton.current?.focus({ preventScroll: true });
+      if (document.activeElement !== diagnosticsButton.current) fold.current?.focus({ preventScroll: true });
+    }); };
+  }, [diagnosing]);
   const wasInstalled = useRef(Boolean(selected));
   useEffect(() => { if (collapsed) setOpen(false); }, [collapsed]);
   useEffect(() => {
@@ -144,19 +160,21 @@ export function InstallPanel({ toolName, broken = false, probe, acp, remoteTarge
   const bridgeText = bridgePending ? `${t('tools.install.bridgeShort')} ${bridgeBehind ? `${bridge!.version} → ${bridge!.latest.version}` : t('tools.install.acpBridge.statusObsolete')}` : '';
   const full = [versionLine, selected && sourceLabel(selected.source), bridgeText, selected && displayPath(selected.path)].filter(Boolean).join('\n');
   const spoken = [(behind || bridgePending) && t('tools.install.canUpdate'), versionLine, bridgeText].filter(Boolean).join(' · ');
-  // What the version alone does not say. An update is named by the button beside it.
-  const note = !selected || behind || bridgePending ? ''
-    : latest.state === 'loading' ? t('tools.install.noteChecking')
-      : current ? t('tools.list.state.current')
-        : unknownCurrent ? t('tools.install.noteLatest', { latest: latest.version })
-          : t(latest.state === 'unsupported' ? 'tools.install.noteUnsupported' : 'tools.install.noteUnknown');
   // One entry whatever is behind: the CLI, its bridge or both. Two updates are chosen in the rows.
   const direct = behind && canUpdate && !bridgePending ? { label: t('tools.install.updateTo', { version: latest.version }), waits: busy || loading, run: () => onMaintain('upgrade', selected!.source, selected!.version ?? undefined, target) }
     : !behind && bridgeBehind && acp?.entry?.dependency?.installer ? { label: t('tools.install.acpBridge.actionUpdate'), waits: busy, run: () => onMaintainAcp?.('upgrade_acp', { from: bridge!.version || null, target: bridge!.latest.version }) }
       : bridgePending ? { label: behind ? t('tools.install.updateCount', { count: 2 }) : t('tools.install.reviewBridge'), waits: busy, run: openRows }
         : null;
+  // What the version alone does not say. An update is named by the button beside it, if there is one.
+  const note = !selected || direct ? ''
+    : latest.state === 'loading' ? t('tools.install.noteChecking')
+      : current ? t('tools.list.state.current')
+        : behind || unknownCurrent ? t('tools.install.noteLatest', { latest: latest.version })
+          : t(latest.state === 'unsupported' ? 'tools.install.noteUnsupported' : 'tools.install.noteUnknown');
   // While the rows are open they carry the update buttons, and a run shows its own progress.
   const entry = !open && !progress ? direct : null;
+  const diagnosticsOnLine = diagnosticsFirst && !entry;
+  const diagnosticsTrigger = diagnostics && <ToolHealthTrigger ref={diagnosticsButton} attention={diagnosticsFirst} labelled={!diagnosticsOnLine} onOpen={() => setDiagnosing(true)} />;
   return <>
     {progress ? <div className={styles.installProgress}>{progress}</div>
       : <div className={styles.installStatus} data-install-status data-state={status.state} role="group" aria-label={spoken} title={full}>
@@ -164,7 +182,7 @@ export function InstallPanel({ toolName, broken = false, probe, acp, remoteTarge
       </div>}
     <span className={styles.updateEntry} data-update-entry data-split={entry ? '' : undefined}>
       {entry && <Button size="sm" icon={<Icon name="arrowUp" size={14} />} disabled={entry.waits} title={`${entry.label}\n${full}`} onClick={entry.run}>{entry.label}</Button>}
-      {diagnosticsFirst && !entry && diagnostics?.(openRows, false)}
+      {diagnosticsOnLine && diagnosticsTrigger}
       <FoldButton ref={fold} expanded={open} aria-controls={bodyId} title={t('tools.install.label')} data-compact={entry || progress ? '' : undefined} onClick={() => setOpen(value => !value)}><span className={entry || progress ? 'sr-only' : undefined}>{t('tools.install.label')}</span></FoldButton>
     </span>
     <div ref={body} id={bodyId} hidden={!open} className={styles.installBody} role="group" aria-label={t('tools.install.label')} aria-describedby={busyReason ? 'tools-install-waits' : undefined}>
@@ -245,7 +263,8 @@ export function InstallPanel({ toolName, broken = false, probe, acp, remoteTarge
           onVersion={setBridge}
         />
       )}
-      {diagnostics && !(diagnosticsFirst && !entry) && <div className={styles.installFoot}>{diagnostics(openRows, true)}</div>}
+      {diagnosticsTrigger && !diagnosticsOnLine && <div className={styles.installFoot}>{diagnosticsTrigger}</div>}
     </div>
+    {diagnostics?.({ open: diagnosing, onClose: () => setDiagnosing(false), openInstall: openRows })}
   </>;
 }
