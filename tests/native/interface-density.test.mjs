@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { COMPACT_BELOW_PIXEL_RATIO, DENSITY_METRICS, densityForPixelRatio, parseDensityPreference } from '../../src/lib/interfaceDensity.ts';
+import { DENSITY_METRICS, RELAXED_FROM_SCREEN_HEIGHT, densityForScreenHeight, parseDensityPreference } from '../../src/lib/interfaceDensity.ts';
 
 const root = new URL('../../', import.meta.url);
 const tokens = readFileSync(new URL('src/styles/tokens.css', root), 'utf8').replace(/\/\*[\s\S]*?\*\//g, '');
@@ -20,11 +20,11 @@ const overrides = {
 };
 const css = { compact: { ...base, ...overrides.compact }, standard: base, relaxed: { ...base, ...overrides.relaxed } };
 
-test('automatic picks compact below 1.5 device pixels and standard otherwise or when unknown', () => {
-  assert.equal(COMPACT_BELOW_PIXEL_RATIO, 1.5);
-  for (const ratio of [1, 1.25, 1.49]) assert.equal(densityForPixelRatio(ratio), 'compact', String(ratio));
-  for (const ratio of [1.5, 1.75, 2, 3]) assert.equal(densityForPixelRatio(ratio), 'standard', String(ratio));
-  for (const ratio of [undefined, null, NaN, 0, -1, Infinity, '1']) assert.equal(densityForPixelRatio(ratio), 'standard', String(ratio));
+test('automatic picks relaxed from 1440px of screen height, standard below or when unknown, and never compact', () => {
+  assert.equal(RELAXED_FROM_SCREEN_HEIGHT, 1440);
+  for (const height of [1440, 1600, 2160]) assert.equal(densityForScreenHeight(height), 'relaxed', String(height));
+  for (const height of [600, 1040, 1080, 1400, 1439]) assert.equal(densityForScreenHeight(height), 'standard', String(height));
+  for (const height of [undefined, null, NaN, 0, -1, Infinity, '1440']) assert.equal(densityForScreenHeight(height), 'standard', String(height));
 });
 
 test('a saved preference is kept and anything else means automatic', () => {
@@ -42,16 +42,36 @@ test('the heights JavaScript lays out with match the stylesheet at every density
 test('compact and relaxed restate the same tokens, and sizes never shrink towards relaxed', () => {
   assert.deepEqual(Object.keys(overrides.compact).sort(), Object.keys(overrides.relaxed).sort());
   for (const token of Object.keys(overrides.compact)) {
-    if (token === '--fs-micro' || token === '--fs-caption') continue;
     const [compact, standard, relaxed] = ['compact', 'standard', 'relaxed'].map((density) => parseFloat(css[density][token]));
     assert.ok(compact <= standard && standard <= relaxed, `${token}: ${compact} / ${standard} / ${relaxed}`);
   }
 });
 
-test('no text token is below 12px at the compact density', () => {
-  const sizes = Object.entries(css.compact).filter(([token]) => /^--(fs|acp-fs)-/.test(token));
-  assert.ok(sizes.length >= 7);
-  for (const [token, value] of sizes) assert.ok(parseFloat(value) >= 12, `${token}: ${value}`);
+test('each step up in density is visibly larger in controls, rows and the space around them', () => {
+  const growing = ['--control-h', '--control-h-sm', '--row-h', '--row-h-compact', '--segmented-h', '--menu-item-h', '--row-pad-x', '--row-pad-y', '--group-gap', '--card-pad', '--control-pad-x', '--control-pad-x-sm'];
+  for (const token of growing) {
+    const [compact, standard, relaxed] = ['compact', 'standard', 'relaxed'].map((density) => parseFloat(css[density][token]));
+    assert.ok(compact < standard && standard < relaxed, `${token}: ${compact} / ${standard} / ${relaxed}`);
+  }
+  for (const name of Object.keys(DENSITY_METRICS.standard)) {
+    const [compact, standard, relaxed] = ['compact', 'standard', 'relaxed'].map((density) => DENSITY_METRICS[density][name]);
+    assert.ok(compact < standard && standard < relaxed, `${name}: ${compact} / ${standard} / ${relaxed}`);
+  }
+});
+
+test('shared buttons, list rows and cards take their insets from the density', () => {
+  const read = (file) => readFileSync(new URL(`src/components/ui/${file}.module.css`, root), 'utf8');
+  for (const token of ['--control-pad-x', '--control-pad-x-sm']) assert.ok(read('Button').includes(`var(${token})`), token);
+  for (const token of ['--row-pad-x', '--row-pad-y']) assert.ok(read('ListRow').includes(`var(${token})`), token);
+  assert.ok(read('Card').includes('var(--card-pad)'));
+});
+
+test('no text token is below 12px at any density', () => {
+  for (const [density, tokensOf] of Object.entries(css)) {
+    const sizes = Object.entries(tokensOf).filter(([token]) => /^--(fs|acp-fs)-/.test(token));
+    assert.ok(sizes.length >= 7);
+    for (const [token, value] of sizes) assert.ok(parseFloat(value) >= 12, `${density} ${token}: ${value}`);
+  }
 });
 
 test('shared styles take text sizes from tokens, so the compact floor reaches them', () => {

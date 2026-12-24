@@ -695,7 +695,7 @@ export default {
   },
   density: {
     label: 'Interface density',
-    hint: 'Size of controls, rows, and text. Automatic follows the display’s pixel density. Terminal font size and line spacing are not affected.',
+    hint: 'Size of controls, rows, and text. Automatic picks standard or relaxed by the screen’s available height. Terminal font size and line spacing are not affected.',
     autoNow: 'Now {{density}}.',
     auto: 'Automatic',
     compact: 'Compact',

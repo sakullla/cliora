@@ -8,9 +8,13 @@ import { expect, freshPage, test } from './sharedPage';
 import { installPlatformFixture, openWorkbench } from './workbenchMock';
 
 const KEY = 'cliora:interface-density';
-const controlHeight = { compact: 28, standard: 32, relaxed: 36 } as const;
-type Density = keyof typeof controlHeight;
-const densities = Object.keys(controlHeight) as Density[];
+const sizesOf = {
+  compact: { control: 28, small: 24, row: 32, menuItem: 26, rowPad: 10, cardPad: 12 },
+  standard: { control: 34, small: 28, row: 38, menuItem: 30, rowPad: 12, cardPad: 16 },
+  relaxed: { control: 38, small: 32, row: 42, menuItem: 34, rowPad: 14, cardPad: 20 },
+} as const;
+type Density = keyof typeof sizesOf;
+const densities = Object.keys(sizesOf) as Density[];
 
 const densityOf = (page: Page) => page.locator('html').getAttribute('data-density');
 
@@ -21,25 +25,25 @@ async function openSettings(page: Page) {
 
 const nextFrames = (page: Page) => page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
 
-/** Changes the pixel ratio. Chromium's emulation reports it to the page only together with a size change. */
-async function setPixelRatio(page: Page, deviceScaleFactor: number, width: number) {
+/** Moves the window to another display. Chromium's emulation reports it to the page only together with a size change. */
+async function setDisplay(page: Page, screenHeight: number, width: number, deviceScaleFactor = 1) {
   const session = await page.context().newCDPSession(page);
-  await session.send('Emulation.setDeviceMetricsOverride', { width, height: 720, deviceScaleFactor, mobile: false });
+  await session.send('Emulation.setDeviceMetricsOverride', { width, height: 720, deviceScaleFactor, mobile: false, screenWidth: Math.round(screenHeight * 16 / 9), screenHeight });
   await nextFrames(page);
 }
 
 test('settings offers four choices, finds them by search, applies at once and keeps the choice', async ({ page }) => {
   await installConfigurationWorkspace(page, 'codex');
   await page.goto('/');
-  // The default is automatic; the test display has one device pixel per CSS pixel.
-  expect(await densityOf(page)).toBe('compact');
+  // The default is automatic; the test display has one device pixel per CSS pixel and is not tall.
+  expect(await densityOf(page)).toBe('standard');
   expect(await page.evaluate((key) => localStorage.getItem(key), KEY)).toBeNull();
 
   const settings = await openSettings(page);
   const choice = settings.getByRole('radiogroup', { name: '界面密度' });
   await expect(choice.getByRole('radio')).toHaveText(['自动', '紧凑', '标准', '宽松']);
   await expect(choice.getByRole('radio', { name: '自动' })).toHaveAttribute('aria-checked', 'true');
-  await expect(settings.locator('#settings-density')).toContainText('当前为紧凑');
+  await expect(settings.locator('#settings-density')).toContainText('当前为标准');
 
   for (const query of ['界面密度', '1080p', 'density']) {
     await settings.getByRole('searchbox', { name: '搜索设置' }).fill(query);
@@ -76,34 +80,35 @@ test('the density is on the document before the first element is rendered', asyn
   expect(await page.evaluate(() => (window as any).__densityAtFirstRender)).toBe('relaxed');
 });
 
-test('automatic follows the pixel ratio, a manual choice does not, and other windows follow the choice', freshPage('pixel ratio emulation and a second page'), async ({ page, context }) => {
+test('automatic follows the height of the screen and never picks compact, a manual choice does not, and other windows follow the choice', freshPage('display emulation and a second page'), async ({ page, context }) => {
   await installConfigurationWorkspace(page, 'codex');
   await page.goto('/');
-  await expect(page.locator('html')).toHaveAttribute('data-density', 'compact');
-  await setPixelRatio(page, 2, 1281);
   await expect(page.locator('html')).toHaveAttribute('data-density', 'standard');
-  await setPixelRatio(page, 1.25, 1280);
-  await expect(page.locator('html')).toHaveAttribute('data-density', 'compact');
+  await setDisplay(page, 1440, 1281);
+  await expect(page.locator('html')).toHaveAttribute('data-density', 'relaxed');
+  // Low pixel ratios are no reason for compact any more.
+  await setDisplay(page, 1080, 1280, 1.25);
+  await expect(page.locator('html')).toHaveAttribute('data-density', 'standard');
   // A webview that reports nothing at all is caught when the window is used again.
-  await setPixelRatio(page, 2, 1280);
+  await setDisplay(page, 1600, 1280, 2);
   await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect(page.locator('html')).toHaveAttribute('data-density', 'relaxed');
+  await setDisplay(page, 1439, 1281);
   await expect(page.locator('html')).toHaveAttribute('data-density', 'standard');
-  await setPixelRatio(page, 1.25, 1281);
-  await expect(page.locator('html')).toHaveAttribute('data-density', 'compact');
 
   const other = await context.newPage();
   await installConfigurationWorkspace(other, 'codex');
   await other.goto('/');
   const settings = await openSettings(other);
-  await settings.getByRole('radiogroup', { name: '界面密度' }).getByRole('radio', { name: '宽松' }).click();
-  await expect(page.locator('html')).toHaveAttribute('data-density', 'relaxed');
-  await setPixelRatio(page, 2, 1280);
-  expect(await densityOf(page)).toBe('relaxed');
+  await settings.getByRole('radiogroup', { name: '界面密度' }).getByRole('radio', { name: '紧凑' }).click();
+  await expect(page.locator('html')).toHaveAttribute('data-density', 'compact');
+  await setDisplay(page, 1440, 1280);
+  expect(await densityOf(page)).toBe('compact');
   await settings.getByRole('radiogroup', { name: '界面密度' }).getByRole('radio', { name: '自动' }).click();
-  await expect(page.locator('html')).toHaveAttribute('data-density', 'standard');
+  await expect(page.locator('html')).toHaveAttribute('data-density', 'relaxed');
 });
 
-test('changing density keeps the conversation, its scroll position and the draft', freshPage('pixel ratio emulation'), async ({ page }) => {
+test('changing density keeps the conversation, its scroll position and the draft', freshPage('display emulation'), async ({ page }) => {
   await installAcpMock(page, {
     conversations: [snapshot({ id: 'a1', timeline: Array.from({ length: 40 }, (_, index) => agentMessage(`m${index}`, `第 ${index} 段回复。${'内容'.repeat(60)}`)) })],
   });
@@ -121,14 +126,14 @@ test('changing density keeps the conversation, its scroll position and the draft
   }, { intervals: [40], timeout: 15_000 }).toBe(true);
   const before = (await message.boundingBox())!.y;
 
-  await setPixelRatio(page, 2, 1281);
-  await expect(page.locator('html')).toHaveAttribute('data-density', 'standard');
+  await setDisplay(page, 1440, 1281);
+  await expect(page.locator('html')).toHaveAttribute('data-density', 'relaxed');
   await expect(draft).toHaveValue('还没写完的草稿');
   expect(await draft.evaluate((node: HTMLTextAreaElement) => ({ same: node === (window as any).__draftNode, start: node.selectionStart, end: node.selectionEnd, focused: document.activeElement === node }))).toEqual({ same: true, start: 2, end: 4, focused: true });
   await expect.poll(async () => Math.abs((await message.boundingBox())!.y - before)).toBeLessThan(40);
 });
 
-test('changing density keeps the terminal and settles on one grid', freshPage('pixel ratio emulation'), async ({ page }) => {
+test('changing density keeps the terminal and settles on one grid', freshPage('terminal geometry'), async ({ page }) => {
   await installPlatformFixture(page);
   await page.addInitScript(() => {
     localStorage.setItem('cliora:workbench-font-size', '16');
@@ -197,17 +202,22 @@ async function buildGallery() {
     import '/src/style.css';
     import { Icon } from '/src/components/Icon';
     import { RowMenu } from '/src/components/RowMenu';
-    import { Badge, Button, FilterChip, IconButton, InlineMeta, ListRow, SearchField, Segmented, StatePanel, StatusBadge, Tabs, tabPanelProps } from '/src/components/ui';
+    import { StatusBanner } from '/src/components/StatusBanner';
+    import { Badge, Button, Card, FilterChip, FoldButton, IconButton, InlineMeta, ListRow, SearchField, Segmented, StatePanel, StatusBadge, Tabs, tabPanelProps } from '/src/components/ui';
     function Gallery() {
       const [tab, setTab] = useState('one');
       const [opened, setOpened] = useState('');
+      const [folded, setFolded] = useState(true);
       const actions = (name) => <><IconButton size="sm" aria-label={name + ' 收藏'} icon={<Icon name="star" size={16} />} /><RowMenu label={name + ' 更多'}><button role="menuitem">重命名</button><button role="menuitem" data-danger="true">删除</button></RowMenu></>;
       return <main style={{ display: 'grid', gap: 12, width: 480, height: '100vh', overflow: 'auto' }}>
         <div data-part="buttons" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
           <Button variant="primary" icon={<Icon name="plus" size={13} />}>主操作</Button><Button>次要</Button><Button variant="ghost">弱化</Button><Button size="sm">小</Button>
         </div>
         <div data-part="fields" style={{ display: 'flex', alignItems: 'center', gap: 8 }}><SearchField label="搜索" value="" onChange={() => {}} /><Segmented label="视图" value="a" onChange={() => {}} options={[{ value: 'a', label: '列表' }, { value: 'b', label: '网格' }]} /><Segmented size="sm" label="排序" value="a" onChange={() => {}} options={[{ value: 'a', label: '最近' }, { value: 'b', label: '名称' }]} /></div>
-        <div data-part="tags" style={{ display: 'flex', alignItems: 'center', gap: 8 }}><Badge>标签</Badge><StatusBadge domain="session" state="error" /><StatusBadge domain="session" state="idle" /><FilterChip>筛选</FilterChip></div>
+        <div data-part="tags" style={{ display: 'flex', alignItems: 'center', gap: 8 }}><Badge>标签</Badge><StatusBadge domain="session" state="error" /><StatusBadge domain="session" state="idle" /><StatusBadge domain="session" state="working" /><FilterChip>筛选</FilterChip><FilterChip active count={3}>已选</FilterChip></div>
+        <div data-part="cards" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}><Card><strong>卡片</strong><span>说明文字</span></Card><Card selected><strong>已选卡片</strong><span>说明文字</span></Card></div>
+        <div data-part="fold"><p>一段很长的回复。</p><FoldButton expanded={!folded} onClick={() => setFolded(!folded)}>{folded ? '展开内容' : '收起内容'}</FoldButton></div>
+        <StatusBanner tone="success" onDismiss={() => {}}>已保存</StatusBanner><StatusBanner tone="warning">需要处理</StatusBanner><StatusBanner tone="error" action={<Button size="sm">重试</Button>}>没有保存</StatusBanner>
         <Tabs label="分区" idBase="g" value={tab} onChange={setTab} options={[{ value: 'one', label: '改动', count: 12, icon: <Icon name="file" size={14} /> }, { value: 'two', label: '步骤' }, { value: 'off', label: '停用', disabled: true }, { value: 'three', label: '子代理' }]} />
         <div {...tabPanelProps('g', tab)}>面板 {tab}</div>
         <div style={{ width: 280 }} data-part="rows">
@@ -258,16 +268,21 @@ test('shared components keep one shape per density in both themes, with reachabl
       segmentedSmall: await height('[data-part="fields"] [role="radiogroup"][aria-label="排序"]'),
       badge: await height('[data-part="tags"] > span'),
       row: await height('[data-list-row]:last-child'),
+      cardPad: await page.locator('[data-card]').first().evaluate((node) => parseFloat(getComputedStyle(node).paddingLeft)),
+      rowPad: await page.locator('[data-list-row]').first().evaluate((node) => parseFloat(getComputedStyle(node.firstElementChild!).paddingLeft)),
       twoLine: await height('[data-list-row][data-two-line]'),
       skeleton: await height('.skeleton-line'),
     };
     const sizes = measured[label];
-    expect(sizes.button, label).toBe(controlHeight[density]);
-    expect(sizes.search, label).toBe(controlHeight[density]);
-    expect(sizes.segmented, label).toBe(controlHeight[density]);
-    expect(sizes.small, label).toBe(controlHeight[density] - 4);
+    const wanted = sizesOf[density];
+    expect(sizes.button, label).toBe(wanted.control);
+    expect(sizes.search, label).toBe(wanted.control);
+    expect(sizes.segmented, label).toBe(wanted.control);
+    expect(sizes.small, label).toBe(wanted.small);
+    expect(sizes.cardPad, label).toBe(wanted.cardPad);
+    expect(sizes.rowPad, label).toBe(wanted.rowPad);
     expect(sizes.segmentedSmall, `${label}: small segments line up with small buttons`).toBe(sizes.small);
-    expect(sizes.row, label).toBe(controlHeight[density] + 4);
+    expect(sizes.row, label).toBe(wanted.row);
     expect(sizes.skeleton, `${label}: loading rows are as tall as real ones`).toBe(sizes.row);
     // Every icon in a button follows the density, whatever size the caller asked for.
     const icons = await page.locator('[data-part="buttons"] svg, [data-row-actions] button[data-size="sm"] svg').evaluateAll((nodes) => nodes.map((node) => node.getBoundingClientRect().width));
@@ -282,12 +297,42 @@ test('shared components keep one shape per density in both themes, with reachabl
     await page.getByRole('button', { name: '甲 更多' }).click();
     const item = page.getByRole('menuitem', { name: '重命名' });
     await expect(item).toBeFocused();
-    expect(await item.evaluate((node) => node.getBoundingClientRect().height), label).toBe({ compact: 26, standard: 28, relaxed: 32 }[density]);
+    expect(await item.evaluate((node) => node.getBoundingClientRect().height), label).toBe(wanted.menuItem);
     await page.keyboard.press('Escape');
     await expect(page.getByRole('button', { name: '甲 更多' })).toBeFocused();
     await page.evaluate(() => (document.activeElement as HTMLElement).blur());
   }
   for (const density of densities) expect(measured[`${density} light`]).toEqual(measured[`${density} dark`]);
+
+  // Selection looks the same on every shared component: one neutral fill, a heavier name, nothing drawn on it.
+  for (const theme of ['light', 'dark']) {
+    await page.evaluate((value) => { document.documentElement.dataset.theme = value; }, theme);
+    const selection = await page.evaluate(() => {
+      const probe = document.createElement('i');
+      probe.style.background = 'var(--selected)';
+      document.body.append(probe);
+      const fill = getComputedStyle(probe).backgroundColor;
+      probe.remove();
+      return { fill, states: [...document.querySelectorAll('[data-list-row][data-selected], [data-card][data-selected], button[aria-pressed="true"]')].map((node) => {
+        const style = getComputedStyle(node);
+        return { fill: style.backgroundColor, shadow: style.boxShadow, bar: getComputedStyle(node, '::before').content };
+      }) };
+    });
+    expect(selection.states).toHaveLength(3);
+    for (const state of selection.states) expect(state, theme).toEqual({ fill: selection.fill, shadow: 'none', bar: 'none' });
+  }
+  await expect(page.locator('[data-list-row][data-selected]').getByText('已选中')).toHaveCSS('font-weight', '600');
+
+  // The button after long content points where its end will go: down to open, up to fold.
+  const fold = page.locator('[data-part="fold"] button');
+  await expect(fold).toHaveAttribute('aria-expanded', 'false');
+  await expect(fold.locator('svg')).toHaveAttribute('data-icon', 'chevronDown');
+  await fold.focus();
+  await page.keyboard.press('Enter');
+  await expect(fold).toHaveText('收起内容');
+  await expect(fold).toHaveAttribute('aria-expanded', 'true');
+  await expect(fold.locator('svg')).toHaveAttribute('data-icon', 'chevronUp');
+  await page.evaluate(() => (document.activeElement as HTMLElement).blur());
 
   // Row actions: hidden at rest, same place and same row size once shown, by pointer or by keyboard.
   const row = page.locator('[data-list-row]').first();

@@ -72,7 +72,7 @@ test('a picker over hundreds of projects paints its final rows at once and rende
   })).toBe(true);
   expect(await rowsSettled(page)).toBe(true);
   // Scrolling by hand moves the window as well.
-  await list.evaluate((node) => { node.scrollTop = 44 * 150; node.dispatchEvent(new Event('scroll')); });
+  await list.evaluate((node) => { node.scrollTop = 50 * 150; node.dispatchEvent(new Event('scroll')); });
   await expect(list.getByRole('option', { name: /demo-module-150\b/ })).toBeVisible();
   // Search narrows hundreds in one step and names how many matched.
   await page.keyboard.press('Home');
@@ -94,7 +94,7 @@ test('a short picker renders every option without windowing', async ({ page }) =
   expect(await rowsSettled(page)).toBe(true);
 });
 
-for (const [density, row] of [['compact', 44], ['standard', 48], ['relaxed', 52]] as const) {
+for (const [density, row] of [['compact', 44], ['standard', 50], ['relaxed', 54]] as const) {
   test(`the windowed picker stays aligned at the ${density} density`, async ({ page }) => {
     await page.addInitScript((value) => { localStorage.setItem('cliora:interface-density', value); }, density);
     await install(page, 300);
@@ -127,7 +127,7 @@ test('changing the density while a long picker is open keeps the same row at the
   await install(page, 300);
   await page.getByRole('button', { name: '项目筛选' }).click();
   const list = page.getByRole('listbox', { name: '项目筛选' });
-  await list.evaluate((node) => { node.scrollTop = 52 * 150; });
+  await list.evaluate((node) => { node.scrollTop = 54 * 150; });
   const topRow = () => list.evaluate((node) => {
     const top = node.getBoundingClientRect().top;
     return [...node.querySelectorAll('[role="option"]')].find((option) => option.getBoundingClientRect().bottom > top + 1)?.getAttribute('data-value');

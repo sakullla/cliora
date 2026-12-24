@@ -92,7 +92,7 @@ const themes = [
   ['light', light, lightCode],
   ['dark', dark, darkCode],
 ];
-const surfaces = ['bg', 'sidebar', 'surface', 'surface-2', 'surface-3', 'selection'];
+const surfaces = ['bg', 'sidebar', 'surface', 'surface-2', 'surface-3', 'selection', 'selected', 'selected-hover'];
 const reading = ['text', 'text-2', 'text-3'];
 
 test('body, secondary, and description text stay at WCAG 4.5:1 on every page surface', () => {
@@ -102,6 +102,15 @@ test('body, secondary, and description text stay at WCAG 4.5:1 on every page sur
         ratioAtLeast(wcag(hexBytes(theme[token]), hexBytes(theme[surface])), 4.5, `${name} --${token} on --${surface}`);
       }
     }
+  }
+});
+
+test('status inks on a selected row and the selected fill itself stay visible', () => {
+  for (const [name, theme] of themes) {
+    for (const token of ['warning', 'danger']) ratioAtLeast(wcag(hexBytes(theme[token]), hexBytes(theme.selected)), 4.5, `${name} --${token} on --selected`);
+    // The focus ring is drawn on selected rows too.
+    ratioAtLeast(wcag(hexBytes(theme.accent), hexBytes(theme.selected)), 3, `${name} focus ring on --selected`);
+    for (const surface of ['surface', 'bg', 'sidebar']) assert.ok(wcag(hexBytes(theme.selected), hexBytes(theme[surface])) >= 1.07, `${name} --selected is lost on --${surface}`);
   }
 });
 
@@ -219,12 +228,12 @@ test('error paths and active line numbers stay readable on their actual surfaces
 });
 
 test('toast icons stay readable on the opaque toast surface', () => {
-  assert.match(style, /\.toast\s*\{[^}]*background:\s*var\(--surface\)/);
+  assert.match(style, /\.toast\s*\{[^}]*background:\s*var\(--surface-raised\)/);
   assert.match(style, /\.toast-icon\s*\{[^}]*color:\s*var\(--toast-tone\)/);
   for (const [name, theme] of themes) {
-    for (const tone of ['accent', 'danger', 'warning', 'info']) {
+    for (const tone of ['text', 'danger', 'warning', 'info']) {
       // No second tint remains between the icon and the toast's opaque surface.
-      ratioAtLeast(wcag(hexBytes(theme[tone]), hexBytes(theme.surface)), 4.5, `${name} --${tone} on the toast icon`);
+      ratioAtLeast(wcag(hexBytes(theme[tone]), hexBytes(resolveColor(theme['surface-raised'], theme))), 4.5, `${name} --${tone} on the toast icon`);
     }
   }
 });

@@ -5,17 +5,17 @@
   gap: var(--space-2);
   min-width: 0;
   min-height: var(--row-h);
-  padding-right: var(--space-2);
-  border-radius: var(--radius-sm);
+  padding-right: var(--row-pad-x);
+  border-radius: var(--radius);
   color: var(--text);
   transition: background-color var(--fast) var(--ease);
 }
 .row[data-two-line] { min-height: calc(var(--row-h) + var(--space-3)); }
 .row:hover { background: var(--row-hover); }
 .row[data-selected],
-.row[data-selected]:hover { background: var(--accent-soft); }
-/* Selection is a bar as well as a tint, so it does not rest on color alone. */
-.row[data-selected]::before { content: ''; position: absolute; top: 6px; bottom: 6px; left: 0; width: 2px; border-radius: var(--radius-2xs); background: var(--accent); }
+.row[data-selected]:hover { background: var(--selected); }
+/* The heavier title keeps selection from resting on the fill alone. */
+.row[data-selected] .title { font-weight: var(--fw-semibold); }
 .main {
   display: flex;
   flex: 1 1 auto;
@@ -24,7 +24,7 @@
   justify-content: flex-start;
   gap: var(--space-2_5);
   min-width: 0;
-  padding: var(--space-1) 0 var(--space-1) var(--space-3);
+  padding: var(--row-pad-y) 0 var(--row-pad-y) var(--row-pad-x);
   border-radius: inherit;
   text-align: left;
 }

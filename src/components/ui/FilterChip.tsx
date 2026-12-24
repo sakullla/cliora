@@ -13,7 +13,7 @@ export type FilterChipProps = ComponentPropsWithRef<'button'> & {
 
 /**
  * Shared filter/tag toggle pill. Replaces page-specific filter chips with one
- * height, border rhythm, active accent tint, and focus ring.
+ * height, border rhythm, neutral active fill, and focus ring.
  */
 export function FilterChip({
   active = false,

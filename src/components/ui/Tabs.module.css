@@ -1,7 +1,7 @@
 .tabs {
   position: relative;
   display: flex;
-  gap: var(--space-4);
+  gap: var(--space-5);
   min-width: 0;
   max-width: 100%;
   overflow-x: auto;
@@ -24,7 +24,7 @@
   white-space: nowrap;
   transition: color var(--fast) var(--ease);
 }
-.tabs[data-size="sm"] { gap: var(--space-3); }
+.tabs[data-size="sm"] { gap: var(--space-4); }
 .tabs[data-size="sm"] > button { height: calc(var(--control-h-sm) + var(--space-1)); font-size: var(--fs-caption); }
 .tabs > button::after {
   content: '';
@@ -38,12 +38,12 @@
 }
 .tabs > button:hover:not(:disabled) { color: var(--text); }
 .tabs > button:hover:not(:disabled)::after { background: var(--line-strong); }
-.tabs > button[aria-selected="true"] { color: var(--text); }
+.tabs > button[aria-selected="true"] { color: var(--text); font-weight: var(--fw-semibold); }
 .tabs > button[aria-selected="true"]::after,
-.tabs > button[aria-selected="true"]:hover:not(:disabled)::after { background: var(--accent); }
+.tabs > button[aria-selected="true"]:hover:not(:disabled)::after { background: var(--text); }
 /* The row clips an outer ring, so the shared ring sits inset. */
 .tabs > button:focus-visible { outline: var(--focus-ring); outline-offset: -2px; border-radius: var(--radius-sm); }
 .icon { display: inline-grid; place-items: center; flex: none; color: var(--text-3); }
 .icon > svg { width: var(--control-icon); height: var(--control-icon); }
-.tabs > button[aria-selected="true"] > .icon { color: var(--accent); }
+.tabs > button[aria-selected="true"] > .icon { color: var(--text); }
 .count { color: var(--text-3); font-size: var(--fs-caption); font-weight: var(--fw-regular); font-variant-numeric: tabular-nums; }

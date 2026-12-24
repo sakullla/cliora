@@ -5,19 +5,17 @@
   align-items: center;
   gap: var(--space-1_5);
   min-height: var(--control-h-xs);
-  padding: var(--space-1) var(--space-2_5);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-pill);
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-sm);
   background: var(--surface-2);
   color: var(--text-2);
   font-size: var(--fs-caption);
   font-weight: var(--fw-semibold);
   white-space: nowrap;
 }
-.transport[data-transport='http'], .transport[data-transport='sse'] { border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent); }
-.enabled[data-on] { border-color: color-mix(in srgb, var(--success) 28%, var(--line)); background: var(--success-soft); color: var(--success); }
+.enabled[data-on] { background: var(--surface-3); color: var(--text); }
 .enabled[data-on]::before { content: ''; width: 6px; height: 6px; border-radius: 50%; background: currentColor; }
-.protected { border-color: var(--warning-line); background: var(--warning-soft); color: var(--warning); }
+.protected { background: var(--warning-soft); color: var(--warning); }
 .commandPreview {
   flex: 1 1 100%;
   min-width: 0;

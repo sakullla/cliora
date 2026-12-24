@@ -1,0 +1,3 @@
+/* The label lines up with the content above; the hover fill reaches past it. */
+.fold { width: fit-content; margin-left: calc(var(--control-pad-x-sm) * -1); }
+.fold > svg { flex: none; }

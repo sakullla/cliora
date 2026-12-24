@@ -36,8 +36,9 @@ time, [data-tabular] { font-variant-numeric: tabular-nums; }
   cursor: pointer;
 }
 :where(button:disabled, input:disabled, select:disabled, textarea:disabled) { cursor: not-allowed; opacity: .5; }
-a { color: var(--accent); text-decoration: none; text-underline-offset: 2px; }
-a:hover { text-decoration: underline; }
+/* A link is underlined ink: the accent is kept for actions and progress. */
+a { color: var(--text); text-decoration: underline; text-decoration-color: var(--text-3); text-underline-offset: 3px; }
+a:hover { text-decoration-color: currentColor; }
 code, pre, kbd { font-family: var(--font-mono); }
 /* Inline code never drops below the smallest text token of the current density. */
 code { font-size: max(.92em, var(--fs-micro)); padding: 1px var(--space-1); border-radius: var(--radius-xs); background: color-mix(in srgb, var(--text) 6%, transparent); overflow-wrap: anywhere; }

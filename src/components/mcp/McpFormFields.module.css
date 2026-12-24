@@ -35,13 +35,13 @@
   transition: border-color var(--fast) var(--ease), background-color var(--fast) var(--ease), box-shadow var(--fast) var(--ease);
 }
 .typeSwitch button:hover:not(:disabled):not([aria-checked='true']) { border-color: var(--line-strong); background: var(--surface-2); box-shadow: none; }
-.typeSwitch button[aria-checked='true'], .typeSwitch button[aria-checked='true']:hover:not(:disabled) { border-color: var(--accent); background: color-mix(in srgb, var(--accent-soft) 70%, var(--surface)); box-shadow: inset 0 0 0 1px var(--accent); }
+.typeSwitch button[aria-checked='true'], .typeSwitch button[aria-checked='true']:hover:not(:disabled) { border-color: transparent; background: var(--selected); box-shadow: none; }
 .typeIcon { display: grid; place-items: center; width: 36px; height: 36px; border-radius: var(--radius); background: var(--surface-3); color: var(--text-2); transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease); }
-.typeSwitch button[aria-checked='true'] .typeIcon { background: var(--accent); color: var(--on-accent); }
+.typeSwitch button[aria-checked='true'] .typeIcon { background: var(--surface); color: var(--text); }
 .typeText { display: grid; gap: var(--space-0_5); min-width: 0; }
 .typeText strong { display: flex; align-items: center; gap: var(--space-2); font-size: var(--fs-body); font-weight: var(--fw-semibold); }
 .typeText code { padding: 0 var(--space-1_5); border-radius: var(--radius-xs); background: var(--surface-3); color: var(--text-2); font-size: var(--fs-micro); font-weight: var(--fw-semibold); line-height: 17px; }
-.typeSwitch button[aria-checked='true'] .typeText code { background: var(--surface); color: var(--accent); }
+.typeSwitch button[aria-checked='true'] .typeText code { background: var(--surface); color: var(--text-2); }
 .typeText small { color: var(--text-3); font-size: var(--fs-caption); line-height: 1.45; }
 .typeCheck { position: absolute; top: 9px; right: 9px; display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: var(--accent); color: var(--on-accent); opacity: 0; transform: scale(.6); transition: opacity var(--fast) var(--ease), transform var(--medium) var(--ease); }
 .typeSwitch button[aria-checked='true'] .typeCheck { opacity: 1; transform: none; }
@@ -64,15 +64,15 @@
 
 .previewCwd { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1_5); min-width: 0; color: var(--text-3); font-size: var(--fs-caption); }
 .previewCwd code { min-width: 0; padding: 0; border: 0; background: none; color: var(--text); font-family: var(--font-mono); overflow-wrap: anywhere; }
-.remoteKind { display: inline-flex; flex-wrap: wrap; gap: var(--space-1); padding: var(--space-0_5); border: 1px solid var(--line); border-radius: var(--radius-pill); background: var(--surface-2); justify-self: start; }
-.remoteKind button, .remoteKind button:hover:not(:disabled) { min-height: var(--control-h-sm); padding: 0 var(--space-3); border: 0; border-radius: var(--radius-pill); background: transparent; box-shadow: none; color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-medium); }
-.remoteKind button:hover:not(:disabled):not([aria-checked='true']) { background: var(--surface-3); color: var(--text); }
-.remoteKind button[aria-checked='true'], .remoteKind button[aria-checked='true']:hover:not(:disabled) { background: var(--accent-soft); color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent-line); }
+.remoteKind { display: inline-flex; flex-wrap: wrap; gap: var(--space-1); padding: var(--space-0_5); border-radius: var(--radius); background: var(--surface-3); justify-self: start; }
+.remoteKind button, .remoteKind button:hover:not(:disabled) { min-height: var(--control-h-sm); padding: 0 var(--space-3); border: 0; border-radius: var(--radius-sm); background: transparent; box-shadow: none; color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-medium); }
+.remoteKind button:hover:not(:disabled):not([aria-checked='true']) { background: var(--row-hover); color: var(--text); }
+.remoteKind button[aria-checked='true'], .remoteKind button[aria-checked='true']:hover:not(:disabled) { background: var(--segment-raised); color: var(--text); font-weight: var(--fw-semibold); box-shadow: var(--shadow-pill-active); }
 .legacyNote { margin: 0; padding: var(--space-2) var(--space-3); border: 1px solid color-mix(in srgb, var(--warning) 40%, var(--line)); border-radius: var(--radius); background: color-mix(in srgb, var(--warning) 8%, var(--surface)); color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-regular); line-height: 1.5; }
 
 .previewCopy, .previewCopy:hover:not(:disabled) { grid-area: copy; display: grid; place-items: center; width: var(--control-h-sm); min-width: var(--control-h-sm); min-height: var(--control-h-sm); padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; box-shadow: none; color: var(--text-3); }
 .previewCopy:hover:not(:disabled) { background: var(--surface-3); color: var(--text); }
-.previewCopy[data-copied], .previewCopy[data-copied]:hover:not(:disabled) { background: var(--accent-soft); color: var(--accent); }
+.previewCopy[data-copied], .previewCopy[data-copied]:hover:not(:disabled) { background: var(--selected); color: var(--text); }
 
 .pasteToggle {
   display: inline-flex;
@@ -80,16 +80,16 @@
   gap: var(--space-1_5);
   min-height: var(--control-h-sm);
   padding: 0 var(--space-2_5);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-pill);
+  border: 1px solid var(--control-line);
+  border-radius: var(--radius);
   background: var(--surface);
   box-shadow: none;
   color: var(--text-2);
   font-size: var(--fs-caption);
   font-weight: var(--fw-medium);
 }
-.pasteToggle:hover:not(:disabled) { border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent); box-shadow: none; }
-.pasteToggle[aria-expanded='true'] { border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent); }
+.pasteToggle:hover:not(:disabled) { border-color: var(--control-line-hover); background: var(--surface-hover); color: var(--text); box-shadow: none; }
+.pasteToggle[aria-expanded='true'] { border-color: transparent; background: var(--selected); color: var(--text); }
 .pasteBox { display: grid; gap: var(--space-2); padding: var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface-2); animation: reveal var(--medium) var(--ease); }
 .pasteHead { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-2); }
 .pasteHead > p { margin: 0; color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-regular); line-height: 1.5; }
@@ -108,7 +108,7 @@
 .pasteWarning { font-size: var(--fs-micro); color: var(--warning); line-height: 1.4; }
 /* Sits in the header row beside the paste button, so it never pushes fields down. */
 .pasteNotice { display: inline-flex; flex: 1; justify-content: flex-end; align-items: center; gap: var(--space-1_5); min-width: 0; overflow: hidden; color: var(--text); font-size: var(--fs-caption); font-weight: var(--fw-medium); white-space: nowrap; text-overflow: ellipsis; animation: fade-in var(--medium) var(--ease); }
-.pasteNotice svg { flex: none; color: var(--accent); }
+.pasteNotice svg { flex: none; color: var(--text-2); }
 
 @container (max-width: 420px) {
   .typeSwitch { grid-template-columns: minmax(0, 1fr); }

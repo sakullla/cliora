@@ -2,15 +2,15 @@
   display: grid;
   gap: var(--space-3);
   min-width: 0;
-  padding: var(--panel-pad);
+  padding: var(--card-pad);
   border: 1px solid var(--line);
   border-radius: var(--radius-xl);
   background: var(--surface);
-  box-shadow: var(--shadow-card);
 }
-.card[data-padding="compact"] { gap: var(--space-2); padding: var(--space-3); }
+.card[data-padding="compact"] { gap: var(--space-2); padding: var(--row-pad-x); }
 .card[data-padding="none"] { gap: 0; padding: 0; }
-.card[data-interactive="true"] { transition: border-color var(--fast) var(--ease), background-color var(--fast) var(--ease), box-shadow var(--fast) var(--ease); }
-.card[data-interactive="true"]:hover { border-color: var(--line-strong); box-shadow: var(--shadow-card-hover); }
+.card[data-interactive="true"] { transition: border-color var(--fast) var(--ease), background-color var(--fast) var(--ease); }
+.card[data-interactive="true"]:hover { border-color: var(--line-strong); background: var(--surface-hover); }
 .card:focus-visible { outline: var(--focus-ring); outline-offset: 2px; }
-.card[data-selected="true"] { border-color: var(--accent-line); background: var(--accent-soft); }
+.card[data-selected="true"],
+.card[data-selected="true"]:hover { border-color: transparent; background: var(--selected); }

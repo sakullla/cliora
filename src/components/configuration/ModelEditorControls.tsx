@@ -252,8 +252,8 @@ export function EntityActions({ id, target, descriptor, disabled, defaultModel, 
   const identityValid = validIdentity(nextId) && nextId !== id;
   return <div className={styles.controls}>
     <div className={styles.entityPrimary}>
-      {can('default') && <button type="button" className={styles.accent} disabled={disabled || defaultModel} onClick={() => { void onRun(target, 'default'); }}>{defaultModel ? t('common.models.currentDefault') : t('common.models.setDefaultModel')}</button>}
-      {can('small_default') && <button type="button" className={styles.accent} disabled={disabled || smallModel} onClick={() => { void onRun(target, 'small_default'); }}>{smallModel ? t('common.models.currentSmall') : t('common.models.setSmallModel')}</button>}
+      {can('default') && <button type="button" disabled={disabled || defaultModel} onClick={() => { void onRun(target, 'default'); }}>{defaultModel ? t('common.models.currentDefault') : t('common.models.setDefaultModel')}</button>}
+      {can('small_default') && <button type="button" disabled={disabled || smallModel} onClick={() => { void onRun(target, 'small_default'); }}>{smallModel ? t('common.models.currentSmall') : t('common.models.setSmallModel')}</button>}
     </div>
     <details className={styles.entityMore}>
       <summary>{t('common.models.more')}</summary>

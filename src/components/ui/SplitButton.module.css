@@ -28,6 +28,5 @@
   border-left: 1px solid color-mix(in srgb, var(--on-accent) 24%, transparent);
   background: var(--accent);
   color: var(--on-accent);
-  box-shadow: var(--shadow-accent);
 }
 .split[data-split-variant="primary"] > :last-child > button:hover:not(:disabled) { border-color: var(--accent-hover); background: var(--accent-hover); color: var(--on-accent); }

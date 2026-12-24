@@ -207,3 +207,97 @@ test('no stylesheet uses a :has() without a subject of its own', () => {
   }
   assert.deepEqual(offenders, []);
 });
+
+/*
+ * One selected state (02 ADR-2): the neutral --selected fill plus weight. The old style stacked an inset
+ * bar, an accent outline and an accent tint. A rule is checked when the selected element itself, or a
+ * bar drawn on it, is the rule's subject; marks inside it (a radio dot, a check) may stay green.
+ */
+const selectedState = /\[(?:data-selected|data-active|data-current|aria-current|aria-selected|aria-checked|aria-pressed)(?:=["']?(?:true|page|step)["']?)?\]|\.(?:selected|active)(?![\w-])/;
+
+export function oldSelection(css) {
+  const text = css.replace(/\/\*[\s\S]*?\*\//g, (comment) => comment.replace(/[^\n]/g, ' '));
+  const found = [];
+  for (const rule of text.matchAll(/([^{};]+)\{([^{}]*)\}/g)) {
+    // A :not() names the states a rule is not for.
+    const subjects = splitTop(rule[1].replace(/:not\((?:[^()]|\([^()]*\))*\)/g, ''), /,/)
+      .map((part) => splitTop(part.text.trim(), /[\s>+~]/).at(-1).text)
+      .filter((subject) => selectedState.test(subject));
+    if (!subjects.length) continue;
+    const pseudo = subjects.some((subject) => /::(before|after)/.test(subject));
+    const values = Object.fromEntries(splitTop(rule[2], /;/).flatMap(({ text: part }) => {
+      const colon = part.indexOf(':');
+      return colon < 0 ? [] : [[part.slice(0, colon).trim(), part.slice(colon + 1).trim()]];
+    }));
+    const line = text.slice(0, rule.index + rule[1].length - rule[1].trimStart().length).split('\n').length;
+    const report = (why) => found.push(`${line} ${rule[1].trim().replace(/\s+/g, ' ')}: ${why}`);
+    const background = `${values.background ?? ''} ${values['background-color'] ?? ''}`;
+    const outline = `${values.border ?? ''} ${values['border-color'] ?? ''} ${values['border-left'] ?? ''} ${values['border-left-color'] ?? ''}`;
+    if (/inset\s+-?[1-9]\d*px\s+0(?:px)?\s+0/.test(values['box-shadow'] ?? '')) report('inset bar');
+    else if (pseudo && /^[1-4]px$/.test(values.width ?? '') && background.trim() && values['border-radius'] !== '50%') report('drawn bar');
+    else if (!pseudo && (/var\(--accent/.test(outline) || /0 0 0 [\d.]+px [^,]*var\(--accent/.test(values['box-shadow'] ?? ''))) report('accent outline');
+    else if (!pseudo && /var\(--accent-soft/.test(background)) report('accent tint');
+  }
+  return found;
+}
+
+/** Stylesheets still to be migrated. Each page task empties its own part; nothing may be added. */
+const pendingSelection = [
+  'src/features/library/LibraryPage.module.css',
+  'src/features/library/LibrarySplit.module.css',
+  'src/features/prompts/PromptSecrets.module.css',
+  'src/features/prompts/Prompts.module.css',
+  'src/features/records/DateRangeFilter.module.css',
+  'src/features/records/RecordsPage.module.css',
+  'src/features/records/SessionReader.module.css',
+  'src/features/records/SessionSide.module.css',
+  'src/features/records/UsageDashboard.module.css',
+  'src/features/remote/RemoteFolderPicker.module.css',
+  'src/features/sessions/GitRefSelect.module.css',
+  'src/features/sessions/SessionWorkbench.module.css',
+  'src/features/sessions/WorkbenchCommandPalette.module.css',
+  'src/features/sessions/acp/AcpInspector.module.css',
+  'src/features/sessions/acp/AcpMermaidBlock.module.css',
+  'src/features/sessions/acp/acp.module.css',
+  'src/features/sessions/acp/acpComposer.module.css',
+  'src/features/sessions/compare/Compare.module.css',
+  'src/features/sessions/grid/WorkbenchGrid.module.css',
+  'src/features/settings/ConflictCenter.module.css',
+  'src/features/settings/GeneralSettings.module.css',
+  'src/features/settings/SettingsLayout.module.css',
+  'src/features/settings/WorktreeSettings.module.css',
+  'src/features/tools/DocumentWorkspace.module.css',
+  'src/features/tools/ModelCombobox.module.css',
+  'src/features/tools/ResourceWorkspace.module.css',
+  'src/features/tools/ToolList.module.css',
+  'src/features/tools/ToolWorkspace.module.css',
+  'src/features/tools/configuration/ConfigurationWorkspaceEditor.module.css',
+  'src/styles/shell.css',
+];
+
+test('the selection check finds bars, outlines and tints, and leaves marks and other states alone', () => {
+  for (const css of [
+    '.row[data-selected] { background: var(--surface); box-shadow: inset 3px 0 0 var(--accent); }',
+    ".row[aria-current='true']::before { content: ''; width: 2px; background: var(--accent); }",
+    '.option[aria-checked="true"] { border-color: var(--accent); }',
+    '.option[aria-checked="true"] { box-shadow: inset 0 0 0 1px var(--accent-line); }',
+    '.row.selected, .row.selected:hover { background: var(--accent-soft); }',
+    '@media (min-width: 1px) { .tab.active { border: 1px solid var(--accent-line); } }',
+  ]) assert.equal(oldSelection(css).length, 1, css);
+  for (const css of [
+    '.row[data-selected] { background: var(--selected); font-weight: var(--fw-semibold); }',
+    '.option[aria-checked="true"] .mark { border-color: var(--accent); background: var(--accent); }',
+    '.tab[aria-selected="true"]::after { height: 2px; background: var(--text); }',
+    '.row:hover:not([data-selected]) { background: var(--accent-soft); }',
+    '.line[data-kind="insert"] { box-shadow: inset 3px 0 0 var(--accent); }',
+    '.row[aria-selected="false"] { background: var(--accent-soft); }',
+    '.row.activeLine { background: var(--accent-soft); }',
+  ]) assert.deepEqual(oldSelection(css), [], css);
+});
+
+test('a selected state is one neutral fill: only listed stylesheets still use the old style', () => {
+  const offenders = new Map(files.map((file) => [file, oldSelection(readFileSync(new URL(file, root), 'utf8'))]).filter(([, found]) => found.length));
+  assert.deepEqual([...offenders].filter(([file]) => !pendingSelection.includes(file)).flatMap(([file, found]) => found.map((item) => `${file}:${item}`)), []);
+  // A migrated stylesheet leaves the list, so it cannot fall back.
+  assert.deepEqual(pendingSelection.filter((file) => !offenders.has(file)), []);
+});

@@ -9,8 +9,8 @@ export type InterfaceDensityPreference = 'auto' | InterfaceDensity;
 
 export const INTERFACE_DENSITY_PREFERENCES: readonly InterfaceDensityPreference[] = ['auto', 'compact', 'standard', 'relaxed'];
 
-/** Below this many device pixels per CSS pixel, automatic picks compact. 1080p at 100% and 125% are below it. */
-export const COMPACT_BELOW_PIXEL_RATIO = 1.5;
+/** From this available screen height (CSS pixels) on, automatic picks relaxed. Compact is only ever chosen by hand. */
+export const RELAXED_FROM_SCREEN_HEIGHT = 1440;
 
 export interface DensityMetrics {
   /** --control-h */
@@ -31,8 +31,8 @@ export interface DensityMetrics {
 /** Heights JavaScript lays out with. The first four mirror tokens.css; a native test compares them. */
 export const DENSITY_METRICS: Record<InterfaceDensity, DensityMetrics> = {
   compact: { control: 28, controlSmall: 24, row: 32, rowCompact: 28, rowDetail: 44, rowDetailNested: 40, rowGroup: 28 },
-  standard: { control: 32, controlSmall: 28, row: 36, rowCompact: 32, rowDetail: 48, rowDetailNested: 44, rowGroup: 30 },
-  relaxed: { control: 36, controlSmall: 32, row: 40, rowCompact: 36, rowDetail: 52, rowDetailNested: 48, rowGroup: 32 },
+  standard: { control: 34, controlSmall: 28, row: 38, rowCompact: 34, rowDetail: 50, rowDetailNested: 46, rowGroup: 32 },
+  relaxed: { control: 38, controlSmall: 32, row: 42, rowCompact: 38, rowDetail: 54, rowDetailNested: 50, rowGroup: 34 },
 };
 
 export interface InterfaceDensityState {
@@ -43,9 +43,8 @@ export interface InterfaceDensityState {
 
 const STORAGE_KEY = 'cliora:interface-density';
 
-export function densityForPixelRatio(ratio: unknown): InterfaceDensity {
-  if (typeof ratio !== 'number' || !Number.isFinite(ratio) || ratio <= 0) return 'standard';
-  return ratio < COMPACT_BELOW_PIXEL_RATIO ? 'compact' : 'standard';
+export function densityForScreenHeight(height: unknown): InterfaceDensity {
+  return typeof height === 'number' && Number.isFinite(height) && height >= RELAXED_FROM_SCREEN_HEIGHT ? 'relaxed' : 'standard';
 }
 
 export function parseDensityPreference(raw: unknown): InterfaceDensityPreference {
@@ -58,8 +57,8 @@ function readPreference(): InterfaceDensityPreference {
 }
 
 function resolve(preference: InterfaceDensityPreference): InterfaceDensityState {
-  const ratio = typeof window === 'undefined' ? undefined : window.devicePixelRatio;
-  return { preference, density: preference === 'auto' ? densityForPixelRatio(ratio) : preference };
+  const height = typeof window === 'undefined' ? undefined : window.screen?.availHeight;
+  return { preference, density: preference === 'auto' ? densityForScreenHeight(height) : preference };
 }
 
 let snapshot = resolve(readPreference());
@@ -100,7 +99,8 @@ export function startInterfaceDensity(): () => void {
   snapshot = resolve(readPreference());
   document.documentElement.dataset.density = snapshot.density;
 
-  // A resolution query matches one exact ratio, so each change needs a new query.
+  // A resolution query matches one exact ratio, so each change needs a new query. Scaling a display
+  // changes its height in CSS pixels too.
   let query: MediaQueryList | null = null;
   const watch = () => {
     query?.removeEventListener('change', recheck);
@@ -120,12 +120,16 @@ export function startInterfaceDensity(): () => void {
     if (event.key === null || event.key === STORAGE_KEY) commit(resolve(readPreference()));
   };
   watch();
-  // Not every webview reports a move between displays through the query; these catch the rest.
+  // Displays with the same scale differ only in height, which the query does not see. Chromium reports
+  // that on the screen object; the window events catch webviews that report nothing.
+  const display = window.screen as (Screen & Partial<EventTarget>) | undefined;
+  display?.addEventListener?.('change', recheck);
   window.addEventListener('resize', recheck);
   window.addEventListener('focus', recheck);
   window.addEventListener('storage', onStorage);
   return () => {
     query?.removeEventListener('change', recheck);
+    display?.removeEventListener?.('change', recheck);
     window.removeEventListener('resize', recheck);
     window.removeEventListener('focus', recheck);
     window.removeEventListener('storage', onStorage);

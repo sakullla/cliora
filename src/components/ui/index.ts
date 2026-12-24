@@ -8,6 +8,8 @@ export { Badge } from './Badge';
 export type { BadgeProps } from './Badge';
 export { StatusBadge } from './StatusBadge';
 export type { StatusBadgeProps } from './StatusBadge';
+export { FoldButton } from './FoldButton';
+export type { FoldButtonProps } from './FoldButton';
 export { FilterChip } from './FilterChip';
 export type { FilterChipProps } from './FilterChip';
 export { Card } from './Card';

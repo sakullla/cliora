@@ -1056,7 +1056,8 @@ test('a repository card is two lines, names its last use only when there is one,
   // Neither a repository without a record nor one with an empty timestamp keeps a place for it.
   await expect(card('repo-3').locator('time')).toHaveCount(0);
   await expect(card('repo-4').locator('time')).toHaveCount(0);
-  expect((await card('repo-2').boundingBox())!.height).toBeLessThanOrEqual(68);
+  // Two lines at the standard density, which automatic picks on this display.
+  expect((await card('repo-2').boundingBox())!.height).toBeLessThanOrEqual(72);
   // The rows belong to the page: the list has no scroll box of its own.
   const list = project.locator('[data-view]');
   expect(await list.evaluate(node => node.scrollHeight - node.clientHeight)).toBeLessThanOrEqual(1);

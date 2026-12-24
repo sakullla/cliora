@@ -5,7 +5,7 @@
   gap: var(--space-1_5);
   min-height: var(--control-h-sm);
   max-width: 100%;
-  padding: 0 var(--space-2_5);
+  padding: 0 var(--control-pad-x-sm);
   border: 1px solid var(--line);
   border-radius: var(--radius-pill);
   background: var(--surface);
@@ -33,16 +33,16 @@
 }
 .chip[data-active="true"],
 .chip[aria-pressed="true"] {
-  border-color: var(--accent-line);
-  background: var(--accent-soft);
-  color: var(--accent-ink);
+  border-color: transparent;
+  background: var(--selected);
+  color: var(--text);
   font-weight: var(--fw-semibold);
 }
 .chip[data-active="true"]:hover:not(:disabled),
 .chip[aria-pressed="true"]:hover:not(:disabled) {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-  color: var(--accent-ink);
+  border-color: transparent;
+  background: var(--selected-hover);
+  color: var(--text);
 }
 .chip:focus-visible {
   outline: var(--focus-ring);
@@ -76,5 +76,5 @@
 .chip[data-active="true"] .count,
 .chip[aria-pressed="true"] .count {
   background: var(--surface);
-  color: var(--accent-ink);
+  color: var(--text-2);
 }
