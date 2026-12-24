@@ -2375,3 +2375,29 @@ test('a chosen tool is cleared on its own and each condition is on screen once',
   await bar.getByRole('button', { name: '清除全部筛选' }).click();
   await expect(page.getByRole('textbox', { name: '搜索会话' })).toHaveValue('');
 });
+
+test('without hover the continue button of a one-line title stays off the date and keeps its size', freshPage('a touch context'), async ({ browser }) => {
+  const context = await browser.newContext({ hasTouch: true, isMobile: true, viewport: { width: 1160, height: 780 }, locale: 'zh-CN' });
+  try {
+    const page = await context.newPage();
+    await installResume(page, {});
+    await page.goto('/');
+    await openRecords(page);
+    expect(await page.evaluate(() => matchMedia('(hover: none)').matches)).toBe(true);
+    const button = page.locator('[data-row-resume="orchard-1"]');
+    await expect(button).toHaveCSS('opacity', '1');
+    for (const density of ['compact', 'standard', 'relaxed']) {
+      await page.evaluate((value) => { document.documentElement.dataset.density = value; }, density);
+      const layout = await button.evaluate((node) => {
+        const box = node.getBoundingClientRect();
+        const row = node.parentElement!;
+        const date = row.querySelector('time')!.getBoundingClientRect();
+        const reach = -Number.parseFloat(getComputedStyle(node, '::after').bottom);
+        const x = box.left + box.width / 2;
+        return { width: box.width, height: box.height, reach, gap: date.top - box.bottom - reach, hit: document.elementFromPoint(x, box.bottom + reach - 1) === node };
+      });
+      expect(layout, density).toMatchObject({ width: 30, height: 24, reach: 3, hit: true });
+      expect(layout.gap, density).toBeGreaterThanOrEqual(0);
+    }
+  } finally { await context.close(); }
+});

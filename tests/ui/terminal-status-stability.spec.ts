@@ -270,6 +270,28 @@ test('a CLI that only animates its title shows the moving mark, a still one does
   await expect(mark).toHaveCount(0);
 });
 
+for (const kept of ['pinned', 'starred'] as const) {
+  test(`the moving title mark takes the place of a ${kept} mark, so a row has two icons at most`, clock, async ({ page }) => {
+    await page.addInitScript(({ id, kept }) => {
+      if (kept === 'pinned') localStorage.setItem('cliora:workbench-rail-arrange', JSON.stringify({ pinned: [id], order: [] }));
+      else localStorage.setItem('cliora:workbench-task-stars:v1', JSON.stringify([JSON.stringify(['local', id])]));
+    }, { id: AGENT, kept });
+    await open(page, 'claude_code');
+    const icons = row(page).getByRole('tab').locator('[data-rail-icon], [data-rail-moving-glyph], [data-rail-pinned], [data-rail-starred], [data-activity-icon]').filter({ visible: true });
+    const keep = row(page).locator(`[data-rail-${kept}]`);
+    await expect(keep).toBeVisible();
+    await expect(icons).toHaveCount(2);
+    for (const glyph of ['\u280b', '\u2819', '\u2839']) await send(page, `\x1b]0;${glyph} prune the hedge\x07`);
+    await expect(row(page).locator('[data-rail-moving-glyph]')).toBeVisible();
+    await expect(keep).toBeHidden();
+    await expect(icons).toHaveCount(2);
+    // It comes back once the title stands still.
+    await page.clock.runFor(5000);
+    await expect(keep).toBeVisible();
+    await expect(icons).toHaveCount(2);
+  });
+}
+
 const commitMessage = 'Enter a commit message\r\n> \r\nesc to cancel';
 const longList = '  main\r\n  release\r\n  Load more branches...\r\nesc to cancel';
 for (const [kind, screen] of Object.entries({ commitMessage, longList })) for (const start of ['hidden', 'in view'] as const) {

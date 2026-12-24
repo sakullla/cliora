@@ -1125,6 +1125,22 @@ test('the view switch stays inside its track at every density and keeps a saved 
   }
 });
 
+test('a 1920px window lists repositories in two columns with the sidebar open, and nothing is cut', async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem('cliora:workspace-view-mode', 'list'));
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await installLateHome(page, 99);
+  const list = page.locator('[data-business-workspaces]').first().locator('[data-view="list"]');
+  const place = (id: string) => list.locator(`[data-repository-id="${id}"]`).evaluate(node => { const box = node.getBoundingClientRect(); return { x: Math.round(box.x), y: Math.round(box.y) }; });
+  for (const density of ['compact', 'standard', 'relaxed']) {
+    await page.evaluate(value => { document.documentElement.dataset.density = value; }, density);
+    const ids = await list.locator('[data-repository-id]').evaluateAll(nodes => nodes.slice(0, 2).map(node => (node as HTMLElement).dataset.repositoryId!));
+    const [first, second] = [await place(ids[0]), await place(ids[1])];
+    expect(second.y, density).toBe(first.y);
+    expect(second.x, density).toBeGreaterThan(first.x);
+    expect(await list.evaluate(node => node.scrollWidth - node.clientWidth), density).toBeLessThanOrEqual(0);
+  }
+});
+
 /** Opens a project from the command palette, wherever the page currently is. */
 async function openFromPalette(page: Page, name: string) {
   await page.keyboard.press('ControlOrMeta+K');

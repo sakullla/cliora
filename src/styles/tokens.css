@@ -38,8 +38,6 @@
   --sidebar-well: rgb(15 23 42 / 4%);
   --sidebar-well-hover: #ffffff;
   --sidebar-kbd: rgb(15 23 42 / 6%);
-  --sidebar-active: #ffffff;
-  --sidebar-active-ring: 0 0 0 1px rgb(15 23 42 / 6.5%), 0 1px 2px rgb(15 23 42 / 4%);
 
   /* Text hierarchy — every ink meets WCAG >= 4.5:1 on every reading surface. */
   --text: #111318;
@@ -252,9 +250,8 @@
   /* Control metrics. xs is the smallest hit area (inline icon buttons), tag-h the height of
      badges. A segmented track adds 6px to its segments, which makes it as tall as --control-h.
      region-gap separates the areas of a page, panel-pad is the inset of one area, page-gutter the
-     space at a page's sides, nav-item-h an entry of the navigation column. row-pad-* is the inset of
-     a list row, group-gap the space between groups of rows, card-pad the inset of a card and
-     control-pad-x the sides of a button. */
+     space at a page's sides. row-pad-* is the inset of a list row, group-gap the space
+     between groups of rows, card-pad the inset of a card and control-pad-x the sides of a button. */
   --control-h: 34px;
   --control-h-sm: 28px;
   --check-size: 15px;
@@ -276,7 +273,6 @@
   --card-pad: 16px;
   --control-pad-x: 14px;
   --control-pad-x-sm: 12px;
-  --nav-item-h: 46px;
   --ease: cubic-bezier(.16, 1, .3, 1);
   --spring: cubic-bezier(.2, .8, .2, 1);
   --fast: 130ms;
@@ -319,7 +315,6 @@
   --card-pad: 12px;
   --control-pad-x: 12px;
   --control-pad-x-sm: 10px;
-  --nav-item-h: 42px;
 }
 
 :root[data-density="relaxed"] {
@@ -350,7 +345,6 @@
   --card-pad: 20px;
   --control-pad-x: 16px;
   --control-pad-x-sm: 14px;
-  --nav-item-h: 50px;
 }
 
 @media (max-width: 760px) {
@@ -374,8 +368,6 @@
   --sidebar-well: rgb(255 255 255 / 4%);
   --sidebar-well-hover: rgb(255 255 255 / 7.5%);
   --sidebar-kbd: rgb(255 255 255 / 7.5%);
-  --sidebar-active: #232730;
-  --sidebar-active-ring: 0 0 0 1px rgb(255 255 255 / 7%), 0 1px 2px rgb(0 0 0 / 26%);
 
   --text: #e6e9ef;
   --text-2: #b4bac6;

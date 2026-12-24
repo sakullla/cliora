@@ -13,6 +13,7 @@
   font-variant-numeric: tabular-nums;
 }
 .label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.label > svg:first-child { margin-right: var(--space-1); vertical-align: -.125em; }
 .dot { flex: none; width: var(--space-1_5); height: var(--space-1_5); border-radius: 50%; background: currentColor; }
 
 /* Facts and good news are quiet; only what needs a person is tinted. Running work keeps quiet words

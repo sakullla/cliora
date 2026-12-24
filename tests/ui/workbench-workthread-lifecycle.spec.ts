@@ -886,7 +886,7 @@ test('Regression: Idle WorktreeCloseDialog Open-in-IDE targets worktree director
   });
 
   await page.goto('/');
-  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
+  // The app starts on the workbench. A click on its entry here could land after the terminal took the focus, and take it away.
   await expect(page.locator('[data-session-id="s1"]')).toBeVisible();
 
   // 1. Open Manage Worktrees via Cmd+K (Ctrl+Shift+K while terminal is focused, R13), switch scope to All projects, and click Clean on idle worktree app-idle -> cleanup returns needsConfirmation and opens dirty WorktreeCloseDialog!

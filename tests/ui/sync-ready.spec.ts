@@ -155,7 +155,7 @@ async function install(page: Page, seed: SyncSeed = {}) {
           return { imported: previewItems.filter((item) => item.status !== 'conflict').length, targets: [] };
         }
         if (command === 'cancel_portable_preview') return null;
-        if (command === 'preview_webdav_conflict') return { key: args.key, localSummary: '本机仍是原来的内容', localContent: '标题: 本机仍是原来的内容', versions: [{ id: 'bundle:1', summary: '配置包里的版本', content: '标题: 配置包里的版本', deleted: false }] };
+        if (command === 'preview_webdav_conflict') return { key: args.key, localSummary: '本机仍是原来的内容', localContent: '标题: 本机仍是原来的内容', versions: [{ id: 'bundle:1', summary: '配置包里的版本', content: '标题: 配置包里的版本', deleted: !!control.conflictVersionDeleted }] };
         if (command === 'resolve_webdav_conflict') {
           control.conflicts = control.conflicts.filter((item) => item.key !== args.key);
           return status();
@@ -740,4 +740,35 @@ test('unsupported project organization and scoped prompts remain local and the r
   await expect(exporting.getByText('业务项目', { exact: false }).first()).toBeVisible();
   await expect(exporting.getByText('仓库信息', { exact: false }).first()).toBeVisible();
   await expect(exporting.getByText('目录配置', { exact: false }).first()).toBeVisible();
+});
+
+test('a chosen deletion keeps its warning look under the pointer', async ({ page }) => {
+  await install(page, {
+    configured: true,
+    conflicts: [{ key: 'profile:9', label: '默认配置', localPresent: true, localDigest: 'aa', remoteVersions: 1, remoteDeleted: true, versions: [{ id: 'v1', digest: 'bb', deleted: true }] }],
+    conflictVersionDeleted: true,
+  });
+  await openMigration(page);
+  await page.getByRole('region', { name: 'WebDAV 同步' }).getByRole('button', { name: '选择版本', exact: true }).click();
+  const option = page.getByRole('dialog', { name: '处理冲突' }).locator('[role="radio"][data-deleted]');
+  // The colours fade; the values are read once they rest.
+  const look = () => option.evaluate(async (node) => {
+    await Promise.all(node.getAnimations().map((item) => item.finished.catch(() => undefined)));
+    const style = getComputedStyle(node);
+    const probe = document.createElement('i');
+    probe.style.cssText = 'background-color: var(--danger-soft); border: 1px dashed var(--danger-line)';
+    node.append(probe);
+    const wanted = getComputedStyle(probe);
+    const result = { background: style.backgroundColor === wanted.backgroundColor, line: style.borderTopColor === wanted.borderTopColor, dashed: style.borderTopStyle };
+    probe.remove();
+    return result;
+  });
+  const warning = { background: true, line: true, dashed: 'dashed' };
+  await expect.poll(look).toEqual(warning);
+  await option.hover();
+  await expect.poll(look).toEqual(warning);
+  await option.click();
+  await expect(option).toHaveAttribute('aria-checked', 'true');
+  expect(await option.evaluate((node) => node.matches(':hover'))).toBe(true);
+  await expect.poll(look).toEqual(warning);
 });

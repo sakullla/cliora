@@ -39,7 +39,7 @@
 /* Library column: the count and the order, then the list. */
 .columns { display: grid; flex: 1; grid-template-columns: clamp(296px, 32%, 400px) minmax(0, 1fr); gap: 0; min-height: 0; align-items: stretch; overflow: hidden; }
 .sessionLibrary { display: flex; flex-direction: column; min-width: 0; min-height: 0; border-right: 1px solid var(--line); }
-.listToolbar { display: flex; flex: none; align-items: center; gap: var(--space-2); padding: var(--space-1) var(--space-2) 0 var(--space-4); color: var(--text-3); font-size: var(--fs-caption); }
+.listToolbar { display: flex; flex: none; align-items: center; gap: var(--space-2); padding: var(--space-0_5) var(--space-2) 0 var(--space-4); color: var(--text-3); font-size: var(--fs-caption); }
 .listToolbar > span { min-width: 0; overflow: hidden; color: var(--text-2); font-variant-numeric: tabular-nums; text-overflow: ellipsis; white-space: nowrap; }
 .listToolbar select { flex: none; width: auto; min-height: var(--control-h-sm); margin-left: auto; padding: 0 var(--space-6) 0 var(--space-1_5); border-color: transparent; background-color: transparent; box-shadow: none; font-size: var(--fs-caption); font-weight: var(--fw-regular); color: var(--text-2); }
 .listToolbar select:hover { background-color: var(--row-hover); color: var(--text); }
@@ -51,8 +51,8 @@
 .detailStale :global(.status-banner) { padding: var(--space-2) var(--space-2_5); }
 
 .list, .detail { min-width: 0; min-height: 0; }
-.list { display: grid; flex: 1; grid-template-columns: minmax(0, 1fr); align-content: start; grid-auto-rows: max-content; gap: 1px; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable; padding: 0 0 var(--space-3) var(--space-2); }
-.group { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: var(--space-1_5); padding: var(--space-2) var(--space-2) var(--space-1); background: var(--bg); color: var(--text-3); font-size: var(--fs-caption); font-weight: var(--fw-medium); }
+.list { display: grid; flex: 1; grid-template-columns: minmax(0, 1fr); align-content: start; grid-auto-rows: max-content; gap: var(--space-0_75); overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable; padding: 0 0 var(--space-3) var(--space-2); }
+.group { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: var(--space-1_5); padding: var(--space-1_5) var(--space-2) var(--space-0_5); background: var(--bg); color: var(--text-3); font-size: var(--fs-caption); font-weight: var(--fw-medium); }
 .group:first-child { padding-top: var(--space-1); }
 .group > span { font-weight: var(--fw-regular); font-variant-numeric: tabular-nums; }
 .listSentinel { padding: var(--space-2_5); text-align: center; color: var(--text-3); font-size: var(--fs-body); font-weight: var(--fw-regular); }
@@ -106,7 +106,8 @@
 .sessionRow[data-resumable]:is(:hover, :focus-within, .selected) .rowCount { visibility: hidden; }
 /* Without a pointer to hover with it always stands beside the title, and the count stays. */
 @media (hover: none) {
-  .sessionRow[data-resumable] .rowTitle { padding-right: var(--space-10); }
+  /* As high as the button and its pressable edge, so a title of one line keeps it off the date. */
+  .sessionRow[data-resumable] .rowTitle { min-height: 25px; padding-right: var(--space-10); }
   .rowResume, .rowResume:hover:not(:disabled) { top: var(--row-pad-y); right: var(--space-2); bottom: auto; height: 24px; opacity: 1; }
   .sessionRow[data-resumable]:is(:hover, :focus-within, .selected) .rowCount { visibility: visible; }
 }

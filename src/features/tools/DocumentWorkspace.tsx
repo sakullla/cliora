@@ -175,8 +175,10 @@ export function DocumentWorkspace({ label, toolbarLabel, heading, subtitle, coun
         <div className={styles.listPane}>
           {hasHead && <div className={styles.listHead} role="group" aria-label={toolbarLabel}>
             {(heading || count || actions) && <div className={styles.listTitle}>
-              {heading && <strong>{heading}</strong>}
-              {count && <span className={styles.count}>{count}</span>}
+              {(heading || count) && <span className={styles.listName}>
+                {heading && <strong>{heading}</strong>}
+                {count && <span className={styles.count}>{count}</span>}
+              </span>}
               {actions && <span className={styles.listActions}>{actions}</span>}
             </div>}
             {subtitle && <p className={styles.listSubtitle}>{subtitle}</p>}

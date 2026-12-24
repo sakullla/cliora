@@ -748,6 +748,8 @@
 .keepMark { display: inline-flex; flex: none; color: var(--text-3); }
 /* A CLI that still animates its own title while no other sign of work reaches Cliora. */
 .movingGlyph { flex: none; min-width: 1.15em; color: var(--text-2); font-variant-emoji: text; text-align: center; }
+/* It is a state, so a pin or a star steps aside for it as for any other. */
+.movingGlyph ~ .keepMark { display: none; }
 /* How long it has run is worth its room only on the open row; hover has it beside the actions. */
 .sessionTime { flex: none; font-variant-numeric: tabular-nums; }
 .row:not([data-selected]) .sessionTime,

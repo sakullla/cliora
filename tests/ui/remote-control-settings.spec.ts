@@ -1871,3 +1871,52 @@ test('R6 regression: disabling mobile remote auto-closes handoff dialog, resets 
   }
   expect(pageErrors).toEqual([]);
 });
+
+for (const width of [1160, 720]) for (const theme of ['light', 'dark'] as const) {
+  test(`groups are separated by one line each, all of the same length (${width}px, ${theme})`, async ({ page }, info) => {
+    await page.setViewportSize({ width, height: 2600 });
+    await page.emulateMedia({ colorScheme: theme });
+    await installAcpMock(page);
+    await installMobileRemoteHarness(page, { enabled: true, hasTailscale: true, quickTunnelAvailable: true });
+    await page.goto('/');
+    const modal = await openMobileRemoteSettings(page);
+    await page.evaluate((value) => { document.documentElement.dataset.theme = value; }, theme);
+    const panel = modal.locator('[data-mobile-remote-settings]');
+    await expect(panel.locator('[data-paired-device]').first()).toBeVisible();
+    /** Every line drawn across the panel, from top to bottom. */
+    const lines = () => panel.evaluate((root) => {
+      const found = [...root.querySelectorAll<HTMLElement>('section, section div, section ul, section li')].flatMap((node) => {
+        const style = getComputedStyle(node);
+        const box = node.getBoundingClientRect();
+        // A framed box is no separator, and a filled one keeps its own lines inside.
+        if (!box.height || Number.parseFloat(style.borderLeftWidth)) return [];
+        for (let outer = node.parentElement; outer && outer !== root; outer = outer.parentElement) if (Number.parseFloat(getComputedStyle(outer).borderTopLeftRadius)) return [];
+        const span = { left: Math.round(box.left), right: Math.round(box.right) };
+        return [
+          ...(Number.parseFloat(style.borderTopWidth) ? [{ ...span, y: Math.round(box.top) }] : []),
+          ...(Number.parseFloat(style.borderBottomWidth) ? [{ ...span, y: Math.round(box.bottom) }] : []),
+        ];
+      });
+      return found.sort((a, b) => a.y - b.y);
+    });
+    const check = async () => {
+      const all = await lines();
+      expect(all.length).toBeGreaterThan(5);
+      expect(new Set(all.map((line) => `${line.left}-${line.right}`)).size).toBe(1);
+      // The shortest thing between two lines is a row; anything less is a doubled line.
+      const near = all.slice(1).filter((line, index) => line.y - all[index].y < 32).map((line) => line.y);
+      expect(near).toEqual([]);
+    };
+    await check();
+    await info.attach('folded', { body: await modal.screenshot(), contentType: 'image/png' });
+    for (const name of ['network', 'notify', 'security']) {
+      const item = panel.locator(`[data-collapsible="${name}"]`);
+      const trigger = item.locator('button[aria-expanded]').first();
+      if (await trigger.getAttribute('aria-expanded') === 'false') await trigger.click();
+      await expect(trigger).toHaveAttribute('aria-expanded', 'true');
+      await info.attach(name, { body: await modal.screenshot(), contentType: 'image/png' });
+      await check();
+      await trigger.click();
+    }
+  });
+}

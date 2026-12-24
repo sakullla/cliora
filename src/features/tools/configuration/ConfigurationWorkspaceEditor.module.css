@@ -9,7 +9,7 @@
 .heroBar { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2_5) var(--space-3); padding: var(--space-0_5) 0; min-width: 0; }
 /* The groups of the dialog are the shared segmented control; only their place is set here. */
 .level { composes: segmented from '../../../components/ui/Segmented.module.css'; flex: none; }
-.recommend { display: inline-flex; align-items: center; margin-left: var(--space-1_5); padding: 0 var(--space-1_5); border-radius: var(--radius-xs); background: var(--surface-3); color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-medium); line-height: 17px; vertical-align: 1px; }
+.recommend { display: inline-flex; align-items: center; padding: 0 var(--space-1_5); border-radius: var(--radius-xs); background: var(--surface-3); color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-medium); line-height: 17px; vertical-align: 1px; }
 /* The official/default path does not need provider or address fields, so quick hides that
    card. Multi-provider editors mark theirs required: without a provider and address there is
    nothing to send a key to and no model can be added, so quick keeps it. */
@@ -103,9 +103,11 @@
 .sourceMark { flex: none; width: 14px; height: 14px; margin-top: var(--space-0_5); margin-left: auto; border: 1.5px solid var(--line-strong); border-radius: 50%; background: var(--surface); transition: border-color var(--fast) var(--ease), box-shadow var(--fast) var(--ease); }
 .sourcePicker [role='radio'][aria-checked='true'] .sourceMark { border-color: var(--accent); border-width: 4px; }
 .sourceCopy { flex: 1; display: grid; gap: var(--space-0_75); min-width: 0; }
-.sourceCopy strong { font-size: var(--fs-control); font-weight: var(--fw-semibold); color: var(--text); line-height: 1.3; }
+.sourceCopy strong { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-0_5) var(--space-1_5); font-size: var(--fs-control); font-weight: var(--fw-semibold); color: var(--text); line-height: 1.3; }
 .sourceCopy small { font-size: var(--fs-caption); font-weight: var(--fw-regular); line-height: 1.4; color: var(--text-3); }
 .sourcePicker [role='radio'][aria-checked='true'] .sourceCopy small { color: var(--text-2); }
+/* The chosen card has the tag's own fill, so there the tag takes the page's. */
+.sourcePicker [role='radio'][aria-checked='true'] .recommend { background: var(--surface); }
 
 .sourceBody { display: grid; gap: var(--space-2); padding: var(--space-3); border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-2); }
 .sourceBody > p { margin: 0 !important; }

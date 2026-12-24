@@ -6,13 +6,6 @@
 .section {
   display: grid;
   gap: var(--space-2_5);
-  padding-top: var(--space-3_5);
-  border-top: 1px solid var(--line);
-}
-
-.section:first-child {
-  padding-top: 0;
-  border-top: 0;
 }
 
 .sectionHead {
@@ -75,7 +68,8 @@
   min-width: 0;
 }
 
-.row + .row {
+.row + .row,
+.statusStrip + .row {
   border-top: 1px solid var(--line);
 }
 
@@ -135,7 +129,6 @@
 
 .advancedStack {
   display: grid;
-  gap: var(--space-2_5);
 }
 
 .networkToolbar {
@@ -321,6 +314,11 @@
   border-block: 1px solid var(--line);
 }
 
+/* Neighbouring items share one line. */
+.disclosureCard + .disclosureCard {
+  border-top: 0;
+}
+
 .disclosureTrigger {
   display: flex;
   align-items: center;
@@ -360,6 +358,12 @@
   display: grid;
   gap: var(--space-3_5);
   padding: var(--space-1) var(--setting-pad-x) var(--space-4);
+}
+
+/* A list that ends the item ends on the item's own line. */
+.disclosureBody > :is(.card, .list):last-child {
+  margin-bottom: calc(var(--space-4) * -1);
+  border-bottom: 0;
 }
 
 /* Quick tunnel & Docker command snippets */

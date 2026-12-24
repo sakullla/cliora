@@ -29,7 +29,13 @@ export type ToolDetail = {
 const TITLE_LIMIT = 1_000;
 
 const PATCH_COMMAND = /^apply_?patch(?![\w.-])/i;
-const PATCH_START = /^(?:cd\s+\S+\s*(?:&&|;)\s*)?(?:apply_?patch(?![\w.-])[^\n]{0,80}?\s*)?\*\*\* Begin Patch/i;
+/** What a script does before its first real command: shell options and the directory. The line break
+ *  after it may have become a space. */
+const SETUP_PREFIX = /^(?:(?:set(?:\s+[-+][a-z]+(?:\s+(?:pipefail|errexit|nounset|xtrace))?)+|(?:cd|pushd|set-location)\s+(?:"[^"\n]*"|'[^'\n]*'|(?:\\.|[^\s;&|"'\\])+))(?:\s*(?:&&|;)\s*|\s+))+/i;
+/** A patch by itself, handed to apply_patch, or piped into it from a here-document. */
+const PATCH_START = /^(?:apply_?patch(?![\w.-])[^\n]{0,80}?\s*|cat\s*<<-?\s*(["']?)[\w-]+\1\s*\|\s*apply_?patch(?![\w.-])[^\n]{0,80}?\s*)?\*\*\* Begin Patch/i;
+/** PowerShell: a here-string, kept in a variable or piped on. What follows it says whether it is applied. */
+const HERE_STRING_PATCH = /^(?:\$(\w+)\s*=\s*)?@(["'])\s*\*\*\* Begin Patch/i;
 const FILE_LINE = /^\*\*\* (Add|Update|Delete) File: *(.+?) *$/gm;
 const MOVE_LINE = /^\*\*\* Move to: *(.+?) *$/m;
 /** The same headers in a title whose line breaks were lost. */
@@ -54,7 +60,10 @@ function titleCut(title: string): boolean {
 function unwrap(command: string): string {
   const cleaned = cleanCommandTitle(command).trim();
   const quote = cleaned[0];
-  return (quote === '"' || quote === "'") && !cleaned.includes(quote, 1) ? cleaned.slice(1).trimStart() : cleaned;
+  if (quote !== '"' && quote !== "'") return cleaned;
+  const inner = cleaned.slice(1).trimStart();
+  // The script of a patch may hold the same quote, around a directory for one.
+  return !inner.includes(quote) || (cleaned !== command.trim() && isPatch(inner)) ? inner : cleaned;
 }
 
 function fromArguments(parts: readonly string[]): string {
@@ -95,7 +104,7 @@ function inputCommand(call: TitledCall): { text: string; complete: boolean } | n
     return text ? { text, complete: true } : null;
   } catch { /* read what is there */ }
   const title = unwrap(rawTitle(call));
-  const needles = PATCH_COMMAND.test(title) || PATCH_START.test(title) ? ['apply_patch', '*** Begin Patch'] : [];
+  const needles = PATCH_COMMAND.test(title) || isPatch(title) ? ['apply_patch', '*** Begin Patch'] : [];
   const lead = JSON.stringify(title.slice(0, 40)).slice(1, -1);
   if (lead.length >= 8) needles.unshift(lead);
   for (const needle of needles) {
@@ -108,7 +117,17 @@ function inputCommand(call: TitledCall): { text: string; complete: boolean } | n
 }
 
 function isPatch(command: string): boolean {
-  return PATCH_START.test(command);
+  const body = command.replace(SETUP_PREFIX, '');
+  if (PATCH_START.test(body)) return true;
+  const here = HERE_STRING_PATCH.exec(body);
+  if (!here) return false;
+  // A cut command does not reach the end of the string; only a patch starts like this then.
+  const end = body.indexOf(`${here[2]}@`, here[0].length);
+  if (end < 0) return true;
+  const rest = body.slice(end + 2);
+  return here[1]
+    ? new RegExp(`\\$${here[1]}\\s*\\|\\s*apply_?patch(?![\\w.-])|(?:^|[\\s;&])apply_?patch\\s+["']?\\$${here[1]}\\b`, 'i').test(rest)
+    : /^\s*\|\s*(?:&\s*)?apply_?patch(?![\w.-])/i.test(rest);
 }
 
 function patchHeadline(patch: string): ToolHeadline | null {
@@ -158,8 +177,9 @@ export function toolHeadline(call: TitledCall): ToolHeadline {
   const command = unwrap(title);
   let headline: ToolHeadline | null = null;
   if (PATCH_COMMAND.test(command) || isPatch(command)) {
-    const full = toolDetail(call).text;
-    headline = patchHeadline(unwrap(full)) ?? patchHeadline(command);
+    const full = unwrap(toolDetail(call).text);
+    // The whole command may show that a cut-off here-string goes somewhere else.
+    if (PATCH_COMMAND.test(command) || isPatch(full)) headline = patchHeadline(full) ?? patchHeadline(command);
   }
   headline ??= { kind: 'text', text: visibleControls(firstLine(command)) || flat(title) };
   headlines.set(call, { title: call.title, rawInput: call.rawInput, headline });

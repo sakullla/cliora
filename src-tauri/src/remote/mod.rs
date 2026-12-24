@@ -4804,7 +4804,8 @@ printf '{"enabledPlugins":{"review@market":false}}' > "$CLAUDE_CONFIG_DIR/settin
             let probe = probe_target(&target).unwrap();
             assert!(probe.reachable);
             assert_eq!(probe.home.as_deref(), Some(home));
-            assert_eq!(probe.os.as_deref(), Some("linux"));
+            // The local transport probes this machine.
+            assert_eq!(probe.os.as_deref(), Some(std::env::consts::OS));
             assert_eq!(spawns(), 1);
 
             let project = format!("{home}/workspace");

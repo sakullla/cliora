@@ -31,6 +31,53 @@ test('a patch reads as what it does to which file', () => {
   assert.equal(line(patch('*** Update File: /work/a.ts', '@@ fn', '-a', '*** Add File: b.ts', '+b').replace(/\n/g, ' ')), 'Change a.ts of 2');
 });
 
+test('a patch is recognised behind shell setup, from a pipe and as a PowerShell here-string', () => {
+  const body = ['*** Begin Patch', '*** Update File: src/a.ts', '@@', '-a', '+b', '*** End Patch'].join('\n');
+  const here = `apply_patch <<'EOF'\n${body}\nEOF`;
+  const cat = `cat <<'EOF' | apply_patch\n${body}\nEOF`;
+  const applied = [
+    `set -e\ncd /w\n${here}`,
+    `set -euo pipefail; cd /w && ${here}`,
+    `set -e -o pipefail\n${here}`,
+    `cd "/my dir/x" && ${here}`,
+    `cd '/my dir/x'\n${here}`,
+    `cd /my\\ dir/x && ${here}`,
+    cat,
+    `cat <<"EOF" | apply_patch\n${body}\nEOF`,
+    `cat <<EOF |apply_patch\n${body}\nEOF`,
+    `set -e\ncd "/my dir"\n${cat}`,
+    `@'\n${body}\n'@ | apply_patch`,
+    `@"\r\n${body.replace(/\n/g, '\r\n')}\r\n"@ | apply_patch`,
+    `Set-Location "C:\\my dir"; @'\n${body}\n'@ | apply_patch`,
+    `$patch = @'\n${body}\n'@\n$patch | apply_patch`,
+    `$patch = @'\n${body}\n'@; apply_patch $patch`,
+  ];
+  for (const command of applied) {
+    assert.equal(line(command), 'Edit a.ts', command);
+    assert.equal(line(command.replace(/\r?\n/g, ' ')), 'Edit a.ts', `flat: ${command}`);
+    assert.equal(line(`bash -lc "${command}`), 'Edit a.ts', `cut: ${command}`);
+  }
+  // A cut here-string reads its files, and where it goes, from the whole input.
+  const long = (tail) => `@'\n${body.replace('+b', `+${'b'.repeat(1200)}\n*** Update File: src/c.ts\n-c`)}\n'@ | ${tail}`;
+  const cut = (command) => line(command.slice(0, 1000), { rawInput: JSON.stringify({ command }) });
+  assert.equal(cut(long('apply_patch')), 'Edit a.ts of 2');
+  assert.equal(cut(long('Set-Content notes.patch')), "@' …");
+});
+
+test('a command that only mentions a patch keeps its own first line', () => {
+  const body = '*** Begin Patch\n*** Update File: src/a.ts\n-a\n*** End Patch';
+  for (const [command, shown] of [
+    [`cat <<'EOF' > notes.patch\n${body}\nEOF`, "cat <<'EOF' > notes.patch …"],
+    [`cat <<'EOF' | tee notes.patch\n${body}\nEOF`, "cat <<'EOF' | tee notes.patch …"],
+    [`echo "${body}"`, 'echo "*** Begin Patch …'],
+    [`set -e\ngrep -rn '*** Begin Patch' docs`, "grep -rn '*** Begin Patch' docs …"],
+    [`cd "/my dir" && rg '*** Begin Patch *** Update File: a.ts'`, `cd "/my dir" && rg '*** Begin Patch *** Update File: a.ts'`],
+    [`@'\n${body}\n'@ | Set-Content notes.patch`, "@' …"],
+    [`$note = @'\n${body}\n'@\n$note | Out-File notes.patch`, "$note = @' …"],
+    ['cat fix.patch | apply_patch', 'cat fix.patch | apply_patch'],
+  ]) assert.equal(line(command), shown, command);
+});
+
 test('the files of a cut patch come from the whole input, and text that only mentions a patch stays text', () => {
   const whole = patch('*** Update File: src/a.ts', ...Array.from({ length: 80 }, (_, index) => `+line number ${index}`), '*** Update File: src/b.ts', '-b');
   const cut = Array.from(whole).slice(0, 1000).join('');

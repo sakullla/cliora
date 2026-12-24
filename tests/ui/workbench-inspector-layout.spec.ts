@@ -1,4 +1,4 @@
-import { expect, test } from './sharedPage';
+import { expect, freshPage, test } from './sharedPage';
 import type { Locator, Page } from '@playwright/test';
 import { agentMessage, installAcpMock, openWorkbench, snapshot, toolItem } from './acpMock';
 
@@ -477,3 +477,58 @@ test('a single turn has no switcher, and details in the conversation leave the s
   await details.click();
   await expect(inspector.locator('[data-acp-steps-inspector="steps"]')).toBeVisible();
 });
+
+for (const language of ['zh', 'en'] as const) {
+  test(`a long process keeps its title, counts and time in a 320px split (${language})`, freshPage('uses page.clock'), async ({ page }) => {
+    const words = language === 'zh' ? { steps: '129 步', agents: '3 个子任务', failed: '13 个失败' } : { steps: '129 steps', agents: '3 subagents', failed: '13 failed' };
+    const agent = (index: number) => ({
+      kind: 'subagent', id: `sub:${index}`, sessionId: `child-${index}`, parent: null, title: `核对 ${index}`, description: null, state: 'completed', stopReason: 'end_turn',
+      summary: '', cwd: null, additionalDirectories: null, capabilities: [], plan: [], config: [], usage: null, turnId: 'turn-1',
+    });
+    const last = { title: 'node scripts/collect-orchard-records.mjs --season autumn --format table', toolKind: 'execute', turnId: 'turn-1' };
+    const timeline = [
+      { kind: 'message', id: 'u1', role: 'user', text: '核对记录', truncated: false, turnId: 'turn-1', subagent: null },
+      agent(1), agent(2), agent(3),
+      ...Array.from({ length: 128 }, (_, index) => toolItem(`s${index}`, { title: `npm run check -- part-${index}`, toolKind: 'execute', status: index % 10 === 3 ? 'failed' : 'completed', turnId: 'turn-1' })),
+      toolItem('last', { ...last, status: 'in_progress' }),
+    ];
+    await page.clock.install();
+    await page.addInitScript((value) => localStorage.setItem('cliora:language', value), language);
+    await installAcpMock(page, { conversations: [snapshot({ id: 'a1', directory: 'C:/work', state: 'running', timeline: timeline as never })] });
+    await page.goto('/');
+    await page.getByRole('navigation').getByRole('button', { name: language === 'zh' ? '工作台' : 'Workbench', exact: true }).click();
+    const body = page.locator('[data-acp-body="a1"]');
+    await body.evaluate((node) => { Object.assign((node as HTMLElement).style, { width: '320px', maxWidth: '320px', flex: 'none' }); });
+    const toggle = body.locator('[data-acp-process] button[aria-expanded]').first();
+    await expect(toggle).toContainText(words.failed);
+    await page.clock.fastForward('01:12:00');
+
+    const check = async (time: RegExp) => {
+      await expect(toggle.locator('[data-acp-process-time]')).toHaveText(time);
+      for (const word of [words.steps, words.agents, words.failed]) await expect(toggle).toContainText(word);
+      const seen = await toggle.evaluate((node) => {
+        const log = node.closest<HTMLElement>('[role="log"]')!;
+        const edge = log.getBoundingClientRect();
+        const title = node.querySelector<HTMLElement>('[class*="processTitle"]')!;
+        const inside = (item: Element) => { const box = item.getBoundingClientRect(); return box.width > 0 && box.left >= edge.left - 0.5 && box.right <= edge.right + 0.5; };
+        return {
+          width: node.closest('[data-acp-body]')!.getBoundingClientRect().width, title: title.getBoundingClientRect().width, whole: title.scrollWidth <= title.clientWidth + 1,
+          inside: [title, ...node.querySelectorAll('[data-acp-process-subagents], [data-acp-process-failed], [data-acp-process-time]')].every(inside),
+          sideways: log.scrollWidth > log.clientWidth,
+        };
+      });
+      expect(seen).toMatchObject({ width: 320, inside: true, sideways: false });
+      return seen;
+    };
+    // A command has room for its first words, an ended turn says its steps whole.
+    expect((await check(/^1h 12m( \d+s)?$/)).title).toBeGreaterThan(100);
+    await page.evaluate(() => {
+      const host = window as any;
+      const conversation = host.__acpTest.conversations.find((item: any) => item.id === 'a1');
+      const items = conversation.timeline.map((item: any) => (item.id === 'tool:last' ? { ...item, status: 'completed' } : item));
+      host.__acpSessionState('a1', { state: 'ready', timeline: [...items, { kind: 'turn', id: 'end-1', reason: 'end_turn', turnId: 'turn-1' }], seq: 11 });
+    });
+    await expect(body.locator('[data-acp-process]').first()).toHaveAttribute('data-state', 'ended');
+    expect((await check(/^1h 12m$/)).whole).toBe(true);
+  });
+}

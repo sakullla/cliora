@@ -28,8 +28,7 @@
 .matchCount { flex: none; color: var(--text-3); font-size: var(--fs-caption); font-variant-numeric: tabular-nums; white-space: nowrap; }
 
 /* Prefix quick filters for projects with many repositories. */
-.groupBar { display: flex; flex-wrap: nowrap; align-items: center; gap: var(--space-1_5); min-width: 0; overflow-x: auto; scrollbar-width: none; }
-.groupBar::-webkit-scrollbar { display: none; }
+.groupBar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1_5); min-width: 0; }
 .groupChip { flex: none; }
 
 /* Repositories. Every row has the same parts: name, details (path, branch, last used), secondary
@@ -110,13 +109,13 @@
 @container workspace (min-width: 640px) and (max-width: 759.98px) {
   .list[data-view="list"] .path:not([data-essential]) { display: none; }
 }
-/* Very wide: two such lists side by side instead of one long line. */
-@container workspace (min-width: 1280px) {
+/* Very wide, which a 1920px window is with the sidebar open: two such lists side by side instead of one long line. */
+@container workspace (min-width: 1120px) {
   .list[data-view="list"] { grid-template-columns: var(--row-columns) var(--row-columns); }
   .list[data-view="list"] > .row:nth-child(2) { border-top-color: transparent; }
   .list[data-view="list"] > .row:nth-child(even) { border-left: 1px solid var(--line); }
 }
-@container workspace (min-width: 1280px) and (max-width: 1700px) {
+@container workspace (min-width: 1120px) and (max-width: 1700px) {
   /* Half the width goes to the name, so only a path that identifies the repository takes a column. */
   .list[data-view="list"] { --row-columns: minmax(0, 1fr) fit-content(200px) fit-content(150px) auto auto auto; }
   .list[data-view="list"] .path:not([data-essential]) { display: none; }

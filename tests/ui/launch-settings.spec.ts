@@ -295,6 +295,8 @@ for (const [from, start] of Object.entries(homeStarts)) test(`${from} on the hom
 
 for (const [what, selector] of [['project', '[data-launcher-quick-project]'], ['session', '[data-launcher-quick-session]']]) test(`a quick ${what} in the workbench names YOLO and starts no more than it names`, async ({ page }) => {
   await open(page);
+  // The app starts on the workbench, which may have read the settings already: leave it, so coming back reads them again.
+  await go(page, '首页');
   await set(page, { mode: 'normal' });
   await go(page, '工作台');
   const row = page.locator(selector).first();
@@ -331,6 +333,8 @@ test('the button of an open record says when the settings cannot be read', async
 
 for (const [what, selector] of [['project', '[data-launcher-quick-project]'], ['session', '[data-launcher-quick-session]']]) test(`the workbench keeps the note about unread settings beside what the launch reports (quick ${what})`, async ({ page }) => {
   await open(page);
+  // The app starts on the workbench, which may have read the settings already: leave it, so coming back reads them again.
+  await go(page, '首页');
   await set(page, { fails: true, warnings: ['虚构的启动警告'] });
   await go(page, '工作台');
   await page.locator(selector).first().click();

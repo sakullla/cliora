@@ -2738,6 +2738,8 @@ button.autoApproveRow:hover .autoApproveSubject,
 /* At any drawer width a failed step gives its reason a line of its own, then its path. */
 @container acp-inspector (min-width: 0) {
   .step[data-step='tool'] { --step-drawer-inset: 41px; }
+  /* The drawer is a list of steps: its rows are as high as a list's, not as a line of the conversation. */
+  .stepToggle { min-height: var(--row-h-compact); }
   .stepToggle:has(> [data-failed-hint]) { flex-wrap: wrap; row-gap: 0; }
   .stepToggle:has(> [data-failed-hint]) > .stepTitle { flex: 1 1 0; max-width: none; }
   .stepToggle:has(> [data-failed-hint]) > .stepSummary { flex: 1 0 calc(100% - var(--step-drawer-inset)); max-width: calc(100% - var(--step-drawer-inset)); margin-left: var(--step-drawer-inset); }
@@ -2763,6 +2765,10 @@ button.autoApproveRow:hover .autoApproveSubject,
 @container acp-body (max-width: 560px) {
   /* The title keeps a row of its own; the links go below it. */
   .processHead { flex-wrap: wrap; }
+  /* Counts that would leave the title less than a few words go to a second line. */
+  .processLine { flex-wrap: wrap; }
+  .processTitle { flex: 1 1 9em; max-width: max-content; }
+  .processMeta { flex: 0 1 auto; min-width: 0; max-width: 100%; white-space: pre-wrap; }
   .timeline { padding-right: 0; padding-left: 0; }
   .toolBody { padding-left: 0; }
   .step > .toolBody, .stepThought, .stepNoteRow, .startupBody { padding-left: var(--space-1); }

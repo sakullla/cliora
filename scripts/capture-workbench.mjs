@@ -661,6 +661,7 @@ export const workbenchScenes = [
   {
     name: 'workbench-acp-steps', title: 'Chat/ACP · 步骤与子代理抽屉', state: '2-view right drawer: steps and subagent inspection', acpMode: 'conversation',
     run: async (page) => {
+      await page.locator('[data-acp-body="acp1"] table').waitFor();
       await page.locator('[data-acp-body="acp1"] [data-acp-process-inspect]').first().click();
       await page.locator('[data-acp-inspector] [data-acp-steps-inspector]').waitFor();
     },

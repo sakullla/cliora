@@ -86,8 +86,8 @@
 .option:hover:not(:disabled) { border-color: var(--line-strong); }
 .option:focus-visible { outline: var(--focus-ring); outline-offset: 2px; }
 .option[data-selected], .option[data-selected]:hover:not(:disabled) { border-color: transparent; background: var(--selected); }
-.option[data-deleted] { border-style: dashed; border-color: var(--danger-line); background: var(--danger-soft); }
-.option[data-deleted][data-selected] { border-color: var(--danger-line); }
+/* A deletion keeps its warning look while it is chosen and under the pointer. */
+.option[data-deleted], .option[data-deleted]:hover:not(:disabled) { border-style: dashed; border-color: var(--danger-line); background: var(--danger-soft); }
 
 .radio { display: grid; place-items: center; flex: none; width: 18px; height: 18px; margin-top: var(--space-0_5); border: 1.5px solid var(--line-strong); border-radius: 50%; background: var(--surface); transition: border-color var(--fast) var(--ease); }
 .radioDot { width: 8px; height: 8px; border-radius: 50%; background: transparent; transition: background-color var(--fast) var(--ease); }

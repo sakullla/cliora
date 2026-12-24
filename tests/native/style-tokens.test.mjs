@@ -241,40 +241,6 @@ export function oldSelection(css) {
   return found;
 }
 
-/** Stylesheets still to be migrated. Each page task empties its own part; nothing may be added. */
-const pendingSelection = [
-  'src/features/library/LibraryPage.module.css',
-  'src/features/library/LibrarySplit.module.css',
-  'src/features/prompts/PromptSecrets.module.css',
-  'src/features/prompts/Prompts.module.css',
-  'src/features/records/DateRangeFilter.module.css',
-  'src/features/records/RecordsPage.module.css',
-  'src/features/records/SessionReader.module.css',
-  'src/features/records/SessionSide.module.css',
-  'src/features/records/UsageDashboard.module.css',
-  'src/features/remote/RemoteFolderPicker.module.css',
-  'src/features/sessions/GitRefSelect.module.css',
-  'src/features/sessions/SessionWorkbench.module.css',
-  'src/features/sessions/WorkbenchCommandPalette.module.css',
-  'src/features/sessions/acp/AcpInspector.module.css',
-  'src/features/sessions/acp/AcpMermaidBlock.module.css',
-  'src/features/sessions/acp/acp.module.css',
-  'src/features/sessions/acp/acpComposer.module.css',
-  'src/features/sessions/compare/Compare.module.css',
-  'src/features/sessions/grid/WorkbenchGrid.module.css',
-  'src/features/settings/ConflictCenter.module.css',
-  'src/features/settings/GeneralSettings.module.css',
-  'src/features/settings/SettingsLayout.module.css',
-  'src/features/settings/WorktreeSettings.module.css',
-  'src/features/tools/DocumentWorkspace.module.css',
-  'src/features/tools/ModelCombobox.module.css',
-  'src/features/tools/ResourceWorkspace.module.css',
-  'src/features/tools/ToolList.module.css',
-  'src/features/tools/ToolWorkspace.module.css',
-  'src/features/tools/configuration/ConfigurationWorkspaceEditor.module.css',
-  'src/styles/shell.css',
-];
-
 test('the selection check finds bars, outlines and tints, and leaves marks and other states alone', () => {
   for (const css of [
     '.row[data-selected] { background: var(--surface); box-shadow: inset 3px 0 0 var(--accent); }',
@@ -295,9 +261,7 @@ test('the selection check finds bars, outlines and tints, and leaves marks and o
   ]) assert.deepEqual(oldSelection(css), [], css);
 });
 
-test('a selected state is one neutral fill: only listed stylesheets still use the old style', () => {
+test('a selected state is one neutral fill: no stylesheet uses the old style', () => {
   const offenders = new Map(files.map((file) => [file, oldSelection(readFileSync(new URL(file, root), 'utf8'))]).filter(([, found]) => found.length));
-  assert.deepEqual([...offenders].filter(([file]) => !pendingSelection.includes(file)).flatMap(([file, found]) => found.map((item) => `${file}:${item}`)), []);
-  // A migrated stylesheet leaves the list, so it cannot fall back.
-  assert.deepEqual(pendingSelection.filter((file) => !offenders.has(file)), []);
+  assert.deepEqual([...offenders].flatMap(([file, found]) => found.map((item) => `${file}:${item}`)), []);
 });
