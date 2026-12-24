@@ -44,6 +44,7 @@ import { TERMINAL_FONT_SIZE_DEFAULT, TERMINAL_FONT_SIZE_MAX, TERMINAL_FONT_SIZE_
 import { commandActivityTone, commandReplacesTask, groupRailSessions, PlaceLabel, SessionRail, type RailProjectPrefill, type RailSession, type RailStatusFilter, type SessionCommand, type SessionTone } from './SessionRail';
 import { remoteSessionMayExist, sessionConfirmedEnded } from './sessionState';
 import { buildAttentionSnapshot, completedTurns } from '../../lib/attention';
+import { DEFAULT_SIDEBAR_WIDTH, FOLDED_SIDEBAR_WIDTH, MAX_SIDEBAR_WIDTH, MIN_SIDEBAR_WIDTH, readSidebarWidth, storeSidebarWidth } from '../../lib/sidebarWidth';
 import { notificationPreferences, type NotificationPreferences } from '../../types/attention';
 import { reviewEvidenceVerified, taskBucketFor, taskStateFor, taskStateHintKey, taskStateLabelKey, type TaskEvidence, type TaskState } from './sessionTaskState';
 import { commandHint, type TerminalCommandState } from './terminalCommandState';
@@ -285,18 +286,7 @@ export function libraryHostId(projectId: string | null | undefined, remoteProjec
 
 /** A title this short always fits, so the title bar need not reserve room for it to shrink into. */
 const SHORT_STAGE_TITLE = 10;
-const DEFAULT_RAIL_WIDTH = 248;
-const MIN_RAIL_WIDTH = 216;
-const MAX_RAIL_WIDTH = 392;
 const MAC = /Mac/i.test(navigator.platform || navigator.userAgent);
-
-function readStoredRailWidth(): number {
-  try {
-    const raw = Number(localStorage.getItem('cliora:workbench-rail-width'));
-    if (Number.isFinite(raw) && raw >= MIN_RAIL_WIDTH && raw <= MAX_RAIL_WIDTH) return Math.round(raw);
-  } catch { /* Storage is optional. */ }
-  return DEFAULT_RAIL_WIDTH;
-}
 
 function readStoredEndedCollapsed(): boolean {
   try { return localStorage.getItem('cliora:workbench-ended-collapsed') === 'true'; }
@@ -657,7 +647,7 @@ function firstTaskLine(text: string | null | undefined): string | null {
   return line || null;
 }
 
-/** What the shell needs to know about the session list it hosts in the app sidebar. */
+/** What the shell needs to know about the session list: `docked` when there is one to show in the sidebar. */
 export type WorkbenchRailLayout = { docked: boolean; focus: boolean };
 
 /** Per-pane upload feedback for a remote session: an n/m progress badge or a
@@ -725,9 +715,9 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   paletteOpen?: boolean;
   onTogglePalette?: () => void;
   onRegisterPaletteCommands?: (commands: CommandItem[]) => void;
-  /** The shell's session panel body, which shows the list. Null keeps the list behind the title bar's switcher. */
+  /** The slot in the app sidebar that shows the list. Null keeps the list behind the title bar's switcher. */
   railHost?: HTMLElement | null;
-  /** A folded panel shows session icons only. */
+  /** A folded sidebar shows session icons only. */
   railSlim?: boolean;
   onToggleRailSlim?: () => void;
   onRailLayout?: (layout: WorkbenchRailLayout) => void;
@@ -738,7 +728,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
    */
   onAttentionCountChange?: (count: number) => void;
   onLiveCountChange?: (count: number) => void;
-  /** The shell's panel toggle calls this so focus mode is left before the panel folds. */
+  /** The sidebar toggle calls this so focus mode is left before the sidebar folds. */
   railToggleRef?: MutableRefObject<(() => void) | null>;
   /** Lets the command palette name running sessions while another page is open; '' when a session has no title. */
   sessionTitleRef?: MutableRefObject<((id: string) => string) | null>;
@@ -936,7 +926,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   const [retrying, setRetrying] = useState(false);
   const [reload, setReload] = useState(0);
 
-  const [railWidth, setRailWidth] = useState<number>(readStoredRailWidth);
+  const [railWidth, setRailWidth] = useState<number>(readSidebarWidth);
   const [focusMode, setFocusMode] = useState(false);
   const [endedCollapsed, setEndedCollapsed] = useState<boolean>(readStoredEndedCollapsed);
   const [archivedCollapsed, setArchivedCollapsed] = useState<boolean>(readStoredArchivedCollapsed);
@@ -2100,11 +2090,11 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   useEffect(() => {
     const node = rootRef.current;
     if (!node) return;
-    // The breakpoints were tuned with only an icon rail beside the workbench. The session panel
-    // takes its room from the same frame, so its width still counts.
-    const panel = railHost?.closest<HTMLElement>('.session-panel') ?? null;
+    // The breakpoints were tuned with only an icon rail beside the workbench. What the open sidebar
+    // takes beyond that comes from the same frame, so it still counts.
+    const sidebar = railHost?.closest<HTMLElement>('.sidebar') ?? null;
     const update = () => {
-      const width = node.clientWidth + (panel?.getBoundingClientRect().width ?? 0);
+      const width = node.clientWidth + Math.max(0, (sidebar?.getBoundingClientRect().width ?? 0) - FOLDED_SIDEBAR_WIDTH);
       const stageWidth = stageRef.current?.clientWidth ?? width;
       const captionReserve = stageWindowChrome === 'windows' ? 146 : stageWindowChrome === 'linux' ? 120 : 0;
       const barWidth = Math.max(0, stageWidth - captionReserve);
@@ -2130,7 +2120,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     const observer = new ResizeObserver(update);
     observer.observe(node);
     if (stageRef.current) observer.observe(stageRef.current);
-    if (panel) observer.observe(panel);
+    if (sidebar) observer.observe(sidebar);
     window.addEventListener('resize', update);
     return () => {
       observer.disconnect();
@@ -3586,11 +3576,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
 
   const setTerminalTheme = useCallback((next: TerminalThemePreference) => setTerminalThemePreference(next), []);
 
-  const updateRailWidth = useCallback((nextWidth: number) => {
-    const clamped = Math.max(MIN_RAIL_WIDTH, Math.min(MAX_RAIL_WIDTH, Math.round(nextWidth)));
-    setRailWidth(clamped);
-    try { localStorage.setItem('cliora:workbench-rail-width', String(clamped)); } catch { /* Storage is optional. */ }
-  }, []);
+  const updateRailWidth = useCallback((next: number) => setRailWidth(storeSidebarWidth(next)), []);
 
   function startRailResize(event: ReactPointerEvent<HTMLDivElement>) {
     event.preventDefault();
@@ -7872,24 +7858,20 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
 
   const railDocked = !!railHost;
   const showRail = !focusMode && !(showEmpty && !listError);
-  const railShown = railDocked && showRail;
   const liveScopedCount = useMemo(() => scopedSessions.filter((item) => item.running).length, [scopedSessions]);
   useEffect(() => {
     onLiveCountChange?.(liveScopedCount);
   }, [onLiveCountChange, liveScopedCount]);
   useEffect(() => {
-    onRailLayout?.({ docked: railShown, focus: railDocked && focusMode });
-  }, [onRailLayout, railShown, railDocked, focusMode]);
+    onRailLayout?.({ docked: showRail, focus: focusMode });
+  }, [onRailLayout, showRail, focusMode]);
   if (sessionTitleRef) sessionTitleRef.current = (id) => {
     const row = sessions.find((item) => item.id === id) ?? conversationRows.find((item) => item.id === id);
     return row ? stableTitle(taskTitle(row)) : '';
   };
-  // The shell lays the panel out as a column: its width follows the stored rail width.
+  // The shell lays the sidebar out as a column of the stored width, which stays when another page opens.
   useEffect(() => {
-    const shell = railHost?.closest<HTMLElement>('.shell');
-    if (!shell) return;
-    shell.style.setProperty('--rail-w', railWidth + 'px');
-    return () => { shell.style.removeProperty('--rail-w'); };
+    railHost?.closest<HTMLElement>('.shell')?.style.setProperty('--rail-w', `${railWidth}px`);
   }, [railHost, railWidth]);
   // Narrow-viewport switcher button still reflects whether any background session needs attention.
   const narrowAttentionCount = hostRailSessions.filter((item) => item.bucket === 'attention' && item.session.id !== selectedId).length;
@@ -9407,16 +9389,16 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       </section>
     </div>
 
-    {/* Wide windows show the session list in the shell's panel, beside the navigation. */}
+    {/* Wide windows show the session list in the app sidebar, above the navigation. */}
     {railHost && showRail && createPortal(<>
       {rail}
       {/* A focusable separator is a window splitter: it exposes its size range and current value, and
           the arrow keys move it in steps while Home/End jump to the bounds. */}
-      {!railSlim && <div className={styles.resizer} role="separator" aria-orientation="vertical" aria-label={t('sessions.resizeRail')} title={t('sessions.resizeRail')} aria-valuemin={MIN_RAIL_WIDTH} aria-valuemax={MAX_RAIL_WIDTH} aria-valuenow={railWidth} tabIndex={0} onPointerDown={startRailResize} onDoubleClick={() => updateRailWidth(DEFAULT_RAIL_WIDTH)} onKeyDown={(event: ReactKeyboardEvent<HTMLDivElement>) => {
+      {!railSlim && <div className={styles.resizer} role="separator" aria-orientation="vertical" aria-label={t('sessions.resizeRail')} title={t('sessions.resizeRail')} aria-valuemin={MIN_SIDEBAR_WIDTH} aria-valuemax={MAX_SIDEBAR_WIDTH} aria-valuenow={railWidth} tabIndex={0} onPointerDown={startRailResize} onDoubleClick={() => updateRailWidth(DEFAULT_SIDEBAR_WIDTH)} onKeyDown={(event: ReactKeyboardEvent<HTMLDivElement>) => {
         if (event.key === 'ArrowLeft') { event.preventDefault(); updateRailWidth(railWidth - 16); }
         if (event.key === 'ArrowRight') { event.preventDefault(); updateRailWidth(railWidth + 16); }
-        if (event.key === 'Home') { event.preventDefault(); updateRailWidth(MIN_RAIL_WIDTH); }
-        if (event.key === 'End') { event.preventDefault(); updateRailWidth(MAX_RAIL_WIDTH); }
+        if (event.key === 'Home') { event.preventDefault(); updateRailWidth(MIN_SIDEBAR_WIDTH); }
+        if (event.key === 'End') { event.preventDefault(); updateRailWidth(MAX_SIDEBAR_WIDTH); }
       }} />}
     </>, railHost)}
 

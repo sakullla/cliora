@@ -138,7 +138,7 @@ test('English navigation labels read whole at every density, the local host incl
       label.style.fontWeight = '';
       return { text: label.textContent, width, cut: width > button.getBoundingClientRect().width };
     }));
-    expect(labels.map((label) => label.text)).toEqual(expect.arrayContaining(['Work', 'Records', 'Local', 'Settings']));
+    expect(labels.map((label) => label.text)).toEqual(expect.arrayContaining(['Workbench', 'Records', 'This device', 'Settings']));
     expect(labels.filter((label) => label.cut), density).toEqual([]);
   }
 });

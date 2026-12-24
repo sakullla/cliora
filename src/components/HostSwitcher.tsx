@@ -98,7 +98,7 @@ export function HostSwitcher({ targets, value, onChange, onManage, variant = 'si
     else if (event.key === 'Tab') close(false);
   }
 
-  const glyph = (entry: Entry) => <span className="host-switcher-glyph" data-remote={entry.remote || undefined} aria-hidden="true"><Icon name={entry.remote ? 'server' : 'laptop'} size={variant === 'chip' ? 13 : 15} /></span>;
+  const glyph = (entry: Entry) => <span className="host-switcher-glyph" data-remote={entry.remote || undefined} aria-hidden="true"><Icon name={entry.remote ? 'server' : 'laptop'} size={variant === 'chip' ? 13 : 16} /></span>;
 
   return <>
     <button
@@ -112,12 +112,12 @@ export function HostSwitcher({ targets, value, onChange, onManage, variant = 'si
       aria-expanded={open}
       aria-controls={open ? menuId : undefined}
       aria-label={`${accessibleLabel}：${current.name}`}
-      title={`${accessibleLabel}：${current.name} · ${current.detail}`}
+      {...(collapsed ? { 'data-tip': `${accessibleLabel}：${current.name}\n${current.detail}` } : { title: `${accessibleLabel}：${current.name} · ${current.detail}` })}
       onClick={() => (open ? close() : show())}
       onKeyDown={(event) => { if (!open && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) { event.preventDefault(); show(); } }}
     >
       {glyph(current)}
-      <span className="host-switcher-copy"><strong>{variant === 'sidebar' && !current.remote ? t('common.host.localShort') : current.name}</strong>{variant === 'sidebar' && <small>{current.detail}</small>}</span>
+      <span className="host-switcher-copy"><strong>{current.name}</strong>{variant === 'sidebar' && <small>{current.detail}</small>}</span>
       <Icon name="chevronsUpDown" size={14} className="host-switcher-caret" />
     </button>
     {open && box && createPortal(<div ref={panel} id={menuId} className="host-switcher-menu" role="menu" aria-label={accessibleLabel} style={{ top: box.top, bottom: box.bottom, left: box.left, width: box.width }} onKeyDown={onPanelKey}>

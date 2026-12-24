@@ -66,7 +66,7 @@ test('Windows titlebar drag regions trigger window_start_dragging without lockin
   let counts = await dragCounters(page);
   expect(counts.dragStarts).toBe(1);
 
-  await page.mouse.click(brandBox!.x + brandBox!.width - 8, brandBox!.y + brandBox!.height / 2);
+  await page.mouse.click(brandBox!.x + brandBox!.width - 50, brandBox!.y + brandBox!.height / 2);
   counts = await dragCounters(page);
   expect(counts.dragStarts).toBe(2);
 
@@ -83,7 +83,7 @@ test('Windows titlebar drag regions trigger window_start_dragging without lockin
   expect(counts.toggleMaximizes).toBe(1);
   const dragsAfterDblClick = counts.dragStarts;
 
-  await page.mouse.click(brandBox!.x + brandBox!.width - 12, brandBox!.y + brandBox!.height / 2);
+  await page.mouse.click(brandBox!.x + brandBox!.width - 60, brandBox!.y + brandBox!.height / 2);
   counts = await dragCounters(page);
   expect(counts.dragStarts).toBe(dragsAfterDblClick + 1);
 
@@ -118,22 +118,16 @@ test('Windows titlebar drag regions trigger window_start_dragging without lockin
   // Click .brand blank area while on workbench.
   const wbBrandBox = (await brand.boundingBox())!;
   expect(Math.round(wbBrandBox.height)).toBe(40);
-  await page.mouse.click(wbBrandBox.x + wbBrandBox.width - 8, wbBrandBox.y + wbBrandBox.height / 2);
+  await page.mouse.click(wbBrandBox.x + wbBrandBox.width - 50, wbBrandBox.y + wbBrandBox.height / 2);
   counts = await dragCounters(page);
   expect(counts.dragStarts).toBe(dragsBeforeStage + 2);
 
-  // The session panel's head is title bar too; its fold button is not.
-  const panelHead = page.locator('.session-panel-head');
-  const panelBox = (await panelHead.boundingBox())!;
-  expect(Math.round(panelBox.height)).toBe(40);
-  await page.mouse.click(panelBox.x + panelBox.width / 2, panelBox.y + panelBox.height / 2);
-  counts = await dragCounters(page);
-  expect(counts.dragStarts).toBe(dragsBeforeStage + 3);
+  // The fold button stands in that band and is not part of it.
   await page.locator('.sidebar-toggle').click();
-  await expect(page.locator('.shell')).toHaveAttribute('data-panel', 'slim');
+  await expect(page.locator('.shell')).toHaveAttribute('data-sidebar-collapsed', 'true');
   await page.locator('.sidebar-toggle').click();
-  await expect(page.locator('.shell')).toHaveAttribute('data-panel', 'open');
-  expect((await dragCounters(page)).dragStarts).toBe(dragsBeforeStage + 3);
+  await expect(page.locator('.shell')).toHaveAttribute('data-sidebar-collapsed', 'false');
+  expect((await dragCounters(page)).dragStarts).toBe(dragsBeforeStage + 2);
 
   // Double-click .stageBar triggers toggleMaximize (and does NOT toggle browser focus mode).
   const maxBeforeStageDbl = counts.toggleMaximizes;
@@ -203,8 +197,8 @@ test('macOS keeps native data-tauri-drag-region attributes and does not invoke c
   await openHome(page);
   const windowBarBox = (await page.locator('.window-bar').boundingBox())!;
   expect(Math.round(windowBarBox.height)).toBe(32);
-  await expect(page.locator('main.content')).toHaveCSS('background-image', /linear-gradient/);
-  // The page follows it closely, and the band reaches the right edge although the scroller keeps room there.
+  // The page's card follows it closely, and the band reaches the right edge in one colour.
+  expect(Math.round((await page.locator('main.content').boundingBox())!.y)).toBe(32);
   expect(await page.evaluate(() => parseFloat(getComputedStyle(document.querySelector('.content-inner')!).paddingTop))).toBeLessThanOrEqual(8);
   const { width, height } = page.viewportSize()!;
   const strip = await page.screenshot({ clip: { x: width - 24, y: 4, width: 24, height: 60 } });
@@ -217,18 +211,18 @@ test('macOS keeps native data-tauri-drag-region attributes and does not invoke c
     const context = canvas.getContext('2d')!;
     context.drawImage(image, 0, 0);
     const row = (y: number) => Array.from({ length: image.width }, (_, x) => [...context.getImageData(x, y, 1, 1).data]);
-    return [2, 12, 27, 40].map((y) => { const pixels = row(y); return Math.max(...[0, 1, 2].map((channel) => Math.max(...pixels.map((pixel) => pixel[channel])) - Math.min(...pixels.map((pixel) => pixel[channel])))); });
+    return [2, 12, 25].map((y) => { const pixels = row(y); return Math.max(...[0, 1, 2].map((channel) => Math.max(...pixels.map((pixel) => pixel[channel])) - Math.min(...pixels.map((pixel) => pixel[channel])))); });
   }, strip.toString('base64'));
-  // Rounding of a translucent edge is one step; the gap was six.
+  // Down to the card's edge, which starts at y = 31.
   expect(Math.max(...colours), JSON.stringify(colours)).toBeLessThanOrEqual(1);
   await page.mouse.click(windowBarBox.x + 60, windowBarBox.y + windowBarBox.height / 2);
   const counts = await dragCounters(page);
   expect(counts.dragStarts).toBe(0);
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
 
-  // The traffic lights occupy x <= 76px and y <= 40px, wider than the navigation: nothing to press or
-  // read may lie under them, whether the session panel is open, folded or hidden.
-  const underLights = () => page.evaluate(() => [...document.querySelectorAll<HTMLElement>('button, h1, h2, .session-panel-title, [data-stage-icon]')].filter((node) => {
+  // The traffic lights occupy x <= 76px and y <= 40px, wider than the folded sidebar: nothing to press or
+  // read may lie under them, whether the sidebar is open, folded or hidden.
+  const underLights = () => page.evaluate(() => [...document.querySelectorAll<HTMLElement>('button, h1, h2, .brand-name, [data-stage-icon]')].filter((node) => {
     const box = node.getBoundingClientRect();
     return node.checkVisibility() && box.width > 1 && box.left < 76 && box.top < 40 && box.right > 0 && box.bottom > 0;
   }).map((node) => node.outerHTML.slice(0, 90)));
@@ -236,23 +230,27 @@ test('macOS keeps native data-tauri-drag-region attributes and does not invoke c
   const stageBar = page.locator('header[data-window-titlebar="macos"]').first();
   await expect(stageBar).toBeVisible();
   expect(Math.round((await stageBar.boundingBox())!.height)).toBe(40);
-  await expect(page.locator('.session-panel-head')).toHaveAttribute('data-tauri-drag-region', 'deep');
-  await expect(shell).toHaveAttribute('data-panel', 'open');
+  await expect(shell).toHaveAttribute('data-sidebar-collapsed', 'false');
   expect(await underLights()).toEqual([]);
-  const navWidth = (await page.locator('.sidebar').boundingBox())!.width;
   await page.locator('.sidebar-toggle').click();
-  await expect(shell).toHaveAttribute('data-panel', 'slim');
-  expect((await page.locator('.sidebar').boundingBox())!.width).toBe(navWidth);
+  await expect(shell).toHaveAttribute('data-sidebar-collapsed', 'true');
+  expect((await page.locator('.sidebar').boundingBox())!.width).toBe(52);
   expect(await underLights()).toEqual([]);
   await stageBar.getByRole('button', { name: '专注模式（隐藏侧栏）' }).click();
   await expect(shell).toHaveAttribute('data-focus', 'true');
   expect(await underLights()).toEqual([]);
   await stageBar.getByRole('button', { name: '退出专注模式（显示侧栏）' }).click();
   // The new-session page has a title bar of its own.
-  await page.locator('.session-panel').getByRole('button', { name: '新建会话' }).first().click();
+  await page.locator('.sidebar').getByRole('button', { name: '新建会话' }).first().click();
   await expect(page.locator('[data-launcher-back]')).toBeVisible();
   expect(await underLights()).toEqual([]);
-  await openHome(page);
+  // The workbench is folded here, so its menu leads to the pages; they fold on their own.
+  await page.getByRole('button', { name: '菜单' }).click();
+  await page.getByRole('menuitem', { name: /首页/ }).click();
+  await expect(shell).toHaveAttribute('data-sidebar-collapsed', 'false');
+  expect(await underLights()).toEqual([]);
+  await page.locator('.sidebar-toggle').click();
+  await expect(shell).toHaveAttribute('data-sidebar-collapsed', 'true');
   expect(await underLights()).toEqual([]);
   await page.setViewportSize({ width: 720, height: 560 });
   expect(await underLights()).toEqual([]);

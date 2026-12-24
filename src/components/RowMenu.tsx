@@ -6,13 +6,14 @@ import { useInterfaceDensity } from '../lib/interfaceDensity';
 import styles from './RowMenu.module.css';
 
 /** `icon` and `title` replace the default ellipsis trigger, e.g. for the menu half of a split button.
- *  `side` opens the menu beside the trigger instead of below it, for triggers in a narrow vertical rail. */
-export function RowMenu({ label, children, className, icon, title, side = false }: { label: string; children: ReactNode | (() => ReactNode); className?: string; icon?: ReactNode; title?: string; side?: boolean }) {
+ *  `side` opens the menu beside the trigger instead of below it, for triggers in a narrow vertical rail.
+ *  `tip` hands the trigger's tooltip to the folded sidebar (SidebarTips) instead of the browser. */
+export function RowMenu({ label, children, className, icon, title, side = false, tip }: { label: string; children: ReactNode | (() => ReactNode); className?: string; icon?: ReactNode; title?: string; side?: boolean; tip?: string }) {
   const { t } = useTranslation();
   const [anchor, setAnchor] = useState<HTMLButtonElement | null>(null);
   const open = anchor !== null;
   return <div className={styles.rowMenu}>
-    <button type="button" className={className ?? styles.rowMenuButton} aria-label={label} title={title ?? t('tools.workspace.moreActions')} aria-expanded={open} aria-haspopup="menu" onClick={event => setAnchor(open ? null : event.currentTarget)} onKeyDown={event => { if (event.key === 'ArrowDown' && !open) { event.preventDefault(); setAnchor(event.currentTarget); } }}>{icon ?? <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><circle cx="5" cy="12" r="1.8" /><circle cx="12" cy="12" r="1.8" /><circle cx="19" cy="12" r="1.8" /></svg>}</button>
+    <button type="button" className={className ?? styles.rowMenuButton} aria-label={label} title={tip ? undefined : title ?? t('tools.workspace.moreActions')} data-tip={tip} aria-expanded={open} aria-haspopup="menu" onClick={event => setAnchor(open ? null : event.currentTarget)} onKeyDown={event => { if (event.key === 'ArrowDown' && !open) { event.preventDefault(); setAnchor(event.currentTarget); } }}>{icon ?? <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true" fill="currentColor"><circle cx="5" cy="12" r="1.8" /><circle cx="12" cy="12" r="1.8" /><circle cx="19" cy="12" r="1.8" /></svg>}</button>
     {anchor && <MenuPanel anchor={anchor} label={label} side={side} close={() => setAnchor(null)}>
       {typeof children === 'function' ? children() : children}
     </MenuPanel>}
@@ -25,7 +26,7 @@ function MenuPanel({ anchor, label, side, close, children }: { anchor: HTMLButto
   // Density changes the trigger and the menu itself, without any resize or scroll event.
   const { density } = useInterfaceDensity();
   const portalTarget = anchor.closest('dialog') ?? document.body;
-  const items = () => [...panel.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled)') ?? []];
+  const items = () => [...panel.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]:not(:disabled), [role="menuitemradio"]:not(:disabled)') ?? []];
   const dismiss = (restoreFocus: boolean) => { close(); if (restoreFocus) anchor.focus(); };
   useEffect(() => { if (box) items()[0]?.focus({ preventScroll: true }); }, [box !== null]);
   function keyNavigate(event: ReactKeyboardEvent<HTMLDivElement>) {

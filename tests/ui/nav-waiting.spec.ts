@@ -57,6 +57,23 @@ test('another page shows how many sessions wait, apart from the running count, u
   expect(waiting.color).not.toBe(running.color);
   expect(waiting.box.right).toBeLessThanOrEqual(running.box.left);
 
+  // Folded, two shapes in two corners replace the numbers, clear of the glyph; the words keep them.
+  await page.getByRole('button', { name: '折叠侧栏', exact: true }).click();
+  await expect(entry(page)).toHaveAccessibleDescription(/3 个会话待查看.*个会话运行中/);
+  const marks = await entry(page).evaluate((button) => {
+    const glyph = button.querySelector('.nav-glyph svg')!.getBoundingClientRect();
+    const frame = button.getBoundingClientRect();
+    return [...button.querySelectorAll('.nav-wait-pill, .nav-live-pill')].map((node) => {
+      const box = node.getBoundingClientRect();
+      const width = Math.max(0, Math.min(box.right, glyph.right) - Math.max(box.left, glyph.left));
+      const height = Math.max(0, Math.min(box.bottom, glyph.bottom) - Math.max(box.top, glyph.top));
+      return { covered: width * height / (glyph.width * glyph.height), inside: box.left >= frame.left && box.right <= frame.right && box.top >= frame.top && box.bottom <= frame.bottom, middle: box.top + box.height / 2 < frame.top + frame.height / 2, size: box.width };
+    });
+  });
+  expect(marks.map((mark) => mark.middle)).toEqual([true, false]);
+  for (const mark of marks) { expect(mark.covered).toBeLessThan(.05); expect(mark.inside).toBe(true); expect(mark.size).toBeGreaterThan(5); }
+  await page.getByRole('button', { name: '展开侧栏', exact: true }).click();
+
   // Back on the workbench its list takes over; the open session is seen, the others still wait.
   await entry(page).click();
   await expect(pill(page)).toHaveCount(0);
@@ -79,7 +96,7 @@ test('three-digit counts leave the workbench glyph recognisable at every density
   await finish(page, 's-bg');
   await expect(pill(page)).toHaveText('1');
   // The widest the marker gets.
-  await pill(page).evaluate((node) => { node.textContent = '99+'; (node as HTMLElement).dataset.wide = 'true'; });
+  await pill(page).evaluate((node) => { node.textContent = '99+'; });
   for (const density of ['compact', 'standard', 'relaxed']) {
     await page.evaluate((value) => new Promise((resolve) => { document.documentElement.dataset.density = value; requestAnimationFrame(() => requestAnimationFrame(resolve)); }), density);
     const covered = await entry(page).evaluate((button) => {
@@ -94,8 +111,8 @@ test('three-digit counts leave the workbench glyph recognisable at every density
       });
     });
     expect(covered).toHaveLength(2);
-    // Before the change one count alone covered 27% to 43% of the glyph's box.
-    for (const one of covered) { expect(one.share, density).toBeLessThan(.15); expect(one.cut, density).toBe(false); }
+    // The counts stand at the end of the row.
+    for (const one of covered) { expect(one.share, density).toBe(0); expect(one.cut, density).toBe(false); }
   }
 });
 

@@ -418,6 +418,7 @@ export const SessionRail = memo(function SessionRail({ sessions, hostSessions, i
   const canDrag = !!onReorder && !narrow && !search.trim() && statusFilter === 'all' && !organizing && !renamingSessionId;
   const showSearch = !compact && !narrow && (total >= RAIL_SEARCH_MIN || !!search);
   const toggleLabel = compact ? t('sessions.railExpand') : t('sessions.railCollapse');
+  const newTitle = `${t('sessions.newSession')} (${altLabel}+N)`;
   const toggleTitle = `${toggleLabel} (${modLabel}+Shift+B) · ${t('sessions.railToggleHint')}`;
 
   const places = placeParts(sessions.map((item) => item.place));
@@ -710,7 +711,7 @@ export const SessionRail = memo(function SessionRail({ sessions, hostSessions, i
             {subtitle}
           </span>
         </span>
-      </div> : <button type="button" role="tab" tabIndex={session.id === tabbableId ? 0 : -1} data-session-id={session.id} className={styles.session} aria-selected={selected} aria-haspopup="menu" title={tooltip}
+      </div> : <button type="button" role="tab" tabIndex={session.id === tabbableId ? 0 : -1} data-session-id={session.id} className={styles.session} aria-selected={selected} aria-haspopup="menu" title={compact ? undefined : tooltip} data-tip={compact ? tooltip : undefined} aria-label={compact ? tooltip.split('\n').join(' · ') : undefined}
         onPointerDown={(event) => onPressStart(event, session.id, group)}
         onPointerMove={onPressMove}
         onPointerUp={onPressEnd}
@@ -767,13 +768,13 @@ export const SessionRail = memo(function SessionRail({ sessions, hostSessions, i
   return <aside className={styles.rail} aria-label={t('sessions.listLabel')} data-slim={compact || undefined} data-strip={narrow || undefined} data-docked={docked || undefined} data-drawer={drawer || undefined}>
     <div className={styles.railHead} onDoubleClick={(event) => { if (!narrow && !drawer && event.target === event.currentTarget) onToggleSlim(); }}>
       <div className={styles.railTitleRow}>
-        {/* Docked in the app sidebar, the page icon row already names the page and each group
+        {/* Docked in the app sidebar, the navigation already names the page and each group
             label carries its count, so the heading stays for assistive tech only. */}
         <h1 className={narrow || compact || docked || drawer ? styles.srOnly : styles.railTitle} tabIndex={-1}>{t('common.pages.sessions.title')}</h1>
         {!compact && !narrow && !docked && !drawer && total > 0 && <span className={styles.railCount} title={t('sessions.summary', { running, ended })}><span className={styles.liveDot} data-live={running > 0 || undefined} aria-hidden="true" />{running > 0 ? t('sessions.runningCount', { count: running }) : t('sessions.railQuiet')}</span>}
         <span className={styles.railCompactLabel} aria-hidden="true"><Icon name="terminal" size={16} /></span>
         {narrow && !compact && inboxSlot}
-        {canLaunch && (compact || narrow) && <IconButton size="sm" variant="primary" className={styles.newSessionBtn} aria-label={t('sessions.newSession')} title={`${t('sessions.newSession')} (${altLabel}+N)`} aria-keyshortcuts="Alt+N" onClick={onNewSession} icon={<Icon name="plus" size={16} />} />}
+        {canLaunch && (compact || narrow) && <IconButton size="sm" variant="primary" className={styles.newSessionBtn} aria-label={t('sessions.newSession')} {...(compact ? { 'data-tip': newTitle } : { title: newTitle })} aria-keyshortcuts="Alt+N" onClick={onNewSession} icon={<Icon name="plus" size={16} />} />}
       </div>
       {!compact && !narrow && !showSearch && (canLaunch || inboxSlot) && (
         <div className={styles.railPrimaryRow}>
@@ -961,7 +962,7 @@ export const SessionRail = memo(function SessionRail({ sessions, hostSessions, i
                         <em>{items.length}</em>
                         {groupNeeds(items)}
                       </button>
-                    : <><span>{group.title}</span>{!compact && <em>{items.length}</em>}</>}
+                    : <><span className={compact ? styles.srOnly : undefined}>{group.title}</span>{!compact && <em>{items.length}</em>}</>}
                   {!compact && !narrow && (
                     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
                       {onFocusCompareGroup && (
@@ -1010,7 +1011,7 @@ export const SessionRail = memo(function SessionRail({ sessions, hostSessions, i
                       <em>{group.items.length}</em>
                       {groupNeeds(group.items)}
                     </button>
-                  : <><span>{group.label}</span>{!compact && <em>{group.items.length}</em>}</>}
+                  : <><span className={compact ? styles.srOnly : undefined}>{group.label}</span>{!compact && <em>{group.items.length}</em>}</>}
                 {canLaunch && group.prefill && !compact && !narrow && onNewSessionForProject && (
                   <button
                     type="button"
@@ -1033,7 +1034,7 @@ export const SessionRail = memo(function SessionRail({ sessions, hostSessions, i
         <div className={styles.groupLabel} role="presentation">
           {!compact && !narrow
             ? <button type="button" className={styles.groupToggle} aria-expanded={!effectiveEndedCollapsed} title={effectiveEndedCollapsed ? t('sessions.endedExpand') : t('sessions.endedCollapse')} onClick={onToggleEnded}><Icon name="chevronDown" size={11} /><span className={styles.groupLabelText}>{t('sessions.ended')}</span><em>{endedSessions.length}</em>{groupNeeds(endedSessions)}</button>
-            : <><span>{t('sessions.ended')}</span></>}
+            : <><span className={compact ? styles.srOnly : undefined}>{t('sessions.ended')}</span></>}
           {!compact && !narrow && <button type="button" className={styles.groupAction} disabled={busy} aria-label={t('sessions.clearEnded')} title={t('sessions.clearEndedTitle')} onClick={onClearEnded}><Icon name="trash" size={12} /><span>{t('sessions.clearEndedShort')}</span></button>}
         </div>
         {endedVisible.map((item) => renderSession(item, 'ended'))}
@@ -1048,7 +1049,7 @@ export const SessionRail = memo(function SessionRail({ sessions, hostSessions, i
                 <em>{archivedSessions.length}</em>
                 {groupNeeds(archivedSessions)}
               </button>
-            : <><span>{t('sessions.archived')}</span></>}
+            : <><span className={compact ? styles.srOnly : undefined}>{t('sessions.archived')}</span></>}
           {!compact && !narrow && onClearArchived && (
             <button
               type="button"

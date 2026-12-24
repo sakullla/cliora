@@ -379,7 +379,8 @@ for (const layout of [
       };
     }, layout.slim);
     const nav = page.getByRole('navigation', { name: '页面' });
-    const tools = nav.getByRole('button', { name: '工具', exact: true });
+    // The folded workbench has one button for all of them.
+    const tools = nav.getByRole('button', { name: layout.slim ? '菜单' : '工具', exact: true });
     const shell = page.locator('.shell');
     const settled = async () => {
       await page.evaluate(() => (window as any).__releaseBootstrap());
@@ -394,13 +395,19 @@ for (const layout of [
     };
 
     await page.goto('/');
-    await expect(nav.locator('[aria-current="page"]')).toHaveAccessibleName('工作台');
+    if (!layout.slim) await expect(nav.locator('[aria-current="page"]')).toHaveAccessibleName('工作台');
     await tools.evaluate((node) => { (window as any).__toolsButton = node; });
     await tools.hover();
     await page.mouse.down();
     await settled();
     expect(await page.evaluate(() => (window as any).__toolsButton.isConnected)).toBe(true);
     await page.mouse.up();
+    if (layout.slim) {
+      await page.getByRole('menuitem', { name: /^工具/ }).click();
+      await expect(page.getByRole('heading', { name: '工具', level: 1 })).toBeVisible();
+      expect(crashes).toEqual([]);
+      return;
+    }
     await landed();
     expect(await tools.evaluate((node) => node === (window as any).__toolsButton)).toBe(true);
 
@@ -415,12 +422,12 @@ for (const layout of [
     // terminal takes the keyboard on purpose once it opens.
     await page.goto('/');
     await page.evaluate(() => (window as any).__sessionState('s1', { running: false, exitCode: 0 }));
-    const focused = nav.getByRole('button', { name: layout.slim ? '首页' : '工具', exact: true });
+    const focused = nav.getByRole('button', { name: '工具', exact: true });
     await focused.focus();
     await settled();
     await expect(focused).toBeFocused();
     await page.keyboard.press('Enter');
-    await expect(page.getByRole('heading', { name: layout.slim ? '首页' : '工具', level: 1 })).toBeVisible();
+    await expect(page.getByRole('heading', { name: '工具', level: 1 })).toBeVisible();
     await expect(focused).toHaveAttribute('aria-current', 'page');
     expect(crashes).toEqual([]);
   });
@@ -592,7 +599,7 @@ test('desktop shell keeps on-device copy, first-screen actions, and no sideways 
 
 const navEntries = [...pageNames, '设置'];
 
-test('the navigation keeps its place, order and names on every page, and pages fill wide windows', async ({ page }) => {
+test('the open sidebar names every entry in place on every page, and pages fill wide windows', async ({ page }) => {
   await installDesktop(page);
   await page.setViewportSize({ width: 1160, height: 780 });
   await page.goto('/');
@@ -610,9 +617,13 @@ test('the navigation keeps its place, order and names on every page, and pages f
     expect(entry.name).toBeTruthy();
     expect(entry.cut, entry.label ?? '').toBe(false);
   }
+  // One row each: the name stands beside its icon.
+  expect(new Set(reference.map((entry) => entry.y)).size).toBe(reference.length);
+  for (const entry of reference) expect(entry.width).toBeGreaterThan(180);
   for (const name of pageNames) {
     await nav.getByRole('button', { name, exact: true }).click();
     await expectPageLanded(page, name);
+    // Without a session to list, the workbench has the same sidebar.
     expect(await layout(), name).toEqual(reference);
   }
   // Pages use the width they get, without a cap and without scrolling sideways.
@@ -622,7 +633,7 @@ test('the navigation keeps its place, order and names on every page, and pages f
       await nav.getByRole('button', { name, exact: true }).click();
       await expectPageLanded(page, name);
       await expectNoHorizontalScroll(page);
-      expect((await page.locator('.content-inner').boundingBox())!.width).toBeGreaterThan(width - 80);
+      expect((await page.locator('.content-inner').boundingBox())!.width).toBeGreaterThan(width - 248 - 40);
       expect(await page.locator('.content-inner').evaluate((node) => getComputedStyle(node).containerName)).toBe('page');
       // Exactly one page title, whoever renders it.
       await expect(page.getByRole('heading', { level: 1 })).toHaveCount(1);
@@ -634,17 +645,130 @@ test('every navigation entry stays in the smallest window, in one row when narro
   await page.goto('/');
   const nav = page.getByRole('navigation', { name: '页面' });
   await openHome(page);
-  for (const density of ['compact', 'standard', 'relaxed']) {
-    await page.evaluate((value) => { document.documentElement.dataset.density = value; }, density);
-    for (const viewport of [{ width: 900, height: 560 }, { width: 720, height: 560 }]) {
-      await page.setViewportSize(viewport);
-      for (const name of navEntries) await expect(nav.getByRole('button', { name, exact: true }), `${density} ${viewport.width} ${name}`).toBeInViewport({ ratio: 1 });
-      await expect(page.getByRole('button', { name: /快速前往/ })).toBeInViewport({ ratio: 1 });
-      await expectNoHorizontalScroll(page);
+  for (const folded of [false, true]) {
+    await page.setViewportSize({ width: 900, height: 560 });
+    if (folded) {
+      await page.reload();
+      await openHome(page);
+      await page.keyboard.press('Control+Backslash');
     }
-    const rows = await nav.getByRole('button').evaluateAll((buttons) => new Set(buttons.map((button) => Math.round(button.getBoundingClientRect().y))).size);
-    expect(rows).toBe(1);
+    await expect(page.locator('.shell')).toHaveAttribute('data-sidebar-collapsed', String(folded));
+    for (const density of ['compact', 'standard', 'relaxed']) {
+      await page.evaluate((value) => { document.documentElement.dataset.density = value; }, density);
+      for (const viewport of [{ width: 900, height: 560 }, { width: 720, height: 560 }]) {
+        await page.setViewportSize(viewport);
+        for (const name of navEntries) await expect(nav.getByRole('button', { name, exact: true }), `${density} ${viewport.width} ${name}`).toBeInViewport({ ratio: 1 });
+        await expect(page.getByRole('button', { name: /快速前往/ })).toBeInViewport({ ratio: 1 });
+        await expectNoHorizontalScroll(page);
+      }
+      const rows = await nav.getByRole('button').evaluateAll((buttons) => new Set(buttons.map((button) => Math.round(button.getBoundingClientRect().y))).size);
+      expect(rows).toBe(1);
+    }
   }
+});
+
+test('the page sidebar folds from its button to icons that name themselves, and stays folded after a restart', async ({ page }) => {
+  await page.setViewportSize({ width: 1160, height: 780 });
+  await page.goto('/');
+  await openHome(page);
+  const nav = page.getByRole('navigation', { name: '页面' });
+  const sidebar = page.getByLabel('主导航');
+  await page.getByRole('button', { name: '折叠侧栏', exact: true }).click();
+  await expect.poll(async () => (await sidebar.boundingBox())!.width).toBe(52);
+  await page.reload();
+  await openHome(page);
+  expect((await sidebar.boundingBox())!.width).toBe(52);
+  for (const name of navEntries) await expect(nav.getByRole('button', { name, exact: true })).toBeInViewport({ ratio: 1 });
+  await expect(nav.locator('.nav-text:visible')).toHaveCount(0);
+  // Hover and keyboard focus both name an icon, beside the sidebar.
+  const tip = page.locator('.sidebar-tip');
+  await nav.getByRole('button', { name: '资料库', exact: true }).hover();
+  await expect(tip).toContainText('资料库');
+  expect((await tip.boundingBox())!.x).toBeGreaterThanOrEqual(52);
+  await page.mouse.move(700, 400);
+  await expect(tip).toHaveCount(0);
+  await nav.getByRole('button', { name: '资料库', exact: true }).focus();
+  await page.keyboard.press('Tab');
+  await expect(tip).toContainText('记录');
+  await page.keyboard.press('Enter');
+  await expectPageLanded(page, '记录');
+  await page.getByRole('button', { name: '展开侧栏', exact: true }).click();
+  await expect.poll(async () => (await sidebar.boundingBox())!.width).toBe(248);
+  await expect(tip).toHaveCount(0);
+  expect(await page.evaluate(() => localStorage.getItem('cliora:sidebar-collapsed'))).toBe('false');
+});
+
+test('fifteen sessions in the smallest window: the menu stays in view and every session can be reached, open and folded', async ({ page }) => {
+  await page.setViewportSize({ width: 1160, height: 560 });
+  await page.addInitScript(() => Object.assign(window, { __sshEnabled: true, __moreSessions: Array.from({ length: 14 }, (_, index) => (
+    { id: `m${index}`, toolId: index % 2 ? 'codex' : 'claude_code', projectId: null, directory: `C:/work/p${index % 5}`, mode: 'normal', running: true, exitCode: null, startedAt: Date.now() }
+  )) }));
+  await installWorkbenchMock(page);
+  await page.goto('/');
+  const nav = page.getByRole('navigation', { name: '页面' });
+  const sidebar = page.getByLabel('主导航');
+  const list = sidebar.getByRole('tablist', { name: '会话列表' });
+  const sessions = list.getByRole('tab');
+  await expect(sessions).toHaveCount(15);
+  const reachEach = async () => {
+    for (const index of [14, 0, 7]) {
+      await sessions.nth(index).scrollIntoViewIfNeeded();
+      await expect(sessions.nth(index)).toBeInViewport({ ratio: 1 });
+      const [row, box] = [(await sessions.nth(index).boundingBox())!, (await list.boundingBox())!];
+      expect(row.y + row.height).toBeLessThanOrEqual(box.y + box.height + 1);
+    }
+  };
+  for (const name of navEntries) await expect(nav.getByRole('button', { name, exact: true })).toBeInViewport({ ratio: 1 });
+  await expect(page.getByRole('button', { name: /快速前往/ })).toBeInViewport({ ratio: 1 });
+  await reachEach();
+
+  // The narrowest sidebar moves what does not fit into a menu; the workbench, home and search stay.
+  const edge = page.getByRole('separator', { name: /拖动调整会话栏宽度/ });
+  await edge.focus();
+  await page.keyboard.press('Home');
+  await expect.poll(async () => (await sidebar.boundingBox())!.width).toBe(216);
+  for (const name of ['工作台', '首页', /快速前往/, '更多页面与设置']) await expect(nav.getByRole('button', { name })).toBeInViewport({ ratio: 1 });
+  await nav.getByRole('button', { name: '更多页面与设置' }).click();
+  await expect(page.getByRole('menuitem', { name: /资料库/ })).toBeVisible();
+  await expect(page.getByRole('menuitem', { name: /切换主题/ })).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  // Folded: one column with three buttons beside the session icons.
+  await page.getByRole('button', { name: '折叠侧栏', exact: true }).click();
+  await expect.poll(async () => (await sidebar.boundingBox())!.width).toBe(52);
+  const menu = nav.getByRole('button', { name: '菜单', exact: true });
+  await expect(sidebar.getByRole('button')).toHaveCount(3);
+  await reachEach();
+  for (const button of [page.getByRole('button', { name: '展开侧栏', exact: true }), sidebar.getByRole('button', { name: '新建会话' }), menu]) await expect(button).toBeInViewport({ ratio: 1 });
+  await sessions.nth(3).hover();
+  await expect(page.locator('.sidebar-tip strong')).not.toBeEmpty();
+  await expect(sessions.nth(3)).toHaveAccessibleName(/./);
+
+  // The menu is a keyboard menu with every page and tool.
+  await menu.focus();
+  await page.keyboard.press('Enter');
+  const popup = page.getByRole('menu', { name: '菜单', exact: true });
+  await expect(popup).toBeVisible();
+  for (const name of [...pageNames, '搜索', '切换主题', '设置', '管理远程主机…']) await expect(popup.getByRole('menuitem', { name: new RegExp(`^${name}`) })).toBeAttached();
+  await expect(popup.getByRole('menuitemradio', { name: '本机' })).toHaveAttribute('aria-checked', 'true');
+  await expect(popup.getByRole('menuitem', { name: /^记录/ }).locator('kbd')).toHaveText(/\+5$/);
+  const box = (await popup.boundingBox())!;
+  expect(box.y).toBeGreaterThanOrEqual(0);
+  expect(box.y + box.height).toBeLessThanOrEqual(560);
+  await expect(popup.getByRole('menuitem').first()).toBeFocused();
+  await page.keyboard.press('End');
+  await expect(popup.getByRole('menuitem', { name: /^设置/ })).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(menu).toBeFocused();
+  // Without unfolding: a page through the menu, and one click back to the same session.
+  await sessions.nth(5).click();
+  const open = await sessions.nth(5).getAttribute('data-session-id');
+  await menu.click();
+  await popup.getByRole('menuitem', { name: /^资料库/ }).click();
+  await expectPageLanded(page, '资料库');
+  await nav.getByRole('button', { name: '工作台', exact: true }).click();
+  await expect(page.locator(`[data-session-id="${open}"]`)).toHaveAttribute('aria-selected', 'true');
+  expect((await sidebar.boundingBox())!.width).toBe(52);
 });
 
 test('quick jump follows the pages and opens from its button and shortcut at every width', async ({ page }) => {
@@ -677,7 +801,7 @@ test('quick jump follows the pages and opens from its button and shortcut at eve
   await expect(dialog).toBeVisible();
 });
 
-test('command palette jumps between pages and changes the density, and the panel shortcut leaves pages alone', async ({ page }) => {
+test('command palette jumps between pages and changes the density, and folds the sidebar on any page', async ({ page }) => {
   await page.goto('/');
   await openHome(page);
   await expect(page.getByRole('heading', { name: '首页', level: 1 })).toBeVisible();
@@ -721,14 +845,17 @@ test('command palette jumps between pages and changes the density, and the panel
   await page.keyboard.press('Escape');
   await expect(settingsModal).toHaveCount(0);
 
-  // Only the workbench has a panel to fold: elsewhere the shortcut does nothing and is not offered.
-  const width = (await page.getByLabel('主导航').boundingBox())!.width;
+  // The shortcut and the palette fold the pages' sidebar; the workbench keeps its own state.
+  const sidebar = page.getByLabel('主导航');
+  const width = (await sidebar.boundingBox())!.width;
   await page.keyboard.press('Control+Backslash');
-  expect((await page.getByLabel('主导航').boundingBox())!.width).toBe(width);
-  expect(await page.evaluate(() => localStorage.getItem('cliora:workbench-rail-slim'))).toBeNull();
+  await expect.poll(async () => (await sidebar.boundingBox())!.width).toBe(52);
+  expect(await page.evaluate(() => [localStorage.getItem('cliora:sidebar-collapsed'), localStorage.getItem('cliora:workbench-rail-slim')])).toEqual(['true', null]);
   await page.keyboard.press('Control+K');
-  await combobox.fill('会话面板');
-  await expect(dialog.getByRole('option')).toHaveCount(0);
+  await combobox.fill('侧栏');
+  await dialog.getByRole('option', { name: /展开侧栏/ }).click();
+  await expect.poll(async () => (await sidebar.boundingBox())!.width).toBe(width);
+  await page.keyboard.press('Control+K');
   // Density changes from here at once and is remembered.
   await combobox.fill('密度');
   await expect(dialog.getByRole('option')).toHaveCount(4);

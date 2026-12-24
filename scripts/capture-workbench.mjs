@@ -581,29 +581,26 @@ export const workbenchScenes = [
     },
   },
   {
-    name: 'workbench-macos-folded', title: 'macOS 原生顶栏 (40px) 与折叠的会话面板', state: 'macOS {x:14,y:20} traffic lights + 40px chrome + 56px navigation + 48px folded session panel',
+    name: 'workbench-macos-folded', title: 'macOS 原生顶栏 (40px) 与折叠的侧栏', state: 'macOS {x:14,y:20} traffic lights + 40px chrome + 52px folded sidebar',
     acpMode: 'conversation', macos: true,
-    wideOnly: { minWidth: 761, reason: '窗口 ≤760px 时导航改为单行顶栏，会话列表收进标题栏的切换器（shell.css 窄屏布局），会话面板只存在于宽屏' },
+    wideOnly: { minWidth: 761, reason: '窗口 ≤760px 时导航改为单行顶栏，会话列表收进标题栏的切换器（shell.css 窄屏布局），侧栏只存在于宽屏' },
     run: async (page, { t }) => {
       await page.locator('[data-acp-body="acp1"] table').waitFor();
-      await page.getByRole('button', { name: t('折叠会话面板'), exact: true }).click();
-      await page.waitForFunction(() => document.querySelector('.shell')?.getAttribute('data-panel') === 'slim');
+      await page.getByRole('button', { name: t('折叠侧栏'), exact: true }).click();
+      await page.waitForFunction(() => document.querySelector('.shell')?.getAttribute('data-sidebar-collapsed') === 'true');
       const geometry = await page.evaluate(() => {
         const sidebar = document.querySelector('.sidebar')?.getBoundingClientRect();
-        const panel = document.querySelector('.session-panel')?.getBoundingClientRect();
         const stageBar = document.querySelector('[data-window-titlebar]')?.getBoundingClientRect();
         const lights = document.querySelector('[data-capture-macos-lights]')?.getBoundingClientRect();
         const firstTitlebarInteractive = document.querySelector('[data-window-titlebar] button, [data-window-titlebar] [data-stage-title]')?.getBoundingClientRect();
         return {
           sidebarW: sidebar ? Math.round(sidebar.width) : 0,
-          panelW: panel ? Math.round(panel.width) : 0,
           chromeH: stageBar ? Math.round(stageBar.height) : 0,
           lightsRight: lights ? Math.round(lights.right) : 0,
           titleLeft: firstTitlebarInteractive ? Math.round(firstTitlebarInteractive.left) : 0,
         };
       });
-      if (geometry.sidebarW !== 56) throw new Error(`Expected the 56px navigation, got ${geometry.sidebarW}px`);
-      if (geometry.panelW !== 48) throw new Error(`Expected the 48px folded session panel, got ${geometry.panelW}px`);
+      if (geometry.sidebarW !== 52) throw new Error(`Expected the 52px folded sidebar, got ${geometry.sidebarW}px`);
       if (geometry.chromeH > 42 || geometry.chromeH < 38) throw new Error(`Expected 40px chrome height, got ${geometry.chromeH}px`);
       if (geometry.titleLeft < geometry.lightsRight + 4) throw new Error(`macOS traffic lights (${geometry.lightsRight}px) overlap titlebar content (${geometry.titleLeft}px)`);
     },

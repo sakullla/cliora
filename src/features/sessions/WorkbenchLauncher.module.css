@@ -11,8 +11,23 @@
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  background: var(--bg);
+  background: var(--sidebar);
   color: var(--text);
+}
+
+/* The launcher is a card like every page; the window's title bar band stays above it. */
+.launcher::before {
+  content: '';
+  position: absolute;
+  inset: var(--space-2) var(--space-2) var(--space-2) var(--space-1);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  pointer-events: none;
+}
+.launcher:has(> .chromeBar[data-window-titlebar])::before { top: var(--chrome-h); }
+@media (max-width: 760px) {
+  .launcher::before { inset: 0; border: 0; border-radius: 0; }
 }
 
 /* Top chrome band: it overlays the stage instead of taking its own row. It keeps the native drag
@@ -48,11 +63,6 @@
   .chromeBar[data-window-titlebar='windows'],
   .chromeBar[data-window-titlebar='linux'] {
     padding-right: calc(var(--caption-w) + var(--space-2));
-  }
-
-  .chromeBar[data-window-titlebar='macos'] {
-    background: var(--sidebar);
-    border-bottom: 1px solid var(--sidebar-edge);
   }
 
   :global(.shell[data-sidebar-collapsed='true']) .chromeBar[data-window-titlebar='macos'] {
@@ -149,7 +159,8 @@
   overflow: auto;
   /* The scroll viewport starts below the floating chrome band: content scrolling up is clipped at the
      band's lower edge, so no control ever sits under the drag region and the title never enters it. */
-  margin-top: var(--chrome-h);
+  position: relative;
+  margin: var(--chrome-h) var(--space-2) var(--space-2) var(--space-1);
   padding: 0 var(--space-6);
   --launcher-stage-top: var(--space-6);
 }

@@ -172,7 +172,7 @@ test('R1/R2/R3/R13 workbench contracts: single-track Cmd+K, single-source theme,
   assert.match(appSrc, /onOpenRecords=\{openRecordsPage\}/);
   assert.match(appSrc, /onOpenLibrary=\{openLibraryPage\}/);
   assert.match(appSrc, /mobile:\s*'smartphone'/);
-  assert.match(appSrc, /<Icon name="smartphone" size=\{18\} \/>/);
+  assert.match(appSrc, /<Icon name="smartphone" size=\{16\} \/>/);
   assert.match(appSrc, /onOpenConnections=\{\(toolId\) => \{ if \(toolId\) openTool\(toolId\); else void go\('connections'\); \}\}/);
   const homeSrc = readFileSync('src/features/home/HomePage.tsx', 'utf8');
   assert.match(appSrc, /<HomePage\b[\s\S]*?remoteTargetId=\{remoteTargetId\}/);
@@ -234,7 +234,7 @@ test('R1/R2/R3/R13 workbench contracts: single-track Cmd+K, single-source theme,
   // Remaining --accent-soft text contrast rules use --accent-ink
   const wbCss = readFileSync('src/features/sessions/SessionWorkbench.module.css', 'utf8');
   assert.match(wbCss, /\.narrowSwitcherBtn\[aria-expanded='true'\]\s*\{[^}]*background:\s*var\(--accent-soft\);[^}]*color:\s*var\(--accent-ink\);/);
-  assert.match(wbCss, /\.stageChangesBtn\[data-active='true'\]\s*\{[^}]*background:\s*var\(--accent-soft\);[^}]*color:\s*var\(--accent-ink\);/);
+  assert.match(wbCss, /\.stageChangesBtn\[data-active='true'\]\s*\{[^}]*background:\s*var\(--selected\);[^}]*color:\s*var\(--text\);/);
 
   const launcherCss = readFileSync('src/features/sessions/WorkbenchLauncher.module.css', 'utf8');
   assert.match(launcherCss, /\.advancedTrigger\[aria-expanded='true'\]\s*\{[^}]*background:\s*var\(--accent-soft\);[^}]*color:\s*var\(--accent-ink\);/);
@@ -246,5 +246,5 @@ test('R1/R2/R3/R13 workbench contracts: single-track Cmd+K, single-source theme,
 
   const composerCss = readFileSync('src/features/sessions/acp/acpComposer.module.css', 'utf8');
   assert.match(composerCss, /\.contextRingAction\[data-variant='primary'\]\s*\{[^}]*background:\s*var\(--accent-soft\);[^}]*color:\s*var\(--accent-ink\);/);
-  assert.match(composerCss, /\.settingPill\[data-active='true'\]\s*\{[^}]*background:\s*var\(--accent-soft\);[^}]*color:\s*var\(--accent-ink\);/);
+  assert.match(composerCss, /\.settingPill\[data-active='true'\]\s*\{[^}]*background:\s*var\(--selected\);[^}]*color:\s*var\(--text\);/);
 });

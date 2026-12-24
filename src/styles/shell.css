@@ -1,38 +1,41 @@
-/* Application shell. Every page has the same navigation column; the workbench adds a session
-   panel beside it.
+/* Application shell: one sidebar on the chrome tint, and the content as a rounded card beside it.
 
-     | navigation | session panel (workbench) | content |  */
+     pages                          workbench
+     | brand            toggle |    | brand            toggle |
+     | pages, by name          |    | session list            |
+     | search ... settings     |    | navigation, one row     |
+
+   Folded, the pages keep a column of icons; the workbench keeps the session icons and one menu. */
 
 .shell {
   width: 100%;
   height: 100dvh;
   min-height: 0;
   display: grid;
-  grid-template-columns: var(--nav-w) minmax(0, 1fr);
+  grid-template-columns: var(--side-w) minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr);
   overflow: hidden;
   background: var(--sidebar);
+  --side-w: var(--rail-w, 248px);
 }
+.shell[data-sidebar-collapsed="true"] { --side-w: var(--rail-folded-w); }
+.shell[data-focus="true"] { --side-w: 0px; }
 .titlebar-drag { display: none; }
 /* Window chrome --------------------------------------------------------
-   The desktop window has no separate title bar: the top band of the navigation and the session
-   panel, the session title bar and, on other views, a quiet band above the content are the title
-   bar. --chrome-h is its height; the macOS traffic lights are centred on it. They are wider than
-   the navigation, so whatever stands right of it keeps clear of them (--rail-folded-w is what the
-   navigation already covers). */
-:root { --chrome-h: 40px; --nav-w: 56px; --rail-folded-w: var(--nav-w); --panel-slim-w: 48px; --window-bar-h: 0px; --caption-w: 0px; --mac-lights-w: 76px; }
+   The desktop window has no separate title bar: the sidebar's top band, the session title bar and,
+   on other views, a quiet band above the content card are the title bar. --chrome-h is its height;
+   the macOS traffic lights are centred on it. They are wider than the folded sidebar, so whatever
+   stands right of it keeps clear of them (--rail-folded-w is what the sidebar already covers). */
+:root { --chrome-h: 40px; --rail-folded-w: 52px; --window-bar-h: 0px; --caption-w: 0px; --mac-lights-w: 76px; }
 html[data-native] { --window-bar-h: 40px; }
 /* No buttons stand in this band on macOS: it is only as high as the traffic lights need. */
 html[data-native="macos"] { --window-bar-h: 32px; }
 html[data-native="windows"] { --caption-w: 138px; }
 html[data-native="linux"] { --caption-w: 112px; }
 html[data-native] .titlebar-drag { display: block; position: absolute; z-index: -1; top: 0; right: 0; left: 0; height: var(--chrome-h); }
-html[data-native="macos"] .brandmark { display: none; }
+html[data-native="macos"] :is(.brandmark, .brand-name) { display: none; }
 .window-bar { display: none; }
-html[data-native] .window-bar { position: sticky; z-index: var(--z-nav); top: 0; display: flex; flex: none; justify-content: flex-end; height: var(--window-bar-h); background: var(--bg); }
-html[data-native="macos"] .window-bar { border-bottom: 1px solid var(--sidebar-edge); background: var(--sidebar); }
-/* The band is inside the scroller, which keeps room for its scrollbar; the same band behind it covers that room. */
-html[data-native="macos"] .shell:not([data-page="sessions"]) .content { background: linear-gradient(transparent calc(var(--window-bar-h) - 1px), var(--sidebar-edge) 0 var(--window-bar-h), transparent 0), linear-gradient(var(--sidebar) var(--window-bar-h), var(--bg) 0); }
+html[data-native] .window-bar { position: fixed; z-index: var(--z-nav); top: 0; right: 0; left: var(--side-w); display: flex; justify-content: flex-end; height: var(--window-bar-h); }
 html[data-native] .content:not(.content-workbench) > .content-inner { padding-top: var(--space-2); }
 /* An undecorated Linux window has no system edge or shadow; a hairline keeps it apart from the desktop. */
 html[data-native="linux"]:not([data-maximized]) body::after { content: ''; position: fixed; z-index: 2147483647; inset: 0; border: 1px solid var(--line-strong); pointer-events: none; }
@@ -69,7 +72,7 @@ html[data-native="linux"]:not([data-maximized]) body::after { content: ''; posit
 .skip-link:focus-visible { opacity: 1; pointer-events: auto; outline: var(--focus-ring); outline-offset: 2px; }
 main.content:focus, main.content:focus-visible { outline: none; }
 
-/* Navigation: icons with short labels, the pages at the top and the app-wide tools at the bottom. */
+/* Sidebar */
 .sidebar {
   position: relative;
   z-index: var(--z-nav);
@@ -78,15 +81,18 @@ main.content:focus, main.content:focus-visible { outline: none; }
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  padding-bottom: var(--space-1_5);
   background: var(--sidebar);
+  --nav-row-h: var(--control-h);
 }
-/* The column's one edge. On macOS it starts below the title bar band, which runs across the window. */
-.sidebar::after { content: ''; position: absolute; top: 0; right: 0; bottom: 0; width: 1px; background: var(--sidebar-edge); pointer-events: none; }
-html[data-native="macos"] .sidebar::after { top: calc(var(--window-bar-h) - 1px); }
-html[data-native="macos"] .shell[data-page="sessions"] .sidebar::after { top: var(--chrome-h); }
-.brand { position: relative; display: grid; flex: none; place-items: center; height: var(--chrome-h); user-select: none; }
-.brandmark { display: block; width: 24px; height: 24px; object-fit: contain; border-radius: var(--radius-logo); box-shadow: var(--shadow-brandmark); }
+.brand { position: relative; display: flex; flex: none; align-items: center; gap: var(--space-2); height: var(--chrome-h); padding: 0 var(--space-10) 0 var(--space-4); user-select: none; }
+.brandmark { display: block; flex: none; width: 22px; height: 22px; object-fit: contain; border-radius: var(--radius-logo); box-shadow: var(--shadow-brandmark); }
+.brand-name { overflow: hidden; font-family: var(--font-display); font-size: var(--fs-body); font-weight: var(--fw-semibold); letter-spacing: -.01em; text-overflow: ellipsis; white-space: nowrap; }
+.sidebar-toggle,
+.sidebar-toggle:hover:not(:disabled) { position: absolute; z-index: 4; top: calc((var(--chrome-h) - 28px) / 2); right: 8px; display: grid; place-items: center; width: 28px; height: 28px; min-height: 0; padding: 0; border: 0; border-radius: var(--radius); background: transparent; color: var(--text-3); box-shadow: none; }
+.sidebar-toggle:hover:not(:disabled) { background: var(--row-hover); color: var(--text); }
+.sidebar-toggle:focus-visible,
+.sidebar-toggle:hover:not(:disabled):focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--accent); }
+.sidebar-context { display: flex; flex: 1 1 auto; flex-direction: column; min-width: 0; min-height: 0; }
 
 .sidebar-host { min-width: 0; }
 .host-switcher-trigger,
@@ -135,95 +141,91 @@ html[data-native="macos"] .shell[data-page="sessions"] .sidebar::after { top: va
 .host-switcher-menu > button,
 .host-switcher-menu > button:hover:not(:disabled) { display: flex; align-items: center; justify-content: flex-start; gap: var(--space-2_5); width: 100%; min-height: 44px; padding: var(--space-1) var(--space-2); border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text); text-align: left; box-shadow: none; }
 .host-switcher-menu > button:hover:not(:disabled), .host-switcher-menu > button:focus-visible { background: var(--surface-2); outline: none; }
-.host-switcher-menu > button[aria-checked="true"] { background: var(--accent-soft); box-shadow: inset 2px 0 0 var(--accent); }
+.host-switcher-menu > button[aria-checked="true"] { background: var(--selected); }
+.host-switcher-menu > button[aria-checked="true"]:hover:not(:disabled) { background: var(--selected-hover); }
 .host-switcher-menu > button .host-switcher-glyph { width: 28px; height: 28px; border-radius: var(--radius-sm); }
 .host-switcher-menu > button[role="menuitem"],
 .host-switcher-menu > button[role="menuitem"]:hover:not(:disabled) { min-height: 38px; color: var(--text-2); }
 .host-switcher-manage .host-switcher-glyph { background: var(--surface-2); color: var(--text-2); }
-.host-switcher-check { flex: none; color: var(--accent); }
+.host-switcher-check { flex: none; color: var(--text-2); }
 .host-switcher-separator { height: 1px; margin: var(--space-1) var(--space-1_5); background: var(--line); }
 
-.nav { display: flex; flex: 1; flex-direction: column; justify-content: space-between; gap: var(--space-2); min-height: 0; padding: var(--space-1) var(--space-0_5) 0; }
+/* The navigation as a column: an icon and a name per row, pages at the top, app-wide tools at the bottom. */
+.nav { display: flex; flex: 1; flex-direction: column; justify-content: space-between; gap: var(--space-2); min-width: 0; min-height: 0; padding: var(--space-1) var(--space-2) var(--space-2); }
 .nav-group { display: flex; flex: none; flex-direction: column; gap: var(--space-0_5); min-width: 0; }
 /* A window too short for everything scrolls the pages; search, theme and settings stay in view. */
-.nav-group[data-group="pages"] { flex: 0 1 auto; min-height: 0; margin: 0 calc(-1 * var(--space-0_5)); padding: 0 var(--space-0_5); overflow: hidden auto; scrollbar-width: none; }
+.nav-group[data-group="pages"] { flex: 0 1 auto; min-height: 0; overflow: hidden auto; scrollbar-width: none; }
 .nav-group[data-group="pages"]::-webkit-scrollbar { display: none; }
 .nav button,
 .nav button:hover:not(:disabled) {
   position: relative;
   display: flex;
   flex: none;
-  flex-direction: column;
   align-items: center;
-  justify-content: center;
-  gap: 1px;
+  justify-content: flex-start;
+  gap: var(--space-2_5);
   width: 100%;
   min-width: 0;
-  height: var(--nav-item-h);
+  height: var(--nav-row-h);
   min-height: 0;
-  padding: 0;
+  padding: 0 var(--space-2_5);
   border: 0;
   border-radius: var(--radius);
   background: transparent;
   color: var(--text-2);
-  font-size: var(--fs-micro);
+  font-size: var(--fs-control);
   font-weight: var(--fw-medium);
-  line-height: 1.25;
-  text-align: center;
+  text-align: left;
   box-shadow: none;
-  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease), box-shadow var(--fast) var(--ease);
+  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
 }
-.nav button:hover:not(:disabled), .nav button[data-open] { background: var(--row-hover); color: var(--text); }
-.nav button.active,
-.nav button.active:hover:not(:disabled) { background: var(--sidebar-active); color: var(--text); font-weight: var(--fw-semibold); box-shadow: var(--sidebar-active-ring); }
+.nav button:hover:not(:disabled), .nav button[data-open], .nav button[aria-haspopup="menu"][aria-expanded="true"] { background: var(--row-hover); color: var(--text); }
+.nav button.active { background: var(--selected); color: var(--text); font-weight: var(--fw-semibold); }
+.nav button.active:hover:not(:disabled) { background: var(--selected-hover); color: var(--text); font-weight: var(--fw-semibold); }
 .nav button:focus-visible,
 .nav button:hover:not(:disabled):focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--accent); }
 .nav-glyph,
-.nav .host-switcher-glyph { position: relative; display: grid; place-items: center; flex: none; width: 20px; height: 20px; border-radius: 0; background: none; color: var(--text-3); transition: color var(--fast) var(--ease); }
-.nav button:hover:not(:disabled) :is(.nav-glyph, .host-switcher-glyph) { color: var(--text-2); }
-.nav button.active .nav-glyph { color: var(--accent); }
+.nav .host-switcher-glyph { position: relative; display: grid; place-items: center; flex: none; width: 18px; height: 18px; border-radius: 0; background: none; color: var(--text-3); transition: color var(--fast) var(--ease); }
+.nav button:is(:hover:not(:disabled), .active) :is(.nav-glyph, .host-switcher-glyph) { color: var(--text); }
 .nav-text,
-.nav .host-switcher-copy strong { display: block; max-width: 100%; overflow: hidden; font: inherit; text-overflow: ellipsis; white-space: nowrap; }
-/* Running sessions, counted on the workbench entry. */
-.nav-live-pill { position: absolute; top: 0; right: 0; min-width: 16px; padding: 0 var(--space-0_75); border-radius: var(--radius-pill); background: var(--accent-soft); box-shadow: 0 0 0 1px var(--accent-line); color: var(--accent-ink); font-size: var(--fs-micro); font-weight: var(--fw-semibold); font-variant-numeric: tabular-nums; line-height: 15px; }
-/* Sessions with something to look at, while another page is open: solid and on the other side. */
-.nav-wait-pill { position: absolute; top: 0; left: 0; min-width: 16px; padding: 0 var(--space-0_75); border-radius: var(--radius-pill); background: var(--warning); color: var(--on-warning); font-size: var(--fs-micro); font-weight: var(--fw-bold); font-variant-numeric: tabular-nums; line-height: 16px; }
-/* Three characters leave the glyph between the two counts recognisable. */
-:is(.nav-live-pill, .nav-wait-pill)[data-wide] { padding: 0 1px; letter-spacing: -.06em; line-height: 13px; }
-.nav-live-pill[data-wide] { right: calc(-1 * var(--space-0_5)); }
-.nav-wait-pill[data-wide] { left: calc(-1 * var(--space-0_5)); }
+.nav .host-switcher-copy strong { display: block; flex: 0 1 auto; min-width: 0; max-width: 100%; overflow: hidden; font: inherit; text-overflow: ellipsis; white-space: nowrap; }
+/* What a row says at its end: a shortcut or the value in use. */
+.nav-hint { flex: none; margin-left: auto; padding: 0; border: 0; background: none; box-shadow: none; color: var(--text-3); font-family: inherit; font-size: var(--fs-caption); font-weight: var(--fw-regular); }
+/* Sessions, counted at the end of the workbench row: waiting is a filled amber count, running a plain
+   one behind a ring. Folded, only the shapes stay and the tooltip has the numbers. */
+.nav-wait-pill, .nav-live-pill { display: inline-flex; flex: none; align-items: center; gap: var(--space-1); font-size: var(--fs-caption); font-variant-numeric: tabular-nums; line-height: 18px; }
+.nav-wait-pill { justify-content: center; min-width: 18px; margin-left: auto; padding: 0 var(--space-1_25); border-radius: var(--radius-pill); background: var(--warning); color: var(--on-warning); font-weight: var(--fw-semibold); }
+.nav-live-pill { color: var(--text-3); font-weight: var(--fw-medium); }
+.nav-text + .nav-live-pill { margin-left: auto; }
+.nav-live-pill::before { content: ''; box-sizing: border-box; width: 7px; height: 7px; border: 1.5px solid currentColor; border-radius: 50%; }
 /* The host entry shows where things run: the host's own name is its label. */
-.nav .host-switcher-copy { display: block; flex: none; width: 100%; line-height: inherit; }
-.nav .host-switcher-copy small, .nav .host-switcher-caret { display: none; }
+.sidebar .host-switcher-trigger { border-color: transparent; }
+.nav .host-switcher-copy { display: block; flex: 1 1 auto; min-width: 0; line-height: inherit; }
+.nav .host-switcher-copy small { display: none; }
 .nav .host-switcher-glyph[data-remote], .nav button:hover:not(:disabled) .host-switcher-glyph[data-remote] { background: none; color: var(--info); }
-.sidebar-update .nav-glyph, .nav .sidebar-update:hover:not(:disabled) .nav-glyph { color: var(--accent-ink); }
-.sidebar-update .nav-glyph::after,
-.sidebar-remote-dot { content: ''; position: absolute; top: 0; right: 0; width: 7px; height: 7px; border-radius: 50%; background: var(--warning); box-shadow: 0 0 0 2px var(--sidebar); }
+.sidebar-remote-dot,
+.nav-glyph[data-notice]::after { content: ''; position: absolute; top: -2px; right: -3px; box-sizing: content-box; width: 7px; height: 7px; border: 2px solid var(--sidebar); border-radius: 50%; background: var(--warning); }
+.nav-glyph[data-notice="danger"]::after { background: var(--danger); }
+.sidebar-update .nav-glyph, .nav .sidebar-update:hover:not(:disabled) .nav-glyph,
+.sidebar-update .nav-hint { color: var(--warning); }
+.sidebar-update .nav-hint { font-weight: var(--fw-semibold); }
 .sidebar-remote[data-state="ready"] .sidebar-remote-dot { background: var(--text-3); }
 .sidebar-remote[data-state="online"] .sidebar-remote-dot { background: var(--success); }
 .sidebar-remote[data-state="error"] .sidebar-remote-dot { background: var(--danger); }
-.nav .sidebar-remote[data-state="error"], .nav .sidebar-remote[data-state="error"] .nav-glyph { color: var(--danger); }
-
-/* Session panel: the workbench's list. Its head is part of the window's title bar band. */
-.session-panel { position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; background: var(--sidebar); }
-.session-panel[hidden] { display: none; }
-.session-panel-head { display: flex; flex: none; align-items: center; justify-content: space-between; gap: var(--space-2); height: var(--chrome-h); padding: 0 var(--space-2) 0 var(--space-3); user-select: none; }
-html[data-native="macos"] .session-panel-head { padding-left: calc(var(--mac-lights-w) - var(--nav-w) + var(--space-2)); }
-.session-panel-title { min-width: 0; overflow: hidden; color: var(--text-2); font-size: var(--fs-control); font-weight: var(--fw-semibold); text-overflow: ellipsis; white-space: nowrap; }
-.sidebar-toggle,
-.sidebar-toggle:hover:not(:disabled) { display: grid; flex: none; place-items: center; width: var(--control-h-sm); height: var(--control-h-sm); min-height: 0; padding: 0; border: 0; border-radius: var(--radius); background: transparent; color: var(--text-3); box-shadow: none; }
-.sidebar-toggle:hover:not(:disabled) { background: var(--row-hover); color: var(--text); }
-.sidebar-toggle:focus-visible,
-.sidebar-toggle:hover:not(:disabled):focus-visible { outline: none; box-shadow: inset 0 0 0 2px var(--accent); }
-.sidebar-context { display: flex; flex: 1 1 auto; flex-direction: column; min-width: 0; min-height: 0; }
-/* Folded: session icons only. The macOS traffic lights reach into the band, so the toggle moves below it. */
-.shell[data-panel="slim"] .session-panel-title { display: none; }
-.shell[data-panel="slim"] .session-panel-head { justify-content: center; padding: 0; }
-html[data-native="macos"] .shell[data-panel="slim"] .session-panel-head { height: calc(var(--chrome-h) + 32px); padding-top: var(--chrome-h); }
+.nav .sidebar-remote[data-state="error"] :is(.nav-glyph, .nav-hint) { color: var(--danger); }
+.sidebar-tip { position: fixed; z-index: var(--z-popover); display: grid; gap: var(--space-0_5); max-width: 320px; padding: var(--space-1_5) var(--space-2_5); border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--surface-raised); box-shadow: var(--shadow-md); color: var(--text); font-size: var(--fs-caption); line-height: 1.45; overflow-wrap: anywhere; white-space: pre-line; pointer-events: none; transform: translateY(-50%); }
+.sidebar-tip strong { font-weight: var(--fw-semibold); }
+.sidebar-tip span { color: var(--text-3); }
 
 /* Pages fill the width they get. .content-inner is the "page" container: a page picks its columns and
-   its reading width from @container page (...), so an open panel or a wide screen both count. */
+   its reading width from @container page (...), so an open sidebar or a wide screen both count.
+   The card is the page's one surface: what a page paints with --bg continues it. --page-h is the height
+   a page can see at once, for what sticks inside it. */
 .content { min-width: 0; min-height: 0; margin: 0; overflow: auto; scrollbar-gutter: stable; border-radius: 0; background: var(--bg); box-shadow: none; }
+.content:not(.content-workbench) { --bg: var(--surface); --page-h: calc(100dvh - max(var(--window-bar-h), var(--space-2)) - var(--space-2)); }
+/* The title bar band stands above the card, so what sticks inside a page sticks to its very top. */
+.content > .content-inner { --window-bar-h: 0px; }
+.content-workbench { background: var(--sidebar); }
 .content:not(.content-workbench) > .content-inner { container: page / inline-size; }
 .content-locked { display: flex; flex-direction: column; overflow: hidden; }
 .content-locked > .content-inner { display: flex; flex: 1; flex-direction: column; min-height: 0; overflow: hidden; padding-bottom: var(--region-gap); }
@@ -257,45 +259,70 @@ html[data-native="macos"] .shell[data-panel="slim"] .session-panel-head { height
 .page-head[data-variant="hero"] h1 { font-size: var(--fs-page); }
 
 @media (min-width: 761px) {
-  .shell[data-panel="open"] { grid-template-columns: var(--nav-w) var(--rail-w, 248px) minmax(0, 1fr); }
-  .shell[data-panel="slim"] { grid-template-columns: var(--nav-w) var(--panel-slim-w) minmax(0, 1fr); }
-  .shell[data-focus="true"] { grid-template-columns: 0 minmax(0, 1fr); }
-  .shell[data-focus="true"] .sidebar { visibility: hidden; padding: 0; }
-}
-/* 560px is the smallest window: every entry still fits. */
-@media (min-width: 761px) and (max-height: 700px) {
-  .nav { --nav-item-h: 40px; }
+  .content:not(.content-workbench) { margin: var(--space-2) var(--space-2) var(--space-2) var(--space-1); border-radius: var(--radius-lg); box-shadow: 0 0 0 1px var(--line); }
+  .shell[data-window-band] .content { margin-top: var(--window-bar-h); }
+  .shell[data-focus="true"] .sidebar { visibility: hidden; }
+
+  /* Folded: one column of icons. The traffic lights take the band, so the toggle moves below it. */
+  .shell[data-sidebar-collapsed="true"] .brand { padding: 0; }
+  .shell[data-sidebar-collapsed="true"] :is(.brandmark, .brand-name) { display: none; }
+  .shell[data-sidebar-collapsed="true"] .sidebar-toggle { right: calc((var(--rail-folded-w) - 36px) / 2); width: 36px; height: 32px; top: 4px; }
+  html[data-native="macos"] .shell[data-sidebar-collapsed="true"] .brand { height: calc(var(--chrome-h) + 34px); }
+  html[data-native="macos"] .shell[data-sidebar-collapsed="true"] .sidebar-toggle { top: var(--chrome-h); }
+  .shell[data-sidebar-collapsed="true"] .nav button { justify-content: center; gap: 0; width: 36px; padding: 0; }
+  .shell[data-sidebar-collapsed="true"] .nav { align-items: center; }
+  .shell[data-sidebar-collapsed="true"] .nav :is(.nav-text, .nav-hint, .host-switcher-copy, .host-switcher-caret) { display: none; }
+  .shell[data-sidebar-collapsed="true"] :is(.nav-wait-pill, .nav-live-pill) { position: absolute; right: 3px; gap: 0; min-width: 0; margin: 0; padding: 0; font-size: 0; line-height: 0; }
+  .shell[data-sidebar-collapsed="true"] .nav-wait-pill { top: 3px; width: 9px; height: 9px; border-radius: var(--radius-2xs); }
+  .shell[data-sidebar-collapsed="true"] .nav-live-pill { bottom: 3px; }
+
+  /* The workbench: the list has the height, the navigation is one row of icons below it. */
+  .shell[data-context="workbench"] .nav { flex: none; }
+  .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .nav { display: grid; grid-template-columns: repeat(var(--nav-shown), minmax(0, 1fr)); gap: var(--space-1) 0; margin: 0 var(--space-2); padding: var(--space-1_5) 0 var(--space-2); border-top: 1px solid var(--sidebar-divider); }
+  .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .nav-group { display: contents; }
+  .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .nav-group > * { grid-row: 3; }
+  .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .nav-group > button:not(.sidebar-remote, .sidebar-update),
+  .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .nav .nav-more { justify-content: center; gap: 0; height: 32px; padding: 0; }
+  .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .nav-group > button:not(.sidebar-remote, .sidebar-update) > :is(.nav-text, .nav-hint, .nav-live-pill, .nav-wait-pill) { display: none; }
+  .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .nav-group > .sidebar-update { grid-row: 1; grid-column: 1 / -1; }
+  .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .nav-group > :is(.sidebar-host, .sidebar-remote) { grid-row: 2; grid-column: 1 / -1; }
+  .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .nav:has(.sidebar-remote) .sidebar-host { grid-column: 1 / 5; }
+  .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .nav:has(.nav-more):has(.sidebar-remote) .sidebar-host { grid-column: 1 / 4; }
+  .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .sidebar-host ~ .sidebar-remote { grid-column: 5 / -1; }
+  .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .nav:has(.nav-more) .sidebar-host ~ .sidebar-remote { grid-column: 4 / -1; }
+  /* Half a row has room for the phone's state; its icon and tooltip say what it is. */
+  .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .sidebar-host ~ .sidebar-remote .nav-text { display: none; }
+  .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .sidebar-host ~ .sidebar-remote .nav-hint { flex: 0 1 auto; min-width: 0; margin-left: 0; overflow: hidden; color: inherit; text-overflow: ellipsis; white-space: nowrap; }
+  .shell[data-context="workbench"][data-sidebar-collapsed="true"] .nav { padding-top: var(--space-1_5); }
 }
 
 /* Narrow windows (<=760px): the navigation becomes one row above the content, pages with their names
    and the app-wide tools as icons. */
 @media (max-width: 760px) {
   .shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto minmax(0, 1fr); }
-  .session-panel { display: none; }
-  .sidebar { flex-flow: row nowrap; align-items: center; gap: var(--space-1_5); height: var(--chrome-h); max-width: 100%; padding: 0 var(--space-2_5); }
-  .sidebar::after,
-  html[data-native="macos"] .sidebar::after,
-  html[data-native="macos"] .shell[data-page="sessions"] .sidebar::after { top: auto; right: 0; bottom: 0; left: 0; width: auto; height: 1px; }
-  .brand { height: 28px; }
+  .sidebar-context, .sidebar-toggle, .brand-name { display: none; }
+  .sidebar { flex-flow: row nowrap; align-items: center; gap: var(--space-1_5); height: var(--chrome-h); max-width: 100%; padding: 0 var(--space-2_5); border-bottom: 1px solid var(--sidebar-edge); }
+  .brand { height: 28px; padding: 0; }
   .brandmark { width: 20px; height: 20px; }
-  .nav { flex-direction: row; align-items: center; gap: var(--space-1); min-width: 0; padding: 0; }
+  .nav { flex: 1 1 auto; flex-direction: row; align-items: center; gap: var(--space-1); min-width: 0; padding: 0; }
   .nav-group { flex-direction: row; align-items: center; }
   .nav-group[data-group="pages"] { flex: 0 1 auto; margin: 0; padding: 0; overflow: auto hidden; }
   .nav button,
-  .nav button:hover:not(:disabled) { flex-direction: row; gap: var(--space-1); width: auto; height: 30px; padding: 0 var(--space-2) 0 var(--space-1_5); border-radius: var(--radius-sm); font-size: var(--fs-caption); }
+  .nav button:hover:not(:disabled) { gap: var(--space-1); width: auto; height: 30px; padding: 0 var(--space-2) 0 var(--space-1_5); border-radius: var(--radius-sm); font-size: var(--fs-caption); }
   .nav-group[data-group="app"] button,
-  .nav-group[data-group="app"] button:hover:not(:disabled) { width: 30px; padding: 0; }
+  .nav-group[data-group="app"] button:hover:not(:disabled) { justify-content: center; width: 30px; padding: 0; }
   .nav-group[data-group="app"] .nav-text,
-  .nav .host-switcher-copy { display: none; }
-  .nav-live-pill, .nav-wait-pill { position: static; flex: none; }
+  .nav :is(.nav-hint, .host-switcher-copy, .host-switcher-caret) { display: none; }
+  .nav-live-pill, .nav-wait-pill, .nav-text + .nav-live-pill { margin-left: 0; }
   /* Room is short: the pages keep their icons, the open one also its name (App measures the row). */
   .nav[data-labels="active"] [data-group="pages"] button:not(.active) .nav-text,
   .nav[data-labels="none"] [data-group="pages"] .nav-text { display: none; }
+  .content:not(.content-workbench) { --page-h: calc(100dvh - var(--chrome-h)); }
   .page-head { margin-bottom: var(--space-3_5); }
   /* The row is the title bar here: caption buttons sit flush at its right end, traffic lights at its left. */
   html[data-native] { --window-bar-h: 0px; }
   html[data-native] .sidebar { padding-right: calc(var(--caption-w) + var(--space-2)); }
-  html[data-native] .window-bar { position: fixed; top: 0; right: 0; height: var(--chrome-h); background: transparent; }
+  html[data-native] .window-bar { left: auto; height: var(--chrome-h); }
   html[data-native="macos"] .window-bar,
   html[data-native="macos"] .brand { display: none; }
   html[data-native="macos"] .sidebar { padding-right: var(--space-2_5); padding-left: var(--mac-lights-w); }

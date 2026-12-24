@@ -24,6 +24,8 @@
   display: grid;
   gap: 1px;
   min-width: 180px;
+  max-height: calc(100dvh - var(--space-4));
+  overflow: hidden auto;
   padding: var(--space-1);
   border: 1px solid var(--line-strong);
   border-radius: var(--radius-lg);
@@ -62,3 +64,14 @@
 .rowMenuList button[data-danger="true"]:focus-visible > svg { color: currentColor; }
 .rowMenuList button > kbd { margin-left: auto; padding-left: calc(var(--space-3) + var(--space-0_5)); border: 0; background: none; box-shadow: none; color: var(--text-3); font-size: var(--fs-micro); }
 .rowMenuList button:disabled { opacity: .45; }
+/* Longer menus: groups, the entry in use, and a state in words at the end of a row. */
+.rowMenuList [role="group"] { display: grid; gap: 1px; }
+.rowMenuList [role="separator"] { height: 1px; margin: var(--space-1) var(--space-1_5); background: var(--line); }
+.rowMenuList [data-menu-heading] { padding: var(--space-1) var(--space-2_5) var(--space-0_5); color: var(--text-3); font-size: var(--fs-caption); }
+.rowMenuList button[aria-current="page"],
+.rowMenuList button[aria-checked="true"] { background: var(--selected); font-weight: var(--fw-semibold); }
+.rowMenuList button > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.rowMenuList button > span ~ svg { margin-left: auto; }
+.rowMenuList button > small { flex: none; margin-left: auto; padding-left: var(--space-3); color: var(--text-3); font-size: var(--fs-caption); }
+.rowMenuList button > small[data-tone="warning"] { color: var(--warning); font-weight: var(--fw-semibold); }
+.rowMenuList button > small[data-tone="danger"] { color: var(--danger); font-weight: var(--fw-semibold); }

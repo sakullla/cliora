@@ -761,15 +761,24 @@ test('sidebar capsule & workbench handoff entries are hidden when off, appear wh
   await page.keyboard.press('Escape');
   await expect(settingsModal).toBeHidden();
 
-  // The navigation shows the host switcher, the phone entry and the theme as separate entries of one column.
+  // The host switcher and the phone entry share a row above the workbench's row of icons.
   await expect(capsule).toBeVisible();
   await expect(capsule).toHaveAttribute('data-state', 'online');
   await expect(capsule).toHaveAttribute('aria-label', '手机远程 · 1 台在线');
   await expect(capsule.getByText('1 台在线', { exact: true })).toBeVisible();
   const column = await Promise.all([page.locator('.sidebar-host'), capsule, page.locator('.theme-cycle')].map((entry) => entry.boundingBox()));
   for (const box of column) expect(box).not.toBeNull();
-  expect(new Set(column.map((box) => box!.x)).size).toBe(1);
-  for (let index = 1; index < column.length; index += 1) expect(column[index]!.y).toBeGreaterThanOrEqual(column[index - 1]!.y + column[index - 1]!.height);
+  const [host, phone, theme] = column.map((box) => box!);
+  expect(phone.y).toBe(host.y);
+  expect(phone.x).toBeGreaterThanOrEqual(host.x + host.width);
+  expect(theme.y).toBeGreaterThanOrEqual(phone.y + phone.height);
+  // On another page they are rows of one column.
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '首页', exact: true }).click();
+  const rows = (await Promise.all([page.locator('.sidebar-host'), capsule, page.locator('.theme-cycle')].map((entry) => entry.boundingBox()))).map((box) => box!);
+  expect(new Set(rows.map((box) => box.x)).size).toBe(1);
+  for (let index = 1; index < rows.length; index += 1) expect(rows[index].y).toBeGreaterThanOrEqual(rows[index - 1].y + rows[index - 1].height);
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工作台', exact: true }).click();
+  await expect(sessionTab).toBeVisible();
 
   // Clicking the workbench handoff action inside Stage More -> More opens the dialog and immediately displays Web/PWA QR code + short code.
   const enabledStageSubmenu = await openStageMoreSubmenu(page);
