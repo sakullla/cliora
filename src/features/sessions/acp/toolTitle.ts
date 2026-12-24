@@ -1,3 +1,4 @@
+import type { TFunction } from 'i18next';
 import type { AcpTimelineItem, AcpToolCall } from '../../../types/acp';
 import { activityCommandTitle, cleanCommandTitle, visibleControls } from './acpView.ts';
 
@@ -186,8 +187,6 @@ export function toolHeadline(call: TitledCall): ToolHeadline {
   return headline;
 }
 
-type Translate = { (key: string, options?: Record<string, unknown>): string };
-
 const PATCH_KEYS: Record<PatchOperation | 'mixed', string> = {
   add: 'sessions.acpPatchAdd',
   update: 'sessions.acpPatchUpdate',
@@ -196,19 +195,19 @@ const PATCH_KEYS: Record<PatchOperation | 'mixed', string> = {
   mixed: 'sessions.acpPatchMixed',
 };
 
-export function headlineText(headline: ToolHeadline, t: Translate): string {
+export function headlineText(headline: ToolHeadline, t: TFunction): string {
   if (headline.kind === 'text') return headline.text;
   const title = t(PATCH_KEYS[headline.operation], { file: headline.file });
   return headline.files > 1 ? t('sessions.acpPatchMore', { title, total: headline.files }) : title;
 }
 
 /** The call as one line, in the reader's language. */
-export function toolTitleText(call: TitledCall, t: Translate): string {
+export function toolTitleText(call: TitledCall, t: TFunction): string {
   return headlineText(toolHeadline(call), t);
 }
 
 /** The running call in the words of "Running …": a run verb the agent wrote is not said twice. */
-export function runningTitleText(call: TitledCall, t: Translate): string {
+export function runningTitleText(call: TitledCall, t: TFunction): string {
   const headline = toolHeadline(call);
   if (headline.kind === 'patch') return t('sessions.acpProcessRunningPatch', { title: headlineText(headline, t) });
   return t('sessions.acpProcessRunning', { title: activityCommandTitle(headline.text) });
