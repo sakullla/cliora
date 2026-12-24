@@ -498,9 +498,12 @@ test('default Library Prompts tab surfaces agent_download_failed recovery, recov
   await installRemoteRules(page);
   await page.addInitScript(() => { (window as any).__ruleState.agentFail = true; });
   await page.goto('/');
+  // The app opens on the workbench. Let its own prompt read fail first: that page stays mounted
+  // while hidden, so only visible recoveries count below.
+  const recoveries = page.locator('[data-agent-recovery="agent_download_failed"]').filter({ visible: true });
+  await expect(recoveries).toHaveCount(1);
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '资料库', exact: true }).click();
   const promptPanel = page.getByRole('tabpanel', { name: '提示词' });
-  const recoveries = page.locator('[data-agent-recovery="agent_download_failed"]');
   await expect(recoveries).toHaveCount(1);
   await expect(promptPanel.locator('[data-agent-recovery="agent_download_failed"]')).toBeVisible();
   await expect(promptPanel.getByRole('button', { name: '重试下载', exact: true })).toBeVisible();
@@ -524,4 +527,9 @@ test('default Library Prompts tab surfaces agent_download_failed recovery, recov
   await page.evaluate(() => (window as any).__releasePromptList());
   await expect(promptPanel.getByRole('button', { name: '远端提示词 v2', exact: true })).toBeVisible();
   await expect(promptPanel.locator('[data-remote-revalidating="true"]')).toHaveCount(0);
+
+  // Coming back reads again, so the failure recorded before the import is gone there too.
+  await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: /^工作台/ }).click();
+  await expect(page.locator('[data-launcher-open="true"]')).toBeVisible();
+  await expect(recoveries).toHaveCount(0);
 });
