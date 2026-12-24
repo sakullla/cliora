@@ -176,13 +176,8 @@ test('a waiting session says the whole reason in the session list', async ({ pag
   await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
   // The longest wording of this state, in English.
   await state.evaluate((node) => { node.textContent = 'Waiting for your answer'; });
-  await expect(row.locator('[class*="sessionPlace"]')).toHaveText('Codex');
-  expect(await state.evaluate((node) => {
-    const copy = node.cloneNode(true) as HTMLElement;
-    copy.style.cssText = 'position:absolute;overflow:visible;max-width:none;width:max-content';
-    node.parentElement!.append(copy);
-    const needed = copy.getBoundingClientRect().width;
-    copy.remove();
-    return node.getBoundingClientRect().width - needed;
-  })).toBeGreaterThanOrEqual(0);
+  // The icon stands for the CLI; its name is in the row's accessible name.
+  await expect(row).toHaveAccessibleName(/Codex/);
+  // It may take a second line, but no part of it is cut.
+  expect(await state.evaluate((node) => node.scrollWidth <= node.clientWidth && node.scrollHeight <= node.clientHeight + 1)).toBe(true);
 });

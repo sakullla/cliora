@@ -3,8 +3,8 @@
 .home-band { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--region-gap); min-width: 0; }
 .home-band > * { min-width: 0; }
 .home-band .section-heading { min-height: var(--control-h-sm); margin-bottom: var(--space-1_5); }
-@container page (min-width: 1200px) {
-  .home-band { grid-template-columns: minmax(0, 1fr) clamp(340px, 22%, 420px); grid-template-rows: auto 1fr; column-gap: var(--space-5); }
+@container page (min-width: 1030px) {
+  .home-band { grid-template-columns: minmax(0, 1fr) clamp(336px, 24%, 420px); grid-template-rows: auto 1fr; column-gap: var(--space-8); }
   .home-band > :is(.home-launcher, .home-secondary) { grid-area: 1 / 1 / span 2; }
   .home-band > .home-recent { grid-area: 1 / 2; }
   .home-band > .home-tools { grid-column: 2; }
@@ -15,20 +15,19 @@
 .home-secondary .subtle-panel .empty-symbol { margin-bottom: var(--space-0_5); }
 .home-secondary .subtle-panel strong { font-size: var(--fs-title); font-weight: var(--fw-semibold); color: var(--text); }
 .home-secondary .subtle-panel p { max-width: 32ch; margin-top: 0; }
-.subtle-panel { padding: var(--space-4) var(--space-5); border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface); box-shadow: none; }
+.subtle-panel { padding: var(--space-4) var(--space-5); border-radius: var(--radius-lg); background: var(--surface-2); }
 .subtle-panel strong { font-size: var(--fs-control); font-weight: var(--fw-semibold); }
 .subtle-panel p { margin-top: var(--space-1); color: var(--text-2); font-size: var(--fs-body); line-height: 1.55; }
 
-/* First-run checklist stays inline and ahead of all other home tasks: flat hairline surface, no thick left bar or nested card-in-card borders. */
-.onboarding-card { position: relative; margin-bottom: var(--space-5); padding: var(--space-3_5) var(--space-4); border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface); box-shadow: none; }
+/* First-run checklist stays inline and ahead of all other home tasks: one quiet fill, with the steps as plain rows on it. */
+.onboarding-card { position: relative; margin-bottom: var(--space-5); padding: var(--card-pad); border-radius: var(--radius-lg); background: var(--surface-2); }
 .onboarding-head { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-3); padding-bottom: var(--space-3); border-bottom: 1px solid var(--line); }
 .onboarding-head h2 { margin: 0; font-size: var(--fs-title); font-weight: var(--fw-semibold); color: var(--text); }
 .onboarding-head p { max-width: 64ch; margin: var(--space-0_5) 0 0; font-size: var(--fs-control); color: var(--text-3); }
 .onboarding-head-actions { display: flex; flex: none; align-items: center; gap: var(--space-2); }
-.onboarding-progress { padding: var(--space-0_5) var(--space-2); border-radius: var(--radius-pill); background: var(--surface-2); color: var(--text-2); font-size: var(--fs-micro); font-weight: var(--fw-medium); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.onboarding-progress { color: var(--text-3); font-size: var(--fs-caption); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .onboarding-steps { display: grid; grid-template-columns: repeat(auto-fit, minmax(250px, 1fr)); gap: var(--space-1_5); margin: var(--space-2_5) 0 0; padding: 0; list-style: none; }
-.onboarding-steps li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: var(--space-2_5); min-height: 46px; padding: var(--space-2) var(--space-2_5); border: 1px solid transparent; border-radius: var(--radius); background: var(--surface-2); transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease); }
-.onboarding-steps li[data-done] { border-color: var(--accent-line); background: var(--accent-soft); }
+.onboarding-steps li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: var(--space-2_5); min-height: var(--row-h); padding: var(--row-pad-y) 0; }
 .onboarding-check { display: inline-grid; place-items: center; width: 20px; height: 20px; border: 1px solid var(--line-strong); border-radius: var(--radius-pill); color: var(--text-3); font-size: var(--fs-micro); font-weight: var(--fw-semibold); }
 .onboarding-steps li[data-done] .onboarding-check { border-color: var(--accent); background: var(--accent); color: var(--on-accent); }
 .onboarding-copy { display: grid; gap: 1px; min-width: 0; }
@@ -41,10 +40,10 @@
 }
 
 /* Browser preview of the tool list (aligned with native ManagedTools hairline surface). */
-.tool-table { overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-xl); background: var(--surface); box-shadow: var(--shadow-card); }
+.tool-table { overflow: hidden; border-block: 1px solid var(--line); }
 .table-head, .tool-row { display: grid; grid-template-columns: minmax(150px, 1fr) minmax(150px, 1.2fr) auto; gap: var(--space-3); align-items: center; padding: var(--space-1) var(--space-3) var(--space-1) var(--space-3_5); }
-.table-head { min-height: 28px; background: var(--surface-2); font-size: var(--fs-micro); color: var(--text-3); font-weight: var(--fw-semibold); letter-spacing: .04em; }
-.tool-row { min-height: 44px; border-top: 1px solid var(--line); transition: background-color var(--fast) var(--ease); }
+.table-head { min-height: 28px; font-size: var(--fs-micro); color: var(--text-3); font-weight: var(--fw-semibold); }
+.tool-row { min-height: calc(var(--row-h) + var(--space-1_5)); border-top: 1px solid var(--line); transition: background-color var(--fast) var(--ease); }
 .tool-row:hover { background: var(--row-hover); }
 .tool-identity { display: flex; align-items: center; gap: var(--space-2_5); min-width: 0; }
 .tool-identity strong { display: block; font-size: var(--fs-body); font-weight: var(--fw-semibold); }

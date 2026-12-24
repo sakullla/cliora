@@ -7,10 +7,7 @@
   overflow: hidden;
   container-type: inline-size;
   padding: 0;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-xl);
-  background: var(--surface);
-  box-shadow: var(--shadow-card);
+  border-block: 1px solid var(--line);
 }
 /* Compact hairline rows: one line at --row-h unless a notice or a narrow layout adds a second. */
 .row {
@@ -20,8 +17,8 @@
   grid-template-columns: subgrid;
   align-items: center;
   gap: var(--space-1) var(--space-3);
-  min-height: 44px;
-  padding: var(--space-1) var(--space-3) var(--space-1) var(--space-3_5);
+  min-height: calc(var(--row-h) + var(--space-1_5));
+  padding: var(--space-1) var(--space-2) var(--space-1) var(--row-pad-x);
   border-top: 0;
   border-radius: 0;
   transition: background-color var(--fast) var(--ease);
@@ -34,7 +31,7 @@
 .status { flex: none; max-width: 112px; }
 /* Star toggle: softly discoverable at rest, full contrast on hover/focus/starred. */
 .favorite,
-.favorite:hover:not(:disabled) { display: grid; place-items: center; flex: none; width: var(--row-h-compact); min-height: var(--row-h-compact); padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text-3); box-shadow: none; opacity: .45; transition: opacity var(--fast) var(--ease), color var(--fast) var(--ease); }
+.favorite:hover:not(:disabled) { display: grid; place-items: center; flex: none; width: var(--control-h-sm); min-height: var(--control-h-sm); padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text-3); box-shadow: none; opacity: .45; transition: opacity var(--fast) var(--ease), color var(--fast) var(--ease); }
 .row:hover .favorite, .row:focus-within .favorite, .favorite:focus-visible, .favorite[aria-pressed="true"] { opacity: 1; }
 .favorite:hover:not(:disabled) { background: var(--surface-3); color: var(--text); }
 .favorite[aria-pressed="true"], .favorite[aria-pressed="true"]:hover:not(:disabled) { color: var(--warning); }
@@ -56,7 +53,7 @@
   animation: shimmer 1.4s linear infinite;
 }
 /* Profiles stay on one line; extra chips scroll sideways instead of stacking the row taller. */
-.switch > div[role="radiogroup"] { display: inline-flex; flex-wrap: nowrap; align-items: center; gap: var(--space-0_5); width: fit-content; max-width: 100%; padding: var(--space-0_75); overflow-x: auto; border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-2); scrollbar-width: none; }
+.switch > div[role="radiogroup"] { display: inline-flex; flex-wrap: nowrap; align-items: center; gap: var(--space-0_5); width: fit-content; max-width: 100%; padding: var(--space-0_5); overflow-x: auto; border-radius: var(--radius); background: var(--surface-3); scrollbar-width: none; }
 .switch > div[role="radiogroup"]::-webkit-scrollbar { display: none; }
 .switch > div[role="radiogroup"] > button {
   flex: none;
@@ -76,10 +73,9 @@
   transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease), box-shadow var(--fast) var(--ease);
 }
 .switch > div[role="radiogroup"] > button:hover:not(:disabled) { background: var(--row-hover); color: var(--text); box-shadow: none; }
-.switch > div[role="radiogroup"] > button.activeConfig,
-.switch > div[role="radiogroup"] > button.activeConfig:hover:not(:disabled) { border-color: transparent; background: var(--surface); color: var(--text); font-weight: var(--fw-semibold); box-shadow: var(--shadow-pill-active); }
+.switch > div[role="radiogroup"] > button[aria-checked="true"],
+.switch > div[role="radiogroup"] > button[aria-checked="true"]:hover:not(:disabled) { border-color: transparent; background: var(--segment-raised); color: var(--text); font-weight: var(--fw-semibold); box-shadow: var(--shadow-pill-active); }
 .switch > div[role="radiogroup"] > button:focus-visible { outline: var(--focus-ring); outline-offset: -2px; }
-.activeConfig::before { content: ''; display: inline-block; width: 6px; height: 6px; margin-right: var(--space-1_5); border-radius: 50%; background: var(--accent); vertical-align: 1px; }
 
 /* More than four profiles: one quiet select sized to the current name, styled like the chip group. */
 .switcher { display: flex; align-items: center; min-width: 0; max-width: 100%; }
@@ -90,7 +86,6 @@
 .rowActions { display: grid; grid-column: 3 / -1; grid-template-columns: subgrid; align-items: center; justify-items: end; column-gap: var(--space-1_5); }
 .rowActions > .favorite { grid-column: 1; }
 .rowActions > .launch, .rowActions > .recheck { grid-column: 2; justify-self: stretch; }
-.row:hover .launch:not(:disabled), .row:focus-within .launch:not(:disabled) { border-color: var(--accent-line); color: var(--accent); }
 .rowActions > .configure { grid-column: 3; }
 .rowActions > .menu { grid-column: 4; }
 .note {
@@ -111,7 +106,7 @@
   text-overflow: ellipsis;
   animation: reveal var(--medium) var(--ease);
 }
-.note[data-tone="ok"] { border: 1px solid var(--success-line); background: var(--success-soft); color: var(--text); }
+.note[data-tone="ok"] { color: var(--text); }
 /* Failure notices carry the native reason, so they wrap and clamp at two lines — the full
    cause stays readable without a hover; ok/pending notices stay one quiet line. */
 .note[data-tone="error"] {
@@ -123,12 +118,11 @@
   white-space: normal;
   overflow-wrap: anywhere;
 }
-.note[data-tone="pending"] { background: var(--info-soft); color: var(--info); }
 
 /* Fold toggle for the tools outside daily use. */
-.more { grid-column: 1 / -1; margin-top: var(--space-1); border-top: 1px solid var(--line); }
+.more { grid-column: 1 / -1; border-top: 1px solid var(--line); }
 .more > button,
-.more > button:hover:not(:disabled) { display: flex; align-items: center; gap: var(--space-2); width: 100%; min-height: var(--row-h-compact); padding: 0 var(--space-4); border: 0; border-radius: 0; background: transparent; color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-medium); box-shadow: none; }
+.more > button:hover:not(:disabled) { display: flex; align-items: center; gap: var(--space-2); width: 100%; min-height: var(--row-h-compact); padding: 0 var(--row-pad-x); border: 0; border-radius: 0; background: transparent; color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-medium); box-shadow: none; }
 .more > button:hover:not(:disabled) { background: var(--surface-2); color: var(--text); }
 
 /* Group heading for the rows that stay visible while the rest fold away. */
@@ -137,13 +131,11 @@
   grid-column: 1 / -1;
   align-items: center;
   min-height: 28px;
-  padding: var(--space-1) var(--space-3_5);
+  padding: var(--space-1) var(--row-pad-x);
   border-bottom: 1px solid var(--line);
-  background: var(--surface-2);
   color: var(--text-3);
   font-size: var(--fs-micro);
   font-weight: var(--fw-semibold);
-  letter-spacing: .04em;
 }
 .groupLabel + .row::before { display: none; }
 /* The second heading separates the folded rows from the common ones above them. */
@@ -166,10 +158,11 @@
    against the home column container; its rows resolve it against the list itself. */
 @container (max-width: 560px) {
   .list { grid-template-columns: minmax(0, 1fr) repeat(4, auto); }
-  .row { row-gap: var(--space-1); padding: var(--space-1_5) var(--space-3); }
+  .row { row-gap: var(--space-0_5); padding: var(--space-1) var(--space-1) var(--space-1) var(--space-2); }
   .name { grid-column: 1; grid-row: 1; gap: var(--space-2); }
   .name strong { flex: 0 0 auto; max-width: calc(100% - var(--space-8)); }
-  .switch { display: flex; align-items: center; grid-column: 1 / -1; grid-row: 2; min-height: var(--row-h-compact); padding-left: calc(var(--space-6) + var(--space-2_5)); }
+  .switch { display: flex; align-items: center; grid-column: 1 / -1; grid-row: 2; min-height: var(--control-h-sm); padding-left: calc(var(--space-6) + var(--space-2_5)); }
+  .switchSelect > button[data-select-trigger] { min-height: var(--control-h-sm); }
   .rowActions { grid-column: 2 / -1; grid-row: 1; }
   .note { grid-row: 3; }
 }

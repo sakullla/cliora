@@ -1,20 +1,18 @@
-/* Settings: shared group cards, setting rows, and the unified CLI tools list.
+/* Settings: shared groups on the white stage (a title, space and hairlines, no frame), setting rows, and the unified CLI tools list.
    Rows take their insets from the density, so every category tightens and loosens together. */
 :root {
-  --setting-pad-x: var(--panel-pad);
+  --setting-pad-x: var(--row-pad-x);
   --setting-pad-y: calc((var(--row-h) - var(--space-4)) / 2);
 }
+/* The side inset is pulled into the gutter: text starts at the page edge, hover reaches past it. */
 .settings-group {
-  margin: 0;
+  margin: 0 calc(var(--setting-pad-x) * -1);
   /* clip (not hidden) rounds the corners without becoming a scroll container,
      so the group intro can stick to the settings scroller. */
   overflow: hidden;
   overflow: clip;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-xl);
+  border-radius: var(--radius-lg);
   background: var(--surface);
-  background-image: none;
-  box-shadow: none;
 }
 .settings-group > .setting-row:first-child { border-top: 0; }
 /* A group header sticks whole to the top of the scroller, or leaves with its group: never half cut.
@@ -93,30 +91,25 @@ label.setting-row:hover { background: var(--row-hover); }
   line-height: 1.5;
 }
 
-/* Search jump highlight: brief emerald border & ring on the scrolled target section. */
+/* Search jump highlight: brief ring on the scrolled target section. */
 [data-settings-modal] [data-flash-anchor='true'] {
-  border-color: var(--accent);
   box-shadow: 0 0 0 2px var(--accent-ring);
   animation: settings-anchor-flash 1.4s var(--ease);
 }
 @keyframes settings-anchor-flash {
   0% {
-    border-color: var(--accent);
     box-shadow: 0 0 0 4px var(--accent-ring);
   }
   65% {
-    border-color: var(--accent);
     box-shadow: 0 0 0 2px var(--accent-ring);
   }
   100% {
-    border-color: var(--accent-line);
     box-shadow: 0 0 0 0 transparent;
   }
 }
 @media (prefers-reduced-motion: reduce) {
   [data-settings-modal] [data-flash-anchor='true'] {
     animation: none;
-    border-color: var(--accent);
     box-shadow: 0 0 0 2px var(--accent-ring);
   }
 }
@@ -126,11 +119,7 @@ label.setting-row:hover { background: var(--row-hover); }
   display: inline-flex;
   align-items: center;
   gap: var(--space-1_5);
-  margin-top: var(--space-2);
-  padding: var(--space-0_5) var(--space-2_5);
-  border: 1px solid var(--success-line);
-  border-radius: var(--radius-pill);
-  background: var(--success-soft);
+  margin-top: var(--space-1);
   color: var(--success);
   font-size: var(--fs-caption);
   font-weight: var(--fw-medium);

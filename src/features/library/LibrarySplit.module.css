@@ -1,24 +1,24 @@
 /* Wide library pages: the list on the left, the current item's detail on the right. */
-.split { display: grid; grid-template-columns: minmax(380px, min(34%, 640px)) minmax(0, 1fr); align-items: start; gap: var(--region-gap); min-width: 0; }
+.split { display: grid; grid-template-columns: minmax(380px, min(38%, 640px)) minmax(0, 1fr); align-items: start; gap: var(--region-gap); min-width: 0; }
 .listColumn { display: grid; gap: var(--space-2); min-width: 0; }
-.list { display: grid; gap: var(--space-0_5); min-width: 0; margin: 0; padding: var(--space-1); border: 1px solid var(--line); border-radius: var(--radius-xl); background: var(--surface); list-style: none; }
-/* Hover, selection and its bar belong to the whole item, the checkbox before the row included. */
-.item { position: relative; display: flex; align-items: center; min-width: 0; border-radius: var(--radius-sm); transition: background-color var(--fast) var(--ease); }
+.list { display: grid; gap: var(--space-0_5); min-width: 0; margin: 0; padding: 0; list-style: none; }
+/* Hover, and selection belong to the whole item, the checkbox before the row included. */
+.item { position: relative; display: flex; align-items: center; min-width: 0; border-radius: var(--radius); transition: background-color var(--fast) var(--ease); }
 .item:hover { background: var(--row-hover); }
-.item:has(> [data-list-row][data-selected]), .item:has(> [data-list-row][data-selected]):hover { background: var(--accent-soft); }
+.item:has(> [data-list-row][data-selected]), .item:has(> [data-list-row][data-selected]):hover { background: var(--selected); }
 .item > .row[data-list-row][data-list-row] { position: static; background: transparent; }
 .item > input[type="checkbox"] { flex: none; margin: 0 0 0 var(--space-2); }
 .row { flex: 1 1 auto; }
 
 /* The detail stays in view while a long list scrolls, and scrolls its own content. */
-.detail { position: sticky; top: var(--region-gap); display: flex; flex-direction: column; min-width: 0; max-height: max(320px, calc(100dvh - var(--split-top, 200px) - var(--region-gap))); overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-xl); background: var(--surface); container: library-detail / inline-size; }
-.head { display: flex; flex: none; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-4); padding: var(--space-2_5) var(--panel-pad); border-bottom: 1px solid var(--line); }
+.detail { position: sticky; top: var(--region-gap); display: flex; flex-direction: column; min-width: 0; max-height: max(320px, calc(var(--page-h) - var(--split-top, 200px) - var(--region-gap))); overflow: hidden; border-left: 1px solid var(--line); container: library-detail / inline-size; }
+.head { display: flex; flex: none; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-4); padding: 0 0 var(--space-2_5) var(--region-gap); }
 .heading { display: flex; flex: 1 1 220px; align-items: center; gap: var(--space-2); min-width: 0; }
 .heading h2 { min-width: 0; overflow: hidden; font-size: var(--fs-heading); font-weight: var(--fw-semibold); line-height: 1.4; text-overflow: ellipsis; white-space: nowrap; }
 .heading > :not(h2) { flex: none; }
 .actions { display: flex; flex: none; align-items: center; gap: var(--space-1); }
-.body { min-height: 0; padding: var(--panel-pad); overflow: hidden auto; overscroll-behavior: contain; }
-.body:focus-visible { outline: var(--focus-ring); outline-offset: -2px; border-radius: 0 0 var(--radius-xl) var(--radius-xl); }
+.body { min-height: 0; padding: var(--space-1) var(--space-1) var(--space-1) var(--region-gap); overflow: hidden auto; overscroll-behavior: contain; }
+.body:focus-visible { outline: var(--focus-ring); outline-offset: -2px; border-radius: var(--radius); }
 .columns { display: grid; gap: var(--region-gap); min-width: 0; }
 .facts { display: grid; align-content: start; gap: var(--space-2); min-width: 0; margin: 0; }
 .facts > div { display: grid; grid-template-columns: 84px minmax(0, 1fr); align-items: baseline; gap: var(--space-3); min-width: 0; }

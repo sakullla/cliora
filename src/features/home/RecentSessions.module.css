@@ -1,14 +1,16 @@
 /* Continue working. Above the launcher this is one line of the latest sessions, so the projects stay
    on the first screen; beside it (a wide page) it is a list of all of them. 全部记录 opens the rest. */
 .recent { min-width: 0; container: recent / inline-size; }
-.list { display: grid; margin: 0; padding: var(--space-1); border: 1px solid var(--line); border-radius: var(--radius-xl); background: var(--surface); list-style: none; }
-.list > li { min-width: 0; }
+.list { display: grid; margin: 0; padding: 0; border-block: 1px solid var(--line); list-style: none; }
+.list > li { min-width: 0; padding-block: var(--space-0_5); }
+.list > li + li { border-top: 1px solid var(--line); }
 .pending { display: flex; align-items: center; height: calc(var(--row-h) + var(--space-3)); padding: 0 var(--space-3); }
 .pending > span { flex: 1 1 auto; max-width: 60%; height: 10px; border-radius: var(--radius-xs); }
-/* As tall as one line of sessions, border and padding included. */
-.recent .state { min-height: calc(var(--row-h) + var(--space-3) + 2 * var(--space-1) + 2px); border-radius: var(--radius-xl); }
+/* As tall as one line of sessions, hairlines and padding included. */
+.recent .state { min-height: calc(var(--row-h) + var(--space-3) + 2 * var(--space-0_5) + 2px); }
 @container recent (min-width: 560px) {
-  .list { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-1); }
+  .list { grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: var(--space-5); }
+  .list > li + li { border-top: 0; }
   .list > li:nth-child(n + 3) { display: none; }
 }
 @container recent (min-width: 860px) {

@@ -17,9 +17,8 @@
   flex-wrap: wrap;
   gap: var(--space-2);
   padding: var(--space-2_5) var(--space-3_5);
-  border: 1px solid var(--accent-line);
   border-radius: var(--radius-lg);
-  background: var(--accent-soft);
+  background: var(--surface-2);
 }
 
 .targetCopy {
@@ -44,7 +43,6 @@
   flex-wrap: wrap;
   gap: var(--space-2);
   padding: var(--space-2) var(--space-3);
-  border: 1px solid var(--line-subtle);
   border-radius: var(--radius-lg);
   background: var(--surface-2);
 }
@@ -62,10 +60,8 @@
   display: grid;
   gap: var(--space-3_5);
   padding: var(--space-5);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-xl);
-  background: var(--surface);
-  box-shadow: var(--shadow-card);
+  border-radius: var(--radius-lg);
+  background: var(--surface-2);
 }
 
 .offCopy {
@@ -123,9 +119,8 @@
   align-items: center;
   gap: var(--space-1_5);
   padding: var(--space-1) var(--space-2);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-pill);
-  background: var(--surface-2);
+  border-radius: var(--radius-sm);
+  background: var(--surface-3);
   font-size: var(--fs-caption);
   color: var(--text);
 }

@@ -1,6 +1,6 @@
 .panel {
   display: grid;
-  gap: var(--region-gap);
+  gap: calc(var(--group-gap) + var(--space-1));
 }
 
 .section {
@@ -41,7 +41,7 @@
 .sectionHead h3 {
   margin: 0;
   font-size: var(--fs-title);
-  font-weight: var(--fw-bold);
+  font-weight: var(--fw-semibold);
   line-height: 1.35;
 }
 
@@ -62,11 +62,8 @@
 
 .card {
   display: grid;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-xl);
-  background: var(--surface);
-  box-shadow: var(--shadow-card);
-  overflow: hidden;
+  margin-inline: calc(var(--setting-pad-x) * -1);
+  border-block: 1px solid var(--line);
 }
 
 .row {
@@ -119,7 +116,6 @@
   gap: var(--space-2) var(--space-3);
   padding: var(--space-2) var(--setting-pad-x);
   border-top: 1px solid var(--line);
-  background: var(--surface-2);
 }
 
 .statusStripLabel {
@@ -171,10 +167,8 @@
   display: grid;
   gap: var(--space-3);
   padding: var(--space-4);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-xl);
-  background: var(--surface);
-  box-shadow: var(--shadow-card);
+  border-radius: var(--radius-lg);
+  background: var(--surface-2);
 }
 
 .formGrid {
@@ -229,10 +223,6 @@
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-2) var(--space-4);
-  padding: var(--space-2_5) var(--space-3);
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--surface-2);
   font-size: var(--fs-caption);
   color: var(--text-2);
 }
@@ -271,14 +261,8 @@
   display: grid;
   gap: var(--space-2_5);
   padding: var(--setting-pad-y) var(--setting-pad-x);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-xl);
-  background: var(--surface);
-  box-shadow: var(--shadow-card);
-}
-
-.tierCard[data-ready="true"] {
-  border-color: var(--accent-line);
+  border-radius: var(--radius-lg);
+  background: var(--surface-2);
 }
 
 .tierHeader {
@@ -312,10 +296,6 @@
 .stepsBox {
   display: grid;
   gap: var(--space-1);
-  padding: var(--space-2_5) var(--space-3);
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--surface-2);
   font-size: var(--fs-caption);
   color: var(--text-2);
   line-height: 1.5;
@@ -337,11 +317,8 @@
 /* Collapsible disclosure headers */
 .disclosureCard {
   display: grid;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-xl);
-  background: var(--surface);
-  box-shadow: var(--shadow-card);
-  overflow: hidden;
+  margin-inline: calc(var(--setting-pad-x) * -1);
+  border-block: 1px solid var(--line);
 }
 
 .disclosureTrigger {
@@ -382,9 +359,7 @@
 .disclosureBody {
   display: grid;
   gap: var(--space-3_5);
-  padding: var(--space-4);
-  border-top: 1px solid var(--line);
-  background: var(--bg);
+  padding: var(--space-1) var(--setting-pad-x) var(--space-4);
 }
 
 /* Quick tunnel & Docker command snippets */
@@ -392,17 +367,15 @@
   display: grid;
   gap: var(--space-3);
   padding: var(--setting-pad-y) var(--setting-pad-x);
-  border: 1px solid var(--line);
   border-radius: var(--radius-lg);
-  background: var(--surface);
+  background: var(--surface-2);
 }
 
 .codeBlock {
   margin: 0;
   padding: var(--space-2_5) var(--space-3);
-  border: 1px solid var(--line);
   border-radius: var(--radius);
-  background: var(--surface-2);
+  background: var(--surface-3);
   color: var(--text);
   font-family: var(--font-mono);
   font-size: var(--fs-caption);
@@ -415,9 +388,8 @@
 .installSnippet {
   display: inline-block;
   padding: var(--space-1_5) var(--space-2_5);
-  border: 1px solid var(--line);
   border-radius: var(--radius);
-  background: var(--surface-2);
+  background: var(--surface-3);
   color: var(--text);
   font-family: var(--font-mono);
   font-size: var(--fs-caption);
@@ -429,10 +401,8 @@
   display: grid;
   gap: var(--space-2_5);
   padding: var(--setting-pad-y) var(--setting-pad-x);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-xl);
-  background: var(--surface);
-  box-shadow: var(--shadow-card);
+  border-radius: var(--radius-lg);
+  background: var(--surface-2);
 }
 
 .diagList {
@@ -446,10 +416,7 @@
 .diagItem {
   display: grid;
   gap: var(--space-1);
-  padding: var(--space-2_5) var(--space-3);
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-  background: var(--surface-2);
+  padding: var(--space-2) 0;
 }
 
 .diagItemHead {
@@ -480,7 +447,7 @@
   gap: var(--space-3);
   padding: var(--setting-pad-y) var(--setting-pad-x);
   border: 1px solid var(--warning-line, var(--line-strong));
-  border-radius: var(--radius-xl);
+  border-radius: var(--radius-lg);
   background: var(--warning-soft);
   color: var(--text);
 }
@@ -521,11 +488,8 @@
   margin: 0;
   padding: 0;
   list-style: none;
-  border: 1px solid var(--line);
-  border-radius: var(--radius-xl);
-  background: var(--surface);
-  box-shadow: var(--shadow-card);
-  overflow: hidden;
+  margin-inline: calc(var(--setting-pad-x) * -1);
+  border-block: 1px solid var(--line);
 }
 
 .list > li + li {
@@ -608,9 +572,8 @@
   align-items: center;
   gap: var(--space-2);
   padding: var(--space-2) var(--space-2_5);
-  border: 1px solid var(--line);
   border-radius: var(--radius);
-  background: var(--surface-2);
+  background: var(--surface-3);
   min-width: 0;
 }
 
@@ -648,9 +611,8 @@
   align-items: center;
   gap: var(--space-2);
   padding: var(--space-2) var(--space-2_5);
-  border: 1px solid var(--line);
   border-radius: var(--radius);
-  background: var(--surface-2);
+  background: var(--surface-3);
   font-size: var(--fs-control);
   cursor: pointer;
 }

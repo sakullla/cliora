@@ -856,7 +856,7 @@ test('the picked and the hovered item are tinted from edge to edge, and short fa
     const paint = (index: number) => items.nth(index).evaluate((node) => {
       const probe = document.body.appendChild(document.createElement('i'));
       const colour = (value: string) => { probe.style.background = value; return getComputedStyle(probe).backgroundColor; };
-      const names = { selected: colour('var(--accent-soft)'), hover: colour('var(--row-hover)'), none: colour('transparent') };
+      const names = { selected: colour('var(--selected)'), hover: colour('var(--row-hover)'), none: colour('transparent') };
       probe.remove();
       const of = (el: Element) => { const own = getComputedStyle(el).backgroundColor; return Object.entries(names).find(([, value]) => value === own)?.[0] ?? own; };
       return { item: of(node), row: of(node.querySelector('[data-list-row]')!) };

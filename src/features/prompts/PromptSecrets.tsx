@@ -643,7 +643,7 @@ export function PromptSecrets({ local, body = '', disabled, standalone = false, 
             {t('library.secrets.tabs.access')}<span className={styles.tabDot} data-state={brokerState} aria-hidden="true" />
           </button>
         </div>
-        <Button size="sm" variant="primary" data-secret-create aria-expanded={creating} disabled={disabled || busy} icon={<Icon name="plus" size={12} />} onClick={() => {
+        <Button size="sm" data-secret-create aria-expanded={creating} disabled={disabled || busy} icon={<Icon name="plus" size={12} />} onClick={() => {
           // While the form is open this only brings it back into focus; typed text is kept.
           if (creating) sectionRef.current?.querySelector<HTMLInputElement>('[data-secret-alias]')?.focus();
           else openCreate();

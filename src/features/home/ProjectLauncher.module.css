@@ -2,11 +2,11 @@
 /* Business projects follow as their own area. */
 .workspace > [data-business-workspaces] { margin-top: calc(var(--region-gap) - var(--space-2)); }
 
-.directorySurface { display: grid; gap: 0; min-width: 0; overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-xl); background: var(--surface); }
+.directorySurface { display: grid; gap: 0; min-width: 0; overflow: hidden; border-block: 1px solid var(--line); }
 .directorySurface:empty { display: none; }
 
 /* Resume by session id opens from the heading. */
-.quick { border: 1px solid var(--line); border-radius: var(--radius-xl); background: var(--surface); }
+.quick { border-radius: var(--radius-lg); background: var(--surface-2); }
 .quickContent { display: grid; gap: var(--space-3); min-width: 0; padding: var(--space-4); }
 .quickContent > div:first-child { display: grid; gap: var(--space-0_5); }
 .quickContent > div:first-child strong { font-size: var(--fs-body); font-weight: var(--fw-semibold); }
@@ -32,16 +32,17 @@
    directories stay scannable, and only a page of rows is rendered at a time. */
 .projectList { display: grid; gap: 0; min-width: 0; padding: 0; container: project-list / inline-size; }
 .projectList + .projectList { border-top: 1px solid var(--line); }
-.project { position: relative; display: grid; gap: var(--space-2); min-width: 0; padding: var(--space-2) var(--space-3) var(--space-2) var(--space-3_5); border-radius: 0; transition: background-color var(--fast) var(--ease); }
+.project { position: relative; display: grid; gap: var(--space-2); min-width: 0; padding: var(--space-2) var(--space-2) var(--space-2) var(--row-pad-x); border-radius: 0; transition: background-color var(--fast) var(--ease); }
 .project + .project::before { content: ''; position: absolute; top: 0; right: 0; left: 0; height: 1px; background: var(--line); pointer-events: none; }
 .project:hover, .project:focus-within { background: var(--row-hover); }
 .project:focus-visible { outline: var(--focus-ring); outline-offset: -2px; }
-.repair, .spotlight, .repair:hover, .spotlight:hover { background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent); }
+/* The row another page pointed at. */
+.repair, .spotlight, .repair:hover, .spotlight:hover { background: var(--selected); }
 .main { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--space-3); min-width: 0; min-height: 40px; }
-.identity { display: grid; grid-template-columns: auto minmax(0, 1fr); grid-template-areas: "title title" "context meta"; align-items: center; gap: var(--space-0_5) var(--space-2); min-width: 0; }
+.identity { display: grid; grid-template-columns: minmax(0, auto) minmax(56%, 1fr); grid-template-areas: "title title" "context meta"; align-items: center; gap: var(--space-0_5) var(--space-2); min-width: 0; }
 /* Whole-pixel line boxes keep every row the same integer height, so scroll positions restore exactly. */
 .projectTitle { grid-area: title; display: flex; align-items: center; gap: var(--space-2); min-width: 0; height: 22px; line-height: 22px; }
-.projectIcon { display: grid; flex: none; place-items: center; width: 22px; height: 22px; color: var(--accent); }
+.projectIcon { display: grid; flex: none; place-items: center; width: 22px; height: 22px; color: var(--text-3); }
 .projectTitle strong { min-width: 0; overflow: hidden; font-size: var(--fs-body); font-weight: var(--fw-semibold); text-overflow: ellipsis; white-space: nowrap; }
 .stateBadge { flex: none; }
 .contextLine, .metaLine { display: flex; align-items: center; gap: var(--space-2); min-width: 0; height: 18px; line-height: 18px; }
@@ -59,12 +60,13 @@
 .metaLine::before { content: '·'; flex: none; color: var(--text-3); }
 .cardPath { min-width: 0; overflow: hidden; color: var(--text-3); font-family: var(--font-mono); font-size: var(--fs-micro); text-overflow: ellipsis; white-space: nowrap; }
 .lastUsed { flex: none; margin-left: auto; padding-left: var(--space-2); color: var(--text-3); font-size: var(--fs-micro); white-space: nowrap; }
-.remoteProject .projectIcon { color: var(--info, var(--accent)); }
+.remoteProject .projectIcon { color: var(--info); }
 /* Remote rows keep fixed columns: badge, tool and host have the same width on every row, so the host
    truncates the same way and every path starts at the same x whatever the tool name is. */
 .remoteProject .identity { grid-template-columns: minmax(0, min(30em, 56%)) minmax(0, 1fr); }
 .remoteProject .contextLine { display: grid; grid-template-columns: auto minmax(0, 8.5em) minmax(0, 1fr); max-width: none; }
 .remoteProject .contextTool { width: 100%; }
+.remoteProject .metaLine::before { content: none; }
 /* Heading: the item count and, when it applies, the one project-default YOLO badge. */
 .headingBadges { display: inline-flex; align-items: center; gap: var(--space-1_5); }
 /* A row's own mode, shown only when it differs from the default stated in the heading. */
@@ -74,23 +76,6 @@
 .controls .toolSelect { width: 168px; min-width: 0; }
 .controls .toolSelect > button { min-height: var(--control-h-sm); font-size: var(--fs-caption); }
 .controls .actions { flex-wrap: nowrap; justify-content: flex-end; }
-/* Row launch split button stays calm secondary at rest, gaining emerald emphasis on row or button hover/focus. */
-.project:hover .launchSplit > button[data-variant="secondary"]:not(:disabled),
-.project:focus-within .launchSplit > button[data-variant="secondary"]:not(:disabled),
-.project:hover .launchSplit > :last-child > button:not(:disabled),
-.project:focus-within .launchSplit > :last-child > button:not(:disabled) {
-  border-color: var(--accent-line);
-  background-color: var(--accent-soft);
-  color: var(--accent-ink);
-}
-.project:hover .launchSplit > button[data-variant="secondary"]:hover:not(:disabled),
-.project:focus-within .launchSplit > button[data-variant="secondary"]:hover:not(:disabled),
-.project:hover .launchSplit > :last-child > button:hover:not(:disabled),
-.project:focus-within .launchSplit > :last-child > button:hover:not(:disabled) {
-  border-color: var(--accent-border);
-  background-color: var(--accent-fill);
-  color: var(--on-accent);
-}
 /* Secondary actions stay softly discoverable at rest, reaching full contrast on row hover/focus. */
 .pin, .rowActionIcon { color: var(--text-3); }
 .pin[data-pinned], .pin[data-pinned]:hover:not(:disabled) { color: var(--warning); }
@@ -122,8 +107,8 @@
 
 /* No standalone directory is the normal case for people who work in business projects: one calm
    compact card with the add action, never competing with the business project list below. */
-.emptyProjects { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); padding: var(--space-2_5) var(--space-3_5); background: color-mix(in srgb, var(--surface) 72%, var(--bg)); }
-.emptyIcon { display: grid; place-items: center; flex: none; width: 30px; height: 30px; border-radius: var(--radius); background: var(--accent-soft); color: var(--accent-ink); }
+.emptyProjects { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); padding: var(--space-2_5) var(--row-pad-x); }
+.emptyIcon { display: grid; place-items: center; flex: none; width: 30px; height: 30px; border-radius: var(--radius); background: var(--surface-3); color: var(--text-2); }
 .emptyCopy { display: flex; flex-wrap: wrap; align-items: baseline; flex: 1 1 240px; gap: var(--space-0_5) var(--space-2); min-width: 0; }
 .emptyCopy strong { font-size: var(--fs-body); font-weight: var(--fw-semibold); }
 .emptyCopy span { color: var(--text-3); font-size: var(--fs-caption); line-height: 1.5; }
@@ -131,7 +116,7 @@
 .hint { padding-left: var(--space-2); color: var(--text); font-size: var(--fs-caption); line-height: 1.55; box-shadow: inset 2px 0 0 var(--warning); }
 .note { margin: 0; color: var(--text); font-size: var(--fs-body); }
 .extra { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding-top: var(--space-2); border-top: 1px solid var(--line); }
-.extra[data-tone="pending"] { padding: var(--space-2) var(--space-2_5); border-top: 0; border-radius: var(--radius-sm); background: var(--accent-soft); }
+.extra[data-tone="pending"] { padding: var(--space-2) var(--space-2_5); border-top: 0; border-radius: var(--radius-sm); background: var(--surface-3); }
 .extra[data-tone="pending"] > span { padding-left: var(--space-2); box-shadow: inset 2px 0 0 var(--accent); }
 .extra > span { flex: 1 1 180px; color: var(--text); font-size: var(--fs-caption); line-height: 1.5; }
 .extra label { display: grid; flex: 1 1 100%; gap: var(--space-1_5); min-width: 0; color: var(--text); font-size: var(--fs-control); font-weight: var(--fw-medium); }
@@ -168,7 +153,7 @@
 .errorTitle { font-weight: var(--fw-semibold); }
 .errorAction, .errorAction:hover:not(:disabled) { flex: none; border-color: var(--danger-line); color: var(--danger); }
 .errorHint { flex: 1 1 auto; min-width: 0; color: var(--text-2); font-size: var(--fs-micro); }
-.feedback { border-color: var(--accent-line); background: var(--accent-soft); color: var(--text); }
+.feedback { border-color: transparent; background: var(--surface-3); color: var(--text); }
 @container launcher (min-width: 620px) {
   .quickContent { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); }
   .quickContent > div:first-child, .quickContent .actions { grid-column: 1 / -1; }

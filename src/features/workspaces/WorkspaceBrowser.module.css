@@ -37,13 +37,13 @@
    puts them into shared columns. The rows scroll with the page and render in steps, so each keeps its
    real height and a saved scroll position stays exact. */
 .list { display: grid; min-width: 0; }
-.row { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "name primary" "details actions"; align-items: center; align-content: start; gap: var(--space-0_5) var(--space-2); min-width: 0; padding: var(--space-1_5) var(--space-1_5) var(--space-1_25) var(--space-3); transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease); }
+.row { position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "name primary" "details actions"; align-items: center; align-content: start; gap: var(--space-0_5) var(--space-2); min-width: 0; padding: var(--space-1_5) var(--space-1_5) var(--space-1_25) var(--row-pad-x); transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease); }
 .list[data-view="grid"] { grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); gap: var(--space-1_5) var(--space-2); }
 .list[data-view="grid"] > .row { border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface); }
 .list[data-view="grid"] > .row:hover,
 .list[data-view="grid"] > .row:focus-within { border-color: var(--control-line-hover); }
 .list[data-view="grid"] > .row[data-state="unavailable"] { border-color: var(--danger-line); }
-.list[data-view="list"] { overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-xl); background: var(--surface); }
+.list[data-view="list"] { overflow: hidden; border-block: 1px solid var(--line); }
 .list[data-view="list"] > .row { border-top: 1px solid var(--line); }
 .list[data-view="list"] > .row:first-child { border-top-color: transparent; }
 .list[data-view="list"] > .row:hover,
@@ -85,16 +85,16 @@
 /* One launch control per row stays quiet until its row is the one in use. */
 .launch button:not(:disabled), button.launch:not(:disabled) { border-color: var(--line); background-color: transparent; color: var(--text-2); }
 .row:hover .launch button:not(:disabled), .row:focus-within .launch button:not(:disabled),
-.row:hover button.launch:not(:disabled), .row:focus-within button.launch:not(:disabled) { border-color: var(--accent-line); background-color: var(--accent-soft); color: var(--accent-ink); }
+.row:hover button.launch:not(:disabled), .row:focus-within button.launch:not(:disabled) { border-color: var(--control-line); background-color: var(--surface); color: var(--text); }
 .row .launch button:hover:not(:disabled),
-.row button.launch:hover:not(:disabled) { border-color: var(--accent-border); background-color: var(--accent-fill); color: var(--on-accent); }
+.row button.launch:hover:not(:disabled) { border-color: var(--control-line-hover); background-color: var(--surface-hover); }
 .currentTool { margin-left: auto; padding-left: var(--space-3); color: var(--text-3); font-size: var(--fs-caption); }
 .more { display: flex; justify-content: center; }
 
 /* A card leaves the path to its tooltip unless it is what identifies the repository. */
 .list[data-view="grid"] .path:not([data-essential]) { display: none; }
 /* Wide list: one line per repository in shared columns (name, path, branch, last used, actions, launch). */
-@container workspace (min-width: 760px) {
+@container workspace (min-width: 640px) {
   .list[data-view="list"] { --row-columns: minmax(0, 5fr) minmax(0, 4fr) fit-content(180px) auto auto auto; grid-template-columns: var(--row-columns); column-gap: var(--space-3); }
   .list[data-view="list"] > .row { grid-column: span 6; grid-template-columns: subgrid; grid-template-areas: none; align-content: center; min-height: calc(var(--row-h) + 1px); padding-block: var(--space-0_5); }
   .list[data-view="list"] > .row > .name { grid-area: 1 / 1; }
@@ -105,6 +105,10 @@
   .list[data-view="list"] .used { grid-area: 1 / 4; justify-self: end; color: var(--text-3); }
   .list[data-view="list"] > .row > .rowActions { grid-area: 1 / 5; align-self: center; }
   .list[data-view="list"] > .row > .primary { grid-area: 1 / 6; align-self: center; }
+}
+/* Between the two-line row and the full one: the path stays in the tooltip unless it identifies the repository. */
+@container workspace (min-width: 640px) and (max-width: 759.98px) {
+  .list[data-view="list"] .path:not([data-essential]) { display: none; }
 }
 /* Very wide: two such lists side by side instead of one long line. */
 @container workspace (min-width: 1280px) {
@@ -123,8 +127,8 @@
 div.empty { display: flex; align-items: center; justify-content: center; gap: var(--space-2); }
 
 /* No project yet: a single compact band bar so Home reveals more content above the fold. */
-.introBar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); min-width: 0; padding: var(--space-2) var(--space-3_5); border: 1px solid var(--line); border-radius: var(--radius-xl); background: color-mix(in srgb, var(--surface) 72%, var(--bg)); }
-.introIcon { display: grid; flex: none; place-items: center; width: 30px; height: 30px; border-radius: var(--radius); background: var(--accent-soft); color: var(--accent-ink); }
+.introBar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); min-width: 0; padding: var(--row-pad-x) var(--card-pad); border-radius: var(--radius-lg); background: var(--surface-2); }
+.introIcon { display: grid; flex: none; place-items: center; width: 30px; height: 30px; border-radius: var(--radius); background: var(--surface-3); color: var(--text-2); }
 .introCopy { display: flex; flex-wrap: wrap; align-items: baseline; flex: 1 1 220px; gap: var(--space-0_5) var(--space-2); min-width: 0; }
 .introCopy strong { font-size: var(--fs-body); font-weight: var(--fw-semibold); color: var(--text); }
 .introCopy span { color: var(--text-3); font-size: var(--fs-caption); line-height: 1.5; }
@@ -137,7 +141,7 @@ div.empty { display: flex; align-items: center; justify-content: center; gap: va
 .dismiss:focus-visible { outline: var(--focus-ring); }
 .warning { border-color: var(--warning-line); background: var(--warning-soft); }
 .warning > svg { flex: none; color: var(--warning); }
-.notice { border-color: var(--success-line); background: var(--success-soft); }
+.notice { border-color: transparent; background: var(--surface-3); }
 
 /* Dialogs */
 .form { display: grid; gap: var(--space-3); min-width: 0; }

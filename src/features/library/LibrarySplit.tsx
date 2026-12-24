@@ -5,7 +5,7 @@ import { ListRow } from '../../components/ui';
 import styles from './LibrarySplit.module.css';
 
 /** Content width from which a list keeps the detail of its current item beside it. */
-export const LIBRARY_SPLIT_MIN = 1280;
+export const LIBRARY_SPLIT_MIN = 1100;
 
 /** Follows the container, not the window: the page may share the window with other panels. */
 export function useLibrarySplit(container: RefObject<HTMLElement | null>): boolean {
@@ -73,8 +73,10 @@ export function LibrarySplit({ label, rows, currentId, onPick, onEdit, busy, foo
     if (!node || !parent) return;
     const measure = () => {
       if (!node.offsetWidth) return;
-      const scrolled = node.closest('main')?.scrollTop ?? 0;
-      node.style.setProperty('--split-top', `${Math.round(node.getBoundingClientRect().top + scrolled)}px`);
+      // From the top of the page card, which is what --page-h measures.
+      const card = node.closest('main');
+      const origin = card ? card.getBoundingClientRect().top - card.scrollTop : 0;
+      node.style.setProperty('--split-top', `${Math.round(node.getBoundingClientRect().top - origin)}px`);
     };
     measure();
     if (typeof ResizeObserver === 'undefined') return;

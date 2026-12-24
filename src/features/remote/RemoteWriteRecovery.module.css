@@ -13,7 +13,6 @@
   justify-content: space-between;
   gap: var(--space-2_5) var(--space-3);
   padding: var(--space-2_5) var(--space-3_5);
-  border: 1px solid var(--line);
   border-radius: var(--radius-lg);
   background: var(--surface-2);
 }
@@ -32,8 +31,8 @@
   width: 32px;
   height: 32px;
   border-radius: var(--radius-sm);
-  background: var(--accent-soft);
-  color: var(--accent-ink);
+  background: var(--surface-3);
+  color: var(--text-2);
 }
 
 .hostCopy {
@@ -131,7 +130,6 @@
   gap: var(--space-1);
   min-width: 0;
   padding: var(--space-2) var(--space-2_5);
-  border: 1px solid var(--line);
   border-radius: var(--radius-sm);
   background: var(--surface-2);
 }

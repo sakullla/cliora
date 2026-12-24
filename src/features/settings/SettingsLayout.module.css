@@ -10,6 +10,8 @@
   padding: 0;
   border: 1px solid var(--line-strong);
   border-radius: var(--dialog-radius);
+  /* One white sheet: what a panel paints with --bg (sticky bars) continues it. */
+  --bg: var(--surface);
   background: var(--bg);
   color: var(--text);
   box-shadow: var(--shadow-lg);
@@ -76,11 +78,9 @@
   display: grid;
   place-items: center;
   flex: none;
-  width: 28px;
-  height: 28px;
-  border-radius: var(--radius);
-  background: var(--accent-soft);
-  color: var(--accent-ink);
+  width: 20px;
+  height: 20px;
+  color: var(--text-2);
 }
 
 .modalTitle {
@@ -144,24 +144,23 @@
   outline-offset: -2px;
 }
 .item[aria-selected='true'] {
-  background: var(--sidebar-active);
+  background: var(--selected);
   color: var(--text);
-  box-shadow: var(--sidebar-active-ring);
+}
+.item[aria-selected='true'] strong {
+  font-weight: var(--fw-semibold);
 }
 .glyph {
   display: grid;
   flex: none;
   place-items: center;
-  width: 26px;
-  height: 26px;
-  border-radius: var(--radius-sm);
-  background: var(--surface-2);
+  width: 20px;
+  height: 20px;
   color: var(--text-3);
-  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
+  transition: color var(--fast) var(--ease);
 }
 .item[aria-selected='true'] .glyph {
-  background: var(--accent-soft);
-  color: var(--accent-ink);
+  color: var(--text);
 }
 .text {
   display: grid;
@@ -172,21 +171,13 @@
 .text strong {
   overflow: hidden;
   font-size: var(--fs-control);
-  font-weight: var(--fw-semibold);
+  font-weight: var(--fw-medium);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* Hints wrap to at most two lines; the full text stays in the row's title. */
+/* The stage header says what the open category holds; here the hint is the row's tooltip. */
 .text small {
-  display: -webkit-box;
-  overflow: hidden;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
-  line-clamp: 2;
-  color: var(--text-3);
-  font-size: var(--fs-micro);
-  line-height: 1.4;
-  white-space: normal;
+  display: none;
 }
 
 /* ---------- Right content stage ---------- */
@@ -205,7 +196,6 @@
   gap: var(--space-4);
   flex: none;
   padding: calc(var(--panel-pad) - var(--space-1)) var(--page-gutter);
-  border-bottom: 1px solid var(--line);
   background: var(--surface);
 }
 .stageCopy {
@@ -260,7 +250,7 @@
 .panel {
   display: grid;
   align-content: start;
-  gap: var(--region-gap);
+  gap: var(--group-gap);
   min-width: 0;
 }
 
@@ -302,8 +292,8 @@
 }
 .resultList {
   display: grid;
-  gap: var(--space-2);
-  margin: 0;
+  gap: var(--space-0_5);
+  margin: 0 calc(var(--row-pad-x) * -1);
   padding: 0;
   list-style: none;
 }
@@ -315,22 +305,21 @@
   width: 100%;
   min-width: 0;
   height: auto;
-  padding: var(--space-2_5) var(--space-3_5);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-lg);
-  background: var(--surface);
+  padding: var(--space-2) var(--row-pad-x);
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
   color: var(--text);
   text-align: left;
   box-shadow: none;
-  transition: border-color var(--fast) var(--ease), background-color var(--fast) var(--ease);
+  transition: background-color var(--fast) var(--ease);
 }
-.resultRow:hover:not(:disabled),
-.resultRow[data-active] {
-  border-color: var(--accent-line);
-  background: var(--surface-2);
+.resultRow:hover:not(:disabled) {
+  background: var(--row-hover);
 }
-.resultRow[data-active] {
-  box-shadow: inset 2px 0 0 var(--accent);
+.resultRow[data-active],
+.resultRow[data-active]:hover:not(:disabled) {
+  background: var(--selected);
 }
 .resultIcon {
   display: grid;
@@ -339,8 +328,8 @@
   width: 34px;
   height: 34px;
   border-radius: var(--radius);
-  background: var(--surface-2);
-  color: var(--accent);
+  background: var(--surface-3);
+  color: var(--text-2);
 }
 .resultBody {
   display: grid;
@@ -378,15 +367,17 @@
   font-weight: var(--fw-medium);
 }
 .resultRow[data-active] .resultAction {
-  color: var(--accent);
+  color: var(--text);
 }
 .mark {
   padding: 0 var(--space-0_5);
   border-radius: var(--radius-xs);
-  background: var(--accent-soft);
-  color: var(--accent-ink);
+  background: transparent;
+  color: var(--text);
   font-weight: var(--fw-semibold);
-  text-decoration: none;
+  text-decoration: underline;
+  text-decoration-color: var(--text-3);
+  text-underline-offset: 3px;
 }
 
 /* ---------- Narrow viewport: top search + horizontal pill tabs ---------- */
@@ -470,15 +461,8 @@
     padding: var(--space-1_5) var(--space-2_5);
     white-space: nowrap;
   }
-  .glyph {
-    width: 24px;
-    height: 24px;
-  }
   .text strong {
     overflow: visible;
-  }
-  .text small {
-    display: none;
   }
   .body {
     padding: var(--settings-scroll-pad-top) var(--space-4) var(--settings-scroll-pad-bottom);

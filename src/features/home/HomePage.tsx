@@ -72,8 +72,7 @@ export function HomePage({
     <PageHeader
       compact
       title={title}
-      subtitle={subtitle}
-      eyebrow={<><span className="page-eyebrow-dot" aria-hidden="true" />{t(`home.hero.${greetingPart()}`)}<span aria-hidden="true">·</span><time>{today}</time></>}
+      subtitle={`${t(`home.hero.${greetingPart()}`)} · ${today} · ${subtitle}`}
       actions={onNewSession && <Button variant="primary" icon={<Icon name="plus" size={15} />} title={`${t('home.hero.newSessionTitle')} (${altLabel}+N)`} aria-keyshortcuts="Alt+N" onClick={onNewSession}>{t('home.hero.newSession')}</Button>}
     />
     {onboarding && <OnboardingCard {...onboarding} onGoLaunch={revealLaunchArea} />}

@@ -92,8 +92,7 @@
   align-items: center;
   gap: var(--space-2);
   padding: var(--space-1_5) var(--space-1_5) var(--space-1_5) var(--space-3);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius);
   background: var(--surface-2);
   min-width: 0;
 }
@@ -111,7 +110,7 @@
 }
 
 .linkText:hover {
-  color: var(--accent-ink);
+  color: var(--text);
   text-decoration: underline;
 }
 
@@ -122,8 +121,7 @@
   flex-wrap: wrap;
   gap: var(--space-2);
   padding: var(--space-2) var(--space-2_5) var(--space-2) var(--space-3);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius);
   background: var(--surface-2);
 }
 
@@ -161,7 +159,6 @@
 .codeText {
   display: block;
   padding: var(--space-2) var(--space-2_5);
-  border: 1px solid var(--line);
   border-radius: var(--radius);
   background: var(--surface-2);
   color: var(--text);
@@ -221,7 +218,6 @@
   justify-content: space-between;
   gap: var(--space-2);
   padding: var(--space-2) var(--space-2_5);
-  border: 1px solid var(--line);
   border-radius: var(--radius);
   background: var(--surface-2);
   font-size: var(--fs-caption);
@@ -241,8 +237,7 @@
   display: grid;
   gap: var(--space-2);
   padding: var(--space-3);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-lg);
+  border-radius: var(--radius);
   background: var(--surface-2);
 }
 
@@ -266,9 +261,8 @@
   flex-wrap: wrap;
   gap: var(--space-3);
   padding: var(--space-3_5) var(--space-4);
-  border: 1px solid var(--accent-line);
-  border-radius: var(--radius-xl);
-  background: var(--accent-soft);
+  border-radius: var(--radius-lg);
+  background: var(--surface-2);
   color: var(--text);
 }
 
@@ -284,7 +278,7 @@
   gap: var(--space-1_5);
   font-size: var(--fs-body);
   font-weight: var(--fw-semibold);
-  color: var(--accent-ink);
+  color: var(--text);
 }
 
 .successCopy p {
@@ -307,7 +301,6 @@
   align-items: center;
   gap: var(--space-2);
   padding: var(--space-1_5) var(--space-2);
-  border: 1px solid var(--line);
   border-radius: var(--radius);
   background: var(--surface-2);
   min-width: 0;
@@ -327,9 +320,8 @@
   justify-items: center;
   gap: var(--space-1_5);
   padding: var(--space-6) var(--space-4);
-  border: 1px dashed var(--line-strong);
-  border-radius: var(--radius-xl);
-  background: var(--surface);
+  border-radius: var(--radius-lg);
+  background: var(--surface-2);
   text-align: center;
 }
 
