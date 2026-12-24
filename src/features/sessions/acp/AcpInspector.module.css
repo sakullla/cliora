@@ -169,7 +169,7 @@
 
 .headTitle > svg {
   flex: none;
-  color: var(--accent);
+  color: var(--text-3);
 }
 
 .headTitle > strong,
@@ -193,6 +193,8 @@
   width: 100%;
   max-width: 100%;
 }
+/* The two views fill the track, each as wide as its name needs. */
+.viewTabs > button[role='tab'] { flex: 1 1 auto; }
 
 .iconBtn,
 .miniIconBtn {
@@ -252,10 +254,10 @@
   height: 26px;
   min-height: 0;
   padding: 0 var(--space-2);
-  border: 1px solid color-mix(in srgb, var(--accent) 34%, var(--line));
+  border: 1px solid var(--control-line);
   border-radius: var(--radius-pill);
-  background: var(--accent-soft);
-  color: var(--accent-ink);
+  background: var(--acp-surface);
+  color: var(--text);
   font: inherit;
   font-size: var(--fs-micro);
   font-weight: var(--fw-semibold);
@@ -265,8 +267,8 @@
 }
 
 .twiglaneBtn:hover:not(:disabled) {
-  border-color: color-mix(in srgb, var(--accent) 56%, var(--line));
-  background: color-mix(in srgb, var(--accent) 16%, transparent);
+  border-color: var(--control-line-hover);
+  background: var(--surface-hover);
 }
 
 .twiglaneBtn[aria-expanded='false']:not(:hover) {
@@ -640,8 +642,8 @@
 }
 
 .rewindOption[data-checked] {
-  border-color: color-mix(in srgb, var(--accent) 55%, var(--line));
-  background: color-mix(in srgb, var(--accent) 6%, transparent);
+  border-color: transparent;
+  background: var(--selected);
 }
 
 .rewindOption[data-disabled] {
@@ -743,7 +745,7 @@
 
 .diffBackBtn:hover {
   background: var(--row-hover);
-  color: var(--accent);
+  color: var(--text);
   box-shadow: none;
 }
 
@@ -815,8 +817,8 @@
 }
 
 .diffFilePill[data-selected] {
-  background: color-mix(in srgb, var(--accent) 15%, transparent);
-  color: var(--accent-ink);
+  background: var(--selected);
+  color: var(--text);
   font-weight: var(--fw-semibold);
 }
 
@@ -959,41 +961,41 @@
 .diffRowRefined[data-diff-hunk-active='true'],
 .diffSplitRowRefined[data-diff-hunk-active='true'] {
   position: relative;
-  box-shadow: inset 3px 0 0 var(--accent);
+  box-shadow: inset 3px 0 0 var(--text-2);
 }
 
 .diffRowRefined[data-diff-hunk-active='true'][data-diff-hunk-start='true'],
 .diffSplitRowRefined[data-diff-hunk-active='true'][data-diff-hunk-start='true'] {
   box-shadow:
-    inset 3px 0 0 var(--accent),
-    inset 0 1px 0 color-mix(in srgb, var(--accent) 52%, transparent);
+    inset 3px 0 0 var(--text-2),
+    inset 0 1px 0 color-mix(in srgb, var(--text-2) 52%, transparent);
 }
 
 .diffRowRefined[data-diff-hunk-active='true'][data-diff-hunk-end='true'],
 .diffSplitRowRefined[data-diff-hunk-active='true'][data-diff-hunk-end='true'] {
   box-shadow:
-    inset 3px 0 0 var(--accent),
-    inset 0 -1px 0 color-mix(in srgb, var(--accent) 52%, transparent);
+    inset 3px 0 0 var(--text-2),
+    inset 0 -1px 0 color-mix(in srgb, var(--text-2) 52%, transparent);
 }
 
 .diffRowRefined[data-diff-hunk-active='true'][data-diff-hunk-start='true'][data-diff-hunk-end='true'],
 .diffSplitRowRefined[data-diff-hunk-active='true'][data-diff-hunk-start='true'][data-diff-hunk-end='true'] {
   box-shadow:
-    inset 3px 0 0 var(--accent),
-    inset 0 1px 0 color-mix(in srgb, var(--accent) 52%, transparent),
-    inset 0 -1px 0 color-mix(in srgb, var(--accent) 52%, transparent);
+    inset 3px 0 0 var(--text-2),
+    inset 0 1px 0 color-mix(in srgb, var(--text-2) 52%, transparent),
+    inset 0 -1px 0 color-mix(in srgb, var(--text-2) 52%, transparent);
 }
 
 .diffRowRefined[data-diff-hunk-active='true'][data-op='insert'] {
-  background: color-mix(in srgb, var(--accent) 10%, var(--acp-diff-add-bg));
+  background: color-mix(in srgb, var(--text) 5%, var(--acp-diff-add-bg));
 }
 
 .diffRowRefined[data-diff-hunk-active='true'][data-op='delete'] {
-  background: color-mix(in srgb, var(--accent) 10%, var(--acp-diff-del-bg));
+  background: color-mix(in srgb, var(--text) 5%, var(--acp-diff-del-bg));
 }
 
 .diffSplitRowRefined[data-diff-hunk-active='true'] {
-  background: color-mix(in srgb, var(--accent) 7%, transparent);
+  background: color-mix(in srgb, var(--text) 4%, transparent);
 }
 
 .diffLineNoRefined {
@@ -1053,8 +1055,8 @@
   max-width: 100%;
   padding: 0 var(--space-1_5);
   border-radius: var(--radius-pill);
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
-  color: var(--accent-ink);
+  background: var(--surface-3);
+  color: var(--text-2);
   font-family: var(--font-mono);
   font-size: var(--fs-micro);
   font-weight: var(--fw-medium);
@@ -1396,8 +1398,8 @@
   flex-direction: column;
   gap: var(--space-1_5);
   padding: var(--space-1_5) var(--space-3);
-  border-bottom: 1px solid color-mix(in srgb, var(--accent) 28%, var(--line));
-  background: color-mix(in srgb, var(--accent) 7%, var(--acp-canvas));
+  border-bottom: 1px solid var(--line);
+  background: var(--acp-surface-subtle);
 }
 
 .commentsBarMain {
@@ -1421,7 +1423,7 @@
   border: 0;
   border-radius: var(--radius-xs);
   background: transparent;
-  color: var(--accent);
+  color: var(--text);
   font: inherit;
   font-size: var(--fs-micro);
   font-weight: var(--fw-semibold);
@@ -1429,7 +1431,7 @@
 }
 
 .commentsBarToggle:hover {
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  background: var(--row-hover);
   box-shadow: none;
 }
 
@@ -1577,7 +1579,7 @@
   padding: 0;
   border: 0;
   background: transparent;
-  color: var(--accent);
+  color: var(--text-2);
   font-weight: var(--fw-medium);
   text-align: left;
   cursor: pointer;
@@ -1640,9 +1642,9 @@
 }
 
 .followBtn[data-active='true'] {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-  color: var(--accent-ink);
+  border-color: transparent;
+  background: var(--selected);
+  color: var(--text);
 }
 
 .followBtn[data-paused='true'] {
@@ -1657,8 +1659,8 @@
   justify-content: space-between;
   gap: var(--space-2);
   padding: var(--space-1_5) var(--space-3);
-  border-bottom: 1px solid color-mix(in srgb, var(--accent) 35%, var(--line));
-  background: color-mix(in srgb, var(--accent) 9%, var(--acp-surface));
+  border-bottom: 1px solid var(--line);
+  background: var(--acp-surface-subtle);
   font-size: var(--fs-micro);
   color: var(--text);
 }
@@ -1726,9 +1728,9 @@
 }
 
 .subagentChip[data-active] {
-  border-color: color-mix(in srgb, var(--accent) 44%, var(--line));
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
-  color: var(--accent-ink);
+  border-color: transparent;
+  background: var(--selected);
+  color: var(--text);
   font-weight: var(--fw-medium);
 }
 
@@ -1782,7 +1784,7 @@
 
 .subagentCrumbBtn:hover {
   background: var(--row-hover);
-  color: var(--accent-ink);
+  color: var(--text);
 }
 
 .subagentCrumbSep {
@@ -1912,6 +1914,7 @@
   flex-direction: column;
   min-width: 0;
   min-height: 0;
+  position: relative;
   overflow: hidden;
 }
 
@@ -1942,130 +1945,122 @@
 
 .stepsToolbar {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-  padding: var(--space-2) var(--space-3);
+  gap: var(--space-1_5);
+  padding: var(--space-1_5) var(--space-2);
   border-bottom: 1px solid var(--line);
   background: var(--acp-surface);
 }
 
-.stepsTurnPills {
-  display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-1);
+/* Previous, the shown turn, next: one row whatever the number of turns. */
+.turnPicker { display: flex; flex: 1 1 auto; align-items: center; gap: var(--space-0_5); min-width: 0; }
+.turnPicker > button { flex: none; width: 24px; }
+.turnPicker > button[aria-disabled] { opacity: .4; cursor: default; }
+.turnSelect { flex: 1 1 0; }
+.turnSelect [data-select-trigger] {
+  min-height: var(--control-h-sm);
+  padding-right: var(--space-6);
+  padding-left: var(--space-2);
+  background-position: right 7px center;
+  font-size: var(--fs-caption);
+  font-weight: var(--fw-medium);
 }
-
-.stepsTurnPill {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  min-height: 24px;
-  padding: 0 var(--space-2);
-  border: 1px solid var(--line);
-  border-radius: var(--acp-pill-radius);
-  background: transparent;
-  color: var(--text-2);
-  font: inherit;
-  font-size: var(--fs-micro);
-  cursor: pointer;
-}
-.stepsTurnPill[data-active] {
-  border-color: var(--accent-line);
-  background: var(--accent-soft);
-  color: var(--accent-ink);
-  font-weight: var(--fw-semibold);
-}
-.stepsTurnPill em { font-style: normal; opacity: 0.72; }
+/* The question gives way; how many steps, and how many failed, stay. */
+.turnSelect [data-select-trigger] small { flex: none; }
+.turnSelect [data-select-trigger] span:has(> small) > span { min-width: 0; }
+.turnNumber { color: var(--text-3); font-size: var(--fs-caption); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.turnNumber > [aria-hidden] { display: none; }
 
 .stepsSubagentJump {
+  flex: none;
   display: inline-flex;
   align-items: center;
   gap: var(--space-1);
-  min-height: 24px;
+  min-height: var(--control-h-sm);
   padding: 0 var(--space-2);
-  border: 1px solid var(--line);
+  border: 1px solid transparent;
   border-radius: var(--radius-sm);
-  background: var(--acp-surface-subtle);
+  background: transparent;
   color: var(--text-2);
   font: inherit;
   font-size: var(--fs-micro);
   font-weight: var(--fw-medium);
   cursor: pointer;
 }
-.stepsSubagentJump:hover { border-color: var(--line-strong); color: var(--text); }
+.stepsSubagentJump:hover { color: var(--text); background: var(--row-hover); }
 
 .stepsList {
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
-  gap: var(--space-1_5);
+  gap: 1px;
   min-width: 0;
   min-height: 0;
   overflow-y: auto;
-  padding: var(--space-2_5) var(--space-3);
+  padding: var(--space-1_5) var(--space-2);
 }
 
 .stepsItemCard {
   position: relative;
-  display: flex;
-  align-items: flex-start;
-  gap: var(--space-1);
   min-width: 0;
-  padding: var(--space-1) var(--space-1_5);
-  border: 1px solid var(--line-subtle);
   border-radius: var(--radius);
-  background: var(--acp-surface);
 }
-.stepsItemCard > :first-child { flex: 1 1 auto; min-width: 0; }
+.stepsItemCard:hover { background: var(--row-hover); }
 
+/* Lies over the row's end while the row is in use, so the title has the whole width. */
 .stepsLocateBtn {
+  position: absolute;
+  top: 2px;
+  right: 2px;
   display: inline-grid;
-  flex: none;
   place-items: center;
-  width: 22px;
-  height: 22px;
+  width: 24px;
+  height: 24px;
   padding: 0;
   border: 0;
-  border-radius: var(--radius-xs);
-  background: transparent;
-  color: var(--text-3);
+  border-radius: var(--radius-sm);
+  background: var(--surface-3);
+  color: var(--text-2);
   cursor: pointer;
-  opacity: 0.65;
+  opacity: 0;
 }
 .stepsItemCard:hover .stepsLocateBtn,
-.stepsLocateBtn:focus-visible { opacity: 1; }
-.stepsLocateBtn:hover { background: var(--row-hover); color: var(--text); }
+.stepsItemCard:focus-within .stepsLocateBtn { opacity: 1; }
+.stepsLocateBtn:hover { background: var(--selected-hover); color: var(--text); }
+.stepsLocateBtn:focus-visible { outline: var(--focus-ring); outline-offset: 1px; }
+@media (hover: none) {
+  .stepsItemCard { padding-right: var(--space-7); }
+  .stepsLocateBtn { opacity: 1; background: transparent; }
+}
+
+/* The way back floats over the end of an older turn; the list keeps room for it. */
+.stepsList[data-older] { padding-bottom: var(--space-12); }
+.turnLatest { position: absolute; right: 0; bottom: var(--space-2_5); left: 0; display: flex; justify-content: center; pointer-events: none; }
+.turnLatest > button { border-color: var(--line-strong); border-radius: var(--radius-pill); background: var(--surface-raised); box-shadow: var(--shadow-md); font-size: var(--fs-caption); pointer-events: auto; }
 
 .stepsSubagentRow {
+  min-height: var(--control-h-sm);
   display: flex;
   align-items: center;
   gap: var(--space-2);
   width: 100%;
   min-width: 0;
-  padding: var(--space-2) var(--space-2_5);
-  border: 1px solid var(--line);
+  padding: var(--space-1) var(--space-1_5);
+  border: 0;
   border-radius: var(--radius);
-  background: var(--acp-surface);
+  background: transparent;
   color: var(--text);
   font: inherit;
   font-size: var(--fs-micro);
   text-align: left;
   cursor: pointer;
 }
-.stepsSubagentRow:hover { border-color: var(--line-strong); background: var(--row-hover); }
+.stepsSubagentRow:hover { background: var(--row-hover); }
 .stepsSubagentTitle { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: var(--fw-medium); }
 .stepsSubagentMeta { flex: none; color: var(--text-3); }
 
-/* An opened step in a narrow drawer gives its body the locate button's column too. */
 @container acp-inspector (max-width: 460px) {
-  .stepsItemCard:has(> [data-open]) > .stepsLocateBtn {
-    position: absolute;
-    top: var(--space-1);
-    right: var(--space-1_5);
-  }
-  .stepsItemCard > [data-open] > button:first-child {
-    padding-right: calc(var(--space-6) + var(--space-0_5));
-  }
+  .turnNumber > :not([aria-hidden]) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .turnNumber > [aria-hidden] { display: inline; }
+  .stepsToolbar[data-turns] .stepsSubagentJumpLabel { display: none; }
 }

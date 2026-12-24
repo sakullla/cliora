@@ -457,3 +457,39 @@ test('R6: expanded process, standalone thought, and step thought fold via >=14px
   expect(headAfterFold.offset).toBeGreaterThanOrEqual(0);
   expect(headAfterFold.offset).toBeLessThanOrEqual(80);
 });
+
+test('the button after content points down to open and up to fold, and a row disclosure turns right to down', async ({ page }) => {
+  const lines = (count: number, word: string) => Array.from({ length: count }, (_, index) => `${word} ${index + 1}`).join('\n');
+  await installAcpMock(page, { conversations: [snapshot({
+    id: 'a1',
+    timeline: [
+      { kind: 'message', id: 'u1', role: 'user', text: lines(60, '要求'), truncated: false, turnId: 'turn-1', subagent: null },
+      toolItem('text', { title: 'npm run a', toolKind: 'execute', status: 'completed', turnId: 'turn-1', content: [{ type: 'text', text: lines(40, 'out'), truncated: false }] }),
+      toolItem('term', { title: 'npm run b', toolKind: 'execute', status: 'completed', turnId: 'turn-1', content: [{ type: 'terminal', terminalId: 'term-1' }] }),
+      agentMessage('reply', lines(124, '结论'), { turnId: 'turn-1' }),
+      { kind: 'turn', id: 'end-1', reason: 'end_turn', turnId: 'turn-1' },
+    ] as never,
+    terminals: [{ terminalId: 'term-1', command: 'npm run b', cwd: null, output: lines(40, 'row'), truncated: false, exitStatus: { exitCode: 0, signal: null }, released: true }],
+  } as never)] });
+  await openWorkbench(page);
+  const body = page.locator('[data-acp-body="a1"]');
+  const process = body.locator('[data-acp-process] button[aria-expanded]').first();
+  const turned = () => process.locator('svg').first().evaluate((node) => getComputedStyle(node).transform !== 'none');
+  await expect(process.locator('svg').first()).toHaveAttribute('data-icon', 'chevronRight');
+  expect(await turned()).toBe(false);
+  await process.click();
+  await expect.poll(turned).toBe(true);
+  for (const id of ['text', 'term']) await body.locator(`[data-item-id="tool:${id}"] button[aria-expanded]`).first().click();
+
+  for (const selector of ['[data-acp-user-expand]', '[data-acp-agent-fold]', '[data-acp-command-expand]', '[data-acp-terminal-expand]']) {
+    const fold = body.locator(selector);
+    await expect(fold).toHaveCount(1);
+    if (await fold.getAttribute('aria-expanded') === 'true') await fold.click();
+    await expect(fold).toHaveAttribute('aria-expanded', 'false');
+    await expect(fold.locator('svg')).toHaveAttribute('data-icon', 'chevronDown');
+    await fold.click();
+    await expect(fold).toHaveAttribute('aria-expanded', 'true');
+    await expect(fold.locator('svg')).toHaveAttribute('data-icon', 'chevronUp');
+  }
+  await expect(body.locator('[data-acp-agent-fold]')).toHaveText('收起内容');
+});

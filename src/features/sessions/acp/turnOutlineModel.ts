@@ -119,6 +119,18 @@ function resolveTurnStatus(
   return 'done';
 }
 
+/** The question of one turn and what follows it, without the file statistics of the full outline. */
+export type TurnPrompt = Pick<TurnOutlineItem, 'turnId' | 'itemId' | 'prompt' | 'itemIds'>;
+
+export function extractTurnPrompts(timeline: readonly AcpTimelineItem[]): TurnPrompt[] {
+  const prompts: TurnPrompt[] = [];
+  for (const item of timeline) {
+    if (isMainUserPrompt(item)) prompts.push({ turnId: item.turnId || item.id, itemId: item.id, prompt: summarizePromptText(item).prompt, itemIds: [item.id] });
+    else prompts[prompts.length - 1]?.itemIds.push(item.id);
+  }
+  return prompts;
+}
+
 /**
  * The conversation's turns, one per main-conversation user prompt, each collecting
  * everything up to the next prompt. Activity before the first prompt belongs to no turn.

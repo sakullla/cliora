@@ -1,6 +1,7 @@
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
+import { FoldButton } from '../../../components/ui';
 import type { AcpTerminal } from '../../../types/acp';
 import { AcpCopyButton } from './AcpCopyButton';
 import { useAcpContextTarget } from './acpContextTarget';
@@ -150,16 +151,12 @@ export function AcpTerminalOutput({ terminalId, terminal, live, active = false, 
       followRef.current = node.scrollHeight - node.scrollTop - node.clientHeight <= 8;
     }}>{text ? renderRuns(text, searchQuery, searchCase) : <span className={styles.muted} data-terminal-state={running ? 'waiting' : 'empty'}>{running ? t('sessions.acpTerminalWaiting') : t('sessions.acpTerminalNoOutput')}</span>}</pre>
     {longOutput && <div className={styles.cmdFoot}>
-      <button
-        type="button"
-        className={styles.cmdFoldToggle}
+      <FoldButton
+        expanded={expanded}
+        className={styles.contentFold}
         data-acp-terminal-expand=""
-        aria-expanded={expanded}
         onClick={() => setExpanded((current) => !current)}
-      >
-        <Icon name={expanded ? 'chevronDown' : 'chevronRight'} size={11} />
-        <span>{expanded ? t('sessions.acpTerminalOutputCollapse') : t('sessions.acpTerminalOutputExpand', { count: lineCount })}</span>
-      </button>
+      >{expanded ? t('sessions.acpTerminalOutputCollapse') : t('sessions.acpTerminalOutputExpand', { count: lineCount })}</FoldButton>
     </div>}
     {error && <p className={styles.error} role="alert">{error}</p>}
   </div>;

@@ -600,7 +600,9 @@ const AcpConversationView = forwardRef<AcpConversationHandle, AcpConversationPro
   const [inspectedProcessId, setInspectedProcessId] = useState<string | null>(null);
   const [inspectedSubagentId, setInspectedSubagentId] = useState<string | null>(null);
   const inspectedSubagentWatchRef = useRef<{ sessionId: string; wasLive: boolean } | null>(null);
-  const [liveProcessVisible, setLiveProcessVisible] = useState(false);
+  /** What the timeline already says about the running turn: its title, or its open steps too. */
+  const [liveProcessVisible, setLiveProcess] = useState<false | 'title' | 'steps'>(false);
+  const setLiveProcessVisible = useCallback((visible: boolean, open = false) => setLiveProcess(visible && (open ? 'steps' : 'title')), []);
   const [followToggleNonce, setFollowToggleNonce] = useState(0);
   const [actionDockExpanded, setActionDockExpanded] = useState(false);
   // ADR-6: the prompt "回到此处" was opened on, and whether its checkpoints are being read.

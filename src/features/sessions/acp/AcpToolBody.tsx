@@ -1,6 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
+import { FoldButton } from '../../../components/ui';
 import { writeClipboard } from '../../../lib/clipboard';
 import type { AcpToolCall, AcpToolContent } from '../../../types/acp';
 import { useAcpCallSnapshot, type AcpTimelineRowState } from './acpRenderCache';
@@ -11,6 +12,7 @@ import { AcpDiff } from './AcpDiff';
 import { AcpImageFileCard, AcpToolImages } from './AcpImagePreview';
 import { AcpTerminalOutput, WrapIcon } from './AcpTerminalOutput';
 import { splitMatchRuns } from './acpSearch';
+import { detailAddsToHeadline, toolDetail } from './toolTitle';
 import { displayPath, formatCommandDuration, terminalText, insideDirectory, locationTarget, parseCommandOutput, shortSessionId, splitImageSources, stripOuterCodeFence, visibleControls, type SessionIdView } from './acpView';
 import styles from './acp.module.css';
 
@@ -215,15 +217,12 @@ function CommandOutputCard({ text, command, truncated, status, searchQuery = '',
         </pre>
       : <p className={styles.cmdEmpty}>{t('sessions.acpTerminalNoOutput')}</p>}
     {(long || truncated) && <div className={styles.cmdFoot}>
-      {long && <button
-        type="button"
-        className={styles.cmdFoldToggle}
-        aria-expanded={all}
+      {long && <FoldButton
+        expanded={all}
+        className={styles.contentFold}
+        data-acp-command-expand=""
         onClick={() => setAll((value) => !value)}
-      >
-        <Icon name={all ? 'chevronDown' : 'chevronRight'} size={11} />
-        <span>{all ? t('sessions.acpShowLess') : t('sessions.acpShowAllLines', { count: parsed.lineCount > 0 ? parsed.lineCount : displayBody.split('\n').length })}</span>
-      </button>}
+      >{all ? t('sessions.acpShowLess') : t('sessions.acpShowAllLines', { count: parsed.lineCount > 0 ? parsed.lineCount : displayBody.split('\n').length })}</FoldButton>}
       {truncated && <span className={styles.truncated}>{t('sessions.acpTruncated')}</span>}
     </div>}
   </div>;
@@ -258,7 +257,7 @@ function FoldedText({ text, truncated, label, searchQuery = '', searchCase = fal
       {cleaned && <AcpCopyButton text={cleaned} label={t('sessions.acpCopyToolOutput')} className={styles.toolPreCopy} />}
     </div>
     {(long || truncated) && <div className={styles.inlineActions}>
-      {long && <button type="button" className={styles.linkAction} aria-expanded={all} onClick={() => setAll((value) => !value)}>{all ? t('sessions.acpShowLess') : t('sessions.acpShowAll')}</button>}
+      {long && <FoldButton expanded={all} className={styles.contentFold} onClick={() => setAll((value) => !value)}>{all ? t('sessions.acpShowLess') : t('sessions.acpShowAll')}</FoldButton>}
       {truncated && <span className={styles.truncated}>{t('sessions.acpTruncated')}</span>}
     </div>}
   </div>;
@@ -357,12 +356,19 @@ export function AcpToolBody({
     </div>;
   };
 
+  // The line above names the call in short; the whole command, or patch, opens here as written.
+  const terminal = call.content.find((content) => content.type === 'terminal');
+  const terminalCommand = terminal?.type === 'terminal' ? acpTerminal(snapshot, terminal.terminalId)?.command : undefined;
+  const detail = useMemo(() => toolDetail(call, terminalCommand), [call, terminalCommand]);
+  const detailShown = (!titleShown && detail.text.length > LONG_TITLE) || detailAddsToHeadline(call, detail);
+
   function contentView(content: AcpToolContent, index: number) {
+    if (detailShown && index === detail.contentIndex) return null;
     switch (content.type) {
       case 'text': {
         const split = splitImageSources(content.text);
         const renderText = (body: string) => (call.toolKind === 'execute'
-          ? <CommandOutputCard text={body} command={call.title || undefined} truncated={content.truncated} status={call.status} searchQuery={searchQuery} searchCase={searchCase} forceExpand={forceOpen} />
+          ? <CommandOutputCard text={body} command={detail.text || undefined} truncated={content.truncated} status={call.status} searchQuery={searchQuery} searchCase={searchCase} forceExpand={forceOpen} />
           : <FoldedText text={body} truncated={content.truncated} searchQuery={searchQuery} searchCase={searchCase} forceExpand={forceOpen} />);
         if (!split.sources.length) return <div key={index} className={styles.toolTextGroup}>{renderText(content.text)}</div>;
         return <div key={index} className={styles.toolTextGroup}>
@@ -405,7 +411,7 @@ export function AcpToolBody({
           omitted={(snapshot.omittedTerminalIds ?? []).includes(content.terminalId)}
           onKill={onKillTerminal}
           onCancel={onCancelWorkItem ? (terminalId) => onCancelWorkItem('terminal', terminalId, null) : undefined}
-          shownCommand={call.title}
+          shownCommand={detailShown ? detail.text : call.title}
           searchQuery={searchQuery}
           searchCase={searchCase}
         />;
@@ -432,7 +438,6 @@ export function AcpToolBody({
     }
   }
 
-  const title = call.title || call.callId;
   // A diff heading already names its path: the same path with no line is not repeated
   // under the call as a second, empty "place it touched". Identical targets fold too.
   const diffPaths = new Set(call.content.flatMap((content) => content.type === 'diff' ? [content.path] : []));
@@ -451,12 +456,13 @@ export function AcpToolBody({
   const hiddenLocations = locations.length - shownLocations.length;
 
   return <div id={id} className={styles.toolBody}>
-    {title.length > LONG_TITLE && (!titleShown || title.includes('\n')) && <div className={styles.toolText} data-acp-tool-title="">
+    {detailShown && <div className={styles.toolText} data-acp-tool-title="">
       <div className={styles.commandLine} data-execute={call.toolKind === 'execute' || undefined}>
         {call.toolKind === 'execute' && <span className={styles.commandPrompt} aria-hidden="true">$</span>}
-        <code className={styles.commandText}>{renderRuns(title, searchQuery, searchCase)}</code>
-        <AcpCopyButton text={title} label={t('sessions.acpStepCommandCopy')} className={styles.commandCopy} />
+        <code className={styles.commandText}>{renderRuns(detail.text, searchQuery, searchCase)}</code>
+        <AcpCopyButton text={detail.text} label={t('sessions.acpStepCommandCopy')} className={styles.commandCopy} />
       </div>
+      {!detail.complete && <span className={styles.truncated} data-acp-command-incomplete="">{t('sessions.acpCommandIncomplete')}</span>}
     </div>}
     {call.content.map(contentView)}
     {locations.length > 0 && <ul className={styles.locations} aria-label={t('sessions.acpLocations')}>

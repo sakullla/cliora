@@ -1,6 +1,7 @@
 import { memo, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon, type IconName } from '../../../components/Icon';
+import { FoldButton } from '../../../components/ui';
 import type { AcpToolCall } from '../../../types/acp';
 import { acpCardAnswerable, acpTerminal } from '../acpSession';
 import { AcpAutoApproval } from './AcpAutoApproval';
@@ -12,6 +13,7 @@ import { stepRunning } from './acpStepMemory';
 import { AcpToolBody, renderRuns, toolOutputText, toolSummaryOf } from './AcpToolBody';
 import { useAcpContextTarget } from './acpContextTarget';
 import { isAutoApprovalCode, stepSummaryShown, type ProcessEntry } from './timelineModel';
+import { toolDetail, toolHeadline, headlineText } from './toolTitle';
 import { TimelineFollowContext, toolBodyPropsEqual, useAcpCallSnapshot, useViewMemory, type AcpTimelineRowState } from './acpRenderCache';
 import {
   acpInputStreaming,
@@ -126,6 +128,16 @@ export function failedStepHint(call: AcpToolCall, snapshot: AcpTimelineRowState,
   }
   return '';
 }
+
+/** Whether the title already names the file the call touched, so its place can give way in a narrow row. */
+function titleNames(title: string, call: AcpToolCall): boolean {
+  const path = call.locations[0]?.path ?? call.content.flatMap((content) => content.type === 'diff' ? [content.path] : [])[0];
+  const name = path?.split(/[\\/]/).pop();
+  return !!name && title.includes(name);
+}
+
+/** Characters of a title its hover text shows: a whole patch would cover the window. */
+const TITLE_HINT = 400;
 
 /** Interim text longer than this folds to a few lines, with "show all". */
 const LONG_NOTE = 360;
@@ -270,7 +282,7 @@ export const AcpStep = memo(function AcpStep({
     const terminalCommand = terminal && terminal.type === 'terminal' ? snapshot.terminals?.find((entry) => entry.terminalId === terminal.terminalId)?.command : undefined;
     return {
       kind: 'tool',
-      command: toolKindOf(item) === 'execute' ? (item.title || terminalCommand || undefined) : (terminalCommand || undefined),
+      command: toolKindOf(item) === 'execute' || toolHeadline(item).kind === 'patch' ? (toolDetail(item, terminalCommand).text || undefined) : (terminalCommand || undefined),
       output: toolOutputText(item, snapshot) || undefined,
       open: { on: shown, toggle: () => setOverride(!shown) },
     };
@@ -348,9 +360,9 @@ export const AcpStep = memo(function AcpStep({
       {/* A picture the agent sent back inside its interim text shows here too instead
           of vanishing into the fold (R12/R25). */}
       <AcpInboundImages messageId={item.id} media={snapshot.media} />
-      {long && <button type="button" className={styles.linkAction} aria-expanded={all} aria-controls={bodyId} onClick={() => setOverride(!all)}>
+      {long && <FoldButton expanded={all} className={styles.contentFold} aria-controls={bodyId} onClick={() => setOverride(!all)}>
         {all ? t('sessions.acpShowLess') : t('sessions.acpShowAll')}
-      </button>}
+      </FoldButton>}
     </div>;
   }
 
@@ -400,14 +412,18 @@ export const AcpStep = memo(function AcpStep({
 
   const call = item;
   const kind = toolKindOf(call);
-  const view = toolKindView(kind);
+  const headline = toolHeadline(call);
+  // A patch run through the shell is an edit to the reader.
+  const patch = headline.kind === 'patch';
+  const view = toolKindView(patch ? 'edit' : kind);
   const status: StepStatus = ended && (call.status === 'pending' || call.status === 'in_progress') ? 'interrupted' : call.status;
   const answerable = !!call.permission && acpCardAnswerable(snapshot, call.permission.requestId);
   // Failed tool steps stay compact and folded by default unless carrying a live approval/question (R4).
   const open = override ?? (answerable || detail);
   // Waiting for the user's approval is not running: no timer, no spinner (D5).
   const waitingApproval = !ended && stepRunning(call.status) && (awaiting || answerable);
-  const title = call.title || call.callId;
+  const title = headlineText(headline, t);
+  const fullTitle = call.title || call.callId;
   // A relative place reads at a glance; while finding, the whole path stays so every hit shows.
   const summary = stepSummaryShown(call, toolSummaryOf(call, searchQuery.trim() ? null : snapshot.directory));
   // A failed call names its exit on the status chip, always visible (ADR-4).
@@ -423,6 +439,11 @@ export const AcpStep = memo(function AcpStep({
     ? t(call.permission?.userQuestion && answerable ? 'sessions.taskNeedsAnswer' : 'sessions.taskNeedsApproval')
     : status === 'interrupted' ? t('sessions.acpStepInterrupted') : failedStatus ? failedStatus.label : t(toolStatusKey(call.status));
   const [titleRef, titleCut] = useTitleCut(open);
+  // The word gives way to the title in a narrow drawer; its icon, and an exit code, stay.
+  const failedWord = `${t('sessions.acpToolFailed')} · `;
+  const statusText = failedStatus?.exit && statusWord.startsWith(failedWord)
+    ? <span><span className={styles.stepStatusWord}>{failedWord}</span>{statusWord.slice(failedWord.length)}</span>
+    : status === 'failed' ? statusWord : <span className={styles.stepStatusWord}>{statusWord}</span>;
 
   return <div
     ref={contextRef}
@@ -437,13 +458,13 @@ export const AcpStep = memo(function AcpStep({
     data-find-hit={findState}
     data-located={located || undefined}
   >
-    <button ref={toggleRef} type="button" className={styles.stepToggle} aria-expanded={open} aria-controls={bodyId} title={title} onClick={() => setOverride(!open)}>
+    <button ref={toggleRef} type="button" className={styles.stepToggle} aria-expanded={open} aria-controls={bodyId} title={fullTitle.length > TITLE_HINT ? `${fullTitle.slice(0, TITLE_HINT)}…` : fullTitle} onClick={() => setOverride(!open)}>
       <Icon name="chevronRight" size={11} className={`${styles.disclosure} ${styles.stepChevron}`} />
       <span className={styles.stepIcon} role="img" aria-label={t(view.key)}><Icon name={view.icon} size={12} /></span>
-      <span ref={titleRef} className={styles.stepTitle} data-mono={kind === 'execute' || undefined}>{renderRuns(title, searchQuery, searchCase)}</span>
+      <span ref={titleRef} className={styles.stepTitle} data-mono={(kind === 'execute' && !patch) || undefined}>{renderRuns(title, searchQuery, searchCase)}</span>
       {/* Why it failed comes before where: the reason never gives way to a path. */}
       {failHint && <span className={styles.stepSummary} data-failed-hint="">{renderRuns(failHint, searchQuery, searchCase)}</span>}
-      {!open && summary && <span className={styles.stepSummary} title={fullSummary !== summary ? fullSummary : undefined}>{renderRuns(summary, searchQuery, searchCase)}</span>}
+      {!open && summary && <span className={styles.stepSummary} data-named={titleNames(title, call) || undefined} title={fullSummary !== summary ? fullSummary : undefined}>{renderRuns(summary, searchQuery, searchCase)}</span>}
       {/* The write parameter is still arriving: say how much has (R24). */}
       {arriving && <span className={styles.toolInput} data-acp-raw-progress={call.rawInput?.length ?? 0}>{t('sessions.acpToolInputProgress', { count: call.rawInput?.length ?? 0 })}</span>}
     </button>
@@ -454,7 +475,7 @@ export const AcpStep = memo(function AcpStep({
             <Icon name="shield" size={12} />{statusWord}
           </span>
         : <span className={styles.stepStatus} data-status={status} data-active={(latest && status === 'in_progress') || undefined} data-acp-tool-exit={failedStatus?.exit ?? undefined}>
-            <Icon name={statusIcon(status)} size={12} />{statusWord}
+            <Icon name={statusIcon(status)} size={12} />{statusText}
           </span>}
     {!waitingApproval && <AcpDuration sessionId={snapshot.id} id={call.id} running={!ended && stepRunning(call.status)} kind="step" />}
     {open && <div className={styles.stepBodyRail}>

@@ -1,6 +1,8 @@
-import { memo, useMemo, useState } from 'react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
+import { FilterSelect } from '../../../components/FilterSelect';
 import { Icon } from '../../../components/Icon';
+import { Button, IconButton } from '../../../components/ui';
 import type { AcpSessionSnapshot, AcpSubagentHistory, AcpTimelineItem } from '../../../types/acp';
 import type { AccessAnswer } from './AcpAccessCard';
 import type { ElicitationAction } from './AcpElicitationForm';
@@ -9,12 +11,15 @@ import { AcpSubagentInspector } from './AcpSubagentInspector';
 import type { AcpTimelineRowState } from './acpRenderCache';
 import { streamingMessageId } from '../acpSession';
 import type { ChangedFileEntry } from './changedFilesModel';
+import { buildStepTurns, shownStepTurn, type StepTurn } from './stepTurnsModel';
 import { buildSegments, flattenSubagentSegments, processRichEntries, segmentOptions, type ProcessRichEntry, type SubagentSegment } from './timelineModel';
+import { extractTurnPrompts } from './turnOutlineModel';
 import styles from './AcpInspector.module.css';
 
 export type AcpStepsInspectorProps = {
   snapshot: AcpSessionSnapshot;
   toolName: string;
+  /** A process of the turn to show; null follows the latest turn. */
   selectedProcessId?: string | null;
   selectedSubagentId?: string | null;
   onSelectProcess?: (processId: string | null) => void;
@@ -71,7 +76,6 @@ export const AcpStepsInspector = memo(function AcpStepsInspector({
   onLoadSubagentHistory,
 }: AcpStepsInspectorProps) {
   const { t } = useTranslation();
-  const [activeSubMode, setActiveSubMode] = useState<'steps' | 'subagents'>(selectedSubagentId ? 'subagents' : 'steps');
 
   const segments = useMemo(
     () => buildSegments(snapshot.timeline ?? [], { ...segmentOptions(snapshot), unifiedProcess: true, foldCompletedSubagents: true }),
@@ -88,8 +92,8 @@ export const AcpStepsInspector = memo(function AcpStepsInspector({
     [segments],
   );
 
-  // If a subagent is explicitly selected, show subagent deep view; otherwise follow mode.
-  const showingSubagents = Boolean(selectedSubagentId) || (activeSubMode === 'subagents' && subagentSegments.length > 0);
+  // The chosen subagent alone decides the view, so "details" in the conversation always leads to steps.
+  const showingSubagents = Boolean(selectedSubagentId) && subagentSegments.length > 0;
 
   const rowSnapshot = useMemo<AcpTimelineRowState>(() => ({
     id: snapshot.id,
@@ -105,28 +109,62 @@ export const AcpStepsInspector = memo(function AcpStepsInspector({
     ? streamingMessageId(snapshot)
     : null;
 
-  const activeProcess = useMemo(() => {
-    if (!processSegments.length) return null;
-    if (selectedProcessId) {
-      const found = processSegments.find((seg) => seg.id === selectedProcessId);
-      if (found) return found;
-    }
-    return processSegments[processSegments.length - 1];
-  }, [processSegments, selectedProcessId]);
+  const turns = useMemo(() => buildStepTurns(processSegments, extractTurnPrompts(snapshot.timeline ?? [])), [processSegments, snapshot.timeline]);
+  const turn = shownStepTurn(turns, selectedProcessId);
+  const latest = turns[turns.length - 1] ?? null;
+  const viewingOlder = turn !== latest;
+  const listRef = useRef<HTMLDivElement | null>(null);
 
-  const activeEntries = useMemo<readonly ProcessRichEntry[]>(() => {
-    if (!activeProcess) {
+  // A turn split in several parts opens at the part that was asked for.
+  useLayoutEffect(() => {
+    if (showingSubagents || !selectedProcessId || !turn || turn.segments[0]?.id === selectedProcessId) return;
+    const list = listRef.current;
+    const row = list?.querySelector<HTMLElement>(`[data-acp-steps-part="${CSS.escape(selectedProcessId)}"]`);
+    if (list && row) list.scrollTop += row.getBoundingClientRect().top - list.getBoundingClientRect().top;
+    // Only a new choice moves the list, not the output that arrives afterwards.
+  }, [selectedProcessId, showingSubagents]);
+
+  // Choosing the latest turn is the same as following it.
+  const chosenIsLatest = !!selectedProcessId && turn !== null && !viewingOlder;
+  useEffect(() => {
+    if (chosenIsLatest) onSelectProcess?.(null);
+  }, [chosenIsLatest, onSelectProcess]);
+
+  // Turns that started while an older one was open are announced on the way back.
+  const [knownLatest, setKnownLatest] = useState(latest?.key ?? null);
+  if (!viewingOlder && knownLatest !== (latest?.key ?? null)) setKnownLatest(latest?.key ?? null);
+  const newerArrived = viewingOlder && knownLatest !== latest?.key;
+
+  const parts = useMemo<readonly { id: string; ended: boolean; entries: readonly ProcessRichEntry[] }[]>(() => {
+    if (!turn) {
       // Fallback: collect standalone tools/thoughts if no process segment grouped them.
-      return (snapshot.timeline ?? []).filter(
+      const entries = (snapshot.timeline ?? []).filter(
         (item): item is Extract<AcpTimelineItem, { kind: 'tool' | 'message' }> => (
           item.kind === 'tool' || (item.kind === 'message' && item.role === 'thought')
         ),
       );
+      return entries.length ? [{ id: '', ended: false, entries }] : [];
     }
-    return processRichEntries(activeProcess);
-  }, [activeProcess, snapshot.timeline]);
+    return turn.segments.map((segment) => ({ id: segment.id, ended: segment.ended, entries: processRichEntries(segment) }));
+  }, [turn, snapshot.timeline]);
 
-  if (showingSubagents && subagentSegments.length > 0) {
+  function showTurn(next: StepTurn | undefined) {
+    if (next) onSelectProcess?.(next === latest ? null : next.segments[0].id);
+  }
+
+  // The number is its own mark beside the question, so a narrow drawer can shorten it.
+  const turnOptions = useMemo(() => turns.map((entry) => ({
+    value: String(entry.index),
+    label: entry.prompt || t('sessions.acpTurnNoPrompt'),
+    detail: [t('sessions.acpSubagentSteps', { count: entry.steps }), entry.failed > 0 ? t('sessions.acpTurnStepsFailed', { total: entry.failed }) : ''].filter(Boolean).join(' · '),
+    keywords: `${t('sessions.acpTurnNumber', { index: entry.index })} #${entry.index}`,
+    icon: <span className={styles.turnNumber}><span>{t('sessions.acpTurnNumber', { index: entry.index })}</span><span aria-hidden="true">#{entry.index}</span></span>,
+  })), [turns, t]);
+
+  const shownOption = turn ? turnOptions[turn.index - 1] : undefined;
+  const shownTurnText = turn && shownOption ? `${t('sessions.acpTurnNumber', { index: turn.index })} · ${shownOption.label} · ${shownOption.detail}` : '';
+
+  if (showingSubagents) {
     return (
       <div className={styles.stepsInspectorWrap} data-acp-steps-inspector="subagents">
         {processSegments.length > 0 && (
@@ -136,7 +174,6 @@ export const AcpStepsInspector = memo(function AcpStepsInspector({
               className={styles.stepsSubNavBtn}
               onClick={() => {
                 onSelectSubagent?.(null);
-                setActiveSubMode('steps');
               }}
             >
               <Icon name="chevronLeft" size={12} />
@@ -150,7 +187,6 @@ export const AcpStepsInspector = memo(function AcpStepsInspector({
           onSelectSubagent={(sid) => onSelectSubagent?.(sid)}
           onCloseSubagent={() => {
             onSelectSubagent?.(null);
-            setActiveSubMode('steps');
             onCloseSubagent?.();
           }}
           snapshot={rowSnapshot}
@@ -178,27 +214,38 @@ export const AcpStepsInspector = memo(function AcpStepsInspector({
 
   return (
     <div className={styles.stepsInspectorWrap} data-acp-steps-inspector="steps">
-      {(processSegments.length > 1 || subagentSegments.length > 0) && (
-        <div className={styles.stepsToolbar}>
-          {processSegments.length > 1 && (
-            <div className={styles.stepsTurnPills} role="tablist" aria-label={t('sessions.acpInspectorStepsTab')}>
-              {processSegments.map((seg, index) => {
-                const selected = seg.id === activeProcess?.id;
-                return (
-                  <button
-                    key={seg.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={selected}
-                    className={styles.stepsTurnPill}
-                    data-active={selected || undefined}
-                    onClick={() => onSelectProcess?.(seg.id)}
-                  >
-                    <span>#{index + 1}</span>
-                    <em>{seg.summary.steps}</em>
-                  </button>
-                );
-              })}
+      {(turns.length > 1 || subagentSegments.length > 0) && (
+        <div className={styles.stepsToolbar} data-turns={turns.length > 1 || undefined}>
+          {turns.length > 1 && turn && (
+            <div className={styles.turnPicker} role="group" aria-label={t('sessions.acpTurnSelect')} data-acp-turn-picker="">
+              {/* At either end the button stays focusable, so the keyboard keeps its place. */}
+              <IconButton
+                size="sm"
+                icon={<Icon name="chevronLeft" size={14} />}
+                aria-label={t('sessions.acpTurnPrevious')}
+                aria-disabled={turn.index === 1 || undefined}
+                data-acp-turn-previous=""
+                onClick={() => showTurn(turns[turn.index - 2])}
+              />
+              <FilterSelect
+                label={`${t('sessions.acpTurnSelect')} · ${shownTurnText}`}
+                title={shownTurnText}
+                searchLabel={t('sessions.acpTurnSearch')}
+                searchPlaceholder={t('sessions.acpTurnSearch')}
+                emptyText={t('sessions.acpTurnEmpty')}
+                className={styles.turnSelect}
+                value={String(turn.index)}
+                options={turnOptions}
+                onChange={(value) => showTurn(turns[Number(value) - 1])}
+              />
+              <IconButton
+                size="sm"
+                icon={<Icon name="chevronRight" size={14} />}
+                aria-label={t('sessions.acpTurnNext')}
+                aria-disabled={!viewingOlder || undefined}
+                data-acp-turn-next=""
+                onClick={() => showTurn(turns[turn.index])}
+              />
             </div>
           )}
           {subagentSegments.length > 0 && (
@@ -206,26 +253,30 @@ export const AcpStepsInspector = memo(function AcpStepsInspector({
               type="button"
               className={styles.stepsSubagentJump}
               data-acp-steps-subagents-btn=""
+              aria-label={`${t('sessions.acpSubagentTab')} (${subagentSegments.length})`}
+              title={`${t('sessions.acpSubagentTab')} (${subagentSegments.length})`}
               onClick={() => {
-                setActiveSubMode('subagents');
                 onSelectSubagent?.(subagentSegments[0].item.sessionId);
               }}
             >
               <Icon name="branch" size={12} />
-              <span>{t('sessions.acpSubagentTab')} ({subagentSegments.length})</span>
+              <span className={styles.stepsSubagentJumpLabel}>{t('sessions.acpSubagentTab')}</span>
+              <span>{subagentSegments.length}</span>
             </button>
           )}
         </div>
       )}
 
-      <div className={styles.stepsList} data-acp-steps-list="">
-        {activeEntries.length === 0 ? (
+      {/* Another turn is another list: it starts at its first step. */}
+      <div key={turn?.key ?? ''} ref={listRef} className={styles.stepsList} data-acp-steps-list="" data-older={viewingOlder || undefined}>
+        {parts.length === 0 ? (
           <div className={styles.emptyState} data-acp-steps-empty="">
             <Icon name="sliders" size={18} />
             <p>{t('sessions.acpInspectorStepsEmpty')}</p>
           </div>
         ) : (
-          activeEntries.map((entry) => {
+          parts.flatMap((part) => part.entries.map((entry, entryIndex) => {
+            const partStart = entryIndex === 0 ? part.id : undefined;
             if (entry.kind === 'subagent') {
               return (
                 <button
@@ -233,8 +284,8 @@ export const AcpStepsInspector = memo(function AcpStepsInspector({
                   type="button"
                   className={styles.stepsSubagentRow}
                   data-acp-steps-subagent-row={entry.item.sessionId}
+                  data-acp-steps-part={partStart}
                   onClick={() => {
-                    setActiveSubMode('subagents');
                     onSelectSubagent?.(entry.item.sessionId);
                   }}
                 >
@@ -247,12 +298,12 @@ export const AcpStepsInspector = memo(function AcpStepsInspector({
             }
             if (entry.kind === 'tool' || (entry.kind === 'message' && entry.role === 'thought')) {
               return (
-                <div key={entry.id} className={styles.stepsItemCard}>
+                <div key={entry.id} className={styles.stepsItemCard} data-acp-steps-part={partStart}>
                   <AcpStep
                     item={entry}
                     snapshot={rowSnapshot}
-                    latest={!activeProcess?.ended}
-                    ended={Boolean(activeProcess?.ended)}
+                    latest={!part.ended}
+                    ended={part.ended}
                     streaming={entry.id === streamingId}
                     onKillTerminal={onKillTerminal ?? (async () => {})}
                     onCancelWorkItem={onCancelWorkItem}
@@ -271,9 +322,17 @@ export const AcpStepsInspector = memo(function AcpStepsInspector({
               );
             }
             return null;
-          })
+          }))
         )}
       </div>
+      {viewingOlder && latest && (
+        <div className={styles.turnLatest}>
+          <Button size="sm" data-acp-turn-latest={newerArrived ? 'new' : ''} onClick={() => showTurn(latest)}>
+            {t(newerArrived ? 'sessions.acpTurnLatestNew' : 'sessions.acpTurnLatest')}
+            <Icon name="arrowDown" size={12} />
+          </Button>
+        </div>
+      )}
     </div>
   );
 });

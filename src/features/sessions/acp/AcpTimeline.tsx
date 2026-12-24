@@ -220,7 +220,7 @@ type RowHandlers = {
   onOpenUrlElicitation: (elicitationId: string) => Promise<void>;
   onLoadSubagentHistory: (childSessionId: string, offset: number | null, limit: number | null) => Promise<AcpSubagentHistory>;
   onInspectSubagent: (childSessionId: string) => void;
-  onTailProcessOpenChange: (open: boolean) => void;
+  onTailProcessOpenChange: (visible: boolean, open?: boolean) => void;
   onReuseMessage: (text: string) => void;
   onBranchMessage: (message: AcpMessageItem) => void;
   onRegenerateTurn: (target: AcpRegenerateTarget) => void;
@@ -793,7 +793,7 @@ export type AcpTimelineProps = {
   onOpenUrlElicitation?: (elicitationId: string) => Promise<void>;
   onLoadSubagentHistory?: (childSessionId: string, offset: number | null, limit: number | null) => Promise<AcpSubagentHistory>;
   onInspectSubagent?: (childSessionId: string) => void;
-  onLiveProcessVisible?: (visible: boolean) => void;
+  onLiveProcessVisible?: (visible: boolean, open?: boolean) => void;
   dockedAskUser?: boolean;
   dockedApprovals?: boolean;
   onFocusActionDock?: (requestId: string) => void;
@@ -1265,7 +1265,7 @@ export const AcpTimeline = memo(forwardRef<AcpTimelineHandle, AcpTimelineProps>(
       ? handlersRef.current.onLoadSubagentHistory(childId, offset, limit)
       : Promise.reject(new Error('Unsupported')),
     onInspectSubagent: (childId) => handlersRef.current.onInspectSubagent?.(childId),
-    onTailProcessOpenChange: (open) => onLiveProcessVisibleRef.current?.(open),
+    onTailProcessOpenChange: (visible, open) => onLiveProcessVisibleRef.current?.(visible, open),
     onReuseMessage: (text) => handlersRef.current.onReuseMessage?.(text),
     onBranchMessage: (msg) => handlersRef.current.onBranchMessage?.(msg),
     onRegenerateTurn: (target) => handlersRef.current.onRegenerateTurn?.(target),

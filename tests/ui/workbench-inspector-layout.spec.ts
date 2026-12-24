@@ -330,3 +330,150 @@ test('the drawer width survives a restart, grows on wide windows and stops at 56
   await splitter.dblclick();
   await expect.poll(() => widthOf(inspector)).toBe(initial);
 });
+
+const PATCH = [
+  "apply_patch <<'PATCH'", '*** Begin Patch', '*** Update File: C:/work/src/export/ExportPanel.tsx', '@@ export function ExportPanel()',
+  ...Array.from({ length: 30 }, (_, index) => `+  const step${index} = useExportStep(${index}, { signal });`),
+  '*** Update File: C:/work/src/export/exportQueue.ts', '@@', '-  await Promise.all(jobs);', '+  await run(jobs);', '*** End Patch', 'PATCH',
+].join('\n');
+
+/** 17 steps, 2 of them failed; the last one is a patch whose title the host cut. */
+function patchTurn(extra: Record<string, unknown> = {}, input = true) {
+  return snapshot({
+    id: 'a1', directory: 'C:/work', state: 'running',
+    timeline: [
+      { kind: 'message', id: 'u1', role: 'user', text: '让导出可以取消', truncated: false, turnId: 'turn-1', subagent: null },
+      ...Array.from({ length: 16 }, (_, index) => toolItem(`s${index}`, { title: `npm run check -- part-${index}`, toolKind: 'execute', status: index === 3 || index === 9 ? 'failed' : 'completed', turnId: 'turn-1' })),
+      toolItem('patch', { title: PATCH.slice(0, 1000), toolKind: 'edit', status: 'in_progress', turnId: 'turn-1', ...(input ? { rawInput: JSON.stringify({ command: ['bash', '-lc', PATCH] }) } : {}) }),
+    ] as never,
+    ...extra,
+  });
+}
+
+const oneLine = (locator: Locator) => locator.evaluate((node) => {
+  const range = document.createRange();
+  range.selectNodeContents(node);
+  return new Set([...range.getClientRects()].filter((box) => box.width > 1).map((box) => Math.round((box.top + box.bottom) / 8))).size === 1;
+});
+
+for (const width of [1360, 720]) test(`a running patch is one line everywhere, with its counts in sight, and opens as written at ${width}px`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 860 });
+  await installAcpMock(page, { conversations: [patchTurn()] });
+  await openWorkbench(page);
+  const body = page.locator('[data-acp-body="a1"]');
+  const toggle = body.locator('[data-acp-process] button[aria-expanded]').first();
+  await expect(toggle).toContainText('修改 ExportPanel.tsx 等 2 个文件 · 17 步 · 2 个失败');
+  await expect(toggle).not.toContainText('Begin Patch');
+  expect(await oneLine(toggle)).toBe(true);
+  await expect(body.locator('[data-acp-process-failed]')).toBeInViewport({ ratio: 1 });
+  await expect(body.locator('[data-acp-process-inspect]')).toBeInViewport({ ratio: 1 });
+  // The title above says what runs; the line over the input only says that it does.
+  const status = body.locator('[data-acp-activity="running"]');
+  await expect(status).toHaveText('正在执行');
+
+  await body.locator('[data-acp-process-inspect]').click();
+  const inspector = body.locator('[data-acp-inspector]');
+  if (width === 1360) await narrowTo280(page, inspector);
+  const step = inspector.locator('[data-item-id="tool:patch"]');
+  const row = step.locator('button[aria-expanded]').first();
+  await expect(row).toHaveText('修改 ExportPanel.tsx 等 2 个文件');
+  expect((await step.boundingBox())!.height).toBeLessThanOrEqual(34);
+  await row.click();
+  const code = step.locator('[data-acp-tool-title] code');
+  await expect(code).toHaveText(PATCH, { useInnerText: true });
+  expect(await code.evaluate((node) => getComputedStyle(node).fontFamily)).toMatch(/mono/i);
+  await expect(step.locator('[data-acp-command-incomplete]')).toHaveCount(0);
+  await expectNoSideScroll(inspector);
+});
+
+test('a queue makes the status line name the patch, and a cut title without the rest says it is incomplete', async ({ page }) => {
+  await installAcpMock(page, { conversations: [patchTurn({ queue: { items: [{ id: 'q1', text: '下一条', attachments: [], labels: [], immediate: false, editing: false }], paused: false, error: '' } }, false)] });
+  await openWorkbench(page);
+  const body = page.locator('[data-acp-body="a1"]');
+  await expect(body.locator('[data-acp-activity="running"]')).toHaveText('正在修改 ExportPanel.tsx');
+  await body.locator('[data-acp-process] button[aria-expanded]').first().click();
+  const step = body.locator('[data-item-id="tool:patch"]');
+  await step.locator('button[aria-expanded]').first().click();
+  await expect(step.locator('[data-acp-tool-title] code')).toHaveText(PATCH.slice(0, 1000), { useInnerText: true });
+  await expect(step.locator('[data-acp-command-incomplete]')).toBeVisible();
+});
+
+const turnItems = (index: number, steps = 3) => [
+  { kind: 'message', id: `u${index}`, role: 'user', text: `问题 ${index}：核对导出面板`, truncated: false, turnId: `t${index}`, subagent: null },
+  ...Array.from({ length: steps }, (_, step) => toolItem(`t${index}-${step}`, { title: `读取 file-${index}-${step}.ts`, toolKind: 'read', status: step === 1 && index % 5 === 0 ? 'failed' : 'completed', turnId: `t${index}` })),
+  agentMessage(`r${index}`, `答复 ${index}`, { turnId: `t${index}` }),
+  { kind: 'turn', id: `end${index}`, turnId: `t${index}`, reason: 'end_turn' },
+];
+const turns = (count: number) => Array.from({ length: count }, (_, index) => turnItems(index + 1)).flat();
+
+test('38 turns take one row at 280px: step, search, stay on an older turn and return to the latest', async ({ page }) => {
+  await installAcpMock(page, { conversations: [snapshot({ id: 'a1', directory: 'C:/work', timeline: turns(38) as never })] });
+  const inspector = await openInspector(page);
+  await narrowTo280(page, inspector);
+  await inspector.getByRole('tab').nth(1).click();
+  const picker = inspector.locator('[data-acp-turn-picker]');
+  const select = picker.locator('[data-select-trigger]');
+  const list = inspector.locator('[data-acp-steps-list]');
+  const [previous, next, latest] = ['[data-acp-turn-previous]', '[data-acp-turn-next]', '[data-acp-turn-latest]'].map((selector) => inspector.locator(selector));
+
+  await expect(select).toHaveAttribute('data-value', '38');
+  await expect(select).toHaveAccessibleName(/第 38 轮 · 问题 38：核对导出面板 · 3 步/);
+  expect((await picker.boundingBox())!.height).toBeLessThanOrEqual(34);
+  await expect(select.locator('small')).toHaveText('3 步');
+  await expect(select.locator('small')).toBeInViewport({ ratio: 1 });
+  await expect(list.locator('[data-step]').first()).toBeInViewport({ ratio: 1 });
+  await expect(inspector.getByRole('tab')).toHaveCount(2);
+  await expect(latest).toHaveCount(0);
+  await expect(next).toHaveAttribute('aria-disabled', 'true');
+  await expectNoSideScroll(inspector);
+
+  // By keyboard: one turn back, then straight to any turn by its number or its question.
+  await previous.focus();
+  await page.keyboard.press('Enter');
+  await expect(select).toHaveAttribute('data-value', '37');
+  await expect(list).toContainText('file-37-0.ts');
+  await select.press('Enter');
+  await page.keyboard.type('问题 5');
+  await expect(page.getByRole('option').first()).toContainText('3 步 · 1 失败');
+  await page.keyboard.press('Enter');
+  await expect(select).toHaveAttribute('data-value', '5');
+  await expect(list).toContainText('file-5-0.ts');
+  await select.press('Enter');
+  await page.keyboard.type('12');
+  await page.keyboard.press('Enter');
+  await expect(select).toHaveAttribute('data-value', '12');
+
+  // A new turn does not take the reader away; the way back says that it started.
+  await expect(latest).toHaveText('回到最新一轮');
+  const add = (index: number, seq: number) => page.evaluate(({ timeline, value }) => (window as any).__acpSessionState('a1', { timeline, seq: value }), { timeline: turns(index), value: seq });
+  await add(39, 5);
+  await expect(latest).toHaveText('有新一轮 · 回到最新');
+  await expect(select).toHaveAttribute('data-value', '12');
+  await latest.click();
+  await expect(select).toHaveAttribute('data-value', '39');
+  await expect(latest).toHaveCount(0);
+
+  // Reaching the latest turn by hand follows again.
+  await previous.click();
+  await next.click();
+  await add(40, 6);
+  await expect(select).toHaveAttribute('data-value', '40');
+});
+
+test('a single turn has no switcher, and details in the conversation leave the subagent view', async ({ page }) => {
+  const subagent = {
+    kind: 'subagent', id: 'sub:child', sessionId: 'child', parent: null, title: '样式子任务', description: null, state: 'completed', stopReason: 'end_turn',
+    summary: '', cwd: null, additionalDirectories: null, capabilities: [], plan: [], config: [], usage: null, turnId: 'turn-1',
+  };
+  await installAcpMock(page, { conversations: [conversation([subagent, edit(PATHS[0], 1, { subagent: 'child' }), edit(PATHS[1], 2)])] });
+  await openWorkbench(page);
+  const details = page.locator('[data-acp-process-inspect]').first();
+  await details.click();
+  const inspector = page.locator('[data-acp-inspector]');
+  await expect(inspector.locator('[data-acp-steps-inspector="steps"]')).toBeVisible();
+  await expect(inspector.locator('[data-acp-turn-picker]')).toHaveCount(0);
+  await inspector.locator('[data-acp-steps-subagents-btn]').click();
+  await expect(inspector.locator('[data-acp-steps-inspector="subagents"]')).toBeVisible();
+  await details.click();
+  await expect(inspector.locator('[data-acp-steps-inspector="steps"]')).toBeVisible();
+});

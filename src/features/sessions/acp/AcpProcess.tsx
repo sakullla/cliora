@@ -12,10 +12,11 @@ import { AcpSubagentCard, subagentTreeHasLiveBlockingCard } from './AcpSubagentC
 import { AcpDetailContext } from './acpDetailContext';
 import { TimelineFollowContext, useViewMemory, type AcpTimelineRowState } from './acpRenderCache';
 import { splitMatchRuns } from './acpSearch';
-import { computeFoldAnchorScrollTop, previewText, toolKindView, visibleControls } from './acpView';
+import { computeFoldAnchorScrollTop, toolKindView, visibleControls } from './acpView';
 import { CHANGED_FILES_PAGE, CHANGED_FILES_PREVIEW, extractChangedFiles, summarizeChangedFiles, type ChangedFileEntry } from './changedFilesModel';
 import { buildSubagentList } from './subagentGroupModel';
 import { collectSubagentSubtreeItems, processItemKind, processRichEntries, type ProcessRichEntry, type SubagentSegment, type TimelineSegment } from './timelineModel';
+import { runningCall, toolTitleText } from './toolTitle';
 import styles from './acp.module.css';
 
 type ProcessSegment = Extract<TimelineSegment, { kind: 'process' }>;
@@ -135,8 +136,9 @@ export const AcpProcess = memo(function AcpProcess({
   onInspectProcess?: (segmentId: string) => void;
   /** Brings one step into view: the summary jumps to what it counts (R18). */
   onLocateItem?: (id: string) => void;
-  /** Reports whether this tail running process is visibly expanded so AcpRunStatus avoids repeating it (R2). */
-  onTailOpenChange?: (open: boolean) => void;
+  /** Reports whether this running tail process says on screen what runs now, and whether its steps are
+   *  open there too, so AcpRunStatus does not repeat it (R2). */
+  onTailOpenChange?: (visible: boolean, open?: boolean) => void;
   forceOpen?: boolean;
   /** Monotonic counter so repeated locate clicks on the same stepId never get ignored (R5). */
   locateNonce?: number;
@@ -148,7 +150,8 @@ export const AcpProcess = memo(function AcpProcess({
 }) {
   const { t } = useTranslation();
   const bodyId = useId();
-  const sectionRef = useRef<HTMLElement | null>(null);
+  const headRef = useRef<HTMLDivElement | null>(null);
+  const tailRef = useRef<HTMLSpanElement | null>(null);
   const toggleRef = useRef<HTMLButtonElement | null>(null);
   // The detailed process (ADR-4) opens an ended process too and shows every step loaded.
   const detail = useContext(AcpDetailContext);
@@ -192,36 +195,37 @@ export const AcpProcess = memo(function AcpProcess({
   const running = !ended;
   useEffect(() => {
     if (!segment.tail || !onTailOpenChange) return undefined;
-    if (!running || !open) {
+    if (!running) {
       onTailOpenChange(false);
       return () => {
         onTailOpenChange(false);
       };
     }
-    const node = sectionRef.current;
-    const scroller = node?.closest<HTMLElement>('[role="log"]') ?? null;
-    const isInViewport = () => {
-      if (!node || !scroller) return true;
+    // The title names what runs; with the steps open, so does the last step at their end.
+    const nodes = [headRef.current, tailRef.current].filter((node) => node !== null);
+    const scroller = headRef.current?.closest<HTMLElement>('[role="log"]') ?? null;
+    const inView = (node: HTMLElement) => {
+      if (!scroller) return true;
       const n = node.getBoundingClientRect();
       const s = scroller.getBoundingClientRect();
-      if (s.height <= 0 || n.height <= 0) return true;
-      return n.bottom > s.top && n.top < s.bottom;
+      return s.height <= 0 || (n.bottom > s.top && n.top < s.bottom);
     };
-    onTailOpenChange(isInViewport());
-    if (!node || typeof IntersectionObserver === 'undefined') {
+    const shown = new Map<Element, boolean>(nodes.map((node) => [node, inView(node)]));
+    const report = () => onTailOpenChange([...shown.values()].some(Boolean), open);
+    report();
+    if (!nodes.length || typeof IntersectionObserver === 'undefined') {
       return () => {
         onTailOpenChange(false);
       };
     }
     const observer = new IntersectionObserver(
       (entries) => {
-        const entry = entries[entries.length - 1];
-        if (!entry) return;
-        onTailOpenChange(entry.isIntersecting);
+        for (const entry of entries) shown.set(entry.target, entry.isIntersecting);
+        report();
       },
       { root: scroller, threshold: 0 },
     );
-    observer.observe(node);
+    for (const node of nodes) observer.observe(node);
     return () => {
       observer.disconnect();
       onTailOpenChange(false);
@@ -549,10 +553,10 @@ export const AcpProcess = memo(function AcpProcess({
     if (!running) return '';
     const act = segment.activity;
     if (!act) return '';
-    if (act.kind === 'running' && act.title) return previewText(act.title);
+    if (act.kind === 'running' && act.title) return toolTitleText(runningCall(entries, act.title), t);
     if (act.kind === 'thinking') return t('sessions.acpRoleThought');
     return '';
-  }, [running, segment.activity, t]);
+  }, [running, segment.activity, entries, t]);
 
   const processHeading = running
     ? (liveActivityText || t('sessions.acpProcessRunningTitle'))
@@ -569,7 +573,6 @@ export const AcpProcess = memo(function AcpProcess({
       : '';
 
   return <section
-    ref={sectionRef}
     className={styles.process}
     // Every turn has its own process block, so this is a labelled group rather than a region:
     // several landmarks that all read "工作过程" are indistinguishable when navigating by landmark.
@@ -580,13 +583,14 @@ export const AcpProcess = memo(function AcpProcess({
     data-open={open || undefined}
     aria-label={t('sessions.acpProcessTitle')}
   >
-    <div className={styles.processHead}>
+    <div ref={headRef} className={styles.processHead}>
       <button ref={toggleRef} type="button" className={styles.processToggle} aria-expanded={open} aria-controls={bodyId} onClick={toggle}>
         {running
           ? <span className={styles.processPulseDot} aria-hidden="true" />
           : <Icon name="chevronRight" size={12} className={styles.disclosure} />}
         <span className={styles.processLine}>
           <span className={styles.processTitle}>{processHeading}</span>
+          <span className={styles.processMeta}>
           {running && summary.steps > 0 && <span className={styles.processKinds}>{' · '}{t('sessions.acpSubagentSteps', { count: summary.steps })}</span>}
           {subagentBadgeText && <span className={styles.processSubagents} data-acp-process-subagents="">{' · '}{subagentBadgeText}</span>}
           {summary.failed > 0 && <>{' · '}<span
@@ -599,6 +603,7 @@ export const AcpProcess = memo(function AcpProcess({
           {/* Fallback count when files were touched without structured diff entries. */}
           {summary.files > 0 && changedFiles.length === 0 && <>{' · '}<span className={styles.processFiles}>{t('sessions.acpProcessFiles', { count: summary.files })}</span></>}
           <AcpDuration sessionId={snapshot.id} id={`proc:${segment.id}`} running={running} kind="process" />
+          </span>
         </span>
       </button>
 
@@ -705,6 +710,7 @@ export const AcpProcess = memo(function AcpProcess({
           {t('sessions.acpProcessBackToLatest')}
         </button>
       </div>}
+      <span ref={tailRef} className={styles.processTail} aria-hidden="true" />
     </div>}
   </section>;
 });

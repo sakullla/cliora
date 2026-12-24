@@ -1,6 +1,7 @@
 import { lazy, memo, Suspense, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 import { Icon } from '../../../components/Icon';
+import { FoldButton } from '../../../components/ui';
 import type { MarkdownFence, MarkdownFileLinks } from '../../../components/MarkdownView';
 import { ToolIcon } from '../../../components/ToolIcon';
 import { isFileLinkHref, splitAnchor } from '../../../lib/markdownLinks';
@@ -771,17 +772,13 @@ export const AcpMessage = memo(function AcpMessage({
             return <p className={styles.plainText}>{body ? renderRuns(body, searchQuery, searchCase) : ' '}{truncated}</p>;
           })()}
         </div>
-        {longMessage && <button
-          type="button"
-          className={styles.userMessageExpand}
+        {longMessage && <FoldButton
+          expanded={userOpen}
+          className={styles.contentFold}
           data-acp-user-expand=""
-          aria-expanded={userOpen}
           aria-controls={userTextId}
           onClick={() => setUserOpen(!userOpen)}
-        >
-          <Icon name="chevronRight" size={11} className={styles.userMessageChevron} />
-          <span>{t(userOpen ? 'sessions.acpMessageCollapse' : 'sessions.acpMessageExpand')}</span>
-        </button>}
+        >{t(userOpen ? 'sessions.acpMessageCollapse' : 'sessions.acpMessageExpand')}</FoldButton>}
         <AcpUserImages messageId={message.id} count={imageCount} media={media} names={imageAttachments.map((attachment) => imageFileName(attachment.name))} />
         {files.length > 0 && <ul className={styles.attachments} aria-label={t('sessions.acpAttachments')}>
           {(() => {
@@ -861,16 +858,12 @@ export const AcpMessage = memo(function AcpMessage({
   const longAgentReply = role === 'agent' && !streaming
     && (message.text.length > LONG_AGENT_FOLD_CHARS || agentLineCount > LONG_AGENT_FOLD_LINES);
   const effectiveAgentFolded = longAgentReply && agentFolded && !hasMatch;
-  const foldAgentButton = longAgentReply ? <button
-    type="button"
-    className={styles.agentFoldBtn}
+  const foldAgentButton = longAgentReply ? <FoldButton
+    expanded={!effectiveAgentFolded}
+    className={styles.contentFold}
     data-acp-agent-fold=""
-    aria-expanded={!effectiveAgentFolded}
     onClick={() => setAgentFolded(!effectiveAgentFolded)}
-  >
-    <Icon name={effectiveAgentFolded ? 'chevronRight' : 'chevronDown'} size={11} />
-    <span>{t(effectiveAgentFolded ? 'sessions.acpMessageExpand' : 'sessions.acpMessageCollapse')}</span>
-  </button> : null;
+  >{t(effectiveAgentFolded ? 'sessions.acpMessageExpand' : 'sessions.acpMessageCollapse')}</FoldButton> : null;
   const showTurnMeta = role === 'agent' && !streaming && Boolean(turnMeta || longAgentReply);
   const replyTools = (copy || quote) ? <>{quote}{copy}</> : null;
 
@@ -905,6 +898,7 @@ export const AcpMessage = memo(function AcpMessage({
       {openError && <p className={styles.error} role="alert">{openError}</p>}
     </div>
     {(showTurnMeta || foldAgentButton) && <div className={styles.turnMetaBar} data-acp-turn-meta="">
+      {foldAgentButton}
       {turnMeta && (
         <span className={styles.turnMetaText}>
           {turnMeta.durationMs != null ? formatTurnDuration(turnMeta.durationMs) : ''}
@@ -915,7 +909,6 @@ export const AcpMessage = memo(function AcpMessage({
       {longAgentReply && (
         <span className={styles.turnMetaText}>{t('sessions.acpCodeLines', { count: agentLineCount })}</span>
       )}
-      {foldAgentButton}
     </div>}
     {replyTools && <div className={styles.messageFooterTools} data-acp-message-actions="">{replyTools}</div>}
   </div>;
