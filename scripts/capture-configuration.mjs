@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import ts from 'typescript';
+import { transformWithOxc } from 'vite';
 import { chromium } from '@playwright/test';
 import {
   browserLocale, captureLanguage, captureText, captureViewport, findOverflow, isMainModule, localeOut, localeSuffix, openCli, parseCaptureArgs, planTasks,
@@ -31,10 +31,11 @@ export const configurationScenarios = [
 
 let fixtureModule;
 function fixtureInstaller() {
-  if (fixtureModule) return fixtureModule;
-  const text = fs.readFileSync(new URL('../tests/ui/configuration-workspace-fixture.ts', import.meta.url), 'utf8');
-  const code = ts.transpileModule(text, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
-  fixtureModule = import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`);
+  fixtureModule ??= (async () => {
+    const text = fs.readFileSync(new URL('../tests/ui/configuration-workspace-fixture.ts', import.meta.url), 'utf8');
+    const { code } = await transformWithOxc(text, 'configuration-workspace-fixture.ts', { target: 'es2022' });
+    return import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`);
+  })();
   return fixtureModule;
 }
 
