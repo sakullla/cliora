@@ -33,7 +33,7 @@ import { ReadingContexts, capturePosition, readingKey, restorePosition, type Rea
 import { SessionFacts, type SessionFact } from './SessionFacts';
 import { SessionOutline, outlineOf } from './SessionOutline';
 import { planIssue, recordIssue, type ResumeIssue } from './resumeIssue';
-import { Badge, Button, FilterChip, InlineMeta, StatePanel, Tabs, tabPanelProps } from '../../components/ui';
+import { Badge, Button, FilterChip, IconButton, InlineMeta, StatePanel, Tabs, tabPanelProps } from '../../components/ui';
 import i18n from '../../i18n';
 import styles from './RecordsPage.module.css';
 import sideStyles from './SessionSide.module.css';
@@ -68,12 +68,14 @@ function groupOf(ms: number | null): SessionGroup {
   if (daysAgo < 7) return 'week';
   return 'earlier';
 }
-function rowTime(ms: number | null) {
-  if (ms === null) return i18n.t('records.format.timeUnknown');
+/** Short enough for one column: under its own heading yesterday is a clock time, elsewhere the word. */
+function rowTime(ms: number | null, listed: SessionGroup) {
+  if (ms === null) return '—';
   const group = groupOf(ms);
-  if (group === 'today') return timeOfDay(new Date(ms));
-  if (group === 'yesterday') return i18n.t('records.format.yesterday', { time: timeOfDay(new Date(ms)) });
-  return compactDay(ms);
+  if (group === 'today' || group === 'yesterday' && listed === group) return timeOfDay(new Date(ms));
+  if (group === 'yesterday') return groupLabel(group);
+  const date = new Date(ms);
+  return date.getFullYear() === new Date().getFullYear() ? compactDay(ms) : `${date.getFullYear()}/${date.getMonth() + 1}`;
 }
 const recordNext = () => i18n.t('records.page.next');
 
@@ -920,10 +922,12 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
   const detailRef = useRef<HTMLDivElement>(null);
   const commandRef = useRef<HTMLDetailsElement>(null);
   const actionsRef = useDisclosure();
+  const backRef = useRef<HTMLButtonElement>(null);
   function selectSession(id: string) {
     setSelectedId(id); setMobileDetail(true);
     requestAnimationFrame(() => {
-      if (window.matchMedia('(max-width: 760px)').matches) detailRef.current?.querySelector('button')?.focus({ preventScroll: true });
+      // The way back only shows where the list gave its place to the conversation.
+      if (backRef.current?.offsetParent) backRef.current.focus({ preventScroll: true });
     });
   }
   useLayoutEffect(() => { detailRef.current?.scrollTo({ top: 0 }); }, [selectedId, childPath]);
@@ -1018,7 +1022,7 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
     if (rangeKey !== 'all') items.push({ key: 'range', label: t('records.page.chipTime', { name: rangeKey === 'custom' ? rangeCaption(dates.from, dates.to) || t('records.page.preset.custom') : rangePresets().find((item) => item.id === rangeKey)?.label ?? rangeKey }), clear: () => setRangeKey('all') });
     return items;
   }, [toolId, tab, search, favoriteOnly, projectId, model, rangeKey, projects, dates, tools]);
-  // Search, tool and favorite show and clear themselves in the toolbar. The others do so while their
+  // Search, tool and favorite show and clear themselves in the header. The others do so while their
   // row is open and read as chips once it is closed, so every condition is on screen exactly once.
   const filterChips = moreFilters ? [] : activeFilters.filter((item) => ['project', 'model', 'range'].includes(item.key));
   const advancedFilterCount = [projectId, model, rangeKey !== 'all'].filter(Boolean).length;
@@ -1048,7 +1052,7 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
   const reloadList = () => void (remoteTargetId === 'local' ? load(filter) : refresh());
   const listLoading = !listError && filterLoading && (!remoteSnapshot.current || remoteTargetId === 'local');
   const listState = listError ? 'error' : listLoading ? 'loading' : remoteCancelled || indexGap ? 'empty' : activeFilters.length ? 'no-results' : 'empty';
-  // One way out of the filters at a time: beside the count, or inside the state that has no rows to count.
+  // One way out of the filters at a time: beside the filters, or inside the state that has no rows to count.
   const clearInState = !sessions.length && listState === 'no-results';
   const clearAll = <Button variant="ghost" size="sm" className={styles.clearAll} onClick={clearAllFilters}>{t('records.page.clearAll')}</Button>;
   const listCount = filterLoading ? t('records.page.updating')
@@ -1059,6 +1063,7 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
     : initialListSettled && !remoteCancelled && !listError ? t('records.page.allSessionsCount', { count: sessions.length })
     : t('records.page.allSessions');
   const untitled = t('records.page.untitled');
+  const rowIssue = (item: HistorySession) => [item.partial && t('records.page.partial'), item.stale && t('records.page.stale')].filter(Boolean).join(' · ');
   const folderName = (session: HistorySession) => projects.find((item) => item.id === session.projectId)?.name ?? session.cwd?.replace(/[\\/]+$/, '').split(/[\\/]/).pop();
   const detailTitle = openedChild ? childTitle(openedChild.name, t('records.association.unnamed')) : selected?.session.title || untitled;
   const sessionCwd = selected?.session.cwd ?? null;
@@ -1109,80 +1114,8 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
     remote: retryButton,
     other: retryButton,
   }[resumeIssue.kind];
-  return <>{active && <header className={`page-head ${styles.toolbar}`}>
-      <h1 tabIndex={-1} ref={headingRef}>{t('common.pages.records.title')}</h1>
-      <Tabs className={styles.tabs} label={t('records.page.typesAria')} idBase="records" value={tab} onChange={setTab} options={[
-        { value: 'sessions', label: t('records.page.sessions') },
-        ...(remoteTargetId === 'local' ? [{ value: 'usage' as const, label: t('records.page.usage') }] : []),
-      ]} />
-      {tab === 'sessions' && <div className={styles.filterBar} role="group" aria-label={t('records.page.filterBarAria')}>
-        <SearchField className={styles.searchBox} size="sm" label={t('records.page.searchLabel')} pageSearch title={searchShortcutHint()} value={search} onChange={setSearch} placeholder={t(remoteTargetId === 'local' ? 'records.page.searchPlaceholder' : 'records.page.remoteSearchPlaceholder')} />
-        <FilterSelect className={styles.barSelect} label={t('records.page.toolFilter')} value={toolId} options={[{ value: '', label: t('records.page.allTools') }, ...toolOptions(tools)]} onChange={setToolId} />
-        {remoteTargetId === 'local' && <FilterChip className={styles.favoriteToggle} active={favoriteOnly} icon={<span>{favoriteOnly ? '★' : '☆'}</span>} onClick={() => setFavoriteOnly((value) => !value)}>{t('records.page.favoriteOnly')}</FilterChip>}
-        <Button variant="ghost" size="sm" className={styles.moreFilters} aria-expanded={moreFilters} aria-controls="records-more-filters" title={t('records.page.moreFiltersHint')} icon={<Icon name="sliders" size={14} />} onClick={() => setMoreFilters((open) => !open)}>{t('records.page.moreFilters')}{advancedFilterCount > 0 && <Badge>{advancedFilterCount}</Badge>}</Button>
-        <div className={styles.advancedContent} id="records-more-filters" hidden={!moreFilters}>
-          <DateRangeFilter value={rangeKey} customFrom={customFrom} customTo={customTo} presets={rangePresets()} onChange={setRangeKey}
-            onCustomRange={(from, to) => { setCustomFrom(from); setCustomTo(to); setRangeKey('custom'); }} />
-          {remoteTargetId === 'local' && <FilterSelect className={styles.barSelect} label={t('records.page.projectFilter')} value={projectId} options={[{ value: '', label: t('records.page.allProjects') }, { value: '__unknown__', label: t('records.page.unclassified') }, ...projects.map((item) => ({ value: item.id, label: item.name }))]} onChange={setProjectId} />}
-          <FilterSelect className={styles.barSelect} label={t('records.page.modelFilter')} value={model} options={[{ value: '', label: t('records.page.allModels') }, { value: '__unknown__', label: t('records.page.modelUnknown') }, ...modelCatalog.map((item) => ({ value: item, label: item }))]} onChange={setModel} />
-        </div>
-      </div>}
-      <Button className={styles.refresh} size="sm" icon={<Icon name="refresh" size={14} />} loading={scanning || remoteLoading} disabled={backgroundScanning} title={t('records.page.refresh')} aria-label={t(remoteTargetId === 'local' ? 'records.page.refreshAria' : 'records.page.remoteRefreshAria')} onClick={() => void refresh()}><span>{scanning || remoteLoading ? t('records.page.refreshing') : t('records.page.refresh')}</span></Button>
-    </header>}
-    <section className={styles.page} aria-label={t('records.page.label')} data-host-target={remoteTargetId} data-mobile-detail={mobileDetail || undefined}><RemoteReadStatus state={remoteReads} /><RemoteRevalidatingNotice active={remoteReads.status.revalidating && !remoteReads.status.stale} /><RemoteAgentRecovery error={remoteAgentError} onRetry={() => void refresh()} />{sourceFailures.length > 0 && <StatusBanner tone="warning">{sourceFailures.map(item => `${tools.find(tool => tool.id === item.toolId)?.name ?? item.toolId}: ${item.message}`).join("；")}</StatusBanner>}
-    <div className={styles.board}>
-    {scanning && scanMode === 'manual' && <p className={styles.caveat} role="status">{t('records.page.scanning', { tool: tools.find(item => item.id === scanProgress?.toolId)?.name ?? scanProgress?.toolId ?? '', progress: scanProgress?.totalSources ? `${scanProgress.completedSources} / ${scanProgress.totalSources}` : t('records.page.discovering') })}<span className={styles.progress} aria-hidden="true"><span style={scanProgress?.totalSources ? { width: `${Math.min(100, (scanProgress.completedSources / scanProgress.totalSources) * 100)}%` } : undefined} data-indeterminate={!scanProgress?.totalSources || undefined} /></span><Button size="sm" onClick={() => void cancelScan()}>{t('records.page.stopScan')}</Button></p>}
-    {remoteTargetId !== 'local' && (filterLoading || remoteCancelled) && <div className={styles.remoteProgress} role="status"><span>{filterLoading ? t(remoteSlow ? 'records.page.remoteSlowHint' : 'records.page.remoteLoadingHint') : t('records.page.remoteCancelled')}</span><Button size="sm" variant="ghost" onClick={filterLoading ? cancelRemoteRead : () => void refresh()}>{t(filterLoading ? 'records.page.cancelRemoteRead' : 'records.page.retryList')}</Button></div>}
-    {!sharedToasts && <ToastStack status={toasts.notice} alert={toasts.error} onDismiss={toasts.dismiss} />}
-    <div className={styles.columns} {...tabPanelProps('records', 'sessions')} hidden={tab !== 'sessions'}>
-      <aside className={styles.sessionLibrary} aria-label={t('records.page.libraryAria')}>
-        {filterChips.length > 0 && <div className={styles.activeFilters} aria-label={t('records.page.activeAria')}>
-          {filterChips.map((item) => <FilterChip size="sm" active key={item.key} className={styles.filterChip} title={t('records.page.chipTitle')} onClick={item.clear}><span>{item.label}</span><Icon name="close" size={12} /></FilterChip>)}
-        </div>}
-        <div className={styles.listToolbar}><span>{listCount}</span>{activeFilters.length > 0 && !clearInState && clearAll}<select aria-label={t('records.page.sortAria')} value={sort} onChange={(event) => setSort(event.target.value)}><option value="recent">{t('records.page.sortRecent')}</option><option value="oldest">{t('records.page.sortOldest')}</option><option value="messages">{t('records.page.sortMessages')}</option></select></div>
-      {listError && sessions.length > 0 && <div className={styles.staleBanner}><StatusBanner tone="error" action={<Button size="sm" onClick={reloadList}>{t('records.page.retryList')}</Button>}>{t('records.page.listStale')}</StatusBanner></div>}
-      <div className={styles.list} ref={sessionList} onScroll={event => { if (listVisible) listScrollTop.current = event.currentTarget.scrollTop; }} aria-label={t('records.page.listAria')} aria-busy={filterLoading || undefined}>{sessions.length ? <>{visibleGroups.flatMap(({ group, items, total }, groupIndex) => [
-        <div key={`group-${groupIndex}-${group}`} className={styles.group} role="presentation" aria-hidden="true">{sort === 'recent' ? groupLabel(group) : sort === 'messages' ? t('records.page.groupByMessages') : t('records.page.groupByTime')}{visibleGroups.length > 1 && <span>{total}</span>}</div>,
-        ...items.map((item) => {
-          const quickResumable = canQuickResume(item);
-          const selectedRow = selectedId === item.id;
-          return <div key={item.id} className={`${styles.sessionRow} ${selectedRow ? styles.selected : ''}`} data-resumable={quickResumable || undefined}>
-            <button type="button" data-session-id={item.id} aria-current={selectedRow ? 'true' : undefined} className={styles.sessionButton} onClick={() => selectSession(item.id)} onDoubleClick={() => { if (quickResumable) void quickResumeSession(item); }} onKeyDown={(event) => { if (event.key === 'ArrowDown') { event.preventDefault(); moveSession(item, 1); } else if (event.key === 'ArrowUp') { event.preventDefault(); moveSession(item, -1); } else if (event.key === 'Home') { event.preventDefault(); focusSession(orderedSessions[0]); } else if (event.key === 'End') { event.preventDefault(); focusSession(orderedSessions[orderedSessions.length - 1]); } else if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && quickResumable) { event.preventDefault(); void quickResumeSession(item); } }}>
-              <span className={styles.rowTool} title={toolName(item.toolId)}><ToolIcon toolId={item.toolId} size={16} /><span className="sr-only">{toolName(item.toolId)}</span></span>
-              <strong className={styles.rowTitle} title={item.title}>{item.title || untitled}</strong>
-              <time title={day(item.updatedAt)}>{rowTime(item.updatedAt)}</time>
-              <span className={styles.rowMeta}>{item.favorite && <span className={styles.favoriteMark} aria-label={t('records.page.favorited')}>★</span>}<InlineMeta items={[
-                { key: 'folder', content: folderName(item) ?? t('records.page.noProject'), title: [folderName(item), item.cwd].filter(Boolean).join('\n') || undefined, shrink: true },
-                { key: 'count', content: t('records.reader.messageCount', { count: (item.messageCount ?? 0).toLocaleString() }), keep: true },
-              ]} />{item.partial && <Badge tone="warning">{t('records.page.partial')}</Badge>}{item.stale && <Badge>{t('records.page.stale')}</Badge>}</span>
-            </button>
-            {quickResumable && <button type="button" className={styles.rowResumePill} data-row-resume={item.id} disabled={busy} aria-label={t('records.page.quickResume')} title={t('records.page.quickResumeTitle')} onClick={() => void quickResumeSession(item)}><Icon name="play" size={10} /><span>{t('records.page.quickResume')}</span></button>}
-          </div>;
-        }),
-      ])}{listVisible && visibleSessionCount < sessions.length && <div ref={observeSentinel} className={styles.listSentinel} role="status">{t('records.page.loadingMore')}</div>}</>
-      : <StatePanel className={styles.listState} state={listState} twoLine rows={6} icon={listState === 'empty' ? 'records' : undefined}
-          title={listError ? t('records.page.listFailed') : listLoading ? t('records.page.loading') : remoteCancelled ? t('records.page.remoteCancelledTitle') : indexGap ? t('records.page.indexTitle') : activeFilters.length ? t('records.page.noMatch') : t('records.page.emptyTitle')}
-          detail={<>{listError ? t('records.page.listFailedHint') : remoteCancelled ? t('records.page.remoteCancelled') : indexGap ? selectedUnindexed?.history.reason : activeFilters.length ? t('records.page.noMatchHint') : t('records.page.emptyHint')}{!listError && !toolId && unindexedTools.map((tool) => <span key={tool.id} className={styles.stateNote}>{t('records.page.historyUnavailable', { tool: tool.name, reason: tool.history.reason })}</span>)}</>}
-          action={listError ? <Button size="sm" onClick={reloadList}>{t('records.page.retryList')}</Button> : clearInState && clearAll} />}</div>
-        <details className={styles.coverage}><summary>{remoteTargetId !== 'local' ? t('records.page.remoteCoverage') : scanning || backgroundScanning ? t('records.page.syncing') : lastScanAt ? t('records.page.syncedAt', { time: timeOfDay(new Date(lastScanAt)) }) : t('records.page.localOnly')}{remoteTargetId === 'local' && scans.some((item) => item.failedCount || item.incomplete) ? t('records.page.partialSuffix') : ''}</summary>{remoteTargetId !== 'local' && <span>{t('records.page.remoteHistoryBounds')}</span>}{scans.length || unindexedTools.length ? <>{scans.map((item) => <span key={item.toolId}>{t('records.page.scanEntry', { tool: toolName(item.toolId), count: item.sourceCount })}{item.failedCount ? t('records.page.scanFailed', { count: item.failedCount }) : ''}{item.incomplete ? t('records.page.scanIncomplete') : ''}</span>)}{scans.flatMap((item) => item.detail && (item.failedCount || item.incomplete) ? item.detail.split('\n').filter(Boolean).map((line, index) => <span key={`${item.toolId}-failure-${index}`} className={styles.scanFailure}>{toolName(item.toolId)}：{line}</span>) : [])}{unindexedTools.map((tool) => <span key={tool.id}>{t('records.page.historyUnavailable', { tool: tool.name, reason: tool.history.reason })}</span>)}</> : <span>{t('records.page.scanEmpty')}</span>}</details>
-      </aside>
-      <div className={styles.readerArea} ref={measureReader} data-sides={sides}>
-      {sides === 'both' && <aside className={sideStyles.side} data-place="start">{hasReader && outlineSection}</aside>}
-      <div className={styles.detail} ref={detailRef} onScroll={rememberPosition}>
-        <Button variant="ghost" size="sm" className={styles.backToList} onClick={() => { setMobileDetail(false); if (selectedId) requestAnimationFrame(() => document.querySelector<HTMLButtonElement>(`[data-session-id="${CSS.escape(selectedId)}"]`)?.focus()); }}>{t('records.page.backToList')}</Button>
-        {selected ? <>
-        <div className={styles.detailBar}>
-        {openedChild && openedTrail ? <nav className={styles.childTrail} aria-label={t('records.association.trail')}>
-          <button type="button" title={selected.session.title || undefined} onClick={() => setChildPath([])}>{selected.session.title || untitled}</button>
-          {openedTrail.map((node, index) => {
-            const title = childTitle(node.name, t('records.association.unnamed'));
-            const last = index === openedTrail.length - 1;
-            return <span key={node.key}>
-              <span aria-hidden="true">/</span>
-              {last ? <span aria-current="page" title={title}>{title}</span> : <button type="button" title={title} onClick={() => setChildPath(childPath.slice(0, index + 1))}>{title}</button>}
-            </span>;
-          })}
-        </nav> : null}
+  // Title and main action lead the reader's sticky bar; the facts below them scroll away with the text.
+  const detailHead = selected && (
         <div className={styles.detailHead}>
           <h2 title={detailTitle}>{detailTitle}</h2>
           <div className={styles.detailActions}>
@@ -1201,11 +1134,18 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
               <div className={styles.actions}><Button size="sm" onClick={() => void exportSession('markdown')}>{t('records.page.exportMarkdown')}</Button><Button size="sm" onClick={() => void exportSession('json')}>{t('records.page.exportJson')}</Button></div>
               <label className={styles.projectLink}>{t('records.page.linkProject')}<select aria-label={t('records.page.linkProjectAria')} value={selected.session.projectId ?? ''} onChange={(event) => void assignProject(event.target.value)}><option value="">{t('records.page.useOriginalDir')}</option>{projects.map((item) => <option key={item.id} value={item.id}>{item.name}{item.available ? '' : t('records.page.staleDirSuffix')}</option>)}</select></label>
             </div>}
+            {sides === 'none' && <div className={styles.actionGroup} role="region" aria-label={t('records.facts.title')}>
+              <span className={styles.actionGroupLabel}>{t('records.facts.title')}</span>
+              <SessionFacts facts={facts(false)} />
+            </div>}
           </div></details>
           {canPlanResume && !resumeIssue && <Button variant="primary" size="sm" data-resume-interaction={resumeAsConversation ? 'acp' : 'terminal'} icon={<Icon name={resumeAsConversation ? 'sparkle' : resumeInWorkbench ? 'terminal' : 'tool'} size={14} />} disabled={busy || launchSettingsReading || !readyCommand} title={launchSettingsReading ? t('records.page.readingSettingsHint') : !readyCommand ? t('records.page.checkingResume') : launchSettingsUnread ? t('home.launcher.settingsUnreadDefault') : undefined} onClick={() => void resume()}>{busy ? busyLabel : resumeLabel}{!launchSettingsReading && mode === 'yolo' && ' · YOLO'}</Button>}
           </>}
           </div>
         </div>
+  );
+  const detailIntro = selected && <>
+        <div className={styles.detailIntro}>
         <div className={styles.detailMeta}>
           <InlineMeta items={[
             { key: 'tool', content: <span className={styles.toolTag}><ToolIcon toolId={selected.session.toolId} size={14} />{toolName(selected.session.toolId)}</span> },
@@ -1258,12 +1198,95 @@ export function RecordsPage({ active, remoteTargetId = 'local', tools, tabIntent
           </div>
         </div>}
         {!openedChild && shownRecoveryError && <p className={styles.missingDirError} role="alert" data-missing-dir-error="">{shownRecoveryError}</p>}
-        {!openedChild && resumeIssue && <div className={styles.resumeIssue} data-resume-issue={resumeIssue.kind} aria-busy={resumeChecking || undefined}><Icon name="alert" size={14} /><p>{resumeIssue.text}</p>{issueAction}</div>}
         </div>
         {!openedChild && selected.totals && <div className={styles.usageNote}><NativeUsageSummary totals={selected.totals} /></div>}
-        {openedChild && !openedChild.readable ? <>{detailNotice}<StatePanel className={styles.detailState} state="empty" icon="records" title={t('records.association.unreadable')} /></> : readerDetail && <SessionReader key={`${selected.session.id}:${childPath.join('\u001f')}`} detail={readerDetail} toolName={toolName(selected.session.toolId)} children={selectedFacet?.state === 'available' ? (openedChild ? openedChild.children : selected.children) : undefined} onOpenChild={openChild} context={readerContext} onContextChange={saveReading} notice={detailNotice} jumpRef={jumpToMessage} outline={sides === 'none' && outline.length > 1 ? outlineList : undefined} facts={sides === 'none' && !openedChild ? <SessionFacts facts={facts(false)} /> : undefined} />}
+  </>;
+  // In the bar as well: continuing can be refused while the reader is far down the conversation.
+  const barNotice = <>{detailNotice}{selected && !openedChild && resumeIssue && <div className={styles.resumeIssue} data-resume-issue={resumeIssue.kind} aria-busy={resumeChecking || undefined}><Icon name="alert" size={14} /><p>{resumeIssue.text}</p>{issueAction}</div>}</>;
+  return <>{active && <header className={`page-head ${styles.toolbar}`}>
+      <h1 tabIndex={-1} ref={headingRef}>{t('common.pages.records.title')}</h1>
+      <Tabs className={styles.tabs} label={t('records.page.typesAria')} idBase="records" value={tab} onChange={setTab} options={[
+        { value: 'sessions', label: t('records.page.sessions') },
+        ...(remoteTargetId === 'local' ? [{ value: 'usage' as const, label: t('records.page.usage') }] : []),
+      ]} />
+      {tab === 'sessions' && <SearchField className={styles.searchBox} label={t('records.page.searchLabel')} pageSearch title={searchShortcutHint()} value={search} onChange={setSearch} placeholder={t(remoteTargetId === 'local' ? 'records.page.searchPlaceholder' : 'records.page.remoteSearchPlaceholder')} />}
+      <Button className={styles.refresh} variant="ghost" icon={<Icon name="refresh" size={14} />} loading={scanning || remoteLoading} disabled={backgroundScanning} title={t('records.page.refresh')} aria-label={t(remoteTargetId === 'local' ? 'records.page.refreshAria' : 'records.page.remoteRefreshAria')} onClick={() => void refresh()}><span>{scanning || remoteLoading ? t('records.page.refreshing') : t('records.page.refresh')}</span></Button>
+      {tab === 'sessions' && <div className={styles.filterBar} role="group" aria-label={t('records.page.filterBarAria')}>
+        <FilterSelect className={styles.barSelect} label={t('records.page.toolFilter')} value={toolId} options={[{ value: '', label: t('records.page.allTools') }, ...toolOptions(tools)]} onChange={setToolId} />
+        {toolId && <IconButton size="sm" variant="ghost" className={styles.clearOne} aria-label={t('records.page.clearTool')} icon={<Icon name="close" size={14} />} onClick={() => setToolId('')} />}
+        {remoteTargetId === 'local' && <FilterChip className={styles.favoriteToggle} active={favoriteOnly} icon={<span>{favoriteOnly ? '★' : '☆'}</span>} onClick={() => setFavoriteOnly((value) => !value)}>{t('records.page.favoriteOnly')}</FilterChip>}
+        <Button variant="ghost" size="sm" className={styles.moreFilters} aria-expanded={moreFilters} aria-controls="records-more-filters" title={t('records.page.moreFiltersHint')} icon={<Icon name="sliders" size={14} />} onClick={() => setMoreFilters((open) => !open)}>{t('records.page.moreFilters')}{advancedFilterCount > 0 && <Badge>{advancedFilterCount}</Badge>}</Button>
+        <div className={styles.advancedContent} id="records-more-filters" hidden={!moreFilters}>
+          <DateRangeFilter value={rangeKey} customFrom={customFrom} customTo={customTo} presets={rangePresets()} onChange={setRangeKey}
+            onCustomRange={(from, to) => { setCustomFrom(from); setCustomTo(to); setRangeKey('custom'); }} />
+          {remoteTargetId === 'local' && <FilterSelect className={styles.barSelect} label={t('records.page.projectFilter')} value={projectId} options={[{ value: '', label: t('records.page.allProjects') }, { value: '__unknown__', label: t('records.page.unclassified') }, ...projects.map((item) => ({ value: item.id, label: item.name }))]} onChange={setProjectId} />}
+          <FilterSelect className={styles.barSelect} label={t('records.page.modelFilter')} value={model} options={[{ value: '', label: t('records.page.allModels') }, { value: '__unknown__', label: t('records.page.modelUnknown') }, ...modelCatalog.map((item) => ({ value: item, label: item }))]} onChange={setModel} />
+        </div>
+        {filterChips.length > 0 && <div className={styles.activeFilters} role="group" aria-label={t('records.page.activeAria')}>
+          {filterChips.map((item) => <FilterChip size="sm" active key={item.key} className={styles.filterChip} title={t('records.page.chipTitle')} onClick={item.clear}><span>{item.label}</span><Icon name="close" size={12} /></FilterChip>)}
+        </div>}
+        {activeFilters.length > 0 && !clearInState && clearAll}
+      </div>}
+    </header>}
+    <section className={styles.page} aria-label={t('records.page.label')} data-host-target={remoteTargetId} data-mobile-detail={mobileDetail || undefined}><RemoteReadStatus state={remoteReads} /><RemoteRevalidatingNotice active={remoteReads.status.revalidating && !remoteReads.status.stale} /><RemoteAgentRecovery error={remoteAgentError} onRetry={() => void refresh()} />{sourceFailures.length > 0 && <StatusBanner tone="warning">{sourceFailures.map(item => `${tools.find(tool => tool.id === item.toolId)?.name ?? item.toolId}: ${item.message}`).join("；")}</StatusBanner>}
+    <div className={styles.board}>
+    {scanning && scanMode === 'manual' && <p className={styles.caveat} role="status">{t('records.page.scanning', { tool: tools.find(item => item.id === scanProgress?.toolId)?.name ?? scanProgress?.toolId ?? '', progress: scanProgress?.totalSources ? `${scanProgress.completedSources} / ${scanProgress.totalSources}` : t('records.page.discovering') })}<span className={styles.progress} aria-hidden="true"><span style={scanProgress?.totalSources ? { width: `${Math.min(100, (scanProgress.completedSources / scanProgress.totalSources) * 100)}%` } : undefined} data-indeterminate={!scanProgress?.totalSources || undefined} /></span><Button size="sm" onClick={() => void cancelScan()}>{t('records.page.stopScan')}</Button></p>}
+    {remoteTargetId !== 'local' && (filterLoading || remoteCancelled) && <div className={styles.remoteProgress} role="status"><span>{filterLoading ? t(remoteSlow ? 'records.page.remoteSlowHint' : 'records.page.remoteLoadingHint') : t('records.page.remoteCancelled')}</span><Button size="sm" variant="ghost" onClick={filterLoading ? cancelRemoteRead : () => void refresh()}>{t(filterLoading ? 'records.page.cancelRemoteRead' : 'records.page.retryList')}</Button></div>}
+    {!sharedToasts && <ToastStack status={toasts.notice} alert={toasts.error} onDismiss={toasts.dismiss} />}
+    <div className={styles.columns} {...tabPanelProps('records', 'sessions')} hidden={tab !== 'sessions'}>
+      <aside className={styles.sessionLibrary} aria-label={t('records.page.libraryAria')}>
+        <div className={styles.listToolbar}><span>{listCount}</span><select aria-label={t('records.page.sortAria')} value={sort} onChange={(event) => setSort(event.target.value)}><option value="recent">{t('records.page.sortRecent')}</option><option value="oldest">{t('records.page.sortOldest')}</option><option value="messages">{t('records.page.sortMessages')}</option></select></div>
+      {listError && sessions.length > 0 && <div className={styles.staleBanner}><StatusBanner tone="error" action={<Button size="sm" onClick={reloadList}>{t('records.page.retryList')}</Button>}>{t('records.page.listStale')}</StatusBanner></div>}
+      <div className={styles.list} ref={sessionList} onScroll={event => { if (listVisible) listScrollTop.current = event.currentTarget.scrollTop; }} aria-label={t('records.page.listAria')} aria-busy={filterLoading || undefined}>{sessions.length ? <>{visibleGroups.flatMap(({ group, items, total }, groupIndex) => [
+        <div key={`group-${groupIndex}-${group}`} className={styles.group} role="presentation" aria-hidden="true">{sort === 'recent' ? groupLabel(group) : sort === 'messages' ? t('records.page.groupByMessages') : t('records.page.groupByTime')}{visibleGroups.length > 1 && <span>{total}</span>}</div>,
+        ...items.map((item) => {
+          const quickResumable = canQuickResume(item);
+          const selectedRow = selectedId === item.id;
+          return <div key={item.id} className={`${styles.sessionRow} ${selectedRow ? styles.selected : ''}`} data-resumable={quickResumable || undefined}>
+            <button type="button" data-session-id={item.id} aria-current={selectedRow ? 'true' : undefined} className={styles.sessionButton} onClick={() => selectSession(item.id)} onDoubleClick={() => { if (quickResumable) void quickResumeSession(item); }} onKeyDown={(event) => { if (event.key === 'ArrowDown') { event.preventDefault(); moveSession(item, 1); } else if (event.key === 'ArrowUp') { event.preventDefault(); moveSession(item, -1); } else if (event.key === 'Home') { event.preventDefault(); focusSession(orderedSessions[0]); } else if (event.key === 'End') { event.preventDefault(); focusSession(orderedSessions[orderedSessions.length - 1]); } else if (event.key === 'Enter' && (event.metaKey || event.ctrlKey) && quickResumable) { event.preventDefault(); void quickResumeSession(item); } }}>
+              <span className={styles.rowTool} title={toolName(item.toolId)}><ToolIcon toolId={item.toolId} size={16} /><span className="sr-only">{toolName(item.toolId)}</span></span>
+              <strong className={styles.rowTitle} title={item.title}>{item.title || untitled}</strong>
+              <span className={styles.rowMeta}>
+                <span className={styles.rowPlace}>
+                  {item.favorite && <span className={styles.favoriteMark} role="img" aria-label={t('records.page.favorited')}>★</span>}
+                  {(item.partial || item.stale) && <span className={styles.rowIssue} role="img" title={rowIssue(item)} aria-label={rowIssue(item)}><Icon name="alert" size={12} /></span>}
+                  <span title={[folderName(item) ?? t('records.page.noProject'), item.cwd].filter(Boolean).join('\n')}>{folderName(item) ?? t('records.page.noProject')}</span>
+                </span>
+                <span className={styles.rowCount}>{t('records.reader.messageCount', { count: (item.messageCount ?? 0).toLocaleString() })}</span>
+                <time title={day(item.updatedAt)}>{rowTime(item.updatedAt, sort === 'recent' ? group : 'earlier')}</time>
+              </span>
+            </button>
+            {quickResumable && <button type="button" className={styles.rowResume} data-row-resume={item.id} disabled={busy} aria-label={t('records.page.quickResume')} title={t('records.page.quickResumeTitle')} onClick={() => void quickResumeSession(item)}><Icon name="play" size={12} /></button>}
+          </div>;
+        }),
+      ])}{listVisible && visibleSessionCount < sessions.length && <div ref={observeSentinel} className={styles.listSentinel} role="status">{t('records.page.loadingMore')}</div>}</>
+      : <StatePanel className={styles.listState} state={listState} twoLine rows={6} icon={listState === 'empty' ? 'records' : undefined}
+          title={listError ? t('records.page.listFailed') : listLoading ? t('records.page.loading') : remoteCancelled ? t('records.page.remoteCancelledTitle') : indexGap ? t('records.page.indexTitle') : activeFilters.length ? t('records.page.noMatch') : t('records.page.emptyTitle')}
+          detail={<>{listError ? t('records.page.listFailedHint') : remoteCancelled ? t('records.page.remoteCancelled') : indexGap ? selectedUnindexed?.history.reason : activeFilters.length ? t('records.page.noMatchHint') : t('records.page.emptyHint')}{!listError && !toolId && unindexedTools.map((tool) => <span key={tool.id} className={styles.stateNote}>{t('records.page.historyUnavailable', { tool: tool.name, reason: tool.history.reason })}</span>)}</>}
+          action={listError ? <Button size="sm" onClick={reloadList}>{t('records.page.retryList')}</Button> : clearInState && clearAll} />}</div>
+        <details className={styles.coverage}><summary>{remoteTargetId !== 'local' ? t('records.page.remoteCoverage') : scanning || backgroundScanning ? t('records.page.syncing') : lastScanAt ? t('records.page.syncedAt', { time: timeOfDay(new Date(lastScanAt)) }) : t('records.page.localOnly')}{remoteTargetId === 'local' && scans.some((item) => item.failedCount || item.incomplete) ? t('records.page.partialSuffix') : ''}</summary>{remoteTargetId !== 'local' && <span>{t('records.page.remoteHistoryBounds')}</span>}{scans.length || unindexedTools.length ? <>{scans.map((item) => <span key={item.toolId}>{t('records.page.scanEntry', { tool: toolName(item.toolId), count: item.sourceCount })}{item.failedCount ? t('records.page.scanFailed', { count: item.failedCount }) : ''}{item.incomplete ? t('records.page.scanIncomplete') : ''}</span>)}{scans.flatMap((item) => item.detail && (item.failedCount || item.incomplete) ? item.detail.split('\n').filter(Boolean).map((line, index) => <span key={`${item.toolId}-failure-${index}`} className={styles.scanFailure}>{toolName(item.toolId)}：{line}</span>) : [])}{unindexedTools.map((tool) => <span key={tool.id}>{t('records.page.historyUnavailable', { tool: tool.name, reason: tool.history.reason })}</span>)}</> : <span>{t('records.page.scanEmpty')}</span>}</details>
+      </aside>
+      <div className={styles.readerArea} ref={measureReader} data-sides={sides}>
+      {sides === 'both' && <aside className={sideStyles.side} data-place="start">{hasReader && outlineSection}</aside>}
+      <div className={styles.readerColumn}>
+        <Button ref={backRef} variant="ghost" size="sm" className={styles.backToList} onClick={() => { setMobileDetail(false); if (selectedId) requestAnimationFrame(() => document.querySelector<HTMLButtonElement>(`[data-session-id="${CSS.escape(selectedId)}"]`)?.focus()); }}>{t('records.page.backToList')}</Button>
+      <div className={styles.detail} ref={detailRef} onScroll={rememberPosition}>
+        {selected ? <>
+        {openedChild && openedTrail ? <nav className={styles.childTrail} aria-label={t('records.association.trail')}>
+          <button type="button" title={selected.session.title || undefined} onClick={() => setChildPath([])}>{selected.session.title || untitled}</button>
+          {openedTrail.map((node, index) => {
+            const title = childTitle(node.name, t('records.association.unnamed'));
+            const last = index === openedTrail.length - 1;
+            return <span key={node.key}>
+              <span aria-hidden="true">/</span>
+              {last ? <span aria-current="page" title={title}>{title}</span> : <button type="button" title={title} onClick={() => setChildPath(childPath.slice(0, index + 1))}>{title}</button>}
+            </span>;
+          })}
+        </nav> : null}
+        {openedChild && !openedChild.readable ? <><div className={styles.closedBar}>{detailHead}{detailNotice}</div>{detailIntro}<StatePanel className={styles.detailState} state="empty" icon="records" title={t('records.association.unreadable')} /></> : readerDetail && <SessionReader key={`${selected.session.id}:${childPath.join('\u001f')}`} detail={readerDetail} toolName={toolName(selected.session.toolId)} children={selectedFacet?.state === 'available' ? (openedChild ? openedChild.children : selected.children) : undefined} onOpenChild={openChild} context={readerContext} onContextChange={saveReading} head={detailHead} intro={detailIntro} notice={barNotice} jumpRef={jumpToMessage} outline={sides === 'none' && outline.length > 1 ? outlineList : undefined} />}
       </> : detailError ? <StatePanel className={styles.detailState} state="error" title={t('records.page.openFailed')} detail={detailError} action={<Button size="sm" onClick={retryDetail}>{t('records.page.reloadSession')}</Button>} /> : (selectedId && sessions.some((item) => item.id === selectedId)) || (remoteLoading && !sessions.length) ? <div className={styles.detailLoading} role="status" aria-label={t('records.page.loadingSession')}><span className={styles.detailSkeleton} /><span className={styles.detailSkeleton} data-size="short" /><span className={styles.detailSkeleton} data-size="block" /></div>
       : <StatePanel className={styles.detailState} state="empty" icon="records" title={t('records.page.pickSessionTitle')} detail={t('records.page.pickSession')} />}</div>
+      </div>
       {/* The column stays while another session loads, so the text beside it does not shift. */}
       {sides !== 'none' && selectedId && <aside className={sideStyles.side} aria-label={t('records.facts.title')}>
         {selected && !openedChild && <section className={sideStyles.section}><h3>{t('records.facts.title')}</h3><SessionFacts facts={facts(true)} /></section>}

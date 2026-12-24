@@ -192,7 +192,7 @@ function Breakdown({ report, toolName, filter, onFilter, onPrice, view, onView }
         const clickable = view === 'model' ? !!row.model : view === 'tool' ? !!row.toolId : !!row.projectId;
         const content = <>
           <span className={styles.rankIcon}>{view === 'project' ? <Icon name="folder" size={16} /> : <ToolIcon toolId={row.toolId ?? ''} size={20} />}</span>
-          <span className={styles.rankName}><strong title={row.label}>{view === 'tool' ? toolName(row.label) : row.label}</strong><small>{subtitle(row)}</small></span>
+          <span className={styles.rankName}><strong title={row.label}>{view === 'tool' ? toolName(row.label) : row.label}</strong><small title={subtitle(row)}>{subtitle(row)}</small></span>
           <span className={styles.rankBar} aria-hidden="true"><i style={{ width: `${Math.max(share * 100, row.totals.total > 0 ? 1 : 0)}%` }} /></span>
           <span className={styles.rankValue} title={usageDetail(row.totals)}><strong>{usageSummary(row.totals)}</strong><small>{knownTokens(row.totals) ? formatPercent(share) : t('records.native.noTokensShort')}</small></span>
           <span className={styles.rankCost} data-unpriced={row.totals.cost === null || undefined} title={exactMoney(row.totals.cost, report.currency)}>{formatMoney(row.totals.cost, report.currency)}</span>
@@ -473,7 +473,7 @@ export function UsageDashboard({ search, onSearchChange, favoriteOnly, onClearSe
           <ol className={styles.sessions} aria-label={t('records.usage.topTitle')}>
             {report.topSessions.map((item) => <li key={item.id}><button type="button" onClick={() => onOpenSession(item.id)} title={t('records.usage.openTitle')}>
               <ToolIcon toolId={item.toolId} size={20} />
-              <span className={styles.rankName}><strong title={item.title}>{item.title}</strong><small>{toolName(item.toolId)}{item.model ? ` · ${item.model}` : ''} · {shortDate(item.updatedAt)}</small></span>
+              <span className={styles.rankName}><strong title={item.title}>{item.title}</strong><small title={[toolName(item.toolId), item.model, shortDate(item.updatedAt)].filter(Boolean).join(' · ')}>{toolName(item.toolId)}{item.model ? ` · ${item.model}` : ''} · {shortDate(item.updatedAt)}</small></span>
               <span className={styles.rankValue} title={usageDetail(item.totals)}><strong>{usageSummary(item.totals)}</strong><small>{formatMoney(item.totals.cost, report.currency)}</small></span>
             </button></li>)}
           </ol>

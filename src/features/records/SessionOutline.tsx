@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { HistoryMessage } from '../../types/history';
+import { isQuestion } from './messageKind';
 import styles from './SessionSide.module.css';
 
 const LABEL_LENGTH = 140;
-const isQuestion = (item: HistoryMessage) => item.role === 'user' && item.kind !== 'project_context' && item.kind !== 'environment_context';
 
 export type OutlineEntry = { id: string; text: string };
 

@@ -140,7 +140,7 @@ test('refresh updates the open conversation, folds injected context and keeps it
   await expect(reader.getByText('请修改 AGENTS.md 的文档说明', { exact: true })).toBeVisible();
   await reader.getByRole('button', { name: '项目说明 展开' }).click();
   await expect(reader).toContainText('PROJECT_RULE_SENTINEL');
-  await reader.getByRole('button', { name: '收起项目上下文' }).click();
+  await reader.getByRole('button', { name: '项目说明 收起' }).click();
   await reader.getByRole('button', { name: '查找本会话' }).click();
   await reader.getByRole('textbox', { name: '查找本会话' }).fill('PROJECT_RULE_SENTINEL');
   await expect(reader.locator('mark')).toHaveText('PROJECT_RULE_SENTINEL');
@@ -228,6 +228,7 @@ test('long conversations defer distant Markdown and render it when jumping to la
   const reader = page.getByLabel('会话正文');
   await expect(reader).toContainText('164 条消息');
   await expect(reader.getByRole('heading', { name: 'Result 159', exact: true })).toHaveCount(0);
+  await reader.getByText('阅读', { exact: true }).click();
   await reader.getByRole('button', { name: '最新', exact: true }).click();
   await expect(reader.getByRole('heading', { name: 'Result 159', exact: true })).toBeVisible();
   await reader.getByRole('button', { name: '上一问', exact: true }).click();
@@ -236,6 +237,7 @@ test('long conversations defer distant Markdown and render it when jumping to la
   await expect(reader.getByText('请检查缓存策略', { exact: true })).toBeInViewport();
   await reader.getByRole('button', { name: '下一问', exact: true }).click();
   await expect(reader.getByText('请补充回归测试', { exact: true })).toBeInViewport();
+  await reader.getByText('阅读', { exact: true }).click();
   await reader.getByRole('button', { name: '开头', exact: true }).click();
   await expect(reader.getByText('请检查缓存策略', { exact: true })).toBeInViewport();
   await page.getByRole('button', { name: 'demo', exact: true }).click();

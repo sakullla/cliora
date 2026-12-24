@@ -1,4 +1,5 @@
 import type { ChildSession, HistoryMessage } from '../../types/history';
+import { isInjected, isQuestion } from './messageKind.ts';
 
 type ChildSummary = { at: number | null; ask: string; reply: string };
 // IPC snapshots are immutable. Weak keys release summaries with their transcripts;
@@ -19,7 +20,7 @@ export function childSummary(child: ChildSession): ChildSummary {
   let reply = '';
   for (const message of child.messages) {
     if (message.timestamp !== null && (at === null || message.timestamp < at)) at = message.timestamp;
-    if (ask === undefined && message.role === 'user' && message.kind !== 'project_context' && message.kind !== 'environment_context') ask = message.text;
+    if (ask === undefined && isQuestion(message)) ask = message.text;
     if (message.role === 'assistant' && message.text.trim()) reply = message.text;
   }
   const summary = { at, ask: clip(ask ?? ''), reply: clip(reply) };
@@ -43,4 +44,15 @@ export function timelineRows(messages: readonly HistoryMessage[], children: read
   }
   while (next < pending.length) rows.push(pending[next++]);
   return rows;
+}
+
+/** The message whose name and time stand above a run of messages by the same speaker. */
+export type RunHead = { role: string; at: number | null };
+const RUN_MS = 5 * 60_000;
+
+/** Whether `item` goes on under `head` instead of repeating the speaker: same role, at most five minutes after it. */
+export function continuesRun(head: RunHead | null, item: HistoryMessage) {
+  if (!head || head.role !== item.role || isInjected(item)) return false;
+  if (head.at === null || item.timestamp === null) return head.at === item.timestamp;
+  return Math.abs(item.timestamp - head.at) <= RUN_MS;
 }

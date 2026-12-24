@@ -1,7 +1,7 @@
 .cluster {
   display: grid;
   gap: var(--space-2);
-  margin: var(--space-1) 0 var(--space-2_5) var(--space-10);
+  margin: var(--space-1) 0 var(--space-2_5) 0;
   padding: var(--space-2_5) var(--space-3);
   border: 1px solid var(--line);
   border-radius: var(--radius-lg);
@@ -18,7 +18,7 @@
   align-items: center;
   gap: var(--space-1_5);
   min-width: 0;
-  color: var(--accent);
+  color: var(--text-3);
   font-size: var(--fs-control);
 }
 .clusterTitle strong {
@@ -46,9 +46,9 @@
   font-size: var(--fs-caption);
 }
 .clusterToggle:hover:not(:disabled) {
-  border-color: var(--accent-line);
-  background: var(--accent-soft);
-  color: var(--accent-ink);
+  border-color: var(--line-strong);
+  background: var(--row-hover);
+  color: var(--text);
 }
 .clusterToggle[aria-expanded="true"] svg {
   transform: rotate(180deg);
@@ -61,12 +61,11 @@
 .card {
   display: grid;
   gap: var(--space-1_5);
-  margin: var(--space-1) 0 var(--space-2) var(--space-10);
+  margin: var(--space-1) 0 var(--space-2) 0;
   padding: var(--space-2_5) var(--space-3);
   border: 1px solid var(--line);
   border-radius: var(--radius);
   background: var(--surface);
-  box-shadow: inset 3px 0 0 var(--accent);
 }
 .clusterList .card {
   margin: 0;
@@ -85,8 +84,8 @@
   gap: var(--space-1);
   padding: 1px var(--space-1_5);
   border-radius: var(--radius-pill);
-  background: var(--accent-soft);
-  color: var(--accent-ink);
+  background: var(--row-hover);
+  color: var(--text);
   font-size: var(--fs-micro);
   font-weight: var(--fw-semibold);
   line-height: 18px;
@@ -131,16 +130,14 @@
   transform: rotate(180deg);
 }
 .openBtn {
-  border-color: color-mix(in srgb, var(--accent-line) 75%, var(--line));
-  background: color-mix(in srgb, var(--accent-soft) 50%, var(--surface));
-  color: var(--accent-ink);
+  color: var(--text);
   font-weight: var(--fw-medium);
 }
 .foldBtn:hover:not(:disabled),
 .openBtn:hover:not(:disabled) {
-  border-color: var(--accent-line);
-  background: var(--accent-soft);
-  color: var(--accent-ink);
+  border-color: var(--line-strong);
+  background: var(--row-hover);
+  color: var(--text);
 }
 
 .compactPreview {
@@ -208,7 +205,6 @@
   background: color-mix(in srgb, var(--surface-2) 50%, var(--surface));
 }
 .replyBlock {
-  border-color: color-mix(in srgb, var(--accent-line) 55%, var(--line));
   background: var(--surface-2);
 }
 .blockLabel {
@@ -238,7 +234,7 @@
   line-height: 1.5;
 }
 
-@media (max-width: 1100px) {
+@container page (max-width: 1100px) {
   .cluster,
   .card {
     margin-left: 0;

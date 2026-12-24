@@ -1,6 +1,6 @@
 /* Session details and the question outline: standing columns beside a wide reader, and the same
    content inside menus when the reader is narrow. */
-.side { display: flex; flex: none; flex-direction: column; width: 272px; min-width: 0; min-height: 0; border-left: 1px solid var(--line); background: var(--surface); }
+.side { display: flex; flex: none; flex-direction: column; width: 272px; min-width: 0; min-height: 0; border-left: 1px solid var(--line); }
 .side[data-place="start"] { width: 300px; border-right: 1px solid var(--line); border-left: 0; }
 .section { display: flex; flex: none; flex-direction: column; min-height: 0; padding: var(--space-3) var(--space-3); }
 .section + .section { border-top: 1px solid var(--line); }
@@ -23,6 +23,6 @@
 .outline button > span:first-child { color: var(--text-3); font-variant-numeric: tabular-nums; text-align: right; }
 .outline button > span:last-child { display: -webkit-box; overflow: hidden; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow-wrap: anywhere; }
 .outline button[aria-current],
-.outline button[aria-current]:hover:not(:disabled) { background: var(--accent-soft); color: var(--accent-ink); font-weight: var(--fw-medium); }
+.outline button[aria-current]:hover:not(:disabled) { background: var(--selected); color: var(--text); font-weight: var(--fw-semibold); }
 .outline button[aria-current] > span:first-child { color: inherit; }
 .outlineEmpty { margin: 0; padding: 0 var(--space-1_5); color: var(--text-3); font-size: var(--fs-caption); }

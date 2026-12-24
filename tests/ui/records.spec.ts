@@ -267,7 +267,7 @@ test('records keep search, show native resume command and only launch on request
       inside: boxes.every((box) => box.left >= barBox.left - 1 && box.right <= barBox.right + 1),
     };
   });
-  expect(filterRow).toEqual({ names: ['搜索会话', '筛选工具', '只看收藏', '更多筛选'], oneRow: true, leftToRight: true, inside: true });
+  expect(filterRow).toEqual({ names: ['筛选工具', '只看收藏', '更多筛选'], oneRow: true, leftToRight: true, inside: true });
   await expect(filterBar.getByRole('button', { name: '时间范围', exact: true })).toBeHidden();
   await filterBar.getByRole('button', { name: '更多筛选', exact: true }).click();
   await expect(filterBar.getByRole('button', { name: '时间范围', exact: true })).toBeVisible();
@@ -288,7 +288,8 @@ test('records keep search, show native resume command and only launch on request
     const commandTop = command.getBoundingClientRect().top;
     detail.scrollTop = detail.scrollHeight;
     const commandAfter = command.getBoundingClientRect().top;
-    const scrolledAway = detail.scrollTop > 0 && commandAfter < commandTop && commandAfter < detail.getBoundingClientRect().top;
+    // The session menu hangs from the sticky bar, so it stays while the conversation scrolls under it.
+    const stays = detail.scrollTop > 0 && commandAfter === commandTop;
     detail.scrollTop = 0;
     transcript.dispatchEvent(new WheelEvent('wheel', { deltaY: 240, bubbles: true, cancelable: true }));
     return {
@@ -297,10 +298,10 @@ test('records keep search, show native resume command and only launch on request
       detail: getComputedStyle(detail).overflowY,
       transcript: getComputedStyle(transcript).overflowY,
       chained: list.scrollTop !== before,
-      scrolledAway,
+      stays,
     };
   });
-  expect(scrollSplit).toEqual({ main: 'hidden', list: 'auto', detail: 'auto', transcript: 'visible', chained: false, scrolledAway: true });
+  expect(scrollSplit).toEqual({ main: 'hidden', list: 'auto', detail: 'auto', transcript: 'visible', chained: false, stays: true });
   const resumeOutside = page.getByRole('button', { name: '在外部终端继续' });
   await expect(resumeOutside).toBeVisible();
   await expect(resumeOutside).toHaveAttribute('data-variant', 'primary');
@@ -1699,7 +1700,7 @@ test('records detail header stays compact and usage KPI cards with primary chart
   await expect(page.locator('[class*="detailMeta"]').getByTitle('gpt-6-astra', { exact: true })).toBeVisible();
 
   const detailMetrics = await page.evaluate(() => {
-    const detailBar = document.querySelector<HTMLElement>('[class*="detailBar"]');
+    const detailBar = document.querySelector<HTMLElement>('[data-reader-bar]');
     const transcript = document.querySelector<HTMLElement>('[aria-label="会话正文"]');
     const recordsRegion = document.querySelector<HTMLElement>('[aria-label="记录内容"]');
     return {
@@ -1785,7 +1786,7 @@ async function installResume(page: import('@playwright/test').Page, fixture: Res
 }
 const openRecords = (page: import('@playwright/test').Page) => page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '记录', exact: true }).click();
 
-test('one toolbar holds the page controls, states each filter once and leaves the first screen to the content', async ({ page }) => {
+test('the header has two levels, states each filter once and leaves the first screen to the content', async ({ page }) => {
   await page.setViewportSize({ width: 1160, height: 780 });
   // The wording differs from the backend on purpose: only the stage may decide.
   await installResume(page, { planError: { message: 'orchard launcher is absent', action: 'generic advice', launch_stage: 'tool' } });
@@ -1799,15 +1800,21 @@ test('one toolbar holds the page controls, states each filter once and leaves th
   await expect(page.locator('[data-resume-issue]')).toBeVisible();
   const layout = await page.evaluate(() => {
     const middle = (node: Element | null) => { const box = node!.getBoundingClientRect(); return (box.top + box.bottom) / 2; };
-    const controls = ['main h1', '[role="tablist"]', 'input[data-page-search]', '[aria-label="筛选工具"]', '[aria-label="刷新本机记录"]'].map((selector) => middle(document.querySelector(selector)));
+    const spread = (selectors: string[]) => { const found = selectors.map((selector) => middle(document.querySelector(selector))); return Math.max(...found) - Math.min(...found); };
+    const first = ['main h1', '[role="tablist"]', 'input[data-page-search]', '[aria-label="刷新本机记录"]'];
+    const second = ['[aria-label="筛选工具"]', '[aria-controls="records-more-filters"]'];
     return {
-      spread: Math.max(...controls) - Math.min(...controls),
+      first: spread(first), second: spread(second),
+      order: middle(document.querySelector(second[0])) - middle(document.querySelector(first[0])),
       firstMessage: document.querySelector('[data-reader-root] [data-message-id]')!.getBoundingClientRect().top,
       firstRow: document.querySelector('[data-session-id]')!.getBoundingClientRect().top,
       overflow: document.documentElement.scrollWidth > innerWidth,
     };
   });
-  expect(layout.spread).toBeLessThanOrEqual(3);
+  // Title, tabs and search lead; what narrows the list stands in a row below them.
+  expect(layout.first).toBeLessThanOrEqual(3);
+  expect(layout.second).toBeLessThanOrEqual(3);
+  expect(layout.order).toBeGreaterThan(20);
   // Before the redesign the conversation started at 492 and the list at 392 in this window.
   expect(layout.firstMessage).toBeLessThan(300);
   expect(layout.firstRow).toBeLessThan(200);
@@ -1901,7 +1908,7 @@ for (const [language, title] of [['Chinese', LONG_ZH], ['unspaced English', LONG
       await openRecords(page);
       const heading = page.locator('main h2').filter({ hasText: title });
       const main = page.locator('main');
-      for (const width of [720, 800, 1160, 1920]) {
+      for (const width of [720, 800, 1040, 1160, 1920]) {
         await page.setViewportSize({ width, height: 780 });
         if (!await heading.isVisible()) await page.locator('[data-session-id="orchard-0"]').click();
         for (const density of ['compact', 'standard', 'relaxed']) {
@@ -1918,9 +1925,9 @@ for (const [language, title] of [['Chinese', LONG_ZH], ['unspaced English', LONG
           if (title === LONG_EN) expect(line.cut, where).toBe(true);
         }
         // The menus hold the same long values.
-        for (const name of width < 1900 ? ['会话选项', '信息', '提问目录'] : ['会话选项']) {
+        for (const name of width < 1900 ? ['会话选项', '提问目录'] : ['会话选项']) {
           await main.locator('summary', { hasText: name }).click();
-          const panel = main.getByRole('region', { name: name === '信息' ? '会话信息' : name, exact: true }).or(main.locator('details[open] > div')).first();
+          const panel = main.getByRole('region', { name, exact: true }).or(main.locator('details[open] > div')).first();
           await expect(panel, `${name} ${width}`).toBeVisible();
           expect(await panel.evaluate((node) => { const box = node.getBoundingClientRect(); return node.scrollWidth <= node.clientWidth + 1 && box.left >= 0 && box.right <= innerWidth; }), `${name} ${width}`).toBe(true);
           await page.keyboard.press('Escape');
@@ -2099,13 +2106,13 @@ test('details and questions stand beside a wide reader and move into menus in a 
   await expect(reader.locator('[data-message-id="m8"]')).toBeInViewport();
   const place = await messageTop(page, 'm8');
   // Looking at the details and leaving the page both return to the same place.
-  await reader.getByText('信息', { exact: true }).click();
+  await reader.getByText('会话选项', { exact: true }).click();
   await expect(reader.getByRole('region', { name: '会话信息' })).toContainText('/work/orchard/core');
   await page.keyboard.press('Escape');
   expect(await messageTop(page, 'm8')).toBe(place);
   await page.setViewportSize({ width: 720, height: 780 });
   if (await page.getByLabel('会话列表').isVisible()) await page.locator('[data-session-id="orchard-0"]').click();
-  for (const name of ['信息', '提问目录']) {
+  for (const name of ['会话选项', '提问目录']) {
     await reader.locator('summary', { hasText: name }).click();
     const box = (await reader.locator('details[open] > div').boundingBox())!;
     expect(box.x).toBeGreaterThanOrEqual(16);
@@ -2114,6 +2121,7 @@ test('details and questions stand beside a wide reader and move into menus in a 
   }
   await page.setViewportSize({ width: 1160, height: 780 });
   await expect(reader.locator('[data-message-id="m8"]')).toBeAttached();
+  await reader.getByText('阅读', { exact: true }).click();
   await reader.getByRole('button', { name: '开头', exact: true }).click();
   await reader.locator('summary', { hasText: '提问目录' }).click();
   await reader.getByRole('button', { name: 'Question 5' }).click();
@@ -2135,4 +2143,138 @@ test('the first visit leaves the focus on the page title even while the page is 
   release();
   await expect(page.getByRole('textbox', { name: '搜索会话' })).toBeVisible();
   await expect(title).toBeFocused();
+});
+
+/** One conversation with a run of replies, a notification from a subagent and a damaged one the adapter left alone. */
+async function installRuns(page: import('@playwright/test').Page) {
+  const minute = 60_000;
+  const start = 1790668800000;
+  const notice = `<subagent_notification>\n${JSON.stringify({ agent_path: '/root/orchard_review', status: { completed: '## Rows checked\n\nTwo rows **need** water.' } })}\n</subagent_notification>`;
+  const filler = ' The rows are walked from north to south.'.repeat(30);
+  const messages = [
+    ['q1', 'user', 'Which rows are dry?', 0], ['a1', 'assistant', `Reading the map.${filler}`, 1], ['a2', 'assistant', 'Found the rows.', 4],
+    ['a3', 'assistant', 'Seven minutes later.', 8], ['n1', 'user', notice, 9, 'agent_notification'], ['a4', 'assistant', 'The review is in.', 9],
+    ['q2', 'user', '<subagent_notification>{"agent_path":', 10], ['a5', 'assistant', `Closing.${filler}`, 11], ['a6', 'assistant', 'Next day.', 24 * 60 + 12],
+  ].map(([id, role, text, at, kind]) => ({ id, role, text, kind: kind ?? 'conversation', timestamp: start + Number(at) * minute, timestampSource: 'native' }));
+  await installResume(page, { detail: { messages } });
+}
+
+test('a subagent notification is one line that opens formatted and never counts as a question', async ({ page }) => {
+  await page.setViewportSize({ width: 1160, height: 780 });
+  await installRuns(page);
+  await page.goto('/');
+  await openRecords(page);
+  const reader = page.getByLabel('会话正文');
+  const notice = reader.locator('[data-message-id="n1"]');
+  const toggle = notice.getByRole('button', { name: /^子代理通知/ });
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(toggle).toContainText('orchard_review · 已完成');
+  expect((await notice.boundingBox())!.height).toBeLessThanOrEqual(44);
+  await toggle.focus();
+  await page.keyboard.press('Enter');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  await expect(toggle).toBeFocused();
+  await expect(notice.getByRole('heading', { name: 'Rows checked' })).toBeVisible();
+  await expect(notice).toContainText('/root/orchard_review');
+  await expect(notice).not.toContainText('agent_path');
+  await expect(notice.getByRole('button', { name: '复制这条消息' })).toBeAttached();
+  // Text the adapter did not recognise stays what the record says.
+  await expect(reader.locator('[data-message-id="q2"]')).toContainText('<subagent_notification>{"agent_path":');
+  await expect(reader.locator('[data-message-id="q2"]')).not.toHaveAttribute('data-context');
+
+  await reader.locator('summary', { hasText: '提问目录' }).click();
+  await expect(reader.locator('[data-outline-id]')).toHaveCount(2);
+  await page.keyboard.press('Escape');
+  await reader.getByText('阅读', { exact: true }).click();
+  await reader.getByRole('checkbox', { name: '显示原文', exact: true }).check();
+  await expect(notice).toContainText('"agent_path":"/root/orchard_review"');
+  await reader.getByRole('checkbox', { name: '只看提问', exact: true }).check();
+  await expect(reader.locator('article')).toHaveCount(2);
+  await expect(notice).toHaveCount(0);
+});
+
+test('one speaker is named once for five minutes; time and copy stay in reach of every message', async ({ page }) => {
+  await page.setViewportSize({ width: 1160, height: 780 });
+  await installRuns(page);
+  await page.goto('/');
+  await openRecords(page);
+  const reader = page.getByLabel('会话正文');
+  await expect(reader.locator('[data-message-id="a6"]')).toBeAttached();
+  // a3 is seven minutes after the head, a4 follows a notification, a5 a question and a6 a new day.
+  expect(await reader.locator('[data-continued]').evaluateAll((nodes) => nodes.map((node) => (node as HTMLElement).dataset.messageId))).toEqual(['a2']);
+  const follow = reader.locator('[data-message-id="a2"]');
+  const head = follow.locator('header');
+  await page.mouse.move(0, 0);
+  await expect.poll(() => head.evaluate((node) => getComputedStyle(node).opacity)).toBe('0');
+  const height = (await follow.boundingBox())!.height;
+  await follow.hover();
+  await expect.poll(() => head.evaluate((node) => getComputedStyle(node).opacity)).toBe('1');
+  await expect(head.locator('time')).toHaveText(/\d{2}:\d{2}/);
+  expect((await follow.boundingBox())!.height).toBe(height);
+  await page.mouse.move(0, 0);
+  await follow.getByRole('button', { name: '复制这条消息' }).focus();
+  await expect.poll(() => head.evaluate((node) => getComputedStyle(node).opacity)).toBe('1');
+});
+
+test('the title, the way to continue and the reading tools stay in view anywhere in the conversation', async ({ page }) => {
+  await installResume(page, {});
+  await page.goto('/');
+  for (const folded of ['false', 'true']) {
+    await page.evaluate((value) => localStorage.setItem('cliora:sidebar-collapsed', value), folded);
+    await page.reload();
+    await openRecords(page);
+    for (const width of [720, 900, 1160, 1440, 1920]) {
+      await page.setViewportSize({ width, height: 780 });
+      await expect(page.locator('[data-reader-root] [data-message-id]').first()).toBeAttached();
+      if (await page.locator('[data-session-id="orchard-0"]').isVisible()) await page.locator('[data-session-id="orchard-0"]').click();
+      const where = `${width} folded=${folded}`;
+      await page.evaluate(() => { const box = document.querySelector('[data-reader-root]')!.parentElement!; box.scrollTop = box.scrollHeight / 2; });
+      await expect.poll(async () => (await readerScroll(page))!.top, where).toBeGreaterThan(100);
+      const bar = page.locator('[data-reader-bar]');
+      for (const item of [bar.getByRole('heading', { name: 'Prune the orchard map' }), bar.getByRole('button', { name: '在工作台继续' }), bar.getByRole('button', { name: '查找本会话' }),
+        bar.getByRole('button', { name: '上一问' }), bar.getByRole('button', { name: '下一问' }), bar.locator('summary', { hasText: '会话选项' }), bar.locator('summary', { hasText: '阅读' })]) await expect(item, where).toBeInViewport({ ratio: 1 });
+      await expect.poll(() => sidewaysOverflow(page), where).toEqual([]);
+    }
+  }
+});
+
+test('rows keep their height and their columns while the way to continue appears', async ({ page }) => {
+  await page.setViewportSize({ width: 1160, height: 780 });
+  await installResume(page, {});
+  await page.goto('/');
+  await openRecords(page);
+  const row = page.locator('[data-session-id="orchard-1"]');
+  const action = page.locator('[data-row-resume="orchard-1"]');
+  const opacity = () => action.evaluate((node) => getComputedStyle(node).opacity);
+  await page.mouse.move(0, 0);
+  await expect.poll(opacity).toBe('0');
+  const before = await row.boundingBox();
+  await row.hover();
+  await expect.poll(opacity).toBe('1');
+  expect(await row.boundingBox()).toEqual(before);
+  await page.mouse.move(0, 0);
+  await action.focus();
+  await expect.poll(opacity).toBe('1');
+  // The open record offers it as well; the times end at one line.
+  await expect(page.locator('[data-row-resume="orchard-0"]')).toHaveCSS('opacity', '1');
+  const ends = await page.locator('[data-session-id] time').evaluateAll((nodes) => nodes.map((node) => Math.round(node.getBoundingClientRect().right)));
+  expect(new Set(ends).size).toBe(1);
+});
+
+test('a chosen tool is cleared on its own and each condition is on screen once', async ({ page }) => {
+  await installResume(page, {});
+  await page.goto('/');
+  await openRecords(page);
+  const bar = page.getByRole('group', { name: '会话筛选' });
+  await page.getByRole('textbox', { name: '搜索会话' }).fill('orchard');
+  await bar.getByRole('button', { name: '筛选工具', exact: true }).click();
+  await page.getByRole('option', { name: 'Codex', exact: true }).click();
+  await expect(bar.getByRole('button', { name: '筛选工具', exact: true })).toContainText('Codex');
+  await expect(page.getByLabel('已启用的筛选')).toHaveCount(0);
+  await bar.getByRole('button', { name: '清除工具筛选' }).click();
+  await expect(bar.getByRole('button', { name: '筛选工具', exact: true })).toContainText('全部工具');
+  await expect(bar.getByRole('button', { name: '清除工具筛选' })).toHaveCount(0);
+  await expect(page.getByRole('textbox', { name: '搜索会话' })).toHaveValue('orchard');
+  await bar.getByRole('button', { name: '清除全部筛选' }).click();
+  await expect(page.getByRole('textbox', { name: '搜索会话' })).toHaveValue('');
 });

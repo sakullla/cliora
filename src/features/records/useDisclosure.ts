@@ -4,11 +4,11 @@ const FOCUSABLE = 'button:not(:disabled), select:not(:disabled), input:not(:disa
 
 /** Dismiss a disclosure panel without trapping focus or changing its native semantics.
  *  Supports Escape-to-close with focus return, ArrowDown from summary into panel controls,
- *  and outside pointer dismissal. */
+ *  and dismissal by a pointer or the focus going elsewhere, so the panel never covers what is used next. */
 export function useDisclosure() {
   const ref = useRef<HTMLDetailsElement>(null);
   useEffect(() => {
-    const dismiss = (event: PointerEvent | KeyboardEvent) => {
+    const dismiss = (event: PointerEvent | KeyboardEvent | FocusEvent) => {
       const panel = ref.current;
       if (!panel?.open) return;
       const inside = event.target instanceof Node && panel.contains(event.target);
@@ -33,9 +33,11 @@ export function useDisclosure() {
     };
     document.addEventListener('pointerdown', dismiss);
     document.addEventListener('keydown', dismiss);
+    document.addEventListener('focusin', dismiss);
     return () => {
       document.removeEventListener('pointerdown', dismiss);
       document.removeEventListener('keydown', dismiss);
+      document.removeEventListener('focusin', dismiss);
     };
   }, []);
   return ref;

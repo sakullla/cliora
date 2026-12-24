@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { childSummary, timelineRows } from '../../src/features/records/sessionTimeline.ts';
+import { readAgentNotice } from '../../src/features/records/agentNotice.ts';
+import { isInjected, isQuestion } from '../../src/features/records/messageKind.ts';
+import { childSummary, continuesRun, timelineRows } from '../../src/features/records/sessionTimeline.ts';
 import { memoryLinks } from '../../src/features/memory/memoryLinks.ts';
 
 const message = (id, role, text, timestamp = null, kind = 'conversation') => ({ id, role, text, timestamp, kind });
@@ -10,6 +12,7 @@ test('child previews keep first task, last nonempty reply and earliest timestamp
   const node = child('review', [
     message('context', 'user', 'Project context', 40, 'project_context'),
     message('env', 'user', 'Environment', 30, 'environment_context'),
+    message('notice', 'user', 'Notice', 25, 'agent_notification'),
     message('task', 'user', '  Review\n this  ', 20),
     message('early', 'assistant', 'Earlier reply', 10),
     message('task2', 'user', 'Second task'),
@@ -88,4 +91,35 @@ test('large memory link resolution does not revisit rows and a rebuilt index dro
   assert.equal(refreshed('Memory 5', 'store-0'), null);
   assert.equal(refreshed('Renamed', 'store-0').entry.id, 'note-0');
   assert.equal(refreshed('note-0', 'store-0').entry.id, 'note-0');
+});
+
+test('injected text is told apart by kind alone and is never a question', () => {
+  for (const kind of ['project_context', 'environment_context', 'agent_notification']) {
+    assert.equal(isInjected(message('a', 'user', 'Text', 1, kind)), true);
+    assert.equal(isQuestion(message('a', 'user', 'Text', 1, kind)), false);
+  }
+  // Records indexed before kinds existed carry none.
+  assert.equal(isQuestion({ id: 'a', role: 'user', text: '<subagent_notification>', timestamp: 1 }), true);
+  assert.equal(isQuestion(message('a', 'assistant', 'Text')), false);
+});
+
+test('a run of messages keeps one head for the same role within five minutes', () => {
+  const head = { role: 'assistant', at: 1_000 };
+  const minutes = (count) => 1_000 + count * 60_000;
+  assert.equal(continuesRun(head, message('a', 'assistant', 'A', minutes(5))), true);
+  assert.equal(continuesRun(head, message('a', 'assistant', 'A', minutes(5) + 1)), false);
+  assert.equal(continuesRun(head, message('a', 'user', 'A', minutes(1))), false);
+  assert.equal(continuesRun(head, message('a', 'assistant', 'A')), false);
+  assert.equal(continuesRun({ role: 'assistant', at: null }, message('a', 'assistant', 'A')), true);
+  assert.equal(continuesRun({ role: 'user', at: 1_000 }, message('a', 'user', 'A', 1_000, 'agent_notification')), false);
+  assert.equal(continuesRun(null, message('a', 'user', 'A', 1_000)), false);
+});
+
+test('an agent notice is read only when nothing of it would be dropped', () => {
+  const wrap = (value) => `<subagent_notification>\n${JSON.stringify(value)}\n</subagent_notification>`;
+  assert.deepEqual(readAgentNotice(wrap({ agent_path: '/root/demo', status: { completed: '## Done' } })), { source: '/root/demo', state: 'completed', body: '## Done' });
+  assert.deepEqual(readAgentNotice(wrap({ agent_path: '/root/demo', status: { completed: null } })), { source: '/root/demo', state: 'completed', body: '' });
+  assert.deepEqual(readAgentNotice(wrap({ agent_path: '/root/demo', status: 'shutdown' })), { source: '/root/demo', state: 'shutdown', body: '' });
+  for (const text of ['<subagent_notification>{', 'plain', wrap([1]), wrap({ agent_path: '/root/demo' }), wrap({ agent_path: '/root/demo', extra: 'x', status: 'running' }),
+    wrap({ agent_path: '/root/demo', status: { completed: 'a', errored: 'b' } }), wrap({ agent_path: '/root/demo', status: { completed: { nested: true } } })]) assert.equal(readAgentNotice(text), null, text);
 });
