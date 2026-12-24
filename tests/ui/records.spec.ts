@@ -2130,6 +2130,80 @@ test('details and questions stand beside a wide reader and move into menus in a 
   await expect.poll(async () => Math.abs((await messageTop(page, 'm8'))! - place!)).toBeLessThanOrEqual(4);
 });
 
+/** The reader's menus at a width where all three of them exist. */
+async function openReaderMenus(page: import('@playwright/test').Page) {
+  await page.setViewportSize({ width: 1160, height: 780 });
+  await installResume(page, {});
+  await page.goto('/');
+  await openRecords(page);
+  const reader = page.getByLabel('会话正文');
+  const menu = (name: string) => reader.locator('details').filter({ has: page.locator('summary', { hasText: name }) }).first();
+  const open = async (name: string) => { await menu(name).locator('summary').first().click(); await expect(menu(name)).toHaveAttribute('open', ''); };
+  const focusMain = () => page.evaluate(() => document.getElementById('main')!.focus());
+  return { reader, menu, open, focusMain };
+}
+
+test('the words of a reading choice toggle it and the menu stays open', async ({ page }) => {
+  const { reader, menu, open } = await openReaderMenus(page);
+  await open('阅读');
+  const questions = reader.getByRole('checkbox', { name: '只看提问', exact: true });
+  // The reader names the filter as well once it is on.
+  const words = reader.locator('label', { hasText: '只看提问' }).getByText('只看提问', { exact: true });
+  await words.click();
+  await expect(questions).toBeChecked();
+  await expect(menu('阅读')).toHaveAttribute('open', '');
+  await words.click();
+  await expect(questions).not.toBeChecked();
+});
+
+test('plain text and empty space in a reader menu can be pressed and selected without closing it', async ({ page }) => {
+  const { reader, menu, open } = await openReaderMenus(page);
+  await open('会话选项');
+  const facts = reader.getByRole('region', { name: '会话信息' });
+  await facts.getByText('会话信息', { exact: true }).click();
+  // Text takes no focus itself: the press hands it to the page around the menu.
+  expect(await page.evaluate(() => document.activeElement?.id)).toBe('main');
+  await expect(menu('会话选项')).toHaveAttribute('open', '');
+  const label = (await facts.locator('dt').first().boundingBox())!;
+  await page.mouse.move(label.x + 1, label.y + label.height / 2);
+  await page.mouse.down();
+  await page.mouse.move(label.x + label.width - 1, label.y + label.height / 2, { steps: 4 });
+  await page.mouse.up();
+  expect(await page.evaluate(() => getSelection()!.toString().trim())).not.toBe('');
+  await expect(menu('会话选项')).toHaveAttribute('open', '');
+  // Escape still closes it from there and gives the focus back.
+  await page.keyboard.press('Escape');
+  await expect(menu('会话选项')).not.toHaveAttribute('open');
+  await expect(menu('会话选项').locator('summary').first()).toBeFocused();
+
+  await open('提问目录');
+  const panel = (await menu('提问目录').locator('> div').boundingBox())!;
+  await page.mouse.click(panel.x + 3, panel.y + 3);
+  await expect(menu('提问目录')).toHaveAttribute('open', '');
+  await reader.getByRole('heading', { name: 'Prune the orchard map' }).click();
+  await expect(menu('提问目录')).not.toHaveAttribute('open');
+});
+
+test('a menu button works when the press leaves the focus on the page, as in WKWebView', async ({ page }) => {
+  const { reader, menu, open, focusMain } = await openReaderMenus(page);
+  await open('会话选项');
+  await reader.getByRole('button', { name: '导出 Markdown' }).hover();
+  await page.mouse.down();
+  await focusMain();
+  await page.mouse.up();
+  await expect.poll(() => page.evaluate(() => (window as any).__resume.calls.includes('plugin:dialog|save'))).toBe(true);
+  await expect(menu('会话选项')).toHaveAttribute('open', '');
+});
+
+test('tabbing past the last control closes a reader menu', async ({ page }) => {
+  const { reader, menu, open } = await openReaderMenus(page);
+  await open('阅读');
+  await reader.getByRole('button', { name: '最新', exact: true }).focus();
+  await expect(menu('阅读')).toHaveAttribute('open', '');
+  await page.keyboard.press('Tab');
+  await expect(menu('阅读')).not.toHaveAttribute('open');
+});
+
 test('the first visit leaves the focus on the page title even while the page is still loading', freshPage('page.route'), async ({ page }) => {
   let release = () => {};
   const held = new Promise<void>((resolve) => { release = resolve; });
@@ -2259,6 +2333,29 @@ test('rows keep their height and their columns while the way to continue appears
   await expect(page.locator('[data-row-resume="orchard-0"]')).toHaveCSS('opacity', '1');
   const ends = await page.locator('[data-session-id] time').evaluateAll((nodes) => nodes.map((node) => Math.round(node.getBoundingClientRect().right)));
   expect(new Set(ends).size).toBe(1);
+});
+
+test('the way to continue stays clear of a two-line title and level with the time', async ({ page }) => {
+  await page.setViewportSize({ width: 1160, height: 780 });
+  await installResume(page, { session: { title: 'Prune the orchard map, then label every seed tray and write the water schedule for the north rows' } });
+  await page.goto('/');
+  for (const density of ['compact', 'standard', 'relaxed']) {
+    await page.evaluate((value) => localStorage.setItem('cliora:interface-density', value), density);
+    await page.reload();
+    await openRecords(page);
+    await expect(page.locator('[data-row-resume="orchard-0"]')).toHaveCSS('opacity', '1');
+    const place = await page.locator('[data-session-id="orchard-0"]').evaluate((row) => {
+      const title = row.querySelector('strong')!;
+      const box = title.getBoundingClientRect();
+      const time = row.querySelector('time')!.getBoundingClientRect();
+      const action = document.querySelector('[data-row-resume="orchard-0"]')!.getBoundingClientRect();
+      return { density: document.documentElement.dataset.density, lines: Math.round(box.height / parseFloat(getComputedStyle(title).lineHeight)), gap: action.top - box.bottom, offset: Math.abs((action.top + action.bottom - time.top - time.bottom) / 2) };
+    });
+    expect(place.density).toBe(density);
+    expect(place.lines, density).toBe(2);
+    expect(place.gap, density).toBeGreaterThanOrEqual(1);
+    expect(place.offset, density).toBeLessThanOrEqual(1);
+  }
 });
 
 test('a chosen tool is cleared on its own and each condition is on screen once', async ({ page }) => {

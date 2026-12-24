@@ -95,9 +95,11 @@
 .favoriteMark, .rowIssue { flex: none; color: var(--warning); }
 .rowIssue { align-self: center; display: grid; }
 /* Continuing takes the place of the message count while the row is pointed at, focused or open: the
-   project and the time stay, and nothing moves. */
+   project and the time stay, and nothing moves. The button is centred on the line of facts and stays
+   below the second line of the title; its pressable area is larger than what is drawn. */
 .rowResume,
-.rowResume:hover:not(:disabled) { position: absolute; right: calc(var(--space-2) * 2 + var(--row-time-w)); bottom: calc(var(--row-pad-y) - var(--space-1)); width: 30px; height: 24px; min-height: 0; padding: 0; border: 0; border-radius: var(--radius-sm); background: var(--surface); box-shadow: 0 0 0 1px var(--line-strong); color: var(--text); font-size: var(--fs-caption); font-weight: var(--fw-medium); line-height: 1; opacity: 0; transition: opacity var(--fast) var(--ease); }
+.rowResume:hover:not(:disabled) { position: absolute; right: calc(var(--space-2) * 2 + var(--row-time-w)); bottom: calc(var(--row-pad-y) + (var(--fs-caption) * 1.35 - 18px) / 2); width: 30px; height: 18px; min-height: 0; padding: 0; border: 0; border-radius: var(--radius-sm); background: var(--surface); box-shadow: inset 0 0 0 1px var(--line-strong); color: var(--text); font-size: var(--fs-caption); font-weight: var(--fw-medium); line-height: 1; opacity: 0; transition: opacity var(--fast) var(--ease); }
+.rowResume::after { position: absolute; inset: -3px; content: ""; }
 .rowResume:hover:not(:disabled) { background: var(--surface-3); }
 .rowResume:focus-visible { outline: var(--focus-ring); outline-offset: 1px; }
 .sessionRow:is(:hover, :focus-within, .selected) .rowResume { opacity: 1; }
@@ -105,7 +107,7 @@
 /* Without a pointer to hover with it always stands beside the title, and the count stays. */
 @media (hover: none) {
   .sessionRow[data-resumable] .rowTitle { padding-right: var(--space-10); }
-  .rowResume, .rowResume:hover:not(:disabled) { top: var(--row-pad-y); right: var(--space-2); bottom: auto; opacity: 1; }
+  .rowResume, .rowResume:hover:not(:disabled) { top: var(--row-pad-y); right: var(--space-2); bottom: auto; height: 24px; opacity: 1; }
   .sessionRow[data-resumable]:is(:hover, :focus-within, .selected) .rowCount { visibility: visible; }
 }
 .listState, .detailState { border: 0; background: transparent; }
