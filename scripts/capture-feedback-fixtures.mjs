@@ -3,6 +3,9 @@
  * states and approximate text lengths of the seven reported screenshots. Repository, project and
  * session names, message text, paths, ids, hosts and the ticket are invented; only CLI, model and
  * package-manager output, versions and interface text are the products' own.
+ *
+ * The functions named `redesign*` belong to the ten scenes of the second round (2026-12-24). They
+ * only reproduce the counts, states and text lengths the requirement names; all text is invented.
  */
 export const FEEDBACK_NOW = '2026-12-23T17:17:00+08:00';
 export const TICKET = 'DEMOPROJ-20418';
@@ -202,13 +205,172 @@ export function feedbackWorkbench(mixed = false) {
   return { projects, chats, terminals, gitRoots, order, archived: ['old1', 'old2', 'old3'], selected: 't2', transcript };
 }
 
+const railProjects = ['aurora-console', 'harbor-gateway', 'willow-handbook', 'pebble-mobile', 'quartz-reports'];
+
+/** One waiting question, asked the way an agent asks it: a form in the conversation. */
+const question = (id) => ({
+  kind: 'elicitation', id: `elicit-${id}`, message: '导出文件保留多久？', toolCallId: null, decision: 'pending', requestId: `${id}-question`, turnId: 'turn-1', subagent: null,
+  requestedSchema: { type: 'object', required: ['days'], properties: { days: { type: 'string', title: '保留时间', oneOf: [{ const: '7', title: '7 天' }, { const: '30', title: '30 天' }] } } },
+});
+
+/**
+ * The second round's rail: 13, 14 or 15 live sessions in five projects. Exactly one waits for an
+ * answer (`c3`) and three are producing output (`c2`, `c6`, `t2`); every other one is idle.
+ */
+export function redesignRail(count = 13) {
+  const pathOf = (id) => `${HOME}/${id}`;
+  const projects = railProjects.map((id) => ({ id, name: id, path: pathOf(id), available: true, preferredTool: 'codex', lastOpened: 1, modelOverrides: {}, selectedProfiles: {}, appliedProfiles: {}, reapplyProfiles: {} }));
+  const chat = (id, project, toolId, title, state = 'ready', extra = {}) => ({ id, projectId: railProjects[project], title, state, toolId, directory: pathOf(railProjects[project]), ...extra });
+  const terminal = (id, project, toolId, title, minutes, extra = {}) => ({ title, working: false, session: { id, toolId, projectId: railProjects[project], directory: pathOf(railProjects[project]), mode: 'normal', running: true, exitCode: null, startedAt: NOW - minutes * MINUTE, ...extra } });
+  const chats = [
+    chat('c1', 0, 'codex', '整理控制台首页的筛选条件', 'ready', { timeline: [
+      message('u1', 'user', '把首页的筛选条件整理成一行，窄窗口里收进菜单。', 'turn-1'),
+      tool('s1', 'sed -n 1,80p src/pages/Home.tsx', 'read', 'turn-1'), tool('s2', 'npm run test -- home', 'execute', 'turn-1'),
+      message('r1', 'agent', '筛选条件已经合并为一行：\n\n- 常用的“状态”和“负责人”始终显示。\n- 其余三项在窗口窄于 900px 时收进“更多”。\n\n首页的 24 条测试全部通过。', 'turn-1'), end('turn-1'),
+    ] }),
+    chat('c2', 0, 'claude_code', '为导出任务补充进度与取消', 'running'),
+    chat('c3', 1, 'claude_code', '核对导出文件的保留策略', 'waiting_permission', { pending: ['c3-question'], timeline: [message('u1', 'user', '核对导出文件的保留策略。', 'turn-1'), question('c3')] }),
+    chat('c4', 1, 'codex', '网关超时重试改为指数退避，并补充边界用例'),
+    chat('c5', 2, 'codex', '手册目录调整'),
+    chat('c6', 3, 'codex', '移动端离线缓存方案', 'running', { directory: `${pathOf(railProjects[3])}-offline` }),
+    chat('c7', 4, 'grok', '季度报表的字段说明'),
+    chat('c8', 4, 'claude_code', '对账脚本拆分'),
+    chat('c9', 2, 'claude_code', '补充手册中的部署章节'), chat('c10', 3, 'codex', '推送通知点击后定位到详情'),
+  ].slice(0, 8 + Math.max(0, count - 13));
+  const terminals = [
+    terminal('t1', 1, 'codex', '排查连接池耗尽', 28), { ...terminal('t2', 2, 'codex', '生成手册插图清单', 3), working: true },
+    terminal('t3', 3, 'claude_code', '升级构建工具链', 64), terminal('t4', 4, 'codex', '报表导出性能对比', 190), terminal('t5', 0, 'codex', '清理未使用的图标', 8),
+  ];
+  const line = (text = '') => `${text}\r\n`;
+  const transcript = [line('\u001b[2m›\u001b[0m 继续'), line(), line('• 已读取目录，接下来逐项核对。'), line(), line('• \u001b[2mReading project files\u001b[0m'), line(), line('› Ask Codex to do anything'), line()].join('');
+  const offline = `${pathOf(railProjects[3])}-offline`;
+  return {
+    projects, chats, terminals, archived: [], selected: 'c1', transcript,
+    gitRoots: { [offline]: { mainCheckout: pathOf(railProjects[3]), repository: railProjects[3], branch: 'offline', commit: null, worktree: `${railProjects[3]}-offline`, isWorktree: true } },
+    order: ['c1', 'c2', 't5', 'c4', 't1', 'c3', 'c5', 't2', 'c9', 't3', 'c6', 'c10', 'c7', 't4', 'c8'],
+  };
+}
+
+/** An agent reply of exactly 124 lines, long enough to get the fold button at its end. */
+export function redesignReply() {
+  const section = (index) => [`## ${index}. ${['目录结构', '构建流程', '缓存策略', '错误处理', '权限检查', '日志格式', '测试范围', '发布步骤', '回滚方案', '后续安排'][index - 1]}`, '', `第 ${index} 部分按现有代码核对，结论如下。`, '', ...Array.from({ length: 6 }, (_, item) => `- 第 ${item + 1} 项：入口、调用方与边界条件一致，无需改动。`), '', '其余内容沿用现有约定。'];
+  const lines = ['下面按模块说明核对结果。', '', ...Array.from({ length: 10 }, (_, index) => section(index + 1)).flat(), '', '以上内容均来自当前分支。'].slice(0, 124);
+  return { timeline: [message('u1', 'user', '逐个模块说明现状，写完整一些。', 'turn-1'), tool('s1', 'rg --files src', 'search', 'turn-1'), message('long', 'agent', lines.join('\n'), 'turn-1'), end('turn-1')], terminals: [] };
+}
+
+/** The running patch: two files, many lines. The title is cut at 1,000 characters as the host does; rawInput is whole. */
+export const redesignPatch = [
+  "apply_patch <<'PATCH'", '*** Begin Patch', `*** Update File: ${HOME}/aurora-console/src/features/export/ExportPanel.tsx`, '@@ export function ExportPanel()',
+  ...Array.from({ length: 14 }, (_, index) => [`-  const legacyStep${index + 1} = readStep(${index + 1});`, `+  const step${index + 1} = useExportStep(${index + 1}, { signal: controller.signal });`]).flat(),
+  `*** Update File: ${HOME}/aurora-console/src/features/export/exportQueue.ts`, '@@ export async function drain()', '-  await Promise.all(jobs);', '+  for (const job of jobs) await run(job, signal);', '*** End Patch', 'PATCH',
+].join('\n');
+
+/** One live turn of 17 steps, two of them failed; the last is the patch still being applied. */
+export function redesignPatchTurn() {
+  const failed = new Set([5, 11]);
+  const steps = Array.from({ length: 16 }, (_, index) => tool(`p${index}`, index % 2 ? `npm run test -- export-${index}` : `sed -n '${index * 30 + 1},${index * 30 + 30}p' src/features/export/ExportPanel.tsx`, index % 2 ? 'execute' : 'read', 'turn-1', failed.has(index) ? { status: 'failed' } : {}));
+  return {
+    state: 'running',
+    timeline: [
+      message('u1', 'user', '让导出任务可以取消，并把队列改成逐个执行。', 'turn-1'), ...steps,
+      tool('patch', redesignPatch.slice(0, 1000), 'edit', 'turn-1', { status: 'in_progress', rawInput: JSON.stringify({ command: ['bash', '-lc', redesignPatch] }) }),
+    ],
+    terminals: [],
+  };
+}
+
+/** 38 finished turns with different step counts; some have failed steps, and the prompts differ in length. */
+export function redesignTurns() {
+  const asks = ['核对导出面板的空状态', '把筛选条件写进地址栏，刷新后仍能恢复到同一结果', '修正日期格式', '补充键盘操作', '缩短构建时间，先列出耗时最长的三个步骤再动手', '更新说明文档'];
+  const commands = [['read', "sed -n '1,120p' src/features/export/ExportPanel.tsx"], ['search', "rg -n 'useExportStep' src tests"], ['execute', 'npm run test -- export-panel --reporter=dot'], ['edit', '编辑 src/features/export/exportQueue.ts'], ['execute', 'npm run build']];
+  const turns = Array.from({ length: 38 }, (_, index) => {
+    const id = `turn-${index + 1}`;
+    const count = index === 37 ? 9 : 2 + index * 5 % 11;
+    return [
+      message(`u${index}`, 'user', `${asks[index % asks.length]}（第 ${index + 1} 次）`, id),
+      ...Array.from({ length: count }, (_, step) => tool(`t${index}-${step}`, commands[step % commands.length][1], commands[step % commands.length][0], id, step === 2 && index % 9 === 1 ? { status: 'failed' } : {})),
+      message(`r${index}`, 'agent', `第 ${index + 1} 轮已完成，结果符合预期。`, id), end(id),
+    ];
+  });
+  return { timeline: turns.flat(), terminals: [] };
+}
+
+export const RECORDS_QUERY = '导出';
+/** A Codex subagent notification: one whole user message of tag plus JSON. */
+export const redesignNotification = `<subagent_notification>\n${JSON.stringify({ agent_path: '/root/export_review', status: { completed: '## 核对结果\n\n导出队列的取消流程**已覆盖**，还有两处需要处理：\n\n1. 取消后没有清理临时文件。\n2. 进度条在失败时停在 99%。\n\n```sh\nnpm run test -- export-queue\n```' } })}\n</subagent_notification>`;
+
+/** 612 sessions, 99 of them hits for the query, in five projects with short and long titles. */
+export function redesignRecords() {
+  const titles = ['导出面板改版', '为导出任务补充进度、取消与失败重试，并在窄窗口中保持按钮可见', '核对导出文件的保留策略', '导出队列', '排查大文件导出时内存持续增长的问题，附带压测脚本与三次对比结果', '导出字段说明'];
+  const session = (id, index, title, minutes = index * 47 + 6) => ({
+    id, nativeId: `01c8d4e5-6f70-7b82-93a4-${String(index).padStart(12, '0')}`, toolId: ['codex', 'claude_code', 'codex', 'grok'][index % 4], title, cwd: `${HOME}/${railProjects[index % 5]}`,
+    model: index % 4 === 1 ? 'claude-opus-5-5' : 'gpt-6.3-astra', projectId: null, startedAt: NOW - (minutes + 24) * MINUTE, updatedAt: NOW - minutes * MINUTE,
+    favorite: index === 4 || index === 58, partial: index % 17 === 6, stale: false, messageCount: 6 + index * 37 % 420, usageCount: 2,
+  });
+  const hits = Array.from({ length: 99 }, (_, index) => session(`hit${index}`, index, titles[index % titles.length]));
+  // The three newest sessions are no hits, so a list that has not been searched yet is told apart at once.
+  const rest = Array.from({ length: 513 }, (_, index) => session(`row${index}`, index + 99, `历史会话 ${String(index + 1).padStart(3, '0')}`, index < 3 ? index + 1 : undefined));
+  const at = (seconds) => NOW - 40 * MINUTE + seconds * 1000;
+  const paragraph = (index) => `第 ${index} 步完成。已核对入口与调用方，导出队列在取消后会停止读取，并保留已经写入的部分。\n\n- 正常结束：写入完成标记。\n- 用户取消：删除临时文件。\n- 读取失败：保留错误原因，允许重试。`;
+  const texts = [
+    ['user', '导出任务需要能取消，先说明现在的流程。'],
+    ['assistant', '我先读取导出队列和面板的实现。'], ['assistant', '队列目前一次启动全部任务，没有取消入口。'], ['assistant', paragraph(1)],
+    ['user', '按这个方案改，并请另一个代理复查。'], ['assistant', '开始修改队列，同时启动复查。'],
+    ['user', redesignNotification, 'agent_notification'],
+    ['assistant', '复查指出两处问题，我逐个修正。'], ['assistant', paragraph(2)], ['assistant', paragraph(3)],
+    ['user', '进度条也一起修。'], ...Array.from({ length: 6 }, (_, index) => ['assistant', paragraph(index + 4)]),
+    ['user', '最后跑一遍测试。'], ['assistant', '测试全部通过，共 48 条。'],
+  ];
+  return {
+    sessions: [...hits, ...rest], hits: hits.map((item) => item.id),
+    // 0.4.290 has no kind for a notification and shows an unknown one exactly like plain conversation.
+    messages: texts.map(([role, text, kind], index) => ({ id: `m${index}`, role, text, kind: kind ?? 'conversation', timestamp: at(index * 45), timestampSource: 'native' })),
+    resumeCommand: `cd -- '${HOME}/aurora-console' && codex resume 01c8d4e5-6f70-7b82-93a4-000000000000`,
+    launch: { selected: 'workbench', terminals: [{ id: 'workbench', label: '工作台', available: true }], cliMode: 'normal', projectMode: 'normal' },
+  };
+}
+
+/** Three tools and three configurations; the CLI has one update and the configuration in use a fresh quota. */
+export function redesignTools() {
+  const base = feedbackTools();
+  const names = { glm: '备用套餐', claude: '日常开发', design: '评审专用' };
+  const site = 'https://relay.example.test';
+  const profiles = base.workspace.profiles.map((profile) => ({ ...profile, name: names[profile.id], connection: { ...profile.connection, baseUrl: site } }));
+  const remaining = { glm: [61.5, 402.3], claude: [97.2, 415.8] };
+  const caches = base.caches.map((cache) => {
+    const id = cache.success.execution.identity.profileId;
+    const metrics = cache.success.result.metrics.map((metric, index) => ({ ...metric, label: `套餐 · ${metric.id}`, remaining: remaining[id][index], used: Number((metric.total - remaining[id][index]).toFixed(4)) }));
+    return { ...cache, success: { ...cache.success, result: { ...cache.success.result, metrics } } };
+  });
+  const { workspace } = base;
+  return {
+    ...base, caches, toolIds: ['claude_code', 'codex', 'grok'],
+    queries: base.queries.map((query) => ({ ...query, config: { ...query.config, label: '套餐额度', site } })),
+    versions: { ...base.versions, bridge: base.versions.bridgeLatest },
+    workspace: { ...workspace, profiles, binding: { ...workspace.binding, profileId: 'claude', appliedSummary: { ...workspace.binding.appliedSummary, profileRevision: 'r-claude', baseUrl: site } } },
+  };
+}
+
+/** The rail's sessions seen from the home page, with checked tools and a few sessions to resume. */
+export function redesignHome() {
+  const { sessions } = redesignRecords();
+  return { ...redesignRail(14), toolIds: ['claude_code', 'codex', 'grok'], workspace: redesignTools().workspace, recent: sessions.slice(0, 6), versions: { cli: '2.1.355' } };
+}
+
 /** Serialized into the page after a base IPC mock: answers the given commands from `data`, passes the rest on. */
 export function installFeedbackOverrides({ kind, data, storage = {}, language = 'zh' }) {
   for (const [key, value] of Object.entries({ 'cliora:language': language, 'cliora:remote-target': 'local', ...storage })) localStorage.setItem(key, value);
   const base = window.__TAURI_INTERNALS__.invoke;
   const bootstrap = async (args) => {
     const value = await base('get_bootstrap', args);
-    return { ...value, preferences: { ...value.preferences, remote_ssh_enabled: false } };
+    return { ...value, preferences: { ...value.preferences, remote_ssh_enabled: false, ...(data.toolIds ? { managed_tools: data.toolIds } : {}) } };
+  };
+  // One probe serves every tool; with a chosen tool list only Claude Code is behind its latest version.
+  const versionOf = (toolId) => ({ codex: '0.160.0', grok: '1.0.46' })[toolId] ?? data.versions.cli;
+  const workspaceOf = (toolId) => {
+    if (!data.toolIds || toolId === 'claude_code') return data.workspace;
+    const path = `/opt/homebrew/bin/${toolId}`;
+    return { ...data.workspace, profiles: [], binding: null, probe: { ...data.workspace.probe, tool: toolId, selectedPath: path, installations: [{ ...data.workspace.probe.installations[0], path, version: versionOf(toolId) }] } };
   };
   const running = (count) => Array.from({ length: count }, (_, index) => ({ id: `running-${index}`, toolId: 'claude_code', projectId: null, directory: '/Users/demouser/project/core', mode: 'yolo', running: true, exitCode: null, startedAt: Date.now() - index * 60_000 }));
   const answers = {
@@ -223,11 +385,13 @@ export function installFeedbackOverrides({ kind, data, storage = {}, language = 
       list_workbench_sessions: () => running(13),
       list_cli_adapters: async (args) => {
         const listed = await base('list_cli_adapters', args);
-        return { ...listed, registered: listed.registered.map((tool) => tool.id === 'claude_code' ? { ...tool, acp: data.acp, management: { accounts: false, mcp: true, skills: true, agents: true, plugins: true, projectPlugins: true, memoryReason: '记忆目录尚未扫描' } } : tool) };
+        const ids = data.toolIds ?? listed.registered.map((tool) => tool.id);
+        const shown = ids.map((id) => listed.registered.find((tool) => tool.id === id));
+        return { ...listed, managedIds: data.toolIds ?? listed.managedIds, registered: shown.map((tool) => tool.id === 'claude_code' ? { ...tool, acp: data.acp, management: { accounts: false, mcp: true, skills: true, agents: true, plugins: true, projectPlugins: true, memoryReason: '记忆目录尚未扫描' } } : tool) };
       },
-      get_registered_tool_workspace: () => data.workspace,
+      get_registered_tool_workspace: (args) => workspaceOf(args.toolId),
       get_registered_tool_context: () => ({ effectiveContextId: 'ctx', nativeContextError: null }),
-      cli_latest_version: () => data.versions.cliLatest,
+      cli_latest_version: (args) => data.toolIds && args.toolId !== 'claude_code' ? versionOf(args.toolId) : data.versions.cliLatest,
       acp_dependency_probe: () => ({ status: 'installed', packageName: data.acp.entry.dependency.name, executable: 'claude-code-acp', path: '/Users/demouser/.cliora/bridges/claude-code-acp', version: data.versions.bridge, managed: true, obsoletePackage: null, obsoletePath: null, detail: null }),
       acp_dependency_latest_version: () => data.versions.bridgeLatest,
       list_usage_queries: () => data.queries,
@@ -250,7 +414,8 @@ export function installFeedbackOverrides({ kind, data, storage = {}, language = 
         const detail = await base('get_history_session', { id: 's1' });
         return { ...detail, session: data.sessions.find((item) => item.id === args.id), messages: data.messages, resumeReason: null };
       },
-      copy_history_resume_command: () => { throw data.resumeError; },
+      copy_history_resume_command: () => { if (data.resumeError) throw data.resumeError; return data.resumeCommand; },
+      ...(data.launch ? { get_launch_settings: () => data.launch } : {}),
     },
     chat: {
       list_projects: () => [{ id: 'core', name: 'core', path: '/Users/demouser/project/core', available: true, preferredTool: 'codex', lastOpened: 1, modelOverrides: {}, selectedProfiles: {}, appliedProfiles: {}, reapplyProfiles: {} }],
@@ -258,6 +423,14 @@ export function installFeedbackOverrides({ kind, data, storage = {}, language = 
     },
     workbench: {
       list_projects: () => data.projects,
+      ...(data.recent ? {
+        list_history_sessions: () => data.recent,
+        get_registered_tool_workspace: (args) => workspaceOf(args.toolId),
+        list_cli_adapters: async (args) => {
+          const listed = await base('list_cli_adapters', args);
+          return { ...listed, managedIds: data.toolIds, registered: listed.registered.filter((tool) => data.toolIds.includes(tool.id)) };
+        },
+      } : {}),
       list_workbench_sessions: () => data.terminals.map((item) => ({ ...item.session })),
       // The replay carries each session's title, so an idle terminal never reads as fresh output.
       replay_workbench_session: (args) => btoa(String.fromCharCode(...new TextEncoder().encode(`\u001b]0;${data.terminals.find((item) => item.session.id === args.sessionId)?.title ?? ''}\u001b\\${data.transcript}`))),
@@ -271,13 +444,13 @@ export function installFeedbackOverrides({ kind, data, storage = {}, language = 
     const permission = (id) => ({ kind: 'tool', id: `tool:${id}`, callId: id, title: 'npm run verify', toolKind: 'execute', status: 'pending', content: [], locations: [], rawInput: null, turnId: 'turn-1', subagent: null, permission: { requestId: `${id}-request`, turnId: 'turn-1', options: [{ optionId: 'allow', name: '允许一次', kind: 'allow_once' }, { optionId: 'reject', name: '拒绝', kind: 'reject_once' }] } });
     const snapshots = async () => {
       const [snapshot] = await base('list_acp_sessions', {});
-      if (kind === 'chat') return [{ ...snapshot, projectId: 'core', directory: '/Users/demouser/project/core', timeline: data.timeline, terminals: data.terminals, plan: [], info: { ...snapshot.info, title: '整理宣传手册' } }];
+      if (kind === 'chat') return [{ ...snapshot, projectId: 'core', directory: '/Users/demouser/project/core', timeline: data.timeline, terminals: data.terminals, plan: [], info: { ...snapshot.info, title: '整理宣传手册' }, ...(data.state ? { state: data.state, lastTurnReason: '' } : {}) }];
       return data.chats.map((chat) => ({
         ...snapshot, id: chat.id, toolId: chat.toolId, projectId: chat.projectId, directory: chat.directory, state: chat.state, nativeSessionId: `native-${chat.id}`,
         info: { ...snapshot.info, title: chat.title }, terminals: [], plan: [],
-        pending: chat.state === 'waiting_permission' ? [`${chat.id}-request`] : [],
+        pending: chat.pending ?? (chat.state === 'waiting_permission' ? [`${chat.id}-request`] : []),
         lastTurnReason: chat.state === 'ready' ? 'end_turn' : '', endReason: chat.state === 'failed' ? 'exited' : '',
-        timeline: [{ ...snapshot.timeline[0], text: chat.title }, ...(chat.state === 'waiting_permission' ? [permission(chat.id)] : [])],
+        timeline: chat.timeline ?? [{ ...snapshot.timeline[0], text: chat.title }, ...(chat.state === 'waiting_permission' ? [permission(chat.id)] : [])],
       }));
     };
     answers.list_acp_sessions = snapshots;

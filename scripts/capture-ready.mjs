@@ -37,9 +37,12 @@ export function previousCaptureCleanup(directory, manifestName) {
 /** Real screens a requested width stands for: at these widths the viewport takes the screen's own height. */
 export const SCREEN_HEIGHTS = { 1920: 1080, 2560: 1440 };
 
-/** Viewport of a capture: 1920 and 2560 are whole 1080p / 2K screens, other widths keep the area's own height. */
-export function captureViewport(width, height) {
-  return { width, height: SCREEN_HEIGHTS[width] ?? height };
+/**
+ * Viewport of a capture: 1920 and 2560 are whole 1080p / 2K screens, other widths keep the area's own
+ * height. A scene about a short window passes `fixedHeight`, which holds at every width.
+ */
+export function captureViewport(width, height, fixedHeight) {
+  return { width, height: fixedHeight ?? SCREEN_HEIGHTS[width] ?? height };
 }
 
 /** Wait for paint/font work after a scenario has reached its observable UI state. */
@@ -283,9 +286,25 @@ export async function captureText(locale = 'zh') {
   return t;
 }
 
-/** Click a page in the main navigation by its Chinese label, in whichever language the page shows. */
+/** Each page's place in the navigation is also its shortcut: ⌘1 … ⌘5 on macOS, Ctrl elsewhere. */
+export const PAGE_ORDER = ['工作台', '首页', '工具', '资料库', '记录'];
+
+/**
+ * Open a page by its Chinese label, in whichever language the page shows. It uses the page's button
+ * in the main navigation; a layout that keeps the pages in a menu (a folded workbench) has no such
+ * button in view, and there the page's own shortcut opens it.
+ */
 export async function openPage(page, t, label, { exact = true } = {}) {
-  await page.getByRole('navigation', { name: t('页面') }).getByRole('button', { name: t(label), exact }).click();
+  const button = page.getByRole('navigation', { name: t('页面') }).getByRole('button', { name: t(label), exact });
+  const digit = PAGE_ORDER.indexOf(label) + 1;
+  // The workbench is only laid out without page buttons once it is open, so the wait is over by then.
+  const folded = page.locator('.shell[data-page="sessions"]');
+  if (digit && await folded.count() && !await button.first().isVisible()) {
+    const mac = await page.evaluate(() => /Mac/.test(navigator.userAgent));
+    await page.keyboard.press(`${mac ? 'Meta' : 'Control'}+${digit}`);
+    return;
+  }
+  await button.click();
 }
 
 /** Where a language's gallery goes: zh keeps `out` (the existing gallery), other languages a sibling folder inside it. */
