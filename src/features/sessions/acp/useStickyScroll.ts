@@ -395,6 +395,20 @@ export function useStickyScroll({
     }
   }, [active, contentVersion, sessionId, scrollRef, contentRef, commitPinned, snapBottomNow, guardUnpinnedGrowth]);
 
+  // Rows also grow by their own state (a step opens, Markdown finishes loading), which no `contentVersion`
+  // announces. Settle that growth in the same turn as the DOM change: a scroll event that comes later is
+  // then the reader's own and is never mistaken for a jump the growth caused.
+  useEffect(() => {
+    const scroller = scrollRef.current;
+    const content = contentRef.current;
+    if (!active || !scroller || !content || typeof MutationObserver === 'undefined') return undefined;
+    const observer = new MutationObserver(() => {
+      if (!pinnedRef.current && scroller.clientHeight > 0) guardUnpinnedGrowth(scroller);
+    });
+    observer.observe(content, { subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['open', 'hidden'] });
+    return () => observer.disconnect();
+  }, [active, contentRef, scrollRef, guardUnpinnedGrowth]);
+
   // Keep pinned to bottom when inner content height grows (streaming Markdown, images, async loads).
   // When unpinned, guard against spurious scrollTop jumps caused by tail growth below the reading edge.
   useEffect(() => {
@@ -512,8 +526,6 @@ export function useStickyScroll({
     const node = event.currentTarget;
     if (!active || node.clientHeight <= 0) return;
 
-    if (guardUnpinnedGrowth(node)) return;
-
     const now = performance.now();
     const maxTop = Math.max(0, node.scrollHeight - node.clientHeight);
     const clampedTop = Math.max(0, Math.min(node.scrollTop, maxTop));
@@ -555,7 +567,7 @@ export function useStickyScroll({
     commitPinned(next.pinned);
     readingAnchorRef.current = next.pinned ? null : captureReadingAnchor(node, contentRef.current);
     writeStickyScrollMemory(sessionId, { pinned: next.pinned, scrollTop: clampedTop });
-  }, [active, commitPinned, contentRef, guardUnpinnedGrowth, sessionId]);
+  }, [active, commitPinned, contentRef, sessionId]);
 
   return {
     pinned,

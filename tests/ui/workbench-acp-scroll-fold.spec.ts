@@ -458,6 +458,50 @@ test('R6: expanded process, standalone thought, and step thought fold via >=14px
   expect(headAfterFold.offset).toBeLessThanOrEqual(80);
 });
 
+test('a scroll that follows a step opening is not taken back', async ({ page }) => {
+  const turns = (name: string) => Array.from({ length: 10 }, (_, idx) => ([
+    { kind: 'message' as const, id: `${name}-u-${idx}`, role: 'user' as const, text: `提问 ${idx + 1}`, truncated: false, turnId: `${name}-${idx}`, subagent: null },
+    agentMessage(`${name}-a-${idx}`, `回答 ${idx + 1}：` + '足够长的正文让时间线可以滚动。'.repeat(8), { turnId: `${name}-${idx}` }),
+  ])).flat();
+  const steps = Array.from({ length: 4 }, (_, idx) => toolItem(`step-${idx}`, {
+    title: `检查模块 ${idx + 1}`, toolKind: 'read', status: 'completed', turnId: 'work',
+    content: [{ type: 'text', text: '详细日志输出行。\n'.repeat(8) }],
+  }));
+  await installAcpMock(page, { conversations: [snapshot({ id: 'a1', state: 'ready', timeline: [
+    ...turns('before'),
+    { kind: 'message' as const, id: 'work-u', role: 'user' as const, text: '检查模块', truncated: false, turnId: 'work', subagent: null },
+    ...steps,
+    { kind: 'turn' as const, id: 'work-end', turnId: 'work', reason: 'cancelled' as const },
+    ...turns('after'),
+  ] })] });
+  await openWorkbench(page);
+  const log = page.locator('[data-acp-body="a1"]').getByRole('log');
+  const process = log.locator('[data-acp-process]').last();
+  await process.scrollIntoViewIfNeeded();
+  await expect(page.locator('[data-acp-jump-latest]')).toBeVisible();
+  await process.locator('button[aria-expanded]').first().click();
+  await expect(process.locator('[data-item-id="tool:step-0"]')).toBeVisible();
+
+  // The step opens and the timeline scrolls before the next frame, so the scroll event arrives
+  // while no frame has seen the new height yet. No wheel or key announces this scroll, as when a
+  // selection is dragged past the edge, a touch glides on or assistive technology scrolls.
+  const { grown, wanted, kept } = await process.evaluate(async (section) => {
+    const scroller = section.closest<HTMLElement>('[role="log"]')!;
+    const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+    await frame(); await frame();
+    const height = scroller.scrollHeight;
+    section.querySelector<HTMLElement>('[data-item-id="tool:step-0"] button[aria-expanded]')!.click();
+    for (let turn = 0; turn < 20; turn += 1) await Promise.resolve();
+    const grown = scroller.scrollHeight - height;
+    scroller.scrollTop += 240;
+    const wanted = scroller.scrollTop;
+    for (let count = 0; count < 4; count += 1) await frame();
+    return { grown, wanted, kept: scroller.scrollTop };
+  });
+  expect(grown).toBeGreaterThan(50);
+  expect(Math.abs(kept - wanted)).toBeLessThanOrEqual(1);
+});
+
 test('the button after content points down to open and up to fold, and a row disclosure turns right to down', async ({ page }) => {
   const lines = (count: number, word: string) => Array.from({ length: count }, (_, index) => `${word} ${index + 1}`).join('\n');
   await installAcpMock(page, { conversations: [snapshot({

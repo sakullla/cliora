@@ -322,8 +322,18 @@ test('quick input keeps one header line and moves prompts that do not fit into a
       line: boxes.every((box) => Math.abs((box.top + box.bottom) / 2 - (frame.top + frame.bottom) / 2) <= 3),
     };
   });
+  /** The header fits its prompts in the frame that follows a new width; before it, a read still sees those of the old width. */
+  const settled = (width: number) => pane.evaluate(async (node, expected) => {
+    const group = node.querySelector<HTMLElement>('[role="group"][aria-label="资料库提示词"]')!;
+    const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+    const state = () => JSON.stringify([innerWidth, group.clientWidth, [...group.querySelectorAll('button')].map((button) => getComputedStyle(button).visibility)]);
+    while (innerWidth !== expected) await frame();
+    await frame();
+    for (let before = '', now = state(); before !== now; now = state()) { before = now; await frame(); }
+  }, width);
   for (const width of [1360, 900, 720]) {
     await page.setViewportSize({ width, height: 800 });
+    await settled(width);
     await expect.poll(async () => { const { height, ...rest } = await layout(); return { ...rest, short: height <= 36 }; }, { message: String(width) }).toEqual({ inside: true, apart: true, line: true, short: true });
     await expect(find).toBeVisible();
     await expect(pane.getByRole('button', { name: /清空/ })).toBeVisible();

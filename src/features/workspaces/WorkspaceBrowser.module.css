@@ -109,16 +109,30 @@
 @container workspace (min-width: 640px) and (max-width: 759.98px) {
   .list[data-view="list"] .path:not([data-essential]) { display: none; }
 }
-/* Very wide, which a 1920px window is with the sidebar open: two such lists side by side instead of one long line. */
+/* Very wide, which a 1920px window is with the sidebar open: two such lists side by side instead of one
+   long line. A name keeps 140px there; the branch gives way first. A project with a path that must be read
+   (same name, missing or replaced checkout) keeps one list until both halves have room for that column. */
 @container workspace (min-width: 1120px) {
-  .list[data-view="list"] { grid-template-columns: var(--row-columns) var(--row-columns); }
-  .list[data-view="list"] > .row:nth-child(2) { border-top-color: transparent; }
-  .list[data-view="list"] > .row:nth-child(even) { border-left: 1px solid var(--line); }
+  .list[data-view="list"][data-paths] { --row-columns: minmax(0, 2fr) minmax(0, 3fr) fit-content(180px) auto auto auto; }
+  .list[data-view="list"]:not([data-paths]) { grid-template-columns: var(--row-columns) var(--row-columns); }
+  .list[data-view="list"]:not([data-paths]) > .row:nth-child(2) { border-top-color: transparent; }
+  .list[data-view="list"]:not([data-paths]) > .row:nth-child(even) { border-left: 1px solid var(--line); }
 }
 @container workspace (min-width: 1120px) and (max-width: 1700px) {
-  /* Half the width goes to the name, so only a path that identifies the repository takes a column. */
-  .list[data-view="list"] { --row-columns: minmax(0, 1fr) fit-content(200px) fit-content(150px) auto auto auto; }
-  .list[data-view="list"] .path:not([data-essential]) { display: none; }
+  /* Half the width goes to the name, so a path stays in the tooltip. The first column also holds the
+     row's padding and the line between the two lists. */
+  .list[data-view="list"]:not([data-paths]) { --row-columns: minmax(calc(141px + var(--row-pad-x)), 1fr) fit-content(0) fit-content(150px) auto auto auto; column-gap: var(--space-2); }
+  .list[data-view="list"]:not([data-paths]) .path { display: none; }
+  .list[data-view="list"]:not([data-paths]) .place { min-width: 0; }
+}
+@container workspace (min-width: 1120px) and (max-width: 1280px) {
+  /* The largest controls leave a branch or its picker no room here; the row menu has both shortcuts. */
+  :global(:root[data-density="relaxed"]) .list[data-view="list"]:not([data-paths]) .rowActionIcon { display: none; }
+}
+@container workspace (min-width: 1900px) {
+  .list[data-view="list"][data-paths] { grid-template-columns: var(--row-columns) var(--row-columns); }
+  .list[data-view="list"][data-paths] > .row:nth-child(2) { border-top-color: transparent; }
+  .list[data-view="list"][data-paths] > .row:nth-child(even) { border-left: 1px solid var(--line); }
 }
 
 .empty, .muted { margin: 0; color: var(--text-3); font-size: var(--fs-caption); }

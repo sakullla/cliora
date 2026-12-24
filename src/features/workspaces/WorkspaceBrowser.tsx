@@ -492,6 +492,8 @@ export function WorkspaceBrowser({ tools = [], projects = [], launchSettingsRead
     return parent ? `${parent}/${rest}` : displayPath(path);
   };
   const isBroken = (repo: WorkspaceRepository) => !repo.locations.some(location => location.available);
+  /** Decided by the whole project, so a search or further rows never change the layout of the list. */
+  const hasPaths = !!current && allRepositories.some(repo => isBroken(repo) || duplicateNames.has(repo.name) || placeOf(current.id, repo).fallback);
   const favoriteCount = allRepositories.filter(repo => repo.favorite).length;
   const brokenCount = allRepositories.filter(isBroken).length;
   const activeFilter = filter === 'favorites' && !favoriteCount ? 'all' : filter === 'attention' && !brokenCount ? 'all' : filter;
@@ -634,7 +636,7 @@ export function WorkspaceBrowser({ tools = [], projects = [], launchSettingsRead
           <FilterChip size="sm" className={styles.groupChip} active={!activePrefixGroup} count={allRepositories.length} onClick={() => setPrefixGroup('')}>{t('workspaces.groupAll')}</FilterChip>
           {prefixGroups.map(group => <FilterChip size="sm" key={group.key} className={styles.groupChip} active={activePrefixGroup?.key === group.key} count={group.count} onClick={() => setPrefixGroup(activePrefixGroup?.key === group.key ? '' : group.key)}>{group.key}</FilterChip>)}
         </div>}
-        {shown.length > 0 ? <><div className={styles.list} data-view={viewMode} ref={listRef} aria-label={t('workspaces.previewRepositories')} onKeyDown={event => moveFocus(event)}>
+        {shown.length > 0 ? <><div className={styles.list} data-view={viewMode} data-paths={hasPaths || undefined} ref={listRef} aria-label={t('workspaces.previewRepositories')} onKeyDown={event => moveFocus(event)}>
           {shown.slice(0, limit).map(repo => {
             const { places, available, remembered, path: selectedPath, fallback } = placeOf(current.id, repo);
             const broken = !available;

@@ -2177,8 +2177,9 @@ test('plain text and empty space in a reader menu can be pressed and selected wi
   await expect(menu('会话选项').locator('summary').first()).toBeFocused();
 
   await open('提问目录');
-  const panel = (await menu('提问目录').locator('> div').boundingBox())!;
-  await page.mouse.click(panel.x + 3, panel.y + 3);
+  // The panel fills once it is open and slides 3px down into place; the click waits for both, so it lands inside its edge.
+  await expect(reader.getByRole('button', { name: 'Question 5' })).toBeVisible();
+  await menu('提问目录').locator('> div').click({ position: { x: 3, y: 3 } });
   await expect(menu('提问目录')).toHaveAttribute('open', '');
   await reader.getByRole('heading', { name: 'Prune the orchard map' }).click();
   await expect(menu('提问目录')).not.toHaveAttribute('open');

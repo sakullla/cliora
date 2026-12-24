@@ -494,6 +494,23 @@ test('used-up, nearly used-up and exceeded quotas each say so', async ({ page })
   expect(new Set([await color('p1', 'hour'), await color('p1', 'week'), await color('p2', 'week')]).size).toBe(3);
 });
 
+for (const width of [720, 1160, 1920]) test(`the number of an exceeded quota ends where the others end, also below a wrapped name (${width}px)`, async ({ page }) => {
+  await page.setViewportSize({ width, height: 900 });
+  await page.addInitScript(() => { (window as any).usedOverride = { p1: [1003, 930], p2: [1000, 500] }; });
+  await setup(page, { longQuotas: true });
+  const gaps = await page.locator('[data-quota-metric]').evaluateAll(nodes => nodes.map((node) => {
+    const bar = node.querySelector('[role="progressbar"]')!;
+    const value = bar.previousElementSibling!.lastElementChild!;
+    return { level: (node as HTMLElement).dataset.level, profile: node.closest<HTMLElement>('[data-profile-id]')!.dataset.profileId, top: node.getBoundingClientRect().top, bar: bar.getBoundingClientRect().top, wrapped: value.getBoundingClientRect().top >= node.querySelector('[title]')!.getBoundingClientRect().bottom - 1, gap: Math.round(bar.getBoundingClientRect().right - value.getBoundingClientRect().right) };
+  }));
+  expect(new Set(gaps.map(item => item.level))).toEqual(new Set(['over', 'near', 'spent', 'normal']));
+  expect(gaps.filter(item => item.gap !== 0)).toEqual([]);
+  // Side by side, and broken into lines alike, their numbers and bars are also level.
+  const uneven = gaps.flatMap(a => gaps.filter(b => a.profile === b.profile && a.top === b.top && a.wrapped === b.wrapped && Math.abs(a.bar - b.bar) >= 1).map(b => `${a.level} ${a.bar}, ${b.level} ${b.bar}`));
+  expect(uneven).toEqual([]);
+  if (width === 1160) expect(gaps.some(item => item.wrapped && item.level === 'over')).toBe(true);
+});
+
 // ---------- Using a configuration must not move the list under the pointer ----------
 
 const rowOrder = (page: Page) => page.locator('[data-profile-id]').evaluateAll(nodes => nodes.map(node => (node as HTMLElement).dataset.profileId));

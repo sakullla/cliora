@@ -1125,20 +1125,128 @@ test('the view switch stays inside its track at every density and keeps a saved 
   }
 });
 
-test('a 1920px window lists repositories in two columns with the sidebar open, and nothing is cut', async ({ page }) => {
-  await page.addInitScript(() => localStorage.setItem('cliora:workspace-view-mode', 'list'));
-  await page.setViewportSize({ width: 1920, height: 1080 });
-  await installLateHome(page, 99);
-  const list = page.locator('[data-business-workspaces]').first().locator('[data-view="list"]');
-  const place = (id: string) => list.locator(`[data-repository-id="${id}"]`).evaluate(node => { const box = node.getBoundingClientRect(); return { x: Math.round(box.x), y: Math.round(box.y) }; });
-  for (const density of ['compact', 'standard', 'relaxed']) {
-    await page.evaluate(value => { document.documentElement.dataset.density = value; }, density);
-    const ids = await list.locator('[data-repository-id]').evaluateAll(nodes => nodes.slice(0, 2).map(node => (node as HTMLElement).dataset.repositoryId!));
-    const [first, second] = [await place(ids[0]), await place(ids[1])];
-    expect(second.y, density).toBe(first.y);
-    expect(second.x, density).toBeGreaterThan(first.x);
-    expect(await list.evaluate(node => node.scrollWidth - node.clientWidth), density).toBeLessThanOrEqual(0);
+/** Rows that need a path beside their name, alone and together. Every kind but `plain` has long branches and a last use. */
+const repositoryMixes = { plain: [], detailed: [], 'same name': ['twin'], missing: ['gone'], 'replaced checkout': ['fallback'], everything: ['twin', 'gone', 'fallback'] } as const;
+
+/** One project per mix, two tools and every row action, as a real setup has them. */
+async function installRepositoryMixes(page: Page, locale: 'zh' | 'en') {
+  await page.addInitScript(({ mixes, locale }) => {
+    localStorage.setItem('cliora:workspace-view-mode', 'list');
+    localStorage.setItem('cliora:language', locale);
+    const names = ['ax-commerce-dashboard-elements', 'ax-commerce-token-service', 'billing-console', 'ax-be-pos-coupon-service', 'knowledge-base', 'ax-be-erp-price-center', 'geo-service', 'ax-plugin-storage'];
+    const remembered: Record<string, string> = {};
+    const projects: any[] = [];
+    const workspaces = Object.entries(mixes).map(([mix, kinds]) => {
+      const repository = (id: string, name: string, path: string, index: number, gone = false) => {
+        const branch = mix === 'plain' ? 'develop' : `feature/DEMO-${20418 + index}-rework-the-settlement-export`;
+        if (mix !== 'plain') projects.push({ id: `used-${id}`, name, path, available: true, workspaceBacked: true, preferredTool: 'codex', lastOpened: Math.floor(Date.now() / 1000) - 47 * 60 - index * 86_400, modelOverrides: {}, selectedProfiles: {}, appliedProfiles: {}, reapplyProfiles: {} });
+        // Every third one offers a second checkout, so a picker takes the place of the branch.
+        const worktrees = [{ name, branch, path, current: true }, ...(index % 3 === 2 ? [{ name: `${name}-review`, branch: 'feature/review', path: `${path}-review`, current: false }] : [])];
+        return { id, name, favorite: false, locations: [{ id: `location-${id}`, hostId: 'local', path, projectId: mix === 'plain' ? null : `used-${id}`, targetId: null, available: !gone, kind: 'repository', reason: gone ? '目录不存在' : null, worktrees: gone ? [] : worktrees }] };
+      };
+      const rows = names.map((name, index) => repository(`${mix}-${index}`, name, `/work/${mix}/mainline/${name}`, index));
+      const add = (name: string, folder: string, gone = false) => rows.push(repository(`${mix}-${rows.length}`, name, `/work/${mix}/${folder}/${name}`, rows.length, gone));
+      for (const kind of kinds as readonly string[]) {
+        if (kind === 'twin') { add('settlement-gateway', 'mainline'); add('settlement-gateway', 'release-2026'); }
+        else {
+          add(`ax-be-hrm-${kind}-service`, 'mainline', kind === 'gone');
+          if (kind === 'fallback') remembered[`${mix}\u0000${rows.at(-1)!.id}`] = `/work/${mix}/mainline/removed`;
+        }
+      }
+      return { id: mix, name: mix, revision: 1, manifestPath: null, manifestRevision: null, error: null, repositories: rows };
+    });
+    localStorage.setItem('cliora:workspace-paths', JSON.stringify(remembered));
+    const app = window as any;
+    const invoke = app.__TAURI_INTERNALS__.invoke;
+    const tools = [{ id: 'codex', name: 'Codex' }, { id: 'claude_code', name: 'Claude Code' }];
+    const preferences = { schema_version: 1, managed_tools: tools.map(tool => tool.id), theme: 'light', language: locale };
+    app.__TAURI_INTERNALS__.invoke = async (command: string, args: any) => {
+      if (command === 'get_bootstrap' || command === 'set_language') return { preferences, tools };
+      if (command === 'list_cli_adapters') return { registered: tools.map(tool => ({ ...tool, interfaceFormats: [], yoloAvailable: true, resumeLatestAvailable: true, launchForm: 'terminal', launch: { state: 'supported', reason: '' }, nativeConfig: { state: 'supported', reason: '' } })), managedIds: preferences.managed_tools, preservedUnknown: [] };
+      if (command === 'list_projects') return projects;
+      if (command === 'list_business_workspaces') return structuredClone(workspaces);
+      if (command === 'refresh_workspace_manifest') return structuredClone(workspaces.find(item => item.id === args.workspaceId));
+      return invoke(command, args);
+    };
+  }, { mixes: repositoryMixes, locale });
+  await page.reload();
+  await openHome(page);
+}
+
+/** How the list lays its rows out, and every text in it that cannot be read. */
+const repositoryListLayout = (page: Page) => page.locator('[data-business-workspaces] [data-view="list"]').evaluate(list => {
+  const rows = [...list.querySelectorAll<HTMLElement>('[data-repository-id]')];
+  const wrong: string[] = [];
+  for (const row of rows) {
+    const name = row.querySelector<HTMLElement>('strong')!;
+    // Whole, or at least about twenty characters of it.
+    const need = (node: HTMLElement, least: number, what: string) => { if (node.clientWidth < Math.min(node.scrollWidth, least)) wrong.push(`${row.dataset.repositoryId} ${what}: ${node.clientWidth} of ${node.scrollWidth}px`); };
+    need(name, 140, 'name');
+    for (const path of row.querySelectorAll<HTMLElement>('[data-essential] > span')) need(path, 140, 'path');
+    for (const status of row.querySelectorAll<HTMLElement>('[data-essential] > em')) need(status, Infinity, 'status');
+    // The branch gives way first; its start and its icon stay, and the tooltip has all of it.
+    const branch = row.querySelector<HTMLElement>('[class*="branch"] > span');
+    if (branch) need(branch, 40, 'branch');
+    const picker = row.querySelector('select');
+    if (picker && picker.clientWidth < 72) wrong.push(`${row.dataset.repositoryId} picker: ${picker.clientWidth}px`);
+    const parts = [name, ...row.querySelectorAll<HTMLElement>('[data-essential], [class*="branch"], select, time, [class*="rowActions"], [class*="primary"]')].filter(node => node.getClientRects().length).map(node => node.getBoundingClientRect());
+    const outer = row.getBoundingClientRect();
+    parts.forEach((a, index) => {
+      if (a.right > outer.right + 1 || a.left < outer.left - 1) wrong.push(`${row.dataset.repositoryId}: a part leaves its row`);
+      for (const b of parts.slice(index + 1)) if (Math.min(a.right, b.right) - Math.max(a.left, b.left) > 1 && Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top) > 1) wrong.push(`${row.dataset.repositoryId}: two parts overlap`);
+    });
   }
+  if (list.scrollWidth > list.clientWidth) wrong.push('the list is wider than its room');
+  const boxes = rows.map(row => row.getBoundingClientRect());
+  return { width: list.parentElement!.clientWidth, columns: new Set(boxes.map(box => Math.round(box.x))).size, heights: [...new Set(boxes.map(box => Math.round(box.height)))], wrong };
+});
+
+for (const locale of ['zh', 'en'] as const) {
+  test(`wide repository lists keep every name readable beside paths, branches and last uses (${locale})`, async ({ page }) => {
+    await page.setViewportSize({ width: 1920, height: 1080 });
+    await install(page);
+    await installRepositoryMixes(page, locale);
+    const block = page.locator('[data-business-workspaces]').first();
+    const found: Record<string, unknown> = {};
+    const widths = new Set<number>();
+    for (const mix of Object.keys(repositoryMixes)) {
+      await block.locator('button[data-select-trigger]').first().click();
+      await page.getByRole('option', { name: new RegExp(`^${mix}`) }).click();
+      await expect(block.locator(`[data-repository-id="${mix}-0"]`)).toBeVisible();
+      for (const width of [1830, 1920, 2030, 2200, 2560, 3000]) for (const density of ['compact', 'standard', 'relaxed']) {
+        await page.setViewportSize({ width, height: 1080 });
+        await page.evaluate(value => { document.documentElement.dataset.density = value; }, density);
+        const layout = await repositoryListLayout(page);
+        widths.add(layout.width);
+        // Ordinary repositories pair up from 1120px on; a path that must be read keeps one list until 1900px.
+        const paths = repositoryMixes[mix as keyof typeof repositoryMixes].length > 0;
+        const columns = layout.width >= (paths ? 1900 : 1120) ? 2 : 1;
+        if (layout.columns !== columns) layout.wrong.push(`${layout.columns} columns instead of ${columns}`);
+        if (!paths && layout.heights.length > 1) layout.wrong.push(`rows are ${layout.heights.join(', ')}px high`);
+        if (width === 1920 && !paths && layout.columns !== 2) layout.wrong.push('a 1920px window has room for two columns');
+        if (layout.wrong.length) found[`${mix} ${width} ${density} (${layout.width}px)`] = layout.wrong;
+      }
+    }
+    expect(found).toEqual({});
+    // The window sizes really reached the widths in question.
+    for (const [from, to] of [[1120, 1160], [1160, 1220], [1220, 1280], [1281, 1700], [1701, 1899], [1900, 2400]]) expect([...widths].some(width => width >= from && width <= to), `${from}-${to}px`).toBe(true);
+  });
+}
+
+test('searching keeps the repository list layout that fits the whole project', async ({ page }) => {
+  await page.setViewportSize({ width: 1920, height: 1080 });
+  await install(page);
+  await installRepositoryMixes(page, 'zh');
+  const block = page.locator('[data-business-workspaces]').first();
+  await switchProject(page, /^same name/);
+  expect((await repositoryListLayout(page)).columns).toBe(1);
+  // Only repositories without a path are left, and the list stays as it was.
+  await block.getByRole('textbox', { name: '搜索仓库名称或路径' }).fill('ax-');
+  await expect(block.locator('[data-repository-id]')).toHaveCount(5);
+  expect((await repositoryListLayout(page)).columns).toBe(1);
+  await switchProject(page, /^replaced checkout/);
+  await expect(block.locator('[data-notice]')).toHaveCount(1);
+  expect((await repositoryListLayout(page)).columns).toBe(1);
 });
 
 /** Opens a project from the command palette, wherever the page currently is. */
