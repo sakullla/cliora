@@ -1,0 +1,14 @@
+.filter { flex: 1 1 auto; width: 100%; min-width: 0; }
+.busy { margin: 0; color: var(--text-3); font-size: var(--fs-caption); }
+
+.listWrap { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: auto; overscroll-behavior: contain; }
+.listWrap > :global(.empty-state) { flex: 1; min-height: 0; }
+.listWrap > ul { flex: none; overflow: visible; }
+
+.restore { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: var(--space-1_5) var(--space-2_5); min-width: 0; margin: var(--space-1_5); padding: var(--space-2_5) var(--space-3); border: 1px solid var(--info-line); border-radius: var(--radius); background: var(--info-soft); color: var(--text); font-size: var(--fs-caption); }
+.restore > svg { flex: none; color: var(--info); }
+.restore > p { flex: 1 1 160px; min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.restore > details { flex-basis: 100%; color: var(--text-2); }
+.restore > details p { margin: var(--space-1) 0 0; font-family: var(--font-mono); overflow-wrap: anywhere; }
+.restore > button { min-height: 28px; }
+article > .restore { margin: var(--space-2_5) var(--space-5); }

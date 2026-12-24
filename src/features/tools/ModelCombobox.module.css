@@ -1,0 +1,67 @@
+.combo { min-width: 0; width: 100%; }
+.trigger {
+  display: flex;
+  width: 100%;
+  min-height: var(--control-h);
+  justify-content: flex-start;
+  padding: 0 var(--space-8) 0 var(--space-2_5);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-sm);
+  background-color: var(--surface);
+  background-image: var(--chevron);
+  background-repeat: no-repeat;
+  background-position: right 10px center;
+  box-shadow: none;
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: var(--fs-body);
+  font-weight: var(--fw-regular);
+  text-align: left;
+}
+.trigger > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.trigger[data-empty="true"] { color: var(--text-3); font-family: inherit; }
+.trigger:hover:not(:disabled) { background-color: var(--surface-3); border-color: var(--text-3); }
+.trigger[data-open="true"] { border-color: var(--accent); }
+
+.panel {
+  position: fixed;
+  z-index: 80;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1_5);
+  padding: var(--space-1_5);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--surface);
+  box-shadow: var(--shadow-md);
+}
+.panel > input { width: 100%; border-radius: var(--radius-sm); background-color: var(--surface); }
+.panel > input:focus { box-shadow: none; }
+.list { display: grid; align-content: start; gap: var(--space-0_5); min-height: 0; overflow: auto; }
+.list > button {
+  justify-content: space-between;
+  min-height: 40px;
+  padding: 0 var(--space-2);
+  border: 0;
+  border-radius: var(--radius-sm);
+  box-shadow: none;
+  background: transparent;
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: var(--fs-body);
+  font-weight: var(--fw-regular);
+}
+.list > button > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.list > button:hover:not(:disabled) { background: var(--surface-3); color: var(--text); }
+.list > button[data-active="true"] { background: var(--surface-3); box-shadow: inset 2px 0 0 var(--accent); }
+.list > button[aria-selected="true"] { background: var(--selection); color: var(--text); font-weight: var(--fw-semibold); box-shadow: inset 2px 0 0 var(--accent); }
+.list > button[aria-selected="true"]:hover:not(:disabled) { background: var(--surface-3); color: var(--text); }
+.list > button[aria-selected="true"]::after { content: ""; width: 14px; height: 14px; flex: none; margin-left: var(--space-2); background: var(--accent); -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m5 12 5 5L20 7'/%3E%3C/svg%3E") center / contain no-repeat; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m5 12 5 5L20 7'/%3E%3C/svg%3E") center / contain no-repeat; }
+.list > p { margin: 0; padding: var(--space-2); color: var(--text); font-size: var(--fs-body); font-weight: var(--fw-regular); }
+.empty { display: grid; gap: var(--space-2); justify-items: start; padding: var(--space-1) var(--space-0_5) var(--space-0_5); }
+.empty > p { margin: 0; padding: 0 var(--space-1_5); color: var(--text); font-size: var(--fs-body); font-weight: var(--fw-regular); overflow-wrap: anywhere; }
+.fetch { justify-content: flex-start; width: 100%; min-height: var(--control-h-sm); padding: 0 var(--space-2); border: 1px dashed var(--line-strong); border-radius: var(--radius-xs); background: transparent; box-shadow: none; color: var(--text); font-size: var(--fs-body); font-weight: var(--fw-regular); }
+.fetch:hover:not(:disabled) { border-color: var(--accent); color: var(--accent-ink); background: var(--accent-soft); }
+
+.trigger:focus-visible { border-color: var(--accent); outline: 2px solid var(--accent); outline-offset: -1px; box-shadow: 0 0 0 4px var(--accent-ring); }
+.trigger::placeholder { color: var(--text-3); font-family: inherit; }

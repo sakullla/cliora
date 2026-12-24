@@ -1,0 +1,86 @@
+.rowsField { display: grid; gap: var(--space-1_5); min-width: 0; color: var(--text); font-size: var(--fs-body); font-weight: var(--fw-medium); }
+.rowsHead { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); min-height: 26px; }
+.rowsLabel { display: inline-flex; align-items: center; gap: var(--space-1_5); }
+.count {
+  padding: 0 var(--space-2);
+  border-radius: var(--radius-pill);
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-size: var(--fs-micro);
+  font-weight: var(--fw-semibold);
+  line-height: 16px;
+}
+.rows { display: grid; gap: var(--space-1_5); }
+.row {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) auto minmax(0, 7fr) auto;
+  gap: var(--space-1_5);
+  align-items: center;
+}
+.row[data-single='true'] { grid-template-columns: minmax(0, 1fr) auto; }
+.kvSep { color: var(--text-3); font-family: var(--font-mono); font-size: var(--fs-caption); font-weight: var(--fw-semibold); user-select: none; }
+.row input { width: 100%; min-height: var(--control-h-sm); font-family: var(--font-mono); font-size: var(--fs-body); font-weight: var(--fw-regular); color: var(--text); }
+.row input[aria-invalid='true'] { border-color: var(--danger); }
+/* Empty cells read as "to fill": dashed, flat, with an example in light
+   italic sans text, so an example never looks like a value already typed. */
+.row input:placeholder-shown:not(:focus) { border-style: dashed; background: transparent; box-shadow: none; }
+.row input::placeholder { color: color-mix(in srgb, var(--text-3) 72%, transparent); font-family: var(--font-sans); font-style: italic; font-size: var(--fs-caption); letter-spacing: 0; }
+.row[data-blank] .rowOps { opacity: .45; transition: opacity var(--fast) var(--ease); }
+.row[data-blank]:hover .rowOps, .row[data-blank]:focus-within .rowOps { opacity: 1; }
+/* Keeps role=textbox (unlike type=password) while hiding a literal secret. */
+.row input[data-masked] { -webkit-text-security: disc; letter-spacing: .08em; }
+.rowOps { display: inline-flex; flex: none; align-items: center; gap: var(--space-0_5); }
+.value { position: relative; display: block; min-width: 0; }
+.value[data-secret] > input { padding-right: var(--space-8); }
+.reveal {
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  min-height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-3);
+  transform: translateY(-50%);
+}
+.reveal:hover:not(:disabled) { background: var(--surface-3); color: var(--text); }
+.reveal[aria-pressed='true'] { color: var(--accent); }
+.rowOps button {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  min-height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-3);
+}
+.rowOps button:hover:not(:disabled) { background: var(--surface-3); color: var(--text); }
+.rowOps .remove:hover:not(:disabled) { background: var(--danger-soft); color: var(--danger); }
+.rowOps button:disabled { opacity: .35; }
+.up { display: grid; transform: rotate(180deg); }
+.add {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1_5);
+  width: fit-content;
+  min-height: 26px;
+  padding: 0 var(--space-2_5);
+  border: 1px solid transparent;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  box-shadow: none;
+  color: var(--accent);
+  font-size: var(--fs-caption);
+  font-weight: var(--fw-semibold);
+}
+.add:hover:not(:disabled) { border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent); box-shadow: none; }
+.duplicate { margin: 0; color: var(--danger); font-size: var(--fs-body); font-weight: var(--fw-medium); }
+.hint { margin: 0; color: var(--text); font-size: var(--fs-body); font-weight: var(--fw-regular); line-height: 1.5; }

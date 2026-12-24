@@ -1,0 +1,114 @@
+[package]
+name = "cliora"
+version = "0.4.289"
+description = "Cliora desktop CLI manager"
+edition = "2021"
+rust-version = "1.100"
+
+[lints.rust]
+# rustc excludes linker_messages from the warnings lint group.
+linker_messages = "deny"
+
+[lib]
+name = "cliora_lib"
+crate-type = ["rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.8", features = [] }
+
+[dependencies]
+tauri = { version = "2.13", features = ["tray-icon"] }
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+indexmap = { version = "2", features = ["serde"] }
+semver = "1"
+unicode-normalization = "0.1"
+serde_yaml = "=0.9.34"
+rquickjs = { version = "=0.15.0", default-features = false, features = ["std"] }
+memchr = "2"
+glob = "0.3"
+rusqlite = { version = "0.44", features = ["bundled"] }
+thiserror = "2"
+toml_edit = "0.25"
+toml = { version = "1.1", features = ["preserve_order"] }
+jsonc-parser = { version = "0.34", features = ["serde", "cst"] }
+sha2 = "0.11"
+minisign-verify = "0.3"
+zstd = { version = "0.14", default-features = false }
+uuid = { version = "1.29", features = ["v4", "serde"] }
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "rustls", "gzip", "socks", "http2", "cookies"] }
+httpdate = "1"
+zip = { version = "9.9", default-features = false, features = ["deflate"] }
+url = "2"
+percent-encoding = "2"
+flate2 = "1"
+tar = "0.4"
+base64 = "0.23"
+chacha20poly1305 = "0.11"
+rand = "0.10"
+dirs = "7"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std", "serde"] }
+argon2 = "0.6"
+tauri-plugin-single-instance = { version = "2", features = ["deep-link"] }
+tauri-plugin-deep-link = "2"
+tauri-plugin-dialog = "2"
+tauri-plugin-opener = "2"
+tauri-plugin-process = "2"
+tauri-plugin-notification = "2.8.1"
+tauri-plugin-global-shortcut = "2.4.1"
+tauri-plugin-updater = "2"
+portable-pty = "0.9.0"
+tempfile = "3"
+# The official MCP SDK owns the stdio JSON-RPC lifecycle for the secret helper, and
+# the same client half performs the real initialize/tools/list health check.
+rmcp = { version = "3.11", default-features = false, features = ["server", "transport-io", "macros", "client", "transport-child-process"] }
+# rmcp derives each tool's input schema; the derive resolves this crate by name.
+schemars = { version = "1", default-features = false }
+tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "net", "process", "io-util", "io-std", "sync", "time"] }
+futures-util = "0.3"
+mobile-protocol = { path = "../mobile-protocol" }
+zeroize = { version = "1.9", features = ["derive"] }
+
+# The ACP host is a blocking host; the WebSocket transport is a blocking,
+# rustls client that verifies against the system trust store.
+tungstenite = { version = "0.30", default-features = false, features = ["handshake", "rustls-tls-native-roots"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake", "connect", "rustls-tls-native-roots"] }
+ring = "0.17"
+socket2 = "0.6"
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+keyring = "4.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3.7"
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_Globalization", "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis", "Win32_Networking_WinSock", "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_JobObjects", "Win32_System_Diagnostics_ProcessSnapshotting", "Win32_System_Diagnostics_Debug", "Win32_System_IO", "Win32_System_Kernel", "Win32_System_Pipes", "Win32_System_Power", "Win32_System_Registry", "Win32_System_Threading", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+
+[dev-dependencies]
+cliora-mobile-relay = { path = "../mobile-relay" }
+# A controllable HTTP/2 peer for the ACP transport tests. It runs a
+# current-thread runtime inside one test thread, never in a product path.
+h2 = "0.4"
+bytes = "1"
+http = "1"
+tokio = { version = "1", features = ["net", "rt", "time", "sync"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3
+
+# Keep the real 64 MiB / 3-pass KDF in tests; optimize only its CPU-bound dependencies.
+[profile.test.package.argon2]
+opt-level = 3
+
+[profile.test.package.blake2]
+opt-level = 3

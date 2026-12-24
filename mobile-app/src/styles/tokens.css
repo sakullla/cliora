@@ -1,0 +1,287 @@
+/* Cliora Mobile PWA design tokens — Graphite & Jade Quiet Consumer Studio.
+   Mirrors desktop `src/styles/tokens.css` 1:1 on surfaces, ink hierarchy, hairlines,
+   emerald-jade brand accent, semantic states, syntax highlighting, and radii/motion,
+   plus mobile-first touch, safe-area, reading measure, and layered z-index tokens. */
+
+:root {
+  color-scheme: light;
+  --font-sans: "Inter", "Segoe UI Variable Text", "Segoe UI", -apple-system, BlinkMacSystemFont,
+    "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", Roboto, sans-serif;
+  --font-display: "Inter", "Segoe UI Variable Display", "Segoe UI", -apple-system, BlinkMacSystemFont,
+    "SF Pro Display", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei UI", Roboto, sans-serif;
+  --font-mono: "JetBrains Mono", "Cascadia Code", "SF Mono", SFMono-Regular, Menlo, Monaco,
+    Consolas, monospace;
+
+  /* 4-step cool-neutral graphite surface ladder */
+  --bg: #f6f7f9;
+  --sidebar: #f0f2f5;
+  --surface: #ffffff;
+  --surface-2: #f3f4f7;
+  --surface-3: #e8ebf0;
+  --surface-raised: #ffffff;
+  --surface-glass: rgb(255 255 255 / 92%);
+  --overlay: rgb(15 23 42 / 40%);
+
+  /* Text hierarchy (WCAG >= 4.5:1 on every reading surface) */
+  --text: #111318;
+  --text-2: #3b4252;
+  --text-3: #565e6d;
+
+  /* Translucent hairlines & interactive surfaces */
+  --line-subtle: rgb(15 23 42 / 5%);
+  --line: rgb(15 23 42 / 7.5%);
+  --line-strong: rgb(15 23 42 / 13%);
+  --control-line: rgb(15 23 42 / 11%);
+  --control-line-hover: rgb(15 23 42 / 22%);
+  --surface-hover: color-mix(in srgb, var(--text) 3%, var(--surface));
+  --surface-pressed: color-mix(in srgb, var(--text) 5.5%, var(--surface));
+  --row-hover: rgb(15 23 42 / 3.5%);
+
+  /* Purified emerald-jade brand accent */
+  --accent: #177d58;
+  --accent-hover: #126647;
+  --accent-ink: #126647;
+  --accent-bright: #2ea074;
+  --on-accent: #ffffff;
+  --accent-soft: #eaf5f0;
+  --accent-line: rgb(23 125 88 / 24%);
+  --accent-ring: rgb(23 125 88 / 18%);
+  --selection: #d2ece0;
+
+  /* Semantic status palette */
+  --danger: #c4283e;
+  --danger-soft: #fdf2f3;
+  --danger-line: rgb(196 40 62 / 22%);
+  --on-danger: #ffffff;
+  --warning: #92400e;
+  --warning-soft: #fff8ec;
+  --warning-line: rgb(180 83 9 / 24%);
+  --on-warning: #ffffff;
+  --success: #2f7a24;
+  --success-soft: #eff8ec;
+  --success-line: rgb(47 122 36 / 22%);
+  --info: #0c6b88;
+  --info-soft: #ebf6fa;
+  --info-line: rgb(12 107 136 / 22%);
+
+  /* Chat / ACP consumer studio surfaces, code/diff, and 8-token syntax palette */
+  --acp-canvas: #ffffff;
+  --acp-surface: #ffffff;
+  --acp-surface-subtle: #f3f4f7;
+  --acp-drawer-bg: #fbfcfd;
+  --acp-composer-bg: #ffffff;
+  --acp-composer-border: rgb(15 23 42 / 11%);
+  --acp-composer-border-focus: rgb(23 125 88 / 42%);
+  --acp-composer-shadow: 0 2px 12px -4px rgb(15 23 42 / 8%), 0 1px 2px rgb(15 23 42 / 4%);
+  --acp-composer-shadow-focus: 0 4px 18px -4px rgb(15 23 42 / 11%), 0 0 0 3px var(--accent-ring);
+  --acp-approval-bg: #ffffff;
+  --acp-approval-border: rgb(180 83 9 / 26%);
+  --acp-approval-shadow: 0 4px 16px -4px rgb(15 23 42 / 9%), 0 1px 3px rgb(15 23 42 / 5%);
+  --acp-process-bg: transparent;
+  --acp-process-hover: rgb(15 23 42 / 3.5%);
+  --acp-user-bg: #f1f3f6;
+  --acp-user-border: rgb(15 23 42 / 7%);
+  --acp-code-bg: #f6f7f9;
+  --acp-code-head: #eceef2;
+  --acp-diff-add-bg: #eef7f0;
+  --acp-diff-del-bg: #fdf1f2;
+  --acp-diff-add-ink: #1f6b24;
+  --acp-diff-del-ink: #b91c34;
+  --acp-diff-add-word: #ccebd5;
+  --acp-diff-del-word: #f7cfd5;
+  --acp-diff-hunk-bg: #f0f3f7;
+  --acp-syn-keyword: #6d28d9;
+  --acp-syn-string: #1f6b3b;
+  --acp-syn-comment: #596170;
+  --acp-syn-number: #a14908;
+  --acp-syn-type: #0a6882;
+  --acp-syn-func: #1d55a0;
+  --acp-syn-attr: #3b4252;
+  --acp-syn-punct: #555d6b;
+  --acp-waiting: var(--warning);
+  --acp-failed: var(--danger);
+  --acp-running: var(--accent);
+  --acp-done: var(--success);
+  --acp-waiting-line: color-mix(in srgb, var(--acp-waiting) 38%, var(--line-strong));
+  --acp-sticky-fade: linear-gradient(to bottom, transparent, var(--acp-canvas));
+
+  /* Toast & inverse badge surfaces */
+  --toast-bg: #191c21;
+  --toast-ink: #f3f4f7;
+
+  /* Typography scale */
+  --fs-micro: 11px;
+  --fs-caption: 12px;
+  --fs-control: 13px;
+  --fs-body: 14px;
+  --fs-title: 15px;
+  --fs-heading: 17px;
+  --fs-page: 22px;
+  --acp-fs-prose: 15px;
+  --acp-fs-code: 13px;
+  --acp-lh-prose: 1.65;
+  --acp-lh-compact: 1.45;
+
+  --fw-regular: 400;
+  --fw-medium: 500;
+  --fw-semibold: 600;
+  --fw-bold: 700;
+
+  /* Spacing scale */
+  --space-0_5: 2px;
+  --space-1: 4px;
+  --space-1_5: 6px;
+  --space-2: 8px;
+  --space-2_5: 10px;
+  --space-3: 12px;
+  --space-3_5: 14px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-7: 28px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+
+  /* Precision radii */
+  --radius-2xs: 2px;
+  --radius-xs: 4px;
+  --radius-sm: 6px;
+  --radius: 8px;
+  --radius-lg: 10px;
+  --radius-xl: 12px;
+  --radius-2xl: 16px;
+  --radius-pill: 999px;
+  --acp-card-radius: var(--radius-lg);
+  --acp-bubble-radius: var(--radius-2xl);
+  --acp-composer-radius: 20px;
+  --acp-sheet-radius: 20px;
+  --acp-pill-radius: var(--radius-pill);
+
+  /* Restrained contour shadows */
+  --shadow-xs: 0 1px 1px rgb(15 23 42 / 3%);
+  --shadow-sm: 0 1px 2px rgb(15 23 42 / 5%);
+  --shadow-card: 0 1px 2px rgb(15 23 42 / 3.5%);
+  --shadow-md: 0 8px 24px -6px rgb(15 23 42 / 12%), 0 2px 6px -2px rgb(15 23 42 / 6%);
+  --shadow-lg: 0 20px 48px -12px rgb(15 23 42 / 18%), 0 6px 16px -4px rgb(15 23 42 / 8%);
+  --focus-ring: 2px solid var(--accent);
+
+  /* Motion */
+  --ease: cubic-bezier(.16, 1, .3, 1);
+  --spring: cubic-bezier(.2, .8, .2, 1);
+  --fast: 130ms;
+  --medium: 190ms;
+  --slow: 240ms;
+
+  /* Mobile layout, touch & safe-area contract */
+  --touch-min: 44px;
+  --touch-compact: 36px;
+  --header-h: 52px;
+  --mobile-max-w: 680px;
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+
+  /* Clean mobile z-index ladder (zero !important or z-index wars) */
+  --z-base: 1;
+  --z-sticky: 10;
+  --z-composer: 20;
+  --z-menu: 30;
+  --z-sheet: 40;
+  --z-modal: 50;
+  --z-toast: 60;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #14161a;
+  --sidebar: #101215;
+  --surface: #191c21;
+  --surface-2: #20232a;
+  --surface-3: #282c35;
+  --surface-raised: #1e2128;
+  --surface-glass: rgb(25 28 33 / 92%);
+  --overlay: rgb(6 8 12 / 64%);
+
+  --text: #e6e9ef;
+  --text-2: #b4bac6;
+  --text-3: #959cab;
+
+  --line-subtle: rgb(255 255 255 / 5%);
+  --line: rgb(255 255 255 / 7%);
+  --line-strong: rgb(255 255 255 / 12%);
+  --control-line: rgb(255 255 255 / 10.5%);
+  --control-line-hover: rgb(255 255 255 / 20%);
+  --surface-hover: color-mix(in srgb, var(--text) 4.5%, var(--surface));
+  --surface-pressed: color-mix(in srgb, var(--text) 8%, var(--surface));
+  --row-hover: rgb(255 255 255 / 4.5%);
+
+  --accent: #3fb984;
+  --accent-hover: #53c795;
+  --accent-ink: #3fb984;
+  --accent-bright: #8adbb6;
+  --on-accent: #05160e;
+  --accent-soft: #13261f;
+  --accent-line: rgb(63 185 132 / 26%);
+  --accent-ring: rgb(63 185 132 / 24%);
+  --selection: #173327;
+
+  --danger: #f87171;
+  --danger-soft: #2b1619;
+  --danger-line: rgb(248 113 113 / 28%);
+  --on-danger: #24090c;
+  --warning: #f0b446;
+  --warning-soft: #292113;
+  --warning-line: rgb(240 180 70 / 28%);
+  --on-warning: #1a1204;
+  --success: #86cc5e;
+  --success-soft: #172413;
+  --success-line: rgb(134 204 94 / 26%);
+  --info: #56b6d6;
+  --info-soft: #11242c;
+  --info-line: rgb(86 182 214 / 26%);
+
+  --acp-canvas: #191c21;
+  --acp-surface: #20232a;
+  --acp-surface-subtle: #1d2026;
+  --acp-drawer-bg: #16191e;
+  --acp-composer-bg: #1f2229;
+  --acp-composer-border: rgb(255 255 255 / 11%);
+  --acp-composer-border-focus: rgb(63 185 132 / 46%);
+  --acp-composer-shadow: 0 6px 24px -8px rgb(0 0 0 / 50%), 0 1px 2px rgb(0 0 0 / 28%);
+  --acp-composer-shadow-focus: 0 8px 28px -8px rgb(0 0 0 / 56%), 0 0 0 3px var(--accent-ring);
+  --acp-approval-bg: #20242c;
+  --acp-approval-border: rgb(240 180 70 / 28%);
+  --acp-approval-shadow: 0 8px 24px -6px rgb(0 0 0 / 48%);
+  --acp-process-bg: transparent;
+  --acp-process-hover: rgb(255 255 255 / 4.5%);
+  --acp-user-bg: #232730;
+  --acp-user-border: rgb(255 255 255 / 7%);
+  --acp-code-bg: #121418;
+  --acp-code-head: #1b1e24;
+  --acp-diff-add-bg: #14261c;
+  --acp-diff-del-bg: #2a161a;
+  --acp-diff-add-ink: #7ed89c;
+  --acp-diff-del-ink: #fb858d;
+  --acp-diff-add-word: #1d422e;
+  --acp-diff-del-word: #481f27;
+  --acp-diff-hunk-bg: #20232a;
+  --acp-syn-keyword: #c49bff;
+  --acp-syn-string: #6ee7a8;
+  --acp-syn-comment: #959ba8;
+  --acp-syn-number: #f6c25b;
+  --acp-syn-type: #69c5e3;
+  --acp-syn-func: #89beff;
+  --acp-syn-attr: #d2d6df;
+  --acp-syn-punct: #9ea4b2;
+
+  --toast-bg: #282c35;
+  --toast-ink: #e6e9ef;
+
+  --shadow-xs: 0 1px 1px rgb(0 0 0 / 26%);
+  --shadow-sm: 0 1px 2px rgb(0 0 0 / 32%);
+  --shadow-card: 0 1px 2px rgb(0 0 0 / 28%);
+  --shadow-md: 0 12px 30px -8px rgb(0 0 0 / 64%), 0 3px 10px -2px rgb(0 0 0 / 40%);
+  --shadow-lg: 0 24px 56px -14px rgb(0 0 0 / 78%), 0 8px 20px -6px rgb(0 0 0 / 50%);
+}

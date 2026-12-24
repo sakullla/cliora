@@ -1,0 +1,467 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useMobileI18n } from '../i18n/mobileI18n';
+import { BACK_PRIORITY, useBackHandler } from '../lib/backNavigation';
+import {
+  cancelNativeQrScan,
+  isWebCompanionRuntime,
+  mobileApi,
+  normalizeCommandError,
+  openNativeCameraSettings,
+  redeemPairingShortCode,
+  triggerNativeQrScan,
+  type PairingOrigin,
+} from '../lib/mobileClient';
+import {
+  classifyPairingError,
+  classifyPairingInput,
+  isLanOnlyEndpoints,
+} from '../models/companionModels';
+import type {
+  ActiveSessionRoute,
+  NativeCapabilities,
+  PairingTicketPreview,
+  PairOutcome,
+} from '../types/companion';
+import { BottomSheet } from './BottomSheet';
+import { readTextFromClipboard } from './clipboard';
+import { IconCamera, IconClipboard, IconDesktop } from './Icons';
+import styles from './PairingSheet.module.css';
+
+type PairingSheetProps = {
+  pairingOrigin: PairingOrigin | null;
+  open: boolean;
+  defaultDeviceName: string;
+  capabilities: NativeCapabilities | null;
+  initialUri?: string | null;
+  initialError?: string | null;
+  onClose: () => void;
+  onPaired: (outcome: PairOutcome, targetRoute?: ActiveSessionRoute | null) => void;
+};
+
+export function PairingSheet({
+  pairingOrigin,
+  open,
+  defaultDeviceName,
+  capabilities,
+  initialUri,
+  initialError,
+  onClose,
+  onPaired,
+}: PairingSheetProps) {
+  const { t } = useMobileI18n();
+  const [uri, setUri] = useState(() => initialUri ?? '');
+  const [preview, setPreview] = useState<PairingTicketPreview | null>(null);
+  const [scanNotice, setScanNotice] = useState<string | null>(null);
+  const [cameraDenied, setCameraDenied] = useState(false);
+  const [scanning, setScanning] = useState(false);
+  const [webScanning, setWebScanning] = useState(false);
+  const [error, setError] = useState<string | null>(() => initialError ?? null);
+  const [submitting, setSubmitting] = useState(false);
+
+  const webVideoRef = useRef<HTMLVideoElement | null>(null);
+  const webStreamRef = useRef<MediaStream | null>(null);
+  const webTimerRef = useRef<number | null>(null);
+  const webActiveRef = useRef(false);
+  const mountedRef = useRef(true);
+  const openRef = useRef(open);
+  openRef.current = open;
+  const reqIdRef = useRef(0);
+
+  const stopWebScanner = useCallback(() => {
+    reqIdRef.current += 1;
+    webActiveRef.current = false;
+    if (webTimerRef.current !== null) {
+      window.clearTimeout(webTimerRef.current);
+      webTimerRef.current = null;
+    }
+    const stream = webStreamRef.current;
+    webStreamRef.current = null;
+    if (stream) {
+      for (const track of stream.getTracks()) {
+        try {
+          track.stop();
+        } catch {
+          // ignore
+        }
+      }
+    }
+    if (webVideoRef.current) {
+      try {
+        webVideoRef.current.pause();
+      } catch {
+        // ignore
+      }
+      webVideoRef.current.srcObject = null;
+    }
+    if (mountedRef.current) {
+      setWebScanning(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      stopWebScanner();
+    };
+  }, [stopWebScanner]);
+
+  useEffect(() => {
+    if (!open) stopWebScanner();
+  }, [open, stopWebScanner]);
+
+  useEffect(() => {
+    if (!webScanning || !webStreamRef.current || !webVideoRef.current) return;
+    try {
+      webVideoRef.current.srcObject = webStreamRef.current;
+      void webVideoRef.current.play().catch(() => {});
+    } catch {
+      // ignore synthetic streams
+    }
+  }, [webScanning]);
+
+  const shortCodeAllowed = pairingOrigin === 'web';
+  const classified = useMemo(() => classifyPairingInput(uri), [uri]);
+
+  useEffect(() => {
+    if (open) {
+      setUri(initialUri ?? '');
+      setPreview(null);
+      setError(initialError ?? null);
+      setScanNotice(null);
+      setCameraDenied(false);
+    }
+  }, [open, initialUri, initialError]);
+
+  useEffect(() => {
+    if (!open) return;
+    const preserveInitial = Boolean(initialError && initialUri && uri === initialUri);
+    if (classified.kind === 'empty' || classified.kind === 'short_code') {
+      setPreview(null);
+      if (!preserveInitial) setError(null);
+      return;
+    }
+    let cancelled = false;
+    const timer = window.setTimeout(async () => {
+      try {
+        const info = await mobileApi.inspectPairingUri(classified.normalized);
+        if (!cancelled) {
+          setPreview(info);
+          if (!preserveInitial) setError(null);
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setPreview(null);
+          const norm = normalizeCommandError(err);
+          setError(
+            norm.code === 'pairing_expired'
+              ? t('pair.error.pairing_expired')
+              : t('pair.error.pairing_invalid'),
+          );
+        }
+      }
+    }, 120);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [open, classified.kind, classified.normalized, uri, initialUri, initialError, t]);
+
+  const startWebQrScanner = async () => {
+    if (typeof window === 'undefined' || !window.isSecureContext) {
+      setScanNotice(t('pair.scanWebInsecure'));
+      return;
+    }
+    const mediaDevices = navigator?.mediaDevices;
+    if (!mediaDevices || typeof mediaDevices.getUserMedia !== 'function') {
+      setScanNotice(t('pair.scanWebNoCamera'));
+      return;
+    }
+    type DetectorCtor = new (opts?: { formats?: string[] }) => {
+      detect: (source: CanvasImageSource) => Promise<Array<{ rawValue?: string }>>;
+    };
+    const BarcodeDetectorCtor = (window as unknown as { BarcodeDetector?: DetectorCtor }).BarcodeDetector;
+    if (typeof BarcodeDetectorCtor !== 'function') {
+      setScanNotice(t('pair.scanWebNoDetector'));
+      return;
+    }
+    let detector: InstanceType<DetectorCtor>;
+    try {
+      detector = new BarcodeDetectorCtor({ formats: ['qr_code'] });
+    } catch {
+      setScanNotice(t('pair.scanWebNoDetector'));
+      return;
+    }
+
+    stopWebScanner();
+    const requestId = ++reqIdRef.current;
+    let stream: MediaStream;
+    try {
+      stream = await mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: 'environment' } },
+        audio: false,
+      });
+    } catch (err) {
+      if (!mountedRef.current || !openRef.current || reqIdRef.current !== requestId) return;
+      const name = err instanceof Error ? err.name : '';
+      if (name === 'NotAllowedError' || name === 'PermissionDeniedError' || name === 'SecurityError') {
+        setCameraDenied(true);
+        setScanNotice(t('pair.scanWebDenied'));
+      } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+        setScanNotice(t('pair.scanWebNoCamera'));
+      } else {
+        setScanNotice(t('pair.scanFailed'));
+      }
+      return;
+    }
+    if (!mountedRef.current || !openRef.current || reqIdRef.current !== requestId) {
+      stream.getTracks().forEach((tr) => tr.stop());
+      return;
+    }
+    webStreamRef.current = stream;
+    webActiveRef.current = true;
+    setWebScanning(true);
+
+    const tick = async () => {
+      if (!webActiveRef.current || !mountedRef.current || !openRef.current || reqIdRef.current !== requestId) return;
+      const video = webVideoRef.current;
+      if (video && video.readyState >= 2) {
+        try {
+          const hits = await detector.detect(video);
+          const value = hits.find((h) => typeof h.rawValue === 'string' && h.rawValue.trim())?.rawValue?.trim();
+          if (value) {
+            stopWebScanner();
+            setUri(value);
+            return;
+          }
+        } catch {
+          // ignore warm-up frame error
+        }
+      }
+      if (webActiveRef.current && mountedRef.current && openRef.current && reqIdRef.current === requestId) {
+        webTimerRef.current = window.setTimeout(() => void tick(), 180);
+      }
+    };
+    webTimerRef.current = window.setTimeout(() => void tick(), 180);
+  };
+
+  const handleScanQr = async () => {
+    setScanNotice(null);
+    setCameraDenied(false);
+    setError(null);
+    if (isWebCompanionRuntime()) {
+      await startWebQrScanner();
+      return;
+    }
+    setScanning(true);
+    try {
+      const result = await triggerNativeQrScan();
+      switch (result.status) {
+        case 'scanned':
+          setUri(result.value);
+          break;
+        case 'cancelled':
+          break;
+        case 'denied':
+          setCameraDenied(true);
+          setScanNotice(shortCodeAllowed ? t('pair.scanDenied') : t('pair.scanDeniedNative'));
+          break;
+        case 'failed':
+          setScanNotice(t(result.reason === 'camera_busy' ? 'pair.cameraBusy' : 'pair.scanFailed'));
+          break;
+        case 'unsupported':
+          if (capabilities?.platform === 'web') {
+            setScanning(false);
+            await startWebQrScanner();
+            return;
+          }
+          setScanNotice(shortCodeAllowed ? t('pair.scanUnsupported') : t('pair.scanUnsupportedNative'));
+          break;
+      }
+    } finally {
+      setScanning(false);
+    }
+  };
+
+  const handleCancelScan = async () => {
+    stopWebScanner();
+    await cancelNativeQrScan();
+    setScanning(false);
+  };
+
+  useBackHandler(
+    BACK_PRIORITY.QR_SCANNER,
+    scanning || webScanning,
+    () => {
+      void handleCancelScan();
+      return true;
+    },
+    { swipeBack: false, id: 'qr-scanner' },
+  );
+
+  const handlePaste = async () => {
+    setScanNotice(null);
+    const res = await readTextFromClipboard();
+    if (!res.ok) {
+      setScanNotice(t('common.pasteFailed'));
+      return;
+    }
+    const text = res.text.trim();
+    if (!text) {
+      setScanNotice(t('common.pasteEmpty'));
+      return;
+    }
+    setUri(text);
+    setError(null);
+  };
+
+  const handlePair = async () => {
+    if (classified.kind === 'empty') return;
+    if (classified.kind === 'short_code' && !shortCodeAllowed) {
+      setError(t('pair.error.short_code_unsupported_origin'));
+      return;
+    }
+    setSubmitting(true);
+    setError(null);
+    try {
+      let targetUri = classified.normalized;
+      let targetRoute: ActiveSessionRoute | null = classified.targetSessionId
+        ? {
+            kind: classified.targetSessionKind ?? 'acp',
+            sessionId: classified.targetSessionId,
+          }
+        : null;
+
+      if (classified.kind === 'short_code') {
+        const redeemed = await redeemPairingShortCode(classified.normalized);
+        targetUri = redeemed.uri;
+        if (redeemed.targetSessionId) {
+          targetRoute = {
+            kind: redeemed.targetSessionKind ?? 'acp',
+            sessionId: redeemed.targetSessionId,
+          };
+        }
+      }
+
+      const outcome = await mobileApi.pairHost(targetUri, defaultDeviceName || null);
+      onPaired(outcome, targetRoute);
+    } catch (err) {
+      const norm = normalizeCommandError(err);
+      let lanOnly = false;
+      if (norm.code === 'reconnecting' || norm.code === 'host_offline') {
+        const inspected = preview ?? (await mobileApi.inspectPairingUri(classified.normalized).catch(() => null));
+        lanOnly = isLanOnlyEndpoints(inspected?.endpoints);
+      }
+      const code = classifyPairingError(norm, { lanOnly });
+      setError(t(`pair.error.${code}` as Parameters<typeof t>[0]));
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <BottomSheet
+      open={open}
+      onClose={() => {
+        stopWebScanner();
+        onClose();
+      }}
+      title={t('pair.oneStepTitle')}
+      subtitle={t('pair.oneStepSubtitle')}
+      testId="pairing-sheet"
+    >
+      <div className={styles.stack}>
+        {webScanning ? (
+          <div className={styles.scannerBox}>
+            <video ref={webVideoRef} className={styles.video} playsInline muted />
+            <button
+              type="button"
+              className={styles.cancelScanBtn}
+              onClick={() => void handleCancelScan()}
+            >
+              {t('common.cancel')}
+            </button>
+          </div>
+        ) : (
+          <button
+            type="button"
+            className={styles.scanBtn}
+            disabled={scanning || submitting}
+            onClick={() => void handleScanQr()}
+            data-testid="pair-scan-btn"
+          >
+            <IconCamera size={18} />
+            <span>{t('pair.scanBtn')}</span>
+          </button>
+        )}
+
+        <div className={styles.inputGroup}>
+          <textarea
+            className={styles.textarea}
+            rows={2}
+            value={uri}
+            onChange={(e) => setUri(e.target.value)}
+            placeholder={t('pair.inputPlaceholder')}
+            autoCapitalize="off"
+            autoCorrect="off"
+            spellCheck={false}
+            data-testid="pair-uri-input"
+          />
+          <button
+            type="button"
+            className={styles.pasteBtn}
+            onClick={() => void handlePaste()}
+            aria-label={t('common.paste')}
+            data-testid="pair-paste-btn"
+          >
+            <IconClipboard size={15} />
+            <span>{t('common.paste')}</span>
+          </button>
+        </div>
+
+        {preview && (
+          <div className={styles.previewCard} data-testid="pair-preview-card">
+            <span className={styles.previewIcon}>
+              <IconDesktop size={18} />
+            </span>
+            <div className={styles.previewInfo}>
+              <div className={styles.previewName}>{preview.hostName}</div>
+              <div className={styles.previewFp}>{preview.hostFingerprint}</div>
+            </div>
+          </div>
+        )}
+
+        {scanNotice && (
+          <div className={styles.notice} role="status">
+            <span>{scanNotice}</span>
+            {cameraDenied && !isWebCompanionRuntime() && (
+              <button
+                type="button"
+                className={styles.linkBtn}
+                onClick={() => void openNativeCameraSettings()}
+              >
+                {t('pair.openSettings')}
+              </button>
+            )}
+          </div>
+        )}
+
+        {error && (
+          <div className={styles.error} role="alert" data-testid="pair-error">
+            {error}
+          </div>
+        )}
+
+        <button
+          type="button"
+          className={styles.submitBtn}
+          disabled={classified.kind === 'empty' || submitting}
+          onClick={() => void handlePair()}
+          data-testid="pair-submit-btn"
+        >
+          {submitting ? t('pair.connectingBtn') : t('pair.connectBtn')}
+        </button>
+      </div>
+    </BottomSheet>
+  );
+}

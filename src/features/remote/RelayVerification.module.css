@@ -1,0 +1,57 @@
+.verification {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.verification summary {
+  cursor: pointer;
+  font-size: var(--fs-control);
+  font-weight: var(--fw-semibold);
+  padding-block: var(--space-2);
+}
+
+.verification p,
+.verification small {
+  margin: 0;
+  color: var(--text-2);
+  font-size: var(--fs-caption);
+  line-height: 1.55;
+}
+
+.actions,
+.verification li {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding-block: var(--space-2);
+}
+
+.actions {
+  flex-wrap: wrap;
+}
+
+.verification ol {
+  margin: 0;
+  padding: 0;
+}
+
+.verification li {
+  justify-content: space-between;
+  border-block-start: 1px solid var(--line);
+  font-size: var(--fs-control);
+}
+
+.verification li[data-state="error"] p {
+  color: var(--danger);
+}
+
+.verification pre {
+  max-height: 13rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  padding: var(--space-2);
+  background: var(--surface-2);
+  font-size: var(--fs-caption);
+}

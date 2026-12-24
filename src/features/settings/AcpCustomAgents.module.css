@@ -1,0 +1,184 @@
+/* Custom ACP Agents: header controls, private source form, and standard GuideDialog confirmation body. */
+
+.headControls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+/* Compact empty state: one row instead of the full-height shared EmptyState. */
+.empty {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius-xl);
+  background: var(--surface);
+}
+
+.emptyCopy {
+  display: grid;
+  flex: 1 1 240px;
+  gap: var(--space-0_5);
+  min-width: 0;
+}
+
+.emptyCopy strong {
+  font-size: var(--fs-body);
+  font-weight: var(--fw-semibold);
+}
+
+.emptyCopy p {
+  margin: 0;
+  color: var(--text-2);
+  font-size: var(--fs-control);
+  line-height: 1.5;
+}
+
+.sourceForm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+
+.sourceNameInput {
+  flex: 0 1 180px;
+  min-width: 140px;
+}
+
+.sourceUrlInput {
+  flex: 1 1 220px;
+  min-width: 180px;
+}
+
+.confirmBody {
+  display: grid;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.confirmWarning {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  margin: 0;
+  padding: var(--space-2_5) var(--space-3);
+  border: 1px solid var(--warning-line);
+  border-radius: var(--radius);
+  background: var(--warning-soft);
+  color: var(--text);
+  font-size: var(--fs-control);
+  line-height: 1.55;
+}
+
+.confirmWarning > svg {
+  flex: none;
+  margin-top: var(--space-0_5);
+  color: var(--warning);
+}
+
+.confirmFields {
+  display: grid;
+  gap: var(--space-2_5);
+  min-width: 0;
+}
+
+.confirmField {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+}
+
+.confirmField > span {
+  color: var(--text-2);
+  font-size: var(--fs-caption);
+  font-weight: var(--fw-medium);
+}
+
+.confirmCode {
+  display: block;
+  margin: 0;
+  padding: var(--space-2) var(--space-2_5);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: var(--fs-caption);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.confirmNote {
+  margin: 0;
+  color: var(--text-2);
+  font-size: var(--fs-caption);
+  line-height: 1.5;
+}
+
+.checkboxGroup {
+  display: grid;
+  gap: var(--space-2_5);
+  min-width: 0;
+}
+
+.checkboxField {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  min-width: 0;
+  color: var(--text);
+  font-size: var(--fs-control);
+  line-height: 1.5;
+  cursor: pointer;
+}
+
+.checkboxField input[type="checkbox"] {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  margin-top: var(--space-0_75);
+}
+
+.checkboxField > span {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.envRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-bottom: var(--space-1_5);
+}
+
+.envKeyInput {
+  flex: 0 1 190px;
+  width: auto;
+  min-width: 120px;
+}
+
+.envValueInput {
+  flex: 1 1 160px;
+  width: auto;
+  min-width: 0;
+}
+
+.skeletonWrap {
+  padding: var(--space-2) 0;
+}
+
+@media (max-width: 760px) {
+  .sourceNameInput,
+  .sourceUrlInput {
+    flex: 1 1 100%;
+    min-width: 0;
+  }
+}

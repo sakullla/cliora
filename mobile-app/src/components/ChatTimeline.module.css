@@ -1,0 +1,275 @@
+.timeline {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-4);
+  padding: var(--space-4) var(--space-4) var(--space-6);
+}
+
+.earlierWrap {
+  display: flex;
+  justify-content: center;
+  padding-bottom: var(--space-1);
+}
+
+.earlierBtn {
+  min-height: var(--touch-compact);
+  padding: 0 var(--space-3_5);
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: var(--fs-caption);
+  font-weight: var(--fw-medium);
+}
+
+.earlierBtn:disabled {
+  opacity: 0.5;
+}
+
+.userRow {
+  display: flex;
+  justify-content: flex-end;
+}
+
+.userBubble {
+  max-width: 85%;
+  padding: var(--space-2_5) var(--space-3_5);
+  border-radius: var(--acp-bubble-radius);
+  border-bottom-right-radius: var(--radius-sm);
+  background: var(--acp-user-bg);
+  border: 1px solid var(--acp-user-border);
+  color: var(--text);
+  font-size: var(--acp-fs-prose);
+  line-height: 1.55;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.agentTurn {
+  width: 100%;
+}
+
+/* Folded Process Capsule: quiet borderless 1-line progress/summary */
+.processWrap {
+  display: flex;
+  flex-direction: column;
+}
+
+.processLine {
+  width: 100%;
+  min-height: 36px;
+  padding: var(--space-1_5) var(--space-2);
+  margin-left: calc(var(--space-2) * -1);
+  border-radius: var(--radius);
+  background: var(--acp-process-bg);
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  text-align: left;
+  color: var(--text-3);
+  transition: background var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+
+.processLine:active {
+  background: var(--acp-process-hover);
+  color: var(--text-2);
+}
+
+.processIndicator {
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-pill);
+  flex-shrink: 0;
+}
+
+.indicatorDone {
+  background: var(--text-3);
+  opacity: 0.5;
+}
+
+.indicatorLive {
+  background: var(--accent);
+  animation: pulse 1.4s ease-in-out infinite;
+}
+
+.indicatorWarn {
+  background: var(--warning);
+}
+
+.indicatorFail {
+  background: var(--danger);
+}
+
+.processSummary {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--fs-control);
+  font-weight: var(--fw-medium);
+  color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.processFailedBadge {
+  font-size: var(--fs-micro);
+  font-weight: var(--fw-medium);
+  color: var(--danger);
+  background: var(--danger-soft);
+  padding: 1px var(--space-2);
+  border-radius: var(--radius-pill);
+  flex-shrink: 0;
+}
+
+.processChevron {
+  color: var(--text-3);
+  opacity: 0.7;
+  display: inline-flex;
+  flex-shrink: 0;
+}
+
+.processBody {
+  margin-left: 3px;
+  margin-top: var(--space-1);
+  padding-left: var(--space-3);
+  border-left: 1.5px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0_5);
+}
+
+.stepRow {
+  width: 100%;
+  min-height: 36px;
+  padding: var(--space-1_5) var(--space-2);
+  border-radius: var(--radius);
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  text-align: left;
+  transition: background var(--fast) var(--ease);
+}
+
+.stepRow:active {
+  background: var(--acp-process-hover);
+}
+
+.stepStaticRow {
+  padding: var(--space-1) var(--space-2);
+}
+
+.stepIcon {
+  width: 16px;
+  height: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  color: var(--text-3);
+}
+
+.stepDone {
+  color: var(--success);
+}
+
+.stepLive {
+  color: var(--accent);
+}
+
+.stepFail {
+  color: var(--danger);
+}
+
+.miniPulse {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  animation: pulse 1.3s ease-in-out infinite;
+}
+
+.thoughtDot {
+  width: 5px;
+  height: 5px;
+  border-radius: var(--radius-pill);
+  background: var(--text-3);
+  opacity: 0.6;
+}
+
+.stepLabel {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--fs-control);
+  color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stepLabelMuted {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--fs-caption);
+  color: var(--text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.stepArrow {
+  color: var(--text-3);
+  opacity: 0.5;
+  flex-shrink: 0;
+}
+
+.subagentGroup {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.subagentPill {
+  width: 100%;
+  min-height: 38px;
+  padding: var(--space-1_5) var(--space-3);
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--line);
+  background: var(--acp-surface-subtle);
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  text-align: left;
+}
+
+.subagentPill:active {
+  background: var(--surface-hover);
+}
+
+.subagentTitle {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--fs-control);
+  font-weight: var(--fw-medium);
+  color: var(--text-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.noticeLine {
+  font-size: var(--fs-caption);
+  color: var(--text-3);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius);
+  background: var(--acp-surface-subtle);
+}
+
+.noticeError {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+@keyframes pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.35; }
+}

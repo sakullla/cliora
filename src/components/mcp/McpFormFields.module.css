@@ -1,0 +1,115 @@
+.form { display: grid; gap: var(--space-4); min-width: 0; container-type: inline-size; }
+.formHead { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2_5); min-height: 30px; }
+.formHead h3 { flex: none; margin: 0; color: var(--text); font-size: var(--fs-title); font-weight: var(--fw-semibold); letter-spacing: -.01em; }
+
+.field { display: grid; gap: var(--space-1_5); min-width: 0; color: var(--text); font-size: var(--fs-body); font-weight: var(--fw-medium); }
+.field input { width: 100%; color: var(--text); font-size: var(--fs-body); font-weight: var(--fw-regular); }
+.field input[aria-invalid='true'] { border-color: var(--danger); }
+/* Examples stay visibly apart from typed values (see KeyValueRows). */
+.field input:placeholder-shown:not(:focus):not([aria-invalid='true']) { border-style: dashed; background: transparent; box-shadow: none; }
+.field input::placeholder { color: color-mix(in srgb, var(--text-3) 72%, transparent); font-family: var(--font-sans); font-style: italic; font-size: var(--fs-caption); }
+.field input[aria-invalid='true']:focus { box-shadow: 0 0 0 3px var(--danger-soft); }
+.mono { font-family: var(--font-mono); font-size: var(--fs-body); font-weight: var(--fw-regular); }
+.fieldError { margin: 0; color: var(--danger); font-size: var(--fs-body); font-weight: var(--fw-medium); line-height: 1.45; }
+
+/* Transport: two descriptive cards; the chosen one carries a check badge. */
+.typeField { display: grid; gap: var(--space-2); color: var(--text); font-size: var(--fs-body); font-weight: var(--fw-medium); }
+.typeSwitch { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-2_5); }
+.typeSwitch button {
+  position: relative;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  justify-content: stretch;
+  gap: var(--space-3);
+  min-height: 64px;
+  padding: var(--space-2_5) var(--space-8) var(--space-2_5) var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  box-shadow: none;
+  color: var(--text);
+  font-weight: var(--fw-regular);
+  text-align: left;
+  white-space: normal;
+  transition: border-color var(--fast) var(--ease), background-color var(--fast) var(--ease), box-shadow var(--fast) var(--ease);
+}
+.typeSwitch button:hover:not(:disabled):not([aria-checked='true']) { border-color: var(--line-strong); background: var(--surface-2); box-shadow: none; }
+.typeSwitch button[aria-checked='true'], .typeSwitch button[aria-checked='true']:hover:not(:disabled) { border-color: var(--accent); background: color-mix(in srgb, var(--accent-soft) 70%, var(--surface)); box-shadow: inset 0 0 0 1px var(--accent); }
+.typeIcon { display: grid; place-items: center; width: 36px; height: 36px; border-radius: var(--radius); background: var(--surface-3); color: var(--text-2); transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease); }
+.typeSwitch button[aria-checked='true'] .typeIcon { background: var(--accent); color: var(--on-accent); }
+.typeText { display: grid; gap: var(--space-0_5); min-width: 0; }
+.typeText strong { display: flex; align-items: center; gap: var(--space-2); font-size: var(--fs-body); font-weight: var(--fw-semibold); }
+.typeText code { padding: 0 var(--space-1_5); border-radius: var(--radius-xs); background: var(--surface-3); color: var(--text-2); font-size: var(--fs-micro); font-weight: var(--fw-semibold); line-height: 17px; }
+.typeSwitch button[aria-checked='true'] .typeText code { background: var(--surface); color: var(--accent); }
+.typeText small { color: var(--text-3); font-size: var(--fs-caption); line-height: 1.45; }
+.typeCheck { position: absolute; top: 9px; right: 9px; display: grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: var(--accent); color: var(--on-accent); opacity: 0; transform: scale(.6); transition: opacity var(--fast) var(--ease), transform var(--medium) var(--ease); }
+.typeSwitch button[aria-checked='true'] .typeCheck { opacity: 1; transform: none; }
+
+/* What the CLI will actually execute: a quiet, theme-native command line. */
+.preview {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-areas: 'label copy' 'code code';
+  align-items: center;
+  gap: var(--space-1) var(--space-2);
+  min-width: 0;
+  padding: var(--space-2) var(--space-2) var(--space-2_5) var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+}
+.previewLabel { grid-area: label; display: inline-flex; align-items: center; gap: var(--space-1_5); color: var(--text-3); font-size: var(--fs-caption); font-weight: var(--fw-semibold); white-space: nowrap; }
+.preview > code { grid-area: code; min-width: 0; padding: 0; border: 0; background: none; color: var(--text); font-family: var(--font-mono); font-size: var(--fs-control); font-weight: var(--fw-regular); line-height: 1.6; overflow-wrap: anywhere; white-space: pre-wrap; }
+
+.previewCwd { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-1_5); min-width: 0; color: var(--text-3); font-size: var(--fs-caption); }
+.previewCwd code { min-width: 0; padding: 0; border: 0; background: none; color: var(--text); font-family: var(--font-mono); overflow-wrap: anywhere; }
+.remoteKind { display: inline-flex; flex-wrap: wrap; gap: var(--space-1); padding: var(--space-0_5); border: 1px solid var(--line); border-radius: var(--radius-pill); background: var(--surface-2); justify-self: start; }
+.remoteKind button, .remoteKind button:hover:not(:disabled) { min-height: 28px; padding: 0 var(--space-3); border: 0; border-radius: var(--radius-pill); background: transparent; box-shadow: none; color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-medium); }
+.remoteKind button:hover:not(:disabled):not([aria-checked='true']) { background: var(--surface-3); color: var(--text); }
+.remoteKind button[aria-checked='true'], .remoteKind button[aria-checked='true']:hover:not(:disabled) { background: var(--accent-soft); color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent-line); }
+.legacyNote { margin: 0; padding: var(--space-2) var(--space-3); border: 1px solid color-mix(in srgb, var(--warning) 40%, var(--line)); border-radius: var(--radius); background: color-mix(in srgb, var(--warning) 8%, var(--surface)); color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-regular); line-height: 1.5; }
+
+.previewCopy, .previewCopy:hover:not(:disabled) { grid-area: copy; display: grid; place-items: center; width: 28px; min-width: 28px; min-height: 28px; padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; box-shadow: none; color: var(--text-3); }
+.previewCopy:hover:not(:disabled) { background: var(--surface-3); color: var(--text); }
+.previewCopy[data-copied], .previewCopy[data-copied]:hover:not(:disabled) { background: var(--accent-soft); color: var(--accent); }
+
+.pasteToggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1_5);
+  min-height: 28px;
+  padding: 0 var(--space-2_5);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  box-shadow: none;
+  color: var(--text-2);
+  font-size: var(--fs-caption);
+  font-weight: var(--fw-medium);
+}
+.pasteToggle:hover:not(:disabled) { border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent); box-shadow: none; }
+.pasteToggle[aria-expanded='true'] { border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent); }
+.pasteBox { display: grid; gap: var(--space-2); padding: var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface-2); animation: reveal var(--medium) var(--ease); }
+.pasteHead { display: flex; align-items: flex-start; justify-content: space-between; gap: var(--space-2); }
+.pasteHead > p { margin: 0; color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-regular); line-height: 1.5; }
+.pasteClose, .pasteClose:hover:not(:disabled) { flex: none; display: grid; place-items: center; width: 24px; height: 24px; min-height: 24px; padding: 0; border: 0; border-radius: var(--radius-sm); background: transparent; color: var(--text-3); box-shadow: none; }
+.pasteClose:hover:not(:disabled) { background: var(--row-hover); color: var(--text); }
+.pasteBox textarea { width: 100%; font-family: var(--font-mono); font-size: var(--fs-caption); font-weight: var(--fw-regular); line-height: 1.5; }
+.pastePreview { display: grid; gap: var(--space-2); padding: var(--space-2) var(--space-2_5); border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
+.pasteMultiHead { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); font-size: var(--fs-caption); color: var(--text-2); }
+.pasteMultiList { display: grid; gap: var(--space-1_5); margin: 0; padding: 0; list-style: none; }
+.pasteMultiList > li + li { padding-top: var(--space-1_5); border-top: 1px solid var(--line); }
+.pastePreviewRow { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); min-width: 0; }
+.pastePreviewInfo { display: grid; gap: var(--space-0_5); min-width: 0; flex: 1; }
+.pastePreviewTitle { display: flex; align-items: center; gap: var(--space-1_5); min-width: 0; }
+.pastePreviewTitle strong { font-size: var(--fs-control); font-weight: var(--fw-semibold); color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pastePreviewInfo code { font-family: var(--font-mono); font-size: var(--fs-micro); color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pasteWarning { font-size: var(--fs-micro); color: var(--warning); line-height: 1.4; }
+/* Sits in the header row beside the paste button, so it never pushes fields down. */
+.pasteNotice { display: inline-flex; flex: 1; justify-content: flex-end; align-items: center; gap: var(--space-1_5); min-width: 0; overflow: hidden; color: var(--text); font-size: var(--fs-caption); font-weight: var(--fw-medium); white-space: nowrap; text-overflow: ellipsis; animation: fade-in var(--medium) var(--ease); }
+.pasteNotice svg { flex: none; color: var(--accent); }
+
+@container (max-width: 420px) {
+  .typeSwitch { grid-template-columns: minmax(0, 1fr); }
+}

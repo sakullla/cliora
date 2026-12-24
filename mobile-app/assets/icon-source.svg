@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <defs>
+    <!-- Soft opaque jade-ivory gradient plate: crisp on both light and dark wallpapers, zero transparency for iOS/Android/PWA -->
+    <linearGradient id="plate" x1="12%" y1="6%" x2="88%" y2="94%">
+      <stop offset="0%" stop-color="#f3faf6"/>
+      <stop offset="52%" stop-color="#e5f3eb"/>
+      <stop offset="100%" stop-color="#cfe6da"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="44%" cy="36%" r="58%">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.72"/>
+      <stop offset="60%" stop-color="#ffffff" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#bfe0cf" stop-opacity="0"/>
+    </radialGradient>
+    <!-- Cliora emerald-jade leaf fill aligned with Graphite & Jade Studio (#177d58) -->
+    <linearGradient id="leafFill" x1="14%" y1="8%" x2="84%" y2="92%">
+      <stop offset="0%" stop-color="#278e65"/>
+      <stop offset="52%" stop-color="#177d58"/>
+      <stop offset="100%" stop-color="#135d42"/>
+    </linearGradient>
+    <!-- Dark graphite-jade curved vein -->
+    <linearGradient id="veinFill" x1="25%" y1="92%" x2="88%" y2="28%">
+      <stop offset="0%" stop-color="#16211c"/>
+      <stop offset="100%" stop-color="#223029"/>
+    </linearGradient>
+    <filter id="leafShadow" x="-16%" y="-16%" width="132%" height="136%">
+      <feDropShadow dx="0" dy="10" stdDeviation="12" flood-color="#0d3b27" flood-opacity="0.13"/>
+    </filter>
+  </defs>
+  <rect width="1024" height="1024" fill="url(#plate)"/>
+  <rect width="1024" height="1024" fill="url(#glow)"/>
+  <!-- Optically centered Cliora jade leaf strictly inside the center ~60% safe zone
+       (every leaf vertex <= 309px from center, satisfying Android Adaptive Icon 66/108 = 312.9px and PWA maskable 80% = 409.6px) -->
+  <g transform="translate(249.58, 248.45) scale(0.568)" filter="url(#leafShadow)">
+    <path d="M 76 81 C 362 100, 774 88, 939 391 C 971 478, 928 560, 863 621 C 744 730, 602 806, 514 942 C 458 774, 294 700, 197 560 C 98 421, 61 247, 76 81 Z" fill="url(#leafFill)"/>
+    <path d="M 514 942 C 482 708, 618 424, 939 391 C 686 485, 540 680, 514 942 Z" fill="url(#veinFill)"/>
+  </g>
+</svg>

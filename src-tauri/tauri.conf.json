@@ -1,0 +1,27 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Cliora",
+  "version": "0.4.289",
+  "identifier": "com.cliora.desktop",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://127.0.0.1:1420",
+    "beforeBuildCommand": "npm run build:desktop",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [{ "title": "栖点 · Cliora", "width": 1160, "height": 780, "minWidth": 720, "minHeight": 560, "backgroundColor": "#f6f7f9", "titleBarStyle": "Overlay", "hiddenTitle": true, "trafficLightPosition": { "x": 14, "y": 20 } }],
+    "security": {
+      "csp": "default-src 'self'; connect-src ipc: http://ipc.localhost; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'",
+      "dangerousDisableAssetCspModification": ["style-src"]
+    }
+  },
+  "bundle": { "active": true, "targets": ["nsis", "dmg", "appimage", "deb"], "createUpdaterArtifacts": true, "icon": ["icons/icon.png", "icons/icon.ico", "icons/icon.icns"], "macOS": { "entitlements": "entitlements.plist" } },
+  "plugins": {
+    "deep-link": { "desktop": { "schemes": ["cliora"] } },
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDgxMTNBM0VCRjdGM0M4NEUKUldST3lQUDM2Nk1UZ1o5bnRwaFhCTHJySkFzaHlnRG1kR1VnSTBwbk4zRDdnelQ4eXcwM2lmNkIK",
+      "endpoints": ["https://github.com/sakullla/cliora/releases/latest/download/latest.json"]
+    }
+  }
+}

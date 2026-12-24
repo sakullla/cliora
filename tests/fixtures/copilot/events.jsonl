@@ -1,0 +1,5 @@
+{"type":"session.start","id":"e0","timestamp":"2026-12-01T00:00:00Z","data":{"sessionId":"fixture-copilot","context":{"cwd":"/workspace"},"selectedModel":"model-a"}}
+{"type":"user.message","id":"e1","timestamp":"2026-12-01T00:00:02Z","data":{"content":"List files"}}
+{"type":"session.model_change","id":"e2","data":{"newModel":"model-b"}}
+{"type":"assistant.message","id":"e3","timestamp":"2026-12-01T00:00:03Z","data":{"content":"Done","reasoningText":"private"}}
+{"type":"assistant.usage","id":"e4","timestamp":"2026-12-01T00:00:04Z","data":{"inputTokens":100,"outputTokens":12,"cacheReadTokens":8}}

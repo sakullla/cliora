@@ -1,0 +1,259 @@
+.group {
+  display: inline-flex;
+  flex: none;
+  align-items: stretch;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--accent-line, color-mix(in srgb, var(--accent) 34%, var(--line-strong)));
+  background: var(--accent-soft, color-mix(in srgb, var(--accent) 10%, transparent));
+  color: var(--accent-ink, var(--accent));
+  overflow: hidden;
+  transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+
+.group[data-send-mode='guide'] {
+  border-color: color-mix(in srgb, var(--accent) 44%, var(--line-strong));
+  background: color-mix(in srgb, var(--accent) 13%, var(--surface, transparent));
+  color: var(--accent-ink, var(--accent));
+}
+
+.group[data-send-mode='interrupt'] {
+  border-color: var(--danger-line, color-mix(in srgb, var(--danger) 42%, var(--line-strong)));
+  background: var(--danger-soft, color-mix(in srgb, var(--danger) 10%, transparent));
+  color: var(--danger);
+}
+
+.group > button,
+.dialog button {
+  appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  border: none;
+  font: inherit;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease), opacity var(--fast) var(--ease);
+}
+
+.group > button {
+  min-height: calc(var(--composer-control-h, var(--control-h-sm)) - 2px);
+  color: inherit;
+  font-size: var(--fs-caption);
+  font-weight: var(--fw-semibold);
+  line-height: 1.25;
+  background: transparent;
+}
+
+.group > .main {
+  padding: 0 var(--space-2_5) 0 var(--space-3);
+}
+
+.group > .main:only-child {
+  padding-inline: var(--space-3);
+}
+
+.group > .switcher {
+  border-inline-start: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+  padding: 0 var(--space-2_5) 0 var(--space-2);
+  background: color-mix(in srgb, var(--surface) 62%, transparent);
+  color: var(--text-2);
+  font-weight: var(--fw-medium);
+}
+
+.group > .switcher[data-alt-mode='interrupt']:hover:not(:disabled) {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.group > .switcher[data-alt-mode='guide']:hover:not(:disabled),
+.group > .switcher[data-alt-mode='queue']:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--accent) 12%, var(--surface));
+  color: var(--accent-ink, var(--accent));
+}
+
+.altLabel {
+  font-size: var(--fs-micro);
+  line-height: 1.2;
+}
+
+.group[data-mobile] > button {
+  min-height: var(--control-h);
+  font-size: var(--fs-control);
+}
+
+.group[data-mobile] > .main {
+  padding: 0 var(--space-3);
+}
+
+.group[data-mobile] > .switcher {
+  min-width: 34px;
+  padding: 0 var(--space-2_5);
+}
+
+.group > .main:hover:not(:disabled) {
+  background: color-mix(in srgb, currentColor 11%, transparent);
+}
+
+.group > button:active:not(:disabled) {
+  background: color-mix(in srgb, currentColor 16%, transparent);
+}
+
+.group > button:focus-visible {
+  outline: var(--focus-ring, 2px solid var(--accent));
+  outline-offset: -3px;
+}
+
+.group > button:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+.group > button > svg {
+  flex: none;
+}
+
+/* Unified modal geometry aligned with .confirmation-dialog (shared by RunningSend and useGitConfirmation). */
+.dialog {
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius-xl);
+  background: var(--surface, Canvas);
+  color: var(--text, CanvasText);
+  width: min(440px, calc(100vw - 40px));
+  max-height: calc(100dvh - 40px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  overflow-wrap: anywhere;
+  box-shadow: var(--shadow-lg);
+}
+
+.dialog:focus,
+.dialog:focus-visible {
+  outline: none;
+}
+
+.dialog::backdrop {
+  background: var(--overlay);
+  backdrop-filter: blur(var(--dialog-backdrop-blur, 4px));
+}
+
+.dialogBody {
+  padding: var(--space-5);
+}
+
+.dialogHead {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+}
+
+.dialogIcon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--danger-line);
+  border-radius: var(--radius-lg);
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.dialogCopy {
+  min-width: 0;
+  flex: 1;
+}
+
+.dialogCopy strong,
+.dialog > strong {
+  display: block;
+  font-size: var(--fs-heading);
+  font-weight: var(--fw-semibold);
+  line-height: 1.4;
+}
+
+.dialogCopy p,
+.dialog > p {
+  font-size: var(--fs-body);
+  line-height: 1.65;
+  color: var(--text-2, inherit);
+  margin: var(--space-1_5) 0 0;
+}
+
+/* Direct-child fallback padding for useGitConfirmation.tsx */
+.dialog > strong {
+  padding: var(--space-5) var(--space-5) 0;
+}
+
+.dialog > p {
+  padding: 0 var(--space-5);
+}
+
+.dialog > ul {
+  max-height: 32dvh;
+  overflow: auto;
+  margin: var(--space-3) var(--space-5) 0;
+  padding: var(--space-2) var(--space-3) var(--space-2) var(--space-6);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  font-family: var(--font-mono);
+  font-size: var(--fs-caption);
+  line-height: 1.7;
+}
+
+.dialog li {
+  white-space: pre-wrap;
+}
+
+.dialogActions,
+.dialog > div:last-child {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--space-5);
+  border-top: 1px solid var(--line);
+  background: var(--surface-2);
+}
+
+.dialog > div:last-child:not(.dialogActions) {
+  margin-top: var(--space-5);
+}
+
+.dialog button {
+  min-width: 76px;
+  min-height: var(--control-h, 36px);
+  padding: 0 var(--space-3_5);
+  border-radius: var(--radius);
+  border: 1px solid var(--control-line, var(--line-strong));
+  background: var(--surface);
+  color: var(--text);
+  font-size: var(--fs-control);
+  font-weight: var(--fw-medium);
+}
+
+.dialog button:hover:not(:disabled) {
+  background: var(--surface-hover, var(--surface-3));
+  border-color: var(--control-line-hover, var(--line-strong));
+}
+
+.dialog button:focus-visible {
+  outline: var(--focus-ring, 2px solid var(--accent));
+  outline-offset: 2px;
+}
+
+.dialog button[data-confirm] {
+  border-color: var(--danger);
+  background: var(--danger);
+  color: var(--on-danger);
+  font-weight: var(--fw-semibold);
+}
+
+.dialog button[data-confirm]:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--danger) 88%, var(--text));
+  border-color: color-mix(in srgb, var(--danger) 88%, var(--text));
+}

@@ -1,0 +1,79 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { test } from 'node:test';
+import { transformWithOxc } from 'vite';
+
+const root = new URL('../../', import.meta.url);
+
+async function moduleFrom(source, filename = 'module.ts') {
+  const js = (await transformWithOxc(source, filename)).code;
+  return import(`data:text/javascript;base64,${Buffer.from(js).toString('base64')}`);
+}
+
+const formatSource = readFileSync(new URL('src/features/records/usageFormat.ts', root), 'utf8')
+  .replace("import i18n from '../../i18n';", "const i18n = { language: 'en', t: key => key === 'records.native.unknown' ? 'Unknown' : key };");
+const { compactNativeValue, formatNativeValue, formatTotalTokens, usageDetail, usageSummary } = await moduleFrom(formatSource, 'usageFormat.ts');
+
+test('unknown token records stay distinct from known zero and partial known totals', () => {
+  assert.equal(formatTotalTokens({ usageRecords: 2, unknownTokenRecords: 2, total: 0 }), 'Unknown');
+  assert.equal(formatTotalTokens({ usageRecords: 2, unknownTokenRecords: 0, total: 0 }), '0');
+  assert.equal(formatTotalTokens({ usageRecords: 2, unknownTokenRecords: 1, total: 50 }), '50+');
+});
+
+test('native fractions remain nonzero and unrelated units are not added', () => {
+  assert.equal(formatNativeValue(0.000000001), '0.000000001');
+  assert.equal(compactNativeValue(0.000000001), '0.000000001');
+  assert.equal(compactNativeValue(3.14159265358), '3.142');
+  assert.equal(compactNativeValue(12345.6), '12,346');
+  const mixed = { usageRecords: 3, unknownTokenRecords: 3, total: 0, nativeUsage: [
+    { unit: 'credits', value: 1.25, billable: false }, { unit: 'credits', value: 0.75, billable: true },
+    { unit: 'work_units', value: 4, billable: null },
+  ] };
+  assert.equal(usageSummary(mixed), 'records.native.unitsCount');
+  assert.equal(usageDetail(mixed), 'Unknown token · 2 Credits · 4 Work_units');
+  assert.equal(usageSummary({ ...mixed, nativeUsage: mixed.nativeUsage.slice(0, 2) }), '2 Credits');
+  assert.equal(usageSummary({ ...mixed, unknownTokenRecords: 1, total: 1500 }), '1.5K+');
+});
+
+function lookup(bundle, key) {
+  let node = bundle;
+  for (const part of key.split('.')) node = node?.[part];
+  return typeof node === 'string' ? node : key;
+}
+
+const tools = { tools: (await moduleFrom(readFileSync(new URL('src/i18n/locales/zh/tools.ts', root), 'utf8'), 'tools.ts')).default };
+globalThis.__clioraUsageI18n = {
+  language: 'zh',
+  t(key, options) {
+    const text = lookup(tools, key);
+    return text.replace(/\{\{(\w+)\}\}/g, (_, name) => (options && options[name] != null ? String(options[name]) : ''));
+  },
+};
+const displaySource = readFileSync(new URL('src/features/tools/usageDisplay.ts', root), 'utf8')
+  .replace("import i18n from '../../i18n';", 'const i18n = globalThis.__clioraUsageI18n;');
+const { usagePercent, usageReset, usageUnit } = await moduleFrom(displaySource, 'usageDisplay.ts');
+const metric = { used: null, remaining: null, total: null, sourcePercent: null, unlimited: false, unit: { kind: 'credits' }, window: null };
+
+test('missing, zero, overage and unlimited remain distinct', () => {
+  assert.equal(usagePercent(metric), null);
+  assert.equal(usagePercent({ ...metric, used: 0, total: 100 }), 0);
+  assert.equal(usagePercent({ ...metric, remaining: -25, total: 100 }), 125);
+  assert.equal(usagePercent({ ...metric, used: 200, total: 100 }), 200);
+  assert.equal(usagePercent({ ...metric, total: 0, used: 0 }), null);
+  assert.equal(usagePercent({ ...metric, unlimited: true }), null);
+  assert.equal(usagePercent({ ...metric, sourcePercent: 37 }), 37);
+  assert.equal(usageUnit({ ...metric, unit: { kind: 'custom', label: 'quota' } }), 'quota');
+});
+
+test('expiry is never a reset and elapsed windows wait for fresh data', () => {
+  const now = Date.parse('2026-10-02T12:00:00Z');
+  assert.equal(usageReset({ ...metric, expiresAt: '2026-10-02T12:00:00Z' }, now), '');
+  assert.match(usageReset({ ...metric, window: { recovery: 'rolling', resetsAt: '2026-10-02T11:00:00Z' } }, now), /滚动恢复时间已到，待刷新/);
+  assert.match(usageReset({ ...metric, window: { recovery: 'fixed', resetsAt: '2026-10-02T14:00:00Z' } }, now), /^重置：2 小时后$/);
+});
+
+test('a window without a reset time never leaves a bare reset label', () => {
+  for (const recovery of ['rolling', 'fixed', 'unknown']) {
+    assert.equal(usageReset({ ...metric, window: { recovery, resetsAt: null } }, 0), '', recovery);
+  }
+});

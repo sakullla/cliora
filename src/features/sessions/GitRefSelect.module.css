@@ -1,0 +1,31 @@
+/* A Git ref is a name, not prose: the monospace face keeps `origin/main` and `feature/orders`
+   distinguishable at a glance. FilterSelect owns the control; these rules only restyle its
+   trigger and rows through the stable attributes it already publishes. The rows live in the
+   portalled panel, so they are reached through the panel class, never through `.root`. */
+.root button[data-select-trigger] {
+  font-family: var(--font-mono);
+  font-size: var(--fs-caption);
+}
+
+.root button[data-select-trigger] > span:last-child > span {
+  min-width: 0;
+}
+
+.panel [role='option'] strong {
+  font-family: var(--font-mono);
+  font-size: var(--fs-caption);
+}
+
+/* A chosen ref keeps the accent-soft row with accent-ink text: the pairing the launcher dropdown
+   has always used, so the selected ref stays readable on the tinted row. */
+.panel [role='option'][aria-selected='true'] {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+
+/* The inline launcher card keeps its 28px row so base and branch line up with the other pills. */
+.compact button[data-select-trigger] {
+  min-height: 28px;
+  padding-top: 0;
+  padding-bottom: 0;
+}

@@ -1,0 +1,461 @@
+//! Comprehensive protocol & authz contract tests for Milestone M2 (R2, R3, R6, R8, R9, R14, R18-R20).
+
+use std::net::Ipv4Addr;
+
+use mobile_protocol::{
+    authorize, build_desensitized_deep_link, classify_forbidden_raw_method,
+    decode_host_announcement, encode_default_announcement, encode_ptr_query,
+    is_cliora_service_query, AuthzPolicy, AuthzTier, DesensitizedNotification, DevicePermission,
+    ErrorCode, MdnsHostRecord, NotifyEventType, RemoteEvent, RemoteGitMergeMode,
+    RemotePermissionProfile, RpcRequest, RpcResponse, RpcResult, WebPushStatusPayload,
+    WireMessage,
+};
+use serde_json::json;
+
+#[test]
+fn m2_rpcs_roundtrip_and_method_names() {
+    let cases: Vec<(RpcRequest, &str, AuthzTier)> = vec![
+        (
+            RpcRequest::GitDeliveryStatus {
+                session_id: "s1".into(),
+            },
+            "git_delivery_status",
+            AuthzTier::ReadOnly,
+        ),
+        (
+            RpcRequest::GitStage {
+                session_id: "s1".into(),
+                paths: Some(vec!["src/main.rs".into()]),
+                unstage: false,
+                expected_revision: Some("revision".into()),
+            },
+            "git_stage",
+            AuthzTier::HighRiskPersistent,
+        ),
+        (
+            RpcRequest::GitCommit {
+                session_id: "s1".into(),
+                title: "feat: add delivery".into(),
+                body: Some("details".into()),
+                stage_all: true,
+                expected_revision: Some("revision".into()),
+            },
+            "git_commit",
+            AuthzTier::HighRiskPersistent,
+        ),
+        (
+            RpcRequest::GitPush {
+                session_id: "s1".into(),
+                remote: Some("origin".into()),
+                set_upstream: true,
+            },
+            "git_push",
+            AuthzTier::HighRiskPersistent,
+        ),
+        (
+            RpcRequest::GitMergeWorktree {
+                session_id: "s1".into(),
+                mode: RemoteGitMergeMode::Squash,
+                target_branch: Some("main".into()),
+                keep_conflicts: false,
+                squash_message: Some("squash".into()),
+            },
+            "git_merge_worktree",
+            AuthzTier::HighRiskPersistent,
+        ),
+        (
+            RpcRequest::GitCreatePr {
+                session_id: "s1".into(),
+                title: "PR title".into(),
+                body: None,
+                base_branch: Some("main".into()),
+                draft: true,
+            },
+            "git_create_pr",
+            AuthzTier::HighRiskPersistent,
+        ),
+        (
+            RpcRequest::WorkspaceListTree {
+                session_id: "s1".into(),
+                relative_path: Some("src".into()),
+                show_hidden: false,
+                query: None,
+                limit: Some(100),
+            },
+            "workspace_list_tree",
+            AuthzTier::ReadOnly,
+        ),
+        (
+            RpcRequest::WorkspaceReadFile {
+                session_id: "s1".into(),
+                relative_path: "src/lib.rs".into(),
+                start_line: Some(1),
+                max_lines: Some(200),
+                max_bytes: Some(65536),
+            },
+            "workspace_read_file",
+            AuthzTier::ReadOnly,
+        ),
+        (
+            RpcRequest::AcpCompact {
+                session_id: "s1".into(),
+            },
+            "acp_compact",
+            AuthzTier::Control,
+        ),
+        (
+            RpcRequest::AcpRenameSession {
+                session_id: "s1".into(),
+                title: "Fix bug".into(),
+            },
+            "acp_rename_session",
+            AuthzTier::Control,
+        ),
+        (
+            RpcRequest::AcpSetArchived {
+                session_id: "s1".into(),
+                archived: true,
+            },
+            "acp_set_archived",
+            AuthzTier::Control,
+        ),
+        (
+            RpcRequest::AcpHistoryList {
+                session_id: "s1".into(),
+                cursor: Some("c1".into()),
+            },
+            "acp_history_list",
+            AuthzTier::ReadOnly,
+        ),
+        (
+            RpcRequest::AcpHistoryDelete {
+                session_id: "s1".into(),
+                native_id: "nat-9".into(),
+            },
+            "acp_history_delete",
+            AuthzTier::Control,
+        ),
+        (
+            RpcRequest::WebPushStatus,
+            "web_push_status",
+            AuthzTier::ReadOnly,
+        ),
+        (
+            RpcRequest::WebPushSubscribe {
+                endpoint: "https://push.example.com/sub/123".into(),
+                p256dh: "BEl62iUYgUivxIkv69yViEuiBIa-Ib9-SkvMeAtA3LFgDzkrxZJjSgSnfckjBJuBkr3qBUYIHBQFLXYp5Nksh8U".into(),
+                auth: "tBHItJI5svbpez7KI4CCXg".into(),
+                label: Some("iOS Safari".into()),
+            },
+            "web_push_subscribe",
+            AuthzTier::Control,
+        ),
+        (
+            RpcRequest::WebPushUnsubscribe {
+                endpoint: Some("https://push.example.com/sub/123".into()),
+            },
+            "web_push_unsubscribe",
+            AuthzTier::Control,
+        ),
+        (
+            RpcRequest::AcpSetPermissionProfile {
+                session_id: "s1".into(),
+                profile: RemotePermissionProfile::Manual,
+            },
+            "acp_set_permission_profile",
+            AuthzTier::Control,
+        ),
+        (
+            RpcRequest::AcpSetPermissionProfile {
+                session_id: "s1".into(),
+                profile: RemotePermissionProfile::WorkspaceSafe,
+            },
+            "acp_set_permission_profile",
+            AuthzTier::HighRiskPersistent,
+        ),
+        (
+            RpcRequest::AcpSetPermissionProfile {
+                session_id: "s1".into(),
+                profile: RemotePermissionProfile::AutoYolo,
+            },
+            "acp_set_permission_profile",
+            AuthzTier::HighRiskPersistent,
+        ),
+    ];
+
+    for (idx, (req, expected_method, expected_tier)) in cases.into_iter().enumerate() {
+        assert_eq!(req.method_name(), expected_method);
+        assert_eq!(req.authz_tier(), expected_tier);
+        assert_eq!(
+            classify_forbidden_raw_method(expected_method),
+            None,
+            "legitimate method '{expected_method}' must never trigger forbidden classifier"
+        );
+
+        let wire = WireMessage::Request {
+            id: (idx + 1) as u64,
+            request: req,
+        };
+        let encoded = serde_json::to_value(&wire).expect("serialize wire request");
+        assert_eq!(encoded["type"], "request");
+        assert_eq!(encoded["request"]["method"], expected_method);
+
+        let decoded: WireMessage = serde_json::from_value(encoded).expect("deserialize request");
+        assert_eq!(decoded, wire);
+    }
+}
+
+#[test]
+fn authz_matrix_enforces_r2_r6_r14_and_r18_invariants() {
+    let readonly = AuthzPolicy::new(true, false, DevicePermission::Readonly, true);
+    let control_locked = AuthzPolicy::new(true, false, DevicePermission::Control, false);
+    let control_unlocked = AuthzPolicy::new(true, false, DevicePermission::Control, true);
+
+    // R2: GitDeliveryStatus allowed for readonly, Git write ops locked by default & never readonly.
+    let git_status = RpcRequest::GitDeliveryStatus {
+        session_id: "s1".into(),
+    };
+    assert!(authorize(&readonly, git_status.authz_tier(), git_status.method_name()).is_ok());
+
+    let git_push = RpcRequest::GitPush {
+        session_id: "s1".into(),
+        remote: None,
+        set_upstream: false,
+    };
+    assert_eq!(
+        authorize(&readonly, git_push.authz_tier(), git_push.method_name())
+            .unwrap_err()
+            .code,
+        ErrorCode::ForbiddenReadOnly
+    );
+    assert_eq!(
+        authorize(&control_locked, git_push.authz_tier(), git_push.method_name())
+            .unwrap_err()
+            .code,
+        ErrorCode::ForbiddenHighRiskLocked
+    );
+    assert!(authorize(&control_unlocked, git_push.authz_tier(), git_push.method_name()).is_ok());
+
+    // R14: Emergency brake to Manual works under Control without HighRiskPersistent;
+    // upgrades to WorkspaceSafe / AutoYolo require HighRiskPersistent; readonly blocked for all.
+    let brake = RpcRequest::AcpSetPermissionProfile {
+        session_id: "s1".into(),
+        profile: RemotePermissionProfile::Manual,
+    };
+    let upgrade_ws = RpcRequest::AcpSetPermissionProfile {
+        session_id: "s1".into(),
+        profile: RemotePermissionProfile::WorkspaceSafe,
+    };
+    let upgrade_yolo = RpcRequest::AcpSetPermissionProfile {
+        session_id: "s1".into(),
+        profile: RemotePermissionProfile::AutoYolo,
+    };
+
+    assert_eq!(
+        authorize(&readonly, brake.authz_tier(), brake.method_name())
+            .unwrap_err()
+            .code,
+        ErrorCode::ForbiddenReadOnly
+    );
+    assert!(authorize(&control_locked, brake.authz_tier(), brake.method_name()).is_ok());
+    assert_eq!(
+        authorize(&control_locked, upgrade_ws.authz_tier(), upgrade_ws.method_name())
+            .unwrap_err()
+            .code,
+        ErrorCode::ForbiddenHighRiskLocked
+    );
+    assert_eq!(
+        authorize(
+            &control_locked,
+            upgrade_yolo.authz_tier(),
+            upgrade_yolo.method_name()
+        )
+        .unwrap_err()
+        .code,
+        ErrorCode::ForbiddenHighRiskLocked
+    );
+    assert!(authorize(&control_unlocked, upgrade_ws.authz_tier(), upgrade_ws.method_name()).is_ok());
+    assert!(
+        authorize(
+            &control_unlocked,
+            upgrade_yolo.authz_tier(),
+            upgrade_yolo.method_name()
+        )
+        .is_ok()
+    );
+
+    // R18-R20 forbidden probes classified accurately.
+    assert_eq!(
+        classify_forbidden_raw_method("save_custom_agent"),
+        Some(AuthzTier::ForbiddenHeavyConfig)
+    );
+    assert_eq!(
+        classify_forbidden_raw_method("acp_registry_install"),
+        Some(AuthzTier::ForbiddenHeavyConfig)
+    );
+    assert_eq!(
+        classify_forbidden_raw_method("git_push_force"),
+        Some(AuthzTier::ForbiddenHeavyConfig)
+    );
+    assert_eq!(
+        classify_forbidden_raw_method("localhost_proxy"),
+        Some(AuthzTier::ForbiddenHeavyConfig)
+    );
+    assert_eq!(
+        classify_forbidden_raw_method("approve_prompt_secret"),
+        Some(AuthzTier::ForbiddenSecretRedline)
+    );
+}
+
+#[test]
+fn m2_responses_and_events_roundtrip() {
+    let responses = vec![
+        RpcResponse::GitDeliveryStatus {
+            status: json!({ "available": true, "branch": "main" }),
+        },
+        RpcResponse::GitCommitResult {
+            result: json!({ "oid": "abc1234", "title": "feat: test" }),
+        },
+        RpcResponse::GitPushResult {
+            result: json!({ "remote": "origin", "branch": "main" }),
+        },
+        RpcResponse::GitMergeWorktreeResult {
+            result: json!({ "outcome": "conflictAborted", "aborted": true }),
+        },
+        RpcResponse::GitCreatePrResult {
+            result: json!({ "created": false, "fallbackWebUrl": "https://github.com/org/repo/pull/new/feat" }),
+        },
+        RpcResponse::WorkspaceTree {
+            tree: json!({ "root": "/repo", "entries": [], "truncated": false }),
+        },
+        RpcResponse::WorkspaceFile {
+            file: json!({ "path": "src/main.rs", "status": "ok", "content": "fn main() {}" }),
+        },
+        RpcResponse::AcpHistoryList {
+            page: json!({ "sessions": [], "nextCursor": null }),
+        },
+        RpcResponse::WebPushStatus(WebPushStatusPayload {
+            enabled: true,
+            supported: true,
+            vapid_public_key: Some("BPubKey123".into()),
+            subscribed: true,
+            subscription_count: 1,
+            companion_entry_url: Some("https://desktop.tailnet.ts.net".into()),
+            relay_push_available: false,
+        }),
+        RpcResponse::AcpPermissionProfile {
+            session_id: "s1".into(),
+            profile: RemotePermissionProfile::WorkspaceSafe,
+            locked: false,
+        },
+    ];
+
+    for (idx, resp) in responses.into_iter().enumerate() {
+        let msg = WireMessage::Response {
+            id: idx as u64 + 1,
+            result: RpcResult::Ok { data: resp },
+        };
+        let encoded = serde_json::to_string(&msg).expect("encode response");
+        let decoded: WireMessage = serde_json::from_str(&encoded).expect("decode response");
+        assert_eq!(decoded, msg);
+    }
+
+    let events = vec![
+        RemoteEvent::SessionMetaUpdated {
+            session_id: "s1".into(),
+            custom_title: Some("Renamed".into()),
+            archived: true,
+        },
+        RemoteEvent::AcpPermissionProfileChanged {
+            session_id: "s1".into(),
+            profile: RemotePermissionProfile::Manual,
+            locked: false,
+        },
+    ];
+    for (idx, event) in events.into_iter().enumerate() {
+        let msg = WireMessage::Event {
+            seq: idx as u64 + 1,
+            event,
+        };
+        let encoded = serde_json::to_string(&msg).expect("encode event");
+        let decoded: WireMessage = serde_json::from_str(&encoded).expect("decode event");
+        assert_eq!(decoded, msg);
+    }
+}
+
+#[test]
+fn desensitized_deep_links_and_web_push_payload_never_leak_secrets_or_pair_fragments() {
+    let url = build_desensitized_deep_link(
+        "https://mac.tailnet.ts.net/#pair=SECRET_PAIR_TOKEN",
+        "host-abc123",
+        Some("acp-session-9"),
+    )
+    .expect("valid deep-link");
+    assert_eq!(
+        url,
+        "https://mac.tailnet.ts.net/?hostId=host-abc123&sessionId=acp-session-9"
+    );
+    assert!(!url.contains("#pair="));
+    assert!(!url.contains("SECRET_PAIR_TOKEN"));
+
+    assert!(build_desensitized_deep_link("javascript:alert(1)", "host-1", None).is_none());
+
+    let notif = DesensitizedNotification::new_sanitized(
+        NotifyEventType::Approval,
+        "host-abc123",
+        "Work Mac",
+        Some("acp-session-9".into()),
+        Some("Refactor auth"),
+        Some("cliora"),
+        Some("claude"),
+        1_700_000_000,
+        "Approval required for {{cliora-secret:deadbeef-1234}}",
+    )
+    .with_companion_entry_url(Some("https://mac.tailnet.ts.net/"));
+
+    assert!(!notif.has_unsafe_content());
+    assert_eq!(
+        notif.click_url.as_deref(),
+        Some("https://mac.tailnet.ts.net/?hostId=host-abc123&sessionId=acp-session-9")
+    );
+    assert_eq!(
+        notif.to_ntfy_payload().click.as_deref(),
+        notif.click_url.as_deref()
+    );
+    assert_eq!(
+        notif.to_bark_payload().url.as_deref(),
+        notif.click_url.as_deref()
+    );
+    assert_eq!(
+        notif.to_webhook_json()["click_url"].as_str(),
+        notif.click_url.as_deref()
+    );
+
+    let wp = notif.to_web_push_payload();
+    assert_eq!(wp.schema, "cliora-webpush-v2");
+    assert_eq!(wp.event_kind, mobile_protocol::PushEventKind::Approval);
+    assert_eq!(wp.host_id, "host-abc123");
+    assert_eq!(wp.host_name, "Work Mac");
+    assert_eq!(wp.session_id.as_deref(), Some("acp-session-9"));
+    assert!(!wp.body.contains("deadbeef"));
+    assert!(!wp.body.contains("cliora-secret"));
+}
+
+#[test]
+fn mdns_wire_codec_roundtrip_and_privacy() {
+    let rec = MdnsHostRecord::new_sanitized(
+        "0123456789abcdef0123456789abcdef",
+        "Studio Mac",
+        Ipv4Addr::new(192, 168, 10, 88),
+        37219,
+    )
+    .unwrap();
+    let pkt = encode_default_announcement(&rec);
+    assert!(!is_cliora_service_query(&pkt));
+    let query = encode_ptr_query();
+    assert!(is_cliora_service_query(&query));
+
+    let parsed = decode_host_announcement(&pkt, None).expect("parse announcement");
+    assert_eq!(parsed, rec);
+    assert!(parsed.matches_host_id("0123456789abcdef0123456789abcdef"));
+}

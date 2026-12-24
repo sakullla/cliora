@@ -1,0 +1,39 @@
+[package]
+name = "cliora-mobile-relay"
+version = "0.4.289"
+description = "Standalone stateless self-hosted E2EE WebSocket relay for Cliora mobile remote control"
+edition = "2021"
+rust-version = "1.100"
+
+[lints.rust]
+# rustc excludes linker_messages from the warnings lint group.
+linker_messages = "deny"
+
+[[bin]]
+name = "cliora-mobile-relay"
+path = "src/main.rs"
+
+[lib]
+name = "cliora_mobile_relay"
+path = "src/lib.rs"
+
+[dependencies]
+base64 = "0.23"
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+futures-util = "0.3"
+mobile-protocol = { path = "../mobile-protocol" }
+reqwest = { version = "0.13", default-features = false, features = ["rustls", "json"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.11"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "signal"] }
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+url = "2"
+zeroize = { version = "1.9", features = ["derive"] }
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = true

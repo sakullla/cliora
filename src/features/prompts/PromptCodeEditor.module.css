@@ -1,0 +1,140 @@
+/* Matches .code-editor surface and --acp-syn-* syntax tokens while keeping native textarea semantics. */
+
+.wrap {
+  position: relative;
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  transition: border-color var(--fast) var(--ease), box-shadow var(--fast) var(--ease);
+}
+
+.wrap:focus-within {
+  border-color: var(--accent);
+  outline: var(--focus-ring);
+  outline-offset: -1px;
+  box-shadow: 0 0 0 3px var(--accent-ring);
+}
+
+.wrap[data-disabled] {
+  opacity: .72;
+}
+
+.wrap .stage {
+  position: relative;
+  display: grid;
+  min-width: 0;
+  min-height: 220px;
+  max-height: 440px;
+  background: var(--surface-2);
+}
+
+.wrap:global(.code-editor-compact) .stage {
+  min-height: 120px;
+  max-height: 260px;
+}
+
+.wrap .backdrop,
+.wrap .textarea {
+  grid-area: 1 / 1;
+  width: 100%;
+  min-width: 0;
+  min-height: 220px;
+  max-height: 440px;
+  margin: 0;
+  padding: var(--space-3);
+  border: 0;
+  border-radius: 0;
+  box-sizing: border-box;
+  font: var(--fw-regular) 13px / 1.7 var(--font-mono);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: var(--fw-regular);
+  line-height: 1.7;
+  letter-spacing: 0;
+  tab-size: 2;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  word-break: normal;
+  overflow-y: scroll;
+  overflow-x: hidden;
+  scrollbar-gutter: stable;
+}
+
+.wrap:global(.code-editor-compact) .backdrop,
+.wrap:global(.code-editor-compact) .textarea {
+  min-height: 120px;
+  max-height: 260px;
+}
+
+.wrap .backdrop {
+  color: var(--text);
+  background: transparent;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-select: none;
+  scrollbar-color: transparent transparent;
+}
+
+.wrap .backdrop::-webkit-scrollbar {
+  background: transparent;
+}
+
+.wrap .backdrop::-webkit-scrollbar-thumb {
+  background: transparent;
+}
+
+.wrap .textarea {
+  position: relative;
+  z-index: 1;
+  resize: none;
+  background: transparent;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  caret-color: var(--accent);
+  box-shadow: none;
+  outline: none;
+}
+
+.wrap .textarea:focus,
+.wrap .textarea:focus-visible {
+  outline: none;
+  box-shadow: none;
+  border: 0;
+}
+
+.wrap .textarea::placeholder {
+  color: var(--text-3);
+  -webkit-text-fill-color: var(--text-3);
+}
+
+.wrap .textarea::selection {
+  background: var(--selection);
+}
+
+.tokenProperty {
+  color: var(--acp-syn-number);
+}
+
+.tokenString {
+  color: var(--acp-syn-string);
+}
+
+.tokenLiteral {
+  color: var(--acp-syn-keyword);
+}
+
+.tokenComment {
+  color: var(--text-3);
+}
+
+.tokenHeading {
+  color: var(--accent-ink);
+}
+
+.tokenSecret {
+  border-radius: var(--radius-xs);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}

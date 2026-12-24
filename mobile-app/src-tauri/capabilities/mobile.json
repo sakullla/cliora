@@ -1,0 +1,12 @@
+{
+  "identifier": "mobile-default",
+  "description": "Cliora Mobile companion permissions for iOS and Android native builds",
+  "windows": ["main"],
+  "platforms": ["iOS", "android"],
+  "permissions": [
+    "core:default",
+    "notification:default",
+    "opener:default",
+    "barcode-scanner:default"
+  ]
+}

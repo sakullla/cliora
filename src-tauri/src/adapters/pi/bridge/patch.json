@@ -1,0 +1,24 @@
+{
+  "version": "0.0.35",
+  "upstream": {
+    "path": "bundle/index.js",
+    "install_path": "dist/index.js",
+    "sha256": "4d5d0c8e992c3e7b86eede71acc004fe5838153598f44c946153a7db9d94ba2e"
+  },
+  "patched": {
+    "path": "pi-acp-bridge.mjs",
+    "sha256": "af8d616e06b4b4e6a192a3204ef6785a6d19d52554b09099eabf6c4915edd0e0"
+  },
+  "patches": [
+    {
+      "name": "text-request",
+      "find": "    if (method === \"input\" || method === \"editor\") {\n      this.emit({\n        sessionUpdate: \"agent_message_chunk\",\n        content: {\n          type: \"text\",\n          text: `Pi ${method} UI request is not supported in ACP yet; cancelling it.`\n        }\n      });\n      await this.proc.sendExtensionUiResponse({ id, cancelled: true });\n      return;\n    }\n",
+      "replace": "    if (method === \"input\" || method === \"editor\") {\n      await this.handleExtensionText(ev, id, method);\n      return;\n    }\n"
+    },
+    {
+      "name": "text-method",
+      "find": "  async requestExtensionPermission(id, ev, options) {\n",
+      "replace": "  async handleExtensionText(ev, id, method) {\n    const title = stringProp(ev, \"title\") ?? `Pi ${method}`;\n    const placeholder = stringProp(ev, \"placeholder\");\n    const prefill = stringProp(ev, \"prefill\");\n    const property = { type: \"string\", title };\n    if (placeholder !== null) property.description = placeholder;\n    if (prefill !== null) property.default = prefill;\n    const message = placeholder !== null ? `${title}\\nplaceholder: ${placeholder}` : title;\n    let answer;\n    try {\n      answer = await this.conn.extMethod(\"elicitation/create\", {\n        sessionId: this.sessionId,\n        mode: \"form\",\n        message,\n        requestedSchema: {\n          type: \"object\",\n          properties: { value: property },\n          required: [\"value\"]\n        }\n      });\n    } catch {\n      await this.proc.sendExtensionUiResponse({ id, cancelled: true });\n      return;\n    }\n    const action = answer && typeof answer.action === \"string\" ? answer.action : \"cancel\";\n    const content = answer && typeof answer.content === \"object\" && answer.content !== null ? answer.content : null;\n    const value = content ? content.value : void 0;\n    if (action !== \"accept\" || typeof value !== \"string\") {\n      await this.proc.sendExtensionUiResponse({ id, cancelled: true });\n      return;\n    }\n    await this.proc.sendExtensionUiResponse({ id, value });\n  }\n  async requestExtensionPermission(id, ev, options) {\n"
+    }
+  ]
+}

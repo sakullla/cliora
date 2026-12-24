@@ -1,0 +1,103 @@
+{
+  "//": "The v2 event shapes this host dispatches (T2), pinned. These are the session/update variants and fields the host reads; a wire change is a deliberate fixture change and a test change. Field names follow the official v2 baseline used by v2-baseline.json; anything the baseline does not define is read tolerantly (omitted keeps, null clears, an unknown variant becomes a bounded diagnostic) and is never required to be present.",
+  "state_update": {
+    "foreground": {
+      "sessionUpdate": "state_update",
+      "state": "running"
+    },
+    "foregroundWithReason": {
+      "sessionUpdate": "state_update",
+      "state": "idle",
+      "stopReason": "end_turn"
+    },
+    "withBackground": {
+      "sessionUpdate": "state_update",
+      "state": "running",
+      "background": [
+        { "kind": "terminal", "id": "term-9", "title": "npm test", "state": "running" },
+        { "kind": "session", "id": "child-1", "title": "排查失败用例", "state": "running", "sessionId": "child-1" }
+      ]
+    },
+    "explicitlyEmptyBackground": {
+      "sessionUpdate": "state_update",
+      "state": "idle",
+      "stopReason": "end_turn",
+      "background": []
+    }
+  },
+  "promptResult": {
+    "inserted": { "messageId": "u-1" },
+    "insertedWithStop": { "messageId": "u-2", "stopReason": "end_turn" }
+  },
+  "toolCallUpdate": {
+    "creates": {
+      "sessionUpdate": "tool_call_update",
+      "toolCallId": "call-1",
+      "title": "运行测试",
+      "kind": "execute",
+      "status": "in_progress"
+    },
+    "patches": {
+      "sessionUpdate": "tool_call_update",
+      "toolCallId": "call-1",
+      "title": "运行集成测试",
+      "content": [{ "type": "content", "content": { "type": "text", "text": "ok" } }],
+      "locations": null
+    },
+    "clears": {
+      "sessionUpdate": "tool_call_update",
+      "toolCallId": "call-1",
+      "content": null,
+      "rawInput": null
+    },
+    "paused": { "sessionUpdate": "tool_call_update", "toolCallId": "call-1", "status": "paused" },
+    "cancelled": { "sessionUpdate": "tool_call_update", "toolCallId": "call-1", "status": "cancelled" }
+  },
+  "toolCallContentChunk": {
+    "sessionUpdate": "tool_call_content_chunk",
+    "toolCallId": "call-1",
+    "content": { "type": "content", "content": { "type": "text", "text": "第二段输出" } }
+  },
+  "diffChanges": {
+    "add": { "type": "diff", "path": "a.ts", "newText": "" },
+    "modify": { "type": "diff", "path": "a.ts", "oldText": "一", "newText": "二" },
+    "delete": { "type": "diff", "path": "a.ts", "oldText": "一" },
+    "rename": { "type": "diff", "path": "b.ts", "oldPath": "a.ts", "oldText": "一", "newText": "一" },
+    "copy": { "type": "diff", "path": "b.ts", "oldPath": "a.ts", "copied": true, "oldText": "一", "newText": "一" },
+    "binary": { "type": "diff", "path": "logo.png", "isBinary": true, "oldText": null, "newText": "" },
+    "patch": { "type": "diff", "path": "a.ts", "oldText": "一", "newText": "二", "hunks": [{ "start": 1 }] }
+  },
+  "plans": {
+    "update": { "sessionUpdate": "plan_update", "planId": "p1", "entries": [{ "content": "读代码", "priority": "high", "status": "completed" }] },
+    "updateWithMarkdown": { "sessionUpdate": "plan_update", "planId": "p1", "markdown": "- [x] 读代码", "entries": [] },
+    "removed": { "sessionUpdate": "plan_removed", "planId": "p2" }
+  },
+  "notice": { "sessionUpdate": "notice", "level": "warning", "code": "rate_limited", "text": "请求过快，稍后重试" },
+  "compaction": {
+    "update": { "sessionUpdate": "compaction_update", "compactionId": "c1", "status": "running", "progress": 1200 },
+    "summaryChunk": { "sessionUpdate": "compaction_summary_chunk", "compactionId": "c1", "content": { "type": "text", "text": "要点一" } },
+    "failed": { "sessionUpdate": "compaction_update", "compactionId": "c1", "status": "failed" }
+  },
+  "terminal": {
+    "update": { "sessionUpdate": "terminal_update", "terminalId": "term-9", "command": "npm test", "cwd": "/work" },
+    "outputChunkBytes": { "sessionUpdate": "terminal_output_chunk", "terminalId": "term-9", "dataBase64": "57uI" },
+    "exit": { "sessionUpdate": "terminal_update", "terminalId": "term-9", "exitStatus": { "exitCode": 0, "signal": null } }
+  },
+  "subagent": {
+    "first": { "sessionUpdate": "subagent_update", "sessionId": "child-1", "title": "排查失败用例", "cwd": "/work/tests", "capabilities": ["cancel"] },
+    "patch": { "sessionUpdate": "subagent_update", "sessionId": "child-1", "state": "running", "additionalDirectories": null, "description": "只读排查" },
+    "idle": { "sessionUpdate": "subagent_update", "sessionId": "child-1", "state": "idle", "stopReason": "end_turn" },
+    "usage": { "sessionUpdate": "subagent_update", "sessionId": "child-1", "usage": { "used": 120, "size": 2000 } }
+  },
+  "subagentStateUpdate": {
+    "idle": { "sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn" }
+  },
+  "sessionMessage": {
+    "sessionUpdate": "session_message",
+    "messageId": "m1",
+    "senderSessionId": "child-1",
+    "recipientSessionId": "session-1",
+    "content": [{ "type": "text", "text": "查到了：有两处写死像素" }]
+  },
+  "replayComplete": { "sessionUpdate": "replay_complete" }
+}

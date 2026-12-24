@@ -1,0 +1,127 @@
+{
+  "//": "Sanitized Claude Code (claude-agent-acp) v1/v2 ACP wire fixture: TodoWrite, TaskCreate/TaskUpdate, Agent/Task dedup with v2 subagent_update, cursor_update + permission-mode fork inheritance, AskUserQuestion Other input, session/compact, and schema-drift fallback.",
+  "initializeResult": {
+    "protocolVersion": 2,
+    "info": { "name": "claude-agent-acp", "title": "Claude Code", "version": "0.112.0" },
+    "capabilities": {
+      "session": {
+        "prompt": { "image": {}, "embeddedContext": {} },
+        "list": {},
+        "resume": {},
+        "close": {},
+        "fork": {},
+        "compact": {},
+        "additionalDirectories": {},
+        "mcp": { "stdio": {}, "http": {} },
+        "systemPrompt": { "mode": { "override": {} } }
+      },
+      "auth": {
+        "methods": [{ "methodId": "claude-login", "name": "Claude 登录", "type": "agent" }],
+        "logout": {}
+      }
+    }
+  },
+  "todoWriteToolCall": {
+    "sessionUpdate": "tool_call",
+    "toolCallId": "cc-todo-1",
+    "title": "TodoWrite",
+    "kind": "other",
+    "status": "completed",
+    "_meta": { "claudeCode": { "toolName": "TodoWrite" } },
+    "rawInput": {
+      "todos": [
+        { "content": "Audit adapter contracts", "status": "completed", "priority": "high" },
+        { "content": "Wire compact RPC", "status": "in_progress", "priority": "medium" },
+        { "content": "Skip legacy shim", "status": "skipped", "priority": "low" }
+      ]
+    }
+  },
+  "taskCreateToolCall": {
+    "sessionUpdate": "tool_call",
+    "toolCallId": "cc-task-create-1",
+    "title": "TaskCreate",
+    "kind": "other",
+    "status": "completed",
+    "_meta": { "claudeCode": { "toolName": "TaskCreate" } },
+    "rawInput": { "subject": "Verify fork permission mode", "priority": "high" },
+    "rawOutput": { "taskId": "task-9" }
+  },
+  "taskUpdateToolCall": {
+    "sessionUpdate": "tool_call",
+    "toolCallId": "cc-task-update-1",
+    "title": "TaskUpdate",
+    "kind": "other",
+    "status": "completed",
+    "_meta": { "claudeCode": { "toolName": "TaskUpdate" } },
+    "rawInput": { "taskId": "task-9", "status": "completed" }
+  },
+  "agentToolCall": {
+    "sessionUpdate": "tool_call",
+    "toolCallId": "cc-agent-1",
+    "title": "Agent",
+    "kind": "other",
+    "status": "completed",
+    "_meta": { "claudeCode": { "toolName": "Agent" } },
+    "rawInput": {
+      "description": "Explore protocol tests",
+      "subagent_type": "Explore",
+      "model": "claude-sonnet-4-6",
+      "prompt": "Find all ACP tests without expanding {{cliora-secret:00000000-0000-0000-0000-000000000002}}"
+    },
+    "rawOutput": {
+      "sessionId": "cc-sub-7",
+      "summary": "Found 12 ACP test suites"
+    }
+  },
+  "v2SubagentUpdateSameId": {
+    "sessionUpdate": "subagent_update",
+    "sessionId": "cc-sub-7",
+    "title": "Explore protocol tests",
+    "state": "idle"
+  },
+  "cursorUpdate": {
+    "sessionUpdate": "cursor_update",
+    "cursorId": "cursor:cc-u1",
+    "anchor": { "type": "user_message", "messageId": "u-1", "position": "before" }
+  },
+  "askUserOtherElicitation": {
+    "mode": "form",
+    "message": "Clarify target environment",
+    "requestedSchema": {
+      "type": "object",
+      "properties": {
+        "target": {
+          "type": "string",
+          "anyOf": [
+            { "const": "staging", "title": "Staging" },
+            { "const": "prod", "title": "Production" },
+            { "type": "string", "title": "Other" }
+          ]
+        }
+      },
+      "required": ["target"]
+    }
+  },
+  "usageUpdate": {
+    "sessionUpdate": "usage_update",
+    "used": 48000,
+    "size": 200000,
+    "_meta": {
+      "claudeCode": {
+        "subagentTokens": 9200,
+        "modelUsage": {
+          "claude-sonnet-4-6": { "inputTokens": 30000, "outputTokens": 18000 }
+        }
+      }
+    }
+  },
+  "schemaDriftToolCall": {
+    "sessionUpdate": "tool_call",
+    "toolCallId": "cc-drift-1",
+    "title": "TodoWrite",
+    "kind": "other",
+    "status": "completed",
+    "_meta": { "claudeCode": { "toolName": "TodoWrite" } },
+    "rawInput": { "todos": { "malformed": true } }
+  }
+}

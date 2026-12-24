@@ -1,0 +1,364 @@
+import type { AcpEvent, AcpSessionSnapshot } from '../../types/acp';
+import { acpLivePendingCount, acpPendingAttentionKind, applyAcpEvents, type AcpConversation } from './acpSession.ts';
+import { acpRunPhase, isAskUserItem, pendingRequest, type AcpRunPhase } from './acp/acpView.ts';
+import { migrateAcpImagesOnTimelineChange, releaseAcpImages } from './acp/acpImageCache.ts';
+import { clearAcpRenderCache } from './acp/acpRenderCache.ts';
+
+/** What the workbench frame (rail, titles, tones, menus) reads of a conversation.
+ *  It changes only when one of these fields does, never on a streamed chunk. */
+export type AcpSummary = Pick<AcpSessionSnapshot, 'id' | 'toolId' | 'projectId' | 'directory' | 'mode' | 'state' | 'hasSshOwner' | 'endReason'> & {
+  /** Open answerable requests still waiting in the timeline; 0 once closed or orphaned (R8). */
+  pendingCount: number;
+  /** Whether live waiting requests ask for an approval or an answer (or login); null when none (R8). */
+  attentionKind: 'approval' | 'question' | null;
+  /** The title the agent reported, if any. */
+  title: string | null;
+  /** The one phase every surface words the same way (R21), computed from the full
+   *  snapshot here so the rail and stage bar never judge a moment differently from
+   *  the timeline and the input. */
+  phase: Pick<AcpRunPhase, 'phase' | 'labelKey' | 'action'>;
+  /** Whether the host approves without asking right now (ADR-9). */
+  autoApprove: boolean;
+  /** Whether the conversation may switch `autoApprove` while it runs. */
+  autoApproveToggle: boolean;
+};
+
+/** Runs `flush` once, later; the returned function cancels it. */
+export type AcpFlushScheduler = (flush: () => void) => () => void;
+
+/** Told when one session's buffered events could not be applied. */
+export type AcpFoldErrorReporter = (sessionId: string, error: unknown) => void;
+
+const consoleReporter: AcpFoldErrorReporter = (sessionId, error) => {
+  console.error(`ACP events for session ${sessionId} could not be applied; its conversation keeps its previous state.`, error);
+};
+
+/**
+ * The conversations one workbench holds, outside React. Events are buffered and folded
+ * once per frame per session; a view subscribes to its own session and is notified only
+ * when that session changed, and the workbench frame subscribes to the derived summaries.
+ */
+export type AcpStore = {
+  get: (sessionId: string) => AcpConversation | undefined;
+  has: (sessionId: string) => boolean;
+  /** Held, or a snapshot of it is waiting in the buffer. */
+  known: (sessionId: string) => boolean;
+  /** Registers a native snapshot at once. A held conversation with a newer sequence is kept:
+   *  an older read must not undo output that already arrived. */
+  register: (snapshot: AcpSessionSnapshot | null | undefined) => void;
+  /** Buffers one ordered event; it is applied with the others at the next frame. */
+  push: (event: AcpEvent) => void;
+  /** Applies every buffered event now. */
+  flush: () => void;
+  /** The conversation was closed: its data, buffered events and view cache are dropped,
+   *  and a later snapshot or event for it is ignored. */
+  retire: (sessionId: string) => void;
+  retired: (sessionId: string) => boolean;
+  subscribe: (sessionId: string, listener: () => void) => () => void;
+  subscribeSummaries: (listener: () => void) => () => void;
+  /** A new map only when a summary changed. */
+  summaries: () => ReadonlyMap<string, AcpSummary>;
+  /** Cancels a scheduled flush; buffered events stay until the next push or flush. */
+  dispose: () => void;
+  /** How many times a session's events could not be applied (each one was reported). */
+  foldFailures: () => number;
+};
+
+/** One flush per animation frame. A hidden window runs no frames, so a timer still
+ *  drains the buffer there instead of letting it grow. */
+export const frameScheduler: AcpFlushScheduler = (flush) => {
+  let done = false;
+  let frame = 0;
+  const run = () => {
+    if (done) return;
+    done = true;
+    cancel();
+    flush();
+  };
+  const timer = setTimeout(run, 120);
+  if (typeof requestAnimationFrame === 'function') frame = requestAnimationFrame(run);
+  function cancel() {
+    clearTimeout(timer);
+    if (frame && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame);
+  }
+  return () => {
+    done = true;
+    cancel();
+  };
+};
+
+/** A fold of one session never applies more than this many events at once. A burst that
+ *  arrives while the page was hidden, or a host that reports faster than frames, becomes
+ *  several bounded folds instead of one long task; the rest stays buffered in order and
+ *  is applied at the next frame. */
+export const FOLD_SLICE_EVENTS = 400;
+
+/** Nor does one frame fold for longer than this, however cheap the events are. */
+export const FOLD_SLICE_MS = 8;
+
+export type AcpInboxRequest = {
+  kind: 'approval' | 'question' | 'login';
+  id?: string;
+  label: string;
+};
+
+/** Only IDs still attached to live cards can be deep-linked. */
+export function acpInboxRequests(snapshot?: AcpSessionSnapshot): AcpInboxRequest[] {
+  if (!snapshot || snapshot.state === 'closed' || snapshot.state === 'failed') return [];
+  if (snapshot.state === 'auth_required') return [{ kind: 'login', label: '' }];
+  if (!snapshot.pending.length) return [];
+  const pending = new Set(snapshot.pending);
+  const result: AcpInboxRequest[] = [];
+  for (const item of snapshot.timeline ?? []) {
+    const id = pendingRequest(item);
+    if (!id || !pending.delete(id)) continue;
+    const label = item.kind === 'tool' ? item.title : item.kind === 'access' ? item.path :
+      item.kind === 'elicitation' ? item.message : '';
+    result.push({ id, kind: isAskUserItem(item) ? 'question' : 'approval', label });
+  }
+  return result;
+}
+
+export function acpSummary(snapshot: AcpSessionSnapshot): AcpSummary {
+  const phase = acpRunPhase(snapshot);
+  return {
+    id: snapshot.id,
+    toolId: snapshot.toolId,
+    projectId: snapshot.projectId,
+    directory: snapshot.directory,
+    mode: snapshot.mode,
+    state: snapshot.state,
+    hasSshOwner: snapshot.hasSshOwner,
+    endReason: snapshot.endReason,
+    pendingCount: acpLivePendingCount(snapshot),
+    attentionKind: acpPendingAttentionKind(snapshot),
+    title: snapshot.info?.title ?? null,
+    phase: { phase: phase.phase, labelKey: phase.labelKey, action: phase.action },
+    autoApprove: !!snapshot.autoApprove,
+    autoApproveToggle: !!snapshot.autoApproveToggle,
+  };
+}
+
+function sameSummary(a: AcpSummary | undefined, b: AcpSummary): boolean {
+  if (!a) return false;
+  return a.id === b.id && a.toolId === b.toolId && a.projectId === b.projectId && a.directory === b.directory
+    && a.mode === b.mode && a.state === b.state && a.hasSshOwner === b.hasSshOwner && a.endReason === b.endReason
+    && a.pendingCount === b.pendingCount && a.attentionKind === b.attentionKind && a.title === b.title
+    && a.phase.phase === b.phase.phase && a.phase.labelKey === b.phase.labelKey && a.phase.action === b.phase.action
+    && a.autoApprove === b.autoApprove && a.autoApproveToggle === b.autoApproveToggle;
+}
+
+export function createAcpStore(options: {
+  schedule?: AcpFlushScheduler;
+  onFoldError?: AcpFoldErrorReporter;
+  onMediaChange?: (id: string, records: NonNullable<AcpSessionSnapshot['media']>) => void;
+} = {}): AcpStore {
+  const schedule = options.schedule ?? frameScheduler;
+  const reportFoldError = options.onFoldError ?? consoleReporter;
+  let failures = 0;
+  const conversations = new Map<string, AcpConversation>();
+  const buffer = new Map<string, AcpEvent[]>();
+  const retiredIds = new Set<string>();
+  const listeners = new Map<string, Set<() => void>>();
+  const summaryListeners = new Set<() => void>();
+  let summaryMap: ReadonlyMap<string, AcpSummary> = new Map();
+  const requestKeys = new Map<string, string>();
+  let cancelScheduled: (() => void) | null = null;
+
+  function storeConversation(id: string, next: AcpConversation, previous: AcpConversation | undefined, replacedTimeline: boolean) {
+    if (replacedTimeline && previous && next.snapshot.timeline !== previous.snapshot.timeline) {
+      migrateAcpImagesOnTimelineChange(id, previous.snapshot.timeline, next.snapshot.timeline, next.snapshot.foreground?.insertion?.messageId);
+    }
+    conversations.set(id, next);
+    if (next.snapshot.media !== previous?.snapshot.media) options.onMediaChange?.(id, next.snapshot.media ?? []);
+  }
+
+  /** Recomputes the summaries of the changed sessions, then notifies their subscribers. */
+  function commit(changed: Iterable<string>) {
+    const ids = [...changed];
+    if (!ids.length) return;
+    let nextSummaries: Map<string, AcpSummary> | null = null;
+    for (const id of ids) {
+      const conversation = conversations.get(id);
+      const previous = summaryMap.get(id);
+      if (!conversation) {
+        requestKeys.delete(id);
+        if (previous) {
+          nextSummaries ??= new Map(summaryMap);
+          nextSummaries.delete(id);
+        }
+        continue;
+      }
+      const summary = acpSummary(conversation.snapshot);
+      // Replacing one request with another need not change the overall count.
+      const requestKey = summary.pendingCount ? JSON.stringify(acpInboxRequests(conversation.snapshot)) : '';
+      if (sameSummary(previous, summary) && requestKeys.get(id) === requestKey) continue;
+      requestKeys.set(id, requestKey);
+      nextSummaries ??= new Map(summaryMap);
+      nextSummaries.set(id, summary);
+    }
+    if (nextSummaries) summaryMap = nextSummaries;
+    for (const id of ids) {
+      const set = listeners.get(id);
+      if (set) for (const listener of [...set]) listener();
+    }
+    if (nextSummaries) for (const listener of [...summaryListeners]) listener();
+  }
+
+  /** Folds a bounded slice of one session's buffered events, whole when asked to. A
+   *  slice that cannot be applied is dropped and reported: that session keeps its previous
+   *  conversation, and the other sessions of the same frame are not affected. */
+  function fold(id: string, whole = false): { folded: boolean; rest: boolean } {
+    const events = buffer.get(id);
+    if (!events) return { folded: false, rest: false };
+    // Keep buffered events in ascending seq order so an out-of-order later
+    // event can never advance snapshot.seq past an earlier state transition.
+    for (let i = 1; i < events.length; i += 1) {
+      if (events[i].seq < events[i - 1].seq) {
+        events.sort((a, b) => a.seq - b.seq);
+        break;
+      }
+    }
+    const current = conversations.get(id);
+    let updated: AcpConversation | null = current ?? null;
+    let replacedTimeline = false;
+    const done = (rest: boolean) => {
+      if (!updated || updated === current) return { folded: false, rest };
+      storeConversation(id, updated, current, replacedTimeline);
+      return { folded: true, rest };
+    };
+    const started = performance.now();
+    for (;;) {
+      const batch = events.splice(0, whole ? events.length : FOLD_SLICE_EVENTS);
+      if (!batch.length) break;
+      const beforeSeq = updated?.snapshot.seq ?? -Infinity;
+      const beforeStoppingSince = updated?.snapshot.stoppingSince ?? null;
+      try {
+        replacedTimeline ||= batch.some((event) => event.kind === 'snapshot' || event.kind === 'rekey');
+        updated = applyAcpEvents(updated ?? undefined, batch) ?? updated;
+        // Propagate `status.stoppingSince` onto the folded snapshot (and clear it
+        // whenever a status update leaves `stopping`) without cloning snapshots on
+        // unrelated streaming/running updates (ADR-12).
+        if (updated) {
+          let effectiveSeq = beforeSeq;
+          let seenSince: number | null = beforeStoppingSince;
+          let needsPatch = false;
+          for (const event of batch) {
+            if (!event || typeof event.seq !== 'number') continue;
+            if (event.kind === 'snapshot') {
+              if (event.snapshot && event.snapshot.id === event.sessionId && event.seq >= effectiveSeq) {
+                effectiveSeq = event.seq;
+                seenSince = event.snapshot.stoppingSince ?? null;
+                needsPatch = false;
+              }
+              continue;
+            }
+            if (event.seq <= effectiveSeq) continue;
+            if (event.kind === 'status') {
+              const status = event.status;
+              if (status && typeof status.state === 'string' && status.foreground && status.background && Array.isArray(status.pending)) {
+                effectiveSeq = event.seq;
+                seenSince = status.state === 'stopping'
+                  ? (typeof status.stoppingSince === 'number' ? status.stoppingSince : seenSince)
+                  : null;
+                needsPatch = true;
+              }
+            }
+          }
+          if (needsPatch && (updated.snapshot.stoppingSince ?? null) !== seenSince) {
+            updated = { snapshot: { ...updated.snapshot, stoppingSince: seenSince } };
+          }
+        }
+      } catch (error) {
+        failures += 1;
+        try { reportFoldError(id, error); } catch { /* a failing reporter must not stop the frame */ }
+        buffer.delete(id);
+        return { folded: false, rest: false };
+      }
+      if (!events.length) {
+        buffer.delete(id);
+        return done(false);
+      }
+      if (!whole && performance.now() - started >= FOLD_SLICE_MS) return done(true);
+    }
+    buffer.delete(id);
+    return done(false);
+  }
+
+  function flush() {
+    cancelScheduled?.();
+    cancelScheduled = null;
+    if (!buffer.size) return;
+    const changed: string[] = [];
+    let rest = false;
+    try {
+      for (const id of [...buffer.keys()]) {
+        const result = fold(id);
+        if (result.folded) changed.push(id);
+        if (result.rest) rest = true;
+      }
+    } finally {
+      // Events left over from a sliced fold are applied at the next frame, in order.
+      if (rest) cancelScheduled = schedule(flush);
+      // Whatever was folded is published, even if something above went wrong.
+      commit(changed);
+    }
+  }
+
+  return {
+    get: (id) => conversations.get(id),
+    has: (id) => conversations.has(id),
+    known: (id) => conversations.has(id) || !!buffer.get(id)?.some((event) => event.kind === 'snapshot'),
+    register(snapshot) {
+      if (!snapshot || typeof snapshot.id !== 'string' || retiredIds.has(snapshot.id)) return;
+      const id = snapshot.id;
+      // Events that arrived before this read are applied first, as they were received.
+      const folded = fold(id, true).folded;
+      const existing = conversations.get(id);
+      if (existing && existing.snapshot.seq > snapshot.seq) {
+        if (folded) commit([id]);
+        return;
+      }
+      storeConversation(id, { snapshot }, existing, true);
+      commit([id]);
+    },
+    push(event) {
+      if (!event || typeof event.sessionId !== 'string' || retiredIds.has(event.sessionId)) return;
+      const events = buffer.get(event.sessionId);
+      if (events) events.push(event);
+      else buffer.set(event.sessionId, [event]);
+      cancelScheduled ??= schedule(flush);
+    },
+    flush,
+    retire(id) {
+      retiredIds.add(id);
+      buffer.delete(id);
+      clearAcpRenderCache(id);
+      releaseAcpImages(id);
+      if (!conversations.delete(id) && !summaryMap.has(id)) return;
+      commit([id]);
+    },
+    retired: (id) => retiredIds.has(id),
+    subscribe(id, listener) {
+      let set = listeners.get(id);
+      if (!set) listeners.set(id, set = new Set());
+      set.add(listener);
+      return () => {
+        const current = listeners.get(id);
+        if (!current) return;
+        current.delete(listener);
+        if (!current.size) listeners.delete(id);
+      };
+    },
+    subscribeSummaries(listener) {
+      summaryListeners.add(listener);
+      return () => { summaryListeners.delete(listener); };
+    },
+    summaries: () => summaryMap,
+    dispose() {
+      cancelScheduled?.();
+      cancelScheduled = null;
+    },
+    foldFailures: () => failures,
+  };
+}

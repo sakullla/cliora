@@ -1,0 +1,1778 @@
+use std::path::Path;
+use std::sync::Mutex;
+
+use rusqlite::{params, Connection, OptionalExtension};
+
+use crate::domain::Preferences;
+
+#[derive(Debug, thiserror::Error)]
+pub enum OpenError {
+    #[error("database version {0} is newer than this application supports")]
+    UnsupportedVersion(u32),
+    #[error(transparent)]
+    Sqlite(#[from] rusqlite::Error),
+}
+
+/// Single owner for local application data. Future modules add tables through numbered migrations.
+pub struct Database {
+    connection: Mutex<Connection>,
+    read_path: Option<std::path::PathBuf>,
+}
+
+pub(crate) const LATEST_VERSION: u32 = 44;
+
+impl Database {
+    /// Independent consumers can read a configured desktop without creating or migrating its DB.
+    pub(crate) fn open_read_only(path: &Path) -> Result<Self, OpenError> {
+        let connection = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        connection.execute_batch("PRAGMA busy_timeout = 5000;")?;
+        let version: u32 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        if version > LATEST_VERSION {
+            return Err(OpenError::UnsupportedVersion(version));
+        }
+        Ok(Self { connection: Mutex::new(connection), read_path: Some(path.to_owned()) })
+    }
+
+    pub fn open(path: &Path) -> Result<Self, OpenError> {
+        #[cfg(test)]
+        if let Some(db) = Self::try_open_from_test_template(path)? {
+            return Ok(db);
+        }
+        Self::open_uncached(path)
+    }
+
+    #[cfg(test)]
+    fn try_open_from_test_template(path: &Path) -> Result<Option<Self>, OpenError> {
+        if path == Path::new(":memory:") {
+            let mut connection = Connection::open(path)?;
+            connection.execute_batch(
+            "PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000; PRAGMA temp_store = MEMORY;",
+        )?;
+            let tx = connection.transaction()?;
+            tx.execute_batch(&test_template().schema_sql)?;
+            tx.commit()?;
+            return Ok(Some(Self {
+                connection: Mutex::new(connection),
+                read_path: None,
+            }));
+        }
+        if path.as_os_str().is_empty() {
+            return Ok(None);
+        }
+        let is_fresh = match std::fs::symlink_metadata(path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+            Ok(meta) => meta.is_file() && meta.len() == 0,
+            _ => false,
+        };
+        if !is_fresh {
+            return Ok(None);
+        }
+        if std::fs::write(path, &test_template().file_bytes).is_err() {
+            return Ok(None);
+        }
+        let connection = Connection::open(path)?;
+        connection.execute_batch(
+            "PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;",
+        )?;
+        Ok(Some(Self {
+            connection: Mutex::new(connection),
+            read_path: Some(path.to_owned()),
+        }))
+    }
+
+    fn open_uncached(path: &Path) -> Result<Self, OpenError> {
+        let mut connection = Connection::open(path)?;
+        let version: u32 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
+        if version > LATEST_VERSION {
+            return Err(OpenError::UnsupportedVersion(version));
+        }
+        connection.execute_batch(
+            "PRAGMA foreign_keys = ON; PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA busy_timeout = 5000; PRAGMA temp_store = MEMORY;",
+        )?;
+        if version == 0 {
+            let tx = connection.transaction()?;
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS app_settings (
+                   key TEXT PRIMARY KEY NOT NULL,
+                   value TEXT NOT NULL
+                 );
+                 PRAGMA user_version = 1;",
+            )?;
+            tx.commit()?;
+        }
+        if version < 2 {
+            let tx = connection.transaction()?;
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS native_profiles (
+                   id TEXT PRIMARY KEY NOT NULL,
+                   tool TEXT NOT NULL,
+                   version INTEGER NOT NULL,
+                   data TEXT NOT NULL
+                 );
+                 CREATE INDEX IF NOT EXISTS idx_native_profiles_tool ON native_profiles(tool);
+                 CREATE TABLE IF NOT EXISTS common_configs (
+                   tool TEXT PRIMARY KEY NOT NULL,
+                   version INTEGER NOT NULL,
+                   data TEXT NOT NULL
+                 );
+                 CREATE TABLE IF NOT EXISTS installation_choices (
+                   tool TEXT PRIMARY KEY NOT NULL,
+                   path TEXT NOT NULL
+                 );
+                 CREATE TABLE IF NOT EXISTS applied_bindings (
+                   scope_key TEXT NOT NULL,
+                   tool TEXT NOT NULL,
+                   profile_id TEXT NOT NULL,
+                   profile_version INTEGER NOT NULL,
+                   managed TEXT NOT NULL,
+                   PRIMARY KEY(scope_key, tool)
+                 );
+                 CREATE TABLE IF NOT EXISTS model_cache (
+                   cache_key TEXT PRIMARY KEY NOT NULL,
+                   fetched_at INTEGER NOT NULL,
+                   data TEXT NOT NULL
+                 );
+                 CREATE TABLE IF NOT EXISTS native_transactions (
+                   id TEXT PRIMARY KEY NOT NULL,
+                   status TEXT NOT NULL,
+                   data TEXT NOT NULL
+                 );
+                 PRAGMA user_version = 2;",
+            )?;
+            tx.commit()?;
+        }
+        if version < 3 {
+            let tx = connection.transaction()?;
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS projects (
+                   id TEXT PRIMARY KEY NOT NULL,
+                   name TEXT NOT NULL,
+                   path TEXT UNIQUE,
+                   preferred_tool TEXT,
+                   last_opened INTEGER NOT NULL DEFAULT 0
+                 );
+                 CREATE TABLE IF NOT EXISTS project_tool_models (
+                   project_id TEXT NOT NULL,
+                   tool TEXT NOT NULL,
+                   model TEXT NOT NULL,
+                   PRIMARY KEY(project_id, tool),
+                   FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+                 );
+                 PRAGMA user_version = 3;",
+            )?;
+            tx.commit()?;
+        }
+        if version < 4 {
+            let tx = connection.transaction()?;
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS project_tool_selections (
+                   project_id TEXT NOT NULL,
+                   tool TEXT NOT NULL,
+                   profile_id TEXT NOT NULL,
+                   PRIMARY KEY(project_id, tool),
+                   FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
+                 );
+                 PRAGMA user_version = 4;",
+            )?;
+            tx.commit()?;
+        }
+        if version < 5 {
+            let tx = connection.transaction()?;
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS library_items (
+                   id TEXT PRIMARY KEY NOT NULL,
+                   kind TEXT NOT NULL CHECK(kind IN ('prompt', 'rule')),
+                   title TEXT NOT NULL,
+                   body TEXT NOT NULL,
+                   category TEXT NOT NULL DEFAULT '',
+                   project_id TEXT,
+                   version INTEGER NOT NULL,
+                   updated_at INTEGER NOT NULL,
+                   FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE SET NULL
+                 );
+                 CREATE INDEX IF NOT EXISTS idx_library_kind_project ON library_items(kind, project_id);
+                 CREATE TABLE IF NOT EXISTS skill_packages (
+                   id TEXT PRIMARY KEY NOT NULL,
+                   name TEXT NOT NULL UNIQUE,
+                   description TEXT NOT NULL,
+                   source TEXT NOT NULL,
+                   digest TEXT NOT NULL,
+                   files_json TEXT NOT NULL,
+                   updated_at INTEGER NOT NULL
+                 );
+                 CREATE TABLE IF NOT EXISTS skill_installations (
+                   package_id TEXT NOT NULL,
+                   tool TEXT NOT NULL,
+                   scope_key TEXT NOT NULL,
+                   target_path TEXT NOT NULL,
+                   digest TEXT NOT NULL,
+                   PRIMARY KEY(package_id, tool, scope_key),
+                   FOREIGN KEY(package_id) REFERENCES skill_packages(id) ON DELETE CASCADE
+                 );
+                 CREATE TABLE IF NOT EXISTS mcp_definitions (
+                   id TEXT PRIMARY KEY NOT NULL,
+                   name TEXT NOT NULL,
+                   transport TEXT NOT NULL,
+                   data_json TEXT NOT NULL,
+                   version INTEGER NOT NULL,
+                   UNIQUE(name)
+                 );
+                 CREATE TABLE IF NOT EXISTS mcp_targets (
+                   definition_id TEXT NOT NULL,
+                   tool TEXT NOT NULL,
+                   scope_key TEXT NOT NULL,
+                   enabled INTEGER NOT NULL,
+                   managed_hash TEXT NOT NULL,
+                   PRIMARY KEY(definition_id, tool, scope_key),
+                   FOREIGN KEY(definition_id) REFERENCES mcp_definitions(id) ON DELETE CASCADE
+                 );
+                 PRAGMA user_version = 5;",
+            )?;
+            tx.commit()?;
+        }
+        if version < 6 {
+            let tx = connection.transaction()?;
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS skill_operations (
+                   id TEXT PRIMARY KEY NOT NULL,
+                   package_id TEXT NOT NULL,
+                   tool TEXT NOT NULL,
+                   scope_key TEXT NOT NULL,
+                   target_path TEXT NOT NULL,
+                   stage_path TEXT NOT NULL,
+                   backup_path TEXT NOT NULL,
+                   old_digest TEXT,
+                   old_managed_digest TEXT,
+                   new_digest TEXT,
+                   removing INTEGER NOT NULL,
+                   status TEXT NOT NULL
+                 );
+                 PRAGMA user_version = 6;",
+            )?;
+            tx.commit()?;
+        }
+        if version < 7 {
+            let tx = connection.transaction()?;
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS history_sessions (
+                   id TEXT PRIMARY KEY NOT NULL,
+                   tool TEXT NOT NULL,
+                   source_key TEXT NOT NULL UNIQUE,
+                   source_path TEXT NOT NULL,
+                   source_fingerprint TEXT NOT NULL,
+                   native_id TEXT,
+                   title TEXT NOT NULL,
+                   cwd TEXT,
+                   model TEXT,
+                   started_at INTEGER,
+                   updated_at INTEGER,
+                   messages_json TEXT NOT NULL,
+                   usage_json TEXT NOT NULL,
+                   message_count INTEGER NOT NULL,
+                   usage_count INTEGER NOT NULL,
+                   partial INTEGER NOT NULL,
+                   stale INTEGER NOT NULL DEFAULT 0,
+                   favorite INTEGER NOT NULL DEFAULT 0,
+                   project_id TEXT
+                 );
+                 CREATE INDEX IF NOT EXISTS idx_history_tool_time ON history_sessions(tool, updated_at);
+                 CREATE TABLE IF NOT EXISTS history_prices (
+                   tool TEXT NOT NULL,
+                   model TEXT NOT NULL,
+                   currency TEXT NOT NULL,
+                   input_per_million REAL NOT NULL,
+                   output_per_million REAL NOT NULL,
+                   cache_read_per_million REAL NOT NULL,
+                   cache_write_per_million REAL NOT NULL,
+                   source TEXT NOT NULL,
+                   updated_at INTEGER NOT NULL,
+                   PRIMARY KEY(tool, model)
+                 );
+                 CREATE TABLE IF NOT EXISTS history_scan_state (
+                   tool TEXT PRIMARY KEY NOT NULL,
+                   scanned_at INTEGER NOT NULL,
+                   source_count INTEGER NOT NULL,
+                   failed_count INTEGER NOT NULL,
+                   incomplete INTEGER NOT NULL,
+                   detail TEXT NOT NULL
+                 );
+                 PRAGMA user_version = 7;",
+            )?;
+            tx.commit()?;
+        }
+        if version < 8 {
+            let tx = connection.transaction()?;
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS sync_config (
+                   id INTEGER PRIMARY KEY CHECK(id = 1),
+                   endpoint TEXT NOT NULL,
+                   username TEXT NOT NULL,
+                   auth_secret_id TEXT NOT NULL,
+                   space_secret_id TEXT NOT NULL,
+                   space_id TEXT NOT NULL,
+                   epoch INTEGER NOT NULL,
+                   enabled INTEGER NOT NULL,
+                   last_success INTEGER,
+                   last_error TEXT,
+                   retry_after INTEGER NOT NULL DEFAULT 0,
+                   failure_count INTEGER NOT NULL DEFAULT 0
+                 );
+                 CREATE TABLE IF NOT EXISTS sync_entity_state (
+                   entity_key TEXT PRIMARY KEY NOT NULL,
+                   local_digest TEXT NOT NULL,
+                   heads_json TEXT NOT NULL,
+                   deleted INTEGER NOT NULL DEFAULT 0
+                 );
+                 CREATE TABLE IF NOT EXISTS sync_outbox (
+                   id TEXT PRIMARY KEY NOT NULL,
+                   entity_key TEXT NOT NULL,
+                   object_json TEXT NOT NULL,
+                   created_at INTEGER NOT NULL
+                 );
+                 CREATE TABLE IF NOT EXISTS sync_seen (
+                   id TEXT PRIMARY KEY NOT NULL
+                 );
+                 PRAGMA user_version = 8;",
+            )?;
+            tx.commit()?;
+        }
+        if version < 9 {
+            let tx = connection.transaction()?;
+            for (table, prefix, id_column) in [
+                ("native_profiles", "profile", "id"),
+                ("common_configs", "common", "tool"),
+                ("projects", "project", "id"),
+                ("project_tool_models", "project", "project_id"),
+                ("library_items", "library", "id"),
+                ("mcp_definitions", "mcp", "id"),
+                ("skill_packages", "skill", "id"),
+            ] {
+                for (event, row) in [("INSERT", "NEW"), ("UPDATE", "NEW"), ("DELETE", "OLD")] {
+                    let trigger = format!("CREATE TRIGGER IF NOT EXISTS sync_{table}_{event} AFTER {event} ON {table} BEGIN
+                        INSERT INTO sync_outbox (id,entity_key,object_json,created_at)
+                        VALUES ('{prefix}:' || {row}.{id_column},'{prefix}:' || {row}.{id_column},hex(randomblob(16)),strftime('%s','now'))
+                        ON CONFLICT(id) DO UPDATE SET object_json=excluded.object_json,created_at=excluded.created_at; END;");
+                    tx.execute_batch(&trigger)?;
+                }
+            }
+            for (event, row) in [("INSERT", "NEW"), ("UPDATE", "NEW"), ("DELETE", "OLD")] {
+                let trigger = format!("CREATE TRIGGER IF NOT EXISTS sync_preferences_{event} AFTER {event} ON app_settings
+                    WHEN {row}.key='preferences' BEGIN
+                    INSERT INTO sync_outbox (id,entity_key,object_json,created_at)
+                    VALUES ('preferences:managed','preferences:managed',hex(randomblob(16)),strftime('%s','now'))
+                    ON CONFLICT(id) DO UPDATE SET object_json=excluded.object_json,created_at=excluded.created_at; END;");
+                tx.execute_batch(&trigger)?;
+            }
+            tx.execute_batch("PRAGMA user_version = 9;")?;
+            tx.commit()?;
+        }
+        if version < 10 {
+            let tx = connection.transaction()?;
+            tx.execute_batch(
+                "ALTER TABLE skill_packages ADD COLUMN in_library INTEGER NOT NULL DEFAULT 1;
+                 PRAGMA user_version = 10;",
+            )?;
+            tx.commit()?;
+        }
+        if version < 11 {
+            let tx = connection.transaction()?;
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS rule_placements (
+                   rule_id TEXT NOT NULL,
+                   tool TEXT NOT NULL,
+                   scope_key TEXT NOT NULL,
+                   position INTEGER NOT NULL,
+                   PRIMARY KEY(rule_id, tool, scope_key),
+                   FOREIGN KEY(rule_id) REFERENCES library_items(id) ON DELETE CASCADE
+                 );
+                 CREATE TABLE IF NOT EXISTS rule_files (
+                   tool TEXT NOT NULL,
+                   scope_key TEXT NOT NULL,
+                   managed_hash TEXT NOT NULL,
+                   PRIMARY KEY(tool, scope_key)
+                 );
+                 PRAGMA user_version = 11;",
+            )?;
+            tx.commit()?;
+        }
+        if version < 12 {
+            // Usage moves into one row per model call so date ranges and groupings are
+            // indexed queries. Existing caches are copied over, then every source is
+            // re-read once because older scans stopped at 30k rows / 16 MiB.
+            let tx = connection.transaction()?;
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS history_usage (
+                   session_id TEXT NOT NULL REFERENCES history_sessions(id) ON DELETE CASCADE,
+                   event_id TEXT NOT NULL,
+                   tool TEXT NOT NULL,
+                   model TEXT,
+                   timestamp INTEGER,
+                   input INTEGER,
+                   output INTEGER,
+                   cache_read INTEGER,
+                   cache_write INTEGER,
+                   input_includes_cache INTEGER NOT NULL,
+                   PRIMARY KEY(session_id, event_id)
+                 );
+                 CREATE INDEX IF NOT EXISTS idx_history_usage_time ON history_usage(timestamp);
+                 CREATE INDEX IF NOT EXISTS idx_history_usage_tool_model ON history_usage(tool, model);
+                 INSERT OR IGNORE INTO history_usage (session_id,event_id,tool,model,timestamp,input,output,cache_read,cache_write,input_includes_cache)
+                   SELECT s.id, json_extract(e.value,'$.id'), s.tool, COALESCE(json_extract(e.value,'$.model'), s.model),
+                     json_extract(e.value,'$.timestamp'), json_extract(e.value,'$.input'), json_extract(e.value,'$.output'),
+                     json_extract(e.value,'$.cacheRead'), json_extract(e.value,'$.cacheWrite'),
+                     COALESCE(json_extract(e.value,'$.inputIncludesCache'), 0)
+                   FROM history_sessions s, json_each(s.usage_json) e
+                   WHERE json_valid(s.usage_json) AND json_extract(e.value,'$.id') IS NOT NULL
+                     AND COALESCE(json_extract(e.value,'$.model'), s.model, '') <> '<synthetic>';
+                 UPDATE history_sessions SET source_fingerprint = '';
+                 PRAGMA user_version = 12;",
+            )?;
+            tx.commit()?;
+        }
+        if version < 13 {
+            let tx = connection.transaction()?;
+            tx.execute_batch(
+                "CREATE INDEX IF NOT EXISTS idx_history_list ON history_sessions
+                   (favorite DESC, updated_at DESC, id, tool, native_id, title, cwd, model, project_id, started_at, partial, stale, message_count, usage_count);
+                 CREATE INDEX IF NOT EXISTS idx_history_fingerprints ON history_sessions
+                   (tool, source_key, source_fingerprint, stale);
+                 PRAGMA user_version = 13;",
+            )?;
+            tx.commit()?;
+        }
+        if version < 14 {
+            let tx = connection.transaction()?;
+            tx.execute_batch(
+                "CREATE TABLE usage_queries (
+                   id TEXT PRIMARY KEY NOT NULL,
+                   version INTEGER NOT NULL CHECK(version > 0),
+                   generation INTEGER NOT NULL CHECK(generation > 0),
+                   data TEXT NOT NULL
+                 );
+                 CREATE TABLE usage_credential_gc (
+                   secret_ref TEXT PRIMARY KEY NOT NULL
+                 );
+                 PRAGMA user_version = 14;",
+            )?;
+            tx.commit()?;
+        }
+        if version < 15 {
+            let tx = connection.transaction()?;
+            tx.execute_batch("CREATE TABLE usage_cache (query_id TEXT PRIMARY KEY NOT NULL REFERENCES usage_queries(id) ON DELETE CASCADE, generation INTEGER NOT NULL, data TEXT NOT NULL); PRAGMA user_version = 15;")?;
+            tx.commit()?;
+        }
+        if version < 16 {
+            let tx = connection.transaction()?;
+            tx.execute_batch("CREATE TABLE auth_accounts (id TEXT PRIMARY KEY NOT NULL, tool TEXT NOT NULL, version INTEGER NOT NULL, data TEXT NOT NULL); CREATE INDEX idx_auth_accounts_tool ON auth_accounts(tool); CREATE UNIQUE INDEX idx_auth_accounts_context ON auth_accounts(json_extract(data, '$.context.id')) WHERE json_extract(data, '$.context.id') IS NOT NULL; PRAGMA user_version = 16;")?;
+            tx.commit()?;
+        }
+        if version < 17 {
+            let tx = connection.transaction()?;
+            tx.execute_batch("ALTER TABLE applied_bindings ADD COLUMN context_id TEXT; PRAGMA user_version = 17;")?;
+            tx.commit()?;
+        }
+
+        if version < 18 {
+            let tx = connection.transaction()?;
+            // Legacy aggregates have no proven call count. Reparse unchanged sources
+            // on their next scan without dropping favorites or project associations.
+            tx.execute_batch(
+                "ALTER TABLE history_usage ADD COLUMN request_count INTEGER;
+                UPDATE history_sessions SET source_fingerprint = '';
+                PRAGMA user_version = 18;",
+            )?;
+            tx.commit()?;
+        }
+
+        if version < 19 {
+            let tx = connection.transaction()?;
+            // Native profile JSON now carries versioned editing intents. Legacy
+            // values normalize at adapter-aware editing/import boundaries only.
+            tx.execute_batch("PRAGMA user_version = 19;")?;
+            tx.commit()?;
+        }
+
+        if version < 20 {
+            let tx = connection.transaction()?;
+            let columns = {
+                let mut statement = tx.prepare("PRAGMA table_info(applied_bindings)")?;
+                let rows = statement.query_map([], |row| row.get::<_, String>(1))?;
+                rows.collect::<Result<Vec<_>, _>>()?
+            };
+            for (name, kind) in [
+                ("common_version", "INTEGER"),
+                ("common_revision", "TEXT"),
+                ("applied_profile", "TEXT"),
+            ] {
+                if !columns.iter().any(|column| column == name) {
+                    tx.execute_batch(&format!(
+                        "ALTER TABLE applied_bindings ADD COLUMN {name} {kind};"
+                    ))?;
+                }
+            }
+            tx.execute_batch("PRAGMA user_version = 20;")?;
+            tx.commit()?;
+        }
+
+        if version < 21 {
+            let tx = connection.transaction()?;
+            // Automatic-refresh quota readings stay local: no sync triggers register
+            // this table as an entity, and deleting a query drops its samples.
+            tx.execute_batch("CREATE TABLE IF NOT EXISTS usage_samples (query_id TEXT NOT NULL REFERENCES usage_queries(id) ON DELETE CASCADE, measured_at INTEGER NOT NULL, payload TEXT NOT NULL); CREATE INDEX IF NOT EXISTS idx_usage_samples_query_time ON usage_samples(query_id, measured_at); PRAGMA user_version = 21;")?;
+            tx.commit()?;
+        }
+
+        if version < 22 {
+            let tx = connection.transaction()?;
+            // MCP 列表按最近更新排序；存量行保持 NULL，由名称排序兜底。
+            let columns = {
+                let mut statement = tx.prepare("PRAGMA table_info(mcp_definitions)")?;
+                let rows = statement.query_map([], |row| row.get::<_, String>(1))?;
+                rows.collect::<Result<Vec<_>, _>>()?
+            };
+            if !columns.iter().any(|column| column == "updated_at") {
+                tx.execute_batch("ALTER TABLE mcp_definitions ADD COLUMN updated_at INTEGER;")?;
+            }
+            tx.execute_batch("PRAGMA user_version = 22;")?;
+            tx.commit()?;
+        }
+        if version < 23 {
+            let tx = connection.transaction()?;
+            // Additive migration: old token-only records retain NULL native usage.
+            let columns = {
+                let mut statement = tx.prepare("PRAGMA table_info(history_usage)")?;
+                let rows = statement.query_map([], |row| row.get::<_, String>(1))?;
+                rows.collect::<Result<Vec<_>, _>>()?
+            };
+            if !columns.iter().any(|column| column == "native_usage_json") {
+                tx.execute_batch("ALTER TABLE history_usage ADD COLUMN native_usage_json TEXT;")?;
+            }
+            tx.execute_batch("PRAGMA user_version = 23;")?;
+            tx.commit()?;
+        }
+        if version < 24 {
+            let tx = connection.transaction()?;
+            // Child bodies stay out of messages_json. Old rows get an empty list and are not backfilled.
+            let columns = {
+                let mut statement = tx.prepare("PRAGMA table_info(history_sessions)")?;
+                let rows = statement.query_map([], |row| row.get::<_, String>(1))?;
+                rows.collect::<Result<Vec<_>, _>>()?
+            };
+            if !columns.iter().any(|column| column == "children_json") {
+                tx.execute_batch("ALTER TABLE history_sessions ADD COLUMN children_json TEXT NOT NULL DEFAULT '[]';")?;
+            }
+            tx.execute_batch("PRAGMA user_version = 24;")?;
+            tx.commit()?;
+        }
+        if version < 25 {
+            let tx = connection.transaction()?;
+            // Session/date and model filters use correlated EXISTS clauses. This
+            // index keeps those reads on the session key instead of scanning the
+            // complete usage table for every history row.
+            tx.execute_batch("CREATE INDEX IF NOT EXISTS idx_history_usage_session_time_model ON history_usage(session_id, timestamp, model); PRAGMA user_version = 25;")?;
+            tx.commit()?;
+        }
+        if version < 26 {
+            let tx = connection.transaction()?;
+            // Remote targets and projects are intentionally separate from local
+            // projects. Removing a target removes only its remote project links.
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS remote_targets (
+                   id TEXT PRIMARY KEY NOT NULL,
+                   name TEXT NOT NULL,
+                   host TEXT NOT NULL,
+                   port INTEGER NOT NULL,
+                   user_name TEXT NOT NULL,
+                   ssh_config TEXT,
+                   default_path TEXT,
+                   enabled INTEGER NOT NULL DEFAULT 1,
+                   created_at INTEGER NOT NULL,
+                   updated_at INTEGER NOT NULL
+                 );
+                 CREATE UNIQUE INDEX IF NOT EXISTS idx_remote_targets_endpoint
+                   ON remote_targets(host, port, user_name);
+                 CREATE TABLE IF NOT EXISTS remote_projects (
+                   id TEXT PRIMARY KEY NOT NULL,
+                   target_id TEXT NOT NULL,
+                   name TEXT NOT NULL,
+                   path TEXT NOT NULL,
+                   preferred_tool TEXT,
+                   updated_at INTEGER NOT NULL,
+                   FOREIGN KEY(target_id) REFERENCES remote_targets(id) ON DELETE CASCADE
+                 );
+                 CREATE INDEX IF NOT EXISTS idx_remote_projects_target
+                   ON remote_projects(target_id, updated_at DESC);
+                 PRAGMA user_version = 26;",
+            )?;
+            tx.commit()?;
+        }
+        if version < 27 {
+            let tx = connection.transaction()?;
+            let mut columns = std::collections::HashSet::new();
+            let mut statement = tx.prepare("PRAGMA table_info(remote_targets)")?;
+            let rows = statement.query_map([], |row| row.get::<_, String>(1))?;
+            for row in rows { columns.insert(row?); }
+            drop(statement);
+            if !columns.contains("auth_method") { tx.execute("ALTER TABLE remote_targets ADD COLUMN auth_method TEXT NOT NULL DEFAULT 'key'", [])?; }
+            if !columns.contains("identity_file") { tx.execute("ALTER TABLE remote_targets ADD COLUMN identity_file TEXT", [])?; }
+            tx.execute_batch("PRAGMA user_version = 27;")?;
+            tx.commit()?;
+        }
+        if version < 28 {
+            let tx = connection.transaction()?;
+            tx.execute_batch(
+                "CREATE TABLE remote_session_index (
+                   target_id TEXT NOT NULL,
+                   remote_session_id TEXT NOT NULL,
+                   data TEXT NOT NULL,
+                   revision INTEGER NOT NULL DEFAULT 1,
+                   PRIMARY KEY(target_id, remote_session_id)
+                 );",
+            )?;
+            let legacy: Option<String> = tx.query_row(
+                "SELECT value FROM app_settings WHERE key = 'remote_session_index_v1'",
+                [], |row| row.get(0),
+            ).optional()?;
+            // Keep the legacy value as a recovery source, including malformed rows.
+            // Only identical remote identities are deduplicated, never directories.
+            if let Some(entries) = legacy.as_deref().and_then(|value| serde_json::from_str::<Vec<serde_json::Value>>(value).ok()) {
+                let mut valid = entries.into_iter().filter_map(|value| {
+                    serde_json::from_value::<crate::launch::RemoteSessionIndexEntry>(value).ok()
+                }).collect::<Vec<_>>();
+                valid.sort_by_key(|entry| entry.last_seen_at);
+                for entry in valid {
+                    let data = serde_json::to_string(&entry).expect("remote session metadata serializes");
+                    tx.execute(
+                        "INSERT INTO remote_session_index (target_id, remote_session_id, data)
+                         VALUES (?1, ?2, ?3) ON CONFLICT(target_id, remote_session_id)
+                         DO UPDATE SET data = excluded.data, revision = remote_session_index.revision + 1",
+                        params![entry.target_id, entry.remote_session_id, data],
+                    )?;
+                }
+            }
+            tx.execute_batch("PRAGMA user_version = 28;")?;
+            tx.commit()?;
+        }
+        if version < 29 {
+            let tx = connection.transaction()?;
+            // Keep faults even when the corresponding target is edited/deleted.
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS remote_directory_receipts (
+                   id TEXT PRIMARY KEY NOT NULL,
+                   data TEXT NOT NULL
+                 );
+                 PRAGMA user_version = 29;",
+            )?;
+            tx.commit()?;
+        }
+        if version < 30 {
+            let tx = connection.transaction()?;
+            // One row per remote name this application landed in a project's
+            // `.cliora/uploads/` — claimed final names and failure leftovers
+            // alike — so session-end recovery deletes exactly recorded paths.
+            // Rows are session-scoped and intentionally survive restarts and
+            // target edits until their session is confirmed ended.
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS remote_session_uploads (
+                   target_id TEXT NOT NULL,
+                   remote_session_id TEXT NOT NULL,
+                   remote_path TEXT NOT NULL,
+                   local_name TEXT NOT NULL,
+                   created_at INTEGER NOT NULL,
+                   PRIMARY KEY(target_id, remote_session_id, remote_path)
+                 );
+                 PRAGMA user_version = 30;",
+            )?;
+            tx.commit()?;
+        }
+        if version < 31 {
+            let tx = connection.transaction()?;
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS workbench_baselines (
+                   session_key TEXT PRIMARY KEY NOT NULL REFERENCES app_settings(key) ON DELETE CASCADE,
+                   data TEXT NOT NULL
+                 );
+                 PRAGMA user_version = 31;",
+            )?;
+            tx.commit()?;
+        }
+        if version < 32 {
+            let tx = connection.transaction()?;
+            tx.execute_batch(
+                "CREATE TABLE workspace_projects (
+                   id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 1,
+                   manifest_path TEXT, manifest_revision INTEGER, manifest_digest TEXT,
+                   manifest_json TEXT, last_error TEXT
+                 );
+                 CREATE TABLE workspace_repositories (
+                   id TEXT PRIMARY KEY NOT NULL, name TEXT NOT NULL
+                 );
+                 CREATE TABLE workspace_members (
+                   workspace_id TEXT NOT NULL REFERENCES workspace_projects(id) ON DELETE CASCADE,
+                   repository_id TEXT NOT NULL REFERENCES workspace_repositories(id),
+                   favorite INTEGER NOT NULL DEFAULT 0,
+                   PRIMARY KEY(workspace_id, repository_id)
+                 );
+                 CREATE TABLE workspace_locations (
+                   id TEXT PRIMARY KEY NOT NULL,
+                   repository_id TEXT NOT NULL REFERENCES workspace_repositories(id),
+                   host_id TEXT NOT NULL, path TEXT, native_project_id TEXT, target_id TEXT,
+                   kind TEXT NOT NULL DEFAULT 'legacy',
+                   UNIQUE(host_id, path)
+                 );
+                 CREATE TABLE workspace_member_locations (
+                   workspace_id TEXT NOT NULL REFERENCES workspace_projects(id) ON DELETE CASCADE,
+                   repository_id TEXT NOT NULL REFERENCES workspace_repositories(id),
+                   location_id TEXT NOT NULL REFERENCES workspace_locations(id),
+                   PRIMARY KEY(workspace_id, repository_id, location_id)
+                 );
+                 CREATE TABLE workspace_legacy_map (
+                   project_id TEXT PRIMARY KEY NOT NULL, workspace_id TEXT NOT NULL,
+                   repository_id TEXT NOT NULL
+                 );
+                 CREATE TABLE workspace_sessions (
+                   session_id TEXT PRIMARY KEY NOT NULL, workspace_id TEXT NOT NULL,
+                   repository_id TEXT NOT NULL, host_id TEXT NOT NULL, directory TEXT NOT NULL
+                 );
+                 PRAGMA user_version = 32;",
+            )?;
+            tx.commit()?;
+        }
+        if version < 33 {
+            let tx = connection.transaction()?;
+            tx.execute_batch(
+                "CREATE TABLE prompt_metadata (
+                   library_id TEXT PRIMARY KEY NOT NULL REFERENCES library_items(id) ON DELETE CASCADE,
+                   scope_json TEXT NOT NULL CHECK(json_valid(scope_json)),
+                   tags_json TEXT CHECK(tags_json IS NULL OR json_valid(tags_json))
+                 );
+                 INSERT INTO prompt_metadata(library_id,scope_json,tags_json)
+                   SELECT id,CASE WHEN project_id IS NULL THEN json_object('kind','global')
+                     ELSE json_object('kind','unresolved','legacyProjectId',project_id) END,NULL
+                   FROM library_items WHERE kind='prompt';
+                 CREATE TABLE prompt_usage (
+                   host_id TEXT NOT NULL, prompt_id TEXT NOT NULL, favorite INTEGER NOT NULL DEFAULT 0,
+                   last_used INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(host_id,prompt_id)
+                 );
+                 CREATE TABLE prompt_batch_items (
+                   operation_id TEXT NOT NULL, item_id TEXT NOT NULL, input_digest TEXT NOT NULL,
+                   result_json TEXT NOT NULL, PRIMARY KEY(operation_id,item_id)
+                 );
+                 PRAGMA user_version=33;",
+            )?;
+            tx.commit()?;
+        }
+        if version < 34 {
+            // Prompt secrets keep only opaque metadata: the value lives behind the
+            // native credential boundary keyed by `credential_id`. No sync trigger
+            // registers this table, so secret metadata never enters WebDAV or a
+            // portable bundle; prompt bodies keep the reference text itself.
+            let tx = connection.transaction()?;
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS prompt_secrets (
+                   id TEXT PRIMARY KEY NOT NULL,
+                   alias TEXT NOT NULL UNIQUE,
+                   credential_id TEXT NOT NULL UNIQUE,
+                   version INTEGER NOT NULL CHECK(version > 0),
+                   created_at INTEGER NOT NULL,
+                   updated_at INTEGER NOT NULL
+                 );
+                 PRAGMA user_version = 34;",
+            )?;
+            tx.commit()?;
+        }
+        if version < 35 {
+            // The secret broker keeps only opaque identifiers, fixed executor
+            // definitions and decisions. Values stay in the credential store, and
+            // no sync trigger registers these tables, so none of it enters WebDAV,
+            // a portable bundle or the remote library.
+            let tx = connection.transaction()?;
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS secret_executors (
+                   id TEXT PRIMARY KEY NOT NULL,
+                   label TEXT NOT NULL UNIQUE,
+                   description TEXT NOT NULL DEFAULT '',
+                   executable TEXT NOT NULL,
+                   args_json TEXT NOT NULL CHECK(json_valid(args_json)),
+                   cwd TEXT,
+                   channel TEXT NOT NULL CHECK(channel IN ('env','stdin')),
+                   env_name TEXT,
+                   digest TEXT NOT NULL,
+                   created_at INTEGER NOT NULL,
+                   updated_at INTEGER NOT NULL
+                 );
+                 CREATE TABLE IF NOT EXISTS secret_installations (
+                   id TEXT PRIMARY KEY NOT NULL,
+                   label TEXT NOT NULL,
+                   kind TEXT NOT NULL CHECK(kind IN ('cli','mcp')),
+                   target_id TEXT,
+                   revoked INTEGER NOT NULL DEFAULT 0,
+                   created_at INTEGER NOT NULL,
+                   revoked_at INTEGER
+                 );
+                 CREATE TABLE IF NOT EXISTS secret_grants (
+                   installation_id TEXT NOT NULL REFERENCES secret_installations(id) ON DELETE CASCADE,
+                   secret_id TEXT NOT NULL REFERENCES prompt_secrets(id) ON DELETE CASCADE,
+                   executor_id TEXT NOT NULL REFERENCES secret_executors(id) ON DELETE CASCADE,
+                   created_at INTEGER NOT NULL,
+                   PRIMARY KEY(installation_id, secret_id, executor_id)
+                 );
+                 CREATE TABLE IF NOT EXISTS secret_audit (
+                   id INTEGER PRIMARY KEY AUTOINCREMENT,
+                   at INTEGER NOT NULL,
+                   operation TEXT NOT NULL,
+                   decision TEXT NOT NULL,
+                   result_code TEXT NOT NULL,
+                   secret_id TEXT,
+                   installation_id TEXT,
+                   executor_id TEXT
+                 );
+                 CREATE INDEX IF NOT EXISTS secret_audit_time ON secret_audit(at DESC, id DESC);
+                 PRAGMA user_version = 35;",
+            )?;
+            tx.commit()?;
+        }
+        if version < 36 {
+            let tx = connection.transaction()?;
+            // Cross-application host identity for host-sync v1. It lives in its own
+            // table so linking a host never rewrites a target row or its revision,
+            // and a shared id can only point at one local record.
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS remote_host_links (
+                   target_id TEXT PRIMARY KEY NOT NULL,
+                   shared_host_id TEXT NOT NULL,
+                   updated_at INTEGER NOT NULL,
+                   FOREIGN KEY(target_id) REFERENCES remote_targets(id) ON DELETE CASCADE
+                 );
+                 CREATE UNIQUE INDEX IF NOT EXISTS idx_remote_host_links_shared
+                   ON remote_host_links(shared_host_id);
+                 PRAGMA user_version = 36;",
+            )?;
+            tx.commit()?;
+        }
+        if version < 37 {
+            let tx = connection.transaction()?;
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS twiglane_remote_review_results (
+                   review_id TEXT NOT NULL,
+                   session_id TEXT NOT NULL,
+                   result_revision INTEGER NOT NULL,
+                   target_id TEXT NOT NULL REFERENCES remote_targets(id) ON DELETE CASCADE,
+                   outcome TEXT NOT NULL,
+                   head_oid TEXT,
+                   worktree_state TEXT NOT NULL,
+                   PRIMARY KEY (review_id, session_id, result_revision)
+                 );
+                 PRAGMA user_version = 37;",
+            )?;
+            tx.commit()?;
+        }
+        if version < 38 {
+            let tx = connection.transaction()?;
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS twiglane_remote_review_sources (
+                   position INTEGER PRIMARY KEY,
+                   review_id TEXT NOT NULL UNIQUE,
+                   session_id TEXT NOT NULL,
+                   target_id TEXT NOT NULL REFERENCES remote_targets(id) ON DELETE CASCADE,
+                   remote_session_id TEXT NOT NULL,
+                   state TEXT NOT NULL
+                 );
+                 CREATE INDEX IF NOT EXISTS idx_twiglane_remote_review_latest
+                   ON twiglane_remote_review_sources(target_id, remote_session_id, position DESC);
+                 CREATE INDEX IF NOT EXISTS idx_twiglane_remote_review_session
+                   ON twiglane_remote_review_sources(session_id, position DESC);
+                 PRAGMA user_version = 38;",
+            )?;
+            tx.commit()?;
+        }
+        if version < 39 {
+            let tx = connection.transaction()?;
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS secret_direct_reads (
+                   secret_id TEXT PRIMARY KEY REFERENCES prompt_secrets(id) ON DELETE CASCADE,
+                   installation_id TEXT NOT NULL REFERENCES secret_installations(id) ON DELETE CASCADE
+                 );
+                 PRAGMA user_version = 39;",
+            )?;
+            tx.commit()?;
+        }
+        if version < 40 {
+            let tx = connection.transaction()?;
+            tx.execute_batch("ALTER TABLE history_usage ADD COLUMN native_cost_usd REAL CHECK (native_cost_usd >= 0);
+                              PRAGMA user_version = 40;")?;
+            tx.commit()?;
+        }
+        if version < 41 {
+            let tx = connection.transaction()?;
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS acp_launch_presets (
+                   id TEXT PRIMARY KEY NOT NULL,
+                   name TEXT NOT NULL,
+                   protocol TEXT NOT NULL CHECK(protocol IN ('v1', 'auto')),
+                   data_json TEXT NOT NULL CHECK(json_valid(data_json)),
+                   updated_at INTEGER NOT NULL
+                 );
+                 CREATE INDEX IF NOT EXISTS idx_acp_launch_presets_updated
+                   ON acp_launch_presets(updated_at DESC, name ASC, id ASC);",
+            )?;
+            for (event, row) in [("INSERT", "NEW"), ("UPDATE", "NEW"), ("DELETE", "OLD")] {
+                let trigger = format!(
+                    "CREATE TRIGGER IF NOT EXISTS sync_acp_launch_presets_{event} AFTER {event} ON acp_launch_presets BEGIN
+                       INSERT INTO sync_outbox (id,entity_key,object_json,created_at)
+                       VALUES ('acp_preset:' || {row}.id,'acp_preset:' || {row}.id,hex(randomblob(16)),strftime('%s','now'))
+                       ON CONFLICT(id) DO UPDATE SET object_json=excluded.object_json,created_at=excluded.created_at;
+                     END;"
+                );
+                tx.execute_batch(&trigger)?;
+            }
+            tx.execute_batch("PRAGMA user_version = 41;")?;
+            tx.commit()?;
+        }
+        if version < 42 {
+            // "Always allow" rules for an agent's permission requests (ADR-9).
+            // Local only: nothing queues them for sync, so they never leave this machine.
+            let tx = connection.transaction()?;
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS acp_permission_rules (
+                   id TEXT PRIMARY KEY NOT NULL,
+                   project_key TEXT NOT NULL,
+                   tool_id TEXT NOT NULL,
+                   tool_kind TEXT NOT NULL,
+                   command_prefix TEXT,
+                   label TEXT NOT NULL,
+                   created_at INTEGER NOT NULL
+                 );
+                 CREATE INDEX IF NOT EXISTS idx_acp_permission_rules_scope
+                   ON acp_permission_rules(project_key, tool_id, tool_kind);
+                 PRAGMA user_version = 42;",
+            )?;
+            tx.commit()?;
+        }
+        if version < 43 {
+            // Mobile remote control configuration, paired devices, offline notification channels,
+            // and bounded audit trail (ADR-6). Strictly local-only: no sync_outbox triggers so
+            // device keys, relay settings, notification channels, and audit records never enter sync.
+            let tx = connection.transaction()?;
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS remote_mobile_config (
+                   singleton INTEGER PRIMARY KEY NOT NULL CHECK(singleton = 1),
+                   enabled INTEGER NOT NULL DEFAULT 0,
+                   bind_port INTEGER NOT NULL DEFAULT 37219,
+                   keep_awake INTEGER NOT NULL DEFAULT 0,
+                   allow_persistent_rules INTEGER NOT NULL DEFAULT 0,
+                   host_name TEXT NOT NULL DEFAULT '',
+                   host_id TEXT NOT NULL DEFAULT '',
+                   host_pubkey_b64 TEXT NOT NULL DEFAULT '',
+                   tunnel_url TEXT NOT NULL DEFAULT '',
+                   relay_url TEXT NOT NULL DEFAULT '',
+                   relay_room_id TEXT NOT NULL DEFAULT '',
+                   relay_token_credential_id TEXT NOT NULL DEFAULT '',
+                   notify_always_external INTEGER NOT NULL DEFAULT 0,
+                   updated_at INTEGER NOT NULL DEFAULT 0
+                 );
+                 CREATE TABLE IF NOT EXISTS remote_mobile_devices (
+                   device_id TEXT PRIMARY KEY NOT NULL,
+                   name TEXT NOT NULL,
+                   platform TEXT NOT NULL,
+                   pubkey_b64 TEXT NOT NULL,
+                   permission_level TEXT NOT NULL CHECK(permission_level IN ('readonly', 'control')),
+                   created_at INTEGER NOT NULL,
+                   last_seen_at INTEGER NOT NULL,
+                   last_transport TEXT,
+                   revoked_at INTEGER
+                 );
+                 CREATE INDEX IF NOT EXISTS idx_remote_mobile_devices_active
+                   ON remote_mobile_devices(revoked_at, last_seen_at DESC);
+                 CREATE TABLE IF NOT EXISTS remote_notify_channels (
+                   channel_id TEXT PRIMARY KEY NOT NULL,
+                   kind TEXT NOT NULL CHECK(kind IN ('webhook', 'ntfy', 'bark')),
+                   name TEXT NOT NULL,
+                   endpoint_url TEXT NOT NULL,
+                   credential_id TEXT,
+                   enabled INTEGER NOT NULL DEFAULT 1,
+                   events_json TEXT NOT NULL CHECK(json_valid(events_json)),
+                   last_status TEXT,
+                   last_error TEXT,
+                   last_sent_at INTEGER,
+                   created_at INTEGER NOT NULL
+                 );
+                 CREATE TABLE IF NOT EXISTS remote_mobile_audit (
+                   id TEXT PRIMARY KEY NOT NULL,
+                   timestamp INTEGER NOT NULL,
+                   event_kind TEXT NOT NULL,
+                   outcome TEXT NOT NULL,
+                   device_id TEXT,
+                   device_name TEXT,
+                   transport TEXT,
+                   action TEXT,
+                   session_id TEXT,
+                   reason_code TEXT
+                 );
+                 CREATE INDEX IF NOT EXISTS idx_remote_mobile_audit_ts
+                   ON remote_mobile_audit(timestamp DESC, id DESC);
+                 PRAGMA user_version = 43;",
+            )?;
+            tx.commit()?;
+        }
+        if version < 44 {
+            // Local-only persisted ACP turn checkpoints (R3). Strictly local-only:
+            // Git tree OIDs and local repository paths must never enter sync_outbox.
+            let tx = connection.transaction()?;
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS acp_turn_checkpoints (
+                   id INTEGER PRIMARY KEY AUTOINCREMENT,
+                   session_id TEXT NOT NULL,
+                   native_session_id TEXT,
+                   directory TEXT NOT NULL,
+                   turn_id TEXT NOT NULL,
+                   prompt_preview TEXT NOT NULL DEFAULT '',
+                   before_tree_oid TEXT NOT NULL,
+                   after_tree_oid TEXT,
+                   changed_paths_json TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(changed_paths_json)),
+                   external_before_json TEXT NOT NULL DEFAULT '[]' CHECK(json_valid(external_before_json)),
+                   created_at INTEGER NOT NULL
+                 );
+                 CREATE UNIQUE INDEX IF NOT EXISTS idx_acp_turn_checkpoints_session_turn
+                   ON acp_turn_checkpoints(session_id, turn_id);
+                 CREATE INDEX IF NOT EXISTS idx_acp_turn_checkpoints_native_dir
+                   ON acp_turn_checkpoints(native_session_id, directory, created_at ASC, id ASC);
+                 CREATE INDEX IF NOT EXISTS idx_acp_turn_checkpoints_dir
+                   ON acp_turn_checkpoints(directory, created_at DESC, id DESC);
+                 PRAGMA user_version = 44;",
+            )?;
+            tx.commit()?;
+        }
+        let now = crate::prompts::timestamp();
+        crate::secrets::audit::prune(&connection, now)?;
+        crate::mobile_remote::storage::prune_audit(&connection, i64::try_from(now).unwrap_or(0))?;
+        Ok(Self {
+            connection: Mutex::new(connection),
+            read_path: (path != Path::new(":memory:") && !path.as_os_str().is_empty())
+                .then(|| path.to_owned()),
+        })
+    }
+
+    pub(crate) fn path(&self) -> Option<&Path> {
+        self.read_path.as_deref()
+    }
+
+    /// An independent WAL snapshot lets history reports and session browsing
+    /// run while the scanner commits batches on the shared writer connection.
+    pub fn with_read_connection<T>(
+        &self,
+        action: impl FnOnce(&Connection) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let Some(path) = &self.read_path else {
+            return self.with_connection(|conn| action(conn));
+        };
+        let mut conn =
+            Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+                .map_err(|error| error.to_string())?;
+        let snapshot = conn.transaction().map_err(|error| error.to_string())?;
+        action(&snapshot)
+    }
+
+    pub fn with_connection<T>(
+        &self,
+        action: impl FnOnce(&mut Connection) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let mut connection = self.connection.lock().map_err(|_| "数据库暂时不可用")?;
+        action(&mut connection)
+    }
+
+    pub fn preferences(&self) -> Result<Preferences, String> {
+        let conn = self.connection.lock().map_err(|_| "数据库暂时不可用")?;
+        Self::read_preferences(&conn)
+    }
+
+    fn read_preferences(conn: &Connection) -> Result<Preferences, String> {
+        let value: Option<String> = conn
+            .query_row(
+                "SELECT value FROM app_settings WHERE key = 'preferences'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|_| "无法读取本机设置")?;
+        match value {
+            Some(json) => {
+                let preferences: Preferences =
+                    serde_json::from_str(&json).map_err(|_| "本机设置格式无法识别")?;
+                if preferences.schema_version != 1 {
+                    return Err("本机设置版本暂不支持".to_string());
+                }
+                Ok(preferences)
+            }
+            None => Ok(Preferences::default()),
+        }
+    }
+
+    pub fn update_preferences(
+        &self,
+        update: impl FnOnce(&mut Preferences),
+    ) -> Result<Preferences, String> {
+        let mut conn = self.connection.lock().map_err(|_| "数据库暂时不可用")?;
+        let mut preferences = Self::read_preferences(&conn)?;
+        update(&mut preferences);
+        let json = serde_json::to_string(&preferences).map_err(|_| "无法整理设置")?;
+        let tx = conn.transaction().map_err(|_| "无法保存本机设置")?;
+        tx.execute(
+            "INSERT INTO app_settings (key, value) VALUES ('preferences', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![json],
+        )
+        .map_err(|_| "无法保存本机设置")?;
+        tx.commit().map_err(|_| "无法完成本机设置保存")?;
+        Ok(preferences)
+    }
+}
+
+#[cfg(test)]
+struct TestTemplate {
+    file_bytes: Vec<u8>,
+    schema_sql: String,
+}
+
+#[cfg(test)]
+fn test_template() -> &'static TestTemplate {
+    static TEMPLATE: std::sync::OnceLock<TestTemplate> = std::sync::OnceLock::new();
+    TEMPLATE.get_or_init(|| {
+        let dir = tempfile::tempdir().expect("create database template tempdir");
+        let path = dir.path().join("template.db");
+        let db = Database::open_uncached(&path).expect("migrate template database");
+        let schema_sql = db
+            .with_connection(|conn| {
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT sql FROM sqlite_master
+                         WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%'
+                         ORDER BY CASE type
+                           WHEN 'table' THEN 0
+                           WHEN 'index' THEN 1
+                           WHEN 'trigger' THEN 2
+                           ELSE 3
+                         END, rowid",
+                    )
+                    .map_err(|error| error.to_string())?;
+                let rows = stmt
+                    .query_map([], |row| row.get::<_, String>(0))
+                    .map_err(|error| error.to_string())?;
+                let mut sql = String::new();
+                for statement in rows {
+                    sql.push_str(&statement.map_err(|error| error.to_string())?);
+                    sql.push_str(";\n");
+                }
+                sql.push_str(&format!("PRAGMA user_version = {LATEST_VERSION};\n"));
+                conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA journal_mode = DELETE;")
+                    .map_err(|error| error.to_string())?;
+                Ok(sql)
+            })
+            .expect("export template schema");
+        drop(db);
+        let file_bytes = std::fs::read(&path).expect("read template database bytes");
+        TestTemplate {
+            file_bytes,
+            schema_sql,
+        }
+    })
+}
+
+/// Latest-schema fixtures that reconstruct an older database must remove later
+/// organization tables too. This helper is test-only; production migrations keep
+/// strict CREATE TABLE checks and never repair a contradictory user_version.
+#[cfg(test)]
+pub(crate) fn remove_later_fixture_tables(conn: &Connection, target_version: u32) -> rusqlite::Result<()> {
+    if target_version < 44 {
+        conn.execute_batch("DROP TABLE IF EXISTS acp_turn_checkpoints;")?;
+    }
+    if target_version < 43 {
+        for table in [
+            "remote_mobile_audit",
+            "remote_notify_channels",
+            "remote_mobile_devices",
+            "remote_mobile_config",
+        ] {
+            conn.execute_batch(&format!("DROP TABLE IF EXISTS {table};"))?;
+        }
+    }
+    if target_version < 42 {
+        conn.execute_batch("DROP TABLE IF EXISTS acp_permission_rules;")?;
+    }
+    if target_version < 41 {
+        conn.execute_batch("DROP TABLE IF EXISTS acp_launch_presets;")?;
+    }
+    if target_version < 40 {
+        conn.execute_batch("ALTER TABLE history_usage DROP COLUMN native_cost_usd;")?;
+    }
+    if target_version < 39 {
+        conn.execute_batch("DROP TABLE IF EXISTS secret_direct_reads;")?;
+    }
+    if target_version < 36 {
+        conn.execute_batch("DROP TABLE IF EXISTS remote_host_links;")?;
+    }
+    if target_version < 35 {
+        for table in ["secret_audit", "secret_grants", "secret_installations", "secret_executors"] {
+            conn.execute_batch(&format!("DROP TABLE IF EXISTS {table};"))?;
+        }
+    }
+    if target_version < 34 {
+        conn.execute_batch("DROP TABLE IF EXISTS prompt_secrets;")?;
+    }
+    if target_version < 33 {
+        for table in ["prompt_batch_items", "prompt_usage", "prompt_metadata"] {
+            conn.execute_batch(&format!("DROP TABLE IF EXISTS {table};"))?;
+        }
+    }
+    if target_version < 32 {
+        // Children before parents while foreign-key enforcement remains enabled.
+        for table in ["workspace_sessions", "workspace_legacy_map", "workspace_member_locations", "workspace_members", "workspace_locations", "workspace_projects", "workspace_repositories"] {
+            conn.execute_batch(&format!("DROP TABLE IF EXISTS {table};"))?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn history_snapshot_does_not_block_writer_and_remains_consistent() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = super::Database::open(&temp.path().join("snapshot.db")).unwrap();
+        db.with_read_connection(|reader| {
+            let count: i64 = reader
+                .query_row("SELECT COUNT(*) FROM app_settings", [], |row| row.get(0))
+                .unwrap();
+            db.with_connection(|writer| {
+                writer
+                    .execute(
+                        "INSERT INTO app_settings VALUES ('snapshot-test', 'new')",
+                        [],
+                    )
+                    .unwrap();
+                Ok(())
+            })?;
+            let unchanged: i64 = reader
+                .query_row("SELECT COUNT(*) FROM app_settings", [], |row| row.get(0))
+                .unwrap();
+            assert_eq!(count, unchanged);
+            assert!(reader.execute("DELETE FROM app_settings", []).is_err());
+            Ok(())
+        })
+        .unwrap();
+        db.with_read_connection(|reader| {
+            assert_eq!(
+                reader
+                    .query_row(
+                        "SELECT value FROM app_settings WHERE key='snapshot-test'",
+                        [],
+                        |row| row.get::<_, String>(0)
+                    )
+                    .unwrap(),
+                "new"
+            );
+            Ok(())
+        })
+        .unwrap();
+    }
+    use super::*;
+    use crate::domain::{CliId, Theme};
+
+    #[test]
+    fn portable_tool_icons_survive_restart_theme_management_and_reset() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("icons.db");
+        let image = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aR2kAAAAASUVORK5CYII=";
+        let db = Database::open(&path).unwrap();
+        assert!(db.preferences().unwrap().tool_icons.is_empty());
+        db.update_preferences(|p| {
+            p.tool_icons.insert("future_cli".into(), image.into());
+        })
+        .unwrap();
+        db.update_preferences(|p| p.theme = Theme::Dark).unwrap();
+        db.update_preferences(|p| p.set_managed(&[CliId::Pi]))
+            .unwrap();
+        drop(db);
+        let db = Database::open(&path).unwrap();
+        let saved = db.preferences().unwrap();
+        assert_eq!(saved.tool_icons["future_cli"], image);
+        assert_eq!(saved.theme, Theme::Dark);
+        assert_eq!(saved.managed_tools, [CliId::Pi]);
+        db.update_preferences(|p| {
+            p.tool_icons.remove("future_cli");
+        })
+        .unwrap();
+        assert!(db.preferences().unwrap().tool_icons.is_empty());
+        assert_eq!(db.preferences().unwrap().theme, Theme::Dark);
+    }
+
+    #[test]
+    fn unknown_managed_id_survives_bootstrap_and_settings_update() {
+        let temp = tempfile::tempdir().unwrap();
+        let db = Database::open(&temp.path().join("prefs.db")).unwrap();
+        db.with_connection(|conn| {
+            conn.execute("INSERT INTO app_settings (key, value) VALUES ('preferences', ?1)",
+                [r#"{"schema_version":1,"managed_tools":["codex","future_cli"],"theme":"system"}"#])
+                .map_err(|error| error.to_string())?;
+            conn.execute("INSERT INTO native_profiles (id, tool, version, data) VALUES ('future-profile', 'future_cli', 1, ?1)",
+                [r#"{"id":"future-profile","tool":"future_cli","name":"Future","version":1}"#])
+                .map_err(|error| error.to_string())?;
+            Ok(())
+        }).unwrap();
+        let saved = db
+            .update_preferences(|preferences| preferences.theme = Theme::Dark)
+            .unwrap();
+        assert_eq!(saved.managed_tools, vec![CliId::Codex]);
+        assert_eq!(saved.unknown_managed_tools(), &["future_cli"]);
+        let updated = db
+            .update_preferences(|preferences| preferences.set_managed(&[CliId::Pi]))
+            .unwrap();
+        assert_eq!(updated.managed_tools, vec![CliId::Pi]);
+        assert_eq!(updated.unknown_managed_tools(), &["future_cli"]);
+        let raw: String = db
+            .with_connection(|conn| {
+                conn.query_row(
+                    "SELECT value FROM app_settings WHERE key = 'preferences'",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(|error| error.to_string())
+            })
+            .unwrap();
+        assert!(raw.contains("future_cli"));
+        let bootstrap = crate::domain::Bootstrap::new(db.preferences().unwrap());
+        let ipc = serde_json::to_string(&bootstrap).unwrap();
+        assert!(!ipc.contains("future_cli"));
+        let profile_count: i64 = db
+            .with_connection(|conn| {
+                conn.query_row(
+                    "SELECT COUNT(*) FROM native_profiles WHERE tool = 'future_cli'",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(|error| error.to_string())
+            })
+            .unwrap();
+        assert_eq!(profile_count, 1);
+    }
+
+    #[test]
+    fn settings_survive_reopening_database_including_empty_selection() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("cliora.db");
+        {
+            let db = Database::open(&path).unwrap();
+            let mut preferences = db.preferences().unwrap();
+            assert_eq!(preferences.managed_tools.len(), 5);
+            preferences.set_managed(&[]);
+            preferences.theme = Theme::Dark;
+            db.update_preferences(|p| *p = preferences).unwrap();
+        }
+        let db = Database::open(&path).unwrap();
+        let preferences = db.preferences().unwrap();
+        assert_eq!(preferences.theme, Theme::Dark);
+        assert!(preferences.managed_tools.is_empty());
+        let mut restored = preferences;
+        restored.set_managed(&[CliId::Pi, CliId::Codex]);
+        db.update_preferences(|p| *p = restored).unwrap();
+        assert_eq!(
+            db.preferences().unwrap().managed_tools,
+            vec![CliId::Codex, CliId::Pi]
+        );
+    }
+
+    #[test]
+    fn future_database_version_is_not_rewritten() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("cliora.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch("PRAGMA user_version = 99;").unwrap();
+        drop(conn);
+        let original = std::fs::read(&path).unwrap();
+        assert!(matches!(
+            Database::open(&path),
+            Err(OpenError::UnsupportedVersion(99))
+        ));
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        let conn = Connection::open(path).unwrap();
+        let version: u32 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(version, 99);
+    }
+
+    #[test]
+    fn existing_v1_database_gains_profile_tables_without_losing_preferences() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("cliora.db");
+        let connection = Connection::open(&path).unwrap();
+        connection.execute_batch("CREATE TABLE app_settings (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL); PRAGMA user_version = 1;").unwrap();
+        connection
+            .execute(
+                "INSERT INTO app_settings (key, value) VALUES ('preferences', ?1)",
+                [serde_json::to_string(&Preferences::default()).unwrap()],
+            )
+            .unwrap();
+        drop(connection);
+        let db = Database::open(&path).unwrap();
+        assert_eq!(db.preferences().unwrap(), Preferences::default());
+        db.with_connection(|conn| {
+            let version: u32 = conn
+                .query_row("PRAGMA user_version", [], |row| row.get(0))
+                .map_err(|e| e.to_string())?;
+            assert_eq!(version, LATEST_VERSION);
+            let count: i64 = conn
+                .query_row("SELECT COUNT(*) FROM native_profiles", [], |row| row.get(0))
+                .map_err(|e| e.to_string())?;
+            assert_eq!(count, 0);
+            let history_count: i64 = conn
+                .query_row("SELECT COUNT(*) FROM history_sessions", [], |row| {
+                    row.get(0)
+                })
+                .map_err(|e| e.to_string())?;
+            assert_eq!(history_count, 0);
+            let sync_count: i64 = conn
+                .query_row("SELECT COUNT(*) FROM sync_outbox", [], |row| row.get(0))
+                .map_err(|error| error.to_string())?;
+            assert_eq!(sync_count, 0);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn v33_database_gains_prompt_secrets_without_touching_prompts() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("cliora.db");
+        {
+            let db = Database::open(&path).unwrap();
+            crate::prompts::save(
+                &db,
+                &crate::prompts::PromptDraft {
+                    id: None,
+                    title: "kept prompt".into(),
+                    body: "existing body".into(),
+                    scope: crate::prompts::PromptScope::Global,
+                    tags: vec!["review".into()],
+                    expected_version: None,
+                },
+            )
+            .unwrap();
+            db.with_connection(|conn| {
+                // A pre-v34 database has neither the table nor the version.
+                super::remove_later_fixture_tables(conn, 33).map_err(|error| error.to_string())?;
+                conn.execute_batch("PRAGMA user_version = 33;").map_err(|error| error.to_string())?;
+                Ok(())
+            })
+            .unwrap();
+        }
+        let db = Database::open(&path).unwrap();
+        db.with_connection(|conn| {
+            let version: u32 = conn
+                .query_row("PRAGMA user_version", [], |row| row.get(0))
+                .map_err(|error| error.to_string())?;
+            assert_eq!(version, LATEST_VERSION);
+            let secrets: i64 = conn
+                .query_row("SELECT COUNT(*) FROM prompt_secrets", [], |row| row.get(0))
+                .map_err(|error| error.to_string())?;
+            assert_eq!(secrets, 0);
+            let body: String = conn
+                .query_row("SELECT body FROM library_items WHERE kind='prompt'", [], |row| row.get(0))
+                .map_err(|error| error.to_string())?;
+            assert_eq!(body, "existing body");
+            let metadata: i64 = conn
+                .query_row("SELECT COUNT(*) FROM prompt_metadata", [], |row| row.get(0))
+                .map_err(|error| error.to_string())?;
+            assert_eq!(metadata, 1);
+            Ok(())
+        })
+        .unwrap();
+        // The upgrade is idempotent when the database is opened again.
+        let db = Database::open(&path).unwrap();
+        db.with_connection(|conn| {
+            let version: u32 = conn
+                .query_row("PRAGMA user_version", [], |row| row.get(0))
+                .map_err(|error| error.to_string())?;
+            assert_eq!(version, LATEST_VERSION);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn v34_database_gains_broker_tables_without_losing_secret_metadata() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("cliora.db");
+        {
+            let db = Database::open(&path).unwrap();
+            db.with_connection(|conn| {
+                conn.execute(
+                    "INSERT INTO prompt_secrets(id,alias,credential_id,version,created_at,updated_at)
+                     VALUES('11111111-2222-4333-8444-555555555555','kept alias',
+                       'prompt-secret-11111111-2222-4333-8444-555555555555',1,1,1)",
+                    [],
+                )
+                .map_err(|error| error.to_string())?;
+                super::remove_later_fixture_tables(conn, 34).map_err(|error| error.to_string())?;
+                conn.execute_batch("PRAGMA user_version = 34;").map_err(|error| error.to_string())?;
+                Ok(())
+            })
+            .unwrap();
+        }
+        let db = Database::open(&path).unwrap();
+        db.with_connection(|conn| {
+            let version: u32 = conn
+                .query_row("PRAGMA user_version", [], |row| row.get(0))
+                .map_err(|error| error.to_string())?;
+            assert_eq!(version, LATEST_VERSION);
+            // Pre-existing secret metadata survives; grants start empty because a
+            // database from v34 never recorded one.
+            let (alias, grants): (String, i64) = (
+                conn.query_row("SELECT alias FROM prompt_secrets", [], |row| row.get(0))
+                    .map_err(|error| error.to_string())?,
+                conn.query_row("SELECT COUNT(*) FROM secret_grants", [], |row| row.get(0))
+                    .map_err(|error| error.to_string())?,
+            );
+            assert_eq!(alias, "kept alias");
+            assert_eq!(grants, 0);
+            for table in ["secret_executors", "secret_installations", "secret_audit", "secret_direct_reads"] {
+                let count: i64 = conn
+                    .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| row.get(0))
+                    .map_err(|error| error.to_string())?;
+                assert_eq!(count, 0);
+            }
+            Ok(())
+        })
+        .unwrap();
+        // Reopening an already-migrated database is a no-op.
+        let db = Database::open(&path).unwrap();
+        db.with_connection(|conn| {
+            let version: u32 = conn
+                .query_row("PRAGMA user_version", [], |row| row.get(0))
+                .map_err(|error| error.to_string())?;
+            assert_eq!(version, LATEST_VERSION);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn v35_database_gains_the_host_link_table_without_touching_targets() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("cliora.db");
+        {
+            let db = Database::open(&path).unwrap();
+            db.with_connection(|conn| {
+                conn.execute(
+                    "INSERT INTO remote_targets
+                       (id,name,host,port,user_name,auth_method,identity_file,ssh_config,default_path,enabled,created_at,updated_at)
+                     VALUES ('host-a','prod','example.test',22,'deploy','password',NULL,NULL,'/srv/app',1,10,10)",
+                    [],
+                )
+                .map_err(|error| error.to_string())?;
+                super::remove_later_fixture_tables(conn, 35)
+                    .map_err(|error| error.to_string())?;
+                conn.execute_batch("PRAGMA user_version = 35;")
+                    .map_err(|error| error.to_string())?;
+                Ok(())
+            })
+            .unwrap();
+        }
+        let db = Database::open(&path).unwrap();
+        db.with_connection(|conn| {
+            let version: u32 = conn
+                .query_row("PRAGMA user_version", [], |row| row.get(0))
+                .map_err(|error| error.to_string())?;
+            assert_eq!(version, LATEST_VERSION);
+            // 迁移只建关联表：不自动关联已有主机，也不改写目标行或其修订。
+            let links: i64 = conn
+                .query_row("SELECT COUNT(*) FROM remote_host_links", [], |row| row.get(0))
+                .map_err(|error| error.to_string())?;
+            assert_eq!(links, 0);
+            let (name, updated_at): (String, i64) = conn
+                .query_row(
+                    "SELECT name, updated_at FROM remote_targets WHERE id='host-a'",
+                    [],
+                    |row| Ok((row.get(0)?, row.get(1)?)),
+                )
+                .map_err(|error| error.to_string())?;
+            assert_eq!(name, "prod");
+            assert_eq!(updated_at, 10);
+            Ok(())
+        })
+        .unwrap();
+    }
+
+    #[test]
+    fn uncached_fresh_disk_migration_matches_test_template() {
+        let directory = tempfile::tempdir().unwrap();
+        let uncached = Database::open_uncached(&directory.path().join("uncached.db")).unwrap();
+        let templated_disk = Database::open(&directory.path().join("templated.db")).unwrap();
+        let templated_mem = Database::open(Path::new(":memory:")).unwrap();
+
+        let schema = |db: &Database| -> (u32, Vec<(String, String, String)>) {
+            db.with_connection(|conn| {
+                let version: u32 = conn
+                    .query_row("PRAGMA user_version", [], |row| row.get(0))
+                    .map_err(|error| error.to_string())?;
+                let mut stmt = conn
+                    .prepare(
+                        "SELECT type, name, sql FROM sqlite_master
+                         WHERE sql IS NOT NULL AND name NOT LIKE 'sqlite_%'
+                         ORDER BY type, name",
+                    )
+                    .map_err(|error| error.to_string())?;
+                let rows = stmt
+                    .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))
+                    .map_err(|error| error.to_string())?;
+                let mut items = Vec::new();
+                for row in rows {
+                    items.push(row.map_err(|error| error.to_string())?);
+                }
+                Ok((version, items))
+            })
+            .unwrap()
+        };
+
+        let expected = schema(&uncached);
+        assert_eq!(expected.0, LATEST_VERSION);
+        assert_eq!(schema(&templated_disk), expected);
+        assert_eq!(schema(&templated_mem), expected);
+    }
+
+    #[test]
+    fn v42_database_migrates_to_v43_with_local_only_mobile_remote_tables() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("cliora-v42.db");
+        {
+            let db = Database::open(&path).unwrap();
+            db.with_connection(|conn| {
+                conn.execute(
+                    "INSERT INTO acp_permission_rules
+                       (id, project_key, tool_id, tool_kind, command_prefix, label, created_at)
+                     VALUES ('rule-1', '/repo', 'codex', 'bash', 'cargo test', 'Allow tests', 100)",
+                    [],
+                )
+                .map_err(|error| error.to_string())?;
+                super::remove_later_fixture_tables(conn, 42)
+                    .map_err(|error| error.to_string())?;
+                conn.execute_batch("PRAGMA user_version = 42;")
+                    .map_err(|error| error.to_string())?;
+                Ok(())
+            })
+            .unwrap();
+        }
+
+        let db = Database::open(&path).unwrap();
+        db.with_connection(|conn| {
+            let version: u32 = conn
+                .query_row("PRAGMA user_version", [], |row| row.get(0))
+                .map_err(|error| error.to_string())?;
+            assert_eq!(version, LATEST_VERSION);
+
+            // Existing v42 data survives untouched.
+            let rule_label: String = conn
+                .query_row(
+                    "SELECT label FROM acp_permission_rules WHERE id = 'rule-1'",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(|error| error.to_string())?;
+            assert_eq!(rule_label, "Allow tests");
+
+            // All 4 v43 tables exist and have zero sync_outbox triggers (strictly local-only).
+            for table in [
+                "remote_mobile_config",
+                "remote_mobile_devices",
+                "remote_notify_channels",
+                "remote_mobile_audit",
+            ] {
+                let count: i64 = conn
+                    .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| row.get(0))
+                    .map_err(|error| error.to_string())?;
+                assert_eq!(count, 0);
+
+                let triggers: i64 = conn
+                    .query_row(
+                        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND tbl_name = ?1",
+                        params![table],
+                        |row| row.get(0),
+                    )
+                    .map_err(|error| error.to_string())?;
+                assert_eq!(triggers, 0, "table {table} must remain local-only without sync triggers");
+            }
+            Ok(())
+        })
+        .unwrap();
+
+        // Higher user_version must fail closed.
+        let future_version = LATEST_VERSION + 1;
+        {
+            let conn = Connection::open(&path).unwrap();
+            conn.execute_batch(&format!("PRAGMA user_version = {future_version};"))
+                .unwrap();
+        }
+        assert!(matches!(
+            Database::open(&path),
+            Err(OpenError::UnsupportedVersion(v)) if v == future_version
+        ));
+    }
+
+    #[test]
+    fn v43_database_migrates_to_v44_with_local_only_acp_turn_checkpoints() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("cliora-v43.db");
+        {
+            let db = Database::open(&path).unwrap();
+            db.with_connection(|conn| {
+                conn.execute(
+                    "INSERT INTO remote_mobile_config (singleton, enabled, host_name)
+                     VALUES (1, 1, 'desk-host')",
+                    [],
+                )
+                .map_err(|error| error.to_string())?;
+                super::remove_later_fixture_tables(conn, 43)
+                    .map_err(|error| error.to_string())?;
+                conn.execute_batch("PRAGMA user_version = 43;")
+                    .map_err(|error| error.to_string())?;
+                Ok(())
+            })
+            .unwrap();
+        }
+
+        let db = Database::open(&path).unwrap();
+        db.with_connection(|conn| {
+            let version: u32 = conn
+                .query_row("PRAGMA user_version", [], |row| row.get(0))
+                .map_err(|error| error.to_string())?;
+            assert_eq!(version, LATEST_VERSION);
+
+            // Existing v43 data survives untouched.
+            let host_name: String = conn
+                .query_row(
+                    "SELECT host_name FROM remote_mobile_config WHERE singleton = 1",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(|error| error.to_string())?;
+            assert_eq!(host_name, "desk-host");
+
+            // acp_turn_checkpoints exists and has zero sync_outbox triggers (strictly local-only).
+            let count: i64 = conn
+                .query_row("SELECT COUNT(*) FROM acp_turn_checkpoints", [], |row| row.get(0))
+                .map_err(|error| error.to_string())?;
+            assert_eq!(count, 0);
+
+            let triggers: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'trigger' AND tbl_name = 'acp_turn_checkpoints'",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(|error| error.to_string())?;
+            assert_eq!(triggers, 0, "acp_turn_checkpoints must remain local-only without sync triggers");
+            Ok(())
+        })
+        .unwrap();
+    }
+}

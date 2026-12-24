@@ -1,0 +1,38 @@
+{
+  "recordedAt": "2026-12-19",
+  "platform": "windows-x64",
+  "method": "initialize",
+  "cli": "copilot",
+  "args": [
+    "--acp",
+    "--stdio"
+  ],
+  "protocolVersion": 1,
+  "agentInfo": {
+    "name": "Copilot",
+    "title": "Copilot",
+    "version": "1.0.129"
+  },
+  "agentCapabilities": {
+    "auth": {
+      "logout": {}
+    },
+    "loadSession": true,
+    "mcpCapabilities": {
+      "http": true,
+      "sse": true
+    },
+    "promptCapabilities": {
+      "image": true,
+      "audio": false,
+      "embeddedContext": true
+    },
+    "sessionCapabilities": {
+      "close": {},
+      "list": {}
+    }
+  },
+  "authMethodIds": [
+    "copilot-login"
+  ]
+}

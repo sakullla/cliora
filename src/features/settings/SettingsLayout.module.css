@@ -1,0 +1,517 @@
+/* Centered modal settings workspace: single-layer navigation, instant search, independent scrollable stage. */
+
+.modal {
+  width: min(1040px, calc(100vw - var(--space-10)));
+  height: min(760px, calc(100dvh - var(--space-10)));
+  max-width: none;
+  max-height: none;
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: var(--dialog-radius);
+  background: var(--bg);
+  color: var(--text);
+  box-shadow: var(--shadow-lg);
+  overflow: hidden;
+}
+.modal[open] {
+  display: flex;
+  flex-direction: column;
+  animation: dialog-in var(--medium) var(--ease);
+}
+.modal:focus,
+.modal:focus-visible {
+  outline: none;
+}
+.modal::backdrop {
+  background: var(--overlay);
+  backdrop-filter: blur(var(--dialog-backdrop-blur));
+  animation: fade-in var(--medium) var(--ease);
+}
+@media (prefers-reduced-motion: reduce) {
+  .modal[open],
+  .modal::backdrop {
+    animation: none;
+  }
+}
+
+.shell {
+  display: grid;
+  grid-template-columns: 224px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+/* ---------- Left navigation rail ---------- */
+.sidebar {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2_5);
+  min-width: 0;
+  min-height: 0;
+  padding: var(--space-3_5) var(--space-2_5);
+  border-right: 1px solid var(--line);
+  background: var(--sidebar);
+}
+
+.railTop {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding: 0 var(--space-1_5);
+}
+
+.brandRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.brandBadge {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+
+.modalTitle {
+  margin: 0;
+  font-size: var(--fs-heading);
+  font-weight: var(--fw-bold);
+  letter-spacing: -.015em;
+  color: var(--text);
+}
+
+.mobileClose {
+  display: none;
+}
+
+/* Category tabs */
+.navWrap {
+  position: relative;
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+.nav {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.list {
+  display: grid;
+  gap: var(--space-0_5);
+}
+/* The global button reset centers content; navigation rows start every glyph on one left edge. */
+.item {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: var(--space-2);
+  width: 100%;
+  min-width: 0;
+  height: auto;
+  min-height: 0;
+  padding: var(--space-1_5) var(--space-2);
+  border: 0;
+  border-radius: var(--radius);
+  background: transparent;
+  box-shadow: none;
+  color: var(--text-2);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+.item:hover {
+  background: var(--row-hover);
+  color: var(--text);
+}
+.item:focus-visible {
+  outline: var(--focus-ring);
+  outline-offset: -2px;
+}
+.item[aria-selected='true'] {
+  background: var(--sidebar-active);
+  color: var(--text);
+  box-shadow: var(--sidebar-active-ring);
+}
+.glyph {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  color: var(--text-3);
+  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+.item[aria-selected='true'] .glyph {
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+.text {
+  display: grid;
+  flex: 1;
+  gap: 1px;
+  min-width: 0;
+}
+.text strong {
+  overflow: hidden;
+  font-size: var(--fs-control);
+  font-weight: var(--fw-semibold);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* Hints wrap to at most two lines; the full text stays in the row's title. */
+.text small {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+  color: var(--text-3);
+  font-size: var(--fs-micro);
+  line-height: 1.4;
+  white-space: normal;
+}
+
+/* ---------- Right content stage ---------- */
+.stage {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--bg);
+}
+
+.stageHead {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+  flex: none;
+  padding: var(--space-3_5) var(--space-5) var(--space-3);
+  border-bottom: 1px solid var(--line);
+  background: var(--surface);
+}
+.stageCopy {
+  display: grid;
+  gap: var(--space-0_5);
+  min-width: 0;
+}
+.stageTitle {
+  font-family: var(--font-display);
+  font-size: var(--fs-heading);
+  font-weight: var(--fw-bold);
+  letter-spacing: -.015em;
+  line-height: 1.25;
+  color: var(--text);
+}
+.stageHint {
+  margin: 0;
+  color: var(--text-3);
+  font-size: var(--fs-caption);
+  line-height: 1.45;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.body {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  overscroll-behavior: contain;
+  /* Sticky children (group headers, editor action bars) offset by these to reach the scrollport edge:
+     sticky insets are measured from the scroller's content box, not its padding edge. */
+  --settings-scroll-pad-top: var(--space-4);
+  --settings-scroll-pad-bottom: var(--space-6);
+  padding: var(--settings-scroll-pad-top) var(--space-5) var(--settings-scroll-pad-bottom);
+  /* Anchors and focused cards land below the stage header with their top edge visible. */
+  scroll-padding-top: var(--space-4);
+}
+/* Keeps Home/End moving the caret in a field; see .guide-dialog-body in components.css. */
+.body:has(:is(input, textarea):focus) {
+  overscroll-behavior: auto;
+}
+/* Once scrolled, content fades out under the stage header instead of being cut hard.
+   A stuck group header already gives a clean edge, so the fade never washes out its top strip. */
+.body[data-scrolled='true']:not([data-header-stuck]) {
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 var(--space-2));
+  mask-image: linear-gradient(to bottom, transparent 0, #000 var(--space-2));
+}
+
+.panel {
+  display: grid;
+  align-content: start;
+  gap: var(--space-3_5);
+  min-width: 0;
+}
+
+/* ---------- In-panel secondary view ---------- */
+.subView {
+  display: grid;
+  align-content: start;
+  gap: var(--space-3_5);
+  min-width: 0;
+}
+.subHead {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+}
+.backBtn {
+  flex: none;
+  margin-top: var(--space-0_5);
+}
+.subCopy {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.subCopy h2 {
+  font-size: var(--fs-heading);
+  font-weight: var(--fw-semibold);
+}
+.subCopy p {
+  color: var(--text-2);
+  font-size: var(--fs-body);
+}
+
+/* ---------- Instant cross-category search results ---------- */
+.searchPane {
+  display: grid;
+  gap: var(--space-3);
+  min-width: 0;
+}
+.resultList {
+  display: grid;
+  gap: var(--space-2);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.resultRow,
+.resultRow:hover:not(:disabled) {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  width: 100%;
+  min-width: 0;
+  height: auto;
+  padding: var(--space-2_5) var(--space-3_5);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+  color: var(--text);
+  text-align: left;
+  box-shadow: none;
+  transition: border-color var(--fast) var(--ease), background-color var(--fast) var(--ease);
+}
+.resultRow:hover:not(:disabled),
+.resultRow[data-active] {
+  border-color: var(--accent-line);
+  background: var(--surface-2);
+}
+.resultRow[data-active] {
+  box-shadow: inset 2px 0 0 var(--accent);
+}
+.resultIcon {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 34px;
+  height: 34px;
+  border-radius: var(--radius);
+  background: var(--surface-2);
+  color: var(--accent);
+}
+.resultBody {
+  display: grid;
+  gap: var(--space-0_5);
+  flex: 1;
+  min-width: 0;
+}
+.resultHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+.resultHead strong {
+  font-size: var(--fs-body);
+  font-weight: var(--fw-semibold);
+  color: var(--text);
+}
+.resultBody small {
+  color: var(--text-2);
+  font-size: var(--fs-caption);
+  line-height: 1.5;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.resultAction {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex: none;
+  color: var(--text-3);
+  font-size: var(--fs-caption);
+  font-weight: var(--fw-medium);
+}
+.resultRow[data-active] .resultAction {
+  color: var(--accent);
+}
+.mark {
+  padding: 0 var(--space-0_5);
+  border-radius: var(--radius-xs);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-weight: var(--fw-semibold);
+  text-decoration: none;
+}
+
+.searchEmpty {
+  display: grid;
+  justify-items: center;
+  gap: var(--space-2);
+  padding: var(--space-10) var(--space-6);
+  border: 1px dashed var(--line-strong);
+  border-radius: var(--radius-xl);
+  background: var(--surface);
+  text-align: center;
+}
+.searchEmptyGlyph {
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border-radius: var(--radius-lg);
+  background: var(--surface-2);
+  color: var(--text-3);
+}
+.searchEmpty strong {
+  font-size: var(--fs-title);
+  font-weight: var(--fw-semibold);
+  color: var(--text);
+}
+.searchEmpty p {
+  margin: 0;
+  max-width: 42ch;
+  color: var(--text-2);
+  font-size: var(--fs-control);
+  line-height: 1.55;
+}
+
+/* ---------- Narrow viewport: top search + horizontal pill tabs ---------- */
+@media (max-width: 780px) {
+  .modal {
+    width: calc(100vw - var(--space-4));
+    height: calc(100dvh - var(--space-4));
+    border-radius: var(--dialog-radius);
+  }
+  .shell {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  .sidebar {
+    gap: var(--space-2_5);
+    padding: var(--space-3) var(--space-4) var(--space-2_5);
+    border-right: 0;
+    border-bottom: 1px solid var(--line);
+  }
+  .mobileClose {
+    display: grid;
+  }
+  .desktopClose {
+    display: none;
+  }
+  .stageHead {
+    padding: var(--space-2_5) var(--space-4);
+  }
+  .stageHint {
+    white-space: normal;
+  }
+  .navWrap {
+    flex: none;
+    margin: 0 calc(var(--space-4) * -1);
+    overflow: hidden;
+  }
+  .navWrap::before,
+  .navWrap::after {
+    content: '';
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    width: 28px;
+    pointer-events: none;
+    z-index: 1;
+    opacity: 0;
+    transition: opacity var(--fast) var(--ease);
+  }
+  .navWrap::before {
+    left: 0;
+    background: linear-gradient(to right, var(--sidebar) 18%, transparent);
+  }
+  .navWrap::after {
+    right: 0;
+    background: linear-gradient(to left, var(--sidebar) 18%, transparent);
+  }
+  .navWrap[data-fade-left='true']::before {
+    opacity: 1;
+  }
+  .navWrap[data-fade-right='true']::after {
+    opacity: 1;
+  }
+  .nav {
+    margin: 0;
+    padding: 0 var(--space-4);
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+  }
+  .nav::-webkit-scrollbar {
+    display: none;
+  }
+  .list {
+    display: flex;
+    gap: var(--space-1_5);
+    width: max-content;
+  }
+  .item {
+    flex: none;
+    width: auto;
+    padding: var(--space-1_5) var(--space-2_5);
+    white-space: nowrap;
+  }
+  .glyph {
+    width: 24px;
+    height: 24px;
+  }
+  .text strong {
+    overflow: visible;
+  }
+  .text small {
+    display: none;
+  }
+  .body {
+    padding: var(--settings-scroll-pad-top) var(--space-4) var(--settings-scroll-pad-bottom);
+  }
+}

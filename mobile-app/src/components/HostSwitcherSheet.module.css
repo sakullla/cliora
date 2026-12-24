@@ -1,0 +1,107 @@
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+}
+
+.row {
+  width: 100%;
+  min-height: var(--touch-min);
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-2_5) var(--space-3);
+  border-radius: var(--radius-xl);
+  text-align: left;
+  transition: background var(--fast) var(--ease);
+}
+
+.row:active {
+  background: var(--surface-pressed);
+}
+
+.rowActive {
+  background: var(--surface-2);
+}
+
+.dot {
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-pill);
+  flex-shrink: 0;
+}
+
+.dotOnline {
+  background: var(--accent);
+}
+
+.dotReconnecting {
+  background: var(--warning);
+}
+
+.dotOffline {
+  background: var(--text-3);
+  opacity: 0.5;
+}
+
+.meta {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0_5);
+}
+
+.name {
+  font-size: var(--fs-title);
+  font-weight: var(--fw-medium);
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sub {
+  font-size: var(--fs-caption);
+  color: var(--text-3);
+}
+
+.badge {
+  min-width: 20px;
+  height: 20px;
+  padding: 0 var(--space-1_5);
+  border-radius: var(--radius-pill);
+  background: var(--warning-soft);
+  color: var(--warning);
+  font-size: var(--fs-micro);
+  font-weight: var(--fw-semibold);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.check {
+  color: var(--accent);
+  display: inline-flex;
+}
+
+.addBtn {
+  margin-top: var(--space-3);
+  width: 100%;
+  min-height: var(--touch-min);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  border-radius: var(--radius-xl);
+  border: 1px dashed var(--control-line);
+  color: var(--text-2);
+  font-size: var(--fs-body);
+  font-weight: var(--fw-medium);
+  transition: background var(--fast) var(--ease), border-color var(--fast) var(--ease);
+}
+
+.addBtn:active {
+  background: var(--surface-2);
+  border-color: var(--control-line-hover);
+}

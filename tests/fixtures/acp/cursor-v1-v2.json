@@ -1,0 +1,74 @@
+{
+  "//": "Sanitized Cursor (cursor-agent acp) v1/v2 ACP dialect fixture: todo_write/create_plan, task subagent, ask_question prompt, _meta.cursor usage attribution, and schema-drift fallback.",
+  "todoWriteToolCall": {
+    "sessionUpdate": "tool_call",
+    "toolCallId": "cur-plan-1",
+    "title": "todo_write",
+    "kind": "other",
+    "status": "completed",
+    "_meta": { "cursor": { "toolName": "todo_write" } },
+    "rawInput": {
+      "overview": "Refactor ACP settings picker",
+      "todos": [
+        { "content": "Audit composer layout", "status": "completed", "priority": "high" },
+        { "content": "Wire permission profile pill", "status": "in_progress", "priority": "medium" }
+      ]
+    }
+  },
+  "subagentToolCall": {
+    "sessionUpdate": "tool_call",
+    "toolCallId": "cur-sub-call-1",
+    "title": "task",
+    "kind": "other",
+    "status": "completed",
+    "_meta": { "cursor": { "toolName": "task" } },
+    "rawInput": {
+      "description": "Search workspace adapters",
+      "subagent_type": "explore",
+      "model": "cursor-fast",
+      "prompt": "Enumerate ACP adapter capabilities"
+    },
+    "rawOutput": {
+      "subagentId": "cur-sub-42",
+      "summary": "Found 19 adapters in registry"
+    }
+  },
+  "askQuestionTool": {
+    "toolCallId": "cur-q-1",
+    "title": "ask_question",
+    "kind": "other",
+    "_meta": { "cursor": { "toolName": "ask_question" } },
+    "rawInput": {
+      "questions": [
+        {
+          "question": "Which runtime target should we verify first?",
+          "options": ["desktop", "companion"]
+        }
+      ]
+    }
+  },
+  "usageUpdate": {
+    "sessionUpdate": "usage_update",
+    "used": 18000,
+    "size": 128000,
+    "_meta": {
+      "cursor": {
+        "tier": "pro",
+        "subagentTokens": 2100,
+        "turnUsage": { "inputTokens": 14200, "outputTokens": 3800 },
+        "modelUsage": {
+          "cursor-fast": { "inputTokens": 14200, "outputTokens": 3800 }
+        }
+      }
+    }
+  },
+  "schemaDriftToolCall": {
+    "sessionUpdate": "tool_call",
+    "toolCallId": "cur-drift-1",
+    "title": "todo_write",
+    "kind": "other",
+    "status": "completed",
+    "_meta": { "cursor": { "toolName": "todo_write" } },
+    "rawInput": { "todos": [{ "unexpected": 123 }] }
+  }
+}

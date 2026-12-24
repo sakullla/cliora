@@ -1,0 +1,27 @@
+/* Tools & connections page globals.
+
+   Components style themselves through CSS modules; this file only owns the two
+   guarantees that have to hold for the page as a whole:
+
+   1. nothing inside the page may widen the layout past the window (the 760px
+      check covers the chrome, the capability tabs and the configuration rows);
+   2. long profile names and scopes keep their row actions reachable instead of
+      pushing them out of the board.
+
+   Selectors hook stable data attributes rather than hashed module classes, so a
+   component rename cannot silently drop the page-level guard. */
+
+[data-tools-page] {
+  min-width: 0;
+  overflow-x: clip;
+}
+
+[data-tools-page] :where([data-tools-chrome-head], [data-tools-taskbar], [data-tools-scope], [data-tools-board], [data-tools-live], [data-tools-row-head], [data-tools-row-actions]) {
+  min-width: 0;
+}
+
+@media (max-width: 760px) {
+  [data-tools-page] [data-tools-live] {
+    flex-wrap: wrap;
+  }
+}

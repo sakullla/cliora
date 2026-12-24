@@ -1,0 +1,431 @@
+.page {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+}
+
+.header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: calc(var(--safe-top) + var(--space-1)) var(--space-2) var(--space-1);
+  min-height: calc(var(--header-h) + var(--safe-top));
+  background: var(--surface-glass);
+  backdrop-filter: blur(12px);
+  border-bottom: 1px solid var(--line-subtle);
+  flex-shrink: 0;
+}
+
+.backBtn {
+  width: var(--touch-min);
+  height: var(--touch-min);
+  border-radius: var(--radius-pill);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text);
+}
+
+.backBtn:active {
+  background: var(--surface-2);
+}
+
+.headerTitle {
+  font-size: var(--fs-heading);
+  font-weight: var(--fw-semibold);
+  color: var(--text);
+}
+
+.headerSpacer {
+  width: var(--touch-min);
+}
+
+.body {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: var(--space-4) var(--space-4) calc(var(--safe-bottom) + var(--space-8));
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+}
+
+.group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.groupTitle {
+  padding: 0 var(--space-1);
+  font-size: var(--fs-caption);
+  font-weight: var(--fw-semibold);
+  color: var(--text-3);
+  letter-spacing: 0.01em;
+}
+
+.card {
+  background: var(--surface);
+  border-radius: var(--radius-2xl);
+  border: 1px solid var(--line);
+  overflow: hidden;
+}
+
+.emptyRow {
+  padding: var(--space-4);
+  font-size: var(--fs-body);
+  color: var(--text-3);
+  text-align: center;
+}
+
+.hostBlock {
+  border-bottom: 1px solid var(--line-subtle);
+}
+
+.hostRow {
+  display: flex;
+  align-items: center;
+}
+
+.hostMainBtn {
+  width: 100%;
+  min-height: 56px;
+  padding: var(--space-3) var(--space-3_5);
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  text-align: left;
+}
+
+.hostMainBtn:active {
+  background: var(--row-hover);
+}
+
+.dot {
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-pill);
+  flex-shrink: 0;
+}
+
+.dotOnline {
+  background: var(--accent);
+}
+
+.dotReconnecting {
+  background: var(--warning);
+}
+
+.dotOffline {
+  background: var(--text-3);
+  opacity: 0.5;
+}
+
+.hostInfo {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-0_5);
+}
+
+.hostName {
+  font-size: var(--fs-title);
+  font-weight: var(--fw-medium);
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hostMeta {
+  font-size: var(--fs-caption);
+  color: var(--text-3);
+}
+
+.activeCheck {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.chevron {
+  color: var(--text-3);
+  flex-shrink: 0;
+}
+
+.hostDetails {
+  padding: 0 var(--space-3_5) var(--space-3_5);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+}
+
+.hostActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.pillBtn {
+  min-height: var(--touch-compact);
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--control-line);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: var(--fs-control);
+  font-weight: var(--fw-medium);
+}
+
+.pillBtn:disabled {
+  opacity: 0.45;
+}
+
+.pillBtnPrimary {
+  background: var(--accent);
+  border-color: var(--accent);
+  color: var(--on-accent);
+}
+
+.pillBtnDanger {
+  background: var(--danger);
+  border-color: var(--danger);
+  color: var(--on-danger);
+}
+
+.advancedBox {
+  padding: var(--space-3);
+  border-radius: var(--radius-xl);
+  background: var(--surface-2);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.advLabel {
+  font-size: var(--fs-caption);
+  font-weight: var(--fw-semibold);
+  color: var(--text-2);
+}
+
+.routeRow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1_5);
+}
+
+.routeSelect {
+  min-height: var(--touch-compact);
+  padding: 0 var(--space-2);
+  border-radius: var(--radius);
+  border: 1px solid var(--control-line);
+  background: var(--surface);
+  font-size: var(--fs-caption);
+  color: var(--text);
+}
+
+.routeInput {
+  flex: 1;
+  min-width: 0;
+  min-height: var(--touch-compact);
+  padding: 0 var(--space-2_5);
+  border-radius: var(--radius);
+  border: 1px solid var(--control-line);
+  background: var(--surface);
+  font-family: var(--font-mono);
+  font-size: var(--fs-caption);
+  color: var(--text);
+}
+
+.routeDelBtn {
+  width: var(--touch-compact);
+  height: var(--touch-compact);
+  border-radius: var(--radius);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-3);
+}
+
+.routeError {
+  font-size: var(--fs-caption);
+  color: var(--danger);
+}
+
+.routeFooter {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: var(--space-1);
+}
+
+.linkBtn {
+  font-size: var(--fs-control);
+  font-weight: var(--fw-medium);
+  color: var(--accent-ink);
+  padding: var(--space-1) 0;
+}
+
+.dangerLink {
+  align-self: flex-start;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1_5);
+  font-size: var(--fs-control);
+  color: var(--danger);
+  padding: var(--space-1) 0;
+}
+
+.confirmRow {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  padding: var(--space-2_5) var(--space-3);
+  border-radius: var(--radius-lg);
+  background: var(--danger-soft);
+  border: 1px solid var(--danger-line);
+}
+
+.confirmText {
+  font-size: var(--fs-control);
+  color: var(--danger);
+}
+
+.confirmBtns {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-2);
+}
+
+.addHostRow {
+  width: 100%;
+  min-height: 48px;
+  padding: 0 var(--space-3_5);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  color: var(--accent-ink);
+  font-size: var(--fs-body);
+  font-weight: var(--fw-medium);
+}
+
+.addHostRow:active {
+  background: var(--accent-soft);
+}
+
+.settingRow {
+  min-height: 52px;
+  padding: var(--space-2_5) var(--space-3_5);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  border-bottom: 1px solid var(--line-subtle);
+}
+
+.settingRow:last-child {
+  border-bottom: 0;
+}
+
+.rowLabel {
+  font-size: var(--fs-body);
+  color: var(--text);
+}
+
+.segmented {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-2);
+  border: 1px solid var(--line-subtle);
+}
+
+.segBtn {
+  min-height: 30px;
+  padding: 0 var(--space-3);
+  border-radius: var(--radius-pill);
+  font-size: var(--fs-caption);
+  color: var(--text-2);
+  font-weight: var(--fw-medium);
+  transition: background var(--fast) var(--ease), color var(--fast) var(--ease);
+}
+
+.segActive {
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: var(--shadow-xs);
+}
+
+.toggleRow {
+  width: 100%;
+  min-height: 50px;
+  padding: var(--space-2_5) var(--space-3_5);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  border-bottom: 1px solid var(--line-subtle);
+  text-align: left;
+}
+
+.toggleRow:last-child {
+  border-bottom: 0;
+}
+
+.switch {
+  width: 44px;
+  height: 26px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-3);
+  padding: 2px;
+  display: inline-flex;
+  align-items: center;
+  transition: background var(--fast) var(--ease);
+  flex-shrink: 0;
+}
+
+.switchOn {
+  background: var(--accent);
+}
+
+.switchThumb {
+  width: 22px;
+  height: 22px;
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  box-shadow: var(--shadow-xs);
+  transition: transform var(--fast) var(--spring);
+}
+
+.switchOn .switchThumb {
+  transform: translateX(18px);
+}
+
+.deviceNameRow {
+  padding: var(--space-2_5) var(--space-3_5);
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  border-bottom: 1px solid var(--line-subtle);
+}
+
+.deviceInput {
+  flex: 1;
+  min-width: 0;
+  min-height: var(--touch-compact);
+  padding: 0 var(--space-2_5);
+  border-radius: var(--radius);
+  border: 1px solid var(--control-line);
+  background: var(--surface);
+  font-size: 16px;
+  color: var(--text);
+}
+
+.fpText {
+  font-family: var(--font-mono);
+  font-size: var(--fs-caption);
+  color: var(--text-3);
+}

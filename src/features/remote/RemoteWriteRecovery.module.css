@@ -1,0 +1,209 @@
+/* Remote write recovery dialog: host bar, human-readable receipt cards, clear restore preconditions. */
+
+.root {
+  display: grid;
+  gap: var(--space-3_5);
+  min-width: 0;
+}
+
+.hostBar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2_5) var(--space-3);
+  padding: var(--space-2_5) var(--space-3_5);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface-2);
+}
+
+.hostInfo {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2_5);
+  min-width: 0;
+}
+
+.hostGlyph {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: var(--radius-sm);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+
+.hostCopy {
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+}
+
+.hostCopy strong {
+  overflow: hidden;
+  color: var(--text);
+  font-size: var(--fs-control);
+  font-weight: var(--fw-semibold);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.hostCopy code {
+  overflow: hidden;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--text-3);
+  font-family: var(--font-mono);
+  font-size: var(--fs-micro);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.list {
+  display: grid;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.receipt {
+  display: grid;
+  gap: var(--space-2_5);
+  min-width: 0;
+  padding: var(--space-3_5);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--surface);
+}
+
+.receipt[data-unresolved='true'] {
+  border-color: var(--warning-line);
+}
+
+.receiptHead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.receiptTitle {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.receiptMeta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  color: var(--text-3);
+  font-size: var(--fs-micro);
+}
+
+.receiptMeta code {
+  padding: 0 var(--space-1_5);
+  border-radius: var(--radius-xs);
+  background: var(--surface-2);
+  color: var(--text-2);
+  font-family: var(--font-mono);
+  font-size: var(--fs-micro);
+}
+
+.items {
+  display: grid;
+  gap: var(--space-1_5);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.itemRow {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+  padding: var(--space-2) var(--space-2_5);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+}
+
+.itemPath {
+  overflow-wrap: anywhere;
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: var(--fs-caption);
+}
+
+.itemStatus {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1_5);
+  color: var(--text-2);
+  font-size: var(--fs-micro);
+}
+
+.note {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-1_5);
+  margin: 0;
+  padding: var(--space-2) var(--space-2_5);
+  border: 1px solid var(--warning-line);
+  border-radius: var(--radius-sm);
+  background: var(--warning-soft);
+  color: var(--text);
+  font-size: var(--fs-caption);
+  line-height: 1.5;
+}
+
+.note > svg {
+  flex: none;
+  margin-top: var(--space-0_5);
+  color: var(--warning);
+}
+
+.receiptFoot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+  padding-top: var(--space-2);
+  border-top: 1px solid var(--line);
+}
+
+.reasonHint {
+  display: inline-flex;
+  flex: 1 1 220px;
+  align-items: flex-start;
+  gap: var(--space-1_5);
+  min-width: 0;
+  margin: 0;
+  color: var(--text-3);
+  font-size: var(--fs-caption);
+  line-height: 1.45;
+}
+
+.reasonHint > svg {
+  flex: none;
+  margin-top: var(--space-0_5);
+}
+
+.actions {
+  display: inline-flex;
+  flex: none;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  margin-inline-start: auto;
+}

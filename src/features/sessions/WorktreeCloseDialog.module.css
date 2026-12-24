@@ -1,0 +1,159 @@
+.body {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-2_5);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--text) 3%, transparent);
+}
+
+.branchTag {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1_25);
+  font-size: var(--fs-caption);
+}
+
+.path {
+  font-family: var(--font-mono);
+  font-size: var(--fs-micro);
+  color: var(--text-3);
+  overflow-wrap: anywhere;
+}
+
+.loading {
+  margin: var(--space-1) 0;
+  font-size: var(--fs-caption);
+  color: var(--text-3);
+}
+
+.alert {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-1_5);
+  padding: var(--space-2) var(--space-2_5);
+  border-radius: var(--radius-sm);
+  border: 1px solid color-mix(in srgb, var(--danger) 30%, transparent);
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
+  color: var(--danger);
+  font-size: var(--fs-caption);
+}
+
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2_5);
+}
+
+.summary {
+  margin: 0;
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-1_5);
+  font-size: var(--fs-body);
+  line-height: 1.45;
+}
+
+.section[data-tone='clean'] .summary {
+  color: var(--success);
+}
+
+.section[data-tone='warning'] .summary {
+  color: var(--warning);
+}
+
+.section[data-tone='danger'] .summary {
+  color: var(--danger);
+}
+
+.badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1_5);
+}
+
+.countBadge {
+  display: inline-flex;
+  align-items: center;
+  padding: var(--space-0_5) var(--space-2);
+  border-radius: var(--radius-pill);
+  background: color-mix(in srgb, var(--warning) 14%, transparent);
+  color: var(--warning);
+  font-size: var(--fs-micro);
+  font-weight: var(--fw-semibold);
+}
+
+.detailList {
+  list-style: none;
+  margin: 0;
+  padding: var(--space-2) var(--space-2_5);
+  max-height: 140px;
+  overflow-y: auto;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--text) 2.5%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  font-size: var(--fs-micro);
+}
+
+.detailList code {
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+}
+
+.more {
+  color: var(--text-3);
+}
+
+.occupantRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2);
+}
+
+.actions,
+.safeActions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+
+.forceBox {
+  margin-top: var(--space-1);
+  padding-top: var(--space-2_5);
+  border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.forceCheck {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-2);
+  font-size: var(--fs-caption);
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.forceCheck input {
+  margin-top: var(--space-0_5);
+}
+
+.forceBtn {
+  align-self: flex-start;
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 40%, var(--line));
+}

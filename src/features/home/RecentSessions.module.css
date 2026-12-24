@@ -1,0 +1,60 @@
+/* Recent work is a compact hairline reading list, with one direct resume action per row. */
+.recent { min-width: 0; container-type: inline-size; }
+.grid { display: grid; gap: 0; margin: 0; padding: 0; overflow: hidden; border: 1px solid var(--line); border-radius: var(--radius-xl); background: var(--surface); box-shadow: var(--shadow-card); list-style: none; }
+.card {
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+  min-height: 46px;
+  padding: var(--space-2) var(--space-3_5);
+  border-radius: 0;
+  transition: background-color var(--fast) var(--ease);
+}
+.card + .card::before { content: ''; position: absolute; top: 0; right: 0; left: 0; height: 1px; background: var(--line); pointer-events: none; }
+.card:hover, .card:focus-within { background: var(--row-hover); }
+.open,
+.open:hover:not(:disabled),
+.lead {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: center;
+  gap: var(--space-3);
+  min-width: 0;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  box-shadow: none;
+  color: var(--text);
+  text-align: left;
+  white-space: normal;
+}
+.open:focus-visible { outline: var(--focus-ring); outline-offset: 4px; }
+.icon { display: grid; place-items: center; width: 28px; height: 28px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface-2); transition: border-color var(--fast) var(--ease); }
+.card:hover .icon { border-color: var(--line-strong); }
+.copy { display: grid; gap: var(--space-0_5); min-width: 0; }
+.copy strong,
+.open:hover:not(:disabled) .copy strong { overflow: hidden; color: var(--text); font-size: var(--fs-body); font-weight: var(--fw-semibold); text-overflow: ellipsis; white-space: nowrap; }
+.open:hover:not(:disabled) .copy strong { text-decoration: underline; text-decoration-color: var(--line-strong); text-underline-offset: 3px; }
+.meta { display: flex; align-items: center; gap: var(--space-1_5); min-width: 0; overflow: hidden; color: var(--text-3); font-size: var(--fs-caption); white-space: nowrap; }
+.meta > * + *::before { content: '·'; margin-right: var(--space-1_5); }
+.path { min-width: 0; overflow: hidden; font-family: var(--font-mono); font-size: var(--fs-micro); text-overflow: ellipsis; }
+.meta time { flex: none; }
+.rowActions { display: inline-flex; flex: none; align-items: center; gap: var(--space-1_5); }
+.viewRecord { color: var(--text-3); }
+.card:hover .viewRecord, .card:focus-within .viewRecord { color: var(--text-2); }
+.card:hover .resume:not(:disabled), .card:focus-within .resume:not(:disabled) { border-color: var(--accent-line); background-color: var(--accent-soft); color: var(--accent-ink); }
+.card:hover .resume:hover:not(:disabled), .card:focus-within .resume:hover:not(:disabled) { border-color: var(--accent-border); background-color: var(--accent-fill); color: var(--on-accent); }
+.readState { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-3); min-height: 52px; padding: var(--space-2_5) var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-lg); color: var(--text-2); background: var(--surface); font-size: var(--fs-body); }
+.readState > span { display: grid; gap: var(--space-0_5); min-width: 0; }
+.readState strong { color: var(--text); font-size: var(--fs-control); font-weight: var(--fw-semibold); }
+.readState small { color: var(--text-3); font-size: var(--fs-caption); line-height: 1.5; }
+.readState[data-tone="error"] { border-color: var(--danger-line); background: var(--danger-soft); color: var(--danger); }
+@container (max-width: 480px) {
+  .card { grid-template-columns: minmax(0, 1fr); }
+  .rowActions { justify-self: start; margin-left: calc(var(--space-8) + var(--space-3)); }
+}
