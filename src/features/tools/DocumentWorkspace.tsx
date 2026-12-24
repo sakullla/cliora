@@ -235,9 +235,9 @@ export type DocumentMode = 'read' | 'edit';
 /** Reading and source share one surface; switching never discards a draft. */
 export function ModeSwitch({ mode, editable, disabled, onChange }: { mode: DocumentMode; editable: boolean; disabled?: boolean; onChange: (mode: DocumentMode) => void }) {
   const { t } = useTranslation();
-  return <div className={styles.segmented} role="group" aria-label={t('common.document.modeLabel')}>
-    <button type="button" aria-pressed={mode === 'read'} disabled={disabled} onClick={() => { if (mode !== 'read') onChange('read'); }}><Icon name="eye" size={14} />{t('common.document.read')}</button>
-    <button type="button" aria-pressed={mode === 'edit'} disabled={disabled} onClick={() => { if (mode !== 'edit') onChange('edit'); }}><Icon name={editable ? 'pencil' : 'terminal'} size={14} />{editable ? t('common.document.edit') : t('common.document.source')}</button>
+  return <div className={styles.segmented} data-size="sm" role="group" aria-label={t('common.document.modeLabel')}>
+    <button type="button" aria-pressed={mode === 'read'} data-active={mode === 'read' || undefined} disabled={disabled} onClick={() => { if (mode !== 'read') onChange('read'); }}><Icon name="eye" size={14} />{t('common.document.read')}</button>
+    <button type="button" aria-pressed={mode === 'edit'} data-active={mode === 'edit' || undefined} disabled={disabled} onClick={() => { if (mode !== 'edit') onChange('edit'); }}><Icon name={editable ? 'pencil' : 'terminal'} size={14} />{editable ? t('common.document.edit') : t('common.document.source')}</button>
   </div>;
 }
 

@@ -2,22 +2,13 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 import type { FilterSelectOption } from '../../components/FilterSelect';
-import { Icon, type IconName } from '../../components/Icon';
+import { Icon } from '../../components/Icon';
 import { ToolIcon } from '../../components/ToolIcon';
 import { FilterChip, SearchField } from '../../components/ui';
 import { navigateList } from '../../lib/choiceNavigation';
 import type { AdapterDescriptor } from '../../types/native';
-import { MANY_TOOLS, needsAttention, toolGroups, type ToolState, type ToolStatus } from './toolStatusModel';
+import { MANY_TOOLS, needsAttention, toolGroups, type ToolStatus } from './toolStatusModel';
 import styles from './ToolList.module.css';
-
-/** Each state has its own shape, so none of them rests on color alone. */
-const marks: Partial<Record<ToolState, IconName>> = { update: 'arrowUp', problem: 'alert', current: 'check' };
-
-export function ToolMark({ state }: { state: ToolState }) {
-  if (state === 'missing' || state === 'checking') return null;
-  const icon = marks[state];
-  return <span className={styles.mark} data-state={state} aria-hidden="true">{icon ? <Icon name={icon} size={13} strokeWidth={2.2} /> : '?'}</span>;
-}
 
 /** The same rows for the narrow header dropdown: the mark as text, the ones not installed last. */
 export function toolPickerOptions(tools: AdapterDescriptor[], statuses: Readonly<Record<string, ToolStatus>>, missing: ReadonlySet<string>, t: TFunction): FilterSelectOption[] {
@@ -62,10 +53,13 @@ export function ToolList({ tools, statuses, missing, value, onPick }: {
     const state = status?.state ?? 'checking';
     const label = t(`tools.list.state.${state}`);
     return <button key={tool.id} type="button" className={styles.row} data-tool-id={tool.id} data-state={state} aria-current={tool.id === value || undefined} tabIndex={tool.id === stop ? 0 : -1} title={[tool.name, status?.version, label].filter(Boolean).join(' · ')} onClick={() => { if (tool.id !== value) onPick(tool.id); }}>
-      <ToolIcon toolId={tool.id} size={18} />
-      <span className={styles.name}>{tool.name}</span>
+      <ToolIcon toolId={tool.id} size={20} />
+      <span className={styles.copy}>
+        <span className={styles.name}>{tool.name}</span>
+        {/* The version, and a state in words or a dot only when it is not simply installed. The name says every state. */}
+        <span className={styles.detail} aria-hidden="true">{state === 'problem' && <Icon name="alert" size={12} />}{state === 'problem' || state === 'unknown' || state === 'missing' ? label : status?.version || '–'}{state === 'update' && <i className={styles.dot} />}</span>
+      </span>
       <span className="sr-only">{` ${label}`}</span>
-      <ToolMark state={state} />
     </button>;
   };
   return <nav className={styles.list} aria-label={t('tools.list.label')} data-tool-list>

@@ -184,7 +184,7 @@
 .disclosure > svg { color: inherit !important; }
 .disclosure[data-open] > svg { transform: rotate(90deg); }
 /* The free-text row leads the list: its own line separates what was typed from what already exists. */
-.list > [role="option"][data-create] { box-shadow: inset 0 -1px 0 var(--line); }
+.list > [role="option"][data-create]:not(:last-child)::after { content: ''; position: absolute; z-index: 1; right: 0; bottom: -1px; left: 0; height: 1px; background: var(--line); pointer-events: none; }
 .list > [role="option"][data-create] .optionIcon { color: var(--text); }
 .list > p { margin: 0; padding: var(--space-3) var(--space-2_5); color: var(--text-3); font-size: var(--fs-body); }
 .searchCount { flex: none; color: var(--text-3); font-size: var(--fs-micro); font-variant-numeric: tabular-nums; white-space: nowrap; }

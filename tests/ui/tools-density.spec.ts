@@ -168,17 +168,17 @@ test('the header is short and folds the secondary list actions into a menu when 
   await page.setViewportSize({ width: 1360, height: 800 });
   await setup(page);
   const chrome = page.locator('[data-workspace-chrome]');
+  const toolbar = page.locator('[data-tools-toolbar]');
   await expect(page.getByRole('heading', { name: '工具', level: 1 })).toBeFocused();
   for (const width of [1360, 1160, 940, 720]) {
     await page.setViewportSize({ width, height: 800 });
-    // At the narrowest width the scope and the list actions take a third line.
     await expect.poll(async () => (await chrome.boundingBox())!.height, { message: `${width}px` }).toBeLessThanOrEqual(width === 720 ? 110 : 80);
     expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(0);
-    await expect(chrome.getByRole('button', { name: '新建配置', exact: true })).toBeInViewport({ ratio: 1 });
-    await expect(chrome.getByRole('button', { name: '配置范围' })).toBeInViewport({ ratio: 1 });
+    await expect(toolbar.getByRole('button', { name: '新建配置', exact: true })).toBeInViewport({ ratio: 1 });
+    await expect(toolbar.getByRole('button', { name: '配置范围' })).toBeInViewport({ ratio: 1 });
   }
-  await expect(chrome.getByRole('button', { name: '通用配置', exact: true })).toBeHidden();
-  const more = chrome.getByRole('button', { name: '更多配置操作' });
+  await expect(toolbar.getByRole('button', { name: '通用配置', exact: true })).toBeHidden();
+  const more = toolbar.getByRole('button', { name: '更多配置操作' });
   await more.focus();
   await page.keyboard.press('Enter');
   const menu = page.getByRole('menu', { name: '更多配置操作' });
@@ -221,7 +221,7 @@ test('an outdated reading is stated once, claims no failure and leaves no bare r
   await expect(row.getByRole('alert')).toHaveCount(0);
   await expect(row).not.toContainText('重置');
   await expect(row).not.toContainText('滚动恢复');
-  await row.getByText('额度详情', { exact: true }).click();
+  await row.locator('[data-quota-summary]').click();
   await expect(row.getByText('5 小时窗口', { exact: true })).toBeVisible();
   await expect(row).not.toContainText('重置');
   await expect(row).not.toContainText('滚动恢复');
@@ -250,7 +250,7 @@ test('the summary warns only when a quota runs out before its reset; the trend s
   const row = page.locator('[data-profile-id="p1"]');
   await expect(row.locator('[data-quota-depletion]')).toHaveText(/^预计 .+后耗尽，早于重置$/);
   await expect(row.getByRole('img', { name: /燃尽曲线/ })).toHaveCount(0);
-  await row.getByText('额度详情', { exact: true }).click();
+  await row.locator('[data-quota-summary]').click();
   await expect(row.getByRole('img', { name: /燃尽曲线/ })).toBeVisible();
 });
 
@@ -348,6 +348,31 @@ test('the scope names what it affects', async ({ page }) => {
   await expect(scope.getByRole('button', { name: '配置范围' })).toHaveAttribute('title', '对这台电脑上所有没有单独设置的项目生效');
 });
 
+for (const theme of ['light', 'dark'] as const) test(`the row for a typed value keeps its divider and shows the keyboard cursor (${theme})`, async ({ page }) => {
+  await page.setViewportSize({ width: 1160, height: 780 });
+  await setup(page);
+  await page.evaluate(value => { document.documentElement.dataset.theme = value; }, theme);
+  await page.locator('[data-tools-scope]').getByRole('button', { name: '配置范围' }).click();
+  const option = page.getByRole('option').first();
+  await expect(option).toBeVisible();
+  // Pickers that accept a typed value mark its row; here an ordinary option takes the same marks.
+  const look = (create: boolean, active: boolean) => option.evaluate((node, { create, active }) => {
+    const row = node.cloneNode(true) as HTMLElement;
+    row.toggleAttribute('data-create', create);
+    if (active) row.dataset.active = 'true'; else delete row.dataset.active;
+    row.setAttribute('aria-selected', 'false');
+    node.before(row);
+    const result = { outline: getComputedStyle(row).boxShadow, divider: getComputedStyle(row, '::after').height, color: getComputedStyle(row, '::after').backgroundColor };
+    row.remove();
+    return result;
+  }, { create, active });
+  const [plain, cursor, typed] = [await look(false, true), await look(true, true), await look(true, false)];
+  expect(plain.outline).toContain('inset');
+  expect(cursor.outline).toBe(plain.outline);
+  expect(typed.outline).toBe('none');
+  for (const row of [cursor, typed]) { expect(row.divider).toBe('1px'); expect(row.color).not.toBe('rgba(0, 0, 0, 0)'); }
+});
+
 test('a wide page puts the other configurations in two columns', async ({ page }) => {
   await page.setViewportSize({ width: 1920, height: 1080 });
   await page.addInitScript(() => { (window as any).appliedProfile = 'none'; });
@@ -397,9 +422,9 @@ test('used-up, nearly used-up and exceeded quotas each say so', async ({ page })
   await expect(over).toHaveAttribute('data-level', 'over');
   await expect(over.getByText('已超额', { exact: true })).toBeVisible();
   await expect(over.getByText('已超额', { exact: true }).locator('svg')).toHaveCount(1);
-  await expect(over).toContainText('100.3% 已用');
+  await expect(over).toContainText('已用 100.3%');
   await expect(over).toContainText('剩余 -3 次');
-  await expect(over.getByRole('progressbar')).toHaveAttribute('aria-valuetext', '100.3% 已用 已超额');
+  await expect(over.getByRole('progressbar')).toHaveAttribute('aria-valuetext', '剩余 -3 次 · 已用 100.3% · 已超额');
   await expect(metric('p1', 'week').getByText('即将用尽', { exact: true })).toBeVisible();
   await expect(metric('p2', 'hour').getByText('已用尽', { exact: true })).toBeVisible();
   await expect(metric('p2', 'week')).toHaveAttribute('data-level', 'normal');
@@ -562,36 +587,37 @@ for (const locale of ['zh', 'en'] as const) for (const [kind, toolName] of Objec
   }
 });
 
-for (const locale of ['zh', 'en'] as const) for (const bridge of [true, false]) test(`versions fold away whole and are never cut (${locale}${bridge ? ', with a bridge update' : ''})`, async ({ page }) => {
+for (const locale of ['zh', 'en'] as const) for (const bridge of [true, false]) test(`the header has the version and one update entry, neither ever cut (${locale}${bridge ? ', with a bridge update' : ''})`, async ({ page }) => {
   await page.setViewportSize({ width: 1920, height: 780 });
   await setup(page, { locale, bridge });
   const status = page.locator('[data-install-status]');
-  await expect(status).toContainText(bridge ? '0.42.3' : '2.1.314');
-  // With room for everything, everything is there.
-  for (const text of ['2.1.300', '2.1.314', ...(bridge ? ['0.41.0', '0.42.3'] : [])]) await expect(status.getByText(text, { exact: true })).toBeVisible();
-  for (const density of ['compact', 'standard', 'relaxed']) for (const width of [1160, 1100, 1024, 800, 720]) {
+  const entry = page.locator('[data-update-entry]');
+  const words = locale === 'en' ? { rows: 'Install & update', one: 'Update to 2.1.314', two: /2/ } : { rows: '安装与更新', one: '更新到 2.1.314', two: '更新 2 项' };
+  const update = entry.getByRole('button').first();
+  await expect(update).toHaveText(bridge ? words.two : words.one);
+  for (const density of ['compact', 'standard', 'relaxed']) for (const width of [1920, 1160, 1100, 1024, 800, 720]) {
     await page.setViewportSize({ width, height: 780 });
-    // The line refits in a resize observer, after layout and before the paint. Measure what was painted:
-    // the second frame callback runs after the first frame is complete.
     await page.evaluate(value => new Promise<void>(done => {
       document.documentElement.dataset.density = value;
       requestAnimationFrame(() => requestAnimationFrame(() => done()));
     }), density);
     const where = `${width}px ${density}`;
     await expectReadable(page.locator('[data-workspace-chrome]'), where);
-    // Not even an ellipsis: a part is shown whole or not at all.
+    await expect(status.getByText('2.1.300', { exact: true }), where).toBeInViewport({ ratio: 1 });
     expect(await status.evaluate(node => node.scrollWidth - node.clientWidth), where).toBeLessThanOrEqual(0);
-    const seen = await status.evaluate(node => (node as HTMLElement).innerText);
-    expect(seen, where).toMatch(locale === 'en' ? /update/i : /可更新/);
-    if (bridge) expect(seen, where).toMatch(locale === 'en' ? /bridge|2 updates/i : /桥接组件|2 项/);
-    // The bridge goes first, then the installed version.
-    if (seen.includes('0.42.3')) expect(seen, where).toContain('2.1.300');
-    if (seen.includes('2.1.300')) expect(seen, where).toContain('2.1.314');
+    // The update and the arrow that opens the rows are one entry, and there is no other.
+    await expect(entry.getByRole('button'), where).toHaveCount(2);
+    await expect(update, where).toBeInViewport({ ratio: 1 });
+    await expect(entry.getByRole('button', { name: words.rows, exact: true }), where).toBeInViewport({ ratio: 1 });
     for (const text of ['2.1.300', '2.1.314', ...(bridge ? ['0.41.0', '0.42.3'] : [])]) {
       expect(await status.getAttribute('title'), where).toContain(text);
       expect(await status.getAttribute('aria-label'), where).toContain(text);
     }
   }
+  // One update asks at once; two are chosen in the rows, which then carry the buttons.
+  await update.click();
+  if (bridge) await expect(page.locator('[data-install-row="cli"]')).toBeVisible();
+  else await expect(page.getByRole('dialog')).toBeVisible();
 });
 
 // ---------- An update in progress ----------
@@ -627,11 +653,10 @@ test('while a CLI is updated its own configurations say why they wait', async ({
   }
   expect(await appliedIds(page)).toEqual([]);
   // Starting the CLI needs the files being replaced; editing, copying and deleting do not.
-  await page.getByRole('button', { name: '更多配置操作' }).click();
-  await expect(page.getByRole('menuitem', { name: '启动', exact: true })).toBeDisabled();
-  await expect(page.getByRole('menuitem', { name: '启动', exact: true })).toHaveAttribute('title', '正在更新 Claude Code，完成或取消后可启动。');
-  await expect(page.getByRole('menuitem', { name: '通用配置', exact: true })).toBeEnabled();
-  await page.keyboard.press('Escape');
+  const toolbar = page.locator('[data-tools-toolbar]');
+  await expect(toolbar.getByRole('button', { name: '启动', exact: true })).toBeDisabled();
+  await expect(toolbar.getByRole('button', { name: '启动', exact: true })).toHaveAttribute('title', '正在更新 Claude Code，完成或取消后可启动。');
+  await expect(toolbar.getByRole('button', { name: '通用配置', exact: true })).toBeEnabled();
   await row.getByRole('button', { name: '备用网关 更多操作' }).click();
   for (const name of ['修改配置', '复制配置', '删除配置']) await expect(page.getByRole('menuitem', { name, exact: true })).toBeEnabled();
   await page.getByRole('menuitem', { name: '修改配置', exact: true }).click();
@@ -856,8 +881,8 @@ test('a reading that needs another line leaves the pressed row where it is', asy
   const before = await top();
   const height = async () => (await page.locator('[data-profile-id="p1"]').boundingBox())!.height;
   const short = await height();
-  // What a refresh does to the text: the same reading, told at greater length.
-  await page.locator('[data-profile-id="p1"] [data-quota-metric] small > span').evaluateAll(nodes => nodes.forEach((node) => { node.textContent += ' and a longer explanation of the same reading'; }));
+  // What a refresh can add: a line under a quota.
+  await page.locator('[data-profile-id="p1"] [data-quota-metric]').evaluateAll(nodes => nodes.forEach((node) => { node.append(Object.assign(document.createElement('small'), { textContent: 'Runs out before the reset' })); }));
   await expect.poll(height).toBeGreaterThan(short);
   await expect.poll(async () => Math.abs(await top() - before)).toBeLessThan(1);
 });
@@ -1003,26 +1028,20 @@ test('applying an account again waits for the update of its CLI', async ({ page 
   await expect(again).toBeEnabled();
 });
 
-test('the version line is computed only when something about it changed', async ({ page }) => {
+test('reading the page again writes nothing to the header line', async ({ page }) => {
   await page.setViewportSize({ width: 1024, height: 780 });
   await setup(page, { bridge: true });
-  const status = page.locator('[data-install-status]');
-  await expect(status).toContainText('0.42.3');
+  await expect(page.locator('[data-update-entry]')).toContainText('更新 2 项');
   await page.evaluate(() => {
-    (window as any).foldWrites = 0;
-    new MutationObserver(records => { (window as any).foldWrites += records.length; }).observe(document.querySelector('[data-install-status]')!, { attributes: true, attributeFilter: ['data-fold'] });
+    (window as any).headerWrites = 0;
+    new MutationObserver(records => { (window as any).headerWrites += records.length; }).observe(document.querySelector('[data-install-status]')!, { attributes: true, childList: true, characterData: true, subtree: true });
   });
   const reads = () => page.evaluate(() => (window as any).densityHarness.calls.filter((name: string) => name === 'get_registered_tool_workspace').length);
   const before = await reads();
   for (let round = 1; round <= 3; round++) { await page.evaluate(() => window.dispatchEvent(new Event('focus'))); await expect.poll(reads).toBeGreaterThanOrEqual(before + round); }
   // Nothing may be written while the page only renders again.
   await page.waitForTimeout(1000);
-  expect(await page.evaluate(() => (window as any).foldWrites)).toBe(0);
-  const fold = await status.getAttribute('data-fold');
-  await page.setViewportSize({ width: 1920, height: 780 });
-  await expect(status).toHaveAttribute('data-fold', '0');
-  await page.setViewportSize({ width: 1024, height: 780 });
-  await expect(status).toHaveAttribute('data-fold', fold!);
+  expect(await page.evaluate(() => (window as any).headerWrites)).toBe(0);
 });
 
 // ---------- The reusable text check, on the smallest pages ----------

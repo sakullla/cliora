@@ -13,7 +13,7 @@
 .long > summary { cursor: pointer; }
 .long > summary::-webkit-details-marker { display: none; }
 .long > summary { list-style: none; }
-.more, .less { margin-left: var(--space-1_5); color: var(--accent); font-family: var(--font-sans); }
+.more, .less { margin-left: var(--space-1_5); color: var(--text); font-family: var(--font-sans); }
 .less { display: none; }
 .long[open] .preview, .long[open] .more { display: none; }
 .long[open] .less { display: inline; margin-left: 0; }
@@ -36,7 +36,7 @@
 .fileRow > svg:last-child:not(:first-child) { flex: none; color: var(--text-3); opacity: 0; transition: opacity var(--fast) var(--ease); }
 button.fileRow { cursor: pointer; }
 button.fileRow:hover { background: var(--surface-2); }
-button.fileRow:hover > span { color: var(--accent); }
+button.fileRow:hover > span { color: var(--text); }
 button.fileRow:hover > svg:last-child, button.fileRow:focus-visible > svg:last-child { opacity: 1; }
 .fileRow[data-readable="false"] { color: var(--text-3); }
 .fileRow[data-readable="false"] > small { flex: 0 1 auto; color: var(--warning); text-align: right; overflow-wrap: anywhere; }
@@ -48,11 +48,11 @@ button.fileRow:hover > svg:last-child, button.fileRow:focus-visible > svg:last-c
 .trail li:last-child { flex: 1 1 auto; }
 .trail li > svg { flex: none; color: var(--text-3); }
 .trail li > button { flex: none; max-width: 16ch; padding: var(--space-0_5) var(--space-1); border: 0; border-radius: var(--radius-xs); background: none; box-shadow: none; color: var(--text-2); font: inherit; font-family: var(--font-mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
-.trail li > button:hover { background: var(--surface-3); color: var(--accent); }
+.trail li > button:hover { background: var(--surface-3); color: var(--text); }
 .trail li > span { min-width: 0; color: var(--text); font-family: var(--font-mono); font-weight: var(--fw-semibold); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .trail > small { flex: none; color: var(--text-3); }
 .trailBack { display: inline-flex; flex: none; align-items: center; gap: var(--space-1); padding: var(--space-0_5) var(--space-2); border: 1px solid var(--line); border-radius: var(--radius-xs); background: var(--surface); box-shadow: none; color: var(--text); font: inherit; cursor: pointer; }
-.trailBack:hover { border-color: var(--accent-line); color: var(--accent); }
+.trailBack:hover { border-color: var(--line-strong); color: var(--text); }
 .fileProblem { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding: var(--space-3); border: 1px dashed var(--line-strong); border-radius: var(--radius); color: var(--text-2); font-size: var(--fs-body); overflow-wrap: anywhere; }
 .fileProblem > svg { flex: none; color: var(--text-3); }
 .fileProblem > span { flex: 1 1 220px; }

@@ -106,9 +106,16 @@ test('capability tabs follow the keyboard and never land on a hidden capability'
   await expect(page.getByRole('tab')).toHaveCount(1);
 });
 
+/** Without a problem the diagnostics are the last line of the installation rows. */
+async function openDiagnostics(page: Page) {
+  const rows = page.getByRole('button', { name: '安装与更新', exact: true });
+  if (await rows.getAttribute('aria-expanded') === 'false' && !await page.getByRole('button', { name: '工具诊断' }).isVisible()) await rows.click();
+  await page.getByRole('button', { name: '工具诊断' }).click();
+}
+
 test('tool diagnostics opens the right account and only reads live quota on request', async ({ page }) => {
   await setup(page);
-  await page.getByRole('button', { name: '工具诊断' }).click();
+  await openDiagnostics(page);
   const dialog = page.getByRole('dialog', { name: '工具诊断' });
   await expect(dialog).toContainText('配置来源');
   await dialog.getByRole('button', { name: '检查账号' }).click();
@@ -122,14 +129,14 @@ test('tool diagnostics opens the right account and only reads live quota on requ
   ))).toHaveLength(1);
   await openCli(page, 'Unsupported CLI');
   await expect(quota).toHaveCount(0);
-  await page.getByRole('button', { name: '工具诊断' }).click();
+  await openDiagnostics(page);
   await expect(dialog.getByRole('button', { name: '检查账号' })).toHaveCount(0);
 });
 
 for (const version of ['1.3.1', '1.6.0']) {
   test('diagnostics separates recorded evidence from the selected version ' + version, async ({ page }) => {
     await setup(page, version);
-    await page.getByRole('button', { name: '工具诊断' }).click();
+    await openDiagnostics(page);
     const dialog = page.getByRole('dialog', { name: '工具诊断' });
     await expect(dialog).toContainText('适配记录 · fixture handshake');
     if (version === '1.3.1') {

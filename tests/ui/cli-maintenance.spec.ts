@@ -62,7 +62,8 @@ async function setup(page: Page, supported = true, currentVersion = '3000.11.2',
 const cliRow = (page: Page) => page.locator('[data-install-row="cli"]');
 /** Starting a run closes the rows and its progress stands where the versions were. */
 const chrome = (page: Page) => page.locator('[data-workspace-chrome]');
-const openRows = (page: Page) => page.getByText('安装与更新', { exact: true }).click();
+const rowsToggle = (page: Page) => chrome(page).getByRole('button', { name: '安装与更新', exact: true });
+const openRows = (page: Page) => rowsToggle(page).click();
 
 test('version lookup retries and an in-place installation can cancel, retry and show its log', async ({ page }) => {
   await setup(page);
@@ -78,7 +79,7 @@ test('version lookup retries and an in-place installation can cancel, retry and 
   await expect(row).toBeHidden();
   await expect(progress).toContainText('Running postinstall');
   // The button that started it is gone; the keyboard stays on the header line.
-  await expect(page.locator('summary').filter({ hasText: '安装与更新' })).toBeFocused();
+  await expect(rowsToggle(page)).toBeFocused();
   await expect(page.locator('dialog[open]')).toHaveCount(0);
   expect(await progress.evaluate((node) => {
     for (let at: Element | null = node; at && !at.matches('[data-tools-page]'); at = at.parentElement) if (getComputedStyle(at).position === 'fixed') return 'fixed';
@@ -94,7 +95,7 @@ test('version lookup retries and an in-place installation can cancel, retry and 
   await expect(log).toHaveCount(0);
   await expect(progress).toBeVisible();
   // Opening and closing the rows leaves the progress and its cancel where they are.
-  const summary = page.locator('summary').filter({ hasText: '安装与更新' });
+  const summary = rowsToggle(page);
   await summary.click();
   await expect(row).toBeVisible();
   await expect(progress).toBeVisible();
@@ -132,8 +133,8 @@ test('an installation without a readable version still shows the latest version 
   await expect(row).not.toContainText('已是最新');
   await expect(row.getByRole('button', { name: '更新', exact: true })).toBeEnabled();
   // The collapsed line must not claim an unknown version is up to date either.
-  await page.getByText('安装与更新', { exact: true }).click();
-  await expect(page.getByText('当前 未知版本 · 最新 2.1.314', { exact: true })).toBeVisible();
+  await openRows(page);
+  await expect(chrome(page).locator('[data-install-status]')).toHaveText(/^未知版本最新 2\.1\.314$/);
 });
 
 test('leaving the tools page hands the progress to a floating dock and returning takes it back', async ({ page }) => {
@@ -619,11 +620,14 @@ test('one bridge update is offered once on the header line and starts from there
   });
   await openRows(page);
   const header = chrome(page);
-  await expect(header.locator('[data-install-status]')).toHaveText(/^可更新.*桥接组件 2\.10\.02\.12\.1$/);
-  await expect(header.getByText('可更新', { exact: true })).toHaveCount(1);
+  await expect(header.locator('[data-install-status]')).toHaveText('1.0.0');
+  await expect(header.locator('[data-install-status]')).toHaveAttribute('title', /2\.10\.0 → 2\.12\.1/);
+  // The rows are open and carry their own button; closing them leaves the one entry of the header.
+  await openRows(page);
+  await expect(header.getByRole('button', { name: '更新桥接包' })).toHaveCount(1);
   await header.getByRole('button', { name: '更新桥接包' }).click();
   await page.getByRole('dialog').getByRole('button', { name: '更新', exact: true }).click();
   await expect(header.locator('[data-maintenance-inline]')).toHaveAttribute('aria-label', 'Codex ACP 桥接包已更新');
   await header.getByRole('button', { name: '完成', exact: true }).click();
-  await expect(header.locator('[data-install-status]')).toHaveText('当前 1.0.0 · 已是最新原生');
+  await expect(header.locator('[data-install-status]')).toHaveText('1.0.0已是最新');
 });

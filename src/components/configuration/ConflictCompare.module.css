@@ -37,8 +37,8 @@
 .legend span[data-side="next"] { color: var(--accent-ink); }
 .diff { min-width: 0; max-height: 260px; overflow: auto; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface-2); font-family: var(--font-mono); font-size: var(--fs-body); font-weight: var(--fw-regular); line-height: 1.55; }
 .row { display: grid; grid-template-columns: 24px minmax(0, 1fr); min-width: max-content; }
-.row[data-kind='delete'] { background: var(--danger-soft); box-shadow: inset 3px 0 0 var(--danger); }
-.row[data-kind='insert'] { background: var(--accent-soft); box-shadow: inset 3px 0 0 var(--accent); }
+.row[data-kind='delete'] { background: var(--danger-soft); }
+.row[data-kind='insert'] { background: var(--accent-soft); }
 .mark { color: var(--text-3); text-align: center; user-select: none; }
 .row[data-kind='delete'] .mark { color: var(--danger); }
 .row[data-kind='insert'] .mark { color: var(--accent-ink); }

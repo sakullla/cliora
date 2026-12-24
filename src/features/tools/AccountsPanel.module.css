@@ -1,4 +1,4 @@
-.addForm { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: end; gap: var(--space-3) var(--space-4); border-color: var(--accent-line); background: color-mix(in srgb, var(--accent-soft) 35%, var(--surface)); }
+.addForm { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: end; gap: var(--space-3) var(--space-4); border-color: var(--line); background: var(--surface-2); }
 .addForm > p { grid-column: 1 / -1; margin: 0; color: var(--text-3); font-size: var(--fs-body); font-weight: var(--fw-regular); line-height: 1.55; }
 .addForm > button:first-of-type { grid-column: 2; grid-row: 3; justify-self: end; }
 .addForm > button:last-of-type:not(:first-of-type) { grid-column: 1; grid-row: 3; justify-self: start; }
@@ -46,7 +46,7 @@
 .nativeIdentity > span { color: var(--text-2); font-size: var(--fs-body); font-weight: var(--fw-regular); }
 .nativeRow > details { grid-column: 1 / -1; font-size: var(--fs-body); font-weight: var(--fw-regular); color: var(--text-2); }
 .nativeRow summary { cursor: pointer; }
-.readOnlyTag { flex: none; padding: 0 var(--space-2); border: 1px solid var(--line-strong); border-radius: var(--radius-pill); color: var(--text-2); font-size: var(--fs-micro); line-height: 18px; white-space: nowrap; }
+.readOnlyTag { flex: none; color: var(--text-3); font-size: var(--fs-caption); line-height: 18px; white-space: nowrap; }
 .readOnlyDetail { margin: 0; color: var(--text-2); font-size: var(--fs-body); line-height: 1.6; overflow-wrap: anywhere; }
 /* A managed row leads with identity and state, keeps its current action beside them, and
    opens one continuous management region instead of stacked disclosures. */

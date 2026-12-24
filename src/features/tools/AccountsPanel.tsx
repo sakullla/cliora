@@ -14,6 +14,7 @@ import i18n from '../../i18n';
 import { statusTable, statusTone, type StatusState, type Tone } from '../../lib/statusTone';
 import { Badge, Button } from '../../components/ui';
 import { Icon } from '../../components/Icon';
+import { usageReset } from './usageDisplay';
 import { QuotaBar } from './QuotaBar';
 
 function NativeLoginSkeleton() {
@@ -447,17 +448,21 @@ export function AccountsPanel({ toolId, state, onOpenProfile, onOpenUsage }: { t
             </div>
             {nativeLogins.nativeQuota && <div className={accountStyles.quotaList}>
               {nativeLogins.nativeQuota.map(({ label: metricLabel, remaining, resetAt }, index) => {
+                // Said and drawn as on the configurations: what is left, what is used, a bar of the used share.
                 const pct = Number((Math.min(1, Math.max(0, remaining)) * 100).toFixed(1));
+                const used = Number((100 - pct).toFixed(1));
+                const reset = resetAt != null ? usageReset({ window: { durationSeconds: null, resetsAt: new Date(resetAt).toISOString(), recovery: 'fixed' } }, Date.now()) : '';
                 return (
                   <div className={accountStyles.quotaItem} key={index}>
                     <QuotaBar
                       label={metricLabel}
-                      percent={pct}
-                      valueText={t('tools.accounts.quotaRemaining', { percent: pct })}
+                      percent={used}
+                      left={t('tools.quota.percentLeft', { percent: pct })}
+                      used={t('tools.quota.percentUsed', { percent: used })}
                       level={pct <= 0 ? 'spent' : pct <= 10 ? 'near' : 'normal'}
-                      ariaLabel={t('tools.accounts.quotaAria', { label: metricLabel })}
+                      ariaLabel={t('tools.quota.percentAria', { label: metricLabel })}
                     />
-                    {resetAt != null && <small className={accountStyles.quotaReset}>{t('tools.accounts.quotaResets', { time: new Date(resetAt).toLocaleString(i18n.language) })}</small>}
+                    {reset && <small className={accountStyles.quotaReset} title={t('tools.accounts.quotaResets', { time: new Date(resetAt!).toLocaleString(i18n.language) })}>{reset}</small>}
                   </div>
                 );
               })}

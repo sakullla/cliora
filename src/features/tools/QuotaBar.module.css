@@ -13,7 +13,7 @@
   gap: 0 var(--space-2);
   min-width: 0;
   /* The same with and without a warning, and as reserved for a reading still on its way. */
-  min-height: calc(var(--fs-body) * 1.4);
+  min-height: calc(var(--fs-control) * 1.4);
 }
 
 .label {
@@ -21,7 +21,7 @@
   overflow: hidden;
   color: var(--text);
   font-size: var(--fs-caption);
-  font-weight: var(--fw-semibold);
+  font-weight: var(--fw-medium);
   line-height: 1.4;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -30,12 +30,17 @@
 .value {
   flex: none;
   margin-left: auto;
-  color: var(--text);
-  font-size: var(--fs-body);
-  font-weight: var(--fw-semibold);
+  color: var(--text-2);
+  font-size: var(--fs-caption);
   font-variant-numeric: tabular-nums;
   line-height: 1.4;
   white-space: nowrap;
+}
+
+.value > strong {
+  color: var(--text);
+  font-size: var(--fs-control);
+  font-weight: var(--fw-semibold);
 }
 
 .track {
@@ -44,7 +49,7 @@
   height: 6px;
   overflow: hidden;
   border-radius: var(--radius-pill);
-  background: var(--surface-3);
+  background: color-mix(in srgb, var(--text) 9%, transparent);
 }
 
 .fill {
@@ -67,20 +72,10 @@
 
 .level + .value { margin-left: 0; }
 
-.wrap[data-level="near"] :is(.value, .level) { color: var(--warning); }
+.wrap[data-level="near"] :is(.value > strong, .level) { color: var(--warning); }
 .wrap[data-level="near"] .fill { background: var(--warning); }
-.wrap:is([data-level="over"], [data-level="spent"]) :is(.value, .level) { color: var(--danger); }
+.wrap:is([data-level="over"], [data-level="spent"]) :is(.value > strong, .level) { color: var(--danger); }
 .wrap:is([data-level="over"], [data-level="spent"]) .fill { background: var(--danger); }
-
-/* On one line the name is the only part that may be cut; beside it the bar and the number always fit. */
-@container quota-metric (min-width: 460px) {
-  .wrap[data-inline] { display: flex; align-items: center; gap: var(--space-2_5); }
-  .wrap[data-inline] .head { display: contents; }
-  .wrap[data-inline] .label { flex: 0 1 auto; }
-  .wrap[data-inline] .track { flex: 1 1 64px; order: 1; width: auto; min-width: 64px; }
-  .wrap[data-inline] .level { order: 2; margin-left: 0; }
-  .wrap[data-inline] .value { order: 3; margin-left: 0; }
-}
 
 @media (prefers-reduced-motion: reduce) {
   .fill {

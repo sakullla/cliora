@@ -854,7 +854,7 @@ test('in-directory host write accesses fold into AcpProcess and InstallPanel sho
 
   // 2. Navigate to Tools page -> InstallPanel displays native update button AND clearly labels the broken alternate copy with path & detail.
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工具', exact: true }).click();
-  const summary = page.locator('summary', { hasText: '安装与更新' }).first();
+  const summary = page.getByRole('button', { name: '安装与更新' });
   await expect(summary).toBeVisible();
   await summary.click();
   const failBanner = page.locator('[data-secondary]', { hasText: '另有安装未能运行 · opencode' });

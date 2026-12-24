@@ -16,6 +16,7 @@
 }
 
 .notices { display: grid; flex: none; gap: var(--space-2); min-width: 0; }
+.notices:empty { display: none; }
 
 .split {
   --list-width: 320px;
@@ -29,7 +30,6 @@
   border: 1px solid var(--line);
   border-radius: var(--radius-xl);
   background: var(--surface);
-  box-shadow: var(--shadow-card);
 }
 .split[data-single] { grid-template-columns: minmax(0, 1fr); }
 .page[data-focus] .split { grid-template-columns: minmax(0, 1fr); }
@@ -44,16 +44,15 @@
   min-width: 0;
   min-height: 0;
   overflow: hidden;
-  background: color-mix(in srgb, var(--surface-2) 38%, var(--surface));
 }
 .listHead { display: grid; flex: none; gap: var(--space-1_5); min-width: 0; padding: var(--space-1_5) var(--space-2_5) var(--space-2); border-bottom: 1px solid var(--line); }
 /* The count never truncates: when the title, count and actions do not fit, the actions
    wrap under them instead of clipping the number. */
 .listTitle { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); min-width: 0; min-height: 30px; }
 .listTitle > strong { flex: none; color: var(--text); font-family: var(--font-display); font-size: var(--fs-title); font-weight: var(--fw-semibold); letter-spacing: -.01em; }
-.listSubtitle { margin: 0; color: var(--text-3); font-size: var(--fs-micro); line-height: 1.45; }
+.listSubtitle { margin: 0; color: var(--text-3); font-size: var(--fs-caption); line-height: 1.45; }
 .count { flex: none; color: var(--text-3); font-size: var(--fs-caption); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.listActions { display: inline-flex; flex: none; align-items: center; gap: var(--space-1); margin-left: auto; }
+.listActions { display: inline-flex; flex: 0 1 auto; flex-wrap: wrap; justify-content: flex-end; min-width: 0; max-width: 100%; align-items: center; gap: var(--space-1); margin-left: auto; }
 .listSearch { display: flex; min-width: 0; }
 .listSearch > * { flex: 1 1 auto; width: 100%; min-width: 0; max-width: none; }
 .listSearch input { width: 100%; min-height: var(--control-h-sm); }
@@ -65,10 +64,10 @@
 .listBody > * { flex: 1 1 auto; min-width: 0; min-height: 0; }
 .listBody :global(.empty-state) { min-height: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; }
 
-.listFoot { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: var(--space-1_5) var(--space-2); max-height: 40%; min-width: 0; overflow: auto; padding: var(--space-1_5) var(--space-2_5); border-top: 1px solid var(--line); background: color-mix(in srgb, var(--surface-2) 60%, var(--surface)); color: var(--text-2); font-size: var(--fs-caption); }
+.listFoot { display: flex; flex: none; flex-wrap: wrap; align-items: center; gap: var(--space-1_5) var(--space-2); max-height: 40%; min-width: 0; overflow: auto; padding: var(--space-1_5) var(--space-2_5); border-top: 1px solid var(--line); color: var(--text-2); font-size: var(--fs-caption); }
 /* Every list footer uses the same small controls: 24px context chips and an unframed
    caption-size disclosure, whichever page renders them. */
-.footChip { display: inline-flex; flex: 0 1 auto; align-items: center; gap: var(--space-1_5); max-width: 100%; min-width: 0; min-height: 24px; padding: 0 var(--space-2_5); overflow: hidden; border-radius: var(--radius-pill); background: var(--surface); box-shadow: inset 0 0 0 1px var(--line); color: var(--text-2); font-size: var(--fs-caption); text-overflow: ellipsis; white-space: nowrap; }
+.footChip { display: inline-flex; flex: 0 1 auto; align-items: center; gap: var(--space-1_5); max-width: 100%; min-width: 0; min-height: 24px; padding: 0; overflow: hidden; color: var(--text-2); font-size: var(--fs-caption); text-overflow: ellipsis; white-space: nowrap; }
 .footChip > svg { flex: none; color: var(--text-3); }
 .listFoot > details { flex: 1 1 100%; min-width: 0; margin: 0; padding: 0; border: 0; border-radius: 0; background: transparent; color: var(--text-2); font-size: var(--fs-caption); }
 .listFoot > details > summary { width: fit-content; min-height: 24px; color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-medium); line-height: 24px; cursor: pointer; }
@@ -79,8 +78,8 @@
 .resizer { position: relative; z-index: 1; width: 1px; min-height: 0; background: var(--line); cursor: col-resize; touch-action: none; }
 .resizer::before { content: ''; position: absolute; inset: 0 -4px; }
 .resizer::after { content: ''; position: absolute; top: 50%; left: -2px; width: 5px; height: 34px; margin-top: calc(var(--space-4) * -1); border-radius: var(--radius-pill); background: var(--line-strong); opacity: 0; transition: opacity var(--fast) var(--ease); }
-.resizer:hover, .resizer:focus-visible { background: var(--accent-line); }
-.resizer:hover::after, .resizer:focus-visible::after { opacity: .9; background: var(--accent); }
+.resizer:hover, .resizer:focus-visible { background: var(--line-strong); }
+.resizer:hover::after, .resizer:focus-visible::after { opacity: .9; background: var(--text-3); }
 .resizer:focus-visible { outline: none; }
 
 /* ---------- Document column ------------------------------------------- */
@@ -112,15 +111,9 @@
 .iconButton[data-spinning] svg { animation: doc-spin .9s linear infinite; }
 @keyframes doc-spin { to { transform: rotate(360deg); } }
 .ghostButton[aria-expanded="true"] { background: var(--surface-3); color: var(--text); }
-.ghostButton[data-tone="accent"] { color: var(--accent); }
-.ghostButton[data-tone="accent"]:hover:not(:disabled) { background: var(--accent-soft); color: var(--accent-ink); }
 .ghostButton[data-tone="danger"]:hover:not(:disabled) { background: var(--danger-soft); color: var(--danger); }
 
-.segmented { display: inline-flex; flex: none; align-items: center; gap: var(--space-0_5); padding: var(--space-0_75); border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-2); }
-.segmented button, .segmented button:hover:not(:disabled) { gap: var(--space-1_5); min-height: var(--segmented-h-sm); padding: 0 var(--space-2_5); border: 1px solid transparent; border-radius: var(--radius-sm); background: transparent; box-shadow: none; color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-medium); transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease), box-shadow var(--fast) var(--ease); }
-.segmented button:hover:not(:disabled):not([aria-pressed="true"]) { background: var(--row-hover); color: var(--text); }
-.segmented button[aria-pressed="true"], .segmented button[aria-pressed="true"]:hover:not(:disabled) { background: var(--surface); color: var(--text); box-shadow: var(--shadow-pill-active); font-weight: var(--fw-semibold); }
-.segmented button:focus-visible { outline: var(--focus-ring); outline-offset: -2px; }
+.segmented { composes: segmented from '../../components/ui/Segmented.module.css'; flex: none; }
 
 .toggle { display: inline-flex; flex: none; align-items: center; gap: var(--space-2); color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-medium); white-space: nowrap; }
 
@@ -219,7 +212,7 @@ pre.lead { font-family: inherit; white-space: pre-wrap; overflow-wrap: anywhere;
   min-width: 0;
   /* A fixed-height list would otherwise shrink rows to one line and paint the summary over the next entry. */
   min-height: max-content;
-  padding: var(--space-1_5) var(--space-2_5) var(--space-1_5) var(--space-3_5);
+  padding: var(--space-1_5) var(--space-2_5);
   border: 0;
   border-radius: var(--radius);
   background: transparent;
@@ -231,8 +224,8 @@ pre.lead { font-family: inherit; white-space: pre-wrap; overflow-wrap: anywhere;
   transition: background-color var(--fast) var(--ease);
 }
 .row:hover:not(:disabled):not([aria-current]) { background: var(--surface-3); box-shadow: none; }
-.row[aria-current] { background: var(--surface); box-shadow: var(--shadow-xs), inset 0 0 0 1px var(--accent-line); }
-.row[aria-current]::before { content: ''; position: absolute; top: 8px; bottom: 8px; left: 4px; width: 3px; border-radius: var(--radius-pill); background: var(--accent); }
+.row[aria-current], .row[aria-current]:hover:not(:disabled) { background: var(--selected); }
+.row[aria-current] .rowTitle strong { font-weight: var(--fw-semibold); }
 .row:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 /* A disabled entry is still readable content (the row stays selectable), so it is muted with
    compliant inks instead of opacity: .6 on text-2/text-3 dropped small text to about 3.1:1. */
@@ -242,23 +235,41 @@ pre.lead { font-family: inherit; white-space: pre-wrap; overflow-wrap: anywhere;
 .rowSummary { max-width: 100%; overflow: hidden; color: var(--text-2); font-size: var(--fs-caption); line-height: 1.5; text-overflow: ellipsis; white-space: nowrap; }
 .rowSummaryPending { width: 78%; height: 10px; margin: var(--space-1) 0; border-radius: var(--radius-xs); background: linear-gradient(90deg, var(--surface-2) 0%, var(--surface-3) 40%, var(--surface-2) 80%) 0 0 / 300% 100%; animation: shimmer 1.4s linear infinite; }
 .rowMeta { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1_5); max-width: 100%; min-width: 0; color: var(--text-3); font-size: var(--fs-micro); }
+/* In a row a state or a source is a word, not a pill. */
+:is(.rowMeta, .rowTitle) > [data-tone] { padding: 0; background: none; font-weight: var(--fw-regular); }
 .rowMeta time { flex: none; margin-left: auto; font-variant-numeric: tabular-nums; }
 .rowNote { min-width: 0; overflow: hidden; color: var(--text-3); font-size: var(--fs-caption); text-overflow: ellipsis; white-space: nowrap; }
 
 .noMatch { display: grid; align-content: center; justify-items: center; gap: var(--space-2_5); min-height: 0; padding: var(--space-10) var(--space-5); color: var(--text-3); text-align: center; }
 .noMatch p { margin: 0; color: var(--text-2); font-size: var(--fs-body); overflow-wrap: anywhere; }
 
-/* ---------- Narrow: one column at a time ------------------------------ */
+/* ---------- Narrow ----------------------------------------------------- */
 
+/* Beside the open sidebar both columns stay, the list at its smallest. */
 @container document (max-width: 760px) {
+  .split { grid-template-columns: minmax(200px, min(var(--list-width), 38%)) 1px minmax(0, 1fr); }
+  .header { padding-left: var(--space-4); }
+  .tools { gap: var(--space-0_5); }
+  .tools > .toggle { gap: var(--space-1); }
+  .body { padding: var(--space-4) var(--space-4) var(--space-8); }
+  .strip, .info, .form { padding-left: var(--space-4); padding-right: var(--space-4); }
+}
+/* One column at a time: too little room for two, or a window so narrow that the navigation is on top. */
+@container document (max-width: 559px) {
   .split, .page[data-focus] .split { grid-template-columns: minmax(0, 1fr); }
   .resizer { display: none; }
   .page[data-view="document"] .listPane { display: none; }
   .page[data-view="list"] .documentPane { display: none; }
   .page[data-focus][data-view="list"] .listPane { display: flex; }
   .documentPane > .back { display: inline-flex; }
-  .header { padding-left: var(--space-4); }
-  .body { padding: var(--space-4) var(--space-4) var(--space-8); }
-  .strip, .info, .form { padding-left: var(--space-4); padding-right: var(--space-4); }
+  [data-focus-toggle] { display: none; }
+}
+@media (max-width: 760px) {
+  .split, .page[data-focus] .split { grid-template-columns: minmax(0, 1fr); }
+  .resizer { display: none; }
+  .page[data-view="document"] .listPane { display: none; }
+  .page[data-view="list"] .documentPane { display: none; }
+  .page[data-focus][data-view="list"] .listPane { display: flex; }
+  .documentPane > .back { display: inline-flex; }
   [data-focus-toggle] { display: none; }
 }

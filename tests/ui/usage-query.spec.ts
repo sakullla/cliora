@@ -59,11 +59,17 @@ async function setup(page: Page, automatic = false) {
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工具' }).click();
   await expect(page.getByText(automatic ? '官方套餐' : '测试套餐', { exact: true })).toBeVisible();
 }
+/** The readings open their own details; the settings and another query are in the menu of the row. */
+const openDetails = (page: Page) => page.locator('[data-quota-summary]').first().click();
+async function fromRowMenu(page: Page, name: string) {
+  await page.getByRole('button', { name: '主配置 更多操作' }).click();
+  await page.getByRole('menuitem', { name, exact: true }).click();
+}
 const harness = (page: Page, action: string) => page.evaluate(action);
 
 test('quota polling joins slow reads, skips unchanged histories and stops when hidden', freshPage('page.clock'), async ({ page }) => {
   await setup(page);
-  await expect(page.getByText('125% 已用')).toBeVisible();
+  await expect(page.getByText('已用 125%')).toBeVisible();
   await page.clock.install();
   await page.evaluate(() => {
     const w = window as any;
@@ -115,19 +121,19 @@ const seedSamples = (page: Page, readings: Array<[number, number]>) => page.eval
 
 test('profile quota preserves overage, missing values, expiry and last success after rate limit', async ({ page }) => {
   await setup(page);
-  await expect(page.getByText('125% 已用')).toBeVisible();
+  await expect(page.getByText('已用 125%')).toBeVisible();
   await expect(page.getByText('剩余 -25 次')).toBeVisible();
   await expect(page.getByText('比例未知')).toBeVisible();
   await expect(page.getByText('无限额', { exact: true })).toBeVisible();
   await expect(page.getByText('永不过期')).toBeVisible();
   await expect(page.getByText(/滚动恢复时间已到，待刷新/)).toBeVisible();
   await expect(page.getByText(/有效期至/)).not.toBeVisible();
-  await page.getByText('额度详情', { exact: true }).click();
+  await openDetails(page);
   await expect(page.getByText(/有效期至/)).toBeVisible();
   await page.getByRole('button', { name: '刷新额度' }).click();
   await expect(page.getByText('请求受限，请稍后刷新')).toBeVisible();
   // 展开额度详情后折叠摘要不再重复展示；超额度百分比仍要在详情里可见。
-  await expect(page.getByText('125% 已用').filter({ visible: true })).toBeVisible();
+  await expect(page.getByText('已用 125%').filter({ visible: true })).toBeVisible();
   await expect(page.getByText(/^更新于 .+ · 已过期$/)).toHaveCount(1);
   await expect(page.getByText(/最近成功：/)).toBeVisible();
   await expect(page.getByRole('button', { name: /秒后可刷新/ })).toBeDisabled();
@@ -135,7 +141,7 @@ test('profile quota preserves overage, missing values, expiry and last success a
 
 test('preset and script editor test current draft without saving or refreshing, then save only', async ({ page }) => {
   await setup(page);
-  await page.getByRole('button', { name: '额度设置' }).click();
+  await fromRowMenu(page, '额度设置');
   const dialog = page.getByRole('dialog');
   await expect(dialog.getByLabel('自动刷新')).toHaveValue('0');
   await expect(dialog.getByLabel('凭据值 1')).toHaveValue('');
@@ -160,12 +166,13 @@ test('preset and script editor test current draft without saving or refreshing, 
 test('compact quota rounds percentages and keeps extra windows and exact values in details', async ({ page }) => {
   await setup(page);
   await harness(page, `(() => { const result = window.quotaHarness.cache[0].success.result; result.metrics[0].sourcePercent = 49.6096; result.metrics.push({ ...result.metrics[1], id: 'bonus', label: '额外积分', subject: 'extra', remaining: 18.5, missingReason: null }); result.errors = [{ message: '周额度暂不可用' }]; })()`);
-  await expect(page.getByText('49.6% 已用', { exact: true })).toBeVisible();
-  await expect(page.getByText('49.6096% 已用', { exact: true })).toHaveCount(0);
+  await expect(page.getByText('已用 49.6%', { exact: true })).toBeVisible();
+  await expect(page.getByText('已用 49.6096%', { exact: true })).toHaveCount(0);
   await expect(page.getByText('额外积分', { exact: true })).toHaveCount(0);
   await expect(page.getByRole('alert')).toHaveText('周额度暂不可用');
-  await page.getByText('额度详情 · 另有 1 项', { exact: true }).click();
-  await expect(page.getByText('49.6096% 已用', { exact: true })).toBeVisible();
+  await expect(page.getByText('另有 1 项', { exact: true })).toBeVisible();
+  await openDetails(page);
+  await expect(page.getByText('已用 49.6096%', { exact: true })).toBeVisible();
   await expect(page.getByText('额外积分', { exact: true })).toBeVisible();
   await expect(page.getByText('剩余 18.5 积分', { exact: true })).toBeVisible();
 });
@@ -182,7 +189,7 @@ test('cached supplier labels stay readable and unknown recovery never claims a r
 test('editing or closing during reservation cancels late id before draft starts', async ({ page }) => {
   await setup(page);
   await harness(page, 'window.quotaHarness.holdReserve = true');
-  await page.getByRole('button', { name: '额度设置' }).click();
+  await fromRowMenu(page, '额度设置');
   await page.getByRole('button', { name: '测试当前草稿' }).click();
   await expect.poll(() => harness(page, '!!window.quotaHarness.releaseReserve')).toBe(true);
   await page.getByLabel('查询名称').fill('新草稿');
@@ -201,7 +208,7 @@ test('editing or closing during reservation cancels late id before draft starts'
 test('editing cancels in-flight draft and rejects late result; multiple query presets remain independent', async ({ page }) => {
   await setup(page);
   await harness(page, 'window.quotaHarness.holdTest = true');
-  await page.getByRole('button', { name: '额度设置' }).click();
+  await fromRowMenu(page, '额度设置');
   await page.getByRole('button', { name: '测试当前草稿' }).click();
   await expect.poll(() => harness(page, '!!window.quotaHarness.releaseTest')).toBe(true);
   await page.getByLabel('查询名称').fill('不要覆盖');
@@ -209,7 +216,7 @@ test('editing cancels in-flight draft and rejects late result; multiple query pr
   await expect(page.getByLabel('草稿测试结果')).toHaveCount(0);
   await expect.poll(() => harness(page, `window.quotaHarness.calls.filter(c => c.command === 'cancel_usage_test').length`)).toBe(1);
   await page.getByRole('dialog').getByRole('button', { name: '关闭' }).click();
-  await page.getByRole('button', { name: '添加额度查询' }).click();
+  await fromRowMenu(page, '添加额度查询');
   await page.getByLabel('查询预设').selectOption('custom-example');
   await page.getByLabel('查询名称').fill('独立脚本副本');
   await page.getByRole('button', { name: '保存查询' }).click();
@@ -223,14 +230,14 @@ test('active saved refresh can be stopped while preserving the previous metrics'
   await expect(page.getByRole('button', { name: '停止刷新' })).toBeVisible();
   await page.getByRole('button', { name: '停止刷新' }).click();
   await expect(page.getByText('额度刷新已取消')).toBeVisible();
-  await expect(page.getByText('125% 已用')).toBeVisible();
+  await expect(page.getByText('已用 125%')).toBeVisible();
   await expect(page.getByRole('button', { name: '停止刷新' })).toHaveCount(0);
 });
 
 
 test('official quota selects only profile OAuth identity and hides script credential controls', async ({ page }) => {
   await setup(page);
-  await page.getByRole('button', { name: '额度设置' }).click();
+  await fromRowMenu(page, '额度设置');
   const dialog = page.getByRole('dialog');
   await dialog.getByLabel('查询预设').selectOption('official-codex');
   await expect(dialog.getByLabel('官方查询账号')).toBeVisible();
@@ -251,16 +258,16 @@ test('official quota selects only profile OAuth identity and hides script creden
 
 test('official supplier profile displays a first result without a second key setup and reuses cached data', async ({ page }) => {
   await setup(page, true);
-  await page.getByText('额度详情', { exact: true }).click();
+  await openDetails(page);
   await expect(page.getByText('已关联官方套餐 · 使用此配置的 API Key')).toBeVisible();
   // 详情展开时折叠摘要被隐藏，断言可见的详情副本。
-  await expect(page.getByText('125% 已用').filter({ visible: true })).toBeVisible();
+  await expect(page.getByText('已用 125%').filter({ visible: true })).toBeVisible();
   expect(await harness(page, `window.quotaHarness.calls.filter(c => c.command === 'refresh_usage_query').length`)).toBe(1);
   await page.getByRole('tab', { name: '账号', exact: true }).click();
   await page.getByRole('tab', { name: '配置', exact: true }).click();
-  await expect(page.getByText('125% 已用').filter({ visible: true })).toBeVisible();
+  await expect(page.getByText('已用 125%').filter({ visible: true })).toBeVisible();
   expect(await harness(page, `window.quotaHarness.calls.filter(c => c.command === 'refresh_usage_query').length`)).toBe(1);
-  await page.getByRole('button', { name: '额度设置' }).click();
+  await fromRowMenu(page, '额度设置');
   await expect(page.getByRole('dialog').getByText(/复用此命名配置的 API Key/)).toBeVisible();
   await expect(page.getByRole('dialog').getByRole('button', { name: '添加凭据' })).toHaveCount(0);
   await page.getByRole('dialog').getByRole('button', { name: '保存查询' }).click();
@@ -277,7 +284,7 @@ test('burn-down curve shows sampled history and a linear depletion estimate', as
   await seedSamples(page, [[3, 70], [2, 60], [1, 50]]);
   // The trend belongs to the details; the summary stays free of the curve and of a forecast
   // that has no known reset to miss.
-  await page.getByText('额度详情', { exact: true }).click();
+  await openDetails(page);
   await expect(page.getByRole('img', { name: /燃尽曲线/ })).toHaveCount(1);
   await expect(page.locator('[data-quota-depletion]')).toHaveCount(0);
   await expect(page.getByText('预计 4 小时后耗尽', { exact: true })).toBeVisible();
@@ -299,26 +306,23 @@ test('quota summary keeps a long remaining count and reset whole, so neither wra
   const reset = page.getByText(/^窗口结束：/).first();
   await expect(reset).toBeVisible();
   await expect(page.getByText('剩余 3,929 次', { exact: true })).toBeVisible();
-  const lines = await reset.evaluate(node => {
-    const meta = node.closest('small');
-    if (!meta) return [];
-    return [...meta.querySelectorAll(':scope > span')].map(item => {
-      const style = getComputedStyle(item);
-      const rect = item.getBoundingClientRect();
-      const lineHeight = parseFloat(style.lineHeight);
-      return { text: item.textContent ?? '', whiteSpace: style.whiteSpace, singleLine: rect.height > 0 && rect.height < lineHeight * 1.6 };
-    });
-  });
+  // The amount leads the name's line and the reset stands under the bar.
+  const lines = await reset.evaluate(node => [node.closest('[data-quota-metric]')!.querySelector('strong')!, node].map(item => {
+    const style = getComputedStyle(item);
+    const rect = item.getBoundingClientRect();
+    return { text: item.textContent ?? '', whiteSpace: style.whiteSpace, singleLine: rect.height > 0 && rect.height < parseFloat(style.fontSize) * 2, whole: item.scrollWidth <= item.clientWidth + 1 || style.display === 'inline' };
+  }));
   expect(lines.map(line => line.text)).toEqual(['剩余 3,929 次', expect.stringMatching(/^窗口结束：/)]);
   for (const line of lines) {
     expect(line.whiteSpace).toBe('nowrap');
     expect(line.singleLine).toBe(true);
+    expect(line.whole).toBe(true);
   }
 });
 
 test('depletion estimate stays hidden with short segments, resets or no consumption', async ({ page }) => {
   await setup(page);
-  await page.getByText('额度详情', { exact: true }).click();
+  await openDetails(page);
   // Two readings draw a curve but are below the three-point estimate threshold.
   await seedSamples(page, [[2, 80], [1, 70]]);
   await expect(page.getByRole('img', { name: /燃尽曲线/ })).toHaveCount(1);

@@ -19,11 +19,19 @@ type Props = {
   retry: () => void;
   openConfig: () => void;
   openAccounts?: () => void;
+  openInstall: () => void;
+  /** With its name beside the icon, inside the installation rows. */
+  labelled?: boolean;
 };
 
-export function ToolHealth({ tool, workspace, remote, source, loading, retry, openConfig, openAccounts }: Props) {
+/** Something about this CLI needs a person: its files, its record or what it depends on. */
+export function toolNeedsAttention({ probe, appliedFileState, nativeContextError, recoveryNeeded }: RegisteredToolWorkspace) {
+  const selected = probe.installations.find(item => item.path === probe.selectedPath);
+  return selected?.status !== 'available' || appliedFileState === 'changed' || (probe.dependencies ?? []).some(item => item.status !== 'found') || !!nativeContextError || !!recoveryNeeded?.length;
+}
+
+export function ToolHealth({ tool, workspace, remote, source, loading, retry, openConfig, openAccounts, openInstall, labelled = false }: Props) {
   const { t } = useTranslation();
-  const triggerRef = useRef<HTMLButtonElement>(null);
   const [open, setOpen] = useState(false);
   const [restoreDialogFocus, setRestoreDialogFocus] = useState(true);
   const [loginBusy, setLoginBusy] = useState(false);
@@ -63,7 +71,7 @@ export function ToolHealth({ tool, workspace, remote, source, loading, retry, op
     canChooseAgent && t('tools.health.capAgent'),
   ].filter(Boolean) : [];
   const auth = !remote && tool.login;
-  const needsAttention = missing || changed || !!issues.length || !!workspace.nativeContextError || !!workspace.recoveryNeeded?.length;
+  const needsAttention = toolNeedsAttention(workspace);
 
   async function login() {
     if (!auth || missing || loginBusy) return;
@@ -93,28 +101,22 @@ export function ToolHealth({ tool, workspace, remote, source, loading, retry, op
   function openInstallPanel() {
     setRestoreDialogFocus(false);
     setOpen(false);
-    requestAnimationFrame(() => {
-      requestAnimationFrame(() => {
-        const install = triggerRef.current?.closest('[data-tools-chrome-head]')?.querySelector('details');
-        if (install) { install.open = true; install.querySelector('summary')?.focus(); }
-      });
-    });
+    requestAnimationFrame(() => requestAnimationFrame(openInstall));
   }
 
   return <>
-    <button
-      ref={triggerRef}
+    <Button
+      variant="ghost"
+      size="sm"
       className={styles.trigger}
-      type="button"
       aria-label={title}
       title={title}
       aria-haspopup="dialog"
       data-tool-diagnostics=""
       data-issue={needsAttention || undefined}
+      icon={<Icon name={needsAttention ? 'alert' : 'info'} size={15} />}
       onClick={() => { setRestoreDialogFocus(true); setOpen(true); }}
-    >
-      <Icon name={needsAttention ? 'alert' : 'info'} size={15} />
-    </button>
+    >{labelled && title}</Button>
     <GuideDialog
       open={open}
       title={title}

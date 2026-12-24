@@ -35,8 +35,8 @@ test('new configuration dialog has one save action', async ({ page }) => {
   await page.getByRole('navigation', { name: '页面' }).getByRole('button', { name: '工具' }).click();
   await expect(page.getByRole('heading', { name: '工具' })).toBeVisible();
   await expect(page.getByText('安装与更新')).toBeVisible();
-  const installSummary = page.locator('summary').filter({ hasText: '安装与更新' });
-  await expect(installSummary).toHaveCSS('display', 'flex');
+  const installSummary = page.getByRole('button', { name: '安装与更新', exact: true });
+  await expect(installSummary).toHaveAttribute('aria-expanded', 'false');
   // The CLI name sits in the h2 beside the install summary, which keeps clear of it.
   const [nameBox, labelBox] = await Promise.all([page.locator('[data-workspace-chrome] h2 strong').boundingBox(), installSummary.getByText('安装与更新').boundingBox()]);
   expect(labelBox!.x - (nameBox!.x + nameBox!.width)).toBeGreaterThan(40);
@@ -1424,4 +1424,20 @@ test('sign-in choices grow with wrapped text instead of touching their border', 
     });
   });
   expect(Math.min(...gaps)).toBeGreaterThanOrEqual(5);
+});
+
+for (const theme of ['light', 'dark'] as const) test(`the groups of the editor are the shared segmented control (${theme})`, async ({ page }) => {
+  await setupConfigurationWorkspace(page, 'codex');
+  await page.evaluate(value => { document.documentElement.dataset.theme = value; }, theme);
+  await page.getByRole('button', { name: '新建配置' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: '高级配置', exact: true }).click();
+  for (const name of ['快速配置', '常用设置']) {
+    const button = dialog.getByRole('button', { name, exact: true });
+    await expect(button).toHaveAttribute('aria-pressed', 'false');
+    // Only the chosen one is raised; the others lie flat on the track without a frame.
+    await expect(button).toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
+    await expect(button).toHaveCSS('border-top-color', 'rgba(0, 0, 0, 0)');
+  }
+  await expect(dialog.getByRole('button', { name: '高级配置', exact: true })).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)');
 });

@@ -148,7 +148,7 @@
   padding: 0 var(--space-1) 0 var(--space-2_5);
   overflow: hidden;
   border-radius: var(--radius);
-  background: var(--accent-soft);
+  background: var(--surface-2);
 }
 /* The reason of a failure is shown in full. */
 .inline[data-phase='error'] { flex-wrap: wrap; padding-block: var(--space-0_5); background: var(--danger-soft); }

@@ -51,7 +51,7 @@ globalThis.__clioraUsageI18n = {
 };
 const displaySource = readFileSync(new URL('src/features/tools/usageDisplay.ts', root), 'utf8')
   .replace("import i18n from '../../i18n';", 'const i18n = globalThis.__clioraUsageI18n;');
-const { usageLevel, usagePercent, usageReset, usageUnit } = await moduleFrom(displaySource, 'usageDisplay.ts');
+const { usageLevel, usagePercent, usageReading, usageReset, usageUnit } = await moduleFrom(displaySource, 'usageDisplay.ts');
 const metric = { used: null, remaining: null, total: null, sourcePercent: null, unlimited: false, unit: { kind: 'credits' }, window: null };
 
 test('missing, zero, overage and unlimited remain distinct', () => {
@@ -63,6 +63,18 @@ test('missing, zero, overage and unlimited remain distinct', () => {
   assert.equal(usagePercent({ ...metric, unlimited: true }), null);
   assert.equal(usagePercent({ ...metric, sourcePercent: 37 }), 37);
   assert.equal(usageUnit({ ...metric, unit: { kind: 'custom', label: 'quota' } }), 'quota');
+});
+
+test('a reading says what is left and what is used together', () => {
+  const usd = { ...metric, unit: { kind: 'currency', code: 'USD' } };
+  assert.deepEqual(usageReading({ ...usd, used: 21.5567, remaining: 98.4433, total: 120 }, true), { left: '剩余 98.44 USD', used: '已用 18%' });
+  // The details keep the exact numbers.
+  assert.deepEqual(usageReading({ ...usd, used: 21.5567, remaining: 98.4433, total: 120 }), { left: '剩余 98.4433 USD', used: '已用 17.9639%' });
+  // Only a share is known: what is left follows from it and never goes below zero.
+  assert.deepEqual(usageReading({ ...metric, sourcePercent: 40 }), { left: '剩余 60%', used: '已用 40%' });
+  assert.deepEqual(usageReading({ ...metric, sourcePercent: 104 }), { left: '剩余 0%', used: '已用 104%' });
+  assert.deepEqual(usageReading({ ...metric, missingReason: '无账户权限' }), { left: '无账户权限', used: '比例未知' });
+  assert.deepEqual(usageReading({ ...metric, unlimited: true, neverExpires: true }), { left: '无限额', used: '永不过期' });
 });
 
 test('expiry is never a reset and elapsed windows wait for fresh data', () => {

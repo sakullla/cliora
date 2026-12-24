@@ -8,14 +8,14 @@ import type { AuthAccount } from '../../types/accounts';
 import type { CredentialDraft, DraftTestReport, QueryConfig, UsageCache, UsageMetric, UsagePreset, UsageQuery, UsageQueryDraft, UsageResult, UsageSample } from '../../types/usage';
 import { GuideDialog } from '../../components/GuideDialog';
 import { CodeEditor } from '../../components/CodeEditor';
-import { usageAmount, usageLevel, usagePercent, usageReset, usageUnit } from './usageDisplay';
+import { usageAmount, usageLevel, usagePercent, usageReading, usageReset, usageUnit } from './usageDisplay';
 import { BurnDown, depletionBeforeReset } from './UsageBurnDown';
 import { QuotaBar } from './QuotaBar';
 import { saveShortcutHint } from '../../lib/shortcut';
 import i18n from '../../i18n';
 import { useTranslation } from 'react-i18next';
 import styles from './UsageQuota.module.css';
-import { Button, IconButton } from '../../components/ui';
+import { Button } from '../../components/ui';
 
 function message(e: unknown): string { return e && typeof e === 'object' && 'message' in e ? String(e.message) : i18n.t('tools.quota.unavailable'); }
 const dateLocale = () => i18n.language === 'en' ? 'en-US' : 'zh-CN';
@@ -196,43 +196,35 @@ export function useUsageQuota(active: boolean) {
   return { queries, cache, presets, samples, error, reload, ensureProfile, expects };
 }
 type QuotaState = ReturnType<typeof useUsageQuota>;
-/** The single renderer for a quota metric. The card summary and the expanded details (and
- *  the editor's test report) all use it, so every block in a card shares one layout: a label
- *  with the used share, one progress bar, then the readings. `detail` swaps the compact
- *  reading line for the exact values, window, expiry and trend; the summary keeps only the
+/** The queries shown with one configuration; a built-in one follows the saved version of it. */
+export function profileQueries(state: QuotaState, profileId: string, profileVersion: number): UsageQuery[] {
+  return state.queries.filter(q => q.config.identity.profileId === profileId && (q.config.program.kind !== 'profile_builtin' || q.config.program.profileVersion === profileVersion));
+}
+export const queryLabel = (query: UsageQuery) => query.config.program.kind === 'profile_builtin' ? i18n.t('tools.quota.official') : query.config.label;
+/** The single renderer for a quota metric. The row summary, the expanded details and the editor's
+ *  test report share one layout: the name with what is left and used, one progress bar, then the
+ *  reset time. `detail` adds the exact values, window, expiry and trend; the summary keeps only the
  *  warning that the quota runs out before it resets. */
 function QuotaMetric({ metric, label, now, samples, detail = false }: { metric: UsageMetric; label: string; now: number; samples?: UsageSample[]; detail?: boolean }) {
   const { t } = useTranslation();
-  const percent = usagePercent(metric);
-  const percentText = metric.unlimited ? t('tools.quota.unlimited')
-    : percent === null ? t('tools.quota.percentUnknown')
-    : detail ? `${usageAmount(percent)}%${t('tools.quota.percentUsedSuffix')}`
-    : t('tools.quota.percentUsed', { percent: new Intl.NumberFormat(dateLocale(), { maximumFractionDigits: 1 }).format(percent) });
-  const amount = metric.remaining !== null ? t('tools.quota.remaining', { amount: usageAmount(metric.remaining), unit: usageUnit(metric) }) : metric.used !== null ? t('tools.quota.used', { amount: usageAmount(metric.used), unit: usageUnit(metric) }) : metric.missingReason;
-  const amountText = metric.unlimited ? (metric.neverExpires ? t('tools.quota.neverExpires') : t('tools.quota.noLimit')) : amount ?? '';
+  const { left, used } = usageReading(metric, !detail);
   const resetText = metric.unlimited ? '' : usageReset(metric, now);
   const windowText = [metric.window?.durationSeconds ? t('tools.quota.windowHours', { hours: usageAmount(metric.window.durationSeconds / 3600) }) : '', usageReset(metric, now)].filter(Boolean).join(' · ');
   const depletion = !detail && samples ? depletionBeforeReset(metric, samples, now) : null;
   const level = usageLevel(metric);
-  return <div className={styles.summaryMetric} data-quota-metric={metric.id} data-detail={detail || undefined} data-level={level}><div className={styles.metricBody}>
-    <QuotaBar
-      inline={!detail}
-      label={label}
-      percent={percent}
-      valueText={percentText}
-      level={level}
-      ariaLabel={t('tools.quota.percentAria', { label })}
-    />
+  const amounts = [metric.remaining !== null && metric.used !== null && t('tools.quota.used', { amount: usageAmount(metric.used), unit: usageUnit(metric) }), metric.total !== null && t('tools.quota.total', { amount: usageAmount(metric.total), unit: usageUnit(metric) })].filter(Boolean);
+  return <div className={styles.summaryMetric} data-quota-metric={metric.id} data-detail={detail || undefined} data-level={level}>
+    <QuotaBar label={label} percent={usagePercent(metric)} left={left} used={used} level={level} ariaLabel={t('tools.quota.percentAria', { label })} />
     {detail ? <>
       <small>{t(`tools.quota.subject.${metric.subject}`)}{t('tools.quota.unitSuffix', { unit: usageUnit(metric) })}</small>
-      {(metric.used !== null || metric.remaining !== null || metric.total !== null) && <span className={styles.values}>{metric.used !== null && <span>{t('tools.quota.used', { amount: usageAmount(metric.used), unit: usageUnit(metric) })}</span>}{metric.remaining !== null && <span>{t('tools.quota.remaining', { amount: usageAmount(metric.remaining), unit: usageUnit(metric) })}</span>}{metric.total !== null && <span>{t('tools.quota.total', { amount: usageAmount(metric.total), unit: usageUnit(metric) })}</span>}</span>}
-      {metric.missingReason && <small>{metric.missingReason}</small>}
+      {amounts.length > 0 && <span className={styles.values}>{amounts.map(amount => <span key={String(amount)}>{amount}</span>)}</span>}
+      {metric.missingReason && metric.missingReason !== left && <small>{metric.missingReason}</small>}
       {windowText && <small>{windowText}</small>}
-      {metric.expiresAt && <small>{t('tools.quota.expiresAt', { time: date(metric.expiresAt) })}</small>}{metric.neverExpires && <small>{t('tools.quota.neverExpires')}</small>}
-    </> : (amountText || resetText) && <small className={styles.metricMeta}>{amountText && <span title={amountText}>{amountText}</span>}{resetText && <span title={resetText}>{resetText}</span>}</small>}
+      {metric.expiresAt && <small>{t('tools.quota.expiresAt', { time: date(metric.expiresAt) })}</small>}{metric.neverExpires && !metric.unlimited && <small>{t('tools.quota.neverExpires')}</small>}
+    </> : resetText && <small className={styles.reset} title={resetText}>{resetText}</small>}
     {depletion && <small className={styles.depletion} data-quota-depletion><Icon name="alert" size={12} />{t('tools.burnDown.beforeReset', { duration: depletion })}</small>}
     {detail && samples && <BurnDown metric={metric} label={label} samples={samples} now={now} />}
-  </div></div>;
+  </div>;
 }
 export function UsageMetrics({ result, now = Date.now(), program, samples }: { result: UsageResult; now?: number; program?: QueryConfig['program']; samples?: UsageSample[] }) {
   return <div className={styles.summaryMetrics}>
@@ -240,17 +232,16 @@ export function UsageMetrics({ result, now = Date.now(), program, samples }: { r
     {result.errors.map((e, i) => <p className={styles.error} key={i}>{e.message}</p>)}
   </div>;
 }
-export function ProfileQuota({ profileId, profileVersion, profileAccountId, toolId, state, addRequested = false, onAddHandled }: { profileId: string; profileVersion: number; profileAccountId?: string; toolId?: string; state: QuotaState; addRequested?: boolean; onAddHandled?: () => void }) {
+/** `edit` opens the editor from the row menu: a query id, or `new`. */
+export function ProfileQuota({ profileId, profileVersion, profileAccountId, toolId, state, edit = null, onEditClose }: { profileId: string; profileVersion: number; profileAccountId?: string; toolId?: string; state: QuotaState; edit?: string | null; onEditClose?: () => void }) {
   const { t } = useTranslation();
+  // The query as it was when the editor opened: a background read must not replace a draft.
   const [editing, setEditing] = useState<UsageQuery | 'new' | null>(null);
-  useEffect(() => {
-    if (!addRequested) return;
-    if (nativeAvailable) setEditing('new');
-    onAddHandled?.();
-  }, [addRequested, onAddHandled]);
+  useEffect(() => { setEditing(!edit || !nativeAvailable ? null : edit === 'new' ? 'new' : state.queries.find(query => query.id === edit) ?? null); }, [edit]);
+  const closeEditor = () => { setEditing(null); onEditClose?.(); };
   const [expanded, setExpanded] = useState(new Set<string>());
   const [error, setError] = useState('');
-  const queries = state.queries.filter(q => q.config.identity.profileId === profileId && (q.config.program.kind !== 'profile_builtin' || q.config.program.profileVersion === profileVersion));
+  const queries = profileQueries(state, profileId, profileVersion);
   useEffect(() => {
     let live = true;
     if (nativeAvailable) void state.ensureProfile(profileId, profileVersion).catch(e => { if (live) setError(message(e)); });
@@ -277,7 +268,7 @@ export function ProfileQuota({ profileId, profileVersion, profileAccountId, tool
     {expected && <div className={styles.expected} style={room ? { height: 0 } : undefined} aria-hidden="true" />}
     {!nativeAvailable && queries.length > 0 && <small>{t('tools.quota.nativeUnavailable')}</small>}
     {(error || state.error) && <p role="alert" className={styles.error}>{error || state.error}</p>}
-    {queries.map((q, index) => {
+    {queries.map(q => {
       const cache = state.cache.find(c => c.queryId === q.id && c.generation === q.generation);
       const now = Date.now();
       const snapshot = cache?.success;
@@ -286,19 +277,30 @@ export function ProfileQuota({ profileId, profileVersion, profileAccountId, tool
       const cooldown = Math.max(0, (cache?.nextAllowedAt ?? 0) - Math.floor(now / 1000));
       const metrics = snapshot?.result.metrics ?? [];
       const primary = [...metrics.filter(metric => metric.subject !== 'extra'), ...metrics.filter(metric => metric.subject === 'extra')].slice(0, 3);
-      return <div className={styles.query} data-stale={stale || undefined} data-refreshing={cache?.refreshing || undefined} key={q.id}>
-        <div className={styles.heading}><div className={styles.queryTitle}><span title={q.config.label}>{q.config.program.kind === 'profile_builtin' ? t('tools.quota.official') : q.config.label}</span>{!q.config.enabled ? <small>{t('tools.quota.disabled')}</small> : snapshot?.measuredAt && <small className={styles.updated} title={date(snapshot.measuredAt)}>{stale && <Icon name="clock" size={12} />}{t(stale ? 'tools.quota.updatedExpired' : 'tools.quota.updatedAt', { time: shortDate(snapshot.measuredAt, now) })}</small>}</div><div className={styles.actions}><Button variant="ghost" size="sm" className={styles.refresh} onClick={() => void refresh(q)} disabled={!q.config.enabled || cache?.refreshing || cooldown > 0}>{cache?.refreshing ? t('tools.quota.refreshing') : cooldown > 0 ? t('tools.quota.cooldown', { seconds: cooldown }) : t('tools.quota.refresh')}</Button>{cache?.refreshing && <Button variant="ghost" size="sm" onClick={() => void refresh(q, true)}>{t('tools.quota.stop')}</Button>}<IconButton size="sm" className={styles.iconButton} aria-label={t('tools.quota.settings')} title={t('tools.quota.settings')} onClick={() => setEditing(q)} icon={<Icon name="settings" size={16} />} />{index === 0 && <IconButton size="sm" className={styles.iconButton} aria-label={t('tools.quota.add')} title={t('tools.quota.add')} disabled={!nativeAvailable} onClick={() => setEditing('new')} icon={<Icon name="plus" size={16} />} />}</div></div>
-        {snapshot ? <div className={styles.summaryMetrics}>{primary.map(metric => <QuotaMetric key={metric.id} metric={metric} label={usageMetricLabel(q.config.program, metric)} now={now} samples={state.samples[q.id] ?? []} />)}</div> : <small className={!cache?.errors.length && !cache?.authPaused && q.config.enabled ? styles.awaited : undefined}>{cache?.refreshing ? t('tools.quota.querying') : !q.config.enabled ? t('tools.quota.enableFirst') : t('tools.quota.noData')}</small>}
-        {cache?.authPaused && <p className={styles.error}>{t('tools.quota.authPaused')}</p>}
-        {!!cache?.errors.length && <p role="alert" className={styles.error}>{cache.errors.map(e => e.message).join(t('tools.quota.errorSeparator'))}</p>}
-        {!!snapshot?.result.errors.length && <p role="alert" className={styles.error}>{snapshot.result.errors.map(e => e.message).join(t('tools.quota.errorSeparator'))}</p>}
-        <details className={styles.quotaDetails} onToggle={event => { const open = event.currentTarget.open; setExpanded(previous => { const next = new Set(previous); if (open) next.add(q.id); else next.delete(q.id); return next; }); }}><summary>{t('tools.quota.detail')}{metrics.length > primary.length ? t('tools.quota.detailMore', { count: metrics.length - primary.length }) : ''}</summary>
+      const label = queryLabel(q);
+      const more = metrics.length - primary.length;
+      return <div className={styles.query} data-stale={stale || !snapshot || undefined} data-refreshing={cache?.refreshing || undefined} key={q.id}>
+        {/* The readings open their own details, so there is one place to press and no second row of buttons. */}
+        <details className={styles.quotaDetails} onToggle={event => { const open = event.currentTarget.open; setExpanded(previous => { const next = new Set(previous); if (open) next.add(q.id); else next.delete(q.id); return next; }); }}>
+          <summary data-quota-summary title={[t('tools.quota.detail'), snapshot?.measuredAt && t('tools.quota.updatedAt', { time: shortDate(snapshot.measuredAt, now) })].filter(Boolean).join(' · ')}>
+            <span className={styles.queryTitle}>
+              <span title={label}>{label}</span>
+              <span className="sr-only">{t('tools.quota.detail')}</span>
+              {more > 0 && <small>{t('tools.quota.more', { count: more })}</small>}
+              {!q.config.enabled ? <small>{t('tools.quota.disabled')}</small> : stale && snapshot?.measuredAt && <small className={styles.updated} title={date(snapshot.measuredAt)}><Icon name="clock" size={12} />{t('tools.quota.updatedExpired', { time: shortDate(snapshot.measuredAt, now) })}</small>}
+            </span>
+            {snapshot ? <div className={styles.summaryMetrics}>{primary.map(metric => <QuotaMetric key={metric.id} metric={metric} label={usageMetricLabel(q.config.program, metric)} now={now} samples={state.samples[q.id] ?? []} />)}</div> : <small className={styles.noReading} data-awaited={!cache?.errors.length && !cache?.authPaused && q.config.enabled || undefined}>{cache?.refreshing ? t('tools.quota.querying') : !q.config.enabled ? t('tools.quota.enableFirst') : t('tools.quota.noData')}</small>}
+          </summary>
           {snapshot && expanded.has(q.id) && <UsageMetrics result={snapshot.result} now={now} program={q.config.program} samples={state.samples[q.id] ?? []} />}
           <div className={styles.metadata}>{q.config.program.kind === 'profile_builtin' && <small className={styles.linked}>{t('tools.quota.linked')}</small>}<small>{!q.config.enabled ? t('tools.quota.disabled') : q.config.refreshIntervalSeconds ? t('tools.quota.autoRefresh', { minutes: q.config.refreshIntervalSeconds / 60 }) : t('tools.quota.manual')}</small>{snapshot?.measuredAt && <small>{t('tools.quota.lastSuccess', { time: date(snapshot.measuredAt) })}</small>}{cache?.attemptedAt && cache.errors.length > 0 && <small>{t('tools.quota.lastAttempt', { time: date(cache.attemptedAt) })}</small>}<small>{t('tools.quota.source', { site: q.config.site })}{snapshot && ` · ${snapshot.source}`}</small></div>
         </details>
+        <div className={styles.refreshActions}>{cache?.refreshing && <Button variant="ghost" size="sm" onClick={() => void refresh(q, true)}>{t('tools.quota.stop')}</Button>}<Button variant="ghost" size="sm" onClick={() => void refresh(q)} disabled={!q.config.enabled || cache?.refreshing || cooldown > 0}>{cache?.refreshing ? t('tools.quota.refreshing') : cooldown > 0 ? t('tools.quota.cooldown', { seconds: cooldown }) : t('tools.quota.refresh')}</Button></div>
+        {cache?.authPaused && <p className={styles.error}>{t('tools.quota.authPaused')}</p>}
+        {!!cache?.errors.length && <p role="alert" className={styles.error}>{cache.errors.map(e => e.message).join(t('tools.quota.errorSeparator'))}</p>}
+        {!!snapshot?.result.errors.length && <p role="alert" className={styles.error}>{snapshot.result.errors.map(e => e.message).join(t('tools.quota.errorSeparator'))}</p>}
       </div>;
     })}
-    {editing && <QuotaEditor key={typeof editing === 'string' ? 'new' : editing.id} profileId={profileId} profileAccountId={profileAccountId} toolId={toolId} query={editing === 'new' ? null : editing} presets={state.presets} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); void state.reload(); }} />}
+    {editing && <QuotaEditor key={typeof editing === 'string' ? 'new' : editing.id} profileId={profileId} profileAccountId={profileAccountId} toolId={toolId} query={editing === 'new' ? null : editing} presets={state.presets} onClose={closeEditor} onSaved={() => { closeEditor(); void state.reload(); }} />}
   </section>;
 }
 function fromQuery(query: UsageQuery): UsageQueryDraft {

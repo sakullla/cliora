@@ -1,48 +1,45 @@
-.quota { width: 100%; min-width: 0; display: grid; gap: var(--space-1_5); font-size: var(--fs-caption); container-type: inline-size; }
-.quota > .heading { justify-content: flex-end; }
-.quota > .heading > span { margin-right: auto; color: var(--text-2); }
-.quota .iconButton, .quota .refresh { flex: none; }
-.quota .iconButton:hover:not(:disabled), .quota .refresh:hover:not(:disabled) { color: var(--accent-ink); background: var(--accent-soft); }
+.quota { width: 100%; min-width: 0; display: grid; gap: var(--space-2_5); font-size: var(--fs-caption); container-type: inline-size; }
 .quota[data-empty="true"]:empty { display: none; }
 /* The room of one line of readings, kept while they are on their way when their height is not known yet. */
-.quota { --reading-h: calc(var(--fs-body) * 1.4 + var(--space-1) + 6px + var(--space-0_75) + var(--fs-caption) * 1.45); }
-.expected { height: calc(var(--control-h-sm) + var(--space-1) + var(--reading-h)); }
-.query > .awaited { min-height: var(--reading-h); }
+.quota { --quota-title-h: var(--control-h-xs); --reading-h: calc(var(--fs-control) * 1.4 + var(--space-1) + 6px + var(--space-0_75) + var(--fs-caption) * 1.45); }
+.expected { height: calc(var(--quota-title-h) + var(--space-0_5) + var(--reading-h)); }
 .linked { color: var(--text); font-size: var(--fs-body); font-weight: var(--fw-regular); }
-.heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 0 var(--space-2); min-width: 0; }
 .actions { display: flex; align-items: center; gap: var(--space-1_5); flex-wrap: wrap; }
-.heading > .actions { gap: var(--space-0_5); margin-left: auto; }
-.heading .refresh { padding: 0 var(--space-2); }
-/* The first line holds the plan, its age, the actions and the details switch; the details open full width below. */
-.query { min-width: 0; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: var(--space-1) var(--space-1_5); }
-.query > * { grid-column: 1 / -1; }
-.query > .heading { grid-column: 1; grid-row: 1; }
-.query + .query { margin-top: var(--space-0_5); border-top: 1px dashed var(--line); padding-top: var(--space-1_5); }
-.queryTitle { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1_5) var(--space-2); min-width: 0; }
-.queryTitle > span { color: var(--text-2); font-weight: var(--fw-semibold); overflow-wrap: anywhere; font-size: var(--fs-caption); }
-.queryTitle small { display: inline-flex; align-items: center; gap: var(--space-1); font-size: var(--fs-caption); font-weight: var(--fw-regular); color: var(--text-3); }
-.query[data-stale="true"] .queryTitle .updated { color: var(--warning); }
+/* The readings are one press target; the refresh stands over the end of their first line. */
+.query { position: relative; min-width: 0; display: grid; gap: var(--space-1); }
+.query + .query { border-top: 1px solid var(--line); padding-top: var(--space-1_5); }
+.quotaDetails { min-width: 0; color: var(--text-2); font-size: var(--fs-caption); }
+.quotaDetails > summary { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-0_5) var(--space-1_5); min-width: 0; }
+.quotaDetails > summary > * { flex: 1 0 100%; min-width: 0; }
+.quotaDetails > summary::before { order: 1; margin: 0; opacity: .7; }
+.quotaDetails > summary > .queryTitle { flex: 0 1 auto; }
+.quotaDetails > summary > :not(.queryTitle) { order: 2; }
+.quotaDetails > summary:hover > .queryTitle > span:first-child { color: var(--text); }
+.quotaDetails > summary:focus-visible { outline: var(--focus-ring); outline-offset: 3px; }
+.queryTitle { display: flex; align-items: center; gap: var(--space-2); max-width: calc(100% - var(--space-16) - var(--space-12) - var(--space-4)); min-height: var(--quota-title-h); }
+.query[data-refreshing="true"] .queryTitle { max-width: calc(100% - var(--space-16) - var(--space-16) - var(--space-16)); }
+.queryTitle > span:first-child { min-width: 0; overflow: hidden; color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-medium); text-overflow: ellipsis; white-space: nowrap; }
+.queryTitle > small { display: inline-flex; flex: none; align-items: center; gap: var(--space-1); color: var(--text-3); white-space: nowrap; }
+.queryTitle > .updated { color: var(--warning); }
+.noReading { color: var(--text-2); }
+.noReading[data-awaited] { min-height: var(--reading-h); }
+/* Quiet until it is wanted: the row under the pointer or the keyboard, an outdated or missing reading, a running refresh. */
+.refreshActions { position: absolute; top: 0; right: 0; display: flex; align-items: center; gap: var(--space-0_5); opacity: 0; transition: opacity var(--fast) var(--ease); }
+.query + .query > .refreshActions { top: var(--space-1_5); }
+.refreshActions > button[data-size] { min-height: var(--quota-title-h); padding: 0 var(--space-2); font-size: var(--fs-caption); }
+:is([data-profile-id]:hover, [data-profile-id]:focus-within) .refreshActions,
+.query:is([data-stale], [data-refreshing]) > .refreshActions { opacity: 1; }
+@media (hover: none) { .refreshActions { opacity: 1; } }
 .query[data-refreshing="true"] .summaryMetrics { opacity: .72; transition: opacity var(--fast) var(--ease); }
 .summaryMetrics { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); align-items: start; }
 @container (min-width: 480px) {
-  .summaryMetrics { grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: var(--space-2) var(--space-5); }
+  .summaryMetrics { grid-template-columns: repeat(auto-fit, minmax(min(220px, 100%), 1fr)); gap: var(--space-2) var(--space-6); }
 }
-.summaryMetric { min-width: 0; container: quota-metric / inline-size; }
-.metricBody { display: grid; gap: var(--space-0_75); align-content: start; min-width: 0; }
-/* Readings share one line and wrap as whole phrases when they do not fit. */
-.metricMeta { display: flex; flex-wrap: wrap; gap: 0 var(--space-2_5); min-width: 0; }
-.metricMeta > span { min-width: 0; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.summaryMetric { display: grid; gap: var(--space-0_75); align-content: start; min-width: 0; }
+.summaryMetric small { overflow-wrap: anywhere; line-height: 1.45; color: var(--text-3); font-size: var(--fs-caption); font-weight: var(--fw-regular); }
+.summaryMetric .reset { overflow: hidden; text-overflow: ellipsis; white-space: nowrap !important; }
 .summaryMetric .depletion { display: flex; align-items: center; gap: var(--space-1); color: var(--warning); }
 .depletion > svg { flex: none; }
-/* The readings stand beside the bar when both fit at their full length. Otherwise they move below it as a
-   whole: the text decides, in every language and density, not the width of the window. */
-@container quota-metric (min-width: 460px) {
-  .summaryMetric:not([data-detail]) > .metricBody { display: flex; flex-wrap: wrap; align-items: center; column-gap: var(--space-3); }
-  .summaryMetric:not([data-detail]) > .metricBody > :first-child { flex: 1 1 auto; max-width: 100%; }
-  .summaryMetric:not([data-detail]) .metricMeta { flex: 0 1 auto; max-width: 100%; }
-  .summaryMetric:not([data-detail]) .depletion { flex: 1 0 100%; }
-}
-.summaryMetric small { overflow-wrap: anywhere; line-height: 1.45; color: var(--text-3); font-size: var(--fs-caption); font-weight: var(--fw-regular); }
 .burnDown { display: grid; gap: var(--space-1); margin: 0; }
 .burnDownPlot { position: relative; height: 36px; margin-top: var(--space-1); color: var(--accent); border-bottom: 1px solid var(--line); }
 .burnDownPlot svg { display: block; width: 100%; height: 100%; overflow: visible; }
@@ -52,17 +49,8 @@
 .burnDownPlot > div > span { position: absolute; width: 4px; height: 4px; border-radius: 50%; background: currentColor; transform: translate(-50%, -50%); }
 .burnDownPlot > div > span.burnDownLast { width: 7px; height: 7px; }
 .burnDown figcaption small { color: var(--text-3); font-size: var(--fs-caption); font-weight: var(--fw-regular); }
-.query:has(> .quotaDetails[open]) > .summaryMetrics { display: none; }
-.quotaDetails { display: contents; font-size: var(--fs-caption); color: var(--text-2); }
-.quotaDetails > summary { grid-column: 2; grid-row: 1; }
-.quotaDetails::details-content { grid-column: 1 / -1; min-width: 0; }
-.quotaDetails:not([open])::details-content { display: none; }
-.quotaDetails > summary { cursor: pointer; display: inline-flex; align-items: center; gap: var(--space-1); width: fit-content; min-height: var(--control-h-sm); padding: 0 var(--space-1_5); border-radius: var(--radius); color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-medium); list-style: none; }
-.quotaDetails > summary::-webkit-details-marker { display: none; }
-.quotaDetails > summary::before { content: ''; width: 10px; height: 10px; background: currentColor; -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m9 6 6 6-6 6'/%3E%3C/svg%3E") center / contain no-repeat; mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m9 6 6 6-6 6'/%3E%3C/svg%3E") center / contain no-repeat; transition: transform var(--fast) var(--ease); }
-.quotaDetails[open] > summary::before { transform: rotate(90deg); }
-.quotaDetails > summary:hover { background: var(--row-hover); color: var(--text); }
-.quotaDetails > summary:focus-visible { outline: var(--focus-ring); outline-offset: -2px; }
+/* The exact readings take the place of the rounded ones. */
+.quotaDetails[open] > summary > .summaryMetrics { display: none; }
 .metadata { display: flex; flex-wrap: wrap; gap: var(--space-0_5) var(--space-4); padding-top: var(--space-2_5); color: var(--text-3); overflow-wrap: anywhere; }
 .metadata small { font-size: var(--fs-caption); font-weight: var(--fw-regular); color: var(--text-3); }
 /* Expanded details reuse the summary layout; only the readings below the bar differ. */

@@ -10,7 +10,8 @@
 .controls input:not([type='checkbox']):not([type='radio']):not([role='combobox']), .controls select { width: 100%; min-width: 0; box-sizing: border-box; font-size: var(--fs-control); font-weight: var(--fw-regular); }
 .controls select { padding-right: var(--space-8); }
 .controls button { max-width: 100%; white-space: normal; }
-.controls button:not([class]),
+/* A pressed or unpressed choice belongs to a segmented group, which draws it. */
+.controls button:not([class], [aria-pressed]),
 .controls .accent,
 .controls .danger,
 .controls .catalogButton,
@@ -30,7 +31,7 @@
   line-height: 1.2;
   transition: background-color var(--fast) var(--ease), border-color var(--fast) var(--ease), color var(--fast) var(--ease);
 }
-.controls button:not([class]):hover:not(:disabled),
+.controls button:not([class], [aria-pressed]):hover:not(:disabled),
 .controls .catalogButton:hover:not(:disabled),
 .modelRowDefault:hover:not(:disabled) { background: var(--surface-hover); border-color: var(--control-line-hover); }
 .controls .accent { border-color: var(--accent); background: var(--accent); color: var(--on-accent); font-weight: var(--fw-semibold); box-shadow: none; }

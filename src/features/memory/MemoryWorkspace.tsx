@@ -25,7 +25,6 @@ import { createTemplate, parseMemory, relativeTime, storeLabelParts, type Parsed
 import { memoryLinks } from './memoryLinks';
 import styles from './MemoryWorkspace.module.css';
 import { Badge, Button, IconButton, Switch } from '../../components/ui';
-import type { Tone } from '../../lib/statusTone';
 
 // Shared across remounts so switching tools cannot exceed two native batches.
 const bodySlots: Promise<void>[] = [Promise.resolve(), Promise.resolve()];
@@ -79,10 +78,6 @@ function samePath(left: string, right: string): boolean {
 }
 
 /** Memory types keep distinct tones so the list scans by kind. */
-function typeTone(type: string): Tone {
-  return type === 'user' ? 'info' : type === 'feedback' ? 'warning' : type === 'project' ? 'accent' : 'neutral';
-}
-
 export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedProjectPath, projects = [], remoteTargetId = null, onDirtyChange }: {
   toolId: string;
   toolName?: string;
@@ -846,17 +841,17 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
     const title = row.parsed?.title ?? row.entry.id;
     const summary = row.parsed ? (row.parsed.description || row.parsed.excerpt) : '';
     const scope = scopeOf(row.entry, stores.find(item => item.key === row.store) ?? null);
-    return <button key={row.key} type="button" tabIndex={selected === row.key || (!selected && row === ordered[0]) ? 0 : -1} data-key={row.key} data-entry-id={row.entry.id} disabled={busy} aria-current={selected === row.key || undefined} className={doc.row} data-disabled={!row.entry.enabled || undefined} onClick={() => void select(row)}>
+    return <button key={row.key} type="button" tabIndex={selected === row.key || (!selected && row === ordered[0]) ? 0 : -1} data-key={row.key} data-entry-id={row.entry.id} disabled={busy} aria-current={selected === row.key || undefined} className={`${doc.row} ${styles.row}`} data-disabled={!row.entry.enabled || undefined} onClick={() => void select(row)}>
       <span className={doc.rowTitle}><strong title={title}>{title}</strong></span>
       {docErrors[row.key]
         ? <span className={doc.rowSummary} title={docErrors[row.key]}>{t('common.memory.entryReadFailed')}</span>
         : summary
-          ? <span className={doc.rowSummary} title={summary}>{summary}</span>
+          ? <span className={`${doc.rowSummary} ${styles.rowSummary}`} title={summary}>{summary}</span>
           : row.pending && <span className={doc.rowSummaryPending} aria-hidden="true" />}
-      <span className={doc.rowMeta}>
-        {row.parsed?.type && <Badge tone={typeTone(row.parsed.type)} data-type={row.parsed.type}>{typeLabel(row.parsed.type)}</Badge>}
-        {(!row.parsed?.type || typeLabel(row.parsed.type) !== scope.text) && <Badge className={styles.scopeBadge} tone={row.entry.target.scope === 'global' ? 'info' : 'neutral'} data-scope={row.entry.target.scope} title={scope.title}>{scope.text}</Badge>}
-        {!row.entry.enabled && <Badge data-type="off">{t('common.memory.disabledBadge')}</Badge>}
+      <span className={`${doc.rowMeta} ${styles.rowMeta}`}>
+        {row.parsed?.type && <span className={styles.rowType} data-type={row.parsed.type}>{typeLabel(row.parsed.type)}</span>}
+        {(!row.parsed?.type || typeLabel(row.parsed.type) !== scope.text) && <span className={styles.rowScope} data-scope={row.entry.target.scope} title={scope.title}>{scope.text}</span>}
+        {!row.entry.enabled && <span className={styles.rowType} data-type="off">{t('common.memory.disabledBadge')}</span>}
         {row.modified && <time dateTime={row.parsed?.modified ?? undefined} title={row.modified.absolute}>{row.modified.text}</time>}
       </span>
     </button>;
@@ -907,8 +902,8 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
     search={aggregate && total > 0 ? <SearchField type="search" pageSearch title={searchShortcutHint()} label={t('common.memory.searchLabel')} placeholder={t('common.memory.searchPlaceholder')} value={query} onChange={setQuery} /> : undefined}
     filters={aggregate && total > 0 && (listedStores.length > 1 || types.length > 0) ? <>
       {listedStores.length > 1 && <FilterSelect className={styles.sourceSelect} label={t('common.memory.sourceFilter')} value={source} options={sourceOptions} triggerDetail={false} onChange={setSource} />}
-      {types.length > 0 && <div className={styles.typeFilter} role="group" aria-label={t('common.memory.typeFilter')}>
-        {['all', ...types].map(value => <button key={value} type="button" aria-pressed={kind === value} data-type={value} onClick={() => setKind(value)}>{value === 'all' ? t('common.memory.typeAll') : typeLabel(value)}</button>)}
+      {types.length > 0 && <div className={styles.typeFilter} data-size="sm" role="group" aria-label={t('common.memory.typeFilter')}>
+        {['all', ...types].map(value => <button key={value} type="button" aria-pressed={kind === value} data-active={kind === value || undefined} data-type={value} onClick={() => setKind(value)}>{value === 'all' ? t('common.memory.typeAll') : typeLabel(value)}</button>)}
       </div>}
     </> : undefined}
     listFooter={footer}
@@ -963,7 +958,7 @@ export function MemoryWorkspace({ toolId, toolName, memory, active, suggestedPro
       <DocumentHeader
         title={currentParsed?.title ?? current.entry.id}
         badges={<>
-          {currentParsed?.type && <Badge tone={typeTone(currentParsed.type)} data-type={currentParsed.type}>{typeLabel(currentParsed.type)}</Badge>}
+          {currentParsed?.type && <Badge data-type={currentParsed.type}>{typeLabel(currentParsed.type)}</Badge>}
           {!current.entry.enabled && !can('item_enable') && <Badge data-type="off">{t('common.memory.disabledBadge')}</Badge>}
           {!can('edit') && !limitation && <Badge><Icon name="lock" size={11} />{t('common.memory.readOnly')}</Badge>}
         </>}

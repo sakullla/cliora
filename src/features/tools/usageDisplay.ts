@@ -26,7 +26,22 @@ export function usageUnit(metric: UsageMetric): string {
   return unit.kind === 'currency' ? unit.code : unit.kind === 'custom' ? unit.label : { tokens: 'Token', requests: i18n.t('tools.usage.unitRequests'), credits: i18n.t('tools.usage.unitCredits') }[unit.kind];
 }
 export function usageAmount(value: number): string { return new Intl.NumberFormat(numberLocale(), { maximumFractionDigits: 4 }).format(value); }
-export function usageReset(metric: UsageMetric, now: number): string {
+/**
+ * What is left and what is used, said together wherever a quota is shown. `short` rounds for a list
+ * row; the details keep the exact numbers. Without an amount the share itself says what is left.
+ */
+export function usageReading(metric: UsageMetric, short = false): { left: string; used: string } {
+  const number = (value: number, digits: number) => new Intl.NumberFormat(numberLocale(), { maximumFractionDigits: short ? digits : 4 }).format(value);
+  if (metric.unlimited) return { left: i18n.t('tools.quota.unlimited'), used: i18n.t(metric.neverExpires ? 'tools.quota.neverExpires' : 'tools.quota.noLimit') };
+  const percent = usagePercent(metric);
+  const used = percent === null ? i18n.t('tools.quota.percentUnknown') : i18n.t('tools.quota.percentUsed', { percent: number(percent, 1) });
+  const left = metric.remaining !== null ? i18n.t('tools.quota.remaining', { amount: number(metric.remaining, 2), unit: usageUnit(metric) })
+    : percent !== null ? i18n.t('tools.quota.percentLeft', { percent: number(Math.max(0, 100 - percent), 1) })
+      : metric.used !== null ? i18n.t('tools.quota.used', { amount: number(metric.used, 2), unit: usageUnit(metric) })
+        : metric.missingReason ?? '';
+  return { left, used };
+}
+export function usageReset(metric: Pick<UsageMetric, 'window'>, now: number): string {
   const window = metric.window;
   // Without a time there is nothing to announce: a bare "reset" would read as a broken line.
   if (!window?.resetsAt) return '';

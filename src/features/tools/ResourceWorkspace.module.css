@@ -51,12 +51,12 @@
 }
 .list > button:hover:not(:disabled)::after { opacity: 1; transform: translateX(2px); }
 .list > button strong { display: flex; align-items: center; gap: var(--space-2); max-width: 100%; font-size: var(--fs-body); font-weight: var(--fw-semibold); }
-.state { flex: none; padding: 0 var(--space-2); border: 1px solid var(--line); border-radius: var(--radius-pill); background: var(--surface-2); color: var(--text-2); font-size: var(--fs-micro); font-weight: var(--fw-medium); line-height: 17px; }
-.state[data-on] { border-color: var(--accent-line); background: var(--accent-soft); color: var(--accent-ink); }
-.state[data-warn] { border-color: var(--warning-line); background: var(--warning-soft); color: var(--warning); }
+.state { flex: none; color: var(--text-3); font-size: var(--fs-caption); font-weight: var(--fw-regular); line-height: 17px; }
+.state[data-on] { color: var(--text-2); }
+.state[data-warn] { color: var(--warning); }
 .list small.pluginName { color: var(--text-2); font-size: var(--fs-caption); font-weight: var(--fw-medium); }
-.list > .active { background: var(--accent-soft); box-shadow: inset 0 0 0 1px var(--accent-line); }
-.list > .active:hover:not(:disabled) { background: var(--surface-3); }
+.list > .active { background: var(--selected); }
+.list > .active:hover:not(:disabled) { background: var(--selected-hover); }
 .list > .active strong { color: var(--text); }
 .list small { max-width: 100%; overflow: hidden; color: var(--text-2); font-size: var(--fs-caption); text-overflow: ellipsis; white-space: nowrap; }
 .list > p { padding: var(--space-1_5) var(--space-2_5) var(--space-2); color: var(--text-3); font-size: var(--fs-body); font-weight: var(--fw-regular); line-height: 1.55; }
@@ -76,7 +76,7 @@
 .source p { margin-top: var(--space-1_5); font-family: var(--font-mono); font-size: var(--fs-body); font-weight: var(--fw-regular); overflow-wrap: anywhere; }
 .sources { display: grid; grid-template-columns: 1fr 1fr; gap: var(--space-2); }
 .sources button { display: grid; justify-items: start; gap: var(--space-0_5); min-height: 64px; padding: var(--space-3) var(--space-4); border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--surface); box-shadow: none; text-align: left; }
-.sources button:hover:not(:disabled) { border-color: var(--accent); background: var(--accent-soft); }
+.sources button:hover:not(:disabled) { background: var(--surface-hover); }
 .sources button strong { font-size: var(--fs-body); font-weight: var(--fw-semibold); }
 .sources button span { color: var(--text-3); font-size: var(--fs-body); font-weight: var(--fw-regular); }
 .urlField { display: grid; gap: var(--space-1_5); color: var(--text); font-size: var(--fs-body); font-weight: var(--fw-medium); }
@@ -106,7 +106,7 @@ details.distribution:not([open]) { display: block; }
 
 .error, .notice { margin: 0; padding: var(--space-2_5) var(--space-3); border: 1px solid; border-radius: var(--radius); font-size: var(--fs-body); font-weight: var(--fw-regular); line-height: 1.55; animation: reveal var(--medium) var(--ease); }
 .error { border-color: var(--danger-line); background: var(--danger-soft); color: var(--danger); }
-.notice { border-color: var(--accent-line); border-left-width: 2px; border-left-color: var(--accent); background: var(--accent-soft); color: var(--text); }
+.notice { border-color: var(--line); background: var(--surface-2); color: var(--text); }
 div.error { display: grid; gap: var(--space-2); margin-bottom: var(--space-3); }
 div.error > button { justify-self: start; }
 
@@ -126,7 +126,7 @@ div.error > button { justify-self: start; }
 .sources button { position: relative; grid-template-columns: auto minmax(0, 1fr); column-gap: var(--space-3); align-items: center; min-height: 72px; padding: var(--space-4) var(--space-4); border-radius: var(--radius-lg); transition: border-color var(--fast) var(--ease), background-color var(--fast) var(--ease), transform var(--fast) var(--ease); }
 .sources button:hover:not(:disabled) { transform: translateY(-1px); box-shadow: var(--shadow-sm); }
 .sources button > strong, .sources button > span:not(.sourceIcon) { grid-column: 2; }
-.sourceIcon { display: grid !important; grid-row: span 2; place-items: center; width: 38px; height: 38px; border-radius: var(--radius-lg); background: var(--accent-soft); color: var(--accent-ink) !important; box-shadow: inset 0 0 0 1px var(--accent-line); }
+.sourceIcon { display: grid !important; grid-row: span 2; place-items: center; width: 38px; height: 38px; border-radius: var(--radius-lg); background: var(--surface-3); color: var(--text-2) !important; }
 .syncOption { display: flex; align-items: flex-start; gap: var(--space-2_5); padding: var(--space-3) var(--space-4); border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface-2); cursor: pointer; }
 .syncOption > input { margin-top: var(--space-1); }
 .syncOption > span { display: grid; gap: var(--space-0_5); min-width: 0; }

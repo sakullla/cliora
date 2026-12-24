@@ -77,8 +77,8 @@ export function ConfigurationHistory({ rows, loading, files, role, format, selec
         <strong>{t('tools.config.historyTitle')}</strong>
         <span>{t('tools.config.historyIntro', { file: role })}</span>
       </div>
-      {files.length > 1 && <div className={styles.files} role="group" aria-label={t('tools.config.historyFiles')}>
-        {files.map(file => <button key={file} type="button" aria-pressed={file === role} disabled={busy} onClick={() => onRole(file)}>{file}</button>)}
+      {files.length > 1 && <div className={styles.files} data-size="sm" role="group" aria-label={t('tools.config.historyFiles')}>
+        {files.map(file => <button key={file} type="button" aria-pressed={file === role} data-active={file === role || undefined} disabled={busy} onClick={() => onRole(file)}>{file}</button>)}
       </div>}
     </header>
 

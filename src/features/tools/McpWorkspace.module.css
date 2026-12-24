@@ -15,8 +15,8 @@
 .editor { display: flex; flex-wrap: wrap; align-items: flex-start; gap: var(--space-4) var(--space-6); min-width: 0; }
 .editorForm { display: grid; flex: 1 1 320px; gap: var(--space-4); min-width: 0; }
 .formFields { display: contents; margin: 0; padding: 0; border: 0; min-width: 0; }
-.linkedNote { display: flex; align-items: flex-start; gap: var(--space-2); margin: 0; padding: var(--space-2_5) var(--space-3); border-radius: var(--radius); background: var(--accent-soft); color: var(--text-2); line-height: 1.5; }
-.linkedNote svg { flex: none; margin-top: var(--space-1); color: var(--accent); }
+.linkedNote { display: flex; align-items: flex-start; gap: var(--space-2); margin: 0; padding: var(--space-2_5) var(--space-3); border-radius: var(--radius); background: var(--surface-2); color: var(--text-2); line-height: 1.5; }
+.linkedNote svg { flex: none; margin-top: var(--space-1); color: var(--text-3); }
 
 /* Where the save goes and how, beside the form; it stays in view while the form scrolls. */
 .side { display: grid; flex: 0 1 280px; gap: var(--space-2_5); min-width: 0; padding: var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface-2); }
@@ -37,10 +37,10 @@
 /* ---------- Confirming the write ---------- */
 
 .review { display: grid; gap: var(--space-3); min-width: 0; }
-.preview { display: grid; gap: var(--space-3); padding: var(--space-3); border: 1px solid var(--accent-line); border-radius: var(--radius-lg); background: var(--accent-soft); }
+.preview { display: grid; gap: var(--space-3); padding: var(--space-3); border: 1px solid var(--line); border-radius: var(--radius-lg); background: var(--surface-2); }
 .preview[data-conflict] { border-color: var(--warning-line); background: var(--warning-soft); }
 .preview > strong { display: flex; align-items: center; gap: var(--space-2); color: var(--text); }
-.preview > strong svg { flex: none; color: var(--accent); }
+.preview > strong svg { flex: none; color: var(--text-3); }
 .preview[data-conflict] > strong svg { color: var(--warning); }
 .previewTarget p { margin: 0; color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere; }
 .previewTarget[data-status='failed'] p, .previewTarget[data-status='unsupported'] p { color: var(--danger); }

@@ -310,7 +310,7 @@ test('background checks run two at a time and never hold up a switch', async ({ 
   for (const name of ['Demo 20', 'Demo 21']) {
     await cliItem(page, name).click();
     await expect(cliHeading(page, name)).toBeVisible();
-    await expect(page.locator('[data-install-status]')).toContainText('当前 1.0.0');
+    await expect(page.locator('[data-install-status]')).toContainText('1.0.0');
   }
   expect(await page.evaluate(() => (window as any).toolChecks.started.length)).toBe(2);
   await page.evaluate(() => { const checks = (window as any).toolChecks; const timer = setInterval(() => { checks.release.splice(0).forEach((go: () => void) => go()); if (checks.started.length >= 27) clearInterval(timer); }, 5); });

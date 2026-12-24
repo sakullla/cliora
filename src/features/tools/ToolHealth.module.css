@@ -1,36 +1,6 @@
-.trigger {
-  grid-column: 4;
-  grid-row: 1;
-  display: grid;
-  place-items: center;
-  margin-inline-end: var(--space-2_5);
-  width: 30px;
-  height: 30px;
-  border: 0;
-  border-radius: var(--radius);
-  color: var(--text-2);
-  background: transparent;
-  cursor: pointer;
-  transition: background-color var(--fast) var(--ease), color var(--fast) var(--ease);
-}
-
-.trigger[data-issue] {
+.trigger[data-issue],
+.trigger[data-issue]:hover:not(:disabled) {
   color: var(--warning);
-}
-
-.trigger:hover {
-  background: var(--row-hover);
-  color: var(--text);
-}
-
-.trigger[data-issue]:hover {
-  background: var(--warning-soft);
-  color: var(--warning);
-}
-
-.trigger:focus-visible {
-  outline: var(--focus-ring);
-  outline-offset: 1px;
 }
 
 .body {
@@ -73,10 +43,6 @@
   line-height: 1.6;
 }
 
-.section[data-status="ok"] h4 {
-  color: var(--accent-ink);
-}
-
 .section[data-status="warning"] h4 {
   color: var(--warning);
 }
@@ -97,10 +63,9 @@
 
 .noticeText {
   padding: var(--space-2) var(--space-2_5);
-  border: 1px solid var(--accent-line);
   border-radius: var(--radius-sm);
-  background: var(--accent-soft);
-  color: var(--accent-ink);
+  background: var(--surface-3);
+  color: var(--text);
 }
 
 .pathRow {

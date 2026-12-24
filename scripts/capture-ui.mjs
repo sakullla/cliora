@@ -153,8 +153,8 @@ export const uiAreaDefinitions = {
           const profiles = page.getByRole('region', { name: t('工具') }).getByLabel(t('配置列表'));
           await profiles.waitFor();
           const officialRow = profiles.locator('[data-profile-id="codex-work"]');
-          await officialRow.getByText(t('{{percent}}% 已用', { percent: 25 }), { exact: true }).first().waitFor();
-          await officialRow.locator('summary').filter({ hasText: t.prefix('额度详情') }).first().click();
+          await officialRow.getByText(t('已用 {{percent}}%', { percent: 25 }), { exact: true }).first().waitFor();
+          await officialRow.locator('[data-quota-summary]').first().click();
           await officialRow.getByText(t.contains('最近成功：{{time}}')).first().waitFor();
         },
       },
@@ -171,7 +171,7 @@ export const uiAreaDefinitions = {
         setup: async (page) => { await page.addInitScript(holdCliUpdate); },
         run: async (page, { t }) => {
           await openCli(page, 'Codex', t);
-          await page.getByText(t('安装与更新'), { exact: true }).click();
+          await page.getByRole('button', { name: t('安装与更新'), exact: true }).click();
           await page.locator('[data-install-row="cli"]').getByText('0.162.0').first().waitFor();
         },
       },
@@ -180,7 +180,7 @@ export const uiAreaDefinitions = {
         setup: async (page) => { await page.addInitScript(holdCliUpdate); },
         run: async (page, { t }) => {
           await openCli(page, 'Codex', t);
-          await page.getByText(t('安装与更新'), { exact: true }).click();
+          await page.getByRole('button', { name: t('安装与更新'), exact: true }).click();
           const row = page.locator('[data-install-row="cli"]');
           await row.getByRole('button', { name: t('更新'), exact: true }).click();
           await page.getByRole('dialog').getByRole('button', { name: t('更新'), exact: true }).click();
