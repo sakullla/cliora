@@ -16,11 +16,10 @@
   font-size: var(--fs-caption);
 }
 
-/* A chosen ref keeps the accent-soft row with accent-ink text: the pairing the launcher dropdown
-   has always used, so the selected ref stays readable on the tinted row. */
+/* The chosen ref has the one neutral selected row; its name keeps the full text colour. */
 .panel [role='option'][aria-selected='true'] {
-  background: var(--accent-soft);
-  color: var(--accent-ink);
+  background: var(--selected);
+  color: var(--text);
 }
 
 /* The inline launcher card keeps its 28px row so base and branch line up with the other pills. */

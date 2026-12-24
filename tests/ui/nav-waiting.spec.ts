@@ -89,6 +89,43 @@ test('another page shows how many sessions wait, apart from the running count, u
   await expect(pill(page)).toHaveCount(0);
 });
 
+test('the folded workbench menu names the host whose connection broke, until it answers again', async ({ page }) => {
+  await page.setViewportSize({ width: 1160, height: 780 });
+  await page.addInitScript(() => {
+    localStorage.setItem('cliora:remote-target', 'host-a');
+    localStorage.setItem('cliora:workbench-rail-slim', 'true');
+    Object.assign(window, {
+      __sshEnabled: true,
+      __remoteTargets: [{ id: 'host-a', name: 'Orchard server', host: 'orchard.test', user: 'demo', port: 22, authMethod: 'key', enabled: true, defaultPath: '/srv/demo', updatedAt: 1 }],
+      __moreSessions: [{ id: 'far', toolId: 'codex', projectId: 'remote:rp', directory: '/srv/demo', mode: 'normal', running: true, exitCode: null, startedAt: Date.now(), remoteSessionId: 'cliora-far', connectionState: 'connected' }],
+    });
+  });
+  await installWorkbenchMock(page);
+  await page.addInitScript(() => {
+    const api = (window as any).__TAURI_INTERNALS__;
+    const invoke = api.invoke;
+    api.invoke = async (command: string, args: any) => command === 'list_remote_projects' ? [{ id: 'rp', targetId: 'host-a', name: 'demo', path: '/srv/demo', preferredTool: null, updatedAt: 1 }] : invoke(command, args);
+  });
+  await page.goto('/');
+  await expect(page.locator('[data-session-id="far"]')).toBeVisible();
+  const menu = page.locator('.nav-menu');
+  const mark = menu.locator('[data-notice="danger"]');
+  const state = (patch: object) => page.evaluate((value) => (window as any).__sessionState('far', value), patch);
+  await expect(menu).toHaveAccessibleName('菜单');
+  await expect(mark).toHaveCount(0);
+  await state({ running: false, connectionState: 'disconnected', exitReason: 'connection_lost', reattachable: true, exitCode: 255 });
+  await expect(mark).toBeVisible();
+  await expect(menu).toHaveAccessibleName('菜单 · Orchard server · 连接异常');
+  await menu.click();
+  const popup = page.getByRole('menu', { name: /^菜单/ });
+  await expect(popup.locator('[data-host-issue="host-a"]')).toHaveText('Orchard server连接异常');
+  await expect(popup).toContainText('SSH 连接中断，远程会话仍可继续');
+  await page.keyboard.press('Escape');
+  await state({ running: true, connectionState: 'connected', exitReason: 'running', reattachable: false, exitCode: null });
+  await expect(mark).toHaveCount(0);
+  await expect(menu).toHaveAccessibleName('菜单');
+});
+
 test('three-digit counts leave the workbench glyph recognisable at every density', async ({ page }) => {
   await open(page, 105);
   await navigation(page).getByRole('button', { name: '首页', exact: true }).click();

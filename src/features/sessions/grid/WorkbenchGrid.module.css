@@ -42,26 +42,23 @@
   outline-offset: -2px;
 }
 
-.pickerTrigger[aria-expanded='true'] {
-  background: var(--accent-soft);
-  color: var(--accent-ink);
+.pickerTrigger[aria-expanded='true'],
+.pickerTrigger[data-active='true'] {
+  background: var(--selected);
+  color: var(--text);
 }
 
 .pickerTrigger[data-active='true'] {
   padding: 0 var(--space-1_5);
-  background: var(--accent-soft);
-  border-color: color-mix(in srgb, var(--accent) 26%, transparent);
-  color: var(--accent-ink);
 }
 
 .pickerTrigger[data-active='true']:hover {
-  background: color-mix(in srgb, var(--accent) 16%, transparent);
-  color: var(--accent-ink);
+  background: var(--selected-hover);
 }
 
 .pickerTrigger[data-collapsed='true'] {
   border-style: dashed;
-  border-color: var(--accent-line);
+  border-color: var(--line-strong);
 }
 
 .pickerBadge {
@@ -140,9 +137,8 @@
 }
 
 .topologyOption[data-selected='true'] {
-  background: var(--accent-soft);
-  border-color: var(--accent-border);
-  color: var(--accent-ink);
+  background: var(--selected);
+  color: var(--text);
   font-weight: var(--fw-semibold);
 }
 

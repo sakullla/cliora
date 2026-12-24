@@ -647,6 +647,8 @@ function firstTaskLine(text: string | null | undefined): string | null {
   return line || null;
 }
 
+/** Why the host in use cannot be reached, from the failures the workbench already sees. */
+export type WorkbenchHostIssue = { targetId: string; detail: string };
 /** What the shell needs to know about the session list: `docked` when there is one to show in the sidebar. */
 export type WorkbenchRailLayout = { docked: boolean; focus: boolean };
 
@@ -698,7 +700,7 @@ async function moveDraftAttachments(fromId: string, toId: string) {
 const EMPTY_COMMAND_ITEMS: CommandItem[] = [];
 const EMPTY_REMOTE_TARGETS: RemoteTarget[] = [];
 
-export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remoteTargetId = 'local', syncedRemoteTargets = EMPTY_REMOTE_TARGETS, onRemoteTargetChange, focusSessionId, focusToken, reviewSignal = null, feedback = null, onFeedbackChange, failure, onFailure, onOpenHome, onOpenRecords, onOpenLibrary, onOpenTool, onOpenMobileHandoff, onAdoptCompareCandidate, theme, onThemeChange, paletteOpen = false, onTogglePalette, onRegisterPaletteCommands, remoteIntent, launcherPrefill = null, railHost = null, railSlim = false, onToggleRailSlim, onRailLayout, onLiveCountChange, onAttentionCountChange, railToggleRef, sessionTitleRef, windowChrome = null, captionSlotRef, notifications }: {
+export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remoteTargetId = 'local', syncedRemoteTargets = EMPTY_REMOTE_TARGETS, onRemoteTargetChange, focusSessionId, focusToken, reviewSignal = null, feedback = null, onFeedbackChange, failure, onFailure, onOpenHome, onOpenRecords, onOpenLibrary, onOpenTool, onOpenMobileHandoff, onAdoptCompareCandidate, theme, onThemeChange, paletteOpen = false, onTogglePalette, onRegisterPaletteCommands, remoteIntent, launcherPrefill = null, railHost = null, railSlim = false, onToggleRailSlim, onRailLayout, onHostIssue, onLiveCountChange, onAttentionCountChange, railToggleRef, sessionTitleRef, windowChrome = null, captionSlotRef, notifications }: {
   remoteIntent?: RemoteWorkbenchIntent | null;
   /** Home-to-Workbench launcher prefill request (e.g. "New Worktree thread", R1). */
   launcherPrefill?: { projectId?: string; directory?: string; toolId?: string; place?: 'worktree'; token: number } | null;
@@ -721,6 +723,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   railSlim?: boolean;
   onToggleRailSlim?: () => void;
   onRailLayout?: (layout: WorkbenchRailLayout) => void;
+  /** Reports a broken connection to the host in use, and null once it works again. */
+  onHostIssue?: (issue: WorkbenchHostIssue | null) => void;
   /**
    * How many sessions, on any host, hold something to handle or look at: the sessions behind the
    * global inbox, each counted once. Called with the first count above zero and on every change,
@@ -911,6 +915,8 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   const [acpListReady, setAcpListReady] = useState(false);
   const [listError, setListError] = useState('');
   const [actionError, setActionError] = useState('');
+  /** The last attempt to reach a host's saved sessions failed; a working session there clears it. */
+  const [hostFailure, setHostFailure] = useState<WorkbenchHostIssue | null>(null);
   const [notice, setNotice] = useState('');
   const [noticePaused, setNoticePaused] = useState(false);
   useEffect(() => {
@@ -3208,7 +3214,11 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
     });
     const listedRemoteSessions = remoteSshEnabled && activeTargetId !== 'local'
       ? native.listRemoteSessions(activeTargetId).catch((error) => {
-          if (alive) setActionError(formatFailure(error, t('sessions.reattachFailed'), t('sessions.reattachNext')));
+          if (alive) {
+            const detail = formatFailure(error, t('sessions.reattachFailed'), t('sessions.reattachNext'));
+            setActionError(detail);
+            setHostFailure({ targetId: activeTargetId, detail });
+          }
           return null;
         })
       : Promise.resolve([]);
@@ -3216,6 +3226,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       if (!alive
         || !Array.isArray(remoteProjects) || !Array.isArray(remoteTargets) || !Array.isArray(remoteSessions)) return;
       if (!remoteSessions.length) {
+        setHostFailure((current) => current?.targetId === activeTargetId ? null : current);
         lastRemoteDiscovery.current.set(activeTargetId, Date.now());
         return;
       }
@@ -3255,8 +3266,10 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
           const failure = results.find((result) => result.status === 'rejected');
           if (failure) {
             lastRemoteDiscovery.current.delete(activeTargetId);
-            if (alive) setActionError(formatFailure(failure.reason, t('sessions.reattachFailed'), t('sessions.reattachNext')));
-          }
+            const detail = formatFailure(failure.reason, t('sessions.reattachFailed'), t('sessions.reattachNext'));
+            if (alive) setActionError(detail);
+            setHostFailure({ targetId: activeTargetId, detail });
+          } else setHostFailure((current) => current?.targetId === activeTargetId ? null : current);
           return native.listWorkbenchSessions();
         }).then((sessions) => { if (alive && Array.isArray(sessions)) applyListedSessions(sessions); }).catch(() => {});
       }
@@ -7862,6 +7875,18 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
   useEffect(() => {
     onLiveCountChange?.(liveScopedCount);
   }, [onLiveCountChange, liveScopedCount]);
+  // One session that is connected proves the host answers, whatever happened to the others.
+  const hostReached = activeTargetId !== 'local' && scopedSessions.some((item) => item.running && item.connectionState === 'connected');
+  const lostSession = hostReached ? undefined : scopedSessions.find((item) => item.connectionState === 'disconnected' || item.connectionState === 'unknown');
+  const hostIssueDetail = activeTargetId === 'local' || hostReached ? ''
+    : lostSession ? t(lostSession.connectionState === 'unknown' ? 'sessions.sshUnknown' : 'sessions.sshConnectionLostHint')
+      : hostFailure?.targetId === activeTargetId ? hostFailure.detail : '';
+  useEffect(() => {
+    if (hostReached) setHostFailure((current) => current?.targetId === activeTargetId ? null : current);
+  }, [hostReached, activeTargetId]);
+  useEffect(() => {
+    onHostIssue?.(hostIssueDetail ? { targetId: activeTargetId, detail: hostIssueDetail } : null);
+  }, [onHostIssue, activeTargetId, hostIssueDetail]);
   useEffect(() => {
     onRailLayout?.({ docked: showRail, focus: focusMode });
   }, [onRailLayout, showRail, focusMode]);
@@ -7932,7 +7957,7 @@ export function SessionWorkbench({ active, tools, remoteSshEnabled = false, remo
       if (!target) return;
       if (narrowTriggerRef.current?.contains(target) || narrowPopoverRef.current?.contains(target)) return;
       // Keep the drawer open while interacting with portaled row menus, popovers, or modal dialogs.
-      if (target instanceof Element && target.closest('[data-workbench-menu], [data-workbench-popover="open"], dialog[open]')) return;
+      if (target instanceof Element && target.closest('[data-workbench-menu], [data-workbench-popover="open"], [role="menu"], dialog[open]')) return;
       setNarrowRailOpen(false);
     };
     const onKeyDown = (event: KeyboardEvent) => {

@@ -864,6 +864,63 @@ test('command palette jumps between pages and changes the density, and folds the
   expect(await page.evaluate(() => localStorage.getItem('cliora:interface-density'))).toBe('relaxed');
 });
 
+for (const platform of ['MacIntel', 'Win32']) test(`the sidebar shortcut works from text fields and keeps what was typed; a terminal keeps Ctrl+\\ (${platform})`, async ({ page }) => {
+  await page.addInitScript((value) => Object.defineProperty(navigator, 'platform', { configurable: true, value }), platform);
+  await installWorkbenchMock(page);
+  await page.setViewportSize({ width: 1160, height: 780 });
+  await page.goto('/');
+  const mac = platform === 'MacIntel';
+  const fold = mac ? 'Meta+Backslash' : 'Control+Backslash';
+  const sidebar = page.getByLabel('主导航');
+  const width = () => sidebar.evaluate((node) => Math.round(node.getBoundingClientRect().width));
+  await expect(page.locator('[data-session-id="s1"]')).toBeVisible();
+
+  // The session search goes away with the list; its text and the keyboard come back with it.
+  const search = page.locator('[data-rail-search]');
+  await search.fill('codex');
+  await page.keyboard.press(fold);
+  await expect.poll(width).toBe(52);
+  await expect(page.getByRole('button', { name: '展开侧栏', exact: true })).toBeFocused();
+  await page.keyboard.press(fold);
+  await expect.poll(width).toBe(248);
+  await expect(search).toBeFocused();
+  await expect(search).toHaveValue('codex');
+  await search.fill('');
+
+  // The quick input keeps its draft and the caret.
+  await page.getByRole('button', { name: '快捷输入', exact: true }).click();
+  const draft = page.getByRole('region', { name: '多行输入与提示词投递' }).locator('textarea');
+  await draft.fill('half a thought');
+  await page.keyboard.press(fold);
+  await expect.poll(width).toBe(52);
+  await expect(draft).toBeFocused();
+  await expect(draft).toHaveValue('half a thought');
+  await page.keyboard.press(fold);
+  await expect.poll(width).toBe(248);
+
+  // In the terminal Ctrl+\\ is the CLI's (0x1c); Command is not.
+  await page.locator('.xterm-helper-textarea:visible').focus();
+  await page.keyboard.press('Control+Backslash');
+  await expect.poll(() => page.evaluate(() => (window as unknown as { __writes: string[] }).__writes.join(''))).toContain('\x1c');
+  expect(await width()).toBe(248);
+  if (mac) {
+    await page.keyboard.press('Meta+Backslash');
+    await expect.poll(width).toBe(52);
+    await expect(page.locator('.xterm-helper-textarea:visible')).toBeFocused();
+    await page.keyboard.press('Meta+Backslash');
+    await expect.poll(width).toBe(248);
+  }
+
+  // An open dialog keeps the shortcut away; the help says what it does and where it does not.
+  await page.getByRole('button', { name: '折叠侧栏', exact: true }).focus();
+  await page.keyboard.press('?');
+  const help = page.getByRole('dialog', { name: '键盘快捷键' });
+  await expect(help).toContainText('折叠或展开侧栏');
+  await expect(help).toContainText(mac ? '终端内也可用；Ctrl+\\ 仍发送给终端' : '终端内 Ctrl+\\ 发送给终端');
+  await page.keyboard.press(fold);
+  expect(await width()).toBe(248);
+});
+
 test('command palette scrolls a filtered project into view', async ({ page }) => {
   const projects = Array.from({ length: 8 }, (_, index) => ({
     id: `p${index}`,
@@ -1229,11 +1286,13 @@ test('workbench separates two sessions, marks a self-exit, and returns to manage
   await expect(page.getByRole('heading', { name: '工作台', level: 1 })).toBeVisible();
   const codex = page.getByRole('tab', { name: /Codex/ });
   const claude = page.getByRole('tab', { name: /Claude Code/ });
-  await expect(codex).toContainText('Alpha');
+  // The project is named by the group above, not again in each row.
+  const alpha = page.locator('[data-group]').filter({ hasText: 'Alpha' });
+  await expect(alpha.getByRole('tab', { name: /Codex/ })).toBeVisible();
   // Rail cards only flag the exceptional YOLO mode; the normal mode stays in the stage header.
   await expect(codex).not.toContainText('YOLO');
   await expect(claude).toContainText('YOLO');
-  await expect(claude).toContainText('Alpha');
+  await expect(alpha.getByRole('tab', { name: /Claude Code/ })).toBeVisible();
 
   // Pressing a card and dragging it up or down reorders the rail; the release does not reselect it.
   const railList = page.getByRole('tablist', { name: '会话列表' });
@@ -1292,7 +1351,7 @@ test('workbench separates two sessions, marks a self-exit, and returns to manage
   });
   await expect(stage.locator('h2')).toHaveText('⠋ 修复登录');
   await expect(codex.locator('strong')).toHaveText(/^修复登录$/);
-  await expect(codex.locator('[class*="sessionPlace"]')).toHaveText('Codex');
+  await expect(codex.locator('[class*="sessionPlace"]')).toHaveCount(0);
   await expect(stage).toContainText('修复登录');
   // User-facing emoji in an OSC title survives title sanitizing. This is
   // important for remote CLIs that use emoji to indicate the active task.
@@ -1318,7 +1377,7 @@ test('workbench separates two sessions, marks a self-exit, and returns to manage
   await claude.click({ button: 'right' });
   await page.getByRole('menu', { name: 'Claude Code 会话操作' }).getByRole('menuitem', { name: '置顶' }).click();
   await expect(railList.getByRole('tab').first()).toHaveText(/Claude Code/);
-  await expect(claude.locator('[title="取消置顶"]')).toBeVisible();
+  await expect(claude.locator('[data-rail-pinned]')).toBeVisible();
   expect(await page.evaluate(() => JSON.parse(localStorage.getItem('cliora:workbench-rail-arrange') ?? '{}'))).toMatchObject({ pinned: ['s2'] });
   await codex.click();
   await expect(codex).toHaveAttribute('aria-selected', 'true');
@@ -1583,7 +1642,7 @@ test('workbench modal dialog scales to 40+ CLIs, supports on-demand composer, fi
   await launcher.locator('[data-launcher-submit]').click();
   await expect(launcher).toHaveCount(0);
 
-  await expect(page.getByRole('tab', { name: /Claude Code/ })).toContainText('Alpha');
+  await expect(page.locator('[data-group]').filter({ hasText: 'Alpha' }).getByRole('tab', { name: /Claude Code/ })).toBeVisible();
   await expect(page.getByRole('tab', { name: /Claude Code/ })).toContainText('YOLO');
   await expect.poll(() => page.evaluate(() => (window as unknown as { __launches: Array<Record<string, unknown>> }).__launches)).toEqual([
     { toolId: 'claude_code', projectId: 'p1', sessionId: null, mode: 'yolo', directory: null, initialPrompt: '请审查当前改动', worktreeIntent: 'given', taskText: '请审查当前改动' },

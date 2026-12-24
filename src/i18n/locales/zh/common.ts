@@ -186,7 +186,9 @@ export default {
     palette: '快速前往（统一命令面板：页面、会话、操作与资料）',
     openSettings: '打开设置',
     switchPage: '切换页面',
-    toggleSidebar: '折叠或展开工作台的会话面板',
+    toggleSidebar: '折叠或展开侧栏',
+    toggleSidebarTerminalMac: '终端内也可用；Ctrl+\\ 仍发送给终端',
+    toggleSidebarTerminal: '终端内 Ctrl+\\ 发送给终端，请点侧栏按钮',
     focusSearch: '聚焦当前页搜索',
     clearOrClose: '清空搜索或关闭对话框',
     openPanel: '打开本面板',
@@ -379,6 +381,7 @@ export default {
     trayErrorAction: '请检查项目目录、工具配置或外部终端后重试。',
   },
   host: {
+    connectionError: '连接异常',
     label: '运行位置',
     local: '本机',
     localDetail: '此设备上的会话与资料',

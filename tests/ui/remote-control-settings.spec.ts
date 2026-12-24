@@ -765,7 +765,8 @@ test('sidebar capsule & workbench handoff entries are hidden when off, appear wh
   await expect(capsule).toBeVisible();
   await expect(capsule).toHaveAttribute('data-state', 'online');
   await expect(capsule).toHaveAttribute('aria-label', '手机远程 · 1 台在线');
-  await expect(capsule.getByText('1 台在线', { exact: true })).toBeVisible();
+  // One icon beside the host's name; the words are its spoken name and tooltip.
+  await expect(capsule).toHaveAttribute('title', /1 台设备在线/);
   const column = await Promise.all([page.locator('.sidebar-host'), capsule, page.locator('.theme-cycle')].map((entry) => entry.boundingBox()));
   for (const box of column) expect(box).not.toBeNull();
   const [host, phone, theme] = column.map((box) => box!);
@@ -819,6 +820,40 @@ test('sidebar capsule & workbench handoff entries are hidden when off, appear wh
   await expect(page.locator('[data-session-menu-mobile]')).toHaveCount(0);
   await page.keyboard.press('Escape');
   expect(pageErrors).toEqual([]);
+});
+
+for (const locale of ['zh', 'en'] as const) test(`the host keeps its name beside the phone in the narrowest and the default sidebar (${locale})`, async ({ page }) => {
+  await page.addInitScript((value) => localStorage.setItem('cliora:language', value), locale);
+  await installAcpMock(page, { remoteHost: true, conversations: [snapshot({ id: 'a1', projectId: 'remote:folder', directory: '/srv/repo', timeline: [agentMessage('m1', 'ready')] } as never)] });
+  await installMobileRemoteHarness(page, { enabled: true, remoteSshEnabled: true });
+  await page.addInitScript(() => {
+    const api = (window as any).__TAURI_INTERNALS__;
+    const invoke = api.invoke;
+    api.invoke = async (command: string, args: any) => {
+      const value = await invoke(command, args);
+      return command === 'list_remote_targets' ? value.map((item: any) => ({ ...item, name: 'orchard-build-07' })) : value;
+    };
+  });
+  await page.setViewportSize({ width: 1160, height: 780 });
+  await page.goto('/');
+  const phone = page.locator('[data-mobile-remote-capsule]');
+  const name = page.locator('.sidebar-host strong');
+  await expect(name).toHaveText('orchard-build-07');
+  await expect(phone).toBeVisible();
+  const edge = page.locator('[role="separator"][aria-valuenow]').first();
+  for (const width of [248, 216]) {
+    if (width === 216) { await edge.focus(); await page.keyboard.press('Home'); }
+    await expect.poll(async () => Math.round((await page.locator('.sidebar').boundingBox())!.width)).toBe(width);
+    // The row of icons settles its columns once the new width has been measured.
+    await expect.poll(async () => {
+      const [host, icon] = [(await page.locator('.sidebar-host').boundingBox())!, (await phone.boundingBox())!];
+      return {
+        cut: await name.evaluate((node) => node.scrollWidth > node.clientWidth),
+        small: icon.width <= 44, apart: icon.x >= host.x + host.width - 1, inside: icon.x + icon.width <= width,
+      };
+    }, { message: `${width}` }).toEqual({ cut: false, small: true, apart: true, inside: true });
+  }
+  await expect(phone).toHaveAccessibleName(locale === 'zh' ? /^手机远程 · / : /^Mobile · /);
 });
 
 test('sidebar capsule & handoff dialog surface listenError with working Retry restart and port fix action', async ({ page }) => {

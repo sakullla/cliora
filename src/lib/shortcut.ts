@@ -10,6 +10,17 @@ export function withMod(event: KeyboardEvent | { ctrlKey: boolean; metaKey: bool
   return (event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey;
 }
 
+/**
+ * The sidebar toggle, Mod+\. It also works while a field has the keyboard. In a terminal Ctrl+\ is
+ * SIGQUIT and stays with the CLI; only the Mac's Command key, which no CLI receives, folds from there.
+ */
+export function isSidebarShortcut(event: Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' | 'altKey' | 'shiftKey' | 'repeat' | 'isComposing'>, options: { mac: boolean; terminalFocused: boolean; modalOpen: boolean }) {
+  if (!withMod(event) || event.repeat || event.isComposing || options.modalOpen) return false;
+  // A Chinese input method names the same key by its mark.
+  if (event.key !== '\\' && event.key !== '、') return false;
+  return !options.terminalFocused || (options.mac && event.metaKey && !event.ctrlKey);
+}
+
 export function isEditableTarget(target: EventTarget | null) {
   if (!(target instanceof HTMLElement)) return false;
   return target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName);

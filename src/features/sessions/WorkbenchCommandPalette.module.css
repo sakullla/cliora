@@ -77,9 +77,9 @@
 }
 
 .pill[data-active='true'] {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-  color: var(--accent-ink);
+  background: var(--selected);
+  color: var(--text);
+  font-weight: var(--fw-semibold);
 }
 
 .list {
@@ -114,7 +114,7 @@
 }
 
 .item[data-active='true'] {
-  background: var(--accent-soft);
+  background: var(--selected);
 }
 
 .itemIcon {
@@ -130,7 +130,7 @@
 }
 
 .item[data-active='true'] .itemIcon {
-  color: var(--accent-ink);
+  color: var(--text);
 }
 
 .itemCopy {

@@ -33,7 +33,7 @@ const RemoteSshSettings = lazy(() => import('./features/settings/GeneralSettings
 const RemoteControlSettings = lazy(() => import('./features/settings/RemoteControlSettings').then(module => ({ default: module.RemoteControlSettings })));
 const SessionWorkbench = lazy(() => import('./features/sessions/SessionWorkbench').then(module => ({ default: module.SessionWorkbench })));
 import type { RemoteWorkbenchIntent } from './features/sessions/workbenchLaunch';
-import type { WorkbenchRailLayout } from './features/sessions/SessionWorkbench';
+import type { WorkbenchHostIssue, WorkbenchRailLayout } from './features/sessions/SessionWorkbench';
 import { TwiglaneReviewResult } from './features/sessions/TwiglaneReviewResult';
 import { HomePage } from './features/home/HomePage';
 import type { LauncherPrefillRequest } from './features/home/ProjectLauncher';
@@ -53,7 +53,7 @@ import { applyStoredLanguage, readStoredLanguage } from './i18n';
 import { acp, mobileRemote, native, nativeAvailable, onMobileRemoteChanged } from './lib/native';
 import { formatFailure, launchFailureDetail } from './lib/feedback';
 import { confirmAction } from './lib/confirm';
-import { altLabel, isEditableTarget, isMac, modAria, modLabel, withMod } from './lib/shortcut';
+import { altLabel, isEditableTarget, isMac, isSidebarShortcut, modAria, modLabel, withMod } from './lib/shortcut';
 import { shouldOpenWorkbenchPalette } from './features/sessions/acp/m1Models';
 import { displayPath, shortPath } from './lib/paths';
 import { focusPageHeading, usePageScroll } from './lib/uiNavigation';
@@ -174,6 +174,8 @@ export default function App() {
   // Until the workbench reports, assume it has sessions to list: the navigation then stays put during startup.
   const [workbenchRail, setWorkbenchRail] = useState<WorkbenchRailLayout>({ docked: nativeAvailable, focus: false });
   const onRailLayout = useCallback((next: WorkbenchRailLayout) => setWorkbenchRail((old) => old.docked === next.docked && old.focus === next.focus ? old : next), []);
+  /** The workbench's connection to the host in use, when it is broken. */
+  const [hostIssue, setHostIssue] = useState<WorkbenchHostIssue | null>(null);
   const workbenchRailToggle = useRef<(() => void) | null>(null);
   /** The workbench stays mounted behind other pages and knows what each session is called. */
   const workbenchSessionTitle = useRef<((id: string) => string) | null>(null);
@@ -193,15 +195,28 @@ export default function App() {
       return { ...old, [scene]: !old[scene] };
     });
   }, []);
+  const sidebarNode = useRef<HTMLElement>(null);
+  // Folding takes the session search away. Its text stays, and the keyboard waits on the toggle until
+  // the search is back.
+  const searchHadFocus = useRef(false);
+  useLayoutEffect(() => {
+    const sidebar = sidebarNode.current;
+    const toggle = sidebar?.querySelector<HTMLElement>('.sidebar-toggle');
+    if (!searchHadFocus.current || !toggle) return;
+    const held = document.activeElement === document.body || document.activeElement === toggle;
+    if (sidebarFolded) { if (held) toggle.focus({ preventScroll: true }); return; }
+    searchHadFocus.current = false;
+    if (held) sidebar?.querySelector<HTMLElement>('[data-rail-search]')?.focus({ preventScroll: true });
+  }, [sidebarFolded]);
   /** Leaves focus mode first, then folds the sidebar of the current scene. The narrow top bar does not fold. */
   function toggleSidebar() {
     if (!wideShell) return;
+    if (document.activeElement?.matches('.sidebar [data-rail-search]')) searchHadFocus.current = true;
     if (foldScene === 'workbench' && workbenchRailToggle.current) workbenchRailToggle.current();
     else toggleFold();
   }
   const toggleSidebarRef = useRef(toggleSidebar);
   toggleSidebarRef.current = toggleSidebar;
-  const sidebarNode = useRef<HTMLElement>(null);
   // The expanded workbench shows as many icons of the navigation as fit in one row.
   const [navRoom, setNavRoom] = useState(NAV_COUNT);
   const navInRow = railDocked && !sidebarFolded;
@@ -785,8 +800,7 @@ export default function App() {
         openSettingsRef.current();
         return;
       }
-      if (withMod(event) && event.key === '\\' && !event.repeat) {
-        if (anyDialogOpen || isEditableTarget(event.target)) return;
+      if (!event.defaultPrevented && isSidebarShortcut(event, { mac: isMac, terminalFocused, modalOpen: anyDialogOpen })) {
         event.preventDefault();
         toggleSidebarRef.current();
         return;
@@ -1415,7 +1429,13 @@ export default function App() {
   </>;
   /** Everything the folded workbench has no icon for. */
   const mobileFailed = mobileRemoteEnabled && mobileState === 'error';
+  const issueHost = bootstrap.preferences.remote_ssh_enabled && hostIssue?.targetId === remoteTargetId ? remoteTargets.find((target) => target.id === remoteTargetId) : undefined;
   const foldedMenu = () => <>
+    {issueHost && hostIssue && <>
+      <button type="button" role="menuitem" data-host-issue={issueHost.id} aria-description={hostIssue.detail} onClick={openHostManagement}><Icon name="server" size={16} /><span>{issueHost.name}</span><small data-tone="danger">{t('common.host.connectionError')}</small></button>
+      <p className="menu-detail" aria-hidden="true">{hostIssue.detail}</p>
+      <div role="separator" />
+    </>}
     {updateOffer && <button type="button" role="menuitem" title={updateTitle} onClick={openAppUpdate}><Icon name="download" size={16} /><span>{t('common.shell.updateAvailable', { version: updateOffer.version })}</span><small data-tone="warning">{t('common.shell.updateAction')}</small></button>}
     {mobileRemoteEnabled && <button type="button" role="menuitem" title={mobileTitle} onClick={() => openMobileHandoff()}><Icon name="smartphone" size={16} /><span>{t('common.shell.mobileRemoteLabel')}</span><small data-tone={mobileFailed ? 'danger' : undefined}>{mobileText}</small></button>}
     {(updateOffer || mobileRemoteEnabled) && <div role="separator" />}
@@ -1436,7 +1456,7 @@ export default function App() {
     {themeItem}
     {settingsItem}
   </>;
-  const menuNotices = [updateOffer && t('common.shell.updateAvailable', { version: updateOffer.version }), mobileFailed && `${t('common.shell.mobileRemoteLabel')} · ${mobileText}`].filter(Boolean);
+  const menuNotices = [issueHost && `${issueHost.name} · ${t('common.host.connectionError')}`, updateOffer && t('common.shell.updateAvailable', { version: updateOffer.version }), mobileFailed && `${t('common.shell.mobileRemoteLabel')} · ${mobileText}`].filter(Boolean);
   const menuLabel = [t('common.nav.menu'), ...menuNotices].join(' · ');
   /** The browser drops the click when the button moves away between press and release, as it can while
    *  startup settles the layout. A release where the button was pressed still counts. */
@@ -1492,7 +1512,7 @@ export default function App() {
           <button type="button" className="theme-cycle" hidden={navHidden('theme')} aria-label={themeLabel} {...named(themeLabel)} disabled={busy} onClick={() => void updateTheme(nextTheme.id)}><span className="nav-glyph" aria-hidden="true"><Icon name={currentTheme.glyph} size={16} /></span><span className="nav-text">{t('common.nav.theme')}</span><span className="nav-hint" aria-hidden="true">{themeValue}</span></button>
           <button type="button" className={settingsOpen ? 'active' : ''} hidden={navHidden('settings')} aria-label={t('common.nav.settings')} aria-haspopup="dialog" aria-expanded={settingsOpen} aria-keyshortcuts={`${modAria}+,`} {...named(settingsTitle)} onClick={() => openSettings()}><span className="nav-glyph" aria-hidden="true"><Icon name="settings" size={16} /></span><span className="nav-text">{t('common.nav.settings')}</span></button>
           {yieldedNav.length > 0 && <RowMenu label={t('common.nav.more')} title={t('common.nav.more')} className="nav-more" icon={<span className="nav-glyph" aria-hidden="true"><Icon name="more" size={16} /></span>}>{moreMenu}</RowMenu>}
-          {railDocked && sidebarFolded && <RowMenu label={menuLabel} tip={[t('common.nav.menu'), ...menuNotices].join('\n')} className="nav-menu" side icon={<span className="nav-glyph" data-notice={mobileFailed ? 'danger' : updateOffer ? 'warning' : undefined} aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"><path d="M4 7h16M4 12h16M4 17h16" /></svg></span>}>{foldedMenu}</RowMenu>}
+          {railDocked && sidebarFolded && <RowMenu label={menuLabel} tip={[t('common.nav.menu'), ...menuNotices].join('\n')} className="nav-menu" side icon={<span className="nav-glyph" data-notice={mobileFailed || issueHost ? 'danger' : updateOffer ? 'warning' : undefined} aria-hidden="true"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round"><path d="M4 7h16M4 12h16M4 17h16" /></svg></span>}>{foldedMenu}</RowMenu>}
         </div>
       </nav>
       {/* Last in the tab order and first on screen: the pages stay the first stop after the skip link. */}
@@ -1544,7 +1564,7 @@ export default function App() {
         </HostPage>
         <HostPage key={`library:${remoteIdentity}`} active={page === 'library'}><Suspense fallback={<PageSkeleton />}><LibraryPage managedTools={visibleDescriptors} remoteTargetId={remoteTargetId} active={page === 'library'} spotlight={page === 'library' && spotlight?.target === 'library' ? spotlight : null} mcpSpotlight={page === 'library' && spotlight?.target === 'mcp' ? spotlight : null} skillSpotlight={page === 'library' && spotlight?.target === 'skill' ? spotlight : null} sectionIntent={page === 'library' ? librarySectionIntent : null} onOpenConnections={() => { setSpotlight(null); void go('connections'); }} onOpenToolSkills={() => { void openToolSkills(); }} onWorkbenchSession={openWorkbenchSession} onWorkbenchFailure={openWorkbenchFailure} /></Suspense></HostPage>
         <HostPage key={`records:${remoteIdentity}`} className="records-shell" active={page === 'records'}><Suspense fallback={<>{page === 'records' && <PageHeader compact title={title[0]} subtitle={title[1]} />}<PageSkeleton /></>}><RecordsPage active={page === 'records'} remoteTargetId={remoteTargetId} tools={visibleDescriptors} tabIntent={page === 'records' ? recordsTabIntent : null} onOpenProjects={() => go('home')} onOpenConnections={(toolId) => { if (toolId) openTool(toolId); else void go('connections'); }} onWorkbenchSession={openWorkbenchSession} onWorkbenchFailure={openWorkbenchFailure} /></Suspense></HostPage>
-        <div className={sessionStyles.shell} hidden={page !== 'sessions'}>{(page === 'sessions' || hasVisited('sessions')) && <Suspense fallback={<PageSkeleton />}><SessionWorkbench remoteIntent={remoteWorkbenchIntent} launcherPrefill={launcherPrefill} active={page === 'sessions'} tools={visibleDescriptors} remoteSshEnabled={bootstrap.preferences.remote_ssh_enabled} remoteTargetId={remoteTargetId} syncedRemoteTargets={remoteTargets} onRemoteTargetChange={changeRemoteTarget} focusSessionId={workbenchFocus} focusToken={workbenchToken} reviewSignal={reviewSignal} feedback={feedbackPreview} onFeedbackChange={setFeedbackPreview} failure={workbenchFailure} onFailure={setWorkbenchFailure} onOpenHome={openHomePage} onOpenRecords={openRecordsPage} onOpenLibrary={openLibraryPage} onOpenTool={openToolFromWorkbench} onOpenMobileHandoff={mobileRemoteEnabled ? openMobileHandoff : undefined} theme={bootstrap.preferences.theme} onThemeChange={handleThemeChange} paletteOpen={paletteOpen} onTogglePalette={togglePalette} onRegisterPaletteCommands={registerWorkbenchPaletteCommands} railHost={page === 'sessions' && wideShell ? railHost : null} railSlim={navFolded.workbench} onToggleRailSlim={toggleFold} sessionTitleRef={workbenchSessionTitle} onRailLayout={onRailLayout} onLiveCountChange={setLiveSessionCount} onAttentionCountChange={setWaitingSessionCount} railToggleRef={workbenchRailToggle} windowChrome={windowChrome} captionSlotRef={windowChrome && wideShell ? setCaptionSlot : undefined} notifications={bootstrap.preferences.notifications} /></Suspense>}</div>
+        <div className={sessionStyles.shell} hidden={page !== 'sessions'}>{(page === 'sessions' || hasVisited('sessions')) && <Suspense fallback={<PageSkeleton />}><SessionWorkbench remoteIntent={remoteWorkbenchIntent} launcherPrefill={launcherPrefill} active={page === 'sessions'} tools={visibleDescriptors} remoteSshEnabled={bootstrap.preferences.remote_ssh_enabled} remoteTargetId={remoteTargetId} syncedRemoteTargets={remoteTargets} onRemoteTargetChange={changeRemoteTarget} focusSessionId={workbenchFocus} focusToken={workbenchToken} reviewSignal={reviewSignal} feedback={feedbackPreview} onFeedbackChange={setFeedbackPreview} failure={workbenchFailure} onFailure={setWorkbenchFailure} onOpenHome={openHomePage} onOpenRecords={openRecordsPage} onOpenLibrary={openLibraryPage} onOpenTool={openToolFromWorkbench} onOpenMobileHandoff={mobileRemoteEnabled ? openMobileHandoff : undefined} theme={bootstrap.preferences.theme} onThemeChange={handleThemeChange} paletteOpen={paletteOpen} onTogglePalette={togglePalette} onRegisterPaletteCommands={registerWorkbenchPaletteCommands} railHost={page === 'sessions' && wideShell ? railHost : null} railSlim={navFolded.workbench} onToggleRailSlim={toggleFold} sessionTitleRef={workbenchSessionTitle} onRailLayout={onRailLayout} onHostIssue={setHostIssue} onLiveCountChange={setLiveSessionCount} onAttentionCountChange={setWaitingSessionCount} railToggleRef={workbenchRailToggle} windowChrome={windowChrome} captionSlotRef={windowChrome && wideShell ? setCaptionSlot : undefined} notifications={bootstrap.preferences.notifications} /></Suspense>}</div>
       </>}
     </div></main>
   </div>

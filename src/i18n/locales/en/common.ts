@@ -186,7 +186,9 @@ export default {
     palette: 'Quick go (unified command palette: pages, sessions, actions, library)',
     openSettings: 'Open settings',
     switchPage: 'Switch page',
-    toggleSidebar: 'Collapse or expand the workbench session panel',
+    toggleSidebar: 'Collapse or expand the sidebar',
+    toggleSidebarTerminalMac: 'Also works in a terminal; Ctrl+\\ still goes to the terminal',
+    toggleSidebarTerminal: 'In a terminal, Ctrl+\\ goes to the terminal; use the sidebar button',
     focusSearch: 'Focus the current page search',
     clearOrClose: 'Clear search or close the dialog',
     openPanel: 'Open this panel',
@@ -379,6 +381,7 @@ export default {
     trayErrorAction: 'Check the project folder, tool configuration, or external terminal, then try again.',
   },
   host: {
+    connectionError: 'Connection error',
     label: 'Runs on',
     local: 'This device',
     localDetail: 'Sessions and data on this computer',

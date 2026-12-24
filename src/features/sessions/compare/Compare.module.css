@@ -37,7 +37,7 @@
 }
 
 .panelTitle > :global(svg) {
-  color: var(--accent);
+  color: var(--text-3);
   flex: none;
 }
 
@@ -145,30 +145,12 @@
   width: 24px;
   height: 24px;
   border-radius: var(--radius-pill);
-  background: var(--accent-soft);
-  border: 1px solid var(--accent-border);
-  color: var(--accent-ink);
+  background: var(--surface-3);
+  color: var(--text-2);
   font-size: var(--fs-micro);
   font-weight: var(--fw-semibold);
 }
 
-.candidateBadge[data-lane='1'] {
-  background: color-mix(in srgb, var(--info, var(--accent)) 12%, transparent);
-  border-color: color-mix(in srgb, var(--info, var(--accent)) 28%, transparent);
-  color: var(--info, var(--accent-ink));
-}
-
-.candidateBadge[data-lane='2'] {
-  background: var(--warning-soft);
-  border-color: var(--warning-line);
-  color: var(--warning);
-}
-
-.candidateBadge[data-lane='3'] {
-  background: var(--surface);
-  border-color: var(--line-strong);
-  color: var(--text-2);
-}
 
 .candidateToolWrap {
   flex: 1 1 180px;
@@ -268,9 +250,9 @@
 }
 
 .addBtn:hover:not(:disabled) {
-  border-color: var(--accent-border);
-  background: var(--accent-soft);
-  color: var(--accent-ink);
+  border-color: var(--line-strong);
+  background: var(--row-hover);
+  color: var(--text);
 }
 
 .addBtn:disabled {
@@ -750,9 +732,9 @@
 }
 
 .abFileChip[data-selected='true'] {
-  border-color: var(--accent-border);
-  background: var(--accent-soft);
+  background: var(--selected);
   color: var(--text);
+  font-weight: var(--fw-semibold);
 }
 
 .abFilePath {

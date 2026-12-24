@@ -159,27 +159,27 @@ async function pointForTerminalText(page: Page, text: string, last = false) {
 
 test('Codex completion, idle redraws and protocol traffic do not masquerade as active turns', async ({ page }) => {
   await openWorkbench(page);
-  const status = page.locator('[data-activity-slot="stage"]');
+  const status = page.locator('[data-stage-icon]');
   const output = (text: string) => page.evaluate((text) => (window as unknown as { __output: (text: string) => void }).__output(text), text);
   // Use the bottom of the current screen, just as the native TUI does.
   const footer = '\u001b[999;1H\r\n› Ask Codex to do anything\r\n\r\ngpt-6 · project\r\n? for shortcuts';
   await output('\u001b[2J\u001b[HWorked for 9m 1s' + footer);
-  await expect(status).toHaveAttribute('data-activity-icon', 'idle');
+  await expect(status).toHaveAttribute('data-tone', 'idle');
   for (let frame = 0; frame < 4; frame++) {
     await output('\u001b[HWelcome ' + frame + footer);
     await page.waitForTimeout(120);
-    await expect(status).toHaveAttribute('data-activity-icon', 'idle');
+    await expect(status).toHaveAttribute('data-tone', 'idle');
   }
   await output('\u001b[2J\u001b[H\u001b[999;1H\r\n• Working (esc to interrupt)\r\n› \r\n? for shortcuts');
-  await expect(status).toHaveAttribute('data-activity-icon', 'live');
+  await expect(status).toHaveAttribute('data-tone', 'live');
   // A silent tool outlasts the old 1.5 second byte timeout.
   await page.waitForTimeout(350);
-  await expect(status).toHaveAttribute('data-activity-icon', 'live');
+  await expect(status).toHaveAttribute('data-tone', 'live');
   await output('\u001b[2J\u001b[HComplete' + footer);
-  await expect(status).toHaveAttribute('data-activity-icon', 'idle');
+  await expect(status).toHaveAttribute('data-tone', 'idle');
   await output('\u001b[?25h\u001b[6n\u001b]2;project\u0007');
   await page.waitForTimeout(120);
-  await expect(status).toHaveAttribute('data-activity-icon', 'idle');
+  await expect(status).toHaveAttribute('data-tone', 'idle');
 });
 
 test('live output and idle waiting keep distinct activity icons in every workbench slot', async ({ page }) => {
@@ -192,27 +192,27 @@ test('live output and idle waiting keep distinct activity icons in every workben
   const stage = page.getByRole('region', { name: '当前会话' });
   const stageIcon = stage.locator('[data-stage-icon]');
   const statusIcon = stageIcon.locator('[data-activity-slot="stage"]');
-  const idleBox = await statusIcon.boundingBox();
+  const idleBox = await stageIcon.boundingBox();
 
-  await expect(workbench.locator('[data-activity-icon="idle"]')).toHaveCount(3);
-  await expect(statusIcon.locator('svg')).toHaveAttribute('data-shape', 'idle');
-  await expect(statusIcon.locator('circle')).toBeVisible();
+  // A session at rest is its CLI icon alone, in the title bar as in the list.
+  await expect(workbench.locator('[data-activity-icon]')).toHaveCount(0);
+  await expect(stageIcon).toHaveAttribute('data-tone', 'idle');
   await expect(stageIcon).toHaveAttribute('title', /等待输入/);
 
   await page.evaluate(() => (window as unknown as { __output: (text: string) => void }).__output('current output\r\n'));
   await expect(statusIcon).toHaveAttribute('data-activity-icon', 'live');
   await expect(workbench.locator('[data-activity-icon="live"]')).toHaveCount(2);
-  await expect(workbench.locator('[data-activity-icon="idle"]')).toHaveCount(1);
+  await expect(workbench.locator('[data-activity-icon="idle"]')).toHaveCount(0);
   await expect(statusIcon.locator('svg')).toHaveAttribute('data-shape', 'live');
   await expect(stageIcon).toHaveAttribute('title', /正在输出/);
-  expect(await statusIcon.boundingBox()).toEqual(idleBox);
+  expect(await stageIcon.boundingBox()).toEqual(idleBox);
 
   await toggleSplitViaStageMenu(page);
   await page.evaluate(() => (window as unknown as { __output: (text: string) => void }).__output('split output\r\n'));
   await expect(root.locator('[data-activity-slot="pane"][data-activity-icon="live"]')).toHaveCount(1);
-  await expect(root.locator('[data-activity-slot="pane"][data-activity-icon="idle"]')).toHaveCount(1);
+  await expect(root.locator('[data-activity-slot="pane"]')).toHaveCount(1);
   await expect(stage.getByRole('img', { name: '正在输出', exact: true })).toBeVisible();
-  await expect(stage.getByRole('img', { name: '等待输入', exact: true })).toBeVisible();
+  await expect(stage.locator('[class*="paneHead"]').getByText('等待输入', { exact: true })).toBeAttached();
 
   const rail = page.getByRole('complementary', { name: '会话列表' });
   await page.emulateMedia({ reducedMotion: 'no-preference' });
@@ -221,7 +221,7 @@ test('live output and idle waiting keep distinct activity icons in every workben
   await page.evaluate(() => (window as unknown as { __output: (text: string) => void }).__output('compact output\r\n'));
   await expect(workbench.locator('[data-activity-slot="rail"][data-activity-icon="live"]')).toBeVisible();
   // Only what works or waits is marked in the folded list; an idle session is its icon alone.
-  await expect(workbench.locator('[data-activity-slot="rail"][data-activity-icon="idle"]')).toBeHidden();
+  await expect(workbench.locator('[data-activity-slot="rail"]')).toHaveCount(1);
   const compactLive = rail.locator('[data-rail-icon][data-tone="live"]');
   await expect(compactLive.locator('[data-activity-slot="rail"][data-activity-icon="live"]')).toBeVisible();
   // R4: collapsed live tile uses one crisp state indicator without a second pulsing ::after ring.
@@ -235,7 +235,7 @@ test('live output and idle waiting keep distinct activity icons in every workben
   await expect(stageIcon).toHaveAttribute('title', /正在输出/);
   await page.locator('[data-narrow-session-trigger]').click();
   await expect(page.locator('[data-activity-slot="rail"][data-activity-icon="live"]')).toHaveCount(1);
-  await expect(page.locator('[data-activity-slot="rail"][data-activity-icon="idle"]')).toHaveCount(1);
+  await expect(page.locator('[data-activity-slot="rail"]')).toHaveCount(1);
   await page.keyboard.press('Escape');
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
 
@@ -247,19 +247,21 @@ test('live output and idle waiting keep distinct activity icons in every workben
   await expect(statusIcon).toHaveAttribute('data-activity-icon', 'live');
   await expect(statusIcon.locator('svg')).toHaveCSS('animation-name', /wbActivity/);
   await page.emulateMedia({ reducedMotion: 'reduce' });
+  // The mark goes when the output rests, so it is written again.
+  await page.evaluate(() => (window as unknown as { __output: (text: string) => void }).__output('still output\r\n'));
   await expect(statusIcon.locator('svg')).toHaveCSS('animation-name', 'none');
   await page.locator('.theme-cycle').click();
   await expect(activeTerminalTheme(page)).toHaveAttribute('data-term-theme', 'dark');
   await page.evaluate(() => (window as unknown as { __output: (text: string) => void }).__output('dark output\r\n'));
   await expect(statusIcon.locator('svg')).toHaveAttribute('data-shape', 'live');
 
-  await expect(statusIcon).toHaveAttribute('data-activity-icon', 'idle');
-  await expect(statusIcon.locator('svg')).toHaveAttribute('data-shape', 'idle');
+  await expect(stageIcon).toHaveAttribute('data-tone', 'idle');
+  await expect(statusIcon).toHaveCount(0);
   await page.evaluate(() => (window as unknown as { __output: (text: string, id: string) => void }).__output('\u0007', 's2'));
   await page.locator('[data-narrow-session-trigger]').click();
   await expect(page.getByRole('tab', { name: /Claude Code/ }).locator('[data-activity-icon="bell"]')).toBeVisible();
   await page.keyboard.press('Escape');
-  await expect(statusIcon).toHaveAttribute('data-activity-icon', 'idle');
+  await expect(stageIcon).toHaveAttribute('data-tone', 'idle');
   await page.evaluate(() => (window as unknown as { __exit: (code: number) => void }).__exit(1));
   await expect(statusIcon).toHaveAttribute('data-activity-icon', 'error');
   await expect(stageIcon).toHaveAttribute('title', /异常/);
@@ -267,7 +269,7 @@ test('live output and idle waiting keep distinct activity icons in every workben
   await page.locator('[data-narrow-session-trigger]').click();
   await page.getByRole('tab', { name: /Claude Code/ }).click();
   await page.evaluate(() => (window as unknown as { __exit: (code: number, id: string) => void }).__exit(0, 's2'));
-  await expect(statusIcon).toHaveAttribute('data-activity-icon', 'ended');
+  await expect(stageIcon).toHaveAttribute('data-tone', 'ended');
   await expect(stageIcon).toHaveAttribute('title', /已结束/);
 });
 
@@ -278,7 +280,7 @@ for (const width of [1280]) {
     await openWorkbench(page, true);
     const root = workbenchRoot(page);
     const stage = page.getByRole('region', { name: 'Current session' });
-    const statusIcon = stage.locator('[data-stage-icon] [data-activity-slot="stage"]');
+    const stageIcon = stage.locator('[data-stage-icon]');
     const title = stage.getByRole('heading', { level: 2 });
     const longTitle = 'A deliberately long session title that must remain truncated while output activity changes';
     const readLayout = () => page.evaluate(() => {
@@ -300,13 +302,13 @@ for (const width of [1280]) {
       await expect(title).toContainText('A deliberately long session title');
     };
     const expectStableState = async (tone: string, layout: { icon: { x: number; y: number; width: number; height: number }; title: { x: number; y: number; width: number; height: number } }) => {
-      await expect(statusIcon).toHaveAttribute('data-activity-icon', tone);
+      await expect(stageIcon).toHaveAttribute('data-tone', tone);
       await expect.poll(readLayout).toEqual(layout);
     };
 
     await setLongTitle();
     await expect(title).toContainText('A deliberately long session title');
-    await expect(statusIcon).toHaveAttribute('data-activity-icon', 'idle');
+    await expect(stageIcon).toHaveAttribute('data-tone', 'idle');
     if (width <= 720) {
       expect(await title.evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(true);
     } else {
@@ -1476,7 +1478,8 @@ test('Ctrl+Tab cycles sessions and background output marks a card unread', async
   const codex = page.getByRole('tab', { name: /Codex/ });
   const claude = page.getByRole('tab', { name: /Claude Code/ });
   await page.evaluate(() => (window as unknown as { __output: (text: string, id: string) => void }).__output('background work\r\n', 's2'));
-  await expect(claude.getByLabel('有新输出')).toBeVisible();
+  await expect(claude.locator('[class*="unreadDot"]')).toBeVisible();
+  await expect(claude).toHaveAccessibleName(/有新输出/);
   await expect(codex.getByLabel('有新输出')).toHaveCount(0);
   await page.locator('.xterm-helper-textarea:visible').focus();
   await resetWrites(page);
@@ -2356,7 +2359,7 @@ test('a disconnected local CLI stops showing output activity and resumes its ori
     harness.__exit(0);
   });
   const stage = page.getByRole('region', { name: '当前会话' });
-  await expect(stage.locator('[data-stage-icon] [data-activity-slot="stage"]')).toHaveAttribute('data-activity-icon', 'ended');
+  await expect(stage.locator('[data-stage-icon]')).toHaveAttribute('data-tone', 'ended');
   await stage.getByRole('button', { name: '恢复会话', exact: true }).click();
   await expect.poll(() => page.evaluate(() => (window as unknown as { __restoreChoice: unknown }).__restoreChoice)).toEqual({ sessionId: 's1', nativeId: null });
   await expect(page.locator('[data-pane-session="resumed-s1"]')).toBeVisible();
@@ -3429,7 +3432,7 @@ test.describe('terminal command phases, progress and colours', () => {
     // A program warning gets its own amber triangle, never the bell that means "needs you" — on
     // the CLI icon's own dot and the rail row alike.
     await expect(stageIcon.locator('[data-activity-icon="warning"]')).toHaveCount(1);
-    await expect(row.locator('[data-rail-icon] [data-activity-icon="warning"]')).toHaveCount(1);
+    await expect(row.locator('[data-task] [data-activity-icon="warning"]')).toHaveCount(1);
     await sendPtyText(page, '\x1b]9;4;2;40\x07');
     await expect(meta).toHaveAttribute('data-command', 'error');
     await expect(meta).toContainText('进度错误');
@@ -3457,10 +3460,10 @@ test.describe('terminal command phases, progress and colours', () => {
     await sendPtyText(page, '\x1b]9;4;1;60\x07', 's2');
     await expect(codexRow.locator('[data-task]')).toHaveAttribute('data-command', 'failed');
     await expect(codexRow.locator('[data-task]')).toContainText('命令退出码 2');
-    await expect(codexRow.locator('[data-rail-icon] [data-activity-icon="error"]')).toHaveCount(1);
+    await expect(codexRow.locator('[data-task] [data-activity-icon="error"]')).toHaveCount(1);
     await expect(claudeRow.locator('[data-task]')).toHaveAttribute('data-command', 'progress');
     await expect(claudeRow.locator('[data-task]')).toContainText('进度 60%');
-    await expect(claudeRow.locator('[data-rail-icon] [data-activity-icon="live"]')).toHaveCount(1);
+    await expect(claudeRow.locator('[data-task] [data-activity-icon="live"]')).toHaveCount(1);
     // The stage icon and each split pane header speak for their own session, not their neighbour.
     await expect(stage.locator('[data-stage-icon] [data-activity-icon="error"]')).toHaveCount(1);
     await expect(stage.locator('[class*="paneStatus"][data-command="failed"]')).toHaveText('命令退出码 2');

@@ -233,15 +233,15 @@ test('R1/R2/R3/R13 workbench contracts: single-track Cmd+K, single-source theme,
 
   // Remaining --accent-soft text contrast rules use --accent-ink
   const wbCss = readFileSync('src/features/sessions/SessionWorkbench.module.css', 'utf8');
-  assert.match(wbCss, /\.narrowSwitcherBtn\[aria-expanded='true'\]\s*\{[^}]*background:\s*var\(--accent-soft\);[^}]*color:\s*var\(--accent-ink\);/);
+  assert.match(wbCss, /\.narrowSwitcherBtn\[aria-expanded='true'\]\s*\{[^}]*background:\s*var\(--selected\);[^}]*color:\s*var\(--text\);/);
   assert.match(wbCss, /\.stageChangesBtn\[data-active='true'\]\s*\{[^}]*background:\s*var\(--selected\);[^}]*color:\s*var\(--text\);/);
 
   const launcherCss = readFileSync('src/features/sessions/WorkbenchLauncher.module.css', 'utf8');
-  assert.match(launcherCss, /\.advancedTrigger\[aria-expanded='true'\]\s*\{[^}]*background:\s*var\(--accent-soft\);[^}]*color:\s*var\(--accent-ink\);/);
+  assert.match(launcherCss, /\.advancedTrigger\[aria-expanded='true'\]\s*\{[^}]*background:\s*var\(--selected\);[^}]*color:\s*var\(--text\);/);
   // The launcher base dropdown moved to the shared GitRefSelect, whose rows live in FilterSelect's portalled
-  // panel: the accent-soft/accent-ink pairing is asserted where it is now written, and the hand-written combo is gone.
+  // panel: the neutral selected row is asserted where it is now written, and the hand-written combo is gone.
   const gitRefCss = readFileSync('src/features/sessions/GitRefSelect.module.css', 'utf8');
-  assert.match(gitRefCss, /\.panel \[role='option'\]\[aria-selected='true'\]\s*\{[^}]*background:\s*var\(--accent-soft\);[^}]*color:\s*var\(--accent-ink\);/);
+  assert.match(gitRefCss, /\.panel \[role='option'\]\[aria-selected='true'\]\s*\{[^}]*background:\s*var\(--selected\);[^}]*color:\s*var\(--text\);/);
   assert.doesNotMatch(launcherCss, /baseCombo/);
 
   const composerCss = readFileSync('src/features/sessions/acp/acpComposer.module.css', 'utf8');

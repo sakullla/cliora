@@ -369,30 +369,36 @@ test('twelve mixed sessions tell their states apart once each, and the ones that
   await expect(row(4)).toHaveAttribute('data-task', 'needsYou');
   await expect(row(1)).toHaveAttribute('data-task', 'working');
 
-  // One icon per row, and a shape of its own for every state.
-  const shape = (index: number) => row(index).locator('[data-rail-icon] svg').getAttribute('data-shape');
-  expect(await Promise.all([4, 1, 0, 10, 11].map(shape))).toEqual(['bell', 'live', 'idle', 'ended', 'error']);
-  await expect(page.locator('[data-drag-id] [data-activity-slot="rail"]')).toHaveCount(12);
-  // Words only where the icon cannot say it: which request waits, why it stopped.
+  // The CLI icon and at most one mark; rest and an end need none.
+  const shape = (index: number) => row(index).locator('[data-task] [data-activity-icon] svg').evaluateAll((nodes) => nodes.map((node) => node.getAttribute('data-shape')));
+  expect(await Promise.all([4, 1, 0, 10, 11].map(shape))).toEqual([['bell'], ['live'], [], [], ['error']]);
+  const icons = await page.locator('[data-drag-id] [role="tab"]').evaluateAll((tabs) => tabs.map((tab) => [...tab.querySelectorAll('svg, img')].filter((node) => (node as HTMLElement).checkVisibility() && !node.parentElement!.closest('svg')).length));
+  expect(Math.max(...icons)).toBeLessThanOrEqual(2);
+  // Words only where the mark cannot say it: which request waits, why it stopped.
   const words = (index: number) => row(index).locator('[class*="sessionMeta"]').innerText();
-  expect((await words(4)).trim()).not.toBe('');
+  expect((await words(4)).trim()).toBe('待批准');
+  expect((await words(11)).trim()).not.toBe('');
   for (const index of [0, 1, 10]) expect((await words(index)).trim()).toBe('');
+  // Only what waits is filled, so it is found without reading the rows.
+  const filled = await page.locator('[data-drag-id]').evaluateAll((rows) => rows.filter((node) => {
+    const mark = node.querySelector('[class*="sessionMark"]');
+    return mark && getComputedStyle(mark).backgroundColor !== 'rgba(0, 0, 0, 0)';
+  }).map((node) => (node as HTMLElement).dataset.dragId));
+  expect(filled.filter((id) => id !== 'm11').sort()).toEqual(['m4', 'm7']);
+  await expect(row(4).getByRole('tab')).toHaveAccessibleName(/对话模式.*等待批准/);
 
-  // The title has its line to itself, above the tool and the folder.
-  const title = await row(4).evaluate((node) => {
-    const strong = node.querySelector('strong')!;
-    const meta = node.querySelector('[class*="sessionMeta"]')!.getBoundingClientRect();
-    return { whole: strong.scrollWidth <= strong.clientWidth, above: strong.getBoundingClientRect().bottom <= meta.top + 1 };
-  });
-  expect(title).toEqual({ whole: true, above: true });
+  // The title is whole beside the state, and the folder its group names is not repeated.
+  expect(await row(4).locator('strong').evaluate((node) => node.scrollHeight <= node.clientHeight + 1 && node.scrollWidth <= node.clientWidth)).toBe(true);
+  await expect(row(4).locator('[class*="sessionPlace"]')).toHaveCount(0);
 
   // Counted at the top and on the group, and still there when the group is folded.
   const needs = page.locator('[data-rail-needs]');
   await expect(needs).toHaveText('需要处理 2');
   const group = page.locator('[data-group]').filter({ has: row(4) });
-  await expect(group.locator('[data-group-needs]')).toHaveAttribute('data-group-needs', '1');
+  await expect(group.locator('[data-group-needs]')).toHaveCount(0);
   await row(1).getByRole('tab').click();
   await group.locator('button[aria-expanded]').click();
+  await expect(group.locator('[data-group-needs]')).toHaveAttribute('data-group-needs', '1');
   await expect(row(0)).toHaveCount(0);
   await expect(row(4)).toBeVisible();
   // Locating walks through them and comes round again.
@@ -403,6 +409,45 @@ test('twelve mixed sessions tell their states apart once each, and the ones that
   await expect(page.locator('[role="tab"][aria-selected="true"]')).toHaveAttribute('data-session-id', first === 'm4' ? 'm7' : 'm4');
   await needs.click();
   await expect(page.locator('[role="tab"][aria-selected="true"]')).toHaveAttribute('data-session-id', first!);
+});
+
+test('the list menu opens batch organizing, which archives and restores the chosen sessions', async ({ page }) => {
+  await installAcpMock(page, { conversations: mixedSessions() });
+  await page.setViewportSize({ width: 1160, height: 780 });
+  await openWorkbench(page);
+  await expect(page.locator('[data-rail-select]')).toHaveCount(0);
+  await page.getByRole('button', { name: '列表选项', exact: true }).focus();
+  await page.keyboard.press('Enter');
+  await page.getByRole('menuitem', { name: '批量整理', exact: true }).click();
+  for (const id of ['m0', 'm3']) await page.locator(`[data-rail-select="${id}"]`).check();
+  await page.locator('[data-rail-batch-archive]').click();
+  await expect(page.locator('[data-group="archived"] [data-group-toggle="archived"]')).toContainText('2');
+  await expect(page.locator('[role="tab"][data-session-id="m3"]')).toHaveCount(0);
+  await page.locator('[data-group-toggle="archived"]').click();
+  await page.locator('[data-rail-select="m3"]').check();
+  await page.locator('[data-rail-batch-restore]').click();
+  await expect(page.locator('[data-group="archived"] [data-group-toggle="archived"]')).toContainText('1');
+  await page.getByRole('button', { name: '列表选项', exact: true }).click();
+  await page.getByRole('menuitem', { name: '完成', exact: true }).click();
+  await expect(page.locator('[data-rail-select]')).toHaveCount(0);
+});
+
+test('the search hint is whole beside the inbox at the default width, in both languages', async ({ page }) => {
+  await installAcpMock(page, { conversations: mixedSessions() });
+  await page.setViewportSize({ width: 1160, height: 780 });
+  await openWorkbench(page);
+  await expect(page.locator('[data-inbox-trigger]').first()).toBeVisible();
+  const search = page.locator('[data-rail-search]');
+  for (const hint of ['搜索', 'Search']) for (const density of ['compact', 'standard', 'relaxed']) {
+    await page.evaluate((value) => { document.documentElement.dataset.density = value; }, density);
+    const room = await search.evaluate((input: HTMLInputElement, text) => {
+      const pen = document.createElement('canvas').getContext('2d')!;
+      pen.font = getComputedStyle(input).font;
+      return input.clientWidth - pen.measureText(text).width;
+    }, hint);
+    expect(room, `${hint} ${density}`).toBeGreaterThanOrEqual(0);
+  }
+  await expect(search).toHaveAttribute('placeholder', '搜索');
 });
 
 test('a session that starts and stops waiting moves no row', async ({ page }) => {
@@ -628,7 +673,7 @@ test('an unseen failure stays filled in the folded list, and its exit code and u
     probe.remove();
     return { filled: getComputedStyle(dot).backgroundColor === danger, grey: getComputedStyle(icon).filter !== 'none' };
   });
-  await page.getByRole('button', { name: '折叠会话面板', exact: true }).click();
+  await page.getByRole('button', { name: '折叠侧栏', exact: true }).click();
   await expect(page.locator('aside[data-slim]')).toBeVisible();
   await expect.poll(mark).toEqual({ filled: true, grey: false });
   await expect(tab).toHaveAccessibleName(/退出码 7/);

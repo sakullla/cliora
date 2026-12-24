@@ -110,8 +110,9 @@ test('the CLI spinner stays in front of the title-bar title and out of the sessi
   const heading = page.getByRole('region', { name: '当前会话' }).locator('h2');
   await expect(heading).toHaveText('✳ develop分支更新');
   await expect(tab.locator('strong')).toHaveText(/^develop分支更新$/);
-  // The task title leads the card; grouped under its project header "home", the subtitle shows the CLI name without repeating "home" (R4).
-  await expect(tab.locator('[class*="sessionPlace"]')).toHaveText('Claude Code');
+  // Its group is named "home" already, so the row has the title alone; the CLI is its icon and is spoken.
+  await expect(tab.locator('[class*="sessionPlace"]')).toHaveCount(0);
+  await expect(tab).toHaveAccessibleName(/Claude Code/);
   await emit('\u001b]0;\u25d1 \u2736 修复登录\u0007');
   await expect(heading).toHaveText('◑ ✶ 修复登录');
   await expect(tab.locator('strong')).toHaveText(/^修复登录$/);
@@ -387,28 +388,33 @@ test('selected rail row keeps metadata visible at rest, docked live keeps accent
   await page.mouse.move(10, 10);
   await expect.poll(() => liveRow.locator('[class*="sessionMeta"]').evaluate((el) => getComputedStyle(el).visibility)).toBe('visible');
 
-  // The docked rail says live with the icon's state dot alone: no second ring around the tile.
-  const liveIcon = liveRow.locator('[data-rail-icon]');
-  await expect(liveIcon).toHaveAttribute('data-tone', 'live');
-  await expect(liveIcon.locator('[data-tone="live"]')).toBeVisible();
+  // Live is one mark at the end of the row, and nothing around the CLI icon.
+  await expect(liveRow.locator('[data-rail-icon]')).toHaveAttribute('data-tone', 'live');
+  await expect(liveRow.locator('[data-rail-icon] [data-activity-icon]')).toHaveCount(0);
+  await expect(liveRow.locator('[data-task] [data-activity-icon="live"]')).toBeVisible();
 
-  // Remote-unknown (pending) session has distinct warning indicator compared to confirmed ended.
+  // A remote session that could not be checked says so in amber; one that ended says nothing alarming.
+  const word = (row: typeof pendingRow) => row.locator('[class*="sessionState_"]');
+  const amber = () => word(pendingRow).evaluate((el) => {
+    const probe = document.body.appendChild(document.createElement('i'));
+    probe.style.color = 'var(--warning)';
+    const match = getComputedStyle(el).color === getComputedStyle(probe).color;
+    probe.remove();
+    return match;
+  });
   await expect(pendingRow).toHaveAttribute('data-pending', 'true');
-  const pendingIcon = pendingRow.locator('[data-rail-icon]');
-  const endedIcon = endedRow.locator('[data-rail-icon]');
-  await expect(pendingIcon).toHaveAttribute('data-tone', 'pending');
-  await expect(endedIcon).toHaveAttribute('data-tone', 'ended');
-  const pendingDotColor = await pendingIcon.locator('[data-activity-slot="rail"]').evaluate((el) => getComputedStyle(el).color);
-  const endedDotColor = await endedIcon.locator('[data-activity-slot="rail"]').evaluate((el) => getComputedStyle(el).color);
-  expect(pendingDotColor).not.toBe(endedDotColor);
+  await expect(pendingRow.locator('[data-rail-icon]')).toHaveAttribute('data-tone', 'pending');
+  await expect(word(pendingRow)).toHaveText('待连接核查');
+  expect(await amber()).toBe(true);
+  await expect(endedRow.locator('[data-rail-icon]')).toHaveAttribute('data-tone', 'ended');
+  await expect(word(endedRow)).toHaveCount(0);
 
-  // Even in the 720px narrow switcher popover, pending icon retains its distinct warning tone and non-grayscale styling.
+  // The same in the switcher of a 720px window.
   await page.setViewportSize({ width: 720, height: 800 });
   await page.locator('[data-narrow-session-trigger]').click();
-  await expect(pendingIcon).toHaveAttribute('data-tone', 'pending');
-  const stripPendingColor = await pendingIcon.locator('[data-activity-slot="rail"]').evaluate((el) => getComputedStyle(el).color);
-  const stripEndedColor = await endedIcon.locator('[data-activity-slot="rail"]').evaluate((el) => getComputedStyle(el).color);
-  expect(stripPendingColor).not.toBe(stripEndedColor);
+  await expect(word(pendingRow)).toHaveText('待连接核查');
+  expect(await amber()).toBe(true);
+  await expect(word(endedRow)).toHaveCount(0);
 });
 
 test('empty workbench tool chips show the full tool name', async ({ page }) => {

@@ -191,8 +191,8 @@
   place-items: center;
   width: 44px;
   height: 44px;
-  color: var(--accent-ink);
-  background: linear-gradient(145deg, var(--accent-soft), color-mix(in srgb, var(--accent) 15%, transparent));
+  color: var(--text-2);
+  background: var(--surface-2);
   border-radius: var(--radius-xl);
 }
 .modeRow {
@@ -211,10 +211,9 @@
   gap: var(--space-1_5);
   min-width: 0;
   padding: var(--space-1) var(--space-2_5);
-  border-radius: var(--radius-pill);
-  border: 1px solid var(--accent-border);
-  background: var(--accent-soft);
-  color: var(--accent-ink);
+  border-radius: var(--radius);
+  background: var(--selected);
+  color: var(--text);
   font-size: var(--fs-micro);
 }
 .compareModePill > :global(svg) { flex: none; }
@@ -268,8 +267,8 @@
   width: 44px;
   height: 44px;
   border-radius: var(--radius-lg);
-  background: var(--accent-soft);
-  color: var(--accent);
+  background: var(--surface-2);
+  color: var(--text-2);
 }
 
 .noToolsCard h2 {
@@ -350,9 +349,9 @@
   align-items: center;
   gap: var(--space-2_5);
   padding: var(--space-2_5) var(--space-3);
-  border: 1px solid var(--accent-line);
+  border: 0;
   border-radius: var(--radius-lg);
-  background: var(--accent-soft);
+  background: var(--surface-2);
 }
 
 .endpointGlyph {
@@ -363,7 +362,7 @@
   height: 30px;
   border-radius: var(--radius-sm);
   background: var(--surface);
-  color: var(--accent);
+  color: var(--text-2);
 }
 
 .endpointCopy {
@@ -436,7 +435,7 @@
 }
 
 .goneAction:hover:not(:disabled) {
-  background: var(--accent-soft);
+  background: var(--row-hover);
   box-shadow: none;
 }
 
@@ -604,9 +603,8 @@
 }
 
 .advancedTrigger[aria-expanded='true'] {
-  border-color: var(--accent-line);
-  background: var(--accent-soft);
-  color: var(--accent-ink);
+  background: var(--selected);
+  color: var(--text);
 }
 
 .advancedDot {
@@ -616,9 +614,9 @@
   height: 16px;
   padding: 0 var(--space-1);
   border-radius: var(--radius-pill);
-  background: var(--accent);
-  color: var(--on-accent);
-  font-size: 10px;
+  background: var(--surface-3);
+  color: var(--text-2);
+  font-size: var(--fs-micro);
   font-weight: var(--fw-semibold);
   font-variant-numeric: tabular-nums;
   line-height: 1;
@@ -677,7 +675,7 @@
 
 .quickLink:hover:not(:disabled) {
   background: var(--row-hover);
-  color: var(--accent);
+  color: var(--text);
   box-shadow: none;
 }
 
@@ -1202,8 +1200,8 @@
 }
 
 .attachChip[data-referenced] {
-  border-color: color-mix(in srgb, var(--accent) 36%, var(--line));
-  background: color-mix(in srgb, var(--accent) 6%, var(--surface));
+  border-color: var(--line-strong);
+  background: var(--selected);
 }
 
 .attachBodyButton {
@@ -1224,7 +1222,7 @@
 }
 
 .attachBodyButton:hover {
-  background: color-mix(in srgb, var(--accent) 10%, transparent);
+  background: var(--row-hover);
 }
 
 .attachBodyButton:focus-visible {
@@ -1234,7 +1232,7 @@
 
 .attachBodyButton > svg {
   flex: none;
-  color: var(--accent);
+  color: var(--text-3);
 }
 
 .attachIndex {
@@ -1243,8 +1241,8 @@
   align-items: center;
   padding: 0 var(--space-1_25);
   border-radius: var(--radius-pill);
-  background: color-mix(in srgb, var(--accent) 13%, transparent);
-  color: var(--accent-ink, var(--accent));
+  background: var(--surface-3);
+  color: var(--text-2);
   font-size: var(--fs-micro);
   font-weight: var(--fw-semibold);
   line-height: 1.45;
@@ -1285,8 +1283,8 @@
 }
 
 .attachQuote:hover {
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
-  color: var(--accent-ink, var(--accent));
+  background: var(--row-hover);
+  color: var(--text);
 }
 
 .attachRemove:hover {

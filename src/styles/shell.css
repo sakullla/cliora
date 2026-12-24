@@ -213,6 +213,8 @@ main.content:focus, main.content:focus-visible { outline: none; }
 .sidebar-remote[data-state="online"] .sidebar-remote-dot { background: var(--success); }
 .sidebar-remote[data-state="error"] .sidebar-remote-dot { background: var(--danger); }
 .nav .sidebar-remote[data-state="error"] :is(.nav-glyph, .nav-hint) { color: var(--danger); }
+/* The reason under a menu entry. */
+.menu-detail { max-width: 280px; margin: 0; padding: 0 var(--space-2_5) var(--space-1_5); color: var(--text-2); font-size: var(--fs-caption); line-height: 1.45; overflow-wrap: anywhere; }
 .sidebar-tip { position: fixed; z-index: var(--z-popover); display: grid; gap: var(--space-0_5); max-width: 320px; padding: var(--space-1_5) var(--space-2_5); border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--surface-raised); box-shadow: var(--shadow-md); color: var(--text); font-size: var(--fs-caption); line-height: 1.45; overflow-wrap: anywhere; white-space: pre-line; pointer-events: none; transform: translateY(-50%); }
 .sidebar-tip strong { font-weight: var(--fw-semibold); }
 .sidebar-tip span { color: var(--text-3); }
@@ -227,10 +229,9 @@ main.content:focus, main.content:focus-visible { outline: none; }
 .content > .content-inner { --window-bar-h: 0px; }
 .content-workbench { background: var(--sidebar); }
 .content:not(.content-workbench) > .content-inner { container: page / inline-size; }
-.content-locked { display: flex; flex-direction: column; overflow: hidden; }
+.content-locked { display: flex; flex-direction: column; overflow: hidden; scrollbar-gutter: auto; }
 .content-locked > .content-inner { display: flex; flex: 1; flex-direction: column; min-height: 0; overflow: hidden; padding-bottom: var(--region-gap); }
 .content-workbench, .content-workbench > .content-inner { overflow: clip; min-width: 0; min-height: 0; }
-.content-workbench { scrollbar-gutter: auto; }
 .content-workbench > .content-inner { padding: 0; }
 .content-workbench > .content-inner > :is(.environment-banner, .error-banner, .status-banner) { margin: var(--space-2_5) var(--space-3) 0; }
 .records-shell { display: flex; flex: 1; flex-direction: column; min-height: 0; }
@@ -286,13 +287,12 @@ main.content:focus, main.content:focus-visible { outline: none; }
   .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .nav-group > button:not(.sidebar-remote, .sidebar-update) > :is(.nav-text, .nav-hint, .nav-live-pill, .nav-wait-pill) { display: none; }
   .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .nav-group > .sidebar-update { grid-row: 1; grid-column: 1 / -1; }
   .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .nav-group > :is(.sidebar-host, .sidebar-remote) { grid-row: 2; grid-column: 1 / -1; }
-  .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .nav:has(.sidebar-remote) .sidebar-host { grid-column: 1 / 5; }
-  .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .nav:has(.nav-more):has(.sidebar-remote) .sidebar-host { grid-column: 1 / 4; }
-  .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .sidebar-host ~ .sidebar-remote { grid-column: 5 / -1; }
-  .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .nav:has(.nav-more) .sidebar-host ~ .sidebar-remote { grid-column: 4 / -1; }
-  /* Half a row has room for the phone's state; its icon and tooltip say what it is. */
-  .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .sidebar-host ~ .sidebar-remote .nav-text { display: none; }
-  .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .sidebar-host ~ .sidebar-remote .nav-hint { flex: 0 1 auto; min-width: 0; margin-left: 0; overflow: hidden; color: inherit; text-overflow: ellipsis; white-space: nowrap; }
+  /* The host keeps the row for its name; beside it the phone is one icon like those below, whose mark,
+     tooltip and spoken name carry its state. */
+  .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .nav:has(.sidebar-remote) .sidebar-host { grid-column: 1 / -2; }
+  .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .nav:has(.sidebar-remote) .host-switcher-trigger { gap: var(--space-2); padding-right: var(--space-1); }
+  .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .sidebar-host ~ .sidebar-remote { grid-column: -2 / -1; justify-content: center; padding: 0; }
+  .shell[data-context="workbench"]:not([data-sidebar-collapsed="true"]) .sidebar-host ~ .sidebar-remote :is(.nav-text, .nav-hint) { display: none; }
   .shell[data-context="workbench"][data-sidebar-collapsed="true"] .nav { padding-top: var(--space-1_5); }
 }
 

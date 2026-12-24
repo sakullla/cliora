@@ -47,13 +47,11 @@
 
 .trigger[data-urgent] {
   color: var(--warning);
-  border-color: color-mix(in srgb, var(--warning) 30%, transparent);
-  background: color-mix(in srgb, var(--warning) 10%, transparent);
+  background: var(--warning-soft);
 }
 
 /* In the session panel the line below already calls out what needs someone, so here only the count is lit. */
 .trigger[data-compact][data-urgent]:not(:hover) {
-  border-color: transparent;
   background: transparent;
 }
 
@@ -69,8 +67,8 @@
   height: 16px;
   padding: 0 var(--space-1);
   border-radius: var(--radius-pill);
-  background: var(--accent-soft);
-  color: var(--accent-ink);
+  background: var(--surface-3);
+  color: var(--text-2);
   font-size: var(--fs-micro);
   font-weight: var(--fw-semibold);
   line-height: 1;
@@ -103,7 +101,6 @@
   gap: var(--space-2);
   padding: var(--space-2_5) var(--space-3);
   border-bottom: 1px solid var(--line);
-  background: color-mix(in srgb, var(--sidebar) 45%, var(--surface));
 }
 
 .headTitle {
@@ -182,8 +179,6 @@
   font-size: var(--fs-micro);
   font-weight: var(--fw-semibold);
   color: var(--text-3);
-  text-transform: uppercase;
-  letter-spacing: 0.02em;
 }
 
 .sectionHead em {
@@ -210,12 +205,9 @@
 }
 
 .sectionDot[data-section='review'] {
-  background: var(--accent);
+  background: var(--info);
 }
 
-.sectionDot[data-section='done'] {
-  background: var(--success);
-}
 
 .list {
   list-style: none;
@@ -230,7 +222,7 @@
   display: flex;
   align-items: center;
   gap: var(--space-1);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius);
 }
 
 .row:hover {
@@ -291,9 +283,6 @@
   display: inline-flex;
   align-items: center;
   gap: var(--space-0_75);
-  padding: 1px var(--space-1_25);
-  border-radius: var(--radius-xs);
-  background: color-mix(in srgb, var(--text) 6%, transparent);
   color: var(--text-3);
   font-size: var(--fs-micro);
   max-width: 110px;
@@ -303,8 +292,7 @@
 }
 
 .hostTag[data-remote] {
-  background: var(--accent-soft);
-  color: var(--accent-ink);
+  color: var(--info);
 }
 
 .rowSub {
@@ -330,7 +318,7 @@
 }
 
 .rowDetail[data-section='review'] {
-  color: var(--accent);
+  color: var(--info);
 }
 
 .rowElapsed {
@@ -348,10 +336,6 @@
   gap: var(--space-0_5);
   min-width: 0;
   max-width: 110px;
-  padding: 0 var(--space-1);
-  border-radius: var(--radius-xs);
-  background: var(--accent-soft);
-  color: var(--accent-ink);
   font-size: var(--fs-micro);
   line-height: 16px;
 }
