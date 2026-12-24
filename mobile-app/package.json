@@ -1,7 +1,7 @@
 {
   "name": "cliora-mobile-companion",
   "private": true,
-  "version": "0.4.290",
+  "version": "0.4.291",
   "type": "module",
   "scripts": {
     "dev": "vite",
